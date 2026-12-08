@@ -504,6 +504,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-voice-correction":
         from .voice_correction_native import correction_program
         return correction_program(namespace,plan,operations)
+    if plan.get("kind") == "native-voice-identity-evidence":
+        from .voice_identity_observer import identity_observer_program
+        return identity_observer_program(namespace,plan,operations)
     if plan.get("kind") == "native-sound-voice":
         from .sound_voice_native import voice_source_program
         return voice_source_program(namespace, plan, operations)

@@ -898,6 +898,17 @@ class ExecutableNativeConstructor:
                             native_type="asterion:timed-speech-transcript")
                         plans.append({**plan,"operation":blind_operation,"entries":dict(native_entries),"input_defaults":{},
                             "mode":"deterministic","blind_voice_observer":recognizer,"contract":blind_contract})
+                    if "vocal_identity_observer" in profile:
+                        from .voice_identity_observer import observer_policy
+                        similarity=observer_policy(profile["vocal_identity_observer"],actual,profile["maximum_source_bytes"])
+                        identity_operation="observe/independent-vocal-similarity/"+label
+                        identity_contract=contract(identity_operation,["calibration","authorizedEvidence","probe"],
+                            ["comparison","calibrationRevision","evidence","probe","authorityChanged","listeningAcceptance"])
+                        identity_contract["outputs"]["comparison"].update(semantic_id="asterion:voice/independent-vocal-evidence",
+                            native_type="asterion:calibrated-vocal-comparison")
+                        plans.append({**plan,"operation":identity_operation,"kind":"native-voice-identity-evidence",
+                            "entries":{"source_decode":native_entries["source_decode"]},"input_defaults":{},
+                            "mode":"deterministic","vocal_identity_observer":similarity,"contract":identity_contract})
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema
@@ -1324,6 +1335,7 @@ class ExecutableNativeConstructor:
             assembly.data["pronunciationAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-pronunciation-acquisition"]
             assembly.data["pronunciationObservationOperations"]=[plan["operation"] for plan in plans if plan.get("pronunciation_observer")]
             assembly.data["blindVoiceObservationOperations"]=[plan["operation"] for plan in plans if plan.get("blind_voice_observer")]
+            assembly.data["vocalIdentityObservationOperations"]=[plan["operation"] for plan in plans if plan.get("vocal_identity_observer")]
             assembly.data["characterVoiceStudyOperations"]=audio_study_operations
         if item.derivative == "E09":
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans

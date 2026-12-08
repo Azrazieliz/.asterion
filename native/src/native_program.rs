@@ -18,6 +18,7 @@ use sha2::{Digest,Sha256};
 #[path="native_phonology.rs"]mod phonology;
 #[path="native_vocal_alignment.rs"]mod vocal_alignment;
 #[path="native_lyric_scansion.rs"]mod lyric_scansion;
+#[path="native_vocal_identity_evidence.rs"]mod vocal_identity_evidence;
 #[path="native_singing.rs"]mod singing;
 #[path="native_nasal_fit.rs"]mod nasal_fit;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
@@ -195,7 +196,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
-                    "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"=>{},
+                    "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
                 }
                 if operation=="call"{
@@ -830,12 +831,16 @@ impl Machine<'_,'_,'_>{
                     else{vocal_alignment::align(&request,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
-            "text.scan-artist-lyrics"=>{
+            "text.scan-artist-lyrics"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;
                 self.account_memory_work()?;
-                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: scansion live memory")?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: vocal evidence or lyric scansion live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
-                let result=lyric_scansion::fit(&request,&mut numerical,self.budget.cancellation());
+                let result=match e["op"].as_str(){
+                    Some("signal.observe-vocal-envelope")=>vocal_identity_evidence::observe(&request,&mut numerical,self.budget.cancellation()),
+                    Some("signal.compare-vocal-evidence")=>vocal_identity_evidence::compare(&request,&mut numerical,self.budget.cancellation()),
+                    _=>lyric_scansion::fit(&request,&mut numerical,self.budget.cancellation())
+                };
                 self.finish_numerical(&numerical,result)?
             }
             "text.align-singing"=>{
