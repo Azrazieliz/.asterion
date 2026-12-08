@@ -657,9 +657,8 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             // A conditioned original must not allocate a second complete
             // decoded canvas merely to obtain the requested inference extent.
             // PNG uses scanline/Adam7 decoding and JPEG uses MCU strips
-            // or bounded coefficient replay. Lossless WebP uses entropy
-            // history and inverse-transform scanlines; lossy WebP alone
-            // falls through to the explicitly full-frame legacy route.
+            // or bounded coefficient replay. WebP uses bounded VP8L entropy
+            // history or rolling VP8 color/alpha reconstruction.
             if let Some((w,h))=conditioning{
                 if matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){
                     let rgba_bytes=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: source conditioning RGBA extent")?;
@@ -678,7 +677,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     };
                     let retained=output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?;
                     b.reserve(retained)?;
-                    let result=(||->Result<Option<Value>>{
+                    let result=(||->Result<Value>{
                         let(image,(width,height),selected,mime,implementation)=if format==image::ImageFormat::Png{
                             let(image,extent,selected)=crate::owned_video::decode_png_conditioning(&bytes,maximum,window,[w,h],b,c)?;
                             (image,extent,selected,"image/png","bounded-png-scanline-adam7")
@@ -686,10 +685,8 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                             let(image,extent,selected)=crate::owned_video::decode_jpeg_conditioning(&bytes,maximum,window,[w,h],b,c)?;
                             (image,extent,selected,"image/jpeg","bounded-jpeg-mcu-strips")
                         }else{
-                            match crate::owned_video::decode_webp_conditioning(&bytes,maximum,window,[w,h],b,c)?{
-                                Some((image,extent,selected))=>(image,extent,selected,"image/webp","bounded-webp-lossless-scanlines"),
-                                None=>return Ok(None),
-                            }
+                            let(image,extent,selected)=crate::owned_video::decode_webp_conditioning(&bytes,maximum,window,[w,h],b,c)?;
+                            (image,extent,selected,"image/webp","bounded-webp-rolling-scanlines")
                         };
                         let conversion=(||->Result<Vec<f32>>{
                             b.charge(output_extent,c)?;
@@ -700,19 +697,16 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                         drop(image);b.release(rgba_bytes);
                         let values=conversion?;
                         let mut hash=Sha256::new();for chunk in bytes.chunks(65536){b.charge(chunk.len()as u64,c)?;hash.update(chunk);}
-                        Ok(Some(json!({"pixels":{"shape":[1,channels,h,w],"values":values},"sourceSha256":format!("{:x}",hash.finalize()),
+                        Ok(json!({"pixels":{"shape":[1,channels,h,w],"values":values},"sourceSha256":format!("{:x}",hash.finalize()),
                             "native":{"mime":mime,"width":width,"height":height,"originalResourcePreserved":true,"presentationOrientationApplied":true,
                                 "colorSpace":"actual decoded source code values; original color-profile bytes retained",
                                 "conditioning":{"width":w,"height":h,"channels":channels,"filter":"lanczos3",
                                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
                                     "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
-                                    "canonicalRepresentationReplaced":false}}})))
+                                    "canonicalRepresentationReplaced":false}}}))
                     })();
-                    match result{
-                        Ok(Some(value))=>{b.release(u64::try_from(bytes.len())?);return Ok(value);},
-                        Ok(None)=>{b.release(retained);},
-                        Err(error)=>{b.release(retained);b.release(u64::try_from(bytes.len())?);return Err(error);},
-                    }
+                    if result.is_err(){b.release(retained);}
+                    b.release(u64::try_from(bytes.len())?);return result;
                 }
             }
             if program.get("conditioningWindowInput").is_some(){
