@@ -13,7 +13,7 @@ from copy import deepcopy
 from .knowledge_providers import (
     C, V, I, G, A, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len,
     Merge, Concat, Both, Either, Require, Range, Entries, Obj,
-    fail, finite, keyed, random_functions, compile_dpo,
+    fail, finite, keyed, random_functions, compile_dpo, owned_profile_domain,
 )
 from .knowledge_methodology import matching_functions
 
@@ -93,7 +93,7 @@ def _inputs(expression, source):
     return {name: _inputs(value, source) for name, value in expression.items()}
 
 
-def archive_functions(methodology, namespace, invoke):
+def archive_functions(methodology, namespace, invoke, *, profile_id=None):
     """Compile actual native archive/graph algorithms into an owned closure."""
     policy = validate_archive_policy(methodology)
     if namespace is None:
@@ -208,7 +208,7 @@ def archive_functions(methodology, namespace, invoke):
 
     # The remaining functions below share this exact archive and graph scope.
     _crossover_functions(functions, methodology, namespace, call, define, policy)
-    _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke)
+    _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke, profile_id)
     _selection_functions(functions, call, define, policy, invoke)
     return functions
 
@@ -297,7 +297,7 @@ def _crossover_functions(functions, methodology, namespace, call, define, policy
             R(available=C(False), native=C(None), state=C("native-crossover-graph-unavailable-or-outside-grant"), attempts=C([]))))
 
 
-def _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke):
+def _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke, profile_id=None):
     """Allocate real attempts, then cross and mutate actual archived parents."""
     digest = lambda domain, value: {"op": "digest", "domain": "Methodology-archive-" + domain + "/1", "value": value}
     cohort = lambda candidate: digest("frozen-cohort", R(bindings=G(candidate, "/bindings"), controls=G(candidate, "/controls")))
@@ -361,16 +361,24 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
         G(V("item"), "/path"))
     eligible_focus = Filter(Range(C(0), C(len(parameters))), Q("in",
         At(C([parameter["path"] for parameter in parameters]), V("item")), V("focusPaths")))
+    retained = G(owned_profile_domain(profile_id, "methodology"), "/learnedVariableSearch", C(None)) if profile_id else C(methodology.get("learnedVariableSearch"))
+    learned_indices = {"op": "intervention.eligible", "native": V("native"),
+        "parameters": C(parameters), "learned": V("learned")}
     define("mutate-parameter", ["native", "seed", "discovery"], L([
         ("focusPaths", focus_paths), ("focused", eligible_focus),
-        ("useFocus", Both(Q("gt", Len(V("focused")), C(0)), Q("eq",
-            Call("drawIndex", C(2), R(seed=V("seed"), purpose=C("variable-focus-or-ordinary-exploration")), C(0)), C(0)))),
-        ("parameter", T(V("useFocus"), Call("draw", V("focused"), R(seed=V("seed"), purpose=C("observed-variable-mutation")), C(0)),
-            Call("drawIndex", C(len(parameters)), R(seed=V("seed"), purpose=C("parameter-mutation")), C(0)))),
+        ("learned", retained), ("learnedIndices", learned_indices),
+        ("allocation", Call("drawIndex", C(3), R(seed=V("seed"), purpose=C("owned-variable-search-allocation")), C(0))),
+        ("useLearned", Both(Q("gt", Len(V("learnedIndices")), C(0)), Q("eq", V("allocation"), C(0)))),
+        ("useFocus", Both(Q("gt", Len(V("focused")), C(0)), Q("eq", V("allocation"), C(1)))),
+        ("parameter", T(V("useLearned"),
+            Call("draw", V("learnedIndices"), R(seed=V("seed"), purpose=C("retained-variable-mutation")), C(0)),
+            T(V("useFocus"), Call("draw", V("focused"), R(seed=V("seed"), purpose=C("observed-variable-mutation")), C(0)),
+                Call("drawIndex", C(len(parameters)), R(seed=V("seed"), purpose=C("parameter-mutation")), C(0))))),
         ("mutation", parameter_dispatch)],
         Merge(V("mutation"), R(trace=Merge(G(V("mutation"), "/trace"), R(
-            variableFocused=V("useFocus"), observedLattice=G(V("discovery"), "/latticeDigest", C(None)),
-            independentAcceptance=C(False)))))))
+            variableFocused=V("useFocus"), retainedLearningFocused=V("useLearned"),
+            retainedLearningEpisodes=G(V("learned"), "/episodes", C([])),
+            observedLattice=G(V("discovery"), "/latticeDigest", C(None)), independentAcceptance=C(False)))))))
 
     eligible = Filter(G(V("archive"), "/cells"), Q("eq", G(V("cell"), "/cohort"), cohort(V("candidate"))), "cell")
     least = Fold(V("cells"), G(At(V("cells"), C(0)), "/allocated"),
