@@ -619,10 +619,12 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
     let source_depth=integer(metadata,"sourceBitDepth")?;
     if !matches!(source_depth,1|2|4|8|16){return Err("E_TYPE: actual source code precision".into());}
     let depth=if source_depth==16{16usize}else{8usize};
-    let codes=base["values"].as_array().filter(|v|v.len()==4*n).ok_or("E_TYPE: complete exact original codes")?;
+    let source_count=byte_extent(&[4,n])?;
+    let codes=base["values"].as_array().filter(|v|v.len()==source_count).ok_or("E_TYPE: complete exact original codes")?;
     let paint=&input["pixels"];let ps=shape(paint)?;
     if ps.len()!=4||ps[0]!=1||!matches!(ps[1],3|4)||ps[2]!=h||ps[3]!=w{return Err("E_TYPE: actual correction candidate extent".into());}
-    let values=paint["values"].as_array().filter(|v|v.len()==ps[1]*n).ok_or("E_TYPE: complete correction candidate")?;
+    let paint_count=byte_extent(&[ps[1],n])?;
+    let values=paint["values"].as_array().filter(|v|v.len()==paint_count).ok_or("E_TYPE: complete correction candidate")?;
     let mask=input["editable"].as_array().filter(|v|v.len()==n).ok_or("E_TYPE: exact native binary edit mask")?;
     let digest=input["sourceSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_TYPE: actual source digest")?;
     let intent=if metadata["srgbIntent"].is_null(){None}else{
