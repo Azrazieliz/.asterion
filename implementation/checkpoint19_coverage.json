@@ -21064,7 +21064,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "254fd87271ae11815bcac06722ef7c986dcb0d4b",
+    "sourceCheckpointParent": "bfe087f47c5162bced226cb5802ce3068e22bc04",
+    "standaloneEngineCompletion": "Actual engine output denial preserves known durable file, task and evolution completions.",
     "standaloneDurableWire": "Reply interruption cannot erase a confirmed standalone durable outcome.",
     "selectiveReadAggregate": "Budget covers all simultaneously retained selected chunks and the next verifier allocation.",
     "physicalStorageWiring": "Native staging, publication and materialization now use the same physical write meter.",

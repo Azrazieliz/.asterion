@@ -119,3 +119,7 @@ The selected-reader path preflights its complete result map and raw extent, char
 ## ASRC-010/011: compact standalone durable ABI outcome
 
 The standalone host admits a compact completion envelope and wire room before mutation. If the rich reply exceeds its grant or is interrupted after a proven durable effect, return exact revision/transaction identifiers and a bounded status instead of reporting a precommit failure. Actual engine errors and unconfirmed effects are not reclassified. Future fault fixture source was authored, not run.
+
+## ASRC-010/011: durable outcome through engine publication tails
+
+Connected construction/staging/publication and task/evolution request tails admit bounded completion space before effects and use exact compact results when richer reporting fails after durable promotion. Fallible candidate profile inspection happens before replacing its target. The source fixture models output cancellation after the effect without refunding resource charges.

@@ -102,6 +102,12 @@ fn policy(q:&Value)->Result<Policy>{q.get("schedulerPolicy").map(|v|serde_json::
 fn mutation(q:&Value)->Result<()>{if q["taskGrant"]!=true{return Err("E_PERMISSION: host durable task capability".into());}Ok(())}
 
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    request_report(q,cancel,None)
+}
+pub(crate) fn request_standalone(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    request_report(q,cancel,crate::host::WireEffect::task(q))
+}
+fn request_report(q:&Value,cancel:&AtomicBool,effect:Option<crate::host::WireEffect>)->Result<Value>{
     let operation=operative::field(q,"operation")?;
     if operation=="describeExport"{
         let mut b=Budget::new(limits(q)?,cancel);let admission=NativeAdmission::new(q)?;
@@ -120,26 +126,28 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     }
     let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events"|"storage");
     if !readonly{mutation(q)?;}let mut b=Budget::new(limits(q)?,cancel);
-    let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,!readonly,&mut b)?;
-    let result=match operation{
-        "storage"=>journal.storage(&mut b)?,
-        "state"=>journal.state(operative::field(q,"task")?,&mut b)?,
-        "list"=>journal.list(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&mut b)?,
-        "specification"=>serde_json::to_value(journal.specification(operative::field(q,"task")?,&mut b)?)?,
-        "checkpoint"=>{let(digest,checkpoint)=journal.historical_checkpoint(operative::field(q,"task")?,q["stage"].as_u64(),&mut b)?;json!({"digest":digest,"checkpoint":checkpoint,"historical":q.get("stage").is_some()})},
-        "artifactInfo"=>serde_json::to_value(journal.artifact_info(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,&mut b)?)?,
-        "receipt"=>journal.receipt(operative::field(q,"task")?,q["stage"].as_u64(),q["artifact"].as_str(),&mut b)?,
-        "events"=>journal.events(operative::field(q,"task")?,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&mut b)?,
-        "readArtifact"=>{let bytes=journal.read_artifact_at(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,q["start"].as_u64().ok_or("E_TYPE: artifact start")?,q["end"].as_u64().ok_or("E_TYPE: artifact end")?,&mut b)?;
+    crate::host::report_completed_operation(q,effect,&mut b,|b|{
+        let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,!readonly,b)?;
+        Ok(match operation{
+        "storage"=>journal.storage(b)?,
+        "state"=>journal.state(operative::field(q,"task")?,b)?,
+        "list"=>journal.list(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,b)?,
+        "specification"=>serde_json::to_value(journal.specification(operative::field(q,"task")?,b)?)?,
+        "checkpoint"=>{let(digest,checkpoint)=journal.historical_checkpoint(operative::field(q,"task")?,q["stage"].as_u64(),b)?;json!({"digest":digest,"checkpoint":checkpoint,"historical":q.get("stage").is_some()})},
+        "artifactInfo"=>serde_json::to_value(journal.artifact_info(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,b)?)?,
+        "receipt"=>journal.receipt(operative::field(q,"task")?,q["stage"].as_u64(),q["artifact"].as_str(),b)?,
+        "events"=>journal.events(operative::field(q,"task")?,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,b)?,
+        "readArtifact"=>{let bytes=journal.read_artifact_at(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,q["start"].as_u64().ok_or("E_TYPE: artifact start")?,q["end"].as_u64().ok_or("E_TYPE: artifact end")?,b)?;
             if (bytes.len()as u64).checked_mul(64).is_none_or(|n|n>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: artifact JSON projection".into());}json!({"bytes":bytes,"actual":true})},
-        "submit"=>{let a=NativeAdmission::new(q)?;let spec:TaskSpec=serde_json::from_value(q["spec"].clone())?;json!({"task":journal.submit(spec,&a,&mut b)?})},
-        "pause"|"cancel"|"invalidate"=>journal.interrupt(operative::field(q,"task")?,operation,&q["reason"],operation!="pause",&mut b)?,
-        "invalidateSource"=>journal.invalidate_source(operative::field(q,"namespace")?,operative::field(q,"revision")?,&q["reason"],&mut b)?,
-        "resume"=>{let a=NativeAdmission::new(q)?;json!({"task":journal.resume(operative::field(q,"task")?,&a,&mut b)?})},
-        "recover"=>{let a=NativeAdmission::new(q)?;journal.recover(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&a,&mut b)?},
+        "submit"=>{let a=NativeAdmission::new(q)?;let spec:TaskSpec=serde_json::from_value(q["spec"].clone())?;json!({"task":journal.submit(spec,&a,b)?})},
+        "pause"|"cancel"|"invalidate"=>journal.interrupt(operative::field(q,"task")?,operation,&q["reason"],operation!="pause",b)?,
+        "invalidateSource"=>journal.invalidate_source(operative::field(q,"namespace")?,operative::field(q,"revision")?,&q["reason"],b)?,
+        "resume"=>{let a=NativeAdmission::new(q)?;json!({"task":journal.resume(operative::field(q,"task")?,&a,b)?})},
+        "recover"=>{let a=NativeAdmission::new(q)?;journal.recover(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&a,b)?},
         "run"=>return Err("E_CAPABILITY: a live native execution callback is required for task run".into()),
         _=>return Err("E_UNSUPPORTED: durable task operation".into()),
-    };b.output(&result)?;Ok(result)
+        })
+    },|result,_|Ok(result))
 }
 
 /// Execute one already queued stage through the real native host. The callback

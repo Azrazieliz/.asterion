@@ -7,6 +7,11 @@ pub(super) fn limits(q:&Value)->Result<operative::Limits>{
     Ok(q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default())
 }
 pub(super) fn run<'a>(q:&Value,budget:&mut operative::Budget<'a>,operation:impl FnOnce(&mut operative::Budget<'a>)->Result<Value>)->Result<Value>{
+    run_report(q,budget,None,operation)
+}
+pub(super) fn run_report<'a>(q:&Value,budget:&mut operative::Budget<'a>,effect:Option<crate::host::WireEffect>,
+    operation:impl FnOnce(&mut operative::Budget<'a>)->Result<Value>)->Result<Value>{
+
     let requested=limits(q)?;let saved=budget.limits.clone();
     let cap=|spent:u64,requested:u64,maximum:u64|spent.saturating_add(requested).min(maximum);
     budget.limits=operative::Limits{work:cap(budget.work,requested.work,saved.work),read_bytes:cap(budget.read_bytes,requested.read_bytes,saved.read_bytes),
@@ -19,7 +24,9 @@ pub(super) fn run<'a>(q:&Value,budget:&mut operative::Budget<'a>,operation:impl 
         // encoding can coexist. Retained file state is reserved separately.
         budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(request.checked_mul(8).ok_or("E_LIMIT: construction request workspace")?)
             .filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: construction request and native workspace")?;
-        let mut result=operation(budget)?;result["budget"]=budget.receipt();budget.output(&result)?;Ok(result)
+        crate::host::report_completed_operation(q,effect,budget,operation,|mut result,budget|{
+            result["budget"]=budget.receipt();Ok(result)
+        })
     })();
     budget.limits=saved;result
 }

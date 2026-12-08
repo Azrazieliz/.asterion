@@ -204,15 +204,22 @@ fn evidence_groups(q:&Value,partition:&Partition,budget:&mut Budget<'_>)->Result
 }
 
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    request_report(q,cancel,None)
+}
+pub(crate) fn request_standalone(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    request_report(q,cancel,crate::host::WireEffect::evolution(q))
+}
+fn request_report(q:&Value,cancel:&AtomicBool,effect:Option<crate::host::WireEffect>)->Result<Value>{
     let operation=operative::field(q,"operation")?;
     let mut budget=Budget::new(q.get("budget").map(|value|serde_json::from_value::<Limits>(value.clone())).transpose()?.unwrap_or_default(),cancel);
     let request_bytes=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
     if request_bytes>budget.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: independent evaluation request memory".into());}
     budget.limits.memory_bytes-=request_bytes;
     if operation=="allocation"&&!Path::new(operative::field(q,"ledger")?).exists(){return Ok(json!({"found":false,"budget":budget.receipt()}));}
-    let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"),&mut budget)?;
-    let mut result=authority.exclusive(||{
-        let(mut state,parent)=authority.load(&mut budget)?;
+    crate::host::report_completed_operation(q,effect,&mut budget,|budget|{
+        let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"),budget)?;
+        authority.exclusive(||{
+        let(mut state,parent)=authority.load(budget)?;
         match operation{
             "allocation"=>{
                 let id=operative::field(q,"allocation")?;
@@ -226,22 +233,22 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                 let policy:ReleasePolicy=serde_json::from_value(q["policy"].clone())?;validate_release(&policy)?;
                 let policy_value=serde_json::to_value(&policy)?;let policy_digest=operative::digest("release-policy",&policy_value)?;
                 verify_statement(&authority.trust,&authority.namespace,"release-policy",&policy_value,&q["policyProof"])?;
-                let partition:Partition=serde_json::from_value(q["partition"].clone())?;partition.validate_bounded(&mut budget)?;
+                let partition:Partition=serde_json::from_value(q["partition"].clone())?;partition.validate_bounded(budget)?;
                 if partition.evaluator_revision!=policy.evaluator_revision||partition.policy_revision!=policy_digest{return Err("E_EVALUATION: frozen partition policy/evaluator changed".into());}
                 let partition_value=serde_json::to_value(&partition)?;
                 verify_statement(&authority.trust,&authority.namespace,"evidence-partition",&partition_value,&q["partitionProof"])?;
-                let(namespace,candidate,baseline)=target(q,&authority,&mut budget)?;
-                frozen_sources(q,&authority,&policy,&namespace,&mut budget)?;
+                let(namespace,candidate,baseline)=target(q,&authority,budget)?;
+                frozen_sources(q,&authority,&policy,&namespace,budget)?;
                 let scope:BTreeSet<String>=serde_json::from_value(q["scope"].clone())?;
                 if scope.is_empty()||!scope.is_subset(&policy.authorized_scope){return Err("E_PERMISSION: evaluation scope outside frozen release".into());}
                 let id=operative::field(q,"allocation")?.to_owned();
                 if state.allocations.contains_key(&id){return Err("E_EVALUATION: allocation identity already used".into());}
-                let(evidence_ids,independent_groups,keys)=evidence_groups(q,&partition,&mut budget)?;
+                let(evidence_ids,independent_groups,keys)=evidence_groups(q,&partition,budget)?;
                 let(trial,weight)=state.sealed.allocate(&policy.id,&id,keys)?;
                 let allocation=Allocation{id:id.clone(),release:policy.id.clone(),trial,weight,policy,policy_digest,partition_digest:operative::digest("evidence-partition",&partition_value)?,
                     namespace,candidate,baseline,scope,independent_groups,evidence_ids,state:"allocated".into(),batch_digest:None,review_digest:None};
                 let receipt=authority.envelope("sealed-allocation",&serde_json::to_value(&allocation)?)?;
-                state.allocations.insert(id,allocation);authority.store(&mut state,parent,&mut budget)?;
+                state.allocations.insert(id,allocation);authority.store(&mut state,parent,budget)?;
                 // This boundary is granted only to the independent evaluator.
                 // Candidate-facing Evolution views use aggregate `inspect`.
                 Ok(receipt)
@@ -263,35 +270,35 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                 }
                 let batch_digest=operative::digest("evaluation-batch",&body)?;
                 if allocation.batch_digest.as_ref().is_some_and(|digest|digest!=&batch_digest){return Err("E_EVALUATION: consumed allocation cannot accept another adaptive trial".into());}
-                if let Some(review)=&allocation.review_digest{return Ok(json!({"review":authority.retained_envelope(review,"independent-review",&mut budget)?,"reviewDigest":review,"published":false}));}
+                if let Some(review)=&allocation.review_digest{return Ok(json!({"review":authority.retained_envelope(review,"independent-review",budget)?,"reviewDigest":review,"published":false}));}
                 let next_parent=if allocation.state=="allocated"{
                     // Retire before admission. Crash/retry can finish exactly
                     // this signed batch, but never inspect a second candidate.
                     state.sealed.retire(&allocation.id)?;allocation.state="consumed".into();allocation.batch_digest=Some(batch_digest.clone());
-                    authority.record("private-evaluation-batch",&serde_json::to_value(&batch)?,&mut budget)?;
-                    state.allocations.insert(allocation.id.clone(),allocation.clone());Some(authority.store(&mut state,parent,&mut budget)?)
+                    authority.record("private-evaluation-batch",&serde_json::to_value(&batch)?,budget)?;
+                    state.allocations.insert(allocation.id.clone(),allocation.clone());Some(authority.store(&mut state,parent,budget)?)
                 }else{parent};
                 if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: evaluation allocation retired; exact batch can resume".into());}
-                let decision=evolution::admit_bounded(&allocation.policy,&batch,allocation.weight,&allocation.scope,&mut budget,|_|Ok(()))?;
+                let decision=evolution::admit_bounded(&allocation.policy,&batch,allocation.weight,&allocation.scope,budget,|_|Ok(()))?;
                 let review=json!({"namespace":allocation.namespace,"candidate":allocation.candidate,"baseline":allocation.baseline,
                     "scope":allocation.scope,"policyDigest":allocation.policy_digest,"partitionDigest":allocation.partition_digest,
                     "evaluatorRevision":allocation.policy.evaluator_revision,"truthRevision":allocation.policy.truth_revision,
                     "allocation":allocation.id,"trial":allocation.trial,"familyAlphaWeight":allocation.weight,"batchDigest":batch_digest,
                     "decision":decision,"published":false,"retiredToDevelopment":true});
-                let(digest,envelope)=authority.record("independent-review",&review,&mut budget)?;
+                let(digest,envelope)=authority.record("independent-review",&review,budget)?;
                 allocation.review_digest=Some(digest.clone());allocation.state="reviewed".into();state.allocations.insert(allocation.id.clone(),allocation);
-                authority.store(&mut state,next_parent,&mut budget)?;
+                authority.store(&mut state,next_parent,budget)?;
                 Ok(json!({"review":envelope,"reviewDigest":digest,"published":false}))
             }
             "review"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review not complete")?;
-                Ok(json!({"review":authority.retained_envelope(digest,"independent-review",&mut budget)?,"reviewDigest":digest,"published":false}))
+                Ok(json!({"review":authority.retained_envelope(digest,"independent-review",budget)?,"reviewDigest":digest,"published":false}))
             }
             "promotionWitness"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review required")?;
-                let review=authority.retained(digest,"independent-review",&mut budget)?;
+                let review=authority.retained(digest,"independent-review",budget)?;
                 if review["decision"]["status"]!="eligible_for_authorized_atomic_promotion"{return Err("E_EVALUATION: retain previous operational revision".into());}
                 let grant=&q["ownerGrant"];
                 verify_statement(&authority.trust,&allocation.namespace,"evolution-publication-grant",&grant["body"],&grant["proof"])?;
@@ -316,6 +323,10 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
             }
             _=>Err("E_UNSUPPORTED: independent evolution authority operation".into()),
         }
-    })?;
-    budget.output(&result)?;result["budget"]=budget.receipt();Ok(result)
+        })
+    },|result,_|Ok(result)).map(|mut result|{
+        if result["protocol"]!="asterion.host-completion/1"{result["budget"]=budget.receipt();}
+        result
+    })
+
 }

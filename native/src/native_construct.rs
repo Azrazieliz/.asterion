@@ -166,6 +166,12 @@ pub(crate) fn construct_metered(q:&Value,cancel:&AtomicBool,budget:&mut operativ
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
     accounting::run(q,budget,|budget|{let key=accounting::key(q,budget)?;construct_inner(q,cancel,&key,budget)})
 }
+pub(crate) fn construct_standalone_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
+    accounting::run_report(q,budget,Some(crate::host::WireEffect::Construct),|budget|{
+        let key=accounting::key(q,budget)?;construct_inner(q,cancel,&key,budget)
+    })
+}
 /// Existing native sessions already hold their owner's signing capability.
 /// Conversational canonical maintenance must not serialize that secret or
 /// create a temporary private-key file merely to use the same publication CAS.
@@ -494,6 +500,12 @@ pub(crate) fn stage_candidate_metered(q:&Value,cancel:&AtomicBool,budget:&mut op
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
     accounting::run(q,budget,|budget|{let key=accounting::key(q,budget)?;stage_candidate_inner(q,cancel,&key,budget)})
 }
+pub(crate) fn stage_candidate_standalone_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
+    accounting::run_report(q,budget,Some(crate::host::WireEffect::StageCandidate),|budget|{
+        let key=accounting::key(q,budget)?;stage_candidate_inner(q,cancel,&key,budget)
+    })
+}
 pub(crate) fn stage_candidate_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
     accounting::run(q,budget,|budget|stage_candidate_inner(q,cancel,key,budget))
 }
@@ -522,6 +534,9 @@ pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
 }
 pub(crate) fn publish_candidate_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
     accounting::run(q,budget,|budget|publish_candidate_inner(q,cancel,budget))
+}
+pub(crate) fn publish_candidate_standalone_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
+    accounting::run_report(q,budget,Some(crate::host::WireEffect::PublishCandidate),|budget|publish_candidate_inner(q,cancel,budget))
 }
 fn publish_candidate_inner(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
     use std::io::Write;use fs2::FileExt;
@@ -573,6 +588,7 @@ fn publish_candidate_inner(q:&Value,cancel:&AtomicBool,budget:&mut operative::Bu
         }
         _=>return Err("E_CONFLICT: target changed before candidate publication".into()),
     }
+    let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?.object.to_string();
     let mut staged=tempfile::NamedTempFile::new_in(parent)?;let mut hash=Sha256::new();let mut block=[0u8;65536];let mut bytes=0u64;
     let extent=candidate.metadata()?.len();if extent>maximum{return Err("E_RESOURCE_EXHAUSTED: candidate publication bytes".into());}
     while bytes<extent{
@@ -593,7 +609,6 @@ fn publish_candidate_inner(q:&Value,cancel:&AtomicBool,budget:&mut operative::Bu
         if outcome.is_err(){let _=std::fs::remove_file(&temporary);}outcome?;
     }else{staged.persist_noclobber(target)?;operative::durable::sync_directory(parent)?;}
     drop(target_lock);
-    let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?.object.to_string();
     Ok(json!({"path":target,"namespace":namespace.to_string(),"revision":revision.to_string(),"object":object,
         "manifestChunk":reader.commit().manifest_digest.to_string(),"sha256":digest,"bytes":bytes,"published":true,
         "byteIdenticalToReviewedCandidate":true,"empiricalReleaseVerified":false,"review":q["review"]}))

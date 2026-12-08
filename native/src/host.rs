@@ -611,6 +611,41 @@ fn completion_room(output:u64,memory:u64,effect:Option<WireEffect>)->Result<u64>
     }
     Ok(COMPLETION_MEMORY)
 }
+/// Keep the engine's output admission failure from erasing an exact,
+/// returned durable outcome. This reserve exists before any effect and is
+/// isolated from the operation's storage/output budget until it completes.
+pub(crate) fn report_completed_operation<'a,T>(
+    q:&Value,effect:Option<WireEffect>,budget:&mut crate::operative::Budget<'a>,
+    invoke:impl FnOnce(&mut crate::operative::Budget<'a>)->Result<T>,
+    into_value:impl FnOnce(T,&crate::operative::Budget<'a>)->Result<Value>,
+)->Result<Value>{
+    if effect.is_none(){
+        let result=into_value(invoke(budget)?,budget)?;
+        budget.output(&result)?;return Ok(result);
+    }
+    let output=budget.limits.output_bytes;let memory=budget.limits.memory_bytes;
+    let available_output=output.checked_sub(budget.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: operation result output")?;
+    let room=completion_room(available_output,memory,effect)?;
+    budget.charge(128,0)?;
+    budget.limits.output_bytes=output-COMPLETION_WIRE;
+    let outcome=budget.with_memory_cap(memory-room,invoke);
+    budget.limits.output_bytes=output;
+    let result=into_value(outcome?,budget)?;
+    match budget.output(&result){
+        Ok(())=>Ok(result),
+        Err(error)=>{
+            let Some(compact)=effect.and_then(|effect|compact_completed(effect,q,&result)) else{return Err(error);};
+            // New promotion is cancelled, but this exact completion was
+            // already returned by the invoked engine. The prior reservation
+            // covers its bounded canonical reporting work and retained Value.
+            let (_,extent)=crate::native_program::canonical_extent(&compact,COMPLETION_MEMORY,0)?;
+            if extent>COMPLETION_WIRE{return Err("E_INTEGRITY: compact operation receipt exceeds reserved extent".into());}
+            budget.output_bytes=budget.output_bytes.checked_add(extent).filter(|n|*n<=output)
+                .ok_or("E_INTEGRITY: operation consumed reserved completion output")?;
+            Ok(compact)
+        }
+    }
+}
 fn completed_wire(q:&Value,result:&Value,effect:Option<WireEffect>,output_workspace:u64,output:u64,
     cancel:&AtomicBool,mut reserve:Vec<u8>)->Result<Vec<u8>>{
     let normal=(||->Result<Vec<u8>>{
@@ -684,15 +719,15 @@ unsafe fn standalone_bytes<'a>(data:*const u8,len:usize)->Result<&'a[u8]>{
 /// import or an operation available through a foreign native clip.
 #[no_mangle]
 pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::Construct),|q,cancel,b|crate::native_construct::construct_metered(q,cancel,b)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::Construct),|q,cancel,b|crate::native_construct::construct_standalone_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_metered(q,cancel,b)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::PublishCandidate),|q,cancel,b|crate::native_construct::publish_candidate_metered(q,cancel,b)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::PublishCandidate),|q,cancel,b|crate::native_construct::publish_candidate_standalone_metered(q,cancel,b)))
 }
 /// A host-authorized publication journal is separate from all file mechanisms.
 #[no_mangle]
@@ -705,13 +740,13 @@ pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::evolution,|q,cancel,b|run_standalone(q,cancel,b,crate::native_evolution::request)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::evolution,|q,cancel,b|run_standalone(q,cancel,b,crate::native_evolution::request_standalone)))
 }
 /// Durable task control is a host capability. A task's file-owned stages run
 /// only through an explicitly authorized live session, never this entry point.
 #[no_mangle]
 pub unsafe extern "C" fn ast_task(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::task,|q,cancel,b|run_standalone(q,cancel,b,crate::native_tasks::request)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::task,|q,cancel,b|run_standalone(q,cancel,b,crate::native_tasks::request_standalone)))
 }
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {
@@ -843,6 +878,27 @@ mod deferred_control_admission_tests{
         let mut slot=Vec::new();slot.try_reserve_exact(COMPLETION_WIRE as usize)?;
         assert!(completed_wire(&q,&json!({"published":false}),Some(PublishCandidate),1<<20,COMPLETION_WIRE,&AtomicBool::new(true),slot).is_err());
         assert!(completion_room(COMPLETION_WIRE-1,COMPLETION_MEMORY,Some(PublishCandidate)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn completed_effect_survives_engine_output_revocation_without_refunding_spend()->Result<()>{
+        use WireEffect::PublishCandidate;
+        let cancel=AtomicBool::new(false);
+        let mut limits=crate::operative::Limits::default();limits.output_bytes=COMPLETION_WIRE+800;
+        let mut budget=crate::operative::Budget::new(limits,&cancel);
+        let complete=report_completed_operation(&json!({}),Some(PublishCandidate),&mut budget,|b|{
+            assert_eq!(b.limits.output_bytes,800);
+            b.charge(7,13)?;b.output_bytes=800;
+            cancel.store(true,Ordering::Release);
+            Ok(json!({"published":true,"byteIdenticalToReviewedCandidate":true,
+                "namespace":"actual-owner","revision":"a".repeat(64),"manifestChunk":"b".repeat(64),"sha256":"c".repeat(64),
+                "review":{"detail":"y".repeat(5000)}}))
+        },|result,_|Ok(result))?;
+        assert_eq!(complete["durable"],"publication");
+        assert_eq!(complete["revision"],"a".repeat(64));
+        assert_eq!(budget.read_bytes,13);assert_eq!(budget.work,135);
+        assert!(budget.output_bytes>800);assert!(budget.output_bytes<=COMPLETION_WIRE+800);
         Ok(())
     }
 
