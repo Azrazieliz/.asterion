@@ -179,17 +179,17 @@ mod future_directional_shadow_source{
         let mesh=json!({"components":[receiver,cover("edge",1.,true)],"materials":[{"id":"body"},{"id":"opaque"}]});
         let asset=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
         let lamp=view(8.,8,false);
-        let mut shadow=Shadow::new(&asset.asset,&lamp,lamp.lighting.shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
+        let mut shadow=Shadow::new(&asset.asset,&lamp,lamp.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
         let mixed=shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
         assert!(mixed>0.&&mixed<1.);
         let mesh=json!({"components":[receiver,cover("one",1.,false),cover("two",2.,false)],
             "materials":[{"id":"body"},{"id":"translucent","base_color":[1.,1.,1.,0.5],"gltf":{"alphaMode":"BLEND"}}]});
         let asset=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
         let lamp=view(0.,1,true);
-        let mut shadow=Shadow::new(&asset.asset,&lamp,lamp.lighting.shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
+        let mut shadow=Shadow::new(&asset.asset,&lamp,lamp.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
         assert_eq!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),0.25);
         let unsupported=view(0.,1,false);
-        assert!(Shadow::new(&asset.asset,&unsupported,unsupported.lighting.shadow.unwrap(),1<<25,&mut work,1<<29,&c).is_err());
+        assert!(Shadow::new(&asset.asset,&unsupported,unsupported.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).is_err());
     }
 
     #[test]
@@ -204,15 +204,17 @@ mod future_directional_shadow_source{
             "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
             "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":1,
                 "maximumIntersectionsPerRay":4,"surfaceBiasMetres":0.00001}}})).unwrap();
+        let retained=NativeView::from_value(&view.value()).unwrap();
+        assert_eq!(retained.directional_shadow.unwrap().value(),view.directional_shadow.unwrap().value());
         let budget=RenderBudget::default();
         let mut work=0;
         let asset=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
-        let mut shadow=Shadow::new(&asset.asset,&view,view.lighting.shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
+        let mut shadow=Shadow::new(&asset.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
         assert_eq!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),0.);
         assert!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).is_err());
         mesh["materials"][1]["base_color"][3]=json!(0.);
         let open=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
-        let mut shadow=Shadow::new(&open.asset,&view,view.lighting.shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
+        let mut shadow=Shadow::new(&open.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
         assert_eq!(shadow.visibility(&open.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),1.);
     }
 }

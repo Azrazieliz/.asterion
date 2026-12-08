@@ -2768,3 +2768,9 @@ post-impact boundary. Source fixtures exercise a true cubic path, altered
 acceleration, a force-driven impact, retained restitution and absent
 event authority. General state-dependent and non-polynomial impacts
 remain unresolved. No builds or tests run.
+
+Native directional shadow settings are retained as viewport state without
+changing the existing public direct-light value structure. Alternate
+topology/UV inspection does not run the production shadow solver; the
+authored source configuration is preserved when returning to surface view.
+A future source fixture checks retained view serialization round-trip.
