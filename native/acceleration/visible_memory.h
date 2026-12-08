@@ -5,6 +5,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <limits>
+#include <new>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -14,9 +17,14 @@ namespace ast {
 // cross-thread lifetime even when a caller abandons publication. Driver-
 // internal allocations remain opaque and are not represented by this counter.
 struct VisibleDispatch;
+using AcquireBytes = int(*)(void*,uint64_t);
+using ReleaseBytes = void(*)(void*,uint64_t);
 struct VisibleState {
     std::mutex mutex;
     uint64_t bytes=0;
+    void* owner=nullptr;
+    AcquireBytes acquire=nullptr;
+    ReleaseBytes release=nullptr;
     std::array<VisibleDispatch*,64> active{};
 };
 inline VisibleState& visible_state(){
@@ -24,6 +32,13 @@ inline VisibleState& visible_state(){
     // requesting thread has exited. The counter outlives thread-local caches.
     static VisibleState* state=new VisibleState();
     return *state;
+}
+inline bool bind_visible_process(void* owner,AcquireBytes acquire,ReleaseBytes release){
+    if(!owner||!acquire||!release)return false;
+    auto& state=visible_state();std::lock_guard<std::mutex> lock(state.mutex);
+    // Never adopt existing allocations or an already admitted unmetered call.
+    if(state.owner||state.bytes||std::any_of(state.active.begin(),state.active.end(),[](auto p){return p!=nullptr;}))return false;
+    state.owner=owner;state.acquire=acquire;state.release=release;return true;
 }
 struct VisibleDispatch {
     uint64_t ceiling=0,peak=0;
@@ -51,6 +66,7 @@ inline bool reserve_visible(uint64_t bytes,uint64_t maximum){
     auto& state=visible_state();std::lock_guard<std::mutex> lock(state.mutex);
     for(const auto* call:state.active)if(call)maximum=std::min(maximum,call->ceiling);
     if(bytes>maximum||state.bytes>maximum-bytes)return false;
+    if(bytes&&state.acquire&&!state.acquire(state.owner,bytes))return false;
     state.bytes+=bytes;
     for(auto* call:state.active)if(call)call->peak=std::max(call->peak,state.bytes);
     return true;
@@ -59,7 +75,41 @@ inline void release_visible(uint64_t bytes){
     if(bytes==0)return;
     auto& state=visible_state();std::lock_guard<std::mutex> lock(state.mutex);
     // Do not lower the counter on an impossible underflow.
-    if(bytes<=state.bytes)state.bytes-=bytes;
+    if(bytes<=state.bytes){state.bytes-=bytes;if(state.release)state.release(state.owner,bytes);}
+}
+// Vulkan's host allocation callback supplies the actual byte extent and
+// alignment. Account the backing allocation including header and alignment
+// padding. Failed reallocations leave the old live bytes and contents intact.
+struct HostBlock{void* raw;size_t extent;size_t payload;};
+inline void* allocate_host_block(size_t size,size_t alignment){
+    if(!size||!alignment||(alignment&(alignment-1)))return nullptr;
+    alignment=std::max(alignment,alignof(HostBlock));
+    constexpr auto max=std::numeric_limits<size_t>::max();
+    if(alignment-1>max-sizeof(HostBlock)||size>max-sizeof(HostBlock)-(alignment-1))return nullptr;
+    const auto extent=size+sizeof(HostBlock)+(alignment-1);
+    if(!reserve_visible(extent,UINT64_MAX))return nullptr;
+    void* raw=std::malloc(extent);
+    if(!raw){release_visible(extent);return nullptr;}
+    auto* out=static_cast<uint8_t*>(raw)+sizeof(HostBlock);
+    auto space=extent-sizeof(HostBlock);void* aligned=out;
+    if(!std::align(alignment,size,aligned,space)){std::free(raw);release_visible(extent);return nullptr;}
+    new(static_cast<uint8_t*>(aligned)-sizeof(HostBlock)) HostBlock{raw,extent,size};
+    return aligned;
+}
+inline HostBlock* host_block(void* pointer){
+    return reinterpret_cast<HostBlock*>(static_cast<uint8_t*>(pointer)-sizeof(HostBlock));
+}
+inline void free_host_block(void* pointer){
+    if(!pointer)return;
+    const auto previous=*host_block(pointer);
+    std::free(previous.raw);release_visible(previous.extent);
+}
+inline void* reallocate_host_block(void* pointer,size_t size,size_t alignment){
+    if(!pointer)return allocate_host_block(size,alignment);
+    if(!size){free_host_block(pointer);return nullptr;}
+    auto* next=allocate_host_block(size,alignment);
+    if(next){std::memcpy(next,pointer,std::min(size,host_block(pointer)->payload));free_host_block(pointer);}
+    return next;
 }
 class VisibleAllocation {
     uint64_t held=0;

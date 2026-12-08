@@ -3,6 +3,15 @@
 #include "visible_memory.h"
 #include <cassert>
 
+struct ProcessFixture { uint64_t held=0;uint64_t maximum=512; };
+static int claim(void* raw,uint64_t bytes){
+    auto& p=*static_cast<ProcessFixture*>(raw);
+    if(bytes>p.maximum-p.held)return 0;
+    p.held+=bytes;return 1;
+}
+static void release(void* raw,uint64_t bytes){
+    auto& p=*static_cast<ProcessFixture*>(raw);assert(bytes<=p.held);p.held-=bytes;
+}
 int main(){
     ast::VisibleAllocation cached;
     assert(cached.reserve(30,100));
@@ -17,6 +26,7 @@ int main(){
     assert(low_receipt.allocated_bytes==70 && high_receipt.allocated_bytes==70);
     cached.reset();
 
+    {
     // Simulate cancellation: result was withheld, but the callback retains
     // real client memory independently of the cache and synchronous call.
     auto in_flight=std::make_shared<ast::VisibleAllocation>();
@@ -33,4 +43,34 @@ int main(){
     ast::VisibleAllocation output;
     assert(!output.reserve(7,70));
     cache.clear();assert(output.reserve(7,70));
+    }
+    static ProcessFixture p;
+    {
+        ast::VisibleAllocation already;
+        assert(already.reserve(8,512));
+        assert(!ast::bind_visible_process(&p,claim,release));
+    }
+    assert(ast::bind_visible_process(&p,claim,release));
+    {
+        AstReceiptV1 receipt{};
+        ast::VisibleDispatch dispatch(&receipt);
+        assert(dispatch.enter(512));
+        auto* allocation=static_cast<uint8_t*>(ast::allocate_host_block(32,64));
+        assert(allocation && reinterpret_cast<uintptr_t>(allocation)%64==0);
+        std::memset(allocation,0x71,32);
+        const auto first=p.held;
+        assert(first>=32+sizeof(ast::HostBlock));
+        assert(!ast::reallocate_host_block(allocation,512,64));
+        assert(p.held==first && allocation[31]==0x71);
+        auto* expanded=static_cast<uint8_t*>(ast::reallocate_host_block(allocation,80,64));
+        assert(expanded && expanded[31]==0x71);
+        assert(p.held>first);
+        // A separate live host session occupies the same process grant.
+        const auto next=p.held;
+        assert(claim(&p,p.maximum-next));
+        assert(!ast::allocate_host_block(1,1));
+        release(&p,p.maximum-next);
+        assert(!ast::reallocate_host_block(expanded,0,64));
+        assert(p.held==0);
+    }
 }

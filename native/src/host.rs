@@ -55,6 +55,25 @@ fn get(id: u64) -> Result<Arc<Host>> {
 }
 const PROCESS_CONTROL_BYTES:u64=4096;
 struct ProcessCapacity{maximum:u64,held:AtomicU64}
+impl ProcessCapacity{
+    fn claim(&self,bytes:u64)->bool{
+        self.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|
+            held.checked_add(bytes).filter(|sum|*sum<=self.maximum)).is_ok()
+    }
+    fn release(&self,bytes:u64){
+        // Callbacks must not unwind across FFI; impossible underflow is fail
+        // closed rather than reopening an accidentally overdrawn allowance.
+        let _=self.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|held.checked_sub(bytes));
+    }
+}
+#[cfg(target_os="android")]
+unsafe extern "C" fn reserve_driver_memory(state:*mut c_void,bytes:u64)->std::ffi::c_int{
+    i32::from((&*state.cast::<ProcessCapacity>()).claim(bytes))
+}
+#[cfg(target_os="android")]
+unsafe extern "C" fn release_driver_memory(state:*mut c_void,bytes:u64){
+    (&*state.cast::<ProcessCapacity>()).release(bytes);
+}
 struct ProcessReservation{capacity:Arc<ProcessCapacity>,bytes:u64}
 impl ProcessReservation{
     fn begin(capacity:Arc<ProcessCapacity>,maximum:u64)->Result<Self>{
@@ -68,15 +87,15 @@ impl ProcessReservation{
     fn resize(&mut self,bytes:u64)->Result<()>{
         if bytes>self.bytes{
             let additional=bytes-self.bytes;
-            self.capacity.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|
-                held.checked_add(additional).filter(|sum|*sum<=self.capacity.maximum))
-                .map_err(|_|"E_RESOURCE_EXHAUSTED: aggregate native host handle memory")?;
-        }else{self.capacity.held.fetch_sub(self.bytes-bytes,Ordering::AcqRel);}
+            if !self.capacity.claim(additional){
+                return Err("E_RESOURCE_EXHAUSTED: aggregate native host handle memory".into());
+            }
+        }else{self.capacity.release(self.bytes-bytes);}
         self.bytes=bytes;Ok(())
     }
 }
 impl Drop for ProcessReservation{
-    fn drop(&mut self){self.capacity.held.fetch_sub(self.bytes,Ordering::AcqRel);}
+    fn drop(&mut self){self.capacity.release(self.bytes);}
 }
 #[derive(Default)]
 struct ProcessGate{capacity:Option<Arc<ProcessCapacity>>,started:bool}
@@ -96,7 +115,19 @@ impl ProcessGate{
 static PROCESS_GATE:OnceLock<Mutex<ProcessGate>>=OnceLock::new();
 fn process_gate()->&'static Mutex<ProcessGate>{PROCESS_GATE.get_or_init(Default::default)}
 pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
-    process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.configure(maximum)
+    let mut gate=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?;
+    // Stage without publishing: after successful driver attachment there
+    // are no fallible steps. The static process gate then owns this pointer
+    // for the lifetime of every driver object or asynchronous callback.
+    let mut pending=ProcessGate{capacity:gate.capacity.clone(),started:gate.started};
+    pending.configure(maximum)?;
+    #[cfg(target_os="android")]
+    if let Some(capacity)=&pending.capacity{
+        crate::native_acceleration::bind_process_memory(
+            Arc::as_ptr(capacity) as *mut c_void,reserve_driver_memory,release_driver_memory)?;
+    }
+    *gate=pending;
+    Ok(())
 }
 pub(crate) fn admit_independent_rust_open()->Result<()>{
     process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start_independent_rust_open()

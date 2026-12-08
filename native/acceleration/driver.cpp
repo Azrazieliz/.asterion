@@ -28,7 +28,7 @@ namespace ast {
 using Clock=std::chrono::steady_clock;
 uint64_t nanos(){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();}
 struct Failure:std::runtime_error{int status;Failure(int s,const char*m):runtime_error(m),status(s){}};
-static void vkcheck(VkResult r,const char*where){if(r!=VK_SUCCESS)throw Failure(r==VK_ERROR_DEVICE_LOST?AST_DEVICE_LOST:AST_UNAVAILABLE,where);}
+static void vkcheck(VkResult r,const char*where){if(r!=VK_SUCCESS)throw Failure(r==VK_ERROR_DEVICE_LOST?AST_DEVICE_LOST:(r==VK_ERROR_OUT_OF_HOST_MEMORY||r==VK_ERROR_OUT_OF_DEVICE_MEMORY?AST_LIMIT:AST_UNAVAILABLE),where);}
 std::atomic<uint32_t> thermal{UINT32_MAX};
 // API 30 thermal functions are dynamically resolved so this SDK still loads
 // on older compatible hosts; unavailable observation is kept distinct.
@@ -58,6 +58,14 @@ static uint64_t available_memory(){struct sysinfo info{};if(sysinfo(&info)!=0)re
 
 static void cancelled(const AstDispatchV1&r){if(r.cancelled&&r.cancelled(r.cancellation))throw Failure(AST_CANCELLED,"cancelled before result promotion");if(hot(thermal_status(),4))throw Failure(AST_THERMAL,"Android reports critical thermal pressure; checkpoint required");}
 static uint64_t checked_add(uint64_t a,uint64_t b){if(a>UINT64_MAX-b)throw Failure(AST_LIMIT,"native allocation overflow");return a+b;}
+static VKAPI_ATTR void* VKAPI_CALL allocate_vulkan(void*,size_t bytes,size_t alignment,VkSystemAllocationScope){
+    return allocate_host_block(bytes,alignment);
+}
+static VKAPI_ATTR void* VKAPI_CALL reallocate_vulkan(void*,void* old,size_t bytes,size_t alignment,VkSystemAllocationScope){
+    return reallocate_host_block(old,bytes,alignment);
+}
+static VKAPI_ATTR void VKAPI_CALL free_vulkan(void*,void* memory){free_host_block(memory);}
+static const VkAllocationCallbacks host_allocator{nullptr,allocate_vulkan,reallocate_vulkan,free_vulkan,nullptr,nullptr};
 struct Buffer {VkBuffer handle=VK_NULL_HANDLE;VkDeviceMemory memory=VK_NULL_HANDLE;void*mapped=nullptr;VkDeviceSize size=0,allocation=0;bool coherent=false,initialized=false;};
 class Vulkan {
     VkInstance instance=VK_NULL_HANDLE;VkPhysicalDevice physical=VK_NULL_HANDLE;VkDevice device=VK_NULL_HANDLE;
@@ -66,8 +74,8 @@ class Vulkan {
     VkPipelineCache cache=VK_NULL_HANDLE;VkPipeline pipeline=VK_NULL_HANDLE;VkDescriptorPool descriptor_pool=VK_NULL_HANDLE;VkDescriptorSet descriptors=VK_NULL_HANDLE;
     VkCommandPool command_pool=VK_NULL_HANDLE;VkCommandBuffer commands=VK_NULL_HANDLE;VkFence fence=VK_NULL_HANDLE;std::array<Buffer,8> buffers{};
     bool busy=false;ImportedCache imported;
-    void destroy(Buffer&b){if(!device)return;if(b.mapped)vkUnmapMemory(device,b.memory);if(b.handle)vkDestroyBuffer(device,b.handle,nullptr);if(b.memory)vkFreeMemory(device,b.memory,nullptr);release_visible(b.allocation);b=Buffer{};}
-    void reset(){if(device){if(busy)vkDeviceWaitIdle(device);for(auto&b:buffers)destroy(b);if(fence)vkDestroyFence(device,fence,nullptr);if(command_pool)vkDestroyCommandPool(device,command_pool,nullptr);if(descriptor_pool)vkDestroyDescriptorPool(device,descriptor_pool,nullptr);if(pipeline)vkDestroyPipeline(device,pipeline,nullptr);if(cache)vkDestroyPipelineCache(device,cache,nullptr);if(shader)vkDestroyShaderModule(device,shader,nullptr);if(pipeline_layout)vkDestroyPipelineLayout(device,pipeline_layout,nullptr);if(layout)vkDestroyDescriptorSetLayout(device,layout,nullptr);vkDestroyDevice(device,nullptr);}if(instance)vkDestroyInstance(instance,nullptr);
+    void destroy(Buffer&b){if(!device)return;if(b.mapped)vkUnmapMemory(device,b.memory);if(b.handle)vkDestroyBuffer(device,b.handle,&host_allocator);if(b.memory)vkFreeMemory(device,b.memory,&host_allocator);release_visible(b.allocation);b=Buffer{};}
+    void reset(){if(device){if(busy)vkDeviceWaitIdle(device);for(auto&b:buffers)destroy(b);if(fence)vkDestroyFence(device,fence,&host_allocator);if(command_pool)vkDestroyCommandPool(device,command_pool,&host_allocator);if(descriptor_pool)vkDestroyDescriptorPool(device,descriptor_pool,&host_allocator);if(pipeline)vkDestroyPipeline(device,pipeline,&host_allocator);if(cache)vkDestroyPipelineCache(device,cache,&host_allocator);if(shader)vkDestroyShaderModule(device,shader,&host_allocator);if(pipeline_layout)vkDestroyPipelineLayout(device,pipeline_layout,&host_allocator);if(layout)vkDestroyDescriptorSetLayout(device,layout,&host_allocator);vkDestroyDevice(device,&host_allocator);}if(instance)vkDestroyInstance(instance,&host_allocator);
         instance=VK_NULL_HANDLE;physical=VK_NULL_HANDLE;device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;layout=VK_NULL_HANDLE;pipeline_layout=VK_NULL_HANDLE;shader=VK_NULL_HANDLE;cache=VK_NULL_HANDLE;pipeline=VK_NULL_HANDLE;descriptor_pool=VK_NULL_HANDLE;descriptors=VK_NULL_HANDLE;command_pool=VK_NULL_HANDLE;commands=VK_NULL_HANDLE;fence=VK_NULL_HANDLE;busy=false;}
     uint64_t allocated()const{uint64_t n=0;for(auto&b:buffers)n=checked_add(n,b.allocation);return n;}
     void allocation(Buffer&b,VkDeviceSize bytes,uint64_t maximum){
@@ -76,7 +84,7 @@ class Vulkan {
         if(b.handle&&b.memory&&b.mapped&&b.size>=bytes&&allocated()<=maximum)return;destroy(b);
         try{
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};info.size=bytes;info.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
-        vkcheck(vkCreateBuffer(device,&info,nullptr,&b.handle),"vkCreateBuffer");VkMemoryRequirements need{};vkGetBufferMemoryRequirements(device,b.handle,&need);
+        vkcheck(vkCreateBuffer(device,&info,&host_allocator,&b.handle),"vkCreateBuffer");VkMemoryRequirements need{};vkGetBufferMemoryRequirements(device,b.handle,&need);
         if(checked_add(allocated(),need.size)>maximum)throw Failure(AST_LIMIT,"Vulkan persistent buffer residency exceeds invocation grant");
         uint32_t type=UINT32_MAX;for(uint32_t i=0;i<memories.memoryTypeCount;++i){auto flags=memories.memoryTypes[i].propertyFlags;
             if((need.memoryTypeBits&(1u<<i))&&(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)){if(type==UINT32_MAX)type=i;if(flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT){type=i;break;}}}
@@ -84,7 +92,7 @@ class Vulkan {
         VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};alloc.allocationSize=need.size;alloc.memoryTypeIndex=type;
         if(!reserve_visible(need.size,maximum))throw Failure(AST_LIMIT,"combined visible Vulkan/HTP/cache residency exceeds active grant");
         b.allocation=need.size;
-        VkDeviceMemory memory=VK_NULL_HANDLE;vkcheck(vkAllocateMemory(device,&alloc,nullptr,&memory),"vkAllocateMemory");
+        VkDeviceMemory memory=VK_NULL_HANDLE;vkcheck(vkAllocateMemory(device,&alloc,&host_allocator,&memory),"vkAllocateMemory");
         b.memory=memory;b.size=bytes;
         vkcheck(vkBindBufferMemory(device,b.handle,b.memory,0),"vkBindBufferMemory");vkcheck(vkMapMemory(device,b.memory,0,VK_WHOLE_SIZE,0,&b.mapped),"vkMapMemory");
         b.coherent=(memories.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
@@ -98,7 +106,7 @@ class Vulkan {
         if(device)return;
         try{
         VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};application.pApplicationName="Asterion generic numerical runtime";application.apiVersion=VK_API_VERSION_1_1;
-        VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};create.pApplicationInfo=&application;vkcheck(vkCreateInstance(&create,nullptr,&instance),"vkCreateInstance");
+        VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};create.pApplicationInfo=&application;vkcheck(vkCreateInstance(&create,&host_allocator,&instance),"vkCreateInstance");
         uint32_t count=0;vkcheck(vkEnumeratePhysicalDevices(instance,&count,nullptr),"vkEnumeratePhysicalDevices");if(!count)throw Failure(AST_UNAVAILABLE,"no Vulkan device");
         VisibleAllocation inventory;
         if(!inventory.reserve(uint64_t(count)*sizeof(VkPhysicalDevice),ceiling))throw Failure(AST_LIMIT,"Vulkan physical device inventory");
@@ -116,23 +124,23 @@ class Vulkan {
         if(!physical)throw Failure(AST_UNAVAILABLE,"no hardware Vulkan compute queue");vkGetPhysicalDeviceMemoryProperties(physical,&memories);
         float priority=1;VkDeviceQueueCreateInfo queues{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};queues.queueFamilyIndex=family;queues.queueCount=1;queues.pQueuePriorities=&priority;
         VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&queues;
-        vkcheck(vkCreateDevice(physical,&dc,nullptr,&device),"vkCreateDevice");vkGetDeviceQueue(device,family,0,&queue);
+        vkcheck(vkCreateDevice(physical,&dc,&host_allocator,&device),"vkCreateDevice");vkGetDeviceQueue(device,family,0,&queue);
         std::array<VkDescriptorSetLayoutBinding,8> bindings{};for(uint32_t i=0;i<8;++i){bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;bindings[i].descriptorCount=1;bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;}
-        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=8;dl.pBindings=bindings.data();vkcheck(vkCreateDescriptorSetLayout(device,&dl,nullptr,&layout),"vkCreateDescriptorSetLayout");
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=8;dl.pBindings=bindings.data();vkcheck(vkCreateDescriptorSetLayout(device,&dl,&host_allocator,&layout),"vkCreateDescriptorSetLayout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,8};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&layout;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&range;
-        vkcheck(vkCreatePipelineLayout(device,&pl,nullptr,&pipeline_layout),"vkCreatePipelineLayout");
-        VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};sm.codeSize=sizeof(asterion_tensor_spv);sm.pCode=asterion_tensor_spv;vkcheck(vkCreateShaderModule(device,&sm,nullptr,&shader),"vkCreateShaderModule");
+        vkcheck(vkCreatePipelineLayout(device,&pl,&host_allocator,&pipeline_layout),"vkCreatePipelineLayout");
+        VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};sm.codeSize=sizeof(asterion_tensor_spv);sm.pCode=asterion_tensor_spv;vkcheck(vkCreateShaderModule(device,&sm,&host_allocator,&shader),"vkCreateShaderModule");
         VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         // A bounded binary is reused only for this exact driver/device cache UUID.
         if(imported.size()>=32){uint32_t header[4];std::memcpy(header,imported.data(),16);if(header[0]>=32&&header[1]==VK_PIPELINE_CACHE_HEADER_VERSION_ONE&&header[2]==props.vendorID&&header[3]==props.deviceID&&std::memcmp(imported.data()+16,props.pipelineCacheUUID,VK_UUID_SIZE)==0){pc.initialDataSize=imported.size();pc.pInitialData=imported.data();}}
-        vkcheck(vkCreatePipelineCache(device,&pc,nullptr,&cache),"vkCreatePipelineCache");imported.clear();
+        vkcheck(vkCreatePipelineCache(device,&pc,&host_allocator,&cache),"vkCreatePipelineCache");imported.clear();
         VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=shader;cp.stage.pName="main";cp.layout=pipeline_layout;
-        vkcheck(vkCreateComputePipelines(device,cache,1,&cp,nullptr,&pipeline),"vkCreateComputePipelines");
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,8};VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pool.maxSets=1;pool.poolSizeCount=1;pool.pPoolSizes=&size;vkcheck(vkCreateDescriptorPool(device,&pool,nullptr,&descriptor_pool),"vkCreateDescriptorPool");
+        vkcheck(vkCreateComputePipelines(device,cache,1,&cp,&host_allocator,&pipeline),"vkCreateComputePipelines");
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,8};VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pool.maxSets=1;pool.poolSizeCount=1;pool.pPoolSizes=&size;vkcheck(vkCreateDescriptorPool(device,&pool,&host_allocator,&descriptor_pool),"vkCreateDescriptorPool");
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};da.descriptorPool=descriptor_pool;da.descriptorSetCount=1;da.pSetLayouts=&layout;vkcheck(vkAllocateDescriptorSets(device,&da,&descriptors),"vkAllocateDescriptorSets");
-        VkCommandPoolCreateInfo cmd{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};cmd.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;cmd.queueFamilyIndex=family;vkcheck(vkCreateCommandPool(device,&cmd,nullptr,&command_pool),"vkCreateCommandPool");
+        VkCommandPoolCreateInfo cmd{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};cmd.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;cmd.queueFamilyIndex=family;vkcheck(vkCreateCommandPool(device,&cmd,&host_allocator,&command_pool),"vkCreateCommandPool");
         VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=command_pool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;vkcheck(vkAllocateCommandBuffers(device,&ca,&commands),"vkAllocateCommandBuffers");
-        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};vkcheck(vkCreateFence(device,&fi,nullptr,&fence),"vkCreateFence");
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};vkcheck(vkCreateFence(device,&fi,&host_allocator,&fence),"vkCreateFence");
         }catch(...){reset();throw;}
     }
 public:
@@ -238,4 +246,8 @@ extern "C" int asterion_accel_library_path_v1(const char*path){if(!path||path[0]
     // Android Context supplies this directory before first HTP use. It contains
     // only the SDK libraries packaged by the host; no arbitrary search path.
     return setenv("ADSP_LIBRARY_PATH",path,1)==0?AST_OK:AST_UNAVAILABLE;
+}
+
+extern "C" int asterion_accel_bind_process_memory_v1(void* owner,AstAcquireBytesFn acquire,AstReleaseBytesFn release){
+    try{return ast::bind_visible_process(owner,acquire,release)?AST_OK:AST_INVALID;}catch(...){return AST_UNAVAILABLE;}
 }

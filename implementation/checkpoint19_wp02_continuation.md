@@ -197,3 +197,7 @@ ASRC-010 is not marked closed. The C/JNI entry can take a trusted process grant 
 ### Typed Rust opens share configured process admission
 
 The public typed host registry now spends the same explicitly configured process grant before native opening. Direct independent Rust NativeSession construction cannot bypass that configured grant; nested internal views still use the parent's existing meter. The source fixture covers the configured/independent gate without choosing an arbitrary default or changing unconfigured legacy compatibility. Configuring the process grant is a trusted host decision before first open. No verification or product execution ran.
+
+### Accelerator heap callbacks and retained process ownership
+
+The Android Vulkan instance and every created child use the same admitted allocation/reallocation/free callbacks with exact backing extents, including alignment and temporary overlap during growth. Explicit Vulkan buffers, HTP shared client buffers, callback-retained graphs and imported cache bytes now debit the configured Rust process ceiling as well as dispatch workspace. Registration refuses pre-existing accelerator allocations rather than adopting an unaccounted state. Driver/kernel memory that does not use these callbacks is not described as measured. The deferred fixture exercises denied growth, lifetime releases and aggregate contention, without running a driver or test.

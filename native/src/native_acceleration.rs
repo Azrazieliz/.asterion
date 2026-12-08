@@ -72,7 +72,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-QNN-client-imported-cache","qnnParameterAcquisition":false,"referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false})}
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":false,"referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false})}
     fn record(&mut self,op:&str,stage:&str,r:&Receipt,reference_ns:u64,comparison:Option<(f64,f64,bool)>){
         let key=format!("{op}/{stage}/{}/{}/{}",backend(r.backend),precision(r.precision),r.status);let value=self.observed.entry(key).or_default();
         value.calls=value.calls.saturating_add(1);value.work=value.work.saturating_add(r.submitted_work);value.prepare_ns=value.prepare_ns.saturating_add(r.prepare_ns);
@@ -103,11 +103,21 @@ impl Default for Receipt{fn default()->Self{Self{abi:1,backend:0,precision:1,sta
 #[cfg(target_os="android")]
 #[link(name="asterion_accel")]
 extern "C" {fn asterion_accel_dispatch_v1(request:*const Request,receipt:*mut Receipt)->c_int;
+    fn asterion_accel_bind_process_memory_v1(owner:*mut c_void,
+        acquire:unsafe extern "C" fn(*mut c_void,u64)->c_int,release:unsafe extern "C" fn(*mut c_void,u64))->c_int;
     fn asterion_accel_host_receipt_v1(receipt:*mut Receipt)->c_int;fn asterion_accel_thermal_status_v1()->u32;
     fn asterion_accel_library_path_v1(path:*const c_char)->c_int;
     fn asterion_accel_thermal_v1(status:u32);fn asterion_accel_trim_v1();
     fn asterion_accel_cache_read_v1(backend:u32,bytes:*mut c_void,capacity:u64,written:*mut u64)->c_int;
     fn asterion_accel_cache_write_v1(backend:u32,bytes:*const c_void,length:u64)->c_int;}
+#[cfg(target_os="android")]
+pub(crate) fn bind_process_memory(owner:*mut c_void,
+    acquire:unsafe extern "C" fn(*mut c_void,u64)->c_int,release:unsafe extern "C" fn(*mut c_void,u64))->Result<()>{
+    if unsafe{asterion_accel_bind_process_memory_v1(owner,acquire,release)}!=0{
+        return Err("E_CONFLICT: configure process memory before any live accelerator dispatch or cache allocation".into());
+    }
+    Ok(())
+}
 extern "C" fn cancelled(raw:*mut c_void)->c_int{if raw.is_null(){return 1;} // Raw capability lives through the synchronous driver call only.
     unsafe{(&*(raw as *const AtomicBool)).load(Ordering::Relaxed)as c_int}}
 fn raw_tensor(t:&Tensor)->Result<RawTensor>{let mut raw=RawTensor::default();raw.data=t.values.as_ptr();raw.count=u64::try_from(t.values.len())?;raw.rank=u32::try_from(t.shape.len())?;

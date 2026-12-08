@@ -50,6 +50,11 @@ typedef struct {
     char backend_build[256];
     char hardware_identity[512];
 } AstReceiptV1;
+/* Trusted host only. The owner and atomic, non-reentrant callbacks must
+ * remain live for the process, including any draining vendor callback. */
+typedef int (*AstAcquireBytesFn)(void*, uint64_t);
+typedef void (*AstReleaseBytesFn)(void*, uint64_t);
+int asterion_accel_bind_process_memory_v1(void*, AstAcquireBytesFn, AstReleaseBytesFn);
 int asterion_accel_dispatch_v1(const AstDispatchV1*, AstReceiptV1*);
 /* Observation only: Rust owns the NEON instructions. This cannot assert that
  * any numerical work ran; it supplies the actual Android host/code identity. */
