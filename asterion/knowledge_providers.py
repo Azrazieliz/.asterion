@@ -3990,7 +3990,7 @@ class KnowledgeProvider:
         profile_id = assembly.identity("asterion.profile")
         assembly.program("theme.resolve", compile_theme(theme, profile_id), ordinary_contract("theme", "resolve", ["version"],
             ["version", "identity", "rules", "origins", "order", "content", "objects", "systems", "relations", "source", "state"]), dependencies=[profile_id])
-        from .knowledge_scene import compile_theme_construction, compile_theme_production
+        from .knowledge_scene import compile_theme_construction, compile_theme_production, compile_theme_study
         construction_inputs = ["version", "context", "seed", "maximumBranches", "maximumSolutions", "maximumFrontierStates"]
         construction_outputs = ["version", "solutions", "unresolved", "rejected", "explored", "remainingBranches", "completeDiscreteSearch",
             "requestedSolutionsReached", "globalContinuousInfeasibilityProved", "state", "source", "receiverModified", "resourceLimit", "continuation", "requiredAcceptance"]
@@ -4004,6 +4004,16 @@ class KnowledgeProvider:
             ordinary_contract("theme", "produce", [*construction_inputs, "instruction", "producer"],
                 ["construction", "outputs", "objects", "constructionReceipt", "scope", "receiverModified"]),
             dependencies=[assembly.operation("theme.construct")], creative=True)
+        study_inputs=["title","sides","controlledPaths","changedPaths","seed","maximumBranches","maximumSolutions","maximumFrontierStates","instruction","producer"]
+        assembly.program("theme.study",compile_theme_study(assembly.namespace,assembly.operation("theme.produce")),
+            ordinary_contract("theme","study",study_inputs,["objects","outputs","realizations","scope","receiverModified"]),
+            dependencies=[assembly.operation("theme.produce"),assembly.operation("theme.construct")],creative=True)
+        for identity,object_id in version_ids.items():
+            assembly.records["objects"][object_id]["payload"]["actions"]["Construct controlled study"]={
+                "operation":"theme.study","mode":"creative","contextualSelection":{
+                    "baselineVersion":identity,"sides":"two complete version/context/solution selections",
+                    "controls":"exact unchanged context paths","changes":"exact varied context paths or version",
+                    "producer":"same pinned compatible artwork producer","actualResultsRequired":True}}
 
     def _studies(self, assembly, knowledge, descriptors, item, context, budget, domain, name):
         values = keyed(knowledge[name])
