@@ -968,6 +968,36 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
     let mut work=0;
     render_native_observed(asset,width,height,view,budget,c,&mut work)
 }
+// Exact Asterion semantic selection is a native face address, not a
+// display-only highlight for every triangle of the named component.
+struct SemanticMarks(BTreeMap<(usize,Option<usize>),Option<BTreeSet<usize>>>);
+impl SemanticMarks{
+    fn selection(asset:&Asset,selected:Option<&str>,work:&mut u64,limit:u64,c:&AtomicBool)->Result<Self>{
+        let mut catalog=BTreeMap::new();
+        let Some(selected)=selected else{return Ok(Self(catalog))};
+        for binding in asset.bindings.as_array().ok_or("E_TYPE: native semantic selection catalog")?{
+            check(c)?;
+            *work=work.checked_add(128).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: native semantic highlight indexing")?;
+            if binding["target"]!=selected{continue;}
+            let node=usize::try_from(binding["node"].as_u64().ok_or("E_BINDING: actual semantic selection node")?)?;
+            let optional=|field:&str|->Result<Option<usize>>{
+                binding.get(field).filter(|v|!v.is_null()).map(|v|->
+                    Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_BINDING: actual semantic selection index")?)?)}).transpose()
+            };
+            let primitive=optional("primitive")?;
+            let triangle=optional("triangle")?;
+            let entry=catalog.entry((node,primitive)).or_insert_with(||Some(BTreeSet::new()));
+            if let Some(triangle)=triangle{
+                if let Some(faces)=entry{faces.insert(triangle);}
+            }else{*entry=None;}
+        }
+        Ok(Self(catalog))
+    }
+    fn contains(&self,node:usize,primitive:usize,triangle:usize)->bool{
+        [None,Some(primitive)].into_iter().any(|id|self.0.get(&(node,id))
+            .is_some_and(|scope|scope.as_ref().is_none_or(|faces|faces.contains(&triangle))))
+    }
+}
 fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,work:&mut u64)->Result<Rendered>{
     if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
     let lighting=&asset.description["portableDirectionalLighting"];
@@ -980,8 +1010,14 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
     let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=u32::MAX as usize/4).ok_or("E_LIMIT: asset viewport address extent")?;
     let mut retained=RetainedScene(0);retained.asset(asset)?;let resident=usize::try_from(retained.0)?;
     let transformed=asset.instances.iter().map(|i|i.geometry.positions.len()).max().unwrap_or(0).checked_mul(std::mem::size_of::<Option<Screen>>()).ok_or("E_LIMIT: transformed vertex memory")?;
+    let semantic_bytes=if view.selected.is_some(){
+        asset.bindings.as_array().ok_or("E_TYPE: native semantic selection catalog")?.len()
+            .checked_mul(768).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: retained indexed semantic marks")?
+    }else{0};
     let fixed=resident.checked_add(count.checked_mul(12).ok_or("E_LIMIT: raster buffers")?).and_then(|n|n.checked_add(transformed))
-        .and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>())).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
+        .and_then(|n|n.checked_add(semantic_bytes)).and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>()))
+        .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
+    let marks=SemanticMarks::selection(asset,view.selected.as_deref(),work,budget.fragment_work,c)?;
     // Transparent fragments and exact ray scratch can coexist. Admit
     // disjoint pools rather than counting only the resident shadow tree.
     let active_shadow=view.directional_shadow.filter(|_|view.mode==NativeMode::Surface);
@@ -1002,8 +1038,6 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
         if !view.includes(instance){continue;}
         if view.mode==NativeMode::Uv&&!instance.geometry.uvs.contains_key(&view.uv_set){continue;}
         faces.push((face_id,instance_index));let geometry=&instance.geometry;
-        let selected=view.selected.as_ref().is_some_and(|target|asset.bindings.as_array().is_some_and(|bindings|bindings.iter().any(|binding|
-            binding["target"]==target.as_str()&&binding["node"]==instance.node&&(binding["primitive"].is_null()||binding["primitive"]==instance.primitive))));
         let mut transformed=Vec::with_capacity(geometry.positions.len());
         for (i,p) in geometry.positions.iter().enumerate(){if i%4096==0{check(c)?;}
             let world=position(instance.world,*p);let normal=geometry.normals.as_ref().map_or([0.;3],|n|transformed_normal(instance.normal,n[i]));
@@ -1018,6 +1052,10 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
         let w=instance.world;let mirror=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]]))<0.;
         for (triangle_index,indices) in geometry.triangles.iter().enumerate(){
             if triangle_index%128==0{check(c)?;}let current=face_id;face_id=face_id.checked_add(1).ok_or("E_LIMIT: face identity")?;
+            let selected=if marks.0.is_empty(){false}else{
+                *work=work.checked_add(64).filter(|v|*v<=budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: native triangle selection lookup")?;
+                marks.contains(instance.node,instance.primitive,triangle_index)
+            };
             let indices=indices.map(|i|i as usize);let points=indices.map(|i|transformed[i]);
             let [Some(a),Some(b),Some(d)]=points else{continue};let mut source_screen=[a,b,d];
             if geometry.normals.is_none(){let p=indices.map(|i|geometry.positions[i]);let normal=transformed_normal(instance.normal,norm(cross(sub(p[1],p[0]),sub(p[2],p[0]))));for s in &mut source_screen{s.normal=normal;}}
@@ -1792,6 +1830,16 @@ mod tests{
             assert_eq!(picked["selection"]["semanticBindings"].as_array().unwrap().len(),1);
             assert_eq!(picked["selection"]["semanticBindings"][0]["target"],target);
         }
+        let mut mark_view=view.clone();mark_view.selected=Some("outer".into());
+        let marked=asset.render(64,64,&mark_view,&budget,&c).unwrap();
+        assert_eq!(marked.rendered.ids,frame.rendered.ids);
+        let mut tinted=0;
+        for (i,&face) in frame.rendered.ids.iter().enumerate(){
+            let at=4*i;
+            let diff=marked.rgba()[at..at+4]!=frame.rgba()[at..at+4];
+            if face==0&&diff{tinted+=1;}else if face!=0{assert!(!diff);}
+        }
+        assert!(tinted>0);
         source["semanticBindings"][0]["triangle"]=json!(99);
         assert!(NativeAsset::from_mesh(&source,json!({}),&budget,&c).is_err());
     }

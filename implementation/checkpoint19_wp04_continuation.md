@@ -3334,3 +3334,11 @@ The same shared ray, hit and work grant accounts for the additional
 transport. Future source checks a front-facing area emitter, its back
 face and a nearer colored filter. This is sampled direct emission, not
 reflected global transport, full spectral rendering, or GLB parity.
+
+Native selection highlights now use the same exact triangle scope as
+picking, including after subdivision. A target-specific node/primitive
+index is built under the existing raster grant and looked up once per
+triangle, rather than scanning every binding per face or tinting a
+whole component for one bound face. Future source checks that selection
+changes the bound face's pixels while other visible faces and the face
+ID buffer remain unchanged.
