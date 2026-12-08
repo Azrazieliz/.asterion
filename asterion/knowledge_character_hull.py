@@ -1,6 +1,7 @@
 """Exact signed calibrated silhouettes feeding native K01 visual hull inference."""
-from .knowledge_providers import (At, Both, C, Call, G, I, L, Len, Map, Merge, Program, Q, R, Require, T, V, Z,
+from .knowledge_providers import (A, At, Both, C, Call, Filter, Fold, G, I, L, Len, Map, Merge, Program, Q, R, Range, Require, T, V, Z,
     fail, finite, ordinary_contract)
+from .owned.construction_native import flat
 from .owned.production_native import scoped_request
 from .owned.resolver_native import const, get
 
@@ -30,6 +31,8 @@ def hull_program(policy, witnesses, *, population=False):
         ("views",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
         ("appearancePolicy",Require(T(Q("eq",G(V("request"),"/inferAppearance",C(False)),C(True)),
             C("appearance" in policy),C(True)),C(True),"actual-enrolled-K01-depth-diffuse-policy")),
+        ("texturePolicy",Require(T(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
+            C("texture" in policy.get("appearance",{})),C(True)),C(True),"actual-enrolled-K01-registered-nonuniform-texture-policy")),
         ("semanticsPolicy",Require(T(Q("eq",G(V("request"),"/semanticLayer",C(None)),C(None)),C(True),
             Q("in",G(V("request"),"/semanticLayer"),C(list(policy.get("appearance",{}).get("semanticRegions",{}).get("layers",{}))))),
             C(True),"actual-enrolled-K01-semantic-feature-layer")),
@@ -50,6 +53,32 @@ def hull_program(policy, witnesses, *, population=False):
         ],T(Q("eq",V("assignment"),C(None)),R(face=face,state=C("semantic-observation-unresolved"),
             feature=C(None),diagnostics=At(G(field,"/faceObservations"),face)),
             Merge(V("assignment"),R(state=C("inferred-heldout-supported-feature"),layer=G(field,"/layer")))))}
+        def index(level, i, j):
+            return Z("add",Z("sub",Z("mul",i,Z("add",level,C(1))),
+                Z("div",Z("mul",i,Z("sub",i,C(1))),C(2))),j)
+        degree,i,j,axis,step,net,w=map(V,("degree","i","j","axis","step","net","weights"))
+        sample_weights=V("sampleWeights")
+        level=Z("sub",degree,step)
+        coeff=lambda di,dj: At(At(net,index(level,Z("add",i,C(di)),Z("add",j,C(dj)))),axis)
+        next_net=flat(Map(Range(C(0),level),Map(Range(C(0),Z("sub",level,i)),
+            Map(C([0,1,2]),A("add",A("mul",At(sample_weights,C(0)),coeff(1,0)),A("mul",At(sample_weights,C(1)),coeff(0,1)),
+                A("mul",At(sample_weights,C(2)),coeff(0,0))),"axis"),"j"),"i"))
+        functions["hull.sample-texture"]={"parameters":["field","sample"],"body":L([
+            ("requested",G(V("sample"),"/face")),
+            ("face",Require(Both(Q("ge",requested,C(0)),Q("lt",requested,Len(G(field,"/charts"))),
+                Q("eq",Z("rem",requested,C(1)),C(0))),requested,"actual-K01-texture-chart-face")),
+            ("chart",At(G(field,"/charts"),face)),
+            ("degree",G(field,"/degree")),
+            ("weights",G(V("sample"),"/barycentric")),
+            ("scope",Require(Both(Q("eq",Len(w),C(3)),Q("eq",Len(Filter(w,Both(Q("ge",V("item"),C(0.)),
+                Q("le",V("item"),C(1.))))),C(3)),
+                Q("le",A("abs",A("sub",A("add",At(w,C(0)),At(w,C(1)),At(w,C(2))),C(1.))),C(1e-12))),
+                C(True),"actual-normalized-K01-texture-barycentric-sample")),
+            ("sampleWeights",Map(w,A("div",V("item"),A("add",At(w,C(0)),At(w,C(1)),At(w,C(2)))))),
+            ("controls",G(V("chart"),"/controls",C(None))),
+        ],T(Q("eq",V("controls"),C(None)),R(face=face,state=G(V("chart"),"/state"),rgb=C(None)),
+            R(face=face,state=C("independently-supported-nonuniform-diffuse-chart"),colorSpace=G(field,"/colorSpace"),
+                rgb=At(Fold(Range(C(0),degree),V("controls"),next_net,name="step",accumulator="net"),C(0)))))}
         return Program(L([("hull",Call("hull.solve",request)),
             ("field",G(V("hull"),"/representation/appearance",C(None))),
             ("requested",G(request,"/appearanceFaces",C([]))),
@@ -63,8 +92,14 @@ def hull_program(policy, witnesses, *, population=False):
                 Require(Q("le",Len(V("semanticFaces")),C(policy["maximumFaces"])),
                     Map(V("semanticFaces"),Call("hull.sample-semantic",V("semantic"),V("item"))),
                     "bounded-K01-hull-owned-semantic-query"))),
+            ("texture",G(V("hull"),"/representation/texture",C(None))),
+            ("textureLocations",G(request,"/textureLocations",C([]))),
+            ("textureSamples",T(Q("eq",V("texture"),C(None)),C([]),
+                Require(Q("le",Len(V("textureLocations")),C(policy.get("appearance",{}).get("texture",{}).get("maximumQueries",0))),
+                    Map(V("textureLocations"),Call("hull.sample-texture",V("texture"),V("item"))),
+                    "bounded-K01-hull-owned-texture-query"))),
         ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
-            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"))),
+            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),textureSamples=V("textureSamples"))),
             canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
@@ -177,6 +212,32 @@ def install_silhouette_hull(assembly, character, authorized):
                 fail("invalid_character_hull","The registered semantic observation threshold must be within its confidence domain")
             result["minimumRegisteredConfidence"]=confidence
             color["semanticRegions"]=result
+        if appearance.get("texture") is not None:
+            texture=appearance["texture"]
+            if not isinstance(texture,dict) or texture.get("schema")!="asterion.character-depth-diffuse-texture-policy/1":
+                fail("invalid_character_hull","A texture field requires its owned calibrated first-hit fitting profile")
+            settings={}
+            for key,minimum in {"degree":1,"maximumControlPoints":3,"maximumSamples":3,"maximumQueries":1,
+                    "minimumFitViews":2,"minimumHeldoutViews":1,"minimumPixelsPerFacePerView":3}.items():
+                value=texture.get(key)
+                if type(value) is not int or value<minimum or value>2**63-1:
+                    fail("invalid_character_hull","The chart degree, area support, and resident texture grants must be explicitly bounded")
+                settings[key]=value
+            degree=settings["degree"]
+            controls=(degree+1)*(degree+2)//2
+            if (controls>min(settings["maximumControlPoints"],settings["maximumSamples"]) or
+                settings["maximumSamples"]>color["maximumSamples"] or
+                settings["minimumPixelsPerFacePerView"]>settings["maximumSamples"] or
+                settings["minimumFitViews"]+settings["minimumHeldoutViews"]>policy["maximumViews"]):
+                fail("invalid_character_hull","Texture controls or independent support exceed the actual capture grant")
+            for key in ("minimumRelativePivot","maximumFitChannelError","maximumHeldoutChannelError"):
+                value=finite(texture.get(key))
+                if not 0<value<=1 or key=="minimumRelativePivot" and value==1:
+                    fail("invalid_character_hull","Texture rank and calibrated fit errors must be positive and bounded")
+                settings[key]=value
+            if color["maximumCalibratedChannelUncertainty"]>min(settings["maximumFitChannelError"],settings["maximumHeldoutChannelError"]):
+                fail("invalid_character_hull","A calibrated texture check cannot be more certain than its admitted color measurements")
+            color["texture"]=settings
         policy["appearance"]=color
     maximum=source.get("maximumComponents",1)
     if type(maximum) is not int or maximum<=0:

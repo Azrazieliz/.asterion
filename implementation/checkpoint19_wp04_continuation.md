@@ -750,6 +750,15 @@ continuation. No other branch is merged or changed.
   still pass the actual solver and off-scope gates. Deferred signed readback
   checks actual native window bytes, latent bits and conventional APNG clock.
 
+- K01 depth-registered captures now support nonuniform continuous diffuse
+  texture on a native triangle. The enrolled bounded Bernstein fit uses
+  actual independently traced perspective coordinates, rank and separate
+  source support. Held-out check includes pixel localization and color
+  uncertainty; unsupported faces publish no controls. The native operation
+  evaluates the retained field at an arbitrary admitted barycentric query.
+  See `native/src/owned_character_texture.rs`; hidden/cross-chart completion,
+  interaction with other optical fields and texture interchange remain open.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

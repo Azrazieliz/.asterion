@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_semantic_regions.rs"]mod semantic_regions;
 use semantic_regions::{Collector,Observation,PixelVotes};
+#[path="owned_character_texture.rs"]mod texture;
 
 #[derive(Clone,Copy)]
 struct Interval{lo:f64,hi:f64}
@@ -54,7 +55,7 @@ fn project(matrix:&Matrix,p:Point,near:f64)->Option<Projected>{
 }
 
 #[derive(Clone,Copy)]
-struct Hit{face:usize,axial:Interval,outward:bool,coverage:u8}
+struct Hit{face:usize,axial:Interval,outward:bool,coverage:u8,barycentric:[Interval;3]}
 struct Pixel<'a>{x:usize,depth:[f64;2],rgb:Option<Point>,semantic:Option<Observation<'a>>,nearest:Option<Hit>,other_lower:f64}
 impl Pixel<'_>{
     fn trace(&mut self,hit:Hit){
@@ -96,7 +97,9 @@ fn load_pixels<'a>(v:&Value,view:&View<'_>,settings:&Settings,semantic:Option<&s
     use_color:bool,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<usize,Vec<Pixel<'a>>>>{
     let samples=v["samples"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual calibrated depth and diffuse samples")?;
     *remaining=remaining.checked_sub(samples.len()).ok_or("E_LIMIT: aggregate Character appearance sample grant")?;
-    b.reserve(u64::try_from(samples.len())?.checked_mul(192).ok_or("E_LIMIT: depth-fused appearance sample workspace")?)?;
+    let per_pixel=u64::try_from(std::mem::size_of::<Pixel<'_>>())?.checked_mul(4)
+        .and_then(|n|n.checked_add(192)).ok_or("E_LIMIT: depth-fused appearance row capacity")?;
+    b.reserve(u64::try_from(samples.len())?.checked_mul(per_pixel).ok_or("E_LIMIT: depth-fused appearance sample workspace")?)?;
     let mut pixels=BTreeMap::<usize,Vec<Pixel<'a>>>::new();let mut last=None;
     for sample in samples{
         b.charge(96,c)?;
@@ -152,13 +155,26 @@ fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMa
                 // These are actual perspective-correct coordinates. Demand
                 // support in the three corner neighborhoods, not a crop of
                 // one favorable patch of an otherwise unobserved face.
+                let barycentric=weights.map(|value|value.mul(axial));
                 let coverage=(0..3).fold(0u8,|mask,i|
-                    if weights[i].mul(axial).lo>0.5{mask|(1<<i)}else{mask});
-                pixel.trace(Hit{face,axial,outward:winding==-sign,coverage});
+                    if barycentric[i].lo>0.5{mask|(1<<i)}else{mask});
+                pixel.trace(Hit{face,axial,outward:winding==-sign,coverage,barycentric});
             }
         }
     }
     Ok(())
+}
+
+fn texture_sample(hit:Hit,rgb:Point)->Option<texture::Sample>{
+    if hit.barycentric.iter().any(|w|!w.finite()||w.lo<0.||w.hi>1.){return None;}
+    let mut weights=hit.barycentric.map(|v|v.lo*0.5+v.hi*0.5);
+    let sum=weights.iter().sum::<f64>();if !sum.is_finite()||sum<=0.{return None;}
+    for weight in &mut weights{*weight/=sum;}
+    let localization=(0..3).fold(Interval::exact(0.),|a,k|{
+        let error=hit.barycentric[k].sub(Interval::exact(weights[k]));
+        a.add(Interval::exact(error.lo.abs().max(error.hi.abs())))
+    });
+    localization.finite().then_some(texture::Sample{rgb,weights,localization_error:localization.hi,coverage:hit.coverage})
 }
 
 #[derive(Clone,Copy)]
@@ -200,7 +216,7 @@ fn distinct_indices(views:&[&Support<'_>],b:&mut Budget,c:&AtomicBool)->Result<V
     Ok(distinct)
 }
 pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],triangles:&[[usize;3]],policy:&'a Value,
-    component:&str,near:f64,infer_color:bool,semantic_layer:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    component:&str,near:f64,infer_color:bool,infer_texture:bool,semantic_layer:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let settings=Settings::read(policy)?;
     let mut remaining=settings.maximum_samples;
@@ -208,6 +224,10 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
         let checked=semantic_regions::Settings::read(&policy["semanticRegions"],semantic_layer)?;
         Some(Collector::new(checked,triangles.len(),b)?)
     };
+    let mut texture=if infer_texture{
+        let checked=texture::Settings::read(&policy["texture"])?;
+        Some(texture::Collector::new(checked,triangles.len(),b)?)
+    }else{None};
     let memory=u64::try_from(triangles.len())?.checked_mul(if infer_color{4096}else{96})
         .and_then(|v|v.checked_add(u64::try_from(vertices.len()).ok()?.checked_mul(96)?))
         .ok_or("E_LIMIT: bounded Character diffuse inference workspace")?;
@@ -217,7 +237,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
     for (source,view) in raw.iter().zip(views){
         b.charge(1,c)?;
         let v=&source["surfaceAppearance"];if v.is_null(){continue;}
-        let use_color=infer_color&&v["kind"]=="opaque-first-hit-diffuse-albedo";
+        let use_color=(infer_color||infer_texture)&&v["kind"]=="opaque-first-hit-diffuse-albedo";
         let use_semantic=semantic.is_some()&&!v["characterForm"].is_null();
         let schema_matches=match v["kind"].as_str(){
             Some("opaque-first-hit-diffuse-albedo")=>v["schema"]=="asterion.character-depth-diffuse-capture/1",
@@ -268,6 +288,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
         trace(&projected,triangles,sign,&mut rows,view,b,c)?;
         let mut contributing=BTreeMap::<usize,ColorStats>::new();
         let mut votes=PixelVotes::new();
+        let mut texels=BTreeMap::new();let mut pending_texels=0usize;
         let mut accepted=0usize;
         for pixel in rows.values().flat_map(|v|v.iter()){
             b.charge(32,c)?;
@@ -276,8 +297,16 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
             let deepest=Interval::exact(pixel.depth[1]).add(Interval::exact(settings.registration));
             if !hit.outward||hit.axial.hi>=pixel.other_lower||hit.axial.lo<measured.hi||hit.axial.hi>deepest.lo{continue;}
             if let Some(rgb)=pixel.rgb{
-                if !contributing.contains_key(&hit.face){b.reserve(128)?;}
-                contributing.entry(hit.face).or_insert_with(ColorStats::new).add(rgb,hit.coverage);accepted+=1;
+                accepted+=1;
+                if infer_color{
+                    if !contributing.contains_key(&hit.face){b.reserve(128)?;}
+                    contributing.entry(hit.face).or_insert_with(ColorStats::new).add(rgb,hit.coverage);
+                }
+                if let Some(texture)=&texture{
+                    if let Some(sample)=texture_sample(hit,rgb){
+                        texture.add_sample(&mut texels,hit.face,sample,&mut pending_texels,b,c)?;
+                    }
+                }
             }
             if let Some(observation)=pixel.semantic{votes.add(hit.face,observation,hit.coverage,b,c)?;}
         }
@@ -294,6 +323,10 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
             lineage.push(original);
             support[face].push(Support{stats,root:view.source,work,lineage,uncertainty,heldout:view.heldout});
         }
+        if let Some(texture)=texture.as_mut().filter(|_|use_color){
+            let retained_texels=texture.retain(view.source,work,source_lineage,original,view.heldout,uncertainty,texels,b,c)?;
+            retained=retained.checked_add(retained_texels).ok_or("E_LIMIT: retained texture ledger")?;
+        }else{drop(texels);}
         if use_semantic{
             let retained_votes=semantic.as_mut().ok_or("E_INVARIANT: requested semantic collector")?
                 .retain(source,view.source,original,view.heldout,votes,b,c)?;
@@ -349,7 +382,10 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
             "components":[{"id":component,"vertices":vertices,"triangles":flat_faces,"material":0,"faceMaterials":faces}]})
     };
     let semantic=if let Some(regions)=semantic{regions.finish(triangles,b,c)?}else{Value::Null};
-    Ok(json!({"schema":"asterion.character-surface-diffuse-field/1","colorSpace":"linear-srgb","semanticRegions":semantic,
+    let texture=if let Some(field)=texture{
+        let mut field=field.finish(b,c)?;field["calibrationSha256"]=json!(calibration);field
+    }else{Value::Null};
+    Ok(json!({"schema":"asterion.character-surface-diffuse-field/1","colorSpace":"linear-srgb","semanticRegions":semantic,"texture":texture,
         "state":if supported==0{"unresolved"}else if supported==triangles.len(){"all-faces-supported"}else{"partially-supported"},
         "faceMaterials":assignments,"materials":materials,"faceObservations":face_observations,
         "calibrationSha256":calibration,"views":diagnostics,"diagnosticNativeMesh":diagnostic,
@@ -386,7 +422,7 @@ mod tests{
         let policy=json!({"maximumSamples":24,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
             "maximumRegistrationErrorMetres":0.01,"maximumDepthIntervalMetres":0.02,
             "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01});
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["state"],"partially-supported");
         assert_eq!(result["faceMaterials"],json!([0,null]));
         assert!((result["materials"][0]["linearRgb"][0].as_f64().unwrap()-0.41).abs()<1e-12);
@@ -394,16 +430,16 @@ mod tests{
         assert_eq!(result["faceObservations"][0]["fitIndependentViews"],2);
         // Deliberately conflicting heldout appearance must not influence the estimate.
         for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["linearRgb"]=json!([0.6,0.2,0.1]);}
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["faceMaterials"],json!([null,null]));
         assert_eq!(result["faceObservations"][0]["state"],"unresolved-heldout-diffuse-disagreement");
         // Even a claimed deeper observation cannot be reused behind a candidate occluder.
         for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["firstHitAxialDepthMetres"]=json!([4.999,5.001]);}
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["faceMaterials"],json!([null,null]));
         // A second signed selector over identical originals is not held-out evidence.
         sources[2]["surfaceAppearance"]["sourceMediaSha256"]=sources[0]["surfaceAppearance"]["sourceMediaSha256"].clone();
-        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).is_err());
+        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).is_err());
     }
 
     #[test]
@@ -430,12 +466,48 @@ mod tests{
             "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01,
             "semanticRegions":{"characterForm":"form-a","minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
                 "minimumRegisteredConfidence":0.9,"layers":{"cloth":{"features":{"cloak":"char:feature-cloak"}}}}});
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,&layer,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,&layer,&mut b,&c).unwrap();
         assert_eq!(result["semanticRegions"]["faceAssignments"][0]["feature"],"char:feature-cloak");
         assert!(result["semanticRegions"]["faceAssignments"][1].is_null());
         assert_eq!(result["faceMaterials"],json!([]));
         sources[2]["surfaceAppearance"]["characterForm"]=json!("other");
-        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,&layer,&mut b,&c).is_err());
+        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,&layer,&mut b,&c).is_err());
+    }
+
+
+    #[test]
+    fn texture_fit_recovers_nonuniform_chart_from_actual_reprojected_first_hit_samples(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let mut sources=Vec::new();let mut views=Vec::new();
+        for (root,digest,partition,shift) in [("fit-a",'1',"fit",0.),("fit-b",'2',"fit",0.125),("check",'3',"heldout",-0.125)]{
+            let (mut source,view)=raw(root,digest,partition,shift,[0.4,0.2,0.1],[3.999,4.001]);
+            let rows=[[6,6],[8,6],[10,6],[12,6],[6,8],[8,8],[10,8],[6,10],[8,10],[6,12]].map(|pixel|{
+                let v=(pixel[1]as f64+0.5-6.)/8.;
+                let w=(pixel[0]as f64+0.5-6.-shift/4.)/8.;
+                let u=1.-v-w;
+                json!({"pixel":pixel,"linearRgb":[0.2+0.4*v*v+0.1*w,0.45-0.1*u*v,0.3+0.25*u*u],
+                    "firstHitAxialDepthMetres":[3.999,4.001]})
+            });
+            source["surfaceAppearance"]["samples"]=json!(rows);
+            sources.push(source);views.push(view);
+        }
+        let vertices=[[-1.,-1.,4.],[-1.,1.,4.],[1.,-1.,4.],[-1.25,-1.25,5.],[-1.25,1.25,5.],[1.25,-1.25,5.]];
+        let faces=[[0,1,2],[3,4,5]];
+        let policy=json!({"maximumSamples":40,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
+            "maximumRegistrationErrorMetres":0.01,"maximumDepthIntervalMetres":0.02,
+            "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01,
+            "texture":{"degree":2,"maximumSamples":40,"maximumControlPoints":6,"minimumPixelsPerFacePerView":6,
+                "minimumFitViews":2,"minimumHeldoutViews":1,"minimumRelativePivot":1e-9,
+                "maximumFitChannelError":0.01,"maximumHeldoutChannelError":0.01}});
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,true,&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(result["texture"]["state"],"partially-supported");
+        assert_eq!(result["texture"]["controlExponents"][2],json!([0,2,0]));
+        assert!((result["texture"]["charts"][0]["controls"][2][0].as_f64().unwrap()-0.6).abs()<1e-10);
+        assert!(result["texture"]["charts"][1]["controls"].is_null());
+        sources[2]["surfaceAppearance"]["samples"][0]["linearRgb"]=json!([0.75,0.2,0.3]);
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,true,&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(result["texture"]["charts"][0]["state"],"unresolved-independent-texture-disagreement");
+        assert!(result["texture"]["charts"][0]["controls"].is_null());
     }
 
 }
