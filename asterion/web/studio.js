@@ -1286,6 +1286,42 @@ function methodologySelection(descriptor, defaults = {}, draft = null) {
       ...(descriptor.fixedCount == null ? {} : {count:descriptor.fixedCount}) };
   }};
 }
+function contextKnowledge(card) {
+  const box=el("details",null,"native-details"), content=el("div",null,"card-body"), pin=nativePin(card);
+  box.append(el("summary","Contextual Knowledge"),content);
+  let generation=0, busy=false;
+  async function page(after=null) {
+    const current=++generation;
+    content.replaceChildren(el("p","Reading the current signed source grants…","caption"));
+    const request={operation:"list",expected:pin.revision,limit:16,...(after?{after}:{})};
+    const result=await rpc("nativeContextClips",request);
+    if(current!==generation||card.viewScope?.disposed)return;
+    if(result.protocol!=="asterion.context-clips/1"||result.receiverRevision!==pin.revision)throw new Error("The receiving workspace revision changed.");
+    content.replaceChildren(el("p","Select existing source grants for this task. Changing the context refreshes the production form.","copy"));
+    if(!result.entries?.length)content.append(el("p","No source grants on this page. Attach an independently authorized Knowledge file using the host's file selection.","caption"));
+    for(const entry of result.entries||[]){
+      const row=el("div",null,"clipped-knowledge"), details=el("div",null,"copy");
+      details.append(el("strong",entry.title||entry.namespace),el("p",[entry.profile,entry.purpose,entry.selected?"In context":entry.available?"Available":"Unavailable"].filter(Boolean).join(" · "),"caption"));
+      row.append(details);
+      if(entry.readHandle)row.append(button("Inspect source",()=>selectNative(entry.readHandle,state.file)));
+      const change=button(entry.selected?"Detach":"Select",async node=>{
+        if(busy)return;busy=true;node.disabled=true;
+        try{
+          const changed=await rpc("nativeContextClips",{operation:entry.selected?"detach":"select",expected:pin.revision,sourceNamespace:entry.namespace,sourceRevision:entry.revision});
+          if(entry.selected?!changed.detached:!changed.attached)throw new Error("The exact source context did not change.");
+          await load();
+        }finally{busy=false;node.disabled=false;}
+      });
+      change.disabled=!entry.available&&!entry.selected;row.append(change);content.append(row);
+    }
+    const nav=el("div",null,"actions");
+    if(after)nav.append(button("First sources",()=>page()));
+    if(result.after)nav.append(button("Next sources",()=>page(result.after)));
+    content.append(nav);
+  }
+  box.ontoggle=()=>{if(box.open)page().catch(error);else generation++;};
+  return box;
+}
 async function production(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native;
   if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
@@ -1355,7 +1391,9 @@ async function production(card, expanded) {
     box.append(form,actions,output);await prepare(...bound[0]);
   }else box.append(el("p",v.unavailabilityReason||"The file has no available production operation in this revision.","copy"));
   const history=retainedTasks(card,output,expanded);if(history)box.append(history);
-  if(state.file.profile.startsWith("E")&&state.file.clips?.length){const clips=el("details",null,"native-details");clips.append(el("summary","Knowledge in this task"));for(const clip of state.file.clips){const row=el("div",null,"clipped-knowledge");row.append(button(clip.title||clip.namespace,()=>selectNative(clip.object||clip.namespace)),button("Detach",async()=>{await rpc("clipDetach",{namespace:clip.namespace,revision:clip.revision});await load();}));clips.append(row);}box.append(clips);}
+  const pin=nativePin(card);
+  if(!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision&&
+      (state.file.profile.startsWith("E")||["K02","K05"].includes(state.file.profile)))box.prepend(contextKnowledge(card));
   return box;
 }
 function recognitionPageBrowser(card, pagePath, title) {
