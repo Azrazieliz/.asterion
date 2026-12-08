@@ -1532,6 +1532,79 @@ def compile_methodology_integration(methodology):
         scopedInfeasibility=explicit_infeasibility, infeasibilityEvidence=G(V("row"), "/construction/fit/feasibility", C(None)),
         statistic=T(Q("eq", G(V("row"), "/state"), C("constructed")), G(G(V("row"), "/native"), integration["statisticPath"], C(None)), C(None))), "row")
     numeric = lambda term: G({"op": "match", "value": term, "pattern": {"$var": "statistic", "$type": "number"}}, "/matched")
+    # The full mixed difference alone cannot distinguish a connected coalition
+    # of interacting concepts from independent additive groups. Decompose the
+    # same authenticated native intervention lattice by a fast Boolean-lattice
+    # Mobius transform (one pass per concept). A missing or infeasible
+    # observation propagates as unknown rather than being imputed as zero.
+    functions = deepcopy(integration.get("functions", {}))
+    spectrum_name = "methodology.integration.spectrum"
+    if spectrum_name in functions:
+        fail("native_function_collision", "Owned integration cannot shadow the native interaction transform")
+    known = lambda value: T(numeric(value), value, C(None))
+    bit = Z("shl", C(1), V("bitIndex"))
+    current = At(V("coefficients"), V("mask"))
+    prior = At(V("coefficients"), Z("xor", V("mask"), bit))
+    transform = Fold(Range(C(0), Len(V("concepts"))),
+        Map(V("measurements"), known(V("item"))),
+        Map(Range(C(0), Len(V("coefficients"))),
+            T(Q("eq", Z("and", V("mask"), bit), C(0)), current,
+                T(Both(numeric(current), numeric(prior)), A("sub", current, prior), C(None))), "mask"),
+        "bitIndex", "coefficients")
+    members = Filter(Range(C(0), Len(V("concepts"))),
+        Q("ne", Z("and", V("mask"), Z("shl", C(1), V("item"))), C(0)))
+    terms = Map(Range(C(0), Len(V("coefficients"))),
+        L([("members", members), ("coefficient", At(V("coefficients"), V("mask")))],
+            R(mask=V("mask"), order=Len(V("members")), slots=V("members"),
+                concepts=Map(V("members"), At(V("concepts"), V("item"))), coefficient=V("coefficient"),
+                observed=numeric(V("coefficient")),
+                coupled=T(Both(Q("ge", Len(V("members")), C(2)), numeric(V("coefficient"))),
+                    Q("ge", A("abs", V("coefficient")), V("minimumMixedInteraction")), C(False)))), "mask")
+    effects_for_measurement = Map(Range(C(0), Len(V("concepts"))),
+        L([("full", At(V("measurements"), Z("sub", Len(V("measurements")), C(1)))),
+            ("without", At(V("measurements"), Z("xor", Z("sub", Len(V("measurements")), C(1)), Z("shl", C(1), V("slot")))),
+            ("change", T(Both(numeric(V("full")), numeric(V("without"))), A("abs", A("sub", V("full"), V("without"))), C(None)))],
+            R(slot=V("slot"), concept=At(V("concepts"), V("slot")), change=V("change"),
+                influential=T(numeric(V("change")), Q("ge", V("change"), V("minimumEffect")), C(False)))), "slot")
+    functions[spectrum_name] = {"parameters": ["concepts", "measurements", "minimumEffect", "minimumMixedInteraction"], "body":
+        L([("coefficients", transform), ("terms", terms)],
+            R(allObserved=Q("eq", Len(Filter(V("measurements"), numeric(V("item")))), Len(V("measurements"))),
+                terms=V("terms"), effects=effects_for_measurement,
+                coupledMasks=Map(Filter(V("terms"), G(V("item"), "/coupled")), G(V("item"), "/mask"))))}
+    # Further channels are authored file-owned observations of native output,
+    # not inferred taxonomy attributes or a weighted artistic score.
+    channels = [("primary", integration["statisticPath"], threshold, mixed_threshold, {})]
+    for identity, channel in sorted(keyed(integration.get("interactionMeasurements", {})).items()):
+        path = channel.get("statisticPath")
+        if identity == "primary" or not isinstance(path, str) or not path.startswith("/") or not all(channel.get(key) for key in ("scope", "units", "authority")):
+            fail("unscoped_native_interaction_measurement", "Each additional interaction channel needs an actual native path, units, scope and authority", channel=identity)
+        effect, mixed_effect = finite(channel["minimumEffect"]), finite(channel["minimumMixedInteraction"])
+        if min(effect, mixed_effect) <= 0:
+            fail("invalid_native_interaction_threshold", "Native interaction thresholds must be strictly positive", channel=identity)
+        channels.append((identity, path, effect, mixed_effect, {key: channel[key] for key in ("scope", "units", "authority")}))
+    channel_rows = []
+    for identity, path, effect, mixed_effect, authority in channels:
+        measurements = Map(V("rows"), T(Both(Q("eq", G(V("row"), "/state"), C("constructed")),
+            Q("eq", G(V("row"), "/subsetValidation/valid", C(None)), C(True))),
+            G(G(V("row"), "/native"), path, C(None)), C(None)), "row")
+        channel_rows.append(Merge(R(id=C(identity), path=C(path), scope=C(authority),
+            minimumEffect=C(effect), minimumMixedInteraction=C(mixed_effect)),
+            Call(spectrum_name, I("/requiredConcepts"), measurements, C(effect), C(mixed_effect))))
+    all_masks = Fold(Filter(V("spectra"), G(V("item"), "/allObserved")), C([]),
+        Concat(V("acc"), G(V("item"), "/coupledMasks")))
+    # Significant hyperedges from complete independently scoped channels give
+    # an exact connected-component witness at their declared tolerances.
+    # This proves nonseparability of the observed statistics, not artistic
+    # quality or an unmeasured physical/semantic relationship.
+    reach = Fold(Range(C(0), Len(I("/requiredConcepts"))), C(1),
+        Fold(V("coupledMasks"), V("reachable"),
+            T(Q("ne", Z("and", V("component"), V("edge")), C(0)), Z("or", V("component"), V("edge")), V("component")),
+            "edge", "component"), "pass", "reachable")
+    spectrum = L([("spectra", List(*channel_rows)), ("coupledMasks", {"op": "unique", "value": all_masks}),
+        ("reachable", reach)],
+        R(channels=V("spectra"), coupledMasks=V("coupledMasks"), reachableMask=V("reachable"),
+            fullyConnected=Both(Q("gt", Len(I("/requiredConcepts")), C(1)), Q("eq", V("reachable"), Z("sub", V("count"), C(1)))),
+            independentlyAccepted=C(False)))
     observed = Both(Q("eq", G(V("row"), "/state"), C("constructed")), Q("ne", G(V("row"), "/native"), C(None)),
         Q("eq", G(V("row"), "/subsetValidation/valid", C(None)), C(True)))
     complete = Q("eq", Len(Filter(V("rows"), Either(observed, G(V("row"), "/scopedInfeasibility")), "row")), V("count"))
@@ -1549,27 +1622,33 @@ def compile_methodology_integration(methodology):
             A("abs", A("sub", V("statistic"), G(V("without"), "/statistic"))), C(None))),
         ("witness", effect if effect is not None else C(False))],
         R(concept=At(I("/requiredConcepts"), V("concept")), counterfactual=V("without"),
-          change=V("change"), typedWitness=V("witness"), influential=Either(
-            Both(Q("ne", V("change"), C(None)), Q("ge", V("change"), C(threshold))), Q("eq", V("witness"), C(True))))), "concept")
+          change=V("change"), typedWitness=V("witness"),
+          nativeChannels=Map(G(V("spectrum"), "/channels"), R(channel=G(V("item"), "/id"),
+              effect=At(G(V("item"), "/effects"), V("concept")))),
+          influential=Either(
+            Both(Q("ne", V("change"), C(None)), Q("ge", V("change"), C(threshold))), Q("eq", V("witness"), C(True)),
+            Q("gt", Len(Filter(G(V("spectrum"), "/channels"),
+                Both(G(V("item"), "/allObserved"), G(At(G(V("item"), "/effects"), V("concept")), "/influential")))), C(0))))), "concept")
     mixed = T(Both(V("complete"), V("measured")), Fold(V("rows"), C(0.0), A("add", V("acc"), A("mul",
         T(Q("eq", Z("rem", Z("sub", Len(I("/requiredConcepts")), Len(G(V("row"), "/active"))), C(2)), C(0)), C(1.0), C(-1.0)),
         G(V("row"), "/statistic"))), "row"), C(None))
     exclusions = Filter(V("rows"), Both(Q("lt", G(V("row"), "/mask"), Z("sub", V("count"), C(1))), observed,
         Q("eq", G(V("row"), "/fullConjunctionValidation/valid", C(None)), C(False))), "row")
     body = L([("statistic", G(I("/native"), integration["statisticPath"], C(None))), ("complete", complete), ("measured", measured),
-        ("effects", effects), ("mixed", mixed), ("exclusions", exclusions),
+        ("spectrum", spectrum), ("effects", effects), ("mixed", mixed), ("exclusions", exclusions),
         ("joint", joint if joint is not None else C(False)),
         ("allEffects", Q("eq", Len(Filter(V("effects"), Q("eq", G(V("item"), "/influential"), C(True)))), Len(I("/requiredConcepts"))))],
         R(valid=Both(V("complete"), V("allEffects"), Q("eq", G(At(V("rows"), Z("sub", V("count"), C(1))), "/subsetValidation/valid", C(None)), C(True)),
             Either(Q("le", Len(I("/requiredConcepts")), C(1)), Both(Q("gt", Len(V("exclusions")), C(0)), Either(
-                Both(Q("ne", V("mixed"), C(None)), Q("ge", A("abs", V("mixed")), C(mixed_threshold))), Q("eq", V("joint"), C(True)))))),
-          effects=V("effects"), mixedInteraction=V("mixed"), jointWitness=V("joint"), counterfactuals=V("rows"),
+                Both(Q("ne", V("mixed"), C(None)), Q("ge", A("abs", V("mixed")), C(mixed_threshold))),
+                G(V("spectrum"), "/fullyConnected"), Q("eq", V("joint"), C(True)))))),
+          effects=V("effects"), mixedInteraction=V("mixed"), jointWitness=V("joint"), interactionSpectrum=V("spectrum"), counterfactuals=V("rows"),
           incompleteCounterfactuals=Filter(V("rows"), {"op": "not", "value": Either(observed, G(V("row"), "/scopedInfeasibility"))}, "row"),
           allSubsetsResolved=V("complete"), counterfactualIntegrity=C(True), properSubsetExclusions=V("exclusions"),
           independentArtisticEvaluation=C("required")))
     return Program(Require(Both(Q("gt", Len(I("/requiredConcepts")), C(0)), Q("lt", Len(I("/requiredConcepts")), C(64))),
         L([("rows", rows), ("count", Z("shl", C(1), Len(I("/requiredConcepts"))))], Require(integrity, body,
-            "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), integration.get("functions", {}))
+            "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), functions)
 
 
 def compile_methodology_production(methodology, operation_ids, namespace=None):
@@ -3770,7 +3849,7 @@ class KnowledgeProvider:
                 ["valid", "predicates", "authority", "independentArtisticEvaluation"]))
         if not assembly.has_operation("methodology.integration"):
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
-                ["valid", "effects", "mixedInteraction", "jointWitness", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
+                ["valid", "effects", "mixedInteraction", "jointWitness", "interactionSpectrum", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
                     "counterfactualIntegrity", "properSubsetExclusions", "independentArtisticEvaluation"]))
         assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", ["candidates", "requested"],
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
