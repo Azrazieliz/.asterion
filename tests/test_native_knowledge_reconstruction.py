@@ -109,6 +109,23 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"caller-position-is-not-the-actual-authorized-metric-observation"):
             self.invoke(body,args,contract)
 
+    def test_contact_binding_lowers_real_face_anchors_and_thickness_not_arbitrary_contact_scalars(self):
+        from asterion.owned.mechanical_contact_binding import binding_functions
+        operation=Program(R(contact=Call("contact.geometry",I("/geometry"),I("/anchors"))),binding_functions())
+        points=[[0,0,1],[1,0,1],[0,1,1],[0,0,0],[1,0,0],[0,1,0]]
+        inputs={"geometry":{"vertices":[{"position":p} for p in points],
+            "triangles":[{"source":{"component":"first","triangle":0},"vertices":[0,1,2],"thickness":0.125},
+                         {"source":{"component":"second","triangle":0},"vertices":[3,4,5],"thickness":0.125}]},
+            "anchors":{"first":{"component":"first","triangle":0,"barycentric":[1,0,0]},
+                       "second":{"component":"second","triangle":0,"barycentric":[1,0,0]}}}
+        contract=ordinary_contract("regression","native-contact-geometry",["geometry","anchors"],["contact"])
+        captured=self.invoke(operation,inputs,contract)["contact"]
+        self.assertEqual(captured["offset"],{"op":"constant","value":-0.25})
+        self.assertEqual(captured["scope"]["second"],{"component":"second","triangle":0})
+        inputs["anchors"]["second"]["triangle"]=1
+        with self.assertRaisesRegex(Exception,"actual-independent-contact-face-incidence"):
+            self.invoke(operation,inputs,contract)
+
     def test_native_style_recovers_actual_controlled_affine_parameters(self):
         actual=self.reconstruct("K04",self.style_sources())
         self.assertEqual(actual["state"],"fitted-unaccepted-native-knowledge")

@@ -400,6 +400,15 @@ continuation. No other branch is merged or changed.
   branch-cut intervals explicit. Existing hinge and orientation cone rules
   remain operative.
 
+- A scoped E04 friction law can now lower actual ordered triangle and
+  barycentric anchors from the native collision universe into the true
+  world gap: second-face orientation, relative surface point displacement,
+  and physical thickness. Its tangent projections use that same gap basis,
+  still checked by the existing independent friction solver. Legacy
+  expression-only laws are not relabeled geometrically bound. Automatic
+  manifold resolution and admissible loaded contact across the full path
+  remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

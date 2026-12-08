@@ -49,9 +49,13 @@ def mechanical_schema(limits):
         object_schema({"kind":{"const":"operator"},"operator":{"enum":["add","sub","mul","div","neg","sqrt","sin","cos","exp","log","atan2","min","max"]},
             "arguments":arr(node,limits["operands"],1),"tieDerivative":{"const":"left"}}),
     ]}
+    anchor=object_schema({"component":label,"triangle":integer_,
+        "barycentric":arr({**nonnegative,"maximum":1},3,3)})
     friction=object_schema({"basis":{"const":"orthonormal-material-displacement"},"unit":label,"frame":label,
         "basisRoots":arr(arr(node,3,3),2,2),"normalRoots":arr(node,3,3),"displacementRoots":arr(node,3,3),"normalOffsetRoot":node,
-        "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive})
+        "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive,
+        "geometryAnchors":{"oneOf":[{"type":"null"},object_schema({"first":anchor,"second":anchor})]}})
+    friction["required"].remove("geometryAnchors")
     constraint=object_schema({"id":label,"kind":{"enum":["equal","nonnegative"]},"compliance":nonnegative,"unit":label,
         "residualScale":positive,"continuousTolerance":nonnegative,"root":node,"friction":{"oneOf":[{"type":"null"},friction]}})
     view=object_schema({"camera":object_schema({"projection":{"const":"perspective"},"position":vector(3),"target":vector(3),"up":vector(3),
@@ -97,20 +101,35 @@ def equation_functions(namespace,plan,entries):
     motion=var("motion")
     lowered=fold(get(motion,"/nodes"),"node",const([]),concat(var("acc"),array(call("motion.expression",node,var("acc"),var("time"),var("controls"),length(get(motion,"/bindings"))))))
     functions["motion.lower"] = function(["motion","time","controls"],lowered)
-    functions["motion.friction"] = function(["source","lowered"],bind([
+    from .mechanical_contact_binding import binding_functions
+    functions.update(binding_functions())
+    tangent_expression=call("contact.dot",var("row"),var("displacement"))
+    functions["motion.friction"] = function(["source","lowered","geometry"],bind([
         ("basis",map_(get(var("source"),"/basisRoots"),"row",map_(var("row"),"root",at(var("lowered"),var("root"))))),
-        ("normal",map_(get(var("source"),"/normalRoots"),"root",at(var("lowered"),var("root")))),
-        ("displacement",map_(get(var("source"),"/displacementRoots"),"root",at(var("lowered"),var("root")))),
+        ("anchors",get(var("source"),"/geometryAnchors",None)),
+        ("bound_contact",branch(compare("eq",var("anchors"),const(None)),const(None),call("contact.geometry",var("geometry"),var("anchors")))),
+        ("normal",branch(compare("eq",var("bound_contact"),const(None)),
+            map_(get(var("source"),"/normalRoots"),"root",at(var("lowered"),var("root"))),get(var("bound_contact"),"/normal"))),
+        ("displacement",branch(compare("eq",var("bound_contact"),const(None)),
+            map_(get(var("source"),"/displacementRoots"),"root",at(var("lowered"),var("root"))),get(var("bound_contact"),"/displacement"))),
+        ("offset",branch(compare("eq",var("bound_contact"),const(None)),
+            at(var("lowered"),get(var("source"),"/normalOffsetRoot")),get(var("bound_contact"),"/offset"))),
     ],merge(var("source"),record(basisVectors=var("basis"),normalVector=var("normal"),relativeDisplacement=var("displacement"),
-        normalOffset=at(var("lowered"),get(var("source"),"/normalOffsetRoot")),
-        expressions=map_(var("basis"),"row",record(op=const("add"),args=map_(range_(const(3)),"axis",
-            record(op=const("mul"),args=array(at(var("row"),var("axis")),at(var("displacement"),var("axis")))))))))))
+        normalOffset=var("offset"),geometryBinding=get(var("bound_contact"),"/scope",None),
+        expressions=map_(var("basis"),"row",tangent_expression)))))
     functions["motion.constraints"] = function(["motion","lowered"],
         map_(get(motion,"/constraints"),"constraint",require(compare("lt",get(var("constraint"),"/root"),length(var("lowered"))),
-            record(id=get(var("constraint"),"/id"),kind=get(var("constraint"),"/kind"),compliance=get(var("constraint"),"/compliance"),
-                residualScale=get(var("constraint"),"/residualScale"),continuousTolerance=get(var("constraint"),"/continuousTolerance"),unit=get(var("constraint"),"/unit"),
-                friction=branch(compare("eq",get(var("constraint"),"/friction",None),const(None)),const(None),call("motion.friction",get(var("constraint"),"/friction"),var("lowered"))),
-                expression=at(var("lowered"),get(var("constraint"),"/root"))),"actual-constraint-expression-root")))
+            bind([("friction",branch(compare("eq",get(var("constraint"),"/friction",None),const(None)),const(None),
+                call("motion.friction",get(var("constraint"),"/friction"),var("lowered"),get(motion,"/collisionGeometry",None)))),
+                ("bound",compare("ne",get(var("friction"),"/geometryBinding",None),const(None)))],
+                record(id=get(var("constraint"),"/id"),kind=get(var("constraint"),"/kind"),compliance=get(var("constraint"),"/compliance"),
+                    residualScale=get(var("constraint"),"/residualScale"),continuousTolerance=get(var("constraint"),"/continuousTolerance"),
+                    unit=require(branch(var("bound"),compare("eq",get(var("constraint"),"/unit"),const("m")),const(True)),
+                        get(var("constraint"),"/unit"),"actual-world-surface-contact-metres"),friction=var("friction"),
+                    expression=branch(var("bound"),record(op=const("add"),args=array(
+                        call("contact.dot",get(var("friction"),"/normalVector"),get(var("friction"),"/relativeDisplacement")),
+                        get(var("friction"),"/normalOffset"))),at(var("lowered"),get(var("constraint"),"/root"))))),
+            "actual-constraint-expression-root")))
     return functions
 
 
