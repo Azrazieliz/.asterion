@@ -604,17 +604,34 @@ def decode_video(raw, budget, *, maximum_frames, maximum_pixels):
 
 
 def protected_pixels(before, after, editable_mask, budget):
-    """Exact byte preservation of every protected independently decoded pixel."""
+    """Compare every independently decoded protected sample without precision loss."""
     if before["width"] != after["width"] or before["height"] != after["height"] or len(editable_mask) != before["width"] * before["height"]:
         return {"verdict": "false", "reason": "actual_canvas_or_mask_extent_changed"}
-    left, right = memoryview(before["rgba"]), memoryview(after["rgba"])
+    depth = before.get("bitDepth", 8)
+    if depth not in (8, 16) or after.get("bitDepth", 8) != depth:
+        return {"verdict": "unknown", "reason": "independent_sample_domains_differ"}
+    if depth == 16:
+        if before.get("colorAuthority") is None or after.get("colorAuthority") is None:
+            return {"verdict": "unknown", "reason": "independent_color_authority_missing"}
+        if before["colorAuthority"] != after["colorAuthority"]:
+            return {"verdict": "false", "reason": "actual_color_authority_changed"}
+        if any(getattr(row["rgba"], "dtype", None) is None or row["rgba"].dtype.str != "<u2"
+               for row in (before, after)):
+            return {"verdict": "unknown", "reason": "actual_unsigned_16bit_samples_unavailable"}
+    stride = depth // 8 * 4
+    left, right = memoryview(before["rgba"]).cast("B"), memoryview(after["rgba"]).cast("B")
+    if len(left) != len(editable_mask) * stride or len(right) != len(left):
+        return {"verdict": "unknown", "reason": "complete_actual_decoded_sample_extent_unavailable"}
     changed = 0
     for start in range(0, len(editable_mask), 65536):
-        budget.charge(work=min(65536, len(editable_mask) - start) * 4)
+        budget.charge(work=min(65536, len(editable_mask) - start) * stride)
         for index in range(start, min(start + 65536, len(editable_mask))):
-            if not editable_mask[index] and left[index * 4:index * 4 + 4] != right[index * 4:index * 4 + 4]:
+            if editable_mask[index] not in (0, 1):
+                fail("invalid_observation", "Independent protected mask must contain exact binary selections")
+            if not editable_mask[index] and left[index * stride:(index + 1) * stride] != right[index * stride:(index + 1) * stride]:
                 changed += 1
-    return {"verdict": "false" if changed else "true", "changedProtectedPixels": changed, "source": "actual independently decoded RGBA"}
+    return {"verdict": "false" if changed else "true", "changedProtectedPixels": changed,
+            "bitDepth": depth, "source": "actual independently decoded RGBA"}
 
 
 def decode_audio(raw, budget, *, maximum_frames, maximum_channels):
