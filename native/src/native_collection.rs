@@ -27,9 +27,10 @@ fn source_entry(row:&Value)->Result<Value>{
 fn construction_facts(row:&Value)->Result<Value>{
     let mut entry=source_entry(row)?;
     // Maintenance and association bookkeeping do not change canonical facts.
-    // Every actual identity, correction, approved selection, attribute,
-    // transformation, alias, relationship and evidence field remains bound.
-    for key in ["revision","character","associationStatus","maintenance"]{entry.as_object_mut().ok_or("E_TYPE: canonical fact projection")?.remove(key);}Ok(entry)
+    // Every actual identity, correction, approved selection, transformation,
+    // alias, relationship and original evidence remains bound. K01-derived
+    // recognition postings cannot feed the next construction of their source.
+    for key in ["revision","character","associationStatus","maintenance","attributes"]{entry.as_object_mut().ok_or("E_TYPE: canonical fact projection")?.remove(key);}Ok(entry)
 }
 fn trust_value(trust:&TrustedKeys)->Value{json!({"trustedKeys":trust.keys.iter().map(|(owner,keys)|(owner.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
     "revokedKeys":trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),"minimumEpochs":trust.minimum_epoch.iter().map(|(owner,epoch)|(owner.to_string(),*epoch)).collect::<BTreeMap<_,_>>()})}

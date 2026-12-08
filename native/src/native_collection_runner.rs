@@ -196,6 +196,8 @@ impl NativeSession{
         let actual=taxonomy.source_at(operative::field(&target,"namespace")?,operative::field(&target,"revision")?)?;
         let actual_profile=PackageSnapshot::new(actual).record("objects",operative::field(&target,"object")?,b)?.ok_or("E_INCOMPLETE: independently published native Character identity")?;
         if actual_profile["payload"]["data"]["character"]["identity"]["canonicalForm"]!=context["identity"]{return Err("E_IDENTITY: an actual published Character belongs to another canonical CH identity".into());}
+        let attributes=crate::native_session::registration::derive_character_attributes(
+            &actual_profile["payload"]["data"]["character"],&root["payload"]["data"]["taxonomy"],&target,b)?;
         let status=if state["retainedCandidate"]==true{"unchanged"}else{"associated"};
         let complete_obligation=operative::field(configuration,"completeObligation")?;
         if !call.spec.request["obligations"].as_array().is_some_and(|rows|rows.iter().any(|row|row==complete_obligation)){return Err("E_PERMISSION: the population completeness criterion is not in its actual frozen obligation set".into());}
@@ -205,7 +207,7 @@ impl NativeSession{
             "knowledgeStatus":if actual_profile["payload"]["data"]["missingObligations"].as_array().is_some_and(|rows|!rows.is_empty()){"operationally_partial"}else{"independently_admitted"},
             "knowledgeUncertainty":state["native"]["uncertainty"],
             "empiricalReleaseVerified":false});
-        let recovered=current["payload"]["character"]==target&&current["payload"]["maintenance"]==maintenance;
+        let recovered=current["payload"]["character"]==target&&current["payload"]["maintenance"]==maintenance&&current["payload"]["attributes"]==attributes;
         let revision=if recovered{taxonomy.source.revision().to_owned()}else{
             if current["payload"]!=source_entry(entry)?{return Err("E_CONFLICT: current canonical entry changed after selection; the actual published Character is retained for reconciliation".into());}
             let operation=Self::collection_profile_operation(&taxonomy,operative::field(&configuration["taxonomy"],"object")?,"taxonomy.update",b)?;
@@ -214,7 +216,7 @@ impl NativeSession{
                 // maintenance evidence. It must not overwrite the canonical
                 // subject's approved observation status or uncertainty, nor
                 // cause its own next unchanged pass to look like a new fact.
-                "expectedEntryRevision":entry["revision"],"changes":{"character":target,"associationStatus":"associated","maintenance":maintenance},
+                "expectedEntryRevision":entry["revision"],"changes":{"character":target,"associationStatus":"associated","maintenance":maintenance,"attributes":attributes},
                 "evidence":call.spec.request["evidence"],"retention":configuration["associationRetention"],
                 "intent":"Associate this independently admitted actual Character revision with its unchanged canonical identity."},"seed":call.spec.request["seed"]}),b,cancel.clone())?["result"].clone();
             if proposal["state"]!="guarded-native-proposal"||proposal["published"]!=false||proposal["entry"]!=id{return Err("E_INTEGRITY: actual owned K07 maintenance did not produce its exact guarded entry patch".into());}
@@ -227,7 +229,7 @@ impl NativeSession{
             operative::field(&committed,"revision")?.to_owned()
         };
         let after=taxonomy.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: actual post-publication canonical association")?;
-        if after["payload"]["character"]!=target||after["payload"]["maintenance"]!=maintenance{return Err("E_INTEGRITY: actual canonical association differs from its independently admitted target and source record".into());}
+        if after["payload"]["character"]!=target||after["payload"]["maintenance"]!=maintenance||after["payload"]["attributes"]!=attributes{return Err("E_INTEGRITY: actual canonical association differs from its independently admitted target and source record".into());}
         let body=json!({"run":context["run"],"identity":context["identity"],"sourceDigest":context["sourceDigest"],"requestDigest":context["requestDigest"],"status":status,"phase":"associated",
             "taxonomyNamespace":configuration["taxonomy"]["namespace"],"taxonomyRevision":revision,"entry":id,"entryRevision":after["payload"]["revision"],"character":target,
             "candidateSha256":state["candidate"]["candidateSha256"],"candidateBytes":state["candidate"]["candidateBytes"],"verification":state["review"],"verificationReceipt":state["reviewReceipt"],

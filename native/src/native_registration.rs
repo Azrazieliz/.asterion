@@ -15,18 +15,57 @@ pub(super) fn trust_bytes(trust:&TrustedKeys)->Result<u64>{
         .and_then(|bytes|bytes.checked_add(4096)).ok_or_else(||"E_LIMIT: registration trust retention".into())
 }
 
+/// Derive disposable recognition postings only from the actual K01 identity
+/// and exact signed K07 vocabulary. An asserted artwork tag is not intrinsic
+/// appearance, and absent K01 assertions are not negative evidence.
+pub(super) fn derive_character_attributes(character:&Value,taxonomy:&Value,reference:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    let identity=&character["identity"];
+    let Some(value)=identity.get("taxonomyIds") else{return Ok(json!({}));};
+    if value.is_null(){return Ok(json!({}));}
+    let ids=value.as_array().filter(|items|items.len()<=1024).ok_or("E_RESOURCE: bounded signed K01 identity taxonomy IDs")?;
+    let mut by_family=BTreeMap::<String,BTreeSet<String>>::new();
+    for item in ids{
+        budget.charge(1,0)?;
+        let id=item.as_str().or_else(||item["id"].as_str()).ok_or("E_TYPE: signed K01 identity taxonomy ID")?;
+        if id.len()>1024||id.is_empty(){return Err("E_ID: signed K01 identity taxonomy ID extent".into());}
+        // The identity card may list its own CH and SE references alongside
+        // terms. A registry reference is not an appearance attribute.
+        if id==identity["canonicalForm"].as_str().unwrap_or("")||id.starts_with("SE"){continue;}
+        let term=taxonomy["terms"].get(id).ok_or("E_RELATION: K01 identity references an unknown K07 taxonomy ID")?;
+        let family=operative::field(term,"family")?;
+        match taxonomy["families"][family]["scope"].as_str(){
+            Some("image")=>continue,
+            Some("subject")=>{},
+            _=>return Err("E_SCOPE: signed K07 term has no admitted taxonomy family scope".into()),
+        }
+        if term["lifecycle"]=="retired"{continue;}
+        let group=by_family.entry(family.to_owned()).or_default();
+        group.insert(id.to_owned());
+        if group.len()>128{return Err("E_RESOURCE: bounded K01 identity terms per family".into());}
+    }
+    let proof=operative::digest("k01-derived-recognition-postings/v1",&json!({
+        "character":reference,"identity":identity["canonicalForm"]}))?;
+    Ok(Value::Object(by_family.into_iter().map(|(family,values)|
+        (family,json!({"status":"known","values":values,"evidence":[proof]}))).collect()))
+}
+
 impl NativeSession{
     /// A canonical association is a reference to a real, independently signed
     /// K01 revision, not a path, label or unverifiable candidate claim.
     pub(super) fn verify_canonical_character_change(&self,prior:Option<&Value>,record:&Value,budget:&mut Budget<'_>)->Result<()>{
-        if !crate::canonical_catalog::changed_character_reference(prior,record){return Ok(());}
+        if record["type"]!="taxonomy:candidate"||record["payload"]["canonicalNamespace"]!="CH"{return Ok(());}
         let payload=&record["payload"];
+        let attributes_changed=prior.map(|old|&old["payload"]["attributes"])!=Some(&payload["attributes"]);
+        if !attributes_changed&&!crate::canonical_catalog::changed_character_reference(prior,record){return Ok(());}
         let target=&payload["character"];
         let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=self.source.record("objects",&profile.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
         crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;
         if target.is_null(){
             if payload["associationStatus"]=="associated"{return Err("E_EVIDENCE: missing native Character cannot be associated".into());}
+            if !payload["attributes"].as_object().is_some_and(|fields|fields.is_empty()){
+                return Err("E_EVIDENCE: an identity-only Character has no derived recognition postings".into());
+            }
             return Ok(());
         }
         let namespace=operative::field(target,"namespace")?;
@@ -41,9 +80,12 @@ impl NativeSession{
         }
         crate::native_storage::authorize(source.manifest(),&self.trust,budget)?;
         let character=PackageSnapshot::new(source).record("objects",object,budget)?.ok_or("E_INCOMPLETE: actual native Character profile")?;
-        if character["payload"]["data"]["character"]["identity"]["canonicalForm"]!=payload["identity"]{
+        let character=&character["payload"]["data"]["character"];
+        if character["identity"]["canonicalForm"]!=payload["identity"]{
             return Err("E_IDENTITY: independent native Character and canonical CH identity disagree".into());
         }
+        let derived=derive_character_attributes(character,&root["payload"]["data"]["taxonomy"],target,budget)?;
+        if payload["attributes"]!=derived{return Err("E_EVIDENCE: canonical Character postings must match the signed K01 identity exactly".into());}
         Ok(())
     }
     pub(super) fn register_constructed(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -137,5 +179,23 @@ impl NativeSession{
         self.pinned_sources.insert((namespace.clone(),revision.clone()),reader);
         self.dependency_paths.insert(namespace.clone(),path);self.registered_views.insert(namespace,Box::new(target));
         result["budget"]=budget.receipt();Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod character_recognition_posting_fixtures{
+    use super::*;
+    #[test]fn only_known_subject_ids_in_signed_character_identity_produce_postings(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let taxonomy=json!({"families":{"HC":{"scope":"subject"},"EX":{"scope":"image"}},
+            "terms":{"HC001":{"family":"HC"},"HC002":{"family":"HC","lifecycle":"retired"},"EX001":{"family":"EX"}}});
+        let reference=json!({"namespace":"owner","revision":"exact","object":"real","manifestChunk":"manifest"});
+        let character=json!({"identity":{"canonicalForm":"CH000001","taxonomyIds":["HC001","HC001","HC002","EX001","SE0001","CH000001"]}});
+        let postings=derive_character_attributes(&character,&taxonomy,&reference,&mut b).unwrap();
+        assert_eq!(postings["HC"]["status"],"known");assert_eq!(postings["HC"]["values"],json!(["HC001"]));
+        assert!(postings.get("EX").is_none());
+        assert_eq!(derive_character_attributes(&json!({"identity":{"canonicalForm":"CH000001"}}),&taxonomy,&reference,&mut b).unwrap(),json!({}));
+        let unknown=json!({"identity":{"taxonomyIds":["HC999"]}});
+        assert!(derive_character_attributes(&unknown,&taxonomy,&reference,&mut b).is_err());
     }
 }

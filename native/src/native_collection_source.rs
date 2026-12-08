@@ -10,9 +10,6 @@ fn evidence_roots(configuration:&Value,entry:&Value)->Result<Vec<String>>{
         let root=value.as_str().filter(|root|!root.is_empty()&&root.len()<=1024).ok_or("E_EVIDENCE: canonical evidence must preserve its actual root identity")?;
         roots.insert(root.to_owned());if roots.len()>256{return Err("E_RESOURCE: this entry's evidence requires a bounded acquisition continuation before full-file construction".into());}Ok(())};
     for root in configuration["sharedEvidence"].as_array().into_iter().flatten().chain(entry["evidence"].as_array().into_iter().flatten()){insert(root)?;}
-    for attribute in entry["attributes"].as_object().into_iter().flat_map(|fields|fields.values()){
-        for root in attribute["evidence"].as_array().into_iter().flatten(){insert(root)?;}
-    }
     if roots.is_empty(){return Err("E_EVIDENCE: actual Character has no available canonical reconstruction evidence".into());}Ok(roots.into_iter().collect())
 }
 fn stable_descriptor(value:&Value)->Value{
