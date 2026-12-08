@@ -681,7 +681,8 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 b.charge(u64::try_from(bytes.len())?,c)?;
                 let hash=format!("{:x}",Sha256::digest(&bytes));
                 let clock=mechanical_glb::clock_observation(input,b,c)?;
-                Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock},
+                Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock,
+                    "morphShading":"independently observed oriented normals at exported keys where applicable; between-key material/lighting equivalence not asserted"},
                     "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
             }
             Err(error)=>{

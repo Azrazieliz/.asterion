@@ -363,6 +363,44 @@ mod tests{
     }
 }
 
+// Derive each normal independently from original oriented source incidence
+// and actual world coordinates. The renderer works in f32; use the same
+// admitted display positions but a separate f64 accumulation/check path.
+fn verify_key_normal_field(part:&Value,indices:&[[usize;3]],coordinates:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Vec<[f64;3]>>{
+    let mut surface=Vec::new();surface.try_reserve_exact(indices.len())?;
+    for index in indices{
+        b.charge(16,c)?;
+        let mut point=[0.;3];
+        for k in 0..3{
+            let value=number(coordinates.get(index[k]).ok_or("E_SHAPE: independent world normal vertices")?)? as f32;
+            if !value.is_finite(){return Err(unsupported("nonfinite projected normal geometry"));}
+            point[k]=f64::from(value);
+        }
+        surface.push(point);
+    }
+    let mut normal=vec![[0.0f64;3];indices.len()];
+    for triangle in row(&part["triangles"])?{
+        b.charge(96,c)?;
+        let triangle=row(triangle)?;
+        if triangle.len()!=3{return Err("E_TYPE: actual source normal face extent".into());}
+        let mut origin=[0usize;3];
+        for k in 0..3{origin[k]=index(&triangle[k])?;if origin[k]>=surface.len(){
+            return Err("E_SHAPE: actual source normal incidence".into());}}
+        let [a,z,q]=origin.map(|i|surface[i]);
+        let ab:[f64;3]=std::array::from_fn(|k|z[k]-a[k]);
+        let ac:[f64;3]=std::array::from_fn(|k|q[k]-a[k]);
+        let area=[ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]];
+        for vertex in origin{for axis in 0..3{normal[vertex][axis]+=area[axis];}}
+    }
+    for value in &mut normal{
+        b.charge(16,c)?;
+        let squared=value.iter().map(|n|n*n).sum::<f64>();
+        if !squared.is_finite()||squared<=1e-20{return Err(unsupported("independent shading normal not identifiable at an exported surface key"));}
+        let length=squared.sqrt();for n in value{*n/=length;}
+    }
+    Ok(normal)
+}
+
 fn verify_world_surface(
     source:&Value,channel:gltf::animation::Channel<'_>,binary:&[u8],
     used:&mut std::collections::BTreeSet<usize>,b:&mut Budget,c:&AtomicBool,
@@ -431,14 +469,29 @@ fn verify_world_surface(
     }}
     if faces.next().is_some(){return Err("E_EXPORT: extra driven surface indices".into());}
     let mut targets=reader.read_morph_targets();
+    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),64])?)?;
+    b.reserve(normal_scratch)?;
     for state in states{
         let coordinates=row(&state["coordinates"])?;
+        let exact_normals=verify_key_normal_field(part,&indices,coordinates,b,c)?;
         let mut base=reader.read_positions().ok_or("E_EXPORT: driven surface base positions")?;
-        let mut moves=targets.next().and_then(|(p,_,_)|p).ok_or("E_EXPORT: decoded driven surface target positions")?;
-        for coordinate in &indices{
+        let mut base_normals=reader.read_normals().ok_or("E_EXPORT: driven surface base normal array")?;
+        let (position,normal,tangent)=targets.next().ok_or("E_EXPORT: complete decoded surface morph target")?;
+        if tangent.is_some(){return Err("E_EXPORT: unsupported world-space tangent morph".into());}
+        let mut moves=position.ok_or("E_EXPORT: decoded driven surface target positions")?;
+        let mut shading=normal.ok_or("E_EXPORT: decoded driven surface target normal array")?;
+        for (coordinate,desired_normal) in indices.iter().zip(exact_normals){
             b.charge(24,c)?;
             let p=base.next().ok_or("E_EXPORT: short decoded surface vertex array")?;
             let delta=moves.next().ok_or("E_EXPORT: short decoded surface displacement array")?;
+            let n=base_normals.next().ok_or("E_EXPORT: short base shading array")?;
+            let dn=shading.next().ok_or("E_EXPORT: short displaced shading array")?;
+            let vector=std::array::from_fn::<_,3,_>(|k|f64::from(n[k])+f64::from(dn[k]));
+            let norm=vector.iter().map(|x|x*x).sum::<f64>().sqrt();
+            if !norm.is_finite()||norm<0.999||norm>1.001||
+                (0..3).any(|axis|(vector[axis]/norm-desired_normal[axis]).abs()>2e-4){
+                return Err(unsupported("decoded surface shading key differs from independently derived oriented world geometry"));
+            }
             for axis in 0..3{
                 let observed=f64::from(p[axis])+f64::from(delta[axis]);
                 let desired=number(coordinates.get(coordinate[axis]).ok_or("E_SHAPE: retained surface coordinate state")?)?;
@@ -447,17 +500,23 @@ fn verify_world_surface(
                 }
             }
         }
-        if base.next().is_some()||moves.next().is_some(){return Err("E_EXPORT: extra driven surface vertices".into());}
+        if base.next().is_some()||moves.next().is_some()||base_normals.next().is_some()||shading.next().is_some(){
+            return Err("E_EXPORT: extra driven surface vertices or normals".into());}
     }
+    b.release(normal_scratch);
     if cubic{
         for (frame,state) in states.iter().enumerate(){
             let derivatives=row(&state["velocity"])?;
             let previous=if frame>0{Some(segment_scale(keys,&times,frame-1)?)}else{None};
             let next=if frame+1<keys.len(){Some(segment_scale(keys,&times,frame)?)}else{None};
-            let mut basis=targets.next().and_then(|(p,_,_)|p).ok_or("E_EXPORT: decoded final world derivative basis")?;
+            let (position,normal,tangent)=targets.next().ok_or("E_EXPORT: decoded final world derivative basis")?;
+            let mut basis=position.ok_or("E_EXPORT: decoded final world position derivative basis")?;
+            let mut normal=normal.ok_or("E_EXPORT: decoded key-only normal basis")?;
+            if tangent.is_some(){return Err("E_EXPORT: unexpected derivative tangent morph".into());}
             for coordinate in &indices{
                 b.charge(32,c)?;
                 let vector=basis.next().ok_or("E_EXPORT: short decoded surface derivative")?;
+                if normal.next()!=Some([0.;3]){return Err("E_EXPORT: key-only conventional normals have an unexpected derivative".into());}
                 for axis in 0..3{
                     let observed=f64::from(vector[axis]);
                     let desired=number(derivatives.get(coordinate[axis]).ok_or("E_SHAPE: retained surface derivative state")?)?;
@@ -472,7 +531,7 @@ fn verify_world_surface(
                     }
                 }
             }
-            if basis.next().is_some(){return Err("E_EXPORT: extra driven surface derivatives".into());}
+            if basis.next().is_some()||normal.next().is_some(){return Err("E_EXPORT: extra driven surface derivatives or normals".into());}
         }
     }
     if targets.next().is_some(){return Err("E_EXPORT: extra driven surface pose".into());}
@@ -615,4 +674,21 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         Ok(())
     })();
     b.live_bytes=baseline;result
+}
+
+#[cfg(test)]
+mod independent_normal_tests{
+    use super::*;
+    #[test]
+    fn world_normal_witness_follows_retained_oriented_topology_not_exported_normal_declarations(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        let coords=json!([0.,0.,0.,1.,0.,0.,0.,1.,0.]);
+        let coords=coords.as_array().unwrap();
+        let indices=[[0,1,2],[3,4,5],[6,7,8]];
+        let positive=json!({"triangles":[[0,1,2]],"normals":[[0,0,-1],[0,0,-1],[0,0,-1]]});
+        let negative=json!({"triangles":[[0,2,1]]});
+        assert_eq!(verify_key_normal_field(&positive,&indices,coords,&mut budget,&cancel).unwrap(),vec![[0.,0.,1.];3]);
+        assert_eq!(verify_key_normal_field(&negative,&indices,coords,&mut budget,&cancel).unwrap(),vec![[0.,0.,-1.];3]);
+    }
 }

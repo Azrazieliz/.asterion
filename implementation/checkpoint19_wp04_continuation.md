@@ -273,6 +273,13 @@ continuation. No other branch is merged or changed.
   This route does not yet support long Motion-bound planar work, standalone
   loop synthesis, or full persistent continuous latent/appearance history.
 
+- The conventional world-surface GLB observer now checks the actual decoded
+  normal morph field at every position key against a separate area-weighted
+  derivation from original oriented indices and retained world vertices. Cubic
+  position derivative targets must carry the declared zero normal contribution.
+  A nonrepresentable shading key withholds the optional GLB, not the primary
+  raster. Between-key normal/material/lighting equivalence remains open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
