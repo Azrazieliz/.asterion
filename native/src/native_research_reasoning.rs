@@ -80,7 +80,7 @@ fn graph_evidence(edge:&Edge<'_>)->Value{
 // A portrait association requires an actual E07 asserted relation with
 // a literal content digest or an exact acquired original locator. A title,
 // search snippet, filename or approximate name match cannot supply it.
-fn portrait_reference(edge:&Edge<'_>)->Option<&str>{
+fn portrait_reference<'a>(edge:&Edge<'a>)->Option<&'a str>{
     if edge.role!="portraitAttribution"||edge.contested||edge.claim["lineageEvidence"]["status"]!="pinned"{return None;}
     if !matches!(edge.right["kind"].as_str(),Some("exact-literal"|"pinned-typed-value")){return None;}
     let v=label(&edge.right["value"])?;
@@ -147,7 +147,74 @@ fn learn(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
         "submission":submission["digest"],"ownerAuthorityChanged":false,"canonicalWrite":false}))
 }
 
+// Cross-original comparison over actual E08 subject-region features and
+// calibrated visible family observations. Same-image duplicate calibration
+// cannot be reused as cross-image identity calibration.
+fn portrait_comparison(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let left=&input["left"];let right=&input["right"];
+    let mut result=json!({"schema":"asterion.portrait-comparison/1","leftSource":left["originalSha256"],"rightSource":right["originalSha256"],
+        "producer":left["producer"],"taxonomyRevision":left["taxonomyRevision"],"leftReceipt":left["receipt"],"rightReceipt":right["receipt"],
+        "state":"unresolved","features":null,"probability":null,"calibration":null,"canonicalWrite":false,"identityVerified":false});
+    if left["schema"]!="asterion.research-portrait-observation/1"||right["schema"]!=left["schema"]||
+        left["state"]!="single-grounded-subject"||right["state"]!=left["state"]||left["producer"]!=right["producer"]||
+        left["taxonomyRevision"]!=right["taxonomyRevision"]||left["originalSha256"]==right["originalSha256"]||
+        left["producer"].is_null()||left["taxonomyRevision"].is_null(){return Ok(result);}
+    let a=rows(&left["feature"],65536)?;let c=rows(&right["feature"],65536)?;
+    if a.is_empty()||a.len()!=c.len(){return Ok(result);}
+    let mut dot=0.0;let mut norm_a=0.0;let mut norm_c=0.0;
+    for (x,y) in a.iter().zip(c){
+        b.charge(1,0)?;
+        let x=super::numeric(x)?;let y=super::numeric(y)?;
+        dot+=x*y;norm_a+=x*x;norm_c+=y*y;
+    }
+    if !dot.is_finite()||!norm_a.is_finite()||!norm_c.is_finite()||norm_a<=0.0||norm_c<=0.0{return Ok(result);}
+    let cosine=(dot/(libm::sqrt(norm_a)*libm::sqrt(norm_c))).clamp(-1.0,1.0);
+    if !cosine.is_finite(){return Ok(result);}
+    let a=left["visibleFamilies"].as_object().ok_or("E_EVIDENCE: actual visible family observations")?;
+    let c=right["visibleFamilies"].as_object().ok_or("E_EVIDENCE: actual visible family observations")?;
+    if a.len()>4096||c.len()>4096{return Err("E_RESOURCE: portrait comparable families".into());}
+    let mut common=0usize;let mut agreement=0.0;let mut comparisons=Vec::new();
+    for (family,x) in a{
+        b.charge(1,0)?;
+        let Some(y)=c.get(family)else{continue;};
+        if x["calibration"]!=y["calibration"]||x["calibration"].is_null(){continue;}
+        let terms=|v:&Value|->Result<BTreeSet<String>>{
+            rows(&v["values"],4096)?.iter().map(|value|label(value).map(str::to_owned).ok_or_else(||"E_EVIDENCE: observed canonical family term".into())).collect()
+        };
+        let xs=terms(x)?;let ys=terms(y)?;if xs.is_empty()||ys.is_empty(){continue;}
+        b.charge((xs.len()+ys.len())as u64,0)?;
+        let shared=xs.intersection(&ys).count();let total=xs.union(&ys).count();
+        let similarity=shared as f64/total as f64;
+        common+=1;agreement+=similarity;
+        comparisons.push(json!({"family":family,"left":xs,"right":ys,"jaccard":similarity,"calibration":x["calibration"]}));
+    }
+    if common==0{return Ok(result);}
+    let coverage=common as f64/(a.len()+c.len()-common)as f64;
+    let features=[cosine,agreement/common as f64,coverage];
+    result["features"]=json!({"featureCosine":features[0],"meanFamilyJaccard":features[1],"sharedFamilyFraction":features[2]});
+    result["commonFamilies"]=json!(common);result["familyComparisons"]=json!(comparisons);
+    result["state"]=json!("measured-not-calibrated");
+    let Some(cal)=policy.get("portraitCalibration").filter(|v|!v.is_null())else{return Ok(result);};
+    if cal["schema"]!="asterion.portrait-reference-calibration/1"||cal["comparisonSchema"]!=result["schema"]||
+        cal["independent"]!=true||cal["producer"]!=left["producer"]||cal["taxonomyRevision"]!=left["taxonomyRevision"]||
+        cal["evidence"].as_array().is_none_or(Vec::is_empty){return Ok(result);}
+    let minimum=cal["minimumCommonFamilies"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: acquired portrait common-family support policy")?;
+    if (common as u64)<minimum{return Ok(result);}
+    let coeff=rows(&cal["logistic_coefficients"],4)?;
+    if coeff.len()!=4{return Err("E_TYPE: exact cross-original portrait coefficient shape".into());}
+    let mut logit=super::numeric(&coeff[0])?;
+    for (i,x) in features.iter().enumerate(){logit+=super::numeric(&coeff[i+1])?*x;}
+    let positive=super::numeric(&cal["minimum_same_probability"])?;let negative=super::numeric(&cal["maximum_distinct_probability"])?;
+    if !logit.is_finite()||negative<0.0||positive>1.0||positive<=negative{return Err("E_EVIDENCE: invalid acquired portrait discrimination domain".into());}
+    let probability=1.0/(1.0+libm::exp(-logit.clamp(-700.0,700.0)));
+    result["calibration"]=json!({"revision":cal["revision"],"producer":cal["producer"],"evidence":cal["evidence"],"independentEvaluation":cal["independentEvaluation"],
+        "minimumReferenceWorks":cal["minimumReferenceWorks"]});
+    result["probability"]=json!(probability);result["state"]=json!(if probability>=positive{"same-under-calibrated-scope"}else if probability<=negative{"distinct-under-calibrated-scope"}else{"ambiguous"});
+    Ok(result)
+}
+
 pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if input["operation"]=="comparePortrait"{return portrait_comparison(policy,input,b);}
     let maximum_claims=bounded(policy,"maximumClaims",32768)?;
     let maximum_candidates=bounded(policy,"maximumCandidates",4096)?;
     let maximum_goals=bounded(policy,"maximumGoals",32768)?;
