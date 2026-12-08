@@ -1031,6 +1031,14 @@ continuation. No other branch is merged or changed.
   retained faces. Flat modern conventional export is a separate path under
   correction. Future fixtures were authored, not run.
 
+- E04's independent animated GLB normal observer now checks both
+  continuous retained geometry and continuous geometry derived separately
+  from the actual decoded position and derivative accessors. This catches
+  unproved orientation in very thin reopened triangles even when nominal
+  position tolerances and shading keys alone look acceptable. Coverage and
+  angular bounds are separate; no ordinary material, general continuously
+  skinned, or lighting-equivalence claim. Fixtures authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

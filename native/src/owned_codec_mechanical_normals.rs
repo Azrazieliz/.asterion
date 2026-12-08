@@ -85,15 +85,39 @@ fn tangent(area:&[V],encoded:&[V],b:&mut Budget,c:&AtomicBool)->Result<Option<f6
     }}
     enclose(positive,perpendicular,d+e,5,b,c)
 }
-pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],start:&serde_json::Value,end:&serde_json::Value,
-    first:&[V],last:&[V],encoded_rates:Option<(&[V],&[V],Range)>,source_duration:f64,cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<f64>,usize)>{
+pub(super) enum Geometry<'a>{
+    Retained{start:&'a serde_json::Value,end:&'a serde_json::Value,duration:f64},
+    Reopened{first:&'a [V],last:&'a [V],rates:Option<(&'a [V],&'a [V],Range)>},
+}
+pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],geometry:Geometry<'_>,
+    first:&[V],last:&[V],encoded_rates:Option<(&[V],&[V],Range)>,cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<f64>,usize)>{
     let n=indices.len();let bytes=u64::try_from(n)?.checked_mul(2048).and_then(|v|v.checked_add(4096))
         .ok_or("E_LIMIT: decoded continuous normal bounds")?;
+    if first.len()!=n||last.len()!=n{return Err("E_EXPORT: exact continuous shading key incidence".into());}
     b.reserve(bytes)?;
     let result=(||->Result<_>{
         let degree=if cubic{3}else{1};let area_degree=2*degree;
         let mut path=Vec::new();path.try_reserve_exact(n)?;
-        for axes in indices{b.charge(48,c)?;path.push(controls(start,end,*axes,source_duration,cubic)?);}
+        match geometry{
+            Geometry::Retained{start,end,duration}=>for axes in indices{
+                b.charge(48,c)?;path.push(controls(start,end,*axes,duration,cubic)?);
+            },
+            Geometry::Reopened{first,last,rates}=>{
+                if first.len()!=n||last.len()!=n{return Err("E_EXPORT: exact reopened world position key incidence".into());}
+                let scale=if cubic{
+                    let (left,right,scale)=rates.ok_or("E_EXPORT: actual decoded world position derivative controls are absent")?;
+                    if left.len()!=n||right.len()!=n{return Err("E_EXPORT: exact reopened world position rate incidence".into());}
+                    Some((left,right,scale.div(Range::exact(3.))))
+                }else{None};
+                for i in 0..n{
+                    b.charge(48,c)?;
+                    path.push(if let Some((left,right,scale))=scale{
+                        [first[i],std::array::from_fn(|k|first[i][k].add(left[i][k].mul(scale))),
+                            std::array::from_fn(|k|last[i][k].sub(right[i][k].mul(scale))),last[i]]
+                    }else{[first[i],last[i],[ZERO;3],[ZERO;3]]});
+                }
+            },
+        }
         let mut area=vec![[[ZERO;3];7];n];
         for face in super::row(&part["triangles"])?{
             let face=super::row(face)?;
@@ -129,6 +153,26 @@ pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],start:&serde_
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn small_reopened_positions_can_fold_despite_perfect_normal_keys_and_retained_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        let part=serde_json::json!({"triangles":[[0,1,2]]});
+        let native=serde_json::json!({"coordinates":[0.,0.,0.,1.,0.,0.,0.,0.0000001,0.],"velocity":[0.,0.,0.,0.,0.,0.,0.,0.,0.]});
+        let xyz=[[0,1,2],[3,4,5],[6,7,8]];
+        let v=|p:[f64;3]|p.map(Range::exact);
+        let positions=[v([0.,0.,0.]),v([1.,0.,0.]),v([0.,0.0000001,0.])];
+        let rates_start=[v([0.;3]),v([0.;3]),v([0.,-0.000001,0.])];
+        let rates_end=[v([0.;3]),v([0.;3]),v([0.,0.000001,0.])];
+        let shade=[v([0.,0.,1.]);3];let zero=[v([0.;3]);3];let clock=Range::exact(1.);
+        let normal_rates=Some((zero.as_slice(),zero.as_slice(),clock));
+        let retained=observe(&part,&xyz,Geometry::Retained{start:&native,end:&native,duration:1.},
+            &shade,&shade,normal_rates,true,&mut b,&c).unwrap();
+        let reopened=observe(&part,&xyz,Geometry::Reopened{first:&positions,last:&positions,
+            rates:Some((rates_start.as_slice(),rates_end.as_slice(),clock))},&shade,&shade,normal_rates,true,&mut b,&c).unwrap();
+        assert_eq!(retained.1,0);
+        assert_eq!(reopened,(None,3));
+    }
+
     #[test]
     fn coefficient_observer_encloses_the_continuous_angle_without_trusting_safe_endpoints(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);

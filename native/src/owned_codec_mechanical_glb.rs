@@ -321,6 +321,8 @@ mod tests{
         let (surface_bytes,shading)=super::super::glb(&surface,&mut b,&c).unwrap();
         assert_eq!(shading["componentBounds"][0]["boundedVertexSegments"],3);
         assert_eq!(shading["componentBounds"][0]["unresolvedVertexSegments"],0);
+        assert_eq!(shading["componentBounds"][0]["decodedGeometryBoundedVertexSegments"],3);
+        assert_eq!(shading["componentBounds"][0]["decodedGeometryUnresolvedVertexSegments"],0);
         assert!(verify_binary(&surface,&surface_bytes,&mut b,&c).is_ok());
         surface["timeline"]["coordinatePath"]["states"][1]["coordinates"][5]=json!(2.);
         assert!(verify_binary(&surface,&surface_bytes,&mut b,&c).is_err());
@@ -894,11 +896,13 @@ fn verify_world_surface(
     verify_active_attributes(&primitive,part,binary,true,b,c)?;
     let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
     let mut targets=reader.read_morph_targets();
-    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),640])?)?;
+    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),1024])?)?;
     b.reserve(normal_scratch)?;
     let mut previous_key=Vec::new();let mut previous_rate=Vec::new();
+    let mut previous_position=Vec::new();let mut previous_position_rate=Vec::new();
     let mut shading_rates=reader.read_morph_targets().skip(keys.len());
     let mut maximum=0f64;let mut bounded=0usize;let mut unresolved=0usize;
+    let mut reopened_maximum=0f64;let mut reopened_bounded=0usize;let mut reopened_unresolved=0usize;
     for (frame,state) in states.iter().enumerate(){
         let coordinates=row(&state["coordinates"])?;
         let exact_normals=verify_key_normal_field(part,&indices,coordinates,b,c)?;
@@ -909,10 +913,13 @@ fn verify_world_surface(
         let mut moves=position.ok_or("E_EXPORT: decoded driven surface target positions")?;
         let mut shading=normal.ok_or("E_EXPORT: decoded driven surface target normal array")?;
         let mut this_key=Vec::new();this_key.try_reserve_exact(indices.len())?;
+        let mut this_position=Vec::new();this_position.try_reserve_exact(indices.len())?;
+        use crate::owned_mechanics::interval::Range;
         for (coordinate,desired_normal) in indices.iter().zip(exact_normals){
             b.charge(24,c)?;
             let p=base.next().ok_or("E_EXPORT: short decoded surface vertex array")?;
             let delta=moves.next().ok_or("E_EXPORT: short decoded surface displacement array")?;
+            this_position.push(std::array::from_fn(|k|Range::exact(f64::from(p[k])).add(Range::exact(f64::from(delta[k])))));
             let n=base_normals.next().ok_or("E_EXPORT: short base shading array")?;
             let dn=shading.next().ok_or("E_EXPORT: short displaced shading array")?;
             let vector=std::array::from_fn::<_,3,_>(|k|f64::from(n[k])+f64::from(dn[k]));
@@ -933,9 +940,11 @@ fn verify_world_surface(
         }
         if base.next().is_some()||moves.next().is_some()||base_normals.next().is_some()||shading.next().is_some(){
             return Err("E_EXPORT: extra driven surface vertices or normals".into());}
-        let mut this_rate=Vec::new();
+        let mut this_rate=Vec::new();let mut this_position_rate=Vec::new();
         if cubic{
-            let (_,actual,tangent)=shading_rates.next().ok_or("E_EXPORT: actual decoded normal derivative basis")?;
+            let (position_rate,actual,tangent)=shading_rates.next().ok_or("E_EXPORT: actual decoded normal derivative basis")?;
+            let mut observed_position=position_rate.ok_or("E_EXPORT: actual decoded world position derivative basis")?;
+            this_position_rate.try_reserve_exact(indices.len())?;
             if tangent.is_some(){return Err("E_EXPORT: unexpected normal-rate tangent basis".into());}
             let mut actual=actual.ok_or("E_EXPORT: actual decoded geometric normal-rate rows")?;
             let reference=reference_normal_rate(part,&indices,coordinates,row(&state["velocity"])?,b,c)?;
@@ -943,6 +952,8 @@ fn verify_world_surface(
             for expected in reference{
                 b.charge(24,c)?;
                 let vector=actual.next().ok_or("E_EXPORT: short decoded geometric normal rate")?;
+                let velocity=observed_position.next().ok_or("E_EXPORT: short decoded world position rate")?;
+                this_position_rate.push(velocity.map(|v|Range::exact(f64::from(v))));
                 for axis in 0..3{
                     let error=(f64::from(vector[axis])-expected[axis]).abs();
                     if !error.is_finite()||error>1e-5+8e-6*expected[axis].abs(){
@@ -951,23 +962,34 @@ fn verify_world_surface(
                 }
                 this_rate.push(vector.map(|v|crate::owned_mechanics::interval::Range::exact(f64::from(v))));
             }
-            if actual.next().is_some(){return Err("E_EXPORT: extra actual decoded geometric normal rate rows".into());}
+            if actual.next().is_some()||observed_position.next().is_some(){return Err("E_EXPORT: extra actual decoded geometric normal or position rate rows".into());}
         }
         if frame>0{
             let (duration,projected,ratio)=segment_scale(keys,&times,frame-1)?;
             let scaled=crate::owned_mechanics::interval::Range::exact(projected)
                 .mul(crate::owned_mechanics::interval::Range::exact(f64::from(ratio)));
             let measured=cubic.then_some((previous_rate.as_slice(),this_rate.as_slice(),scaled));
-            let (bound,unresolved_vertices)=normals::observe(part,&indices,&states[frame-1],state,
-                &previous_key,&this_key,measured,duration,cubic,b,c)?;
+            let (bound,unresolved_vertices)=normals::observe(part,&indices,normals::Geometry::Retained{
+                start:&states[frame-1],end:state,duration},&previous_key,&this_key,measured,cubic,b,c)?;
+            // Position error per vertex is not an angular error bound: a
+            // skinny or very small decoded triangle can fold while all
+            // its actual f32 coordinates stay inside the position tolerance.
+            let (reopened,unknown)=normals::observe(part,&indices,normals::Geometry::Reopened{
+                first:&previous_position,last:&this_position,rates:cubic.then_some((
+                    previous_position_rate.as_slice(),this_position_rate.as_slice(),scaled))},
+                &previous_key,&this_key,measured,cubic,b,c)?;
+            if let Some(tangent)=reopened{reopened_maximum=reopened_maximum.max(tangent);}
+            reopened_bounded=reopened_bounded.checked_add(indices.len()-unknown).ok_or("E_LIMIT: reopened decoded normal coverage count")?;
+            reopened_unresolved=reopened_unresolved.checked_add(unknown).ok_or("E_LIMIT: unresolved reopened normal coverage count")?;
             if let Some(tangent)=bound{maximum=maximum.max(tangent);}
             bounded=bounded.checked_add(indices.len()-unresolved_vertices).ok_or("E_LIMIT: decoded normal coverage count")?;
             unresolved=unresolved.checked_add(unresolved_vertices).ok_or("E_LIMIT: unresolved decoded normal coverage count")?;
         }
         previous_key=this_key;previous_rate=this_rate;
+        previous_position=this_position;previous_position_rate=this_position_rate;
     }
     if shading_rates.next().is_some(){return Err("E_EXPORT: extra decoded geometric normal-rate basis".into());}
-    drop((previous_key,previous_rate));b.release(normal_scratch);
+    drop((previous_key,previous_rate,previous_position,previous_position_rate));b.release(normal_scratch);
     if cubic{
         for (frame,state) in states.iter().enumerate(){
             let derivatives=row(&state["velocity"])?;
@@ -1004,7 +1026,11 @@ fn verify_world_surface(
     // decoded endpoint and derivative bounds to all intermediate positions.
     b.reserve(2048)?;
     Ok(json!({"component":id,"boundedVertexSegments":bounded,"unresolvedVertexSegments":unresolved,
-        "verifiedMaterialPartitionsWithSharedMorphs":material_partitions,"geometricNormalDerivativesCompared":cubic,"maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum)}))
+        "verifiedMaterialPartitionsWithSharedMorphs":material_partitions,"geometricNormalDerivativesCompared":cubic,
+        "maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum),
+        "decodedGeometryBoundedVertexSegments":reopened_bounded,"decodedGeometryUnresolvedVertexSegments":reopened_unresolved,
+        "decodedGeometryMaximumTangentUpperBound":(reopened_bounded>0).then_some(reopened_maximum),
+        "bothGeometryProofsCoveredAllVertexSegments":unresolved==0&&reopened_unresolved==0&&(bounded>0||keys.len()==1)}))
 }
 
 // Read the actual binary attribute accessors independently of the lowering
@@ -1140,8 +1166,11 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             }
         }
         if used.len()!=bindings.len(){return Err("E_EXPORT: decoded animation dropped retained mechanical coordinates".into());}
-        Ok(json!({"scope":"decoded morph normals versus independently derived continuous oriented source normals at corresponding segment phase",
-            "method":"outward Bernstein cross/dot bounds; unresolved is not equivalent",
+        let complete_bound_coverage=!normal_bounds.is_empty()&&normal_bounds.iter()
+            .all(|proof|proof["bothGeometryProofsCoveredAllVertexSegments"]==true);
+        Ok(json!({"scope":"decoded morph normals versus independently derived continuous oriented geometry from both retained source and actual decoded positions at corresponding segment phase",
+            "method":"outward Bernstein cross/dot bounds; coverage is not a tolerance or lighting verdict",
+            "bothGeometryProofsCoveredAllWorldMorphVertexSegments":complete_bound_coverage,
             "componentBounds":normal_bounds,"activeSceneAndPrimitiveMaterialsObserved":true,"materialRecordObservation":material_observation,
             "betweenKeyMaterialOrLightingEquivalence":false}))
     })();
