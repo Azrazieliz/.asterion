@@ -101,6 +101,32 @@ pub(crate) fn common_plane_shift(base:[Point;6],slope:[Point;6],b:&mut Budget,c:
     b.release(EXACT_SCRATCH);result
 }
 
+/// Exact affine incidence for the admitted nonnegative binary64 barycentric
+/// law. A near-one weight sum, or a rounded point sum, is not exact incidence.
+pub(crate) fn exact_barycentric_point(actual:Point,targets:Triangle,weights:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if actual.iter().chain(targets.iter().flatten()).any(|x|!x.is_finite())
+        ||weights.iter().any(|w|!w.is_finite()||*w<0.){return Ok(false);}
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<bool>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let weight_exp=exponent(weights.into_iter().chain([1.]));
+        let weights=a.vector(weights,weight_exp)?;
+        let one=a.scaled(1.,weight_exp)?;
+        let first=a.add(&weights[0],&weights[1])?;
+        if a.add(&first,&weights[2])?!=one{return Ok(false);}
+        let coord_exp=exponent(actual.into_iter().chain(targets.into_iter().flatten()));
+        let actual=a.vector(actual,coord_exp)?;
+        let [x,y,z]=targets;
+        let x=a.vector(x,coord_exp)?;let y=a.vector(y,coord_exp)?;let z=a.vector(z,coord_exp)?;
+        for axis in 0..3{
+            let target=a.dot(&weights,&[x[axis].clone(),y[axis].clone(),z[axis].clone()])?;
+            if a.mul(&one,&actual[axis])?!=target{return Ok(false);}
+        }
+        Ok(true)
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// Compare two strictly outward-facing parallel triangle planes under a
 /// spherical thickness envelope. Strict inclusion of an orthogonally
 /// projected centroid establishes positive projected area and that the

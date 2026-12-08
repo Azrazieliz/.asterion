@@ -1063,6 +1063,13 @@ continuation. No other branch is merged or changed.
   addition to source-work reuse. Held-out animation/morphology and test
   works remain separate. Future source fixtures not run.
 
+- E04 now independently certifies signed zero-thickness vertex contact
+  against the open interior of a moving face. The actual current anchor
+  trajectory must satisfy the exact barycentric identity in every source
+  expression basis, and directed target moving-plane checks exclude
+  crossing by the rest of the contacting triangle. No continuous load
+  transfer is inferred. Future supported and tampered law fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
