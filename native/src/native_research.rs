@@ -1,0 +1,260 @@
+//! Resumable E09 investigation, owner roster selection, and preference learning.
+//! Network and storage effects are delegated to the authorized Nexus host.
+//! A transport receipt is never an interpreted claim or an identity admission.
+use super::*;
+use super::learning_cycle::Work;
+use ed25519_dalek::Signer;
+
+fn hex(bytes:&[u8])->String{bytes.iter().map(|x|format!("{x:02x}")).collect()}
+pub(super) fn sign(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<Value>{
+    b.charge(crate::native_program::value_bytes(body,b.limits.memory_bytes,0)?.saturating_mul(4).saturating_add(6_400_000),0)?;
+    let digest=operative::digest(domain,body)?;
+    Ok(json!({"body":body,"proof":{"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}}))
+}
+fn positive(v:&Value,key:&str,max:u64)->Result<u64>{v[key].as_u64().filter(|n|*n>0&&*n<=max).ok_or_else(||format!("E_RESOURCE: bounded research {key}").into())}
+fn label(v:&Value,key:&str,max:usize)->Result<String>{v[key].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=max&&!s.chars().any(char::is_control)).map(str::to_owned).ok_or_else(||format!("E_TYPE: research {key}").into())}
+fn array<'a>(v:&'a Value,key:&str,max:u64)->Result<&'a Vec<Value>>{v[key].as_array().filter(|a|a.len()as u64<=max).ok_or_else(||format!("E_LIMIT: research {key}").into())}
+fn append(v:&mut Value,key:&str,value:Value)->Result<()>{v[key].as_array_mut().ok_or("E_INTEGRITY: durable research array")?.push(value);Ok(())}
+fn object(v:&mut Value,key:&str)->Result<&mut serde_json::Map<String,Value>>{v[key].as_object_mut().ok_or_else(||"E_INTEGRITY: durable research map".into())}
+fn pin(v:&Value,key:&str)->Result<String>{let s=label(v,key,64)?;Digest::from_str(&s)?;Ok(s)}
+fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"phase":s["phase"],"sequence":s["sequence"],
+        "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
+        "decisions":s["decisions"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
+        "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"canonicalAuthority":"K07",
+        "canonicalWrite":false,"knowledgeOperationallyAdmitted":false});
+    b.output(&out)?;out["budget"]=b.receipt();Ok(out)
+}
+pub(super) fn scope(session:&NativeSession,config:&Value)->Result<String>{
+    operative::digest("native-research-scope",&json!({"owner":session.source.namespace(),"revision":session.source.revision(),"configuration":config}))
+}
+impl NativeSession{
+    fn research_configuration(&self)->Result<Value>{
+        let c=self.task_runtime.as_ref().and_then(|v|v.get("research")).ok_or("E_PERMISSION: opening Nexus research capability required")?;
+        if !self.compute||!self.edit||self.signing.is_none()||self.output_only||self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9))||
+           c["executionAuthorized"]!=true||c["researchGrant"]!=true{return Err("E_PERMISSION: actual E09 and research grant required".into());}
+        for (k,m) in [("maximumActions",16384),("maximumSources",4096),("maximumHits",4096),("maximumWindows",4096),("maximumCandidates",4096),("maximumOriginalBytes",1<<34)]{positive(c,k,m)?;}
+        for k in ["journal","networkScope","hostIssuer"]{label(c,k,4096)?;}
+        NamespaceId::from_str(operative::field(c,"hostIssuer")?)?;
+        let p=&c["linguisticProvider"];let reader=self.source_at(operative::field(p,"namespace")?,operative::field(p,"revision")?)?;
+        if reader.manifest().manifest.profile!=Some(Profile::Executable(7))||reader.authority()!=AuthorityState::Authorized||
+           !reader.manifest().manifest.exports.contains_key(operative::field(p,"operation")?){
+            return Err("E_AUTHORITY: exact clipped WP06 E07 factual reconciliation export required".into());
+        }
+        let t=&c["taxonomy"];NamespaceId::from_str(operative::field(t,"namespace")?)?;Digest::from_str(operative::field(t,"revision")?)?;
+        Ok(c.clone())
+    }
+    fn research_invoke(&self,which:&str,inputs:Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: E09 profile")?.object.to_string();
+        let row=self.source.record("objects",&profile,b)?.ok_or("E_INCOMPLETE: E09 profile record")?;
+        let name=operative::field(&row["payload"]["data"]["researchOperations"],which)?;
+        if !self.source.reader.manifest().manifest.exports.contains_key(name){return Err("E_INCOMPLETE: signed E09 investigation mechanism not exported".into());}
+        let result=self.invoke_metered(&json!({"operation":name,"revision":self.source.revision(),"inputs":inputs,"seed":"native-research"}),b,cancel.clone())?;
+        self.check_output_retention(&result["dependencies"],"local",cancel)?;
+        Ok(result["result"].clone())
+    }
+    fn research_preferences(&self,c:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let work=Work::open(c,"research-preferences",true)?;
+        Ok(work.load(self.source.namespace(),&self.trust,b)?.unwrap_or_else(||json!({"owner":self.source.namespace(),"sequence":0,"model":{"counts":{}},"exclusions":{},"learned":[]})))
+    }
+    fn research_learn(&self,c:&Value,s:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let work=Work::open(c,"research-preferences",true)?;
+        let mut p=work.load(self.source.namespace(),&self.trust,b)?.unwrap_or_else(||json!({"owner":self.source.namespace(),"sequence":0,"model":{"counts":{}},"exclusions":{},"learned":[]}));
+        let body=&s["submission"]["body"];let digest=operative::digest("native-research-owner-submission",body)?;
+        verify_statement(&self.trust,self.source.namespace(),"native-research-owner-submission",body,&s["submission"]["proof"])?;
+        if p["learned"].as_array().is_some_and(|v|v.iter().any(|d|d==&digest)){return Ok(());}
+        let result=self.research_invoke("reason",json!({"request":{"operation":"learn","preferences":p["model"],"submission":{"digest":digest,"decisions":body["decisions"]}}}),b,cancel)?;
+        if result["plan"]["schema"]!="asterion.research-preferences/1"||result["plan"]["submission"]!=digest||result["plan"]["ownerAuthorityChanged"]!=false{return Err("E_INTEGRITY: invalid E09 preference result".into());}
+        p["model"]=result["plan"].clone();
+        for row in array(body,"decisions",4096)?{
+            let key=label(row,"key",64)?;
+            if row["decision"]=="exclude"{object(&mut p,"exclusions")?.insert(key,row["candidate"].clone());}
+            else if row["decision"]=="include"{object(&mut p,"exclusions")?.remove(&key);}
+        }
+        append(&mut p,"learned",json!(digest))?;
+        work.save(&mut p,self.signing.as_ref().ok_or("E_AUTHORITY: research preference owner")?,c,b)
+    }
+    fn research_catalog(&self,c:&Value,code:&str,mode:&str,value:&str,b:&mut Budget<'_>)->Result<Value>{
+        let (session,_memory)=self.collection_taxonomy(c,c["taxonomy"]["revision"].as_str(),false,b)?;
+        let mut q=json!({"revision":session.source.revision(),"canonicalNamespace":code,"mode":mode});
+        if mode=="get"{q["canonicalId"]=json!(value);}else{q["name"]=json!(value);q["locale"]=json!("*");q["scope"]=json!("*");}
+        crate::canonical_catalog::query(&session.source.reader,&q,&session.lease(),session.now,b)
+    }
+    fn research_plan(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let preferences=self.research_preferences(c,b)?;
+        let excluded=preferences["exclusions"].as_object().ok_or("E_INTEGRITY: exclusion history")?.keys().cloned().collect::<Vec<_>>();
+        let request=json!({"operation":"plan","objective":s["objective"],"reconciliation":s["reconciliation"],"canonicalMatches":s["canonicalMatches"],
+            "priorExclusions":excluded,"preferences":preferences["model"],"portraits":s["portraits"],"history":s["history"],
+            "discoveries":s["discoveries"],"acquired":s["acquired"]});
+        let p=self.research_invoke("reason",json!({"request":request}),b,cancel)?["plan"].clone();
+        if p["schema"]!="asterion.native-research-plan/1"||p["canonicalWrite"]!=false||p["ownerAuthorized"]!=false{return Err("E_INTEGRITY: actual E09 investigation result".into());}
+        array(&p,"candidates",positive(c,"maximumCandidates",4096)?)?;
+        // Each candidate and discovered series title is resolved through the
+        // actual signed K07 indexes. These are alternatives, never decisions.
+        let mut missing=None;
+        for name in p["placement"]["names"].as_array().into_iter().flatten(){
+            let name=name.as_str().ok_or("E_TYPE: series name")?;
+            let key=operative::digest("research-series-lookup",&json!(name))?;
+            if s["seriesLookups"].get(&key).is_none(){missing=Some((key,name.to_owned(),true));break;}
+        }
+        if missing.is_none(){
+            for row in array(&p,"candidates",4096)?{
+                let key=label(row,"key",64)?;if s["canonicalMatches"].get(&key).is_none(){missing=Some((key,label(row,"name",2048)?,false));break;}
+            }
+        }
+        if let Some((key,name,series))=missing{
+            let result=self.research_catalog(c,if series{"SE"}else{"CH"},"resolve",&name,b)?;
+            if series{object(s,"seriesLookups")?.insert(key,result);let entries=s["seriesLookups"].as_object().into_iter().flat_map(|m|m.values()).flat_map(|v|v["entries"].as_array().into_iter().flatten()).cloned().collect::<Vec<_>>();
+                let mut unique=BTreeMap::new();for row in entries{unique.insert(label(&row,"series_code",128)?,row);}
+                let state=if unique.len()==1{"alternative"}else if unique.is_empty(){"missing"}else{"ambiguous"};
+                s["canonicalMatches"]["series"]=json!({"state":state,"entries":unique.into_values().collect::<Vec<_>>(),"revision":c["taxonomy"]["revision"]});
+            }else{object(s,"canonicalMatches")?.insert(key,result);}
+            return Ok(());
+        }
+        s["proposalDigest"]=json!(operative::digest("native-research-proposal",&p)?);s["proposal"]=p;
+        if s["proposal"]["next"].is_null()||array(s,"history",16384)?.len()as u64>=positive(c,"maximumActions",16384)?{
+            s["phase"]=json!("review");s["frontierExhausted"]=json!(true);return Ok(());
+        }
+        let next=s["proposal"]["next"].clone();
+        let body=json!({"protocol":"asterion.nexus-research/1","run":s["id"],"producer":s["owner"],"revision":s["baseline"],
+            "scope":c["networkScope"],"ordinal":array(s,"history",16384)?.len(),"action":next});
+        let digest=operative::digest("native-research-request",&body)?;
+        s["pending"]=json!({"body":body,"digest":digest});s["phase"]=json!("awaiting-host");
+        Ok(())
+    }
+    fn research_handoff(&self,c:&Value,s:&mut Value,receipt:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let body=&receipt["body"];
+        b.charge(crate::native_program::value_bytes(receipt,b.limits.memory_bytes,0)?.saturating_mul(4).saturating_add(6_400_000),0)?;
+        verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-receipt",body,&receipt["proof"])?;
+        let digest=operative::digest("nexus-research-receipt",body)?;
+        if s["receipts"].as_array().is_some_and(|v|v.iter().any(|d|d==&digest)){return Ok(());}
+        let pending=s["pending"].clone();let action=&pending["body"]["action"];
+        if s["phase"]!="awaiting-host"||body["requestDigest"]!=pending["digest"]||body["run"]!=s["id"]||body["scope"]!=c["networkScope"]||
+           body["producer"]!=s["owner"]||body["revision"]!=s["baseline"]||body["expires"].as_u64().is_none_or(|t|t<=self.now){
+            return Err("E_STALE: receipt does not answer the exact pending authorized Nexus effect".into());
+        }
+        if body["status"]=="ok"{
+            if action["kind"]=="discover"{
+                let hits=array(body,"hits",positive(c,"maximumHits",4096)?)?;
+                let mut seen=BTreeSet::new();
+                for h in hits{let id=label(h,"id",512)?;label(h,"locator",2048)?;label(h,"sourceGroup",512)?;if !seen.insert(id){return Err("E_EVIDENCE: duplicate discovery hit".into());}}
+                append(s,"discoveries",json!({"goal":action["goal"],"pin":digest,"hits":hits,"continuation":body["continuation"]}))?;
+            }else if action["kind"]=="acquire"{
+                if array(s,"acquired",4096)?.len()as u64>=positive(c,"maximumSources",4096)?{return Err("E_LIMIT: research original-source frontier".into());}
+                if body["locator"]!=action["locator"]||body["hit"]!=action["hit"]||body["discoveryPin"]!=action["discoveryPin"]{return Err("E_SCOPE: acquired original differs from selected discovery hit".into());}
+                let source=&body["source"];let hash=pin(source,"sha256")?;
+                let bytes=positive(source,"bytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
+                let mime=label(source,"mime",256)?;label(source,"sourceGroup",512)?;label(source,"rightsReceipt",4096)?;
+                let resource=&source["resource"];self.source_at(operative::field(resource,"namespace")?,operative::field(resource,"revision")?)?;
+                let mut query=resource.clone();query["id"]=resource["object"].clone();query["operation"]=json!("resourceInfo");
+                let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
+                if info["sha256"]!=hash||info["size"]!=bytes||info["mime"]!=mime{return Err("E_INTEGRITY: acquired original native resource pin".into());}
+                if source["expires"].as_u64().is_none_or(|t|t<=self.now){return Err("E_PERMISSION: original source rights expired".into());}
+                let row=json!({"locator":body["locator"],"sourceGroup":source["sourceGroup"],"goal":action["goal"],"media":action["media"],
+                    "source":source,"receipt":digest});
+                append(s,"acquired",row)?;
+                if action["media"]=="text"{
+                    let windows=array(source,"windows",positive(c,"maximumWindows",4096)?)?;
+                    let maximum=positive(c,"maximumWindows",4096)?;
+                    if windows.is_empty()||array(s,"windows",maximum)?.len().saturating_add(windows.len())as u64>maximum{return Err("E_LIMIT: bounded native source windows".into());}
+                    for w in windows{
+                        let start=w["startScalar"].as_u64().ok_or("E_TYPE: original scalar start")?;
+                        let end=w["endScalar"].as_u64().filter(|n|*n>start).ok_or("E_TYPE: original scalar end")?;
+                        append(s,"windows",json!({"source":resource,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":{}}))?;
+                    }
+                    for h in source["proofHandles"].as_array().into_iter().flatten(){
+                        if !array(s,"proofHandles",4096)?.contains(h){append(s,"proofHandles",h.clone())?;}
+                    }
+                    s["needsReconciliation"]=json!(true);
+                }else if action["media"]=="image"{
+                    // A portrait retrieval is deliberately unverified until
+                    // native independent identity comparison establishes it.
+                    let candidates=array(&s["proposal"],"candidates",4096)?.clone();
+                    let goal=s["proposal"]["goals"].as_array().and_then(|a|a.iter().find(|g|g["key"]==action["goal"]));
+                    if let Some(goal)=goal{
+                        let subject=goal["subject"].as_str().unwrap_or("");
+                        for candidate in candidates{
+                            if subject==format!("{} {}",s["objective"]["reference"].as_str().unwrap_or(""),candidate["name"].as_str().unwrap_or("")){
+                                let key=label(&candidate,"key",64)?;
+                                let list=object(s,"portraits")?.entry(key).or_insert_with(||json!([]));
+                                list.as_array_mut().ok_or("E_INTEGRITY: portrait alternatives")?.push(json!({"source":source,"receipt":digest,"identityVerified":false}));
+                            }
+                        }
+                    }
+                }else{return Err("E_TYPE: research acquisition modality".into());}
+            }else{return Err("E_OPERATION: unknown pending discovery operation".into());}
+        }else if body["status"]!="unavailable"{return Err("E_TYPE: Nexus research result state".into());}
+        append(s,"history",json!({"kind":action["kind"],"goal":action["goal"],"locator":action["locator"],"receipt":digest,"status":body["status"]}))?;
+        append(s,"receipts",json!(digest))?;s["pending"]=Value::Null;s["phase"]=json!("investigating");Ok(())
+    }
+    fn research_advance(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if s["phase"]=="awaiting-host"||s["phase"]=="review"{return Ok(());}
+        if s["phase"]!="investigating"{return Err("E_STATE: research is not active".into());}
+        if s["needsReconciliation"]==true{
+            let result=self.research_invoke("reconcile",json!({"provider":c["linguisticProvider"],"request":{"sources":s["windows"],"correspondences":[],"proofHandles":s["proofHandles"]}}),b,cancel)?;
+            if result["reconciliation"]["schema"]!="asterion.factual-reconciliation/1"{return Err("E_INTEGRITY: actual native factual reconciliation".into());}
+            s["reconciliation"]=result["reconciliation"].clone();s["reconciliationReceipt"]=result["receipt"].clone();
+            s["needsReconciliation"]=json!(false);return Ok(());
+        }
+        self.research_plan(c,s,b,cancel)
+    }
+    pub(super) fn research(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let c=self.research_configuration()?;let id=label(q,"run",128)?;
+        if id=="research-preferences"{return Err("E_PERMISSION: reserved research preference checkpoint".into());}
+        let op=label(q,"operation",64)?;let work=Work::open(&c,&id,op!="inspect")?;
+        let current=work.load(self.source.namespace(),&self.trust,b)?;
+        let scope=scope(self,&c)?;
+        let mut s=if let Some(s)=current{
+            if s["scope"]!=scope||s["baseline"]!=self.source.revision(){return Err("E_REBASE_REQUIRED: research producer or host scope changed".into());}
+            s
+        }else{
+            if op!="start"{return Err("E_UNAVAILABLE: actual research checkpoint".into());}
+            let reference=label(q,"reference",2048)?;let mode=label(q,"mode",32)?;let locale=label(q,"locale",64)?;
+            let mut reference=reference;let series_scope=if mode=="update-characters"{
+                let code=label(q,"series",128)?;let actual=self.research_catalog(&c,"SE","get",&code,b)?;
+                let rows=array(&actual,"entries",1)?;let row=rows.first().ok_or("E_UNAVAILABLE: exact retained SE")?;
+                if row["lifecycle"]=="retired"{return Err("E_PERMISSION: retired series".into());}
+                reference=label(row,"canonicalName",2048)?;code
+            }else if mode=="add-series"{operative::digest("research-series-scope",&json!({"reference":reference,"locale":locale}))?}
+            else{return Err("E_TYPE: research mode".into());};
+            json!({"id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,"sequence":0,
+                "phase":"investigating","objective":{"reference":reference,"locale":locale,"mode":mode,"seriesScope":series_scope},
+                "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"placementDecision":null,"submission":null,"admission":null,
+                "canonicalMatches":{},"seriesLookups":{},"portraits":{},"history":[],"discoveries":[],"acquired":[],"windows":[],"proofHandles":[],
+                "receipts":[],"reconciliation":null,"needsReconciliation":false,"frontierExhausted":false})
+        };
+        if op=="inspect"{return report(&s,b);}
+        if op!="start"&&q["expectedSequence"]!=s["sequence"]{return Err("E_CONFLICT: research checkpoint changed; inspect current sequence".into());}
+        let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
+        let _memory=self.reserve_external(live.saturating_mul(2).saturating_add(65536))?;
+        match op.as_str(){
+            "start"=>{},
+            "advance"=>{if s["phase"]=="submitted"{self.research_learn(&c,&s,b,&cancel)?;s["phase"]=json!("approved");}else{self.research_advance(&c,&mut s,b,&cancel)?;}},
+            "handoff"=>self.research_handoff(&c,&mut s,&q["receipt"],b,&cancel)?,
+            "review"=>{if !matches!(s["phase"].as_str(),Some("investigating"|"review"))||s["proposal"].is_null(){return Err("E_STATE: no actual research proposal to review".into());}s["phase"]=json!("review");},
+            "continueResearch"=>{if s["phase"]!="review"{return Err("E_STATE: review is not active".into());}s["phase"]=json!("investigating");},
+            "select"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true{return Err("E_PERMISSION: exact owner roster review".into());}
+                let decision=label(q,"decision",32)?;if !matches!(decision.as_str(),"include"|"exclude"|"undecided"){return Err("E_TYPE: owner decision".into());}
+                let keys=array(q,"keys",positive(&c,"maximumCandidates",4096)?)?;
+                for key in keys{let key=key.as_str().ok_or("E_TYPE: candidate key")?;if !array(&s["proposal"],"candidates",4096)?.iter().any(|r|r["key"]==key){return Err("E_SCOPE: candidate not in actual proposal".into());}
+                    object(&mut s,"decisions")?.insert(key.to_owned(),json!(decision));}
+            },
+            "placement"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true{return Err("E_PERMISSION: exact owner series placement review".into());}
+                self.research_choose_placement(&c,&mut s,&q["placement"],b)?;
+            },
+            "submit"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true||s["placementDecision"].is_null(){return Err("E_PERMISSION: explicit owner submission of reviewed series and roster".into());}
+                let decisions=array(&s["proposal"],"candidates",4096)?.iter().map(|r|json!({"key":r["key"],"candidate":r,"decision":s["decisions"].get(r["key"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("undecided")})).collect::<Vec<_>>();
+                let body=json!({"protocol":"asterion.research-owner-submission/1","run":id,"producer":s["owner"],"revision":s["baseline"],"scope":scope,
+                    "proposalDigest":s["proposalDigest"],"objective":s["objective"],"placement":s["placementDecision"],"decisions":decisions,
+                    "taxonomy":c["taxonomy"],"sourceAssertions":s["proposal"]["sourceAssertions"],"ownerAuthorized":true});
+                s["submission"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research owner signature")?,"native-research-owner-submission",&body,b)?;
+                s["phase"]=json!("submitted");
+            },
+            "admit"=>self.research_admit(&c,&work,&mut s,b,&cancel)?,
+            "cancel"=>{if matches!(s["phase"].as_str(),Some("submitted"|"approved"|"admitting"|"admitted")){return Err("E_PERMISSION: submitted owner approval cannot be silently cancelled".into());}s["phase"]=json!("cancelled");},
+            _=>return Err("E_OPERATION: native research lifecycle".into())
+        }
+        work.save(&mut s,self.signing.as_ref().ok_or("E_AUTHORITY: research checkpoint owner")?,&c,b)?;
+        report(&s,b)
+    }
+}
