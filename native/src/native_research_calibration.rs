@@ -39,8 +39,7 @@ fn feature_payload(portrait:&Value,record:&Value)->Result<Value>{
     let producer=&measured["producer"];
     NamespaceId::from_str(operative::field(producer,"namespace")?)?;
     Digest::from_str(operative::field(producer,"revision")?)?;
-    let mechanism=SemanticId::from_str(operative::field(producer,"mechanism")?)?;
-    if mechanism.namespace.to_string()!=producer["namespace"]||measured["taxonomyRevision"].as_str().is_none_or(str::is_empty){
+    if operative::field(producer,"mechanism")?.is_empty()||measured["taxonomyRevision"].as_str().is_none_or(str::is_empty){
         return Err("E_AUTHORITY: exact original perception mechanism and taxonomy pin required".into());
     }
     Ok(json!({"schema":"asterion.portrait-comparison/1","kind":"unadjudicated-portrait-calibration-prediction",
@@ -83,6 +82,15 @@ impl NativeSession{
         let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let (portrait,record)=prediction(s,q,b)?;
         let mut payload=feature_payload(portrait,record)?;
+        let producer=&payload["producer"];
+        let reader=self.source_at(operative::field(producer,"namespace")?,operative::field(producer,"revision")?)?;
+        let export=reader.manifest().manifest.exports.get(operative::field(producer,"mechanism")?).ok_or("E_EVIDENCE: exact E08 prediction export unavailable")?;
+        if reader.authority()!=AuthorityState::Authorized||reader.manifest().manifest.profile!=Some(Profile::Executable(8))||
+            export.object.namespace.to_string()!=producer["namespace"]{
+            return Err("E_AUTHORITY: actual authorized E08 prediction closure required".into());
+        }
+        payload["producerClosure"]=json!({"object":export.object.to_string(),"closure":export.closure.to_string(),
+            "contract":export.contract.to_string(),"manifest":reader.manifest().chunk_digest()?.to_string()});
         let left=source_binding(s,&payload["sourceRoots"][0],&portrait["receipt"],b)?;
         let right=source_binding(s,&payload["sourceRoots"][1],&record["referenceReceipt"],b)?;
         let groups=group_set(&left)?;let other=group_set(&right)?;
