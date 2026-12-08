@@ -36,6 +36,14 @@ def plate_policy(source, allowed):
         if not (0 < result["alphaThreshold"] < 255 and 0 < result["minimumAlphaContrast"] <= 255
                 and 0 < result["minimumSigmaPixels"]):
             fail("invalid_character_plate_fit", "Raster contour evidence needs calibrated alpha and uncertainty limits")
+    pigment=("maximumPaintProbeRadius","minimumPaintAlpha","maximumPaintVariation","maximumPaintError")
+    if any(key in source for key in pigment):
+        if not all(key in result for key in raster):
+            fail("invalid_character_plate_fit", "Paint observations need the bounded registered raster policy")
+        for key in pigment:
+            if type(source.get(key)) is not int or not (0 <= source[key] <= 255) or key in pigment[:2] and source[key]==0:
+                fail("invalid_character_plate_fit", "Paint observations need admitted patch and color bounds")
+            result[key]=source[key]
     return result
 
 
@@ -110,33 +118,42 @@ def compile_plate_fit(policy):
     connected = Map(Range(C(1),Len(V("segments"))),Q("eq",G(At(V("segments"),V("item")),"/start"),
         G(At(V("segments"),Z("sub",V("item"),C(1))),"/end")))
     region = V("region")
-    define("region",["region","frame","policy"],L([("segments",G(region,"/segments"))],
+    contour = R(id=G(region,"/id"),role=G(region,"/role"),fill=G(region,"/fill"),
+        commands=Concat(List(R(op=C("move"),point=G(At(V("segments"),C(0)),"/start"))),
+            Map(V("fitted"),G(V("item"),"/command")),T(V("closed"),List(R(op=C("close"))),C([]))))
+    define("region",["region","frame","policy","extent","observedRaster"],L([("segments",G(region,"/segments"))],
         Require(Both(Q("gt",Len(V("segments")),C(0)),Q("le",Len(V("segments")),P("maximumSegments"))),
         L([("connected",connected),
            ("closed",Q("eq",G(At(V("segments"),C(0)),"/start"),G(At(V("segments"),Z("sub",Len(V("segments")),C(1))),"/end"))),
            ("fitted",Map(V("segments"),call("segment",V("item"),V("frame"),V("policy")))),
-           ("valid",Both(Q("eq",Len(Filter(V("fitted"),G(V("item"),"/valid"))),Len(V("segments"))),
+           ("geometry",Both(Q("eq",Len(Filter(V("fitted"),G(V("item"),"/valid"))),Len(V("segments"))),
                Q("eq",Len(Filter(V("connected"),Q("eq",V("item"),C(True)))),Len(V("connected"))),
-               Q("eq",G(region,"/closed"),V("closed"))))],
-           R(valid=V("valid"),region=G(region,"/id"),checks=V("fitted"),contour=T(V("valid"),
-              R(id=G(region,"/id"),role=G(region,"/role"),fill=G(region,"/fill"),
-                commands=Concat(List(R(op=C("move"),point=G(At(V("segments"),C(0)),"/start"))),
-                    Map(V("fitted"),G(V("item"),"/command")),T(V("closed"),List(R(op=C("close"))),C([])))),C(None)))),
+               Q("eq",G(region,"/closed"),V("closed")))),
+           ("contour",T(V("geometry"),contour,C(None))),
+           ("wantsPaint",Q("ne",G(region,"/appearanceProbes",C(None)),C(None))),
+           ("paint",T(V("wantsPaint"),T(V("observedRaster"),G(region,"/appearanceFit",C({})),C({})),C(None))),
+           ("coverage",T(Both(V("geometry"),V("wantsPaint"),Q("eq",G(V("paint"),"/state",C(None)),C("heldout-flat-pigment-fit"))),
+               {"op":"media.verify-plate-coverage","request":R(path=V("contour"),width=G(V("extent"),"/width"),
+                   height=G(V("extent"),"/height"),witnesses=G(V("paint"),"/witnesses"))},R(complete=C(False)))),
+           ("valid",Both(V("geometry"),T(V("wantsPaint"),G(V("coverage"),"/complete"),C(True))))],
+           R(valid=V("valid"),region=G(region,"/id"),checks=V("fitted"),appearance=V("paint"),appearanceCoverage=V("coverage"),
+             contour=T(V("valid"),T(V("wantsPaint"),Merge(V("contour"),R(appearanceFit=V("paint"))),V("contour")),C(None)))),
         "bounded-independent-character-contour")))
     request=V("request")
     policy_guard = Both(Q("gt",P("maximumRegions"),C(0)),Q("gt",P("maximumSegments"),C(0)),
         Q("gt",P("maximumSamples"),C(0)),Q("gt",P("minimumNormalDeterminant"),C(0.)),
         Q("gt",P("maximumHoldoutError"),C(0.)),Q("gt",Len(P("evidence")),C(0)))
     output=L([("admission",Require(policy_guard,C(True),"actual-native-plate-construction-policy")),
-        ("source",T(Q("ne",G(request,"/rasterEvidence",C(None)),C(None)),
-            {"op":"media.observe-plate-contours","request":request,"policy":V("policy")},request)),
+        ("observedRaster",Q("ne",G(request,"/rasterEvidence",C(None)),C(None))),
+        ("source",T(V("observedRaster"),{"op":"media.observe-plate-contours","request":request,"policy":V("policy")},request)),
         ("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
         ("fitted",Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),P("maximumRegions")),
              Q("gt",Len(V("frame")),C(0)),Q("gt",Len(G(V("source"),"/units")),C(0)),
              Q("gt",G(V("source"),"/width"),C(0)),Q("gt",G(V("source"),"/height"),C(0)),
              Q("gt",Len(G(V("source"),"/palette")),C(0)),Q("gt",Len(G(V("source"),"/legend")),C(0)),
              Q("eq",Len({"op":"unique","value":Map(V("regions"),G(V("item"),"/id"))}),Len(V("regions")))),
-             Map(V("regions"),call("region",V("item"),V("frame"),V("policy"))),"bounded-independent-character-plate")),
+             Map(V("regions"),call("region",V("item"),V("frame"),V("policy"),R(width=G(V("source"),"/width"),height=G(V("source"),"/height")),
+                 V("observedRaster"))),"bounded-independent-character-plate")),
         ("usable",Filter(V("fitted"),G(V("item"),"/valid"))),
     ],R(representation=T(Q("eq",Len(V("usable")),Len(V("regions"))),
         R(kind=C("native-illustration"),frame=V("frame"),units=G(V("source"),"/units"),

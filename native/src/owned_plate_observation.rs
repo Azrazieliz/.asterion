@@ -95,6 +95,91 @@ fn observe(image:&RgbaImage,probe:&Value,policy:&Value,b:&mut Budget,c:&AtomicBo
     result
 }
 
+fn patch(image:&RgbaImage,probe:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<[u8;4]>>{
+    let p=probe["pixel"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: registered integer paint observation pixel")?;
+    let x=u32::try_from(p[0].as_u64().ok_or("E_TYPE: paint observation x")?)?;
+    let y=u32::try_from(p[1].as_u64().ok_or("E_TYPE: paint observation y")?)?;
+    let radius=u32::try_from(probe["radius"].as_u64().ok_or("E_TYPE: actual paint patch radius")?)?;
+    let minimum=u8::try_from(count(policy,"minimumPaintAlpha")?)?;
+    let variation=u8::try_from(policy["maximumPaintVariation"].as_u64().ok_or("E_TYPE: owned paint variation")?)?;
+    if radius as usize>count(policy,"maximumPaintProbeRadius")?{return Err("E_LIMIT: paint patch radius exceeds owned policy".into());}
+    let Some(left)=x.checked_sub(radius) else{return Ok(None)};
+    let Some(top)=y.checked_sub(radius) else{return Ok(None)};
+    let Some(right)=x.checked_add(radius).filter(|v|*v<image.width()) else{return Ok(None)};
+    let Some(bottom)=y.checked_add(radius).filter(|v|*v<image.height()) else{return Ok(None)};
+    let scratch=8192u64;
+    b.reserve(scratch)?;
+    let result=(||->Result<Option<[u8;4]>>{
+        let mut histogram=[[0u64;256];4];let mut low=[255u8;4];let mut high=[0u8;4];
+        let count=(u64::from(right-left)+1).checked_mul(u64::from(bottom-top)+1).ok_or("E_LIMIT: paint patch area")?;
+        for row in top..=bottom{
+            b.charge((u64::from(right-left)+1)*8,c)?;
+            for col in left..=right{
+                let value=image.get_pixel(col,row).0;
+                if value[3]<minimum{return Ok(None);}
+                for k in 0..4{let v=value[k];histogram[k][usize::from(v)]+=1;low[k]=low[k].min(v);high[k]=high[k].max(v);}
+            }
+        }
+        let mut median=[0u8;4];
+        for k in 0..4{
+            if high[k]-low[k]>variation{return Ok(None);}
+            b.charge(256,c)?;
+            let mut n=0u64;
+            for (bucket,value) in histogram[k].iter().enumerate(){n+=value;if n>(count-1)/2{median[k]=bucket as u8;break;}}
+        }
+        Ok(Some(median))
+    })();
+    b.release(scratch);
+    result
+}
+
+fn learn_fill(region:&mut Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let Some(rows)=region.get("appearanceProbes").and_then(Value::as_array) else{return Ok(())};
+    let variation=u8::try_from(policy["maximumPaintError"].as_u64().ok_or("E_TYPE: owned heldout paint error")?)?;
+    let mut fitted=Vec::<([u8;4],&str)>::new();let mut independent=Vec::<([u8;4],&str)>::new();
+    b.charge(u64::try_from(rows.len())?.checked_mul(64).ok_or("E_LIMIT: appearance validation work")?,c)?;
+    for row in rows{
+        let root=row["evidence"].as_str().ok_or("E_TYPE: exact paint observation root")?;
+        let partition=row["partition"].as_str().ok_or("E_TYPE: independent paint observation split")?;
+        let target=match partition{"fit"=>&mut fitted,"check"=>&mut independent,
+            _=>return Err("E_TYPE: paint evidence split".into())};
+        if let Some(values)=row["measuredRgba"].as_array(){
+            if values.len()!=4{return Err("E_INTEGRITY: checked paint RGBA extent".into());}
+            let mut rgba=[0u8;4];for k in 0..4{rgba[k]=u8::try_from(values[k].as_u64().ok_or("E_TYPE: paint code value")?)?;}
+            target.push((rgba,root));
+        }
+    }
+    let mut receipt=json!({"state":"unresolved","fitCount":fitted.len(),"checkCount":independent.len()});
+    let levels=u64::from(usize::BITS-fitted.len().max(1).leading_zeros());
+    b.charge(u64::try_from(rows.len())?.checked_mul(levels).and_then(|n|n.checked_mul(128)).ok_or("E_LIMIT: paint-source split work")?,c)?;
+    let used=fitted.iter().map(|(_,root)|*root).collect::<std::collections::BTreeSet<_>>();
+    let distinct_sources=independent.iter().all(|(_,root)|!used.contains(root));
+    let mut fill=None;
+    if fitted.len()>=2&&!independent.is_empty()&&distinct_sources&&fitted.len()+independent.len()==rows.len(){
+        let mut rgba=[0u8;4];
+        for k in 0..4{
+            let mut hist=[0usize;256];
+            b.charge(u64::try_from(fitted.len())?.checked_add(256).ok_or("E_LIMIT: paint fit work")?,c)?;
+            for (value,_) in &fitted{hist[usize::from(value[k])]+=1;}
+            let mut count=0;
+            for (index,n)in hist.into_iter().enumerate(){count+=n;if count>(fitted.len()-1)/2{rgba[k]=index as u8;break;}}
+        }
+        let worst=fitted.iter().chain(&independent).flat_map(|(known,_)|(0..4).map(move |k|known[k].abs_diff(rgba[k]))).max().unwrap_or(0);
+        if worst<=variation{
+            fill=Some(format!("#{:02x}{:02x}{:02x}{:02x}",rgba[0],rgba[1],rgba[2],rgba[3]));
+            receipt=json!({"state":"heldout-flat-pigment-fit","rgba":rgba,"maximumChannelDeviation":worst,
+                "fitSources":fitted.iter().map(|(_,root)|*root).collect::<Vec<_>>(),
+                "checkSources":independent.iter().map(|(_,root)|*root).collect::<Vec<_>>(),
+                "witnesses":rows.iter().map(|row|json!({"pixel":row["pixel"],"radius":row["radius"],"evidence":row["evidence"]})).collect::<Vec<_>>(),
+                "encoding":"source-sRGB-code-values; not material reflectance"});
+        }else{receipt["state"]=json!("heldout-pigment-disagreement");receipt["maximumChannelDeviation"]=json!(worst);}
+    }
+    drop(used);drop(fitted);drop(independent);
+    if let Some(fill)=fill{region["fill"]=json!(fill);}
+    region["appearanceFit"]=receipt;
+    Ok(())
+}
+
 pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     b.reserve(4096)?;
@@ -119,7 +204,18 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let max_samples=count(policy,"maximumSamples")?;
     // Precharge ledger details before expanding any supported probe.
     let mut scan_count=0u64;
-    for region in regions.iter(){
+    for region in regions.iter_mut(){
+        if let Some(probes)=region.get_mut("appearanceProbes"){
+            let probes=probes.as_array_mut().filter(|v|!v.is_empty()&&v.len()<=max_samples).ok_or("E_LIMIT: bounded regional paint observations")?;
+            for sample in probes{
+                let sample=sample.as_object_mut().ok_or("E_TYPE: regional paint probe")?;
+                sample.remove("measuredRgba");sample.remove("observationMethod");
+                let root=sample.get("evidence").and_then(Value::as_str).ok_or("E_TYPE: exact paint probe source pin")?;
+                if !source_rows.contains_key(root){return Err("E_EVIDENCE: paint probe raster is missing".into());}
+                scan_count=scan_count.checked_add(1).ok_or("E_LIMIT: plate scan count")?;
+            }
+            if region["closed"]!=true||!region["fill"].is_null(){return Err("E_AUTHORITY: new pigment acquisition requires a blank closed region".into());}
+        }
         let segments=region["segments"].as_array().filter(|rows|rows.len()<=max_segments).ok_or("E_LIMIT: plate segments")?;
         for segment in segments{
             let samples=segment["samples"].as_array().filter(|rows|rows.len()<=max_samples).ok_or("E_LIMIT: plate samples")?;
@@ -157,9 +253,12 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         // no color-based segmentation is substituted for opaque originals.
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_CAPABILITY: registered contour acquisition requires original PNG evidence".into());}
         let mut at=8usize;
+        let mut srgb=false;let mut custom_profile=false;
         while at<bytes.len(){
             b.charge(1,c)?;
             let header=bytes.get(at..at.checked_add(8).ok_or("E_LIMIT: plate PNG header")?).ok_or("E_TRUNCATED: plate PNG header")?;
+            if &header[4..8]==b"sRGB"{srgb=true;}
+            if &header[4..8]==b"iCCP"||&header[4..8]==b"cICP"{custom_profile=true;}
             if &header[4..8]==b"acTL"{return Err("E_CAPABILITY: plate contour input must be an unambiguous still raster".into());}
             let extent=usize::try_from(u32::from_be_bytes(header[..4].try_into()?))?;
             at=at.checked_add(extent).and_then(|n|n.checked_add(12)).filter(|n|*n<=bytes.len()).ok_or("E_TRUNCATED: plate PNG chunk")?;
@@ -169,6 +268,16 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let mut matched=false;
         for region in regions.iter_mut(){
             b.charge(1,c)?;
+            if let Some(probes)=region.get_mut("appearanceProbes").and_then(Value::as_array_mut){
+                b.charge(u64::try_from(probes.len())?,c)?;
+                for sample in probes{
+                    if sample["evidence"].as_str()!=Some(root.as_str()){continue;}
+                    matched=true;
+                    let measurement=if srgb&&!custom_profile{patch(&image,sample,policy,b,c)?}else{None};
+                    sample["measuredRgba"]=json!(measurement);
+                    sample["observationMethod"]=json!("actual-registered-sRGB-interior-patch");
+                }
+            }
             for segment in region["segments"].as_array_mut().ok_or("E_TYPE: actual plate segments")?{
                 let samples=segment["samples"].as_array_mut().ok_or("E_TYPE: actual plate samples")?;
                 b.charge(u64::try_from(samples.len())?,c)?;
@@ -193,6 +302,7 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let temporary=u64::try_from(bytes.len())?.checked_add(pixels).ok_or("E_LIMIT: plate decode release")?;
         drop(image);drop(bytes);b.release(temporary);
     }
+    for region in regions.iter_mut(){learn_fill(region,policy,b,c)?;}
     Ok(output)
 }
 
@@ -212,5 +322,61 @@ mod tests{
         assert!(observe(&image([0,255,0,255]),&scan,&policy,&mut budget,&cancel).unwrap().is_none());
         assert!(observe(&image([255,255,255,255]),&scan,&policy,&mut budget,&cancel).unwrap().is_none());
         assert!(observe(&image([0,128,255,255]),&scan,&policy,&mut budget,&cancel).unwrap().is_none());
+    }
+}
+
+/// Check pigment observations against the actual editable cubic contour,
+/// not just against the alpha of some nearby region in the source raster.
+pub fn verify_coverage(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let width=u32::try_from(count(request,"width")?)?;let height=u32::try_from(count(request,"height")?)?;
+    let witnesses=request["witnesses"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual pigment membership witnesses")?;
+    let tree=crate::native_program::value_bytes(&request["path"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(tree.checked_mul(2).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: independent pigment canvas metadata")?)?;
+    b.charge(tree, c)?;
+    let mut path=request["path"].clone();
+    path["fill"]=json!("#ffffffff");
+    let illustration=json!({"width":width,"height":height,"paths":[path]});
+    let mut work=0;
+    let never_read=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_PERMISSION: isolated pigment membership check needs no external resources".into())};
+    let result=crate::neutral_view::rasterize_illustration_observed(&illustration,Some([width,height]),&never_read,c,
+        b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work),&mut work);
+    b.charge(work,c)?;
+    let (mask,peak)=result?;
+    b.reserve(peak)?;
+    for witness in witnesses{
+        let coordinates=witness["pixel"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: registered actual pigment position")?;
+        let x=u32::try_from(coordinates[0].as_u64().ok_or("E_TYPE: actual pigment x position")?)?;
+        let y=u32::try_from(coordinates[1].as_u64().ok_or("E_TYPE: actual pigment y position")?)?;
+        let radius=u32::try_from(witness["radius"].as_u64().ok_or("E_TYPE: actual pigment radius")?)?;
+        let Some(left)=x.checked_sub(radius) else{return Ok(json!({"complete":false}))};
+        let Some(top)=y.checked_sub(radius) else{return Ok(json!({"complete":false}))};
+        let Some(right)=x.checked_add(radius).filter(|v|*v<width) else{return Ok(json!({"complete":false}))};
+        let Some(bottom)=y.checked_add(radius).filter(|v|*v<height) else{return Ok(json!({"complete":false}))};
+        for row in top..=bottom{
+            b.charge(u64::from(right-left)+1,c)?;
+            if (left..=right).any(|column|mask.get_pixel(column,row).0[3]!=255){return Ok(json!({"complete":false}));}
+        }
+    }
+    Ok(json!({"complete":true,"checkedPatches":witnesses.len(),"method":"isolate-and-rasterize-actual-closed-cubic-region"}))
+}
+
+#[cfg(test)]
+mod pigment_tests{
+    use super::*;
+    #[test]
+    fn paint_fit_excludes_partial_alpha_and_probes_outside_the_actual_path(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(16<<20,1<<25);
+        let opaque=RgbaImage::from_pixel(5,5,image::Rgba([90,40,130,255]));
+        let transparent=RgbaImage::from_pixel(5,5,image::Rgba([90,40,130,100]));
+        let policy=json!({"maximumPaintProbeRadius":2,"minimumPaintAlpha":230,"maximumPaintVariation":0});
+        let anchor=json!({"pixel":[2,2],"radius":1});
+        assert_eq!(patch(&opaque,&anchor,&policy,&mut budget,&cancel).unwrap(),Some([90,40,130,255]));
+        assert!(patch(&transparent,&anchor,&policy,&mut budget,&cancel).unwrap().is_none());
+        let path=json!({"points":[[1.,1.],[4.,1.],[4.,4.],[1.,4.]],"closed":true});
+        let sample=|pixel|json!({"width":6,"height":6,"path":path,"witnesses":[{"pixel":pixel,"radius":0}]});
+        assert_eq!(verify_coverage(&sample([2,2]),&mut budget,&cancel).unwrap()["complete"],true);
+        assert_eq!(verify_coverage(&sample([4,4]),&mut budget,&cancel).unwrap()["complete"],false);
     }
 }

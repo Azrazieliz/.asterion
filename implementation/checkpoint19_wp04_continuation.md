@@ -233,6 +233,15 @@ continuation. No other branch is merged or changed.
   contact witness, not permission for load-bearing contact or proof of
   solid penetration. General moving oblique or grazing contacts remain open.
 
+- A blank closed K01 plate region can now acquire an editable flat pigment
+  from measured sRGB raster patches on authorized evidence. Fits use channel
+  medians, support and spread checks, distinct held-out source hashes, and
+  explicit error limits. The actual independently fitted curve is rasterized
+  in isolation to verify each pigment witness lies completely within that
+  region; adjacent or translucent evidence cannot silently supply its fill.
+  Existing authored paint is not overwritten. Texture, nonuniform appearance,
+  material reflectance, and broader region discovery remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
