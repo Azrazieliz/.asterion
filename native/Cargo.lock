@@ -61,6 +61,7 @@ dependencies = [
  "libc",
  "libm",
  "minifb",
+ "moxcms",
  "pest",
  "pest_derive",
  "rusqlite",
