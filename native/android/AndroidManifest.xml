@@ -2,6 +2,8 @@
     <uses-sdk android:minSdkVersion="26"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <application>
+        <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+        <uses-native-library android:name="libadsprpc.so" android:required="false"/>
         <provider android:name="org.asterion.runtime.NexusAssetProvider"
             android:authorities="${applicationId}.asterion.bridge"
             android:exported="true" android:grantUriPermissions="true">
