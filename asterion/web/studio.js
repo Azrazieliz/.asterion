@@ -1628,6 +1628,16 @@ async function durableTask(result, box, owner, expanded, automaticallyRun = true
     if (task.status === "completed" && renderedCheckpoint !== task.checkpoint) {
       const restored = await request("result"); if (!live) return; output.replaceChildren();
       const rendered = await operationOutputs(restored, output, owner, expanded); if (!rendered) output.append(valueView(restored));
+      if(restored.reinspection?.scope==="same-native-evidence-reinspection"&&restored.reinspection.task===id){
+        const inquiry=el("textarea");inquiry.setAttribute("aria-label","Reinspection instruction");inquiry.placeholder="Describe the observation, ambiguity or identity evidence you want reconsidered";
+        output.append(el("p","Reinspect the same captured originals and pinned Knowledge. This creates a separate evidence candidate; it does not assert protected-field equality or change canonical facts.","caption"),inquiry,
+          button("Reinspect retained evidence",async node=>{const instruction=inquiry.value.trim();if(!instruction)throw new Error("Describe the evidence to reconsider.");
+            node.disabled=true;try{const submitted=await request("reinspect",{instruction});
+              if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw new Error("No actual reinspection task was admitted.");
+              await durableTask(submitted,box,owner,expanded,true);
+            }finally{if(live)node.disabled=false;}
+          }));
+      }
       if(restored.variation?.scope==="same-native-request-fresh-seed"&&restored.variation.task===id){
         output.append(button("Generate another variation from the same inputs",async node=>{
           node.disabled=true;

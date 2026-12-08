@@ -128,6 +128,20 @@ final class NativeResultPane {
         for(JSONObject artifact:artifacts){
             form.addView(action("Export "+artifact.optString("filename",artifact.optString("mime","native artifact")),()->prepareExport(artifact)));
         }
+        JSONObject reinspection=current.optJSONObject("reinspection");
+        if(reinspection!=null&&"same-native-evidence-reinspection".equals(reinspection.optString("scope"))){
+            TextView guidance=new TextView(context);guidance.setText("Reinspect the same captured originals and Knowledge pins. The previous result remains; a new observation is not a protected-field correction or canonical fact.");form.addView(guidance);
+            EditText inquiry=new EditText(context);inquiry.setHint("Describe the evidence or ambiguity to reconsider");inquiry.setMinLines(2);form.addView(inquiry);
+            Button again=new Button(context);again.setAllCaps(false);again.setText("Reinspect retained evidence");form.addView(again);
+            again.setOnClickListener(v->{String instruction=inquiry.getText().toString().trim();if(instruction.isEmpty()){inquiry.setError("Describe the evidence to reconsider");return;}
+                again.setEnabled(false);worker.execute(()->{try{
+                    JSONObject q=pin(reinspection,"derivativeTask").put("operation","reinspect").put("task",reinspection.getString("task")).put("instruction",instruction);
+                    JSONObject submitted=new JSONObject(file.request(q.toString()));
+                    if(!"asterion.action-task/1".equals(submitted.optString("protocol"))||submitted.optJSONObject("task")==null)throw new IOException("No actual reinspection task was admitted.");
+                    ui.post(()->{if(open){close();startVariation.accept(submitted,current);}});
+                }catch(Exception e){ui.post(()->{if(open){again.setEnabled(true);failure.report(e);}});}});
+            });
+        }
         JSONObject variation=current.optJSONObject("variation");
         if(variation!=null&&"same-native-request-fresh-seed".equals(variation.optString("scope"))){
             Button again=new Button(context);again.setAllCaps(false);again.setText("Generate another variation from the same inputs");form.addView(again);

@@ -273,7 +273,7 @@ impl NativeSession{
     // A variation is a new creative operation with its own immutable task
     // identity and seed stream. It is not a resume, mutation or promotion of
     // the previous result, and does not inherit withdrawn source authority.
-    fn submit_action_variation(&self,journal:&mut Journal,mut spec:TaskSpec,host:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn submit_action_variation(&self,journal:&mut Journal,mut spec:TaskSpec,host:&Value,reinspect:Option<&str>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         self.action_task_scope(&spec)?;
         if journal.state(&spec.id,b)?["task"]["status"]!="completed"{return Err("E_STATE: variation requires completed source work".into());}
         if spec.entry.namespace!=self.source.namespace()||spec.entry.revision!=self.source.revision()||spec.rebase.is_some(){
@@ -291,6 +291,10 @@ impl NativeSession{
             !(action["mode"]=="creative"||payload["mode"]=="creative")||!contract.effects.is_empty()||
             !contract.inputs.contains_key("seed")||action["inputs"].get("seed").is_some()||spec.request["seed"].is_null(){
             return Err("E_CAPABILITY: this exact action does not authorize a fresh creative seed".into());
+        }
+        if reinspect.is_some()&&(source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||!name.starts_with("identify/task/")||
+            !contract.inputs.contains_key("instruction")||action["inputs"].get("instruction").is_some()){
+            return Err("E_CAPABILITY: evidence reinspection requires an actual local Identification task with an editable instruction".into());
         }
         let actual=spec.request.as_object().ok_or("E_TYPE: captured creative inputs")?;
         if actual.keys().ne(contract.inputs.keys()){return Err("E_INTEGRITY: captured variation input roles changed".into());}
@@ -335,9 +339,18 @@ impl NativeSession{
         }
         let prior=journal.state(&spec.id,b)?;
         let old_id=spec.id.clone();
-        let mut fresh=[0u8;32];getrandom::fill(&mut fresh).map_err(|error|format!("E_ENTROPY: {error}"))?;
-        let seed=json!(fresh);
-        if seed==spec.request["seed"]{return Err("E_ENTROPY: fresh creative seed repeated".into());}
+        let seed=if let Some(instruction)=reinspect{
+            let instruction=instruction.trim();
+            if instruction.is_empty()||instruction.len()as u64>b.limits.memory_bytes/32{return Err("E_TYPE: bounded nonempty reinspection instruction".into());}
+            b.charge(instruction.len()as u64+1,0)?;
+            spec.request["instruction"]=json!(instruction);
+            spec.request["seed"].clone()
+        }else{
+            let mut fresh=[0u8;32];getrandom::fill(&mut fresh).map_err(|error|format!("E_ENTROPY: {error}"))?;
+            let seed=json!(fresh);
+            if seed==spec.request["seed"]{return Err("E_ENTROPY: fresh creative seed repeated".into());}
+            seed
+        };
         spec.request["seed"]=seed.clone();
         if name.starts_with("study/visual/"){
             for side in ["baselineInputs","candidateInputs"]{if spec.request[side].is_object()&&spec.request[side].get("seed").is_some(){spec.request[side]["seed"]=seed.clone();}}
@@ -348,7 +361,9 @@ impl NativeSession{
         let mut unique=[0u8;16];getrandom::fill(&mut unique).map_err(|error|format!("E_ENTROPY: {error}"))?;
         spec.id=format!("action-{}",hex(&unique));
         spec.context["variationOf"]=json!({"task":old_id,"spec":prior["task"]["spec"],"checkpoint":prior["task"]["checkpoint"],
-            "scope":"same-native-request-fresh-seed","protectedInputsUnchanged":true});
+            "scope":if reinspect.is_some(){"same-native-evidence-reinspection"}else{"same-native-request-fresh-seed"},
+            "protectedInputsUnchanged":reinspect.is_none(),"originalEvidenceAndKnowledgePinsUnchanged":true,
+            "instructionChanged":reinspect.is_some(),"protectedOutputCorrectionEstablished":false});
         spec.context["variationAllowed"]=json!(true);
         // Keep outcome-related evidence in its prior preassigned partition.
         // A new task may not silently change the original learning assignment.
@@ -469,7 +484,7 @@ impl NativeSession{
             b.output(&value)?;return Ok(value);
         }
         let mut host=self.action_task_host(b)?;
-        let writable=matches!(operation,"start"|"variation"|"run"|"pause"|"resume"|"cancel"|"recover");
+        let writable=matches!(operation,"start"|"variation"|"reinspect"|"run"|"pause"|"resume"|"cancel"|"recover");
         if writable&&host["taskGrant"]!=true{return Err("E_PERMISSION: host durable task write grant".into());}
         if operation=="run"&&(!self.compute||host["executionAuthorized"]!=true){return Err("E_PERMISSION: host has not authorized this execution phase".into());}
         let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
@@ -571,7 +586,13 @@ impl NativeSession{
             if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"task"|"namespace"|"revision"|"expected"|"budget"))){
                 return Err("E_PERMISSION: variation accepts only the completed task identity, not replacement inputs".into());
             }
-            return self.submit_action_variation(&mut journal,spec,&host,b,&cancel);
+            return self.submit_action_variation(&mut journal,spec,&host,None,b,&cancel);
+        }
+        if operation=="reinspect"{
+            if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"task"|"namespace"|"revision"|"expected"|"instruction"|"budget"))){
+                return Err("E_PERMISSION: reinspection accepts only the completed task identity and a new instruction".into());
+            }
+            return self.submit_action_variation(&mut journal,spec,&host,Some(operative::field(q,"instruction")?),b,&cancel);
         }
         if operation=="state"{return progress(&journal,id,b);}
         if matches!(operation,"pause"|"cancel"){
@@ -760,6 +781,10 @@ impl NativeSession{
         let candidates=self.methodology_candidate_handles(spec,&restored,b)?;
         let mut result=self.accept_restored_production_metered(&restored,b,cancel)?;
         if !candidates.is_empty(){result["methodologyCandidates"]=json!(candidates);}
+        if self.source.reader.manifest().manifest.profile==Some(Profile::Executable(8))&&spec.entry.operation.starts_with("identify/task/")&&spec.context["variationAllowed"]==true{
+            result["reinspection"]=json!({"task":spec.id,"namespace":self.source.namespace(),"revision":self.source.revision(),
+                "scope":"same-native-evidence-reinspection","preservesOriginalResult":true,"protectedOutputCorrectionEstablished":false});
+        }
         if spec.context["variationAllowed"]==true{
             result["variation"]=json!({"task":spec.id,"namespace":self.source.namespace(),"revision":self.source.revision(),
                 "scope":"same-native-request-fresh-seed","selectedFeatureCorrection":false});
