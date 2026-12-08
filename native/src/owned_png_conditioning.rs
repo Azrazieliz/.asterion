@@ -226,6 +226,7 @@ impl Header{
         // The PNG standard sRGB chunk is authoritative. Redundant standard
         // gAMA/cHRM values do not make a compatible sRGB source unsupported.
         const SRGB_CHRM:[u32;8]=[31270,32900,64000,33000,30000,60000,15000,6000];
+        if icc_present&&!matches!(color,2|3|6){return Err("E_CAPABILITY: RGB ICC requires an actual RGB or indexed PNG source".into());}
         if icc_present&&srgb_intent.is_some(){return Err("E_CONFLICT: actual PNG ICC and sRGB authority".into());}
         if !icc_present{other_color_metadata|=gamma.is_some_and(|v|srgb_intent.is_none()||v!=45455)||
             chromaticities.is_some_and(|v|srgb_intent.is_none()||v!=SRGB_CHRM);}
