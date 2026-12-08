@@ -156,6 +156,36 @@ impl NativeSession{
         }
         Ok(json!(result))
     }
+    fn visual_knowledge_choices(&self,offer:&Value,role:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let namespace=operative::field(offer,"namespace")?;let revision=operative::field(offer,"revision")?;
+        let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
+        let id=offer["readableProfileObject"].as_str().ok_or("E_PERMISSION: actual scoped Knowledge profile selection")?;
+        let record=self.action_record(&source,"objects",id,offer,b,cancel)?;
+        let extent=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+        let _retained=self.reserve_external(extent)?;
+        let (profile,pointer)=match role{
+            "asterion:character/feature"=>(Profile::Knowledge(1),"/payload/data/character/features"),
+            "asterion:theme/version"=>(Profile::Knowledge(5),"/payload/data/theme/versions"),
+            _=>return Err("E_TYPE: actual visual Knowledge selection role".into())
+        };
+        if source.reader.manifest().manifest.profile!=Some(profile){return Err("E_TYPE: selected visual Knowledge derivative".into());}
+        let rows=record.pointer(pointer).and_then(Value::as_object).ok_or("E_INCOMPLETE: actual selectable visual Knowledge records")?;
+        let mut choices=Vec::new();
+        for (id,row) in rows{
+            b.charge(1,0)?;
+            if role=="asterion:character/feature"{
+                if !row["native"].is_object()&&row["native"].is_null(){continue;}
+                let label=row["title"].as_str().or_else(||row["canonicalLabel"].as_str()).or_else(||row["role"].as_str()).unwrap_or(id);
+                let choice=json!({"id":id,"label":label,"role":row["role"]});
+                b.output(&choice)?;choices.push(choice);
+            }else{
+                let label=row.pointer("/identity/title").and_then(Value::as_str).unwrap_or(id);
+                let choice=json!({"id":id,"label":label});
+                b.output(&choice)?;choices.push(choice);
+            }
+        }
+        Ok(json!(choices))
+    }
     pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Vec<Value>,Vec<Value>)>{
         let declared=payload["cooperationSlots"].as_array();
         if !payload["producerRole"].is_string()&&declared.is_none_or(Vec::is_empty){return Ok((Vec::new(),Vec::new()));}
@@ -196,6 +226,28 @@ impl NativeSession{
                     if motion_driver_role(role){
                         offer["driverChoices"]=self.motion_driver_choices(&offer,b,cancel)?;
                     }
+                    let contextual=match role{
+                        "asterion:character/feature"=>Some("characterSelections"),
+                        "asterion:theme/version"=>Some("themeSelection"),
+                        _=>None
+                    };
+                    if let Some(selection)=contextual{
+                        if payload["contextualOperations"][selection]["sourceSlot"]==id{
+                            if !offer["readableProfileObject"].is_string(){continue;}
+                            let choices=self.visual_knowledge_choices(&offer,role,b,cancel)?;
+                            if choices.as_array().is_none_or(Vec::is_empty){continue;}
+                            offer["knowledgeChoices"]=choices;
+                            if selection=="themeSelection"{
+                                // These are bounded caller search resources,
+                                // not a claim that any solution already exists.
+                                let branches=(b.limits.branches as u64).min(b.limits.work.saturating_sub(b.work)/1024).min(256);
+                                let frontier=(b.limits.memory_bytes/65536).min(256);
+                                if branches==0||frontier==0{continue;}
+                                offer["themeSearch"]=json!({"maximumBranches":branches,"maximumSolutions":1,
+                                    "maximumFrontierStates":frontier,"solutionIndex":0});
+                            }
+                        }
+                    }
                     selected.push(offer);
                 }
             }
@@ -207,8 +259,8 @@ impl NativeSession{
             b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if payload["cooperationSlots"].as_array().is_none_or(Vec::is_empty){return Ok(());}
         let(_,slots)=self.action_cooperation(payload,b,cancel)?;
-        for slot in slots{
-            let id=operative::field(&slot,"id")?;
+        for slot in &slots{
+            let id=operative::field(slot,"id")?;
             if !contract.inputs.contains_key(id){return Err("E_INCOMPLETE: native cooperation slot is not an actual mechanism input".into());}
             let value=inputs.get(id).unwrap_or(&Value::Null);let selected=if slot["multiple"]==true{
                 if value.is_null(){Vec::new()}else{value.as_array().ok_or("E_TYPE: multiple native operation selections")?.iter().collect::<Vec<_>>()}
@@ -291,7 +343,74 @@ impl NativeSession{
                 }
                 b.charge(crate::native_program::value_bytes(selection,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;
             }
-        }Ok(())
+        }
+        self.validate_visual_knowledge_selections(payload,inputs,&slots,contract,b)?;
+        Ok(())
+    }
+    fn validate_visual_knowledge_selections(&self,payload:&Value,inputs:&serde_json::Map<String,Value>,slots:&[Value],
+        contract:&operative::contracts::Contract,b:&mut Budget<'_>)->Result<()>{
+        for (role,slot_id) in [("characterSelections","characterSources"),("themeSelection","themeSource"),("styleSelection","styleKnowledgeSource")]{
+            let declaration=&payload["contextualOperations"][role];
+            if declaration.is_null(){continue;}
+            if declaration["input"]!=role||declaration["sourceSlot"]!=slot_id||!contract.inputs.contains_key(role)||!contract.inputs.contains_key(slot_id){
+                return Err("E_TYPE: visual Knowledge contextual declaration must bind actual producer roles".into());
+            }
+            let source=inputs.get(slot_id).unwrap_or(&Value::Null);
+            let selection=inputs.get(role).unwrap_or(&Value::Null);
+            let slot=slots.iter().find(|row|row["id"]==slot_id).ok_or("E_INCOMPLETE: actual visual Knowledge slot")?;
+            let offers=slot["offers"].as_array().ok_or("E_TYPE: actual scoped visual offers")?;
+            let offer_for=|handle:&Value|offers.iter().find(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter().all(|key|handle[*key]==offer[*key]));
+            if role=="characterSelections"{
+                let empty=Vec::new();
+                let sources=source.as_array().unwrap_or(&empty);
+                let selections=selection.as_array().ok_or("E_TYPE: selected Character feature list")?;
+                let mut seen=BTreeSet::new();
+                for chosen in selections{
+                    b.charge(1,0)?;
+                    if chosen.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"feature"|"representation"|"conditioningPaths")))||
+                        !chosen["representation"].is_null()||chosen["conditioningPaths"].as_array().is_some_and(|v|!v.is_empty()){
+                        return Err("E_SCOPE: this feature selector admits complete exact Character correspondences".into());
+                    }
+                    let handle=sources.iter().find(|handle|handle["namespace"]==chosen["namespace"]&&handle["revision"]==chosen["revision"]).ok_or("E_SCOPE: feature selection requires its exact chosen Character source")?;
+                    let offer=offer_for(handle).ok_or("E_REVOKED: exact Character feature scope")?;
+                    let feature=operative::field(chosen,"feature")?;
+                    if !seen.insert((operative::field(chosen,"namespace")?,operative::field(chosen,"revision")?,feature))||
+                        offer["knowledgeChoices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row["id"]==feature)){
+                        return Err("E_REFERENT: unknown or repeated actual Character feature".into());
+                    }
+                }
+                if sources.iter().any(|handle|!selections.iter().any(|row|row["namespace"]==handle["namespace"]&&row["revision"]==handle["revision"])){
+                    return Err("E_INCOMPLETE: choose actual features of each selected Character".into());
+                }
+            }else if source.is_null(){
+                if !selection.is_null(){return Err("E_SCOPE: selected visual Knowledge has no actual source".into());}
+            }else if role=="themeSelection"{
+                let offer=offer_for(source).ok_or("E_REVOKED: exact Theme version scope")?;
+                let version=operative::field(selection,"version")?;
+                if offer["knowledgeChoices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row["id"]==version)){
+                    return Err("E_REFERENT: choose an actual Theme version".into());
+                }
+                if selection.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"version"|"context"|"maximumBranches"|"maximumSolutions"|"maximumFrontierStates"|"solutionIndex"|"conditioningPaths"|"directRealization")))||
+                    selection["context"]!=json!({})||selection["conditioningPaths"]!=json!([])||selection["solutionIndex"]!=0||
+                    selection["maximumSolutions"]!=1||selection["directRealization"]!="conditioning"{
+                    return Err("E_SCOPE: this version selector requests its first verified feasible complete native state".into());
+                }
+                for name in ["maximumBranches","maximumFrontierStates"]{
+                    let cap=offer["themeSearch"][name].as_u64().ok_or("E_RESOURCE: actual Theme search grant")?;
+                    if selection[name].as_u64().is_none_or(|value|value==0||value>cap){
+                        return Err("E_RANGE: Theme search exceeds actual current task resource allowance".into());
+                    }
+                }
+            }else{
+                if selection!=&json!({"subject":null,"subjectPath":"","protectedFeatures":[],"conditioningPaths":[],"directRealization":"conditioning"}){
+                    return Err("E_SCOPE: this Style selector uses the actual retained native subject or constructed Theme".into());
+                }
+                if inputs.get("themeSource").is_none_or(Value::is_null)&&inputs.get("nativeConstruction").is_none_or(Value::is_null){
+                    return Err("E_INCOMPLETE: choose an actual native subject or Theme before applying this Art Style".into());
+                }
+            }
+        }
+        Ok(())
     }
     pub(super) fn bind_action_document(&self,q:&Value,inputs:&mut serde_json::Map<String,Value>,contract:&operative::contracts::Contract,
             b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
