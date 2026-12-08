@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ..knowledge_providers import At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map, Program, Q, R, Require, T, V
 from .animation_loop_observation_native import CODEC_LIMITS
+from .animation_phase_native import phase_fit_scope
 from .contracts import OwnedFault
 from .production_native import native_invocation, resource_functions, scoped_request
 
@@ -200,7 +201,7 @@ def acquisition_program(namespace, plan, operations):
         ("candidate",T(Q("ne",G(fit,"/coefficients"),C(None)),R(
             schema=C("asterion.planar-phase-lift/1"),kind=C("fitted-harmonic-to-learned-source-latent"),
             baseModelRevision=V("baseModel"),harmonics=C(enrollment["harmonics"]),latentChannels=C(channels),
-            channelOrder=C("cos-then-sin-for-each-increasing-harmonic"),coefficients=G(fit,"/coefficients"),
+            channelOrder=C("cos-then-sin-for-each-increasing-harmonic"),fitScope=C(phase_fit_scope(plan)),coefficients=G(fit,"/coefficients"),
             bias=G(fit,"/bias"),fittingEvidence=C(enrollment["fittingEvidence"]),calibrationAuthority=C(enrollment["adjudicator"])),C(None))),
     ],R(schema=C("asterion.planar-phase-fit-candidate/1"),state=G(fit,"/state"),candidateLift=V("candidate"),
         measurements=V("measurements"),fit=fit,enrollment=R(revision=C(enrollment["revision"]),

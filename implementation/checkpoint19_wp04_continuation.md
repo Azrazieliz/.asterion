@@ -1301,6 +1301,13 @@ continuation. No other branch is merged or changed.
   Coordinate and raster-edge ambiguity are retained. Future fixtures
   not executed; no arbitrary camera extrapolation or canon write.
 
+- E04 provisional and signed phase lifts now pin exact source and
+  latent tensor extents, codec stride, source projection and phase
+  clock convention. Models at another canvas/clock cannot consume the
+  same lift just because its channel count matches. Signed phase replay
+  preserves the captured grant selector and binding on every read.
+  Future compatibility fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

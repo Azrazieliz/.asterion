@@ -37,7 +37,7 @@ def compile_phase_raster_replay(namespace, plan, operations):
             C(True),"actual-retained-phase-PNG-key-locator-and-index")),
         ("resourceHandle",R(namespace=G(handle,"/namespace"),revision=G(handle,"/revision"),object=G(frame,"/resource"),
             lease=G(handle,"/lease",C(None)),lease_epoch=G(handle,"/lease_epoch",C(None)),
-            generation=G(handle,"/generation",C(None)))),
+            generation=G(handle,"/generation",C(None)),selector=G(handle,"/selector",C(None)),binding=G(handle,"/binding",C(None)))),
         ("rawInfo",query(V("resourceHandle"),"resourceInfo",G(frame,"/resource"))),
         ("input",Require(Both(Q("eq",G(V("rawInfo"),"/namespace"),G(handle,"/namespace")),
             Q("eq",G(V("rawInfo"),"/revision"),G(handle,"/revision")),

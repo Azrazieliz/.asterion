@@ -21,7 +21,21 @@ SEAM_OUTPUTS = ("schema", "state", "distinctEndpointCells", "period", "startJet"
     "interiorJoins", "exactInteriorC1", "nonconstant", "curveDigest", "signedSourceAuthorityVerified",
     "rasterBindingProved", "productionRepeatAuthorized")
 WINDOW_OUTPUTS = ("schema", "state", "phase", "sourceLatent", "latent", "media", "liftPin", "calibrationPin",
-    "nativeModelRevision", "operatorEvidenceAcquired", "rasterBindingProved", "productionRepeatAuthorized")
+    "nativeModelRevision", "fitScope", "operatorEvidenceAcquired", "rasterBindingProved", "productionRepeatAuthorized")
+PHASE_CLOCK_CONVENTION = "codec-cell-start-on-retained-original-packet-lattice"
+PHASE_SOURCE_PROJECTION = "temporal-owned-codec-encode-spatial-channel-mean"
+
+
+def phase_fit_scope(plan):
+    """Signed numerical gauge shared by actual acquisition and consumption."""
+    return {
+        "schema": "asterion.planar-phase-lift-fit-scope/1",
+        "sourceShape": [1, plan["phase_input_channels"], *plan["extent"]],
+        "latentShape": list(plan["latent_shape"]),
+        "strideFrames": plan["codec_factor"],
+        "featureClock": PHASE_CLOCK_CONVENTION,
+        "sourceProjection": PHASE_SOURCE_PROJECTION,
+    }
 
 
 def phase_policy(raw):
@@ -314,6 +328,7 @@ def compile_phase_conditioned_window(namespace, plan, operations):
             Q("eq",G(lift,"/schema"),C("asterion.planar-phase-lift/1")),
             Q("eq",G(lift,"/kind"),C("fitted-harmonic-to-learned-source-latent")),
             Q("eq",G(lift,"/baseModelRevision"),actual_base),Q("eq",G(lift,"/channelOrder"),basis_name),
+            Q("eq",G(lift,"/fitScope",C(None)),C(phase_fit_scope(plan))),
             Q("eq",G(lift,"/harmonics"),C(harmonics)),Q("eq",G(lift,"/latentChannels"),C(channels)),
             Q("eq",G(lift,"/fittingEvidence"),C(enrollment["fittingEvidence"])),
             Q("eq",G(lift,"/calibrationAuthority"),C({k:enrollment["calibration"][k] for k in ("namespace","object")})),
@@ -349,5 +364,6 @@ def compile_phase_conditioned_window(namespace, plan, operations):
         ("media",G(invoke("codec",R(latent=V("latent"))),"/outputs/media")),
     ],R(schema=C("asterion.planar-phase-conditioned-window/1"),state=C("unaccepted-phase-conditioned-candidate"),
         phase=phase,sourceLatent=V("source"),latent=V("latent"),media=V("media"),liftPin=lift_pin,calibrationPin=calibration_pin,
-        nativeModelRevision=actual_base,operatorEvidenceAcquired=C(True),rasterBindingProved=C(False),productionRepeatAuthorized=C(False)))
+        nativeModelRevision=actual_base,fitScope=G(lift,"/fitScope"),operatorEvidenceAcquired=C(True),
+        rasterBindingProved=C(False),productionRepeatAuthorized=C(False)))
     return Program(body,functions)

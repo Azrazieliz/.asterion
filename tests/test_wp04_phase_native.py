@@ -109,6 +109,10 @@ def test_frozen_independently_adjudicated_phase_lift_reaches_owned_flow_and_code
         assert len(source["values"]) == channels*frames*height*width
         assert any(len({source["values"][(ch*frames+frame)*height*width] for frame in range(frames)})>1 for ch in range(channels))
         assert first["latent"]["shape"] == source["shape"]
+        assert first["fitScope"]["latentShape"] == source["shape"]
+        assert first["fitScope"]["sourceShape"] == first["media"]["shape"]
+        assert first["fitScope"]["strideFrames"] == first["phase"]["strideFrames"]
+        assert first["fitScope"]["sourceProjection"] == "temporal-owned-codec-encode-spatial-channel-mean"
         assert any(sample != first["media"]["values"][0] for sample in first["media"]["values"])
 
 

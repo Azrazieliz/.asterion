@@ -35,6 +35,9 @@ def test_actual_signed_capture_codec_split_and_independent_check_do_not_self_sea
     assert result["productionQualification"] == "requires-separately-signed-actual-production-adjudication"
     assert result["productionRepeatAuthorized"] is False
     assert result["candidateLift"]["baseModelRevision"] == case["expectedOwnedModelRevision"]
+    fit_scope = result["candidateLift"]["fitScope"]
+    assert fit_scope["schema"] == "asterion.planar-phase-lift-fit-scope/1"
+    assert fit_scope["featureClock"] == "codec-cell-start-on-retained-original-packet-lattice"
     assert result["fit"]["checkedOperator"] is True
     assert len(result["fit"]["calibration"]) == len(result["enrollment"]["calibrationEvidence"])
     assert len(result["fit"]["checks"]) == len(result["enrollment"]["checkingEvidence"])
@@ -52,5 +55,8 @@ def test_actual_signed_capture_codec_split_and_independent_check_do_not_self_sea
         assert rational(observed["startTime"]) == rational(witness["startTime"])
         assert rational(observed["endTime"]) == rational(witness["endTime"])
         assert row["statistics"]["spatialResidualRetained"] is True
+        assert row["statistics"]["latentShape"] == fit_scope["latentShape"]
+        assert observed["endFrameInclusive"] - observed["startFrame"] + 1 == fit_scope["sourceShape"][2]
+        assert row["phase"]["strideFrames"] == fit_scope["strideFrames"]
     assert len({item["pixelWindowDigest"] for item in result["measurements"]}) == len(independent)
     assert all(row["truePhaseError"] < row["shuffledPhaseError"] for row in result["fit"]["checks"])

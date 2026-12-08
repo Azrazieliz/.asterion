@@ -436,7 +436,7 @@ class ExecutableNativeConstructor:
                                         "entries":{"phase_input":phase_input,"phase_decode":phase_decode,"phase_encode":phase_encode,
                                             "phase_moments":phase_moments,"phase_fit_kernel":phase_fit_kernel,
                                             "flow_source":native_entries["flow_source"]},
-                                        "phase_fit":phase_fit,"codec_factor":factor,
+                                        "phase_fit":phase_fit,"codec_factor":factor,"phase_input_channels":spec.input_channels,
                                         "contract":contract(acquire,["histories"],PHASE_FIT_OUTPUTS,nullable=["candidateLift"])})
                                 if "animation_phase_lift" in assets:
                                     lift=phase_lift_enrollment(assets["animation_phase_lift"],phase,actual)
@@ -445,7 +445,8 @@ class ExecutableNativeConstructor:
                                     phase_window="produce/planar-phase-conditioned-window/"+label
                                     plans.append({**base,"operation":phase_window,"kind":"native-planar-phase-conditioned-window",
                                         "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
-                                            |{"phase_input":phase_input},"phase_lift":lift,"codec_factor":factor,"mode":"creative",
+                                            |{"phase_input":phase_input},"phase_lift":lift,"codec_factor":factor,
+                                        "phase_input_channels":spec.input_channels,"mode":"creative",
                                         "input_defaults":{"nativeConstruction":None},
                                         "contract":contract(phase_window,["instruction","seed","periodFrames","originFrame","nativeConstruction"],
                                             WINDOW_OUTPUTS,nullable=["nativeConstruction"])})
