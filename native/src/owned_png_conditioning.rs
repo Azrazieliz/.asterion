@@ -102,11 +102,11 @@ pub(super) fn exif_orientation(source:&mut impl ImageByteSource,start:usize,leng
     Ok(exif_presentation(source,start,length,b,c)?.0)
 }
 
-use super::image_color::ColorTransform;
+use super::image_color::{ColorTransform,PngColor};
 
 struct Header{width:usize,height:usize,depth:usize,color:u8,samples:usize,
     interlaced:bool,orientation:u16,palette:Option<Vec<u8>>,transparency:Option<Vec<u8>>,
-    compressed:u64,digest:String,srgb_intent:Option<u8>,icc_present:bool,other_color_metadata:bool}
+    compressed:u64,digest:String,srgb_intent:Option<u8>,icc_present:bool,png_color:Option<PngColor>,other_color_metadata:bool}
 impl Header{
     fn parse(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mut signature=[0u8;8];read_at(source,0,&mut signature,b,c)?;
@@ -114,7 +114,7 @@ impl Header{
         let mut hash=Sha256::new();hash.update(signature);
         let(mut palette,mut transparency):(Option<Vec<u8>>,Option<Vec<u8>>)=(None,None);
         let(mut idat,mut closed,mut ended)=(false,false,false);
-        let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;
+        let mut exif=None;let mut exif_intent=None;let mut srgb_intent=None;let mut other_color_metadata=false;
         let mut gamma=None;let mut chromaticities=None;let mut icc_present=false;
         let mut compressed=0u64;let mut pos=8usize;
         let mut dimensions=None;
@@ -201,7 +201,8 @@ impl Header{
                 b"cICP"|b"sBIT"|b"mDCv"|b"cLLi"=>{other_color_metadata=true;},
                 b"eXIf"=>{
                     if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}
-                    let(orientation,_,unsupported)=exif_presentation(source,start,n,b,c)?;
+                    let(orientation,intent,unsupported)=exif_presentation(source,start,n,b,c)?;
+                    exif_intent=intent;
                     exif=Some(orientation);other_color_metadata|=unsupported;
                 },
                 b"IDAT"=>{
@@ -228,9 +229,14 @@ impl Header{
         const SRGB_CHRM:[u32;8]=[31270,32900,64000,33000,30000,60000,15000,6000];
         if icc_present&&!matches!(color,2|3|6){return Err("E_CAPABILITY: RGB ICC requires an actual RGB or indexed PNG source".into());}
         if icc_present&&srgb_intent.is_some(){return Err("E_CONFLICT: actual PNG ICC and sRGB authority".into());}
-        if !icc_present{other_color_metadata|=gamma.is_some_and(|v|srgb_intent.is_none()||v!=45455)||
+        let png_color=if !icc_present&&srgb_intent.is_none()&&exif_intent.is_none()&&matches!(color,2|3|6){
+            gamma.zip(chromaticities).map(|(gamma,chromaticities)|PngColor{gamma,chromaticities})
+        }else{None};
+        if srgb_intent.is_none()&&!icc_present&&png_color.is_none(){srgb_intent=exif_intent;}
+        if !icc_present&&png_color.is_none(){other_color_metadata|=gamma.is_some_and(|v|srgb_intent.is_none()||v!=45455)||
             chromaticities.is_some_and(|v|srgb_intent.is_none()||v!=SRGB_CHRM);}
-        Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize()),srgb_intent,icc_present,other_color_metadata})
+        if icc_present&&exif_intent.is_some(){other_color_metadata=true;}
+        Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize()),srgb_intent,icc_present,png_color,other_color_metadata})
     }
     fn display_extent(&self)->(usize,usize){
         if self.orientation>=5{(self.height,self.width)}else{(self.width,self.height)}
@@ -529,7 +535,7 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
 /// colorimetric equivalence for unhandled profiles.
 pub(crate) struct ExactPngTile{
     pub pixels:Vec<[u16;4]>,pub extent:[u32;2],pub depth:u8,
-    pub digest:String,pub srgb_intent:Option<u8>,pub icc_present:bool,pub other_color_metadata:bool,
+    pub digest:String,pub srgb_intent:Option<u8>,pub icc_present:bool,pub png_color:Option<PngColor>,pub other_color_metadata:bool,
 }
 pub(crate) fn decode_png_exact_tile(source:&mut impl ImageByteSource,maximum:usize,origin:[u32;2],output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<ExactPngTile>{
     const PARSE_MEMORY:u64=128<<10;
@@ -581,7 +587,7 @@ pub(crate) fn decode_png_exact_tile(source:&mut impl ImageByteSource,maximum:usi
         })();
         b.release(if decoded.is_ok(){scratch}else{reserved});
         Ok(ExactPngTile{pixels:decoded?,extent:[u32::try_from(dw)?,u32::try_from(dh)?],depth:header.depth as u8,
-            digest:header.digest,srgb_intent:header.srgb_intent,icc_present:header.icc_present,other_color_metadata:header.other_color_metadata})
+            digest:header.digest,srgb_intent:header.srgb_intent,icc_present:header.icc_present,png_color:header.png_color,other_color_metadata:header.other_color_metadata})
     })();
     b.release(PARSE_MEMORY);result
 }
@@ -606,7 +612,7 @@ pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,max
     b.reserve(PARSE_MEMORY)?;
     let result=(||->Result<_>{
         let header=Header::parse(source,maximum,b,c)?;
-        if color.is_some()&&(!header.icc_present||header.other_color_metadata){return Err("E_CONFLICT: actual PNG ICC color management authority".into());}
+        if let Some(transform)=color{if header.other_color_metadata||if transform.is_png(){header.png_color.is_none()}else{!header.icc_present}{return Err("E_CONFLICT: actual PNG color management authority".into());}}
         let(dw,dh)=header.display_extent();
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
         let[x,y,w,h]=selected.map(|v|v as usize);
