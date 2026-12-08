@@ -229,3 +229,176 @@ def observe_visual_images(outcome, policies, truth, budget):
                 "sourceSha256": record["sha256"], "mediaType": record["mediaType"],
                 "decoder": record["decoded"]["decoder"], "regions": regions, "truthDigest": digest(frozen)}
     return records
+
+
+def _grid_observation(frame, grid, budget):
+    """Independently pool actual final decoded pixels, not a generator latent.
+
+    Each bin reports the mean premultiplied RGB and alpha in the common
+    declared integer code domain. This is a bounded numerical witness, not
+    a perceptual, semantic, identity or artistic quality score.
+    """
+    import numpy as np
+    width, height = frame["width"], frame["height"]
+    image = frame["rgba"]
+    columns, rows = grid
+    if (frame.get("sampleFormat") != "rgba16-expanded" or frame.get("colorAuthority") is None
+            or image.dtype.str != "<u2" or image.shape != (height, width, 4)
+            or not 1 <= columns <= min(64, width) or not 1 <= rows <= min(64, height)):
+        fail("unavailable_observation", "Actual image grid needs exact common sample authority and nonempty bins")
+    values = []
+    # Exact integer sums. A bounded row is the only expanded workspace.
+    with reserved(budget, width * 40 + rows * columns * 512 + 65536):
+        for j in range(rows):
+            top, bottom = j * height // rows, (j + 1) * height // rows
+            for i in range(columns):
+                left, right = i * width // columns, (i + 1) * width // columns
+                sums = [0, 0, 0, 0]
+                for y in range(top, bottom):
+                    budget.charge(work=(right - left) * 16 + 1)
+                    pixels = image[y, left:right].astype(np.uint64)
+                    alpha = pixels[:, 3]
+                    premultiplied = pixels[:, :3] * alpha[:, None]
+                    for channel in range(3):
+                        sums[channel] += int(np.sum(premultiplied[:, channel], dtype=np.uint64))
+                    sums[3] += int(np.sum(alpha, dtype=np.uint64))
+                count = (right - left) * (bottom - top)
+                values.extend([sums[channel] / (count * 65535**2) for channel in range(3)])
+                values.append(sums[3] / (count * 65535))
+    return values
+
+
+def _set_resource(outcome, name, reference, members, budget):
+    # The retained object links an exact producer resource and digest, not
+    # a path. It must match one independently collected artifact.
+    if not isinstance(reference, dict) or not isinstance(reference.get("artifact"), str):
+        fail("invalid_observation", "Retained visual record lacks its actual resource identity")
+    budget.charge(work=len(members))
+    matches = [identity for identity, value in members.items()
+               if value.resource == reference["artifact"]]
+    if len(matches) != 1:
+        fail("incompatible_output", "Retained visual record does not resolve exactly one actual PNG", member=name)
+    identity = matches[0]
+    artifact = members[identity]
+    if reference.get("sha256") != artifact.sha256:
+        fail("stale_receipt", "Retained visual record refers to a different conventional digest", member=name)
+    return identity
+
+
+def observe_visual_sets(outcome, policies, truth, budget):
+    """Observe every actual retained image in a study or composition search.
+
+    All membership, selection and byte bindings are checked independently.
+    Each image is decoded and released in turn; no portfolio-sized pixel
+    tensor is assembled. Artistic adequacy still requires the separate
+    signed blinded review of these exact retained artifacts.
+    """
+    import math
+    from .native_experiments import exact_pointer, artifact_set_contains
+    from .ownership import MemoryOwner
+    if not isinstance(policies, dict) or not isinstance(truth, dict):
+        fail("invalid_observation", "Visual set observations need frozen named policies")
+    observed = {}
+    with MemoryOwner(budget) as owner:
+        for identity, policy in policies.items():
+            budget.charge(work=1)
+            if (not isinstance(identity, str) or not identity or not isinstance(policy, dict)
+                    or set(policy) != {"kind", "prefix", "reader", "truthKey", "recordStep", "recordPointer"}
+                    or policy["kind"] not in {"matched-study", "portfolio"}):
+                fail("invalid_observation", "A visual set must have an exact retained record and independent policy")
+            frozen = truth.get(policy["truthKey"])
+            required = {"extent", "grid", "minimumDistance", "requestedCount", "maximumAttempts"}
+            if not isinstance(frozen, dict) or set(frozen) != required:
+                fail("invalid_observation", "Visual set needs independently frozen extent, count and measurement bounds")
+            extent, grid = frozen["extent"], frozen["grid"]
+            minimum, count, attempts = (frozen[k] for k in ("minimumDistance", "requestedCount", "maximumAttempts"))
+            if (not isinstance(extent, list) or len(extent) != 2 or any(type(v) is not int or v <= 0 for v in extent)
+                    or not isinstance(grid, list) or len(grid) != 2
+                    or any(type(v) is not int or not 1 <= v <= min(64, dimension) for v, dimension in zip(grid, extent))
+                    or type(minimum) not in (int, float) or not math.isfinite(minimum) or not 0 < minimum <= 1
+                    or type(count) is not int or type(attempts) is not int or not 2 <= count <= attempts <= 8
+                    or policy["kind"] == "matched-study" and (count != 2 or attempts != 2)):
+                fail("invalid_observation", "Invalid independently allocated composition set")
+            reader = policy["reader"]
+            if (not isinstance(reader, dict) or reader.get("mediaTypes") != ["image/png"]
+                    or reader.get("maximumFrames") != 1 or reader.get("sampleFormat") != "rgba16-expanded"
+                    or type(reader.get("maximumPixels")) is not int or reader["maximumPixels"] < extent[0] * extent[1]):
+                fail("invalid_observation", "A complete still set requires an exact bounded PNG reader")
+            if not isinstance(policy["prefix"], str) or not policy["prefix"]:
+                fail("invalid_observation", "Visual set needs its exact registered output prefix")
+            members = {key: value for key, value in outcome.outputs.items()
+                       if artifact_set_contains({"prefix": policy["prefix"]}, key)}
+            if not members or len(members) > attempts:
+                fail("incompatible_output", "Actual image set is absent or exceeds the frozen attempt extent")
+            step = outcome.native_state["steps"].get(policy["recordStep"])
+            if not isinstance(step, dict) or step["observation"].get("operation") != "nativeQuery":
+                fail("invalid_observation", "Visual set must inspect a real retained native record")
+            record = exact_pointer(step["result"], policy["recordPointer"])
+            if not isinstance(record, dict):
+                fail("invalid_observation", "Actual retained visual set record is absent")
+            if policy["kind"] == "matched-study":
+                construction = record.get("construction")
+                if not isinstance(construction, dict):
+                    fail("invalid_observation", "Matched study lacks both retained constructions")
+                refs = [construction.get("baseline"), construction.get("candidate")]
+                selected = [0, 1]
+            else:
+                rows = record.get("attempts")
+                if not isinstance(rows, list) or not 1 <= len(rows) <= attempts:
+                    fail("incompatible_output", "Portfolio has no actual bounded attempt record")
+                refs = []
+                selected = []
+                for index, row in enumerate(rows):
+                    if (not isinstance(row, dict) or row.get("attempt") != index
+                            or type(row.get("screenedDistinct")) is not bool):
+                        fail("stale_receipt", "Actual retained portfolio attempt order or selection is invalid")
+                    refs.append(row.get("output"))
+                    if row["screenedDistinct"]:
+                        selected.append(index)
+                if (record.get("requestedCount") != count or record.get("attemptedCount") != len(refs)
+                        or record.get("screenedCount") != len(selected)
+                        or record.get("outputs") != [refs[i].get("object") for i in selected]):
+                    fail("stale_receipt", "Actual portfolio selection does not reconcile to its attempt records")
+            order = [_set_resource(outcome, str(index), ref, members, budget) for index, ref in enumerate(refs)]
+            if len(set(order)) != len(order) or set(order) != set(members):
+                fail("incompatible_output", "Retained visual set does not include each actual collected PNG exactly once")
+            summaries, signatures = [], []
+            with MemoryOwner(budget) as current:
+                for key in order:
+                    with observe_outputs(outcome, {key: reader}, budget) as decoded:
+                        artifact = decoded.records[key]
+                        frames = artifact["decoded"]["frames"]
+                        if len(frames) != 1:
+                            fail("incompatible_output", "A still portfolio member cannot substitute animation")
+                        frame = frames[0]
+                        actual_extent = [frame["width"], frame["height"]]
+                        if actual_extent != extent:
+                            fail("incompatible_output", "Actual complete visual set member has a different canvas")
+                        signature = _grid_observation(frame, grid, budget)
+                        signatures.append(signature)
+                        summaries.append({"artifact": key, "resource": members[key].resource,
+                            "sha256": artifact["sha256"], "decodedDigest": frame["rgbaSha256"],
+                            "extent": actual_extent, "colorAuthority": frame["colorAuthority"],
+                            "decoder": artifact["decoded"]["decoder"]})
+                        current.claim([summaries, signatures])
+                pairs = []
+                # All selected pairs, not just the first or the most different.
+                for k, left in enumerate(selected):
+                    for right in selected[k + 1:]:
+                        budget.charge(work=len(signatures[left]) + 1)
+                        comparable = summaries[left]["colorAuthority"] == summaries[right]["colorAuthority"]
+                        distance = math.sqrt(math.fsum((a - b)**2 for a, b in
+                            zip(signatures[left], signatures[right])) / len(signatures[left])) if comparable else None
+                        pairs.append({"left": left, "right": right, "comparable": comparable,
+                            "decodedDistinct": summaries[left]["decodedDigest"] != summaries[right]["decodedDigest"],
+                            "gridRms": distance, "criterionMet": comparable and distance >= minimum})
+                enough = len(selected) >= count and len(pairs) == len(selected) * (len(selected) - 1) // 2
+                observed[identity] = {"scope": "all actual retained conventional PNG members; independent premultiplied code grid only",
+                    "members": summaries, "attemptedCount": len(order), "selectedIndices": selected,
+                    "selectedCount": len(selected), "requestedCount": count, "completeMembership": True,
+                    "allExtentsMatch": True, "grid": grid, "minimumDistance": minimum,
+                    "pairs": pairs, "allSelectedPairsMeet": enough and all(
+                        pair["criterionMet"] and pair["decodedDistinct"] for pair in pairs),
+                    "truthDigest": digest(frozen), "independentArtisticReviewRequired": True}
+                owner.claim(observed)
+    return observed
