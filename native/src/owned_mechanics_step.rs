@@ -125,11 +125,14 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
     for (actual,prediction) in velocity.iter().zip(predicted){b.charge(1,c)?;let value=actual-prediction;if !value.is_finite(){return Err("E_NUMERIC: retained constraint velocity change".into());}velocity_change.push(value);}
     Ok(ProjectionOutcome::Complete(Projection{coordinates,velocity,velocity_change,multipliers,friction,impulses,residuals,trace,converged}))
 }
-fn same_state_verification(inputs:&Value,program:&Value,state:expression::State<'_>,previous_velocity:&[f64],damping_factor:f64,dt:f64,impulses:&[f64],scale:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<f64>,f64)>{
+fn same_state_verification(inputs:&Value,program:&Value,state:expression::State<'_>,previous_velocity:&[f64],damping_factor:f64,dt:f64,impulses:&[f64],scale:&[f64],initial_force:Option<&[f64]>,
+    b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<f64>,f64)>{
     let metric=metric::Metric::parse(inputs,state,program,b,c)?;let forces=metric::forces(inputs,state,program,b,c)?;b.reserve(bytes(state.velocity.len(),16)?)?;
     let acceleration=state.velocity.iter().zip(previous_velocity).map(|(v,old)|(v-damping_factor*old)/dt).collect::<Vec<_>>();let inertia=metric.momentum(&acceleration,b,c)?;
     let mut residual=Vec::new();residual.try_reserve_exact(forces.len())?;let mut maximum=0f64;
-    for index in 0..forces.len(){b.charge(8,c)?;let value=inertia[index]+metric.inertial[index]-forces[index]-impulses[index]/dt;
+    for index in 0..forces.len(){b.charge(8,c)?;
+        let applied=initial_force.map_or(forces[index],|initial|0.5*initial[index]+0.5*forces[index]);
+        let value=inertia[index]+metric.inertial[index]-applied-impulses[index]/dt;
         if !value.is_finite(){return Err("E_NUMERIC: actual discrete force-balance verification".into());}
         if !metric.fixed(index){maximum=maximum.max(value.abs()/scale[index]);}residual.push(value);
     }
@@ -204,13 +207,15 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral});
     }
     let dependent=super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||super::optional(inputs,"massMatrix").is_some();
+    let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,damping,b,c)?;
+    let coupled=dependent&&affine_time.is_none();
     let ballistic=inputs["signedBallisticFlight"]==true;
     if ballistic&&(dependent||damping!=0.||staged.is_some()||program["warmStart"]==true||
         program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||inputs["trajectory"]["interpolation"]!="cubic-hermite"){
         return Err("E_SCOPE: exact ballistic phase must match signed constant force, mass and cubic playback authority".into());
     }
-    let policy=&program["forceSolve"];let iterations=if dependent{size(&policy["maximumIterations"])?}else{1};let tolerance=if dependent{real(&policy["residualTolerance"])?}else{real(&program["residualTolerance"])?};
-    let relaxation=if dependent{real(&policy["relaxation"])?}else{1.};if iterations==0||tolerance<=0.||relaxation<=0.||relaxation>1.{return Err("E_TYPE: actual coupled force convergence policy".into());}
+    let policy=&program["forceSolve"];let iterations=if coupled{size(&policy["maximumIterations"])?}else{1};let tolerance=if coupled{real(&policy["residualTolerance"])?}else{real(&program["residualTolerance"])?};
+    let relaxation=if coupled{real(&policy["relaxation"])?}else{1.};if iterations==0||tolerance<=0.||relaxation<=0.||relaxation>1.{return Err("E_TYPE: actual coupled force convergence policy".into());}
     let state_scale=if let Some(source)=inputs.get("stateScale"){vector(source,n.checked_mul(2).ok_or("E_LIMIT: phase-space scale extent")?,b)?}else{if dependent{return Err("E_TYPE: state-dependent dynamics requires actual phase-space scales".into());}b.reserve(bytes(n,16)?)?;vec![1.;n*2]};
     let force_scale=if let Some(source)=inputs.get("forceScale"){vector(source,n,b)?}else{if dependent{return Err("E_TYPE: state-dependent dynamics requires actual generalized force scales".into());}b.reserve(bytes(n,8)?)?;vec![1.;n]};
     if state_scale.iter().chain(&force_scale).any(|s|*s<=0.){return Err("E_TYPE: positive declared physical residual scales".into());}
@@ -256,19 +261,31 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         let work=(||->Result<ForceWork>{
             let context=expression::State{coordinates:&guess,velocity:&guess_velocity,time};let kinetic=metric::Metric::parse(inputs,context,program,b,c)?;let source_forces=metric::forces(inputs,context,program,b,c)?;
             b.reserve(bytes(n,16)?)?;let effective=source_forces.iter().zip(&kinetic.inertial).map(|(f,inertial)|f-inertial).collect::<Vec<_>>();let acceleration=kinetic.inverse(&effective,b,c)?;
-            let predicted=old_velocity.iter().zip(&acceleration).map(|(v,a)|damping_factor*v+dt*a).collect::<Vec<_>>();
-            if predicted.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual coupled velocity prediction".into());}
-            let journal=projection_budget.as_mut().map(|remaining|ProjectionJournal{remaining,received:received_projection});
-            let exact=if ballistic{
-                b.reserve(bytes(n,8)?)?;
-                Some((0..n).map(|i|previous[i]+dt*old_velocity[i]+(0.5*dt*dt)*acceleration[i]).collect::<Vec<_>>())
+            let initial_force=if affine_time.is_some(){
+                Some(metric::forces(inputs,expression::State{coordinates:&previous,velocity:&old_velocity,time:start_time},program,b,c)?)
             }else{None};
+            let journal=projection_budget.as_mut().map(|remaining|ProjectionJournal{remaining,received:received_projection});
+            let (predicted,exact)=if let (Some(law),Some(initial))=(&affine_time,&initial_force){
+                let start=kinetic.inverse(initial,b,c)?;let jerk=kinetic.inverse(&law.slope,b,c)?;
+                b.reserve(bytes(n,8)?)?;
+                let predicted=(0..n).map(|i|old_velocity[i]+dt*(start[i]+0.5*dt*jerk[i])).collect::<Vec<_>>();
+                let positions=(0..n).map(|i|previous[i]+dt*(old_velocity[i]+dt*(0.5*start[i]+dt/6.*jerk[i]))).collect::<Vec<_>>();
+                (predicted,Some(positions))
+            }else{
+                let predicted=old_velocity.iter().zip(&acceleration).map(|(v,a)|damping_factor*v+dt*a).collect::<Vec<_>>();
+                let exact=if ballistic{
+                    b.reserve(bytes(n,8)?)?;
+                    Some((0..n).map(|i|previous[i]+dt*old_velocity[i]+(0.5*dt*dt)*acceleration[i]).collect::<Vec<_>>())
+                }else{None};
+                (predicted,exact)
+            };
+            if predicted.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual coupled velocity prediction".into());}
             let projection=match project(inputs,program,&constraints,&previous,&predicted,exact.as_deref(),&kinetic,time,dt,journal,b,c)?{
                 ProjectionOutcome::Complete(value)=>value,
                 ProjectionOutcome::Yielded(value)=>return Ok(ForceWork::Yielded(value)),
             };
             let mut change=0f64;for index in 0..n{b.charge(4,c)?;change=change.max((projection.coordinates[index]-guess[index]).abs()/state_scale[index]).max((projection.velocity[index]-guess_velocity[index]).abs()/state_scale[n+index]);}
-            let(forces,residual,maximum)=same_state_verification(inputs,program,expression::State{coordinates:&projection.coordinates,velocity:&projection.velocity,time},&old_velocity,damping_factor,dt,&projection.impulses,&force_scale,b,c)?;
+            let(forces,residual,maximum)=same_state_verification(inputs,program,expression::State{coordinates:&projection.coordinates,velocity:&projection.velocity,time},&old_velocity,damping_factor,dt,&projection.impulses,&force_scale,initial_force.as_deref(),b,c)?;
             Ok(ForceWork::Complete(projection,forces,residual,maximum,change))
         })()?;
         let (projection,forces,residual,maximum,change)=match work{
@@ -304,6 +321,14 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     let continuous=if verify_continuous{super::continuous::verify(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}
         else{b.reserve(2048)?;json!({"schema":"asterion.mechanical-continuous-verification/1","state":"trial-not-certified","scope":"numerical-shooting-trial-only"})};
     let continuous_converged=!verify_continuous||program.get("continuous").is_none()||continuous["state"]=="proved";
+    let affine_observation=if let Some(law)=affine_time.filter(|_|verify_continuous){
+        if selected.impulses.iter().any(|value|*value!=0.){
+            return Err("E_EVIDENCE: signed affine-time drift cannot absorb an unobserved continuous constraint impulse".into());
+        }
+        let path=super::continuous::Path{previous:&previous,previous_velocity:&old_velocity,current:&selected.coordinates,
+            current_velocity:&selected.velocity,dt,cubic:true};
+        law.verify(program,&path,start_time.ok_or("E_CLOCK: actual affine-time native flight start")?,b,c)?
+    }else{Value::Null};
     let source_clock=inputs.get("clock").map(|value|super::copy(value,b,c)).transpose()?;
     let observations=if verify_continuous{super::observation::step(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}else{Value::Null};
     let residuals=constraints.iter().zip(&selected.residuals).enumerate().map(|(index,(constraint,residual))|json!({"id":constraint.id,"value":residual.value,"compliantResidual":residual.compliant,"scaledResidual":residual.scaled,"multiplier":selected.multipliers[index],"geometricallySatisfied":residual.satisfied,
@@ -314,8 +339,8 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         "forceVerification":{"state":if force_converged{"converged"}else{"unresolved"},"evaluatedForces":evaluated_forces,"discreteBalanceResidual":force_residual,"maximumScaledResidual":force_maximum,"maximumScaledStateChange":state_maximum,
             "trace":force_trace.iter().map(|(iteration,force,state)|json!({"iteration":iteration,"maximumScaledForceResidual":force,"maximumScaledStateChange":state})).collect::<Vec<_>>(),"time":time,"residualScale":force_scale,"integrationTruncationErrorBounded":false},
         "continuousVerification":continuous,
-        "integration":{"method":if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
-            "observations":observations,"initialContactImpact":initial_impact,
+        "integration":{"method":if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
+            "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
     if staged.is_some(){b.reserve(4096)?;Ok(json!({"state":"completed","frontier":null,"solution":result}))}else{Ok(result)}
 }

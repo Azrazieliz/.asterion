@@ -32,7 +32,7 @@ type Quadratic=[BigInt;3];
 type Polynomial=[BigInt;5];
 fn degree<const N:usize>(p:&[BigInt;N])->usize{p.iter().rposition(|v|v.sign()!=Sign::NoSign).unwrap_or(0)}
 fn constant_polynomial(p:&Polynomial)->bool{degree(p)==0}
-fn along(expr:&Value,state:&Value,half_acceleration:&[f64],limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
+fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
     // Exact dyadic coefficient arithmetic on the real owned gap expression.
     // Nonlinear configuration laws are not replaced by guessed derivatives.
     *visited=visited.checked_add(1).ok_or("E_LIMIT: automatic impact expression nodes")?;
@@ -47,11 +47,11 @@ fn along(expr:&Value,state:&Value,half_acceleration:&[f64],limits:[usize;2],degr
     if expr["op"]=="coordinate"{
         let i=size(&expr["index"])?;
         if i>=half_acceleration.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
-        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i]),zero(),zero()]);
+        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i]),dyadic_scaled(cubic_displacement.get(i).copied().unwrap_or(0.)),zero()]);
     }
     let op=expr["op"].as_str().ok_or("E_TYPE: actual affine contact equation")?;
     let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact contact operands")?;
-    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,limits,degree_limit,depth+1,visited,b,c);
+    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,cubic_displacement,limits,degree_limit,depth+1,visited,b,c);
     let mut a=recurse(&args[0],b)?;
     match op{
         "neg" if args.len()==1=>a=a.map(|v|-v),
@@ -316,7 +316,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let single=coulomb_single||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
     let multi=coulomb_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
     if !(single||multi)||optional(inputs,"initialContactImpact").is_some()||optional(inputs,"contactImpactBoundary").is_some()||
-        ["forceExpressions","potentialExpression","massMatrix","frontier"].iter().any(|key|optional(inputs,key).is_some())||
+        ["potentialExpression","massMatrix","frontier"].iter().any(|key|optional(inputs,key).is_some())||
         inputs["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())||real(&inputs["damping"])?!=0.||
         inputs["trajectory"]["interpolation"]!="cubic-hermite"||program["warmStart"]==true||
         program["continuous"].is_null()||program["collision"]["allowBoundSurfaceContact"]!=true{
@@ -357,15 +357,19 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let state=&inputs["state"];
     let n=state["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: affine impact start coordinate extent")?.len();
     let _=state["velocity"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact velocity extent")?;
+    let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,0.,b,c)?;
+    if optional(inputs,"forceExpressions").is_some()&&(affine_time.is_none()||program["continuous"]["allowPolynomialContactDiscovery"]!=true){
+        return Err("E_SCOPE: variable-force impact needs an independently admitted affine-time source and signed polynomial clock authority".into());
+    }
     let forces=inputs["forces"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact source force extent")?;
     let mut ballistic=false;
     for value in forces{b.charge(4,c)?;ballistic|=real(value)?!=0.;}
-    if ballistic&&(program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||
+    if ballistic&&affine_time.is_none()&&(program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||
         ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
             inputs[*key].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|value|value!=unit)))){
         return Err("E_SCOPE: exact ballistic impact needs signed constant Newton force and Cartesian metre coordinates".into());
     }
-    let acceleration=if ballistic{
+    let acceleration=if ballistic&&affine_time.is_none(){
         b.with_live_scope(|b|->Result<_>{
             let coordinates=super::vector(&state["coordinates"],n,b)?;
             let velocity=super::vector(&state["velocity"],n,b)?;
@@ -408,7 +412,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             interval["state"]=copy(&state,b,c)?;
             interval["time"]=json!(time);interval["dt"]=json!(remaining);
             interval["clock"]["start"]=cursor.clone();
-            if ballistic{interval["signedBallisticFlight"]=json!(true);}
+            if ballistic&&affine_time.is_none(){interval["signedBallisticFlight"]=json!(true);}
             let current_velocity=b.with_live_scope(|b|->Result<_>{
                 let q=super::vector(&state["coordinates"],n,b)?;
                 let v=super::vector(&state["velocity"],n,b)?;
@@ -428,13 +432,39 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 interval["initialContactImpact"]=copy(&pending,b,c)?;
                 interval["contactImpactBoundary"]=cursor.clone();
             }
+            // Square and cube coefficients are recomputed at every
+            // actual flight restart. A force law F(t) cannot retain the
+            // acceleration from the beginning of the old source window.
+            let time_coefficients=if let Some(law)=&affine_time{
+                let actual=b.with_live_scope(|b|->Result<_>{
+                    let coordinates=super::vector(&state["coordinates"],n,b)?;
+                    let context=super::expression::State{coordinates:&coordinates,velocity:&current_velocity,time:Some(time)};
+                    let metric=super::metric::Metric::parse(inputs,context,program,b,c)?;
+                    let force=super::metric::forces(inputs,context,program,b,c)?;
+                    Ok((metric.inverse(&force,b,c)?,metric.inverse(&law.slope,b,c)?))
+                })?;
+                b.reserve(bytes(n,32)?)?;
+                let (a,j)=actual;
+                let mut half=Vec::new();let mut third=Vec::new();half.try_reserve_exact(n)?;third.try_reserve_exact(n)?;
+                for (&a,&j) in a.iter().zip(&j){
+                    b.charge(256,c)?;
+                    let h=a*0.5;let k=j/6.;
+                    if dyadic_scaled(h)*BigInt::from(2)!=dyadic_scaled(a)||dyadic_scaled(k)*BigInt::from(6)!=dyadic_scaled(j){
+                        return Err("E_UNIDENTIFIED: actual affine-time impact cubic coefficients cannot be represented exactly in its admitted clock source".into());
+                    }
+                    half.push(h);third.push(k);
+                }
+                Some((a,j,half,third))
+            }else{None};
+            let square=time_coefficients.as_ref().map_or(half_acceleration.as_slice(),|value|value.2.as_slice());
+            let cube=time_coefficients.as_ref().map_or(&[][..],|value|value.3.as_slice());
             let preview=json!({"coordinates":state["coordinates"],"velocity":current_velocity});
             let mut candidates=Vec::new();candidates.try_reserve_exact(staged.len())?;
             for &(request,equation) in &staged{
                 let boundary=b.with_live_scope(|b|->Result<_>{
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
-                    let polynomial=along(equation,&preview,&half_acceleration,limits,if polynomial_policy.is_some(){4}else{2},0,&mut visited,b,c)?;
+                    let polynomial=along(equation,&preview,square,cube,limits,if polynomial_policy.is_some(){4}else{2},0,&mut visited,b,c)?;
                     if let Some((cells,depth))=polynomial_policy{polynomial_clock(&cursor,&clock["end"],polynomial,cells,depth,b,c)}
                     else{
                         let [p0,p1,p2,_,_]=polynomial;
@@ -461,12 +491,18 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             if result["converged"]!=true||
                 (!pending.is_null()&&observed["actualPostImpactVelocity"]!=preview["velocity"])||
                 result["state"]["velocity"].as_array().is_none_or(|v|v.len()!=n||
-                    v.iter().zip(&current_velocity).zip(&acceleration).any(|((j,x),a)|j.as_f64()!=Some(*x+dt * *a)))||
+                    v.iter().zip(&current_velocity).enumerate().any(|(i,(j,x))|{
+                        let expected=if let Some((a,jerk,_,_))=&time_coefficients{
+                            *x+dt*(a[i]+0.5*dt*jerk[i])
+                        }else{*x+dt*acceleration[i]};
+                        j.as_f64()!=Some(expected)
+                    }))||
                 result["constraintGeneralizedImpulse"].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|j|j.as_f64()!=Some(0.))){
                 return Err("E_EVIDENCE: no independently admitted impulse-free affine flight cell after the actual signed jump".into());
             }
             result["integration"]["affineDiscoveryOriginalWindow"]=copy(clock,b,c)?;
-            result["integration"]["constantForceBallisticDiscovery"]=json!(ballistic);
+            result["integration"]["constantForceBallisticDiscovery"]=json!(ballistic&&affine_time.is_none());
+            result["integration"]["affineTimeForcePolynomialDiscovery"]=json!(affine_time.is_some());
             if !pending.is_null(){result["integration"]["discoveredImpactClock"]=copy(&cursor,b,c)?;}
             if next_law.is_null(){return Ok((result,None));}
             let boundary=copy(&interval["clock"]["end"],b,c)?;
@@ -564,7 +600,7 @@ mod source_fixtures{
             {"op":"sub","args":[0.75,{"op":"coordinate","index":0}]},
             {"op":"add","args":[1.,{"op":"coordinate","index":0}]}]});
         let state=json!({"coordinates":[0.],"velocity":[1.]});
-        let mut visited=0;let p=along(&term,&state,&[0.],[16,128],4,0,&mut visited,&mut b,&c).unwrap();
+        let mut visited=0;let p=along(&term,&state,&[0.],&[],[16,128],4,0,&mut visited,&mut b,&c).unwrap();
         assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(hit));
         let one_third=[1.,-3.,1.,-3.,0.].map(dyadic_scaled); // (1-3u)*(1+u^2)
         assert_eq!(polynomial_clock(&start,&end,one_third,128,28,&mut b,&c).unwrap(),

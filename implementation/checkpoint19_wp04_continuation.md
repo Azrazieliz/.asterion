@@ -2752,3 +2752,19 @@ material momentum checks are unchanged. A new future source case
 covers a true one-third offset. Irrational clocks, unresolved
 high-denominator roots and subsequently uncertifiable physical phases
 still abstain. Build and runtime checks remain deferred.
+
+### Actual time-varying force through independently checked cubic flight
+
+A signed `allowAffineTimeForceIntegration` profile now integrates an
+actual time-affine source force over constant diagonal metric and
+Cartesian coordinates. Native cubics carry the exact-order time
+integral of the force rather than holding a force sample. Independent
+directed endpoint acceleration comparisons bound the whole affine
+acceleration discrepancy; momentum verification uses the source's
+mean force, not its end sample. When signed polynomial impact discovery
+is also admitted, the existing finite-surface event machinery derives
+its clock from the actual cubic and rebuilds force coefficients at every
+post-impact boundary. Source fixtures exercise a true cubic path, altered
+acceleration, a force-driven impact, retained restitution and absent
+event authority. General state-dependent and non-polynomial impacts
+remain unresolved. No builds or tests run.

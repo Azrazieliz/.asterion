@@ -462,6 +462,34 @@ mod fixtures{
     }
 
     #[test]
+    fn signed_affine_time_forcing_finds_a_real_cubic_impact_and_restarts_with_actual_acceleration(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let (mut input,mut program)=restitution_fixture(false);
+        let law=input.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        input["discoverContactImpact"]=law;
+        input["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        input["dt"]=json!(1.25);input["damping"]=json!(0.);input["forces"]=json!([0.]);
+        input["forceExpressions"]=json!([{"op":"mul","args":[-12.,{"op":"time"}]}]);
+        input["stateScale"]=json!([1.,1.]);input["forceScale"]=json!([1.]);
+        input["state"]=json!({"coordinates":[2.],"velocity":[0.],"multipliers":[]});
+        input["clock"]["end"]=json!({"numerator":5,"denominator":4});
+        program["continuous"]["allowAffineTimeForceIntegration"]=json!(true);
+        program["continuous"]["allowPolynomialContactDiscovery"]=json!(true);
+        program["continuous"]["maximumAffineAccelerationErrorMetresPerSecondSquared"]=json!(1e-8);
+        let actual=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        let cells=actual["segmentFrames"].as_array().unwrap();
+        assert_eq!(cells.len(),2);
+        assert_eq!(cells[0]["integration"]["sourceClock"]["end"],json!({"numerator":1,"denominator":1}));
+        assert_eq!(cells[0]["state"]["velocity"],json!([-3.]));
+        assert_eq!(cells[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([1.5]));
+        assert_eq!(cells[1]["state"]["coordinates"],json!([1.171875]));
+        assert_eq!(cells[1]["state"]["velocity"],json!([-0.1875]));
+        assert!(cells.iter().all(|f|f["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"]==true));
+        program["continuous"]["allowPolynomialContactDiscovery"]=json!(false);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+    }
+
+    #[test]
     fn automatic_law_commits_a_terminal_impulse_without_rewriting_the_approach(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
         let (mut inputs,program)=restitution_fixture(false);

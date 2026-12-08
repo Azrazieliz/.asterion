@@ -23,6 +23,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid.rs"]mod fluid;
 #[path="owned_mechanics_impact_friction.rs"]mod impact_friction;
 #[path="owned_mechanics_affine_impact.rs"]mod affine_impact;
+#[path="owned_mechanics_affine_time.rs"]mod affine_time;
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;
     if value.as_i64().is_some_and(|i|number as i128!=i as i128)||value.as_u64().is_some_and(|i|number as i128!=i as i128){return Err("E_NUMERIC: mechanical integer is not exactly representable in binary64".into());}Ok(number)}
