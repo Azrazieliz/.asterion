@@ -41,19 +41,20 @@ fn occupied_sources<'a>(request:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<B
     }
     Ok(pins)
 }
-struct View<'a>{
-    root:&'a str,work:&'a str,capture:&'a Value,width:usize,height:usize,matrix:Matrix,
-    heldout:bool,uncertainty:f64,radius:f64,
+pub(super) struct View<'a>{
+    pub(super) root:&'a str,work:&'a str,capture:&'a Value,width:usize,height:usize,matrix:Matrix,
+    heldout:bool,pub(super) uncertainty:f64,radius:f64,
 }
 impl<'a> View<'a>{
-    fn admit(v:&'a Value,request:&Value,policy:&Value,scope:&Value,occupied:&mut BTreeSet<&'a str>,
+    pub(super) fn admit(v:&'a Value,request:&Value,policy:&Value,scope:&Value,occupied:&mut BTreeSet<&'a str>,
         aggregate:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let root=key(&v["evidenceRoot"])?;let work=key(&v["sourceWork"])?;
         let pins=&policy["capturePins"][root];
         let heldout=match v["partition"].as_str(){Some("fit")=>false,Some("heldout")=>true,
             _=>return Err("E_SCOPE: exact separately signed texture observation role".into())};
         let native_color=&v["nativeColor"];let native_depth=&v["nativeDepth"];
-        if v["schema"]!="asterion.character-hidden-patch-texture-capture/1"||v["partition"]!=pins["partition"]
+        let schema=policy["captureSchema"].as_str().unwrap_or("asterion.character-hidden-patch-texture-capture/1");
+        if v["schema"]!=schema||v["partition"]!=pins["partition"]
             ||v["component"]!=request["component"]||v["component"]!=scope["component"]
             ||v["frame"]!=request["frame"]||v["characterForm"]!=scope["characterForm"]
             ||v["registeredStateSha256"]!=scope["registeredStateSha256"]
@@ -184,36 +185,41 @@ fn projected_patch_box(projected:&[Projected],triangles:&[[usize;3]],eligible:&[
     if lower[0]>=upper[0]||lower[1]>=upper[1]{return Ok(None);}
     Ok(Some([lower[0],lower[1],upper[0],upper[1]]))
 }
-fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize;3]],eligible:&[bool],
-    near:f64,encoded_remaining:&mut usize,collector:&mut texture::Collector<'a>,b:&mut Budget,c:&AtomicBool)->Result<(u64,Value)>{
-    let scope=b.with_live_scope(|b|->Result<(u64,Value)>{
-        let color=decode_color(view,encoded_remaining,b,c)?;
-        let depth_bytes=size(&view.capture["nativeDepth"]["encodedBytes"])?;
-        if depth_bytes>64<<20{return Err("E_LIMIT: actual encoded registered appearance depth exceeds admission".into());}
-        let depth=depth::acquire(view.capture,&json!({"maximumEncodedBytesPerDepth":depth_bytes}),view.width,view.height,encoded_remaining,b,c)?;
-        let registration=Interval::exact(positive(&policy["maximumRegistrationErrorMetres"])?);
-        let width_limit=positive(&policy["maximumDepthIntervalMetres"])?;
-        b.reserve(u64::try_from(vertices.len())?.checked_mul(96)
-            .ok_or("E_LIMIT: actual alternate registered RGB-D projected vertices")?)?;
-        let mut projected=Vec::new();projected.try_reserve_exact(vertices.len())?;
-        for &p in vertices{
-            b.charge(128,c)?;
-            let Some(point)=project(&view.matrix,p,near)else{
-                return Ok((0,json!({"root":view.root,"state":"unresolved-camera-or-near-plane"})));
-            };
-            projected.push(point);
-        }
-        let Some([x0,y0,x1,y1])=projected_patch_box(&projected,triangles,eligible,view,b,c)?else{
-            return Ok((0,json!({"root":view.root,"state":"unresolved-target-certified-faces-outside-alternate-camera"})));
+/// Independent measured first-hit RGB-D samples on the actual emitted
+/// surface. Callers own fit or observation and may not alter visible rays.
+pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],triangles:&[[usize;3]],eligible:&[bool],
+    near:f64,encoded_remaining:&mut usize,b:&mut Budget,c:&AtomicBool,
+    mut visit:impl FnMut(usize,[usize;2],texture::Sample,&mut Budget,&AtomicBool)->Result<()>)->Result<Value>{
+    let color=decode_color(view,encoded_remaining,b,c)?;
+    let depth_bytes=size(&view.capture["nativeDepth"]["encodedBytes"])?;
+    if depth_bytes>64<<20{return Err("E_LIMIT: actual encoded registered appearance depth exceeds admission".into());}
+    let depth=depth::acquire(view.capture,&json!({"maximumEncodedBytesPerDepth":depth_bytes}),view.width,view.height,encoded_remaining,b,c)?;
+    let registration=Interval::exact(positive(&policy["maximumRegistrationErrorMetres"])?);
+    let width_limit=positive(&policy["maximumDepthIntervalMetres"])?;
+    b.reserve(u64::try_from(vertices.len())?.checked_mul(96).ok_or("E_LIMIT: actual alternate registered RGB-D projected vertices")?)?;
+    let mut projected=Vec::new();projected.try_reserve_exact(vertices.len())?;
+    for &p in vertices{
+        b.charge(128,c)?;
+        let Some(point)=project(&view.matrix,p,near)else{
+            return Ok(json!({"root":view.root,"state":"unresolved-camera-or-near-plane"}));
         };
-        let raster_cells=(x1-x0).checked_mul(y1-y0).ok_or("E_LIMIT: simultaneous registered patch texture texels")?;
-        let pixel_bytes=u64::try_from(std::mem::size_of::<Pixel<'_>>())?;
-        b.reserve(pixel_bytes.checked_mul(2).and_then(|v|v.checked_add(64))
+        projected.push(point);
+    }
+    let Some([x0,y0,x1,y1])=projected_patch_box(&projected,triangles,eligible,view,b,c)?else{
+        return Ok(json!({"root":view.root,"state":"unresolved-target-certified-faces-outside-alternate-camera"}));
+    };
+    let pixel_bytes=u64::try_from(std::mem::size_of::<Pixel<'_>>())?;
+    let mut accepted=0usize;
+    for start in (y0..y1).step_by(64){
+        let end=(start+64).min(y1);
+        let raster_cells=(x1-x0).checked_mul(end-start).ok_or("E_LIMIT: simultaneous registered texture ray band")?;
+        let temporary=pixel_bytes.checked_mul(2).and_then(|v|v.checked_add(64))
             .and_then(|v|v.checked_mul(u64::try_from(raster_cells).ok()?))
-            .and_then(|v|v.checked_add(u64::try_from(y1-y0).ok()?.checked_mul(256)?))
-            .ok_or("E_LIMIT: actual alternate registered RGB-D patch ray workspace")?)?;
+            .and_then(|v|v.checked_add(u64::try_from(end-start).ok()?.checked_mul(256)?))
+            .ok_or("E_LIMIT: actual registered RGB-D bounded ray band")?;
+        b.reserve(temporary)?;
         let mut rows=BTreeMap::new();
-        for y in y0..y1{
+        for y in start..end{
             let raster=&depth.intervals[y*view.width+x0..y*view.width+x1];
             b.charge(u64::try_from(raster.len())?.checked_mul(32).ok_or("E_LIMIT: actual alternate RGB-D texel enumeration")?,c)?;
             let mut selected=Vec::new();selected.try_reserve_exact(raster.len())?;
@@ -227,14 +233,7 @@ fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize
             if !selected.is_empty(){rows.insert(y,selected);}
         }
         trace_with_uncertainty(&projected,triangles,camera_sign(&view.matrix),&mut rows,view.width,view.height,view.radius,b,c)?;
-        let n=size(&policy["coverageSubdivisions"])?;
-        let needed=size(&policy["minimumSamplesPerCell"])?;
-        if !(2..=12).contains(&n)||needed>16{return Err("E_LIMIT: actual triangular coverage grant".into());}
-        let cells=n*n;
-        let mut coverage=BTreeMap::<usize,FaceCoverage>::new();
-        let mut texels=BTreeMap::<usize,Vec<texture::Sample>>::new();
-        let mut pending=0usize;
-        for row in rows.values(){for pixel in row{
+        for (&y,row) in &rows{for pixel in row{
             b.charge(96,c)?;
             let Some(hit)=pixel.nearest else{continue;};
             if !eligible[hit.face]||!hit.outward||hit.axial.hi>=pixel.other_lower
@@ -244,19 +243,42 @@ fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize
             }
             let Some(rgb)=pixel.rgb else{continue;};
             let Some(sample)=texture_sample(hit,rgb) else{continue;};
+            visit(hit.face,[pixel.x,y],sample,b,c)?;
+            accepted+=1;
+        }}
+        drop(rows);b.release(temporary);
+    }
+    b.reserve(4096)?;
+    Ok(json!({"root":view.root,"work":view.work,"partition":view.capture["partition"],
+        "state":if accepted>0{"actual-registered-rgb-depth-first-hits"}else{"unresolved-no-qualified-actual-first-hits"},
+        "numberOfFirstHits":accepted,"signedCapturePin":view.capture["signedCapturePin"],"captureLineage":view.capture["captureLineage"],
+        "actualOriginalColorSourceRoot":view.capture["nativeColor"]["sourceRoot"],
+        "actualOriginalColorSha256":view.capture["nativeColor"]["sha256"],"actualOriginalDepth":depth.receipt,
+        "actualCandidateFootprintCrop":[x0,y0,x1,y1],"pixelLocalizationError":view.radius,
+        "colorChannelUncertainty":view.uncertainty}))
+}
+fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize;3]],eligible:&[bool],
+    near:f64,encoded_remaining:&mut usize,collector:&mut texture::Collector<'a>,b:&mut Budget,c:&AtomicBool)->Result<(u64,Value)>{
+    let scope=b.with_live_scope(|b|->Result<(u64,Value)>{
+        let n=size(&policy["coverageSubdivisions"])?;
+        let needed=size(&policy["minimumSamplesPerCell"])?;
+        if !(2..=12).contains(&n)||needed>16{return Err("E_LIMIT: actual triangular coverage grant".into());}
+        let cells=n*n;
+        let mut coverage=BTreeMap::<usize,FaceCoverage>::new();
+        let mut texels=BTreeMap::<usize,Vec<texture::Sample>>::new();
+        let mut pending=0usize;
+        let mut result=visit_registered(view,policy,vertices,triangles,eligible,near,encoded_remaining,b,c,|id,_,sample,b,c|{
             if let Some(cell)=coverage_cell(sample.weights,sample.localization_error,n){
-                if !coverage.contains_key(&hit.face){
+                if !coverage.contains_key(&id){
                     b.reserve(u64::try_from(cells)?.checked_mul(64).and_then(|v|v.checked_add(512))
                         .ok_or("E_LIMIT: actual per-face texture coverage accumulation")?)?;
                 }
-                let face=coverage.entry(hit.face).or_insert_with(||FaceCoverage{cells:vec![0;2*cells],reached:0});
+                let face=coverage.entry(id).or_insert_with(||FaceCoverage{cells:vec![0;2*cells],reached:0});
                 if face.cells[cell]<needed{face.cells[cell]+=1;if face.cells[cell]==needed{face.reached+=1;}}
             }
-            collector.add_sample(&mut texels,hit.face,sample,&mut pending,b,c)?;
-        }}
+            collector.add_sample(&mut texels,id,sample,&mut pending,b,c)
+        })?;
         let mut accepted=0usize;let mut coverage_rows=Vec::new();
-        // Keep even partially covered rows to veto incompatible appearance;
-        // the count used to establish a fit/check partition is tracked apart.
         for (&face,samples) in &texels{
             b.charge(64,c)?;b.reserve(512)?;
             let reached=coverage.get(&face).map_or(0,|v|v.reached);
@@ -267,13 +289,11 @@ fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize
         let durable=collector.retain_with_coverage(view.root,view.work,view.capture["captureLineage"].as_array()
             .ok_or("E_INVARIANT: admitted alternate color original lineage")?,digest_pin(&view.capture["nativeColor"]["sha256"])?,
             view.heldout,view.uncertainty,texels,&fully_covered,b,c)?;
-        Ok((durable,json!({"root":view.root,"work":view.work,"partition":view.capture["partition"],
-            "state":if accepted>0{"actual-native-face-coverage"}else{"unresolved-incomplete-spatial-coverage"},
-            "signedCapturePin":view.capture["signedCapturePin"],"captureLineage":view.capture["captureLineage"],
-            "actualOriginalColorSourceRoot":view.capture["nativeColor"]["sourceRoot"],
-            "actualOriginalColorSha256":view.capture["nativeColor"]["sha256"],"actualOriginalDepth":depth.receipt,
-            "actualCandidateFootprintCrop":[x0,y0,x1,y1],"pixelLocalizationError":view.radius,
-            "colorChannelUncertainty":view.uncertainty,"faces":coverage_rows})))
+        if result.get("numberOfFirstHits").is_some(){
+            result["state"]=json!(if accepted>0{"actual-native-face-coverage"}else{"unresolved-incomplete-spatial-coverage"});
+        }
+        result["faces"]=Value::Array(coverage_rows);
+        Ok((durable,result))
     })?;
     let retained=crate::native_program::value_bytes(&scope.1,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(scope.0.checked_add(retained).ok_or("E_LIMIT: retained native color capture and texture sample extent")?)?;

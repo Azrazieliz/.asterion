@@ -9,7 +9,7 @@ use sha2::{Digest,Sha256};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 type Matrix=[[f64;4];4];
 
-fn digest(domain:&str,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+pub(super) fn digest(domain:&str,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.with_live_scope(|b|{
         let (live,encoded)=crate::native_program::canonical_extent(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(live.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).and_then(|n|n.checked_add(1024))

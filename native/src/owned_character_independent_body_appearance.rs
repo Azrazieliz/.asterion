@@ -1,0 +1,457 @@
+//! Retain actual operational diffuse charts on exactly corresponding native
+//! body triangles. New independent measured RGB-D first hits must verify the
+//! original coefficients before they can be used on the assembled body.
+use super::{body_rig::digest,count,key,size};
+use super::super::{coverage_cell,digest_pin,hidden_texture::{visit_registered,View},positive,texture::{indices,Sample},tuple,Point};
+use super::super::super::texture_preview;
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+struct Settings{vertices:usize,faces:usize,degree:usize,bindings:usize,minimum_checks:usize,cells:usize,
+    minimum_samples:usize,compared_samples:usize,max_error:f64}
+impl Settings {
+    fn read(value:&Value)->Result<Self>{
+        if value["schema"]!="asterion.character-retained-body-appearance-policy/1"||value["captureSchema"]!="asterion.character-assembled-bare-body-appearance-check/1"{
+            return Err("E_SCOPE: require an enrolled retained precise K01 body appearance field and separately measured originals".into());
+        }
+        let s=Self{vertices:size(&value["maximumSourceVertices"])?,faces:size(&value["maximumSourceFaces"])?,
+            degree:size(&value["maximumDegree"])?,bindings:size(&value["maximumBindings"])?,minimum_checks:size(&value["minimumIndependentChecks"])?,
+            cells:size(&value["coverageSubdivisions"])?,minimum_samples:size(&value["minimumSamplesPerCell"])?,
+            compared_samples:size(&value["maximumComparedSamples"])?,max_error:positive(&value["maximumHeldoutChannelError"])?};
+        if s.vertices>1048576||s.faces>1048576||s.degree>12||s.bindings>262144||s.minimum_checks>12
+            ||!(2..=12).contains(&s.cells)||s.minimum_samples>16||s.compared_samples>4194304||s.max_error>1.{
+            return Err("E_LIMIT: conservative actual body appearance source and verification extent".into());
+        }
+        Ok(s)
+    }
+}
+struct Part<'a>{id:&'a str,vertex_base:usize,vertex_count:usize,face_base:usize,face_count:usize}
+type Geometry= (Vec<Point>,Vec<[usize;3]>);
+fn geometry(record:&Value,max_vertices:usize,max_faces:usize,b:&mut Budget,c:&AtomicBool)->Result<Geometry>{
+    let vertices=record["vertices"].as_array().filter(|v|!v.is_empty()&&v.len()<=max_vertices).ok_or("E_LIMIT: actual texture source vertex incidence")?;
+    let triangles=record["triangles"].as_array().filter(|v|!v.is_empty()&&v.len()<=max_faces).ok_or("E_LIMIT: actual texture source triangles")?;
+    b.reserve(u64::try_from(vertices.len())?.checked_mul(96).and_then(|v|v.checked_add(u64::try_from(triangles.len()).ok()?.checked_mul(96)?))
+        .ok_or("E_LIMIT: exact retained texture source geometry")?)?;
+    let vertices=vertices.iter().map(|p|{b.charge(32,c)?;tuple::<3>(p)}).collect::<Result<Vec<_>>>()?;
+    let triangles=triangles.iter().map(|t|{
+        b.charge(32,c)?;
+        let rows=t.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: actual oriented texture triangle")?;
+        let ids=[count(&rows[0])?,count(&rows[1])?,count(&rows[2])?];
+        if ids.iter().any(|&i|i>=vertices.len())||ids[0]==ids[1]||ids[0]==ids[2]||ids[1]==ids[2]{
+            return Err("E_INTEGRITY: actual exact owned surface vertex incidence".into());
+        }
+        Ok(ids)
+    }).collect::<Result<Vec<_>>>()?;
+    Ok((vertices,triangles))
+}
+fn body_geometry<'a>(body:&'a Value,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Part<'a>>,Geometry)>{
+    let rows=body["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: actual independent body source geometry")?;
+    let mut vertices=Vec::new();let mut triangles=Vec::new();let mut parts=Vec::<Part<'_>>::new();
+    let mut names=BTreeSet::new();
+    for row in rows{
+        b.charge(32,c)?;b.reserve(384)?;
+        let name=key(&row["id"])?;
+        if !names.insert(name){return Err("E_INTEGRITY: duplicate actual independent body component identity".into());}
+        let (points,faces)=geometry(row,s.vertices.saturating_sub(vertices.len()),s.faces.saturating_sub(triangles.len()),b,c)?;
+        let vb=vertices.len();let fb=triangles.len();
+        parts.push(Part{id:name,vertex_base:vb,vertex_count:points.len(),face_base:fb,face_count:faces.len()});
+        vertices.extend(points);triangles.extend(faces.into_iter().map(|face|face.map(|i|i+vb)));
+    }
+    Ok((parts,(vertices,triangles)))
+}
+fn insert<'a>(pins:&mut BTreeSet<&'a str>,value:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<()> {
+    b.charge(32,c)?;
+    let v=key(value)?;
+    if !pins.contains(v){b.reserve(128)?;pins.insert(v);}
+    Ok(())
+}
+fn referenced_captures<'a>(chart:&'a Value,field:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(rows)=chart["views"].as_array().filter(|v|!v.is_empty()&&v.len()<=64)else{return Ok(false);};
+    let mut fit=false;let mut heldout=false;
+    for row in rows{
+        let root=key(&row["root"])?;
+        insert(pins,&row["root"],b,c)?;
+        let authority=&field["captureProvenance"][root];
+        let work=row.get("sourceWork").or_else(||authority.get("sourceWork"));
+        let original=row["actualOriginalAndCapturePins"].as_array();
+        let fallback=authority["captureLineage"].as_array();
+        let Some(work)=work else{return Ok(false);};
+        insert(pins,work,b,c)?;
+        if let Some(keys)=original.filter(|v|!v.is_empty()&&v.len()<=64){
+            let mut original=false;
+            for k in keys{
+                original|=digest_pin(k).is_ok();
+                insert(pins,k,b,c)?;
+            }
+            if !original{return Ok(false);}
+        }else if let Some(keys)=fallback.filter(|v|!v.is_empty()&&v.len()<=64){
+            digest_pin(&authority["sourceMediaSha256"])?;
+            insert(pins,&authority["sourceMediaSha256"],b,c)?;
+            for k in keys{insert(pins,k,b,c)?;}
+        }else{return Ok(false);};
+        fit|=row["partition"]=="fit";heldout|=row["partition"]=="heldout";
+    }
+    Ok(fit&&heldout)
+}
+#[derive(Default)]
+struct Check{views:usize,max_error:f64,contradiction:Value}
+struct Chart<'a>{
+    source:usize,controls:Vec<Point>,status:&'a str,target_from_source:[usize;3],
+}
+fn candidate<'a>(source:usize,chart:&'a Value,local:[Point;3],original:[Point;3],degree:usize,num:usize,
+    grant:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Option<Chart<'a>>>{
+    let Some(status)=chart["state"].as_str().filter(|s|*s=="independently-supported-nonuniform-diffuse-chart")else{return Ok(None);};
+    // Bernstein axes belong to oriented corners. An orientation reversal is
+    // not the same observed surface, even if its unoriented points coincide.
+    let permutation=local.map(|v|original.iter().position(|p|*p==v));
+    let [Some(a),Some(z),Some(u)]=permutation else{return Ok(None);};
+    if [a,z,u]!=[a,(a+1)%3,(a+2)%3]{return Ok(None);}
+    if !referenced_captures(chart,grant,pins,b,c)?{return Ok(None);}
+    let entries=chart["controls"].as_array().filter(|v|v.len()==num).ok_or("E_INTEGRITY: exact native retained diffuse controls")?;
+    b.reserve(u64::try_from(num)?.checked_mul(96).ok_or("E_LIMIT: actual metric-body texture coefficient transfer")?)?;
+    let mut controls=Vec::new();controls.try_reserve_exact(num)?;
+    let perm=[a,z,u];
+    for i in 0..=degree{for j in 0..=degree-i{
+        b.charge(24,c)?;
+        let mut old=[0;3];for (new,n) in [i,j,degree-i-j].into_iter().enumerate(){old[perm[new]]=n;}
+        let rgb=tuple::<3>(&entries[indices(degree,old[0],old[1])])?;
+        if rgb.iter().any(|k|!(0. ..=1.).contains(k)){return Err("E_INTEGRITY: actual retained normalized material chart gamut".into());}
+        controls.push(rgb);
+    }}
+    Ok(Some(Chart{source,controls,status,target_from_source:perm}))
+}
+struct PerView {cells:Vec<usize>,full:usize,definite:usize,max_error:f64,contradiction:Value}
+fn compare(view:&View<'_>,native:&Geometry,eligible:&[bool],charts:&[Option<Chart<'_>>],summary:&mut [Check],degree:usize,s:&Settings,
+    policy:&Value,near:f64,bytes:&mut usize,samples:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut additional_evidence=0u64;
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let cells=s.cells*s.cells;let num=(degree+1)*(degree+2)/2;
+        b.reserve(u64::try_from(num)?.checked_mul(128).ok_or("E_LIMIT: independent de Casteljau reopened material workspace")?)?;
+        let mut current=vec![[0.;3];num];let mut next=vec![[0.;3];num];
+        let mut local=BTreeMap::<usize,PerView>::new();
+        let mut receipt=visit_registered(view,policy,&native.0,&native.1,eligible,near,bytes,b,c,|face,pixel,observation:Sample,b,c|{
+            *samples=samples.checked_sub(1).ok_or("E_LIMIT: actual independent body appearance ray work")?;
+            let chart=charts[face].as_ref().ok_or("E_INTEGRITY: independently reread material face not present in the retained envelope")?;
+            let color=texture_preview::evaluate(&chart.controls,degree,observation.weights,&mut current,&mut next,b,c)?;
+            let raw=(0..3).fold(0f64,|m,k|m.max((color[k]-observation.rgb[k]).abs()));
+            let allowance=view.uncertainty+degree as f64*observation.localization_error+(num*(degree+1))as f64*128.*f64::EPSILON;
+            if !raw.is_finite()||!allowance.is_finite(){return Ok(());}
+            let enclosed=super::super::Interval::exact(raw).add(super::super::Interval::exact(allowance));
+            let lower=super::super::Interval::exact(raw).sub(super::super::Interval::exact(allowance)).lo;
+            if !local.contains_key(&face){b.reserve(u64::try_from(cells)?.checked_mul(32).and_then(|v|v.checked_add(1024))
+                .ok_or("E_LIMIT: actual independently covered triangle appearance cells")?)?;}
+            let row=local.entry(face).or_insert_with(||PerView{cells:vec![0;2*cells],full:0,definite:0,max_error:0.,contradiction:Value::Null});
+            if lower>s.max_error{
+                if row.contradiction.is_null(){row.contradiction=json!({"pixel":pixel,"barycentric":observation.weights,
+                    "measuredRgb":observation.rgb,"retainedRgb":color,"minimumAbsoluteChannelError":lower});}
+            }else if enclosed.hi<=s.max_error{
+                row.definite+=1;row.max_error=row.max_error.max(enclosed.hi);
+                if let Some(k)=coverage_cell(observation.weights,observation.localization_error,s.cells){
+                    if row.cells[k]<s.minimum_samples{
+                        row.cells[k]+=1;if row.cells[k]==s.minimum_samples{row.full+=1;}
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        let mut rows=Vec::new();
+        for (face,row) in local{
+            b.charge(32,c)?;b.reserve(2048)?;
+            let data=&mut summary[face];
+            if row.full==cells&&row.contradiction.is_null(){data.views+=1;data.max_error=data.max_error.max(row.max_error);}
+            if !row.contradiction.is_null()&&data.contradiction.is_null(){
+                data.contradiction=json!({"capture":view.root,"first":row.contradiction});
+                let retained=crate::native_program::value_bytes(&data.contradiction,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(retained)?;
+                additional_evidence=additional_evidence.checked_add(retained).ok_or("E_LIMIT: retained independent body conflict evidence")?;
+            }
+            rows.push(json!({"face":face,"testedCoveredCells":row.full,"requiredCells":cells,
+                "qualifiedActualRays":row.definite,"maximumConservativeResidual":row.max_error,"firstDefiniteMismatch":row.contradiction}));
+        }
+        // Retain original byte digests but not capability/lease metadata.
+        if let Some(obj)=receipt.as_object_mut(){obj.remove("signedCapturePin");}
+        receipt["faceVerification"]=Value::Array(rows);Ok(receipt)
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained.checked_add(additional_evidence).ok_or("E_LIMIT: simultaneously retained independent body appearance comparisons")?)?;
+    Ok(result)
+}
+
+pub(super) fn transfer<'a>(body:&Value,request:&'a Value,policy:&Value,membership:&Value,occupied:&BTreeSet<&'a str>,
+    near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let s=Settings::read(policy)?;
+        if body.is_null(){return Ok(json!({"state":"unresolved-no-independently-assembled-body","components":[],"preview":null,"canonicalMutation":false}));}
+        let bundle=&request["bodyAppearanceBinding"];let retained_field=&bundle["retainedField"];let old_texture=&retained_field["texture"];
+        if retained_field["schema"]!="asterion.character-retained-body-diffuse-field/1"||retained_field["evidenceRoot"]!=policy["retainedFieldRoot"]
+            ||retained_field["frame"]!=request["frame"]||retained_field["characterForm"]!=membership["characterForm"]
+            ||retained_field["registeredStateSha256"]!=membership["registeredPoseSha256"]
+            ||retained_field["bareConfigurationSha256"]!=membership["bareConfigurationSha256"]||retained_field["component"]!=request["component"]
+            ||old_texture["schema"]!="asterion.character-depth-diffuse-texture-field/1"||old_texture["colorSpace"]!="linear-srgb"
+            ||retained_field["calibrationSha256"]!=policy["calibrationSha256"]
+            ||retained_field["bodyGeometryDigest"]!=policy["bodyGeometryDigest"]||retained_field["retainedFieldDigest"]!=policy["retainedFieldDigest"]
+            ||retained_field["surfaceScope"]!="exact-registered-bare-body-diffuse"{
+            return Err("E_SCOPE: retained K01 body material must bind exact Character form, bare configuration, registered pose and compatible diffuse calibration".into());
+        }
+        let parts_value=body["components"].as_array().ok_or("E_INTEGRITY: independent body source geometry components")?;
+        let body_bytes=crate::native_program::value_bytes(&body["components"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let field_bytes=crate::native_program::value_bytes(retained_field,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(body_bytes.checked_add(field_bytes).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: simultaneous retained body field digests and native shape scope")?)?;
+        let shape=json!({"frame":body["frame"],"units":body["units"],"components":parts_value.iter().map(|part|
+            json!({"id":part["id"],"vertices":part["vertices"],"triangles":part["triangles"]})).collect::<Vec<_>>()});
+        let field_shape=json!({"geometry":retained_field["geometry"],"texture":old_texture,"bindings":retained_field["bindings"],
+            "captureProvenance":retained_field["captureProvenance"]});
+        if digest("K01-measured-body-bind-geometry/v1",&shape,b,c)?!=digest_pin(&policy["bodyGeometryDigest"])?
+            ||digest("K01-retained-body-diffuse-field/v1",&field_shape,b,c)?!=digest_pin(&policy["retainedFieldDigest"])?{
+            return Err("E_INTEGRITY: exact retained field, matching incidence and assembled native body bytes must agree with their pins".into());
+        }
+        let old=geometry(&retained_field["geometry"],s.vertices,s.faces,b,c)?;
+        let (parts,native)=body_geometry(body,&s,b,c)?;
+        let degree=size(&old_texture["degree"])?;
+        if degree>s.degree{return Err("E_LIMIT: actual supported retained native chart degree".into());}
+        let num=(degree+1)*(degree+2)/2;
+        let old_charts=old_texture["charts"].as_array().filter(|v|v.len()==old.1.len()).ok_or("E_INTEGRITY: actual retained material incidence")?;
+        let exponent=old_texture["controlExponents"].as_array().filter(|v|v.len()==num).ok_or("E_INTEGRITY: actual retained material Bernstein basis")?;
+        for i in 0..=degree{for j in 0..=degree-i{
+            b.charge(16,c)?;
+            if exponent[indices(degree,i,j)]!=json!([i,j,degree-i-j]){
+                return Err("E_INTEGRITY: independently reopened texture must keep actual ordered triangle basis".into());
+            }
+        }}
+        b.reserve(u64::try_from(occupied.len())?.checked_mul(128).ok_or("E_LIMIT: exact known body and prior texture source lineage registry")?)?;
+        let mut source_pins=occupied.iter().copied().collect::<BTreeSet<_>>();
+        insert(&mut source_pins,&retained_field["evidenceRoot"],b,c)?;
+        let mut charts=(0..native.1.len()).map(|_|None).collect::<Vec<_>>();
+        let mut claimed=BTreeSet::new();let mut rejected=Vec::new();
+        let bindings=retained_field["bindings"].as_array().filter(|v|!v.is_empty()&&v.len()<=s.bindings)
+            .ok_or("E_EVIDENCE: exact admitted portion of retained body surface appearance")?;
+        b.reserve(u64::try_from(native.1.len())?.checked_mul(128).ok_or("E_LIMIT: face-level actual retained body appearance domain")?)?;
+        let targets=parts.iter().map(|part|(part.id,part)).collect::<BTreeMap<_,_>>();
+        for row in bindings{
+            b.charge(32,c)?;b.reserve(384)?;
+            let part=*targets.get(key(&row["targetComponent"])?).ok_or("E_SCOPE: actual retained target component")?;
+            let face=count(&row["targetTriangle"])?;let source=count(&row["sourceTriangle"])?;
+            let source_chart=old_charts.get(source).filter(|r|r["face"]==json!(source)).ok_or("E_SCOPE: exact retained source field triangle")?;
+            if face>=part.face_count||!claimed.insert(part.face_base+face){
+                return Err("E_SCOPE: explicit unambiguous single retained appearance binding per actual body triangle".into());
+            }
+            let target=part.face_base+face;
+            let source_tri=old.1[source].map(|i|old.0[i]);
+            let target_tri=native.1[target].map(|i|native.0[i]);
+            charts[target]=candidate(source,source_chart,target_tri,source_tri,degree,num,retained_field,&mut source_pins,b,c)?;
+            if charts[target].is_none(){
+                rejected.push(json!({"component":part.id,"triangle":face,"sourceTriangle":source,
+                    "state":"unresolved-oriented-metric-incidence-or-independent-retained-chart-evidence"}));
+            }
+        }
+        let eligible=charts.iter().map(Option::is_some).collect::<Vec<_>>();
+        if !eligible.iter().any(|v|*v){
+            return Ok(json!({"state":"unresolved-no-applicable-retained-measured-body-field","components":[],"preview":null,
+                "unresolvedMappings":rejected,"canonicalMutation":false}));
+        }
+        let records=bundle["captures"].as_array().filter(|v|(s.minimum_checks..=12).contains(&v.len()))
+            .ok_or("E_EVIDENCE: separately authorized actual original body RGB-D comparison views")?;
+        if policy["capturePins"].as_object().is_none_or(|v|v.len()!=records.len()){
+            return Err("E_EVIDENCE: no substituted or omitted body appearance verification captures".into());
+        }
+        let mut pixels=size(&policy["maximumAggregatePixels"])?;
+        let mut bytes=size(&policy["maximumAggregateEncodedBytes"])?;
+        let mut samples=s.compared_samples;
+        let mut summary=(0..native.1.len()).map(|_|Check::default()).collect::<Vec<_>>();
+        let mut witnesses=Vec::new();
+        for v in records{
+            if v["partition"]!="heldout"||v["bareConfigurationSha256"]!=membership["bareConfigurationSha256"]
+                ||v["captureSurfaceScope"]!="observed-opaque-bare-body-first-hit"{
+                return Err("E_SCOPE: only separate actual registered bare-body first-hit RGB-D captures can verify the retained field".into());
+            }
+            let view=View::admit(v,request,policy,policy,&mut source_pins,&mut pixels,b,c)?;
+            witnesses.push(compare(&view,&native,&eligible,&charts,&mut summary,degree,&s,policy,near,&mut bytes,&mut samples,b,c)?);
+        }
+        let mut outputs=Vec::new();let mut previews=Vec::new();let mut supported=0usize;
+        let preview_scope=&policy["preview"];
+        let preview_level=if request["independentBodyTexturePreviewSubdivisions"].is_null(){None}else{
+            if preview_scope.is_null(){return Err("E_SCOPE: independent body registered appearance preview not authorized".into());}
+            let level=size(&request["independentBodyTexturePreviewSubdivisions"])?;
+            if level>size(&preview_scope["maximumSubdivisions"])?{return Err("E_LIMIT: actual enrolled independent body preview resolution".into());}
+            Some(level)
+        };
+        let mut preview_faces=if preview_level.is_some(){size(&preview_scope["maximumTriangles"])?}else{0};
+        let mut preview_points=if preview_level.is_some(){size(&preview_scope["maximumVertices"])?}else{0};
+        for part in &parts{
+            let mut part_charts=Vec::new();let mut local_triangles=Vec::new();let mut part_supported=0usize;
+            b.reserve(u64::try_from(part.face_count)?.checked_mul(1536).ok_or("E_LIMIT: retained editable body material and heldout receipts")?)?;
+            for face in 0..part.face_count{
+                b.charge(24,c)?;
+                let global=part.face_base+face;let check=&summary[global];
+                let chart=charts[global].as_ref();
+                let qualified=check.views>=s.minimum_checks&&check.contradiction.is_null()&&chart.is_some();
+                part_supported+=usize::from(qualified);
+                if let Some(chart)=chart.filter(|_|qualified){
+                    b.reserve(u64::try_from(num)?.checked_mul(256).ok_or("E_LIMIT: qualified retained diffuse body coefficients")?)?;
+                    part_charts.push(json!({"face":face,"state":chart.status,"controls":chart.controls,"retainedSourceTriangle":chart.source,
+                        "targetCornerToOriginalCorner":chart.target_from_source,
+                        "independentNewHeldoutViews":check.views,"maximumVerifiedResidual":check.max_error,"refitPerformed":false}));
+                }else{part_charts.push(json!({"face":face,"controls":null,"state":if !check.contradiction.is_null()
+                        {"unresolved-heldout-body-appearance-disagreement"}else if chart.is_none(){"unresolved-no-exact-retained-chart"}
+                        else{"unresolved-insufficient-independent-body-appearance-coverage"},
+                        "independentNewHeldoutViews":check.views,"firstDefiniteMismatch":check.contradiction}));}
+                local_triangles.push(native.1[global].map(|i|i-part.vertex_base));
+            }
+            let field=json!({"schema":"asterion.character-depth-diffuse-texture-field/1","component":part.id,"colorSpace":"linear-srgb",
+                "degree":degree,"controlExponents":exponent,"charts":part_charts,"independentlyVerifiedTransferredFaces":part_supported});
+            if let Some(level)=preview_level{
+                let face_count=level.checked_mul(level).and_then(|n|part_supported.checked_mul(n)).ok_or("E_LIMIT: complete body preview triangle extent")?;
+                let point_count=level.checked_add(1).and_then(|n|n.checked_mul(level.checked_add(2)?)).and_then(|n|part_supported.checked_mul(n/2))
+                    .ok_or("E_LIMIT: complete body preview vertex extent")?;
+                if face_count>preview_faces||point_count>preview_points{
+                    b.reserve(512)?;previews.push(json!({"component":part.id,"state":"unavailable-body-preview-aggregate-geometry-grant","nativeMesh":null}));
+                }else{
+                    let mut value=texture_preview::build(&field,&native.0[part.vertex_base..part.vertex_base+part.vertex_count],&local_triangles,part.id,
+                        level,preview_scope,b,c)?;
+                    if value["state"]=="available-derived-unlit-texture-view"{
+                        preview_faces-=face_count;preview_points-=point_count;
+                    }
+                    value["component"]=json!(part.id);
+                    previews.push(value);
+                }
+            }
+            supported+=part_supported;outputs.push(field);
+        }
+        let mut result=json!({"schema":"asterion.character-independent-body-diffuse-appearance/1",
+            "state":if supported>0{"independently-verified-retained-body-diffuse-surface"}else{"unresolved-no-body-retained-field-passed-independent-checks"},
+            "frame":request["frame"],"registeredPoseSha256":membership["registeredPoseSha256"],
+            "bareConfigurationSha256":membership["bareConfigurationSha256"],"bodyGeometryDigest":policy["bodyGeometryDigest"],
+            "retainedFieldDigest":policy["retainedFieldDigest"],"actualRetainedFieldRoot":retained_field["evidenceRoot"],
+            "calibrationSha256":policy["calibrationSha256"],"supportedBodyFaces":supported,
+            "unresolvedMappings":rejected,"refitPerformed":false,"roughnessAndDirectionalReflectionInferred":false,
+            "unverifiedSurfaceAppearanceFilled":false,"canonicalMutation":false});
+        result["components"]=Value::Array(outputs);result["independentOriginalObservations"]=Value::Array(witnesses);
+        result["preview"]=if request["independentBodyTexturePreviewSubdivisions"].is_null(){Value::Null}else{Value::Array(previews)};
+        Ok(result)
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained)?;Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use image::ImageEncoder;
+    use sha2::{Digest,Sha256};
+
+    fn png(codes:impl IntoIterator<Item=u16>,w:u32,h:u32,kind:image::ExtendedColorType)->Vec<u8>{
+        let bytes=codes.into_iter().flat_map(u16::to_ne_bytes).collect::<Vec<_>>();
+        let mut result=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut result).write_image(&bytes,w,h,kind).unwrap();
+        result
+    }
+    fn digest_fixture(domain:&str,v:&Value)->String{
+        digest(domain,v,&mut Budget::new(1<<24,1<<24),&AtomicBool::new(false)).unwrap()
+    }
+    fn fixture(disagree:bool,reversed:bool,foreground:bool)->(Value,Value,Value,Value){
+        let matching=[[0.,0.,1.],[0.,1.,1.],[1.,0.,1.]];
+        let unknown=[[1.5,0.,1.],[1.5,1.,1.],[2.5,0.,1.]];
+        let body=json!({"frame":"world","units":"m","components":[
+            {"id":"actual-matched-body","vertices":matching,"triangles":[[0,1,2]]},
+            {"id":"other-unmeasured-body","vertices":unknown,"triangles":[[0,1,2]]}]});
+        let body_sha=digest_fixture("K01-measured-body-bind-geometry/v1",&body);
+        let calibration="a".repeat(64);let pose="b".repeat(64);let bare="e".repeat(64);let root="new-independent-body-capture";
+        let original_order=if reversed{[matching[2],matching[1],matching[0]]}else{[matching[2],matching[0],matching[1]]};
+        let field=json!({"geometry":{"vertices":original_order,"triangles":[[0,1,2]]},
+            "texture":{"schema":"asterion.character-depth-diffuse-texture-field/1","colorSpace":"linear-srgb","degree":1,
+                "controlExponents":[[0,0,1],[0,1,0],[1,0,0]],"charts":[{"face":0,"state":"independently-supported-nonuniform-diffuse-chart",
+                    "controls":[[0.2,0.4,0.4],[0.2,0.3,0.4],[0.4,0.3,0.4]],
+                    "views":[{"partition":"fit","root":"prior-actual-source-fit","sourceWork":"prior-actual-fit-work",
+                        "actualOriginalAndCapturePins":["c".repeat(64),"prior-fit-lineage"]},
+                        {"partition":"heldout","root":"prior-actual-source-holdout","sourceWork":"prior-actual-holdout-work",
+                        "actualOriginalAndCapturePins":["d".repeat(64),"prior-holdout-lineage"]}]}]},
+            "bindings":[{"targetComponent":"actual-matched-body","targetTriangle":0,"sourceTriangle":0}],"captureProvenance":null});
+        let field_sha=digest_fixture("K01-retained-body-diffuse-field/v1",&field);
+        let mut signed=field;
+        signed["schema"]=json!("asterion.character-retained-body-diffuse-field/1");
+        signed["evidenceRoot"]=json!("retained-body-appearance");
+        signed["frame"]=json!("world");signed["characterForm"]=json!("measured-character");signed["component"]=json!("assembled-body");
+        signed["registeredStateSha256"]=json!(pose);signed["bareConfigurationSha256"]=json!(bare);
+        signed["surfaceScope"]=json!("exact-registered-bare-body-diffuse");signed["calibrationSha256"]=json!(calibration);
+        signed["bodyGeometryDigest"]=json!(body_sha);signed["retainedFieldDigest"]=json!(field_sha);
+
+        let [w,h]=[88u32,48u32];
+        let f=38.;let shift=3.;
+        let codes=(0..h).flat_map(|y|(0..w).flat_map(move|x|{
+            let x=(f64::from(x)+0.5-shift)/f;let y=(f64::from(y)+0.5-shift)/f;
+            [0.2+0.2*x+if disagree{0.12}else{0.},0.3+0.1*y,0.4]
+                .map(|v|(v.clamp(0.,1.)*65535.).round()as u16)
+        }));
+        let color=png(codes,w,h,image::ExtendedColorType::Rgb16);
+        let depth=png(std::iter::repeat_n(if foreground{8000u16}else{10000u16},(w*h)as usize),w,h,image::ExtendedColorType::L16);
+        let sha=|bytes:&[u8]|format!("{:x}",Sha256::digest(bytes));
+        let color_sha=sha(&color);let depth_sha=sha(&depth);
+
+        let capture=json!({"schema":"asterion.character-assembled-bare-body-appearance-check/1","evidenceRoot":root,
+            "partition":"heldout","frame":"world","component":"assembled-body","characterForm":"measured-character",
+            "registeredStateSha256":pose,"bareConfigurationSha256":bare,"captureSurfaceScope":"observed-opaque-bare-body-first-hit",
+            "pixelConvention":"top-left-pixel-cell","units":"m","extent":[w,h],"camera":[[f,0.,shift,0.],[0.,f,shift,0.],[0.,0.,1.,0.]],
+            "captureLineage":["new-body-capture-lineage"],"sourceWork":"new-independent-body-capture-work","pixelLocalizationError":0.001,
+            "nativeColor":{"schema":"asterion.character-calibrated-original-diffuse-rgb16/1","captureRoot":root,"frame":"world",
+                "component":"assembled-body","extent":[w,h],"pixelConvention":"top-left-pixel-cell","mime":"image/png",
+                "encoding":"u16-linear-srgb-diffuse-reflectance","calibrationSha256":calibration,"maximumChannelError":0.00002,
+                "sourceRoot":"new-body-color-original","encodedBytes":color.len(),"sha256":color_sha},
+            "nativeDepth":{"schema":"asterion.character-calibrated-original-depth/1","captureRoot":root,"frame":"world",
+                "component":"assembled-body","extent":[w,h],"pixelConvention":"top-left-pixel-cell","mime":"image/png",
+                "kind":"first-visible-axial-depth-rounded","units":"m","sourceRoot":"new-body-depth-original","encodedBytes":depth.len(),
+                "sha256":depth_sha,"metresPerCode":0.0001,"offsetMetres":0.,"maximumAbsoluteErrorMetres":0.0001,"invalidCodes":[0]},
+            "nativeColorInput":{"nativeBytes":color},"nativeDepthInput":{"nativeBytes":depth}});
+        let pin=|name:&str|json!({"sourceRoot":capture[name]["sourceRoot"],"encodedBytes":capture[name]["encodedBytes"],"sha256":capture[name]["sha256"]});
+        let policy=json!({"schema":"asterion.character-retained-body-appearance-policy/1","retainedFieldRoot":"retained-body-appearance",
+            "captureSchema":"asterion.character-assembled-bare-body-appearance-check/1","characterForm":"measured-character","component":"assembled-body",
+            "registeredStateSha256":pose,"bareConfigurationSha256":bare,"bodyGeometryDigest":body_sha,"retainedFieldDigest":field_sha,
+            "calibrationSha256":calibration,"maximumSourceVertices":32,"maximumSourceFaces":32,"maximumDegree":4,"maximumBindings":4,
+            "maximumPixelsPerView":10000,"maximumAggregatePixels":10000,"maximumAggregateEncodedBytes":1048576,
+            "maximumComparedSamples":10000,"minimumIndependentChecks":1,"coverageSubdivisions":3,"minimumSamplesPerCell":2,
+            "maximumRegistrationErrorMetres":0.001,"maximumDepthIntervalMetres":0.001,"maximumPixelLocalizationError":0.01,
+            "maximumCalibratedChannelUncertainty":0.0001,"maximumHeldoutChannelError":0.002,
+            "capturePins":{(root):{"partition":"heldout","color":pin("nativeColor"),"depth":pin("nativeDepth")}},
+            "preview":{"maximumSubdivisions":8,"maximumVertices":256,"maximumTriangles":256,"maximumLinearColorError":0.05,
+                "maximumCoordinateErrorMetres":0.00001}});
+        let request=json!({"frame":"world","component":"assembled-body","independentBodyTexturePreviewSubdivisions":4,
+            "bodyAppearanceBinding":{"retainedField":signed,"captures":[capture]}});
+        let membership=json!({"characterForm":"measured-character","registeredPoseSha256":pose,"bareConfigurationSha256":bare});
+        (body,request,policy,membership)
+    }
+    fn run(body:&Value,request:&Value,policy:&Value,membership:&Value)->Result<Value>{
+        transfer(body,request,policy,membership,&BTreeSet::new(),0.01,&mut Budget::new(1<<28,1<<27),&AtomicBool::new(false))
+    }
+    #[test]
+    fn exact_cyclic_body_reuse_permutes_coefficients_without_refitting_and_reopens_a_native_preview(){
+        let (body,request,policy,membership)=fixture(false,false,false);
+        let outcome=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(outcome["state"],"independently-verified-retained-body-diffuse-surface");
+        assert_eq!(outcome["supportedBodyFaces"],1);
+        let chart=&outcome["components"][0]["charts"][0];
+        assert_eq!(chart["controls"],json!([[0.4,0.3,0.4],[0.2,0.4,0.4],[0.2,0.3,0.4]]));
+        assert_eq!(chart["targetCornerToOriginalCorner"],json!([1,2,0]));
+        assert_eq!(chart["independentNewHeldoutViews"],1);
+        assert!(outcome["components"][1]["charts"][0]["controls"].is_null());
+        assert_eq!(outcome["preview"][0]["state"],"available-derived-unlit-texture-view");
+        assert!(outcome["preview"][1]["nativeMesh"].is_null());
+        assert_eq!(outcome["refitPerformed"],false);
+        assert_eq!(outcome["canonicalMutation"],false);
+    }
+    #[test]
+    fn disagreement_occlusion_or_reversed_surface_never_installs_a_color_field(){
+        for (disagree,reversed,foreground) in [(true,false,false),(false,true,false),(false,false,true)]{
+            let (body,request,policy,membership)=fixture(disagree,reversed,foreground);
+            let result=run(&body,&request,&policy,&membership).unwrap();
+            assert!(result["components"].as_array().unwrap().iter().all(|p|p["charts"][0]["controls"].is_null()));
+            assert_eq!(body["components"][0]["triangles"],json!([[0,1,2]]));
+        }
+    }
+    #[test]
+    fn previous_fit_capture_cannot_be_authorized_as_a_fresh_heldout_body_view(){
+        let (body,mut request,policy,membership)=fixture(false,false,false);
+        request["bodyAppearanceBinding"]["captures"][0]["captureLineage"]=json!(["prior-fit-lineage"]);
+        assert!(run(&body,&request,&policy,&membership).unwrap_err().to_string().contains("must be independent"));
+    }
+}

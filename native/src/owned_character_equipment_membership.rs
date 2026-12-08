@@ -10,6 +10,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_counterpart.rs"]mod bare_counterpart;
 #[path="owned_character_independent_body.rs"]mod independent_body;
 #[path="owned_character_body_rig.rs"]mod body_rig;
+#[path="owned_character_independent_body_appearance.rs"]mod independent_body_appearance;
 
 
 fn key(value:&Value)->Result<&str>{
@@ -442,6 +443,10 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let body=if request["composeIndependentBody"]==true{
             independent_body::compose(&regions,&bare,request,policy,&policy["independentBody"],b,c)?
         }else{Value::Null};
+        let appearance=if request["transferIndependentBodyAppearance"]==true{
+            independent_body_appearance::transfer(&body["nativeBody"],request,&policy["independentBody"]["retainedAppearance"],policy,
+                &seen,near,b,c)?
+        }else{Value::Null};
         let body_binding=if request["bindIndependentBodyRig"]==true{
             body_rig::bind(&body["nativeBody"],request,&policy["independentBody"]["rigBinding"],policy,&seen,b,c)?
         }else{Value::Null};
@@ -455,7 +460,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             "scope":"Actual equipped shell facets observed from separately fit and held-out controlled body/equipment depth pairs. Mixed, missing and contradictory evidence remains unresolved. Hidden bare body was not fabricated.",
             "canonicalMutation":false});
         result["faceAssignments"]=Value::Array(assignments);result["regions"]=regions;
-        result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;result["independentBodyRepresentation"]=body;result["independentBodyRigBinding"]=body_binding;Ok(result)
+        result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;result["independentBodyRepresentation"]=body;result["independentBodyRigBinding"]=body_binding;result["independentBodyAppearance"]=appearance;Ok(result)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(retained)?;Ok(result)

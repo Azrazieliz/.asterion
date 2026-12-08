@@ -1769,6 +1769,25 @@ continuation. No other branch is merged or changed.
   unequal axes, missing authority and continuous load remain separate.
   Future source fixtures were not executed.
 
+- Authorized K06 external forces now accept trimmed windows and
+  smooth fades when the actual file explicitly enrolls them. The real
+  coupled solver applies the tapered source law and separately
+  reopens raw signed samples for each solved step. The previous
+  unenrolled full-period behavior remains. This source does not prove
+  continuous integration convergence or general contact/hidden-state
+  retiming. Future source fixtures were not executed.
+
+- An independently assembled K01 body can now consume a retained
+  authorized diffuse field rather than losing all appearance at the
+  body boundary. Exact oriented triangles and original chart
+  coefficients are retained, with a cyclic basis permutation only
+  when needed. Fresh actual RGB16 and first-hit depth are observed
+  across admitted chart cells in bounded rows. Unsupported surfaces
+  retain no fabricated material. The consumer requires a signed
+  pre-existing field; producer integration and broad layered or
+  directional materials remain separate. Future source fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

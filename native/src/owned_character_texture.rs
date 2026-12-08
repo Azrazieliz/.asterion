@@ -16,7 +16,7 @@ fn terms(degree:usize)->Result<usize>{
     degree.checked_add(1).and_then(|n|n.checked_mul(degree.checked_add(2)?)).map(|n|n/2)
         .ok_or_else(||"E_LIMIT: triangular Bernstein chart extent".into())
 }
-fn indices(degree:usize,i:usize,j:usize)->usize{
+pub(super) fn indices(degree:usize,i:usize,j:usize)->usize{
     // Bounded by terms(degree), already admitted by the caller.
     i*(degree+1)-i*i.saturating_sub(1)/2+j
 }
@@ -185,12 +185,22 @@ impl<'a> Collector<'a>{
         let state=if maximum_fit>s.fit_limit{"unresolved-mixed-or-unfitted-texture"}else if maximum_check>s.check_limit{
             "unresolved-independent-texture-disagreement"
         }else{"independently-supported-nonuniform-diffuse-chart"};
+        let provenance=rows.iter().try_fold(0u64,|sum,row|->Result<u64>{
+            let capture=&self.views[row.capture];
+            capture.pins.iter().copied().chain([capture.root,capture.work]).try_fold(sum,|total,source|->Result<u64>{
+                b.charge(u64::try_from(source.len())?.div_ceil(16)+1,c)?;
+                total.checked_add(u64::try_from(source.len())?.checked_add(128).ok_or("E_LIMIT: retained measured texture source identity")?)
+                    .ok_or_else(||"E_LIMIT: retained measured texture source identities".into())
+            })
+        })?;
         b.reserve(u64::try_from(rows.len())?.checked_mul(384).and_then(|v|v.checked_add(u64::try_from(n).ok()?.checked_mul(256)?))
-            .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained texture receipt workspace")?)?;
+            .and_then(|v|v.checked_add(1024)).and_then(|v|v.checked_add(provenance)).ok_or("E_LIMIT: retained texture receipt workspace")?)?;
         Ok(json!({"state":state,"controls":(state=="independently-supported-nonuniform-diffuse-chart").then_some(controls),
             "fitIndependentViews":train.len(),"heldoutIndependentViews":independent_check.len(),"actualRelativePivot":pivot,
             "maximumFitChannelResidualWithUncertainty":maximum_fit,"maximumHeldoutChannelResidualWithUncertainty":maximum_check,
-            "views":rows.iter().map(|r|json!({"root":self.views[r.capture].root,"visibleTexels":r.pixels.len(),"supportsWholeChart":r.supports_whole_chart,
+            "views":rows.iter().map(|r|json!({"root":self.views[r.capture].root,"sourceWork":self.views[r.capture].work,
+                "actualOriginalAndCapturePins":self.views[r.capture].pins,
+                "visibleTexels":r.pixels.len(),"supportsWholeChart":r.supports_whole_chart,
                 "partition":if self.views[r.capture].heldout{"heldout"}else{"fit"}})).collect::<Vec<_>>()}))
     }
 

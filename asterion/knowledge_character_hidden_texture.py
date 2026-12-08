@@ -139,7 +139,7 @@ def prepare_hidden_texture(source, authorized, geometry_roots, occlusion):
     return policy, enrolled
 
 
-def hidden_texture_functions(policy, capture_specs):
+def hidden_texture_functions(policy, capture_specs, *, capture_schema="asterion.character-hidden-patch-texture-capture/1"):
     """Read exact enrolled resources; the caller can request a view, not supply texels."""
     pin, info, read = map(V, ("texturePin", "textureInfo", "textureRead"))
     def query(handle, operation, **extra):
@@ -168,7 +168,7 @@ def hidden_texture_functions(policy, capture_specs):
             ("textureRecord", G(At(Require(Both(G(V("textureReply"), "/complete"), Q("eq", Len(G(V("textureReply"), "/records")), C(1))),
                 G(V("textureReply"), "/records"), "exact-signed-hidden-patch-capture-record"), C(0)), "/value")),
         ], Require(Both(
-            Q("eq", G(target, "/schema", C(None)), C("asterion.character-hidden-patch-texture-capture/1")),
+            Q("eq", G(target, "/schema", C(None)), C(capture_schema)),
             Q("eq", G(target, "/evidenceRoot", C(None)), G(cap, "/evidenceRoot")),
             Q("eq", G(target, "/partition", C(None)), G(cap, "/partition")),
             Q("eq", G(target, "/characterForm", C(None)), C(policy["characterForm"])),

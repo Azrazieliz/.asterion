@@ -1,4 +1,5 @@
 """Enroll original captured paired-state K01 body/element membership evidence."""
+from .knowledge_character_body_appearance import prepare_body_appearance
 from .knowledge_character_body_rig import prepare_body_rig
 from .knowledge_providers import (At, Both, C, Call, Fold, G, L, Len, Map, Merge, Q, R, Require, V, Z, fail, finite)
 from .owned.production_native import scoped_request
@@ -10,7 +11,7 @@ _SCHEMA = "asterion.character-controlled-body-equipment-policy/1"
 
 def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
     if raw is None:
-        return None, None, None
+        return None, None, None, None
     if not isinstance(raw, dict) or raw.get("schema") != _SCHEMA:
         fail("unscoped_character_membership", "Body and equipped membership need actual independently observed controlled pairs")
 
@@ -155,6 +156,7 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         policy["bareCounterpart"]=spec
     body=raw.get("independentBody")
     rig_sources=None
+    appearance_sources=None
     if body is not None:
         if not isinstance(body,dict) or body.get("schema")!="asterion.character-independent-body-composition-policy/1":
             fail("unscoped_character_membership", "Body reuse must reference actually reconstructed and held-out qualified geometry")
@@ -180,8 +182,11 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         binding,rig_sources=prepare_body_rig(body.get("rigBinding"),policy,authorized,seen)
         if binding is not None:
             composed["rigBinding"]=binding
+        appearance,appearance_sources=prepare_body_appearance(body.get("retainedAppearance"),policy,authorized,seen)
+        if appearance is not None:
+            composed["retainedAppearance"]=appearance
         policy["independentBody"]=composed
-    return {**policy, "pairPins": pins}, specs, rig_sources
+    return {**policy, "pairPins": pins}, specs, rig_sources, appearance_sources
 
 
 def membership_program_functions(policy, specs):
