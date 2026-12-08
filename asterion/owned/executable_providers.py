@@ -1020,6 +1020,31 @@ class ExecutableNativeConstructor:
                                 "defaults":source_plan["request_defaults"]},
                             "changedInputRoles":{"input":"changedInputRoles","choices":sorted(set(source_plan["request_contract"]["inputs"])-{"seed","revision","namespace"})}}
                         },role="executable.production")
+                    portfolio_operation="produce/composition-portfolio/"+production_operation.rsplit("/",1)[-1]
+                    portfolio_request=contract(portfolio_operation+"/request",["instruction","seed","revision",
+                        "productionInputs","candidateCount","maximumAttempts","minimumCompositionDistance"],
+                        ["artifacts","objects","outputs","construction","state"])
+                    plans.append({**source_plan,"operation":portfolio_operation,"kind":"native-visual-portfolio-task",
+                        "production_operation":production_operation,
+                        "production_request_defaults":source_plan["request_defaults"],
+                        "production_request_contract":source_plan["request_contract"],
+                        "request_contract":portfolio_request,"request_defaults":{},"input_defaults":{},
+                        "contract":contract(portfolio_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                            ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                    assembly.object("production/"+portfolio_operation,"owned:production-interface",{
+                        "title":"Native composition alternatives",
+                        "description":"Construct multiple independent full-resolution images under the same actual Knowledge and brief. Screen duplicate and insufficiently different decoded global compositions; retain every attempted result for independent artistic and identity review.",
+                        "actions":{"produce":{"operation":portfolio_operation,"taskOperation":portfolio_operation,
+                            "continuationProtocol":"asterion.continuation/1","mode":"creative"}},
+                        "actionLabels":{"produce":"Construct composition alternatives"},"inputSlots":[],
+                        "parameterControls":[{"id":"candidateCount","label":"Requested alternatives","type":"integer","minimum":2,"maximum":8,"default":3},
+                            {"id":"maximumAttempts","label":"Bounded composition attempts","type":"integer","minimum":2,"maximum":8,"default":6},
+                            {"id":"minimumCompositionDistance","label":"Minimum coarse composition distance","type":"number","minimum":0.001,"maximum":1}],
+                        "nativeStateRetained":True,"contextualOperations":{"productionInputs":{"input":"productionInputs",
+                            "contract":source_plan["request_contract"],"defaults":source_plan["request_defaults"]},
+                            "minimumCompositionDistance":{"input":"minimumCompositionDistance","scope":"actual global overview screening only",
+                                "independentArtisticAcceptanceRequired":True}}},
+                        role="executable.production")
                     continue
                 if source_plan.get("continuation_protocol") or source_plan.get("kind") not in (
                         "native-visual-flow","native-analytic-drawing","native-spectral-image","native-inverse-image"):
