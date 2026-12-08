@@ -498,6 +498,105 @@ impl NativeSession {
         }
         Ok(snapshot)
     }
+    // Context choices are session-local selections of existing, signed grants.
+    // The human interface never creates a lease, supplies a path, or copies a
+    // grant to a different receiver merely by choosing a Knowledge card.
+    fn context_clips(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||!matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(_)|Profile::Knowledge(2|5))){
+            return Err("E_PERMISSION: contextual Knowledge selection belongs to a human production workspace".into());
+        }
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"sourceNamespace"|"sourceRevision"|"expected"|"after"|"limit"|"budget"))){
+            return Err("E_PERMISSION: context selection cannot supply a source grant or host path".into());
+        }
+        if q["expected"]!=self.source.revision(){return Err("E_STALE: exact receiving workspace revision required".into());}
+        let op=operative::field(q,"operation")?;
+        if op=="select"||op=="detach"{
+            let namespace=operative::field(q,"sourceNamespace")?.to_owned();
+            let revision=operative::field(q,"sourceRevision")?.to_owned();
+            let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),namespace.clone(),revision.clone());
+            if op=="detach"{
+                let removed=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.remove(&key).is_some();
+                if removed{self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;}
+                return Ok(json!({"protocol":"asterion.context-clips/1","selected":false,"detached":removed,"sourceNamespace":namespace,"sourceRevision":revision,"receiverUnchanged":true,
+                    "canonicalDependencyRevoked":false}));
+            }
+            // Only a manifest-pinned owner policy can be selected here. The
+            // existing host clipAttach path remains the way to admit a new
+            // independently signed grant supplied by the opening host.
+            if self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key){
+                return Err("E_CONFLICT: this exact source is already selected; detach before selecting a different grant".into());
+            }
+            let pin=self.source.reader.manifest().manifest.dependencies.iter().find(|pin|pin.namespace.to_string()==namespace&&pin.revision.to_string()==revision)
+                .ok_or("E_PERMISSION: no existing signed manifest dependency for this source")?;
+            let extent=projected_bytes(&pin.policy,b.limits.memory_bytes,0)?;
+            let retained=extent.checked_mul(8).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: context grant selection")?;
+            if retained>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: context grant selection".into());}
+            b.charge(retained.div_ceil(32)+1,0)?;
+            let request=json!({"namespace":namespace,"revision":revision,"manifestChunk":pin.manifest_chunk.to_string(),"policy":projection(&pin.policy)?});
+            b.check()?;
+            return self.attach_clip(&request,cancel);
+        }
+        if op!="list"{return Err("E_OPERATION: contextual Knowledge selection".into());}
+        let limit=q["limit"].as_u64().unwrap_or(16);
+        if limit==0||limit>64{return Err("E_LIMIT: context choice page".into());}
+        let after=q["after"].as_array().filter(|v|v.len()==2).map(|v|->Result<(String,String)>{
+            Ok((v[0].as_str().ok_or("E_TYPE: context cursor namespace")?.to_owned(),v[1].as_str().ok_or("E_TYPE: context cursor revision")?.to_owned()))
+        }).transpose()?;
+        if !q["after"].is_null()&&after.is_none(){return Err("E_TYPE: context choice cursor".into());}
+        let manifest=&self.source.reader.manifest().manifest;
+        let clips=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
+        let mut keys=BTreeSet::new();
+        for pin in &manifest.dependencies{
+            b.charge(1,0)?;keys.insert((pin.namespace.to_string(),pin.revision.to_string()));
+            if (keys.len()as u64).saturating_mul(512)>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: context choice index".into());}
+        }
+        for (consumer,consumer_revision,namespace,revision) in clips.keys(){
+            b.charge(1,0)?;
+            if consumer==self.source.namespace()&&consumer_revision==self.source.revision(){
+                keys.insert((namespace.clone(),revision.clone()));
+                if (keys.len()as u64).saturating_mul(512)>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: context choice index".into());}
+            }
+        }
+        drop(clips);
+        let router=self.router(cancel);let mut entries=Vec::new();let mut next=None;
+        for (namespace,revision) in keys.into_iter().filter(|key|after.as_ref().is_none_or(|cursor|key>cursor)){
+            b.check()?;
+            if entries.len()as u64==limit{next=entries.last().map(|row:&Value|json!([row["namespace"],row["revision"]]));break;}
+            let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),namespace.clone(),revision.clone());
+            let attached=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key);
+            let mut row=json!({"namespace":namespace,"revision":revision,"selected":attached,"available":false,"state":"source-unavailable"});
+            if let Ok(source)=self.source_at(&namespace,&revision){
+                let extent=router.foreign_policy_extent(&namespace,&revision,b.limits.memory_bytes)?;
+                let reservation=extent.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: context policy")?;
+                if reservation>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: context policy".into());}
+                let _scope=self.reserve_external(reservation)?;
+                b.charge(reservation.div_ceil(32)+1,0)?;
+                let policy=router.foreign_policy(&namespace,&revision)?;
+                row["state"]=json!("grant-unavailable");
+                // Validate the actual active grant using its declared scope,
+                // not an assumed invocation capability on every source.
+                let operation=policy["leases"].as_array().and_then(|chain|chain.iter().find(|signed|signed["lease"]["id"]==policy["activeLease"]))
+                    .and_then(|signed|signed["lease"]["operations"].as_array()).and_then(|ops|ops.first()).and_then(Value::as_str);
+                if let Some(operation)=operation{
+                    if let Ok(lease)=router.foreign_lease(&namespace,&revision,operation,"",0){
+                        row["available"]=json!(true);row["state"]=json!("available");
+                        row["title"]=policy["title"].clone();row["profile"]=json!(source.manifest().manifest.profile.map(|profile|profile.to_string()));
+                        row["purpose"]=json!(lease.purpose);row["operations"]=json!(lease.operations);
+                        if let Some(object)=policy["object"].as_str(){
+                            if let Ok(read)=router.foreign_lease(&namespace,&revision,"query",object,0){
+                                row["readHandle"]=json!({"namespace":namespace,"revision":revision,"object":object,"lease":read.id,"lease_epoch":read.epoch,
+                                    "generation":self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation()});
+                            }
+                        }
+                    }
+                }
+            }
+            b.output(&row)?;entries.push(row);
+        }
+        let result=json!({"protocol":"asterion.context-clips/1","receiverRevision":self.source.revision(),"entries":entries,"after":next,"complete":next.is_none(),
+            "scope":"existing signed dependency or independently attached host grant","receiverUnchanged":true});
+        b.output(&result)?;Ok(result)
+    }
     fn contextual_clips(&self,cancel:&AtomicBool)->Result<Vec<Value>>{
         let mut budget=Budget::new(self.limits_for(&json!({}))?,cancel);
         self.contextual_clips_metered(cancel,&mut budget)
@@ -750,6 +849,7 @@ impl NativeSession {
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
             "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
+            "nativeContextClips"=>self.context_clips(&q,&mut b,cancel.clone()),
             "nativeTask"|"nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"=>{
                 if method!="nativeTask"&&!self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
                 let added=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096)
