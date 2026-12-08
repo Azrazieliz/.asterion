@@ -12,6 +12,8 @@ const MAX_FIELDS:usize=48;
 const MAX_CANDIDATES:usize=768;
 const BEAM:usize=12;
 const DEPTH:usize=4;
+const MAX_SWITCHES:usize=8;
+const SWITCH_SEARCH:usize=96;
 const MAX_JOIN_ATTEMPTS:usize=128;
 const MAX_ROW_PORTS:usize=16;
 const MAX_PAIRED_ROWS:usize=4096;
@@ -67,6 +69,7 @@ fn temporal_scope<'a>(r:&'a Value,output:bool,kind:&str,ports:&[RowPort<'a>])->R
     }
     Ok(Some(Temporal{initial,schedule,state,time,tolerance}))
 }
+#[derive(Clone,Copy)]
 struct Sample<'a>{input:&'a Value,output:&'a Value,selection:bool,id:&'a str,root:&'a str}
 
 fn fields(v:&Value,output:bool)->Result<Vec<Field<'_>>>{
@@ -134,7 +137,7 @@ fn regression(x:&[f64],y:&[f64],s:&[Sample<'_>])->Option<(f64,f64)>{
 // The same fit-only expression search is reused for isolated observations
 // and recurrent transition proposals. The caller must exercise a temporal
 // proposal on complete free-running trajectories before it can survive.
-fn numeric_frontier(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)],dimensionless:&[(Value,Vec<f64>)],budget:&mut Budget<'_>)->Result<(Vec<Candidate>,usize)>{
+fn numeric_frontier(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)],dimensionless:&[(Value,Vec<f64>)],attempt_limit:usize,budget:&mut Budget<'_>)->Result<(Vec<Candidate>,usize)>{
     let mut beam=Vec::new();let mut attempted=0usize;
     // The constant baseline competes with the discovered mechanisms. If the
     // fit observations do not vary, do not claim an identified variable law.
@@ -147,7 +150,7 @@ fn numeric_frontier(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)]
     for _ in 0..DEPTH{
         budget.check()?;let previous=beam.clone();let before=attempted;
         for c in &previous{
-            if attempted>=MAX_CANDIDATES{break;}
+            if attempted>=attempt_limit{break;}
             attempted+=1;budget.branch()?;budget.charge(samples.len()as u64*4,0)?;
             if let Some((a,b))=regression(&c.values,target,samples){
                 let expr=ar("add",vec![ar("mul",vec![constant(json!(a)),c.expr.clone()]),constant(json!(b))]);
@@ -156,7 +159,7 @@ fn numeric_frontier(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)]
             }
             for (right,values) in base{
                 for op in ["add","sub","min","max"]{
-                    if attempted>=MAX_CANDIDATES{break;}
+                    if attempted>=attempt_limit{break;}
                     attempted+=1;budget.branch()?;budget.charge(samples.len()as u64,0)?;
                     let predicted=c.values.iter().zip(values).map(|(a,b)|match op{"add"=>a+b,"sub"=>a-b,"min"=>a.min(*b),_=>a.max(*b)}).collect();
                     offer(&mut beam,ar(op,vec![c.expr.clone(),right.clone()]),predicted,c.complexity+2,target,samples);
@@ -164,16 +167,97 @@ fn numeric_frontier(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)]
             }
             for (right,values) in dimensionless{
                 for op in ["mul","div"]{
-                    if attempted>=MAX_CANDIDATES{break;}
+                    if attempted>=attempt_limit{break;}
                     attempted+=1;budget.branch()?;budget.charge(samples.len()as u64,0)?;
                     let predicted=c.values.iter().zip(values).map(|(a,b)|if op=="mul"{a*b}else{a/b}).collect();
                     offer(&mut beam,ar(op,vec![c.expr.clone(),right.clone()]),predicted,c.complexity+2,target,samples);
                 }
             }
         }
-        if before==attempted||attempted>=MAX_CANDIDATES{break;}
+        if before==attempted||attempted>=attempt_limit{break;}
     }
     Ok((beam,attempted))
+}
+// Dimensionless nonlinear factors are ordinary typed terms, not an
+// external model. A factor with invalid fit-domain values is not admitted.
+// Selection-domain failures stay in the prediction vector for falsification.
+fn expand_dimensionless(base:&mut Vec<(Value,Vec<f64>)>,samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<()>{
+    let original=base.len();
+    // Bound the expression/measurement workspace independently of the size
+    // of the provider's source collections.
+    for index in 0..original.min(16){
+        let (expr,values)=base[index].clone();
+        for op in ["abs","sqrt","sin","cos","exp","log"]{
+            budget.branch()?;budget.charge(samples.len()as u64*4,0)?;
+            let predicted=values.iter().map(|x|match op{
+                "abs"=>x.abs(),"sqrt"=>libm::sqrt(*x),"sin"=>libm::sin(*x),
+                "cos"=>libm::cos(*x),"exp"=>libm::exp(*x),_=>libm::log(*x),
+            }).collect::<Vec<_>>();
+            if predicted.iter().zip(samples).all(|(v,s)|s.selection||v.is_finite()){
+                base.push((ar(op,vec![expr.clone()]),predicted));
+            }
+        }
+        let square=values.iter().map(|x|x*x).collect::<Vec<_>>();
+        budget.charge(samples.len()as u64,0)?;
+        if square.iter().zip(samples).all(|(v,s)|s.selection||v.is_finite()){
+            base.push((ar("mul",vec![expr.clone(),expr]),square));
+        }
+    }
+    Ok(())
+}
+fn references_variable(expr:&Value,name:&str)->bool{
+    if expr["op"]=="const"{return false;}
+    if expr["op"]=="var"&&expr["name"]==name{return true;}
+    match expr{
+        Value::Object(o)=>o.values().any(|v|references_variable(v,name)),
+        Value::Array(a)=>a.iter().any(|v|references_variable(v,name)),_=>false,
+    }
+}
+// Infer switches from measured, discrete control values. Both arms are
+// fitted separately on fit works and tested on selection works in the
+// ordinary numeric-law gate. No label from selection creates a condition.
+fn switch_laws(ins:&[Field<'_>],samples:&[Sample<'_>],target:&[f64],base:&[(Value,Vec<f64>)],dimensionless:&[(Value,Vec<f64>)],budget:&mut Budget<'_>)->Result<(Vec<Candidate>,usize)>{
+    let mut result=Vec::new();let mut tried=0usize;let mut searched=0usize;
+    for field in ins.iter().filter(|f|matches!(f.kind,"boolean"|"integer"|"string")){
+        let mut values=Vec::<Value>::new();
+        for s in samples.iter().filter(|s|!s.selection){
+            budget.charge(1,0)?;
+            let v=typed(s.input,field)?;
+            if !values.contains(v){values.push(v.clone());}
+            if values.len()>MAX_SWITCHES{break;}
+        }
+        if values.len()<2||values.len()>MAX_SWITCHES{continue;}
+        for value in values{
+            if tried>=MAX_SWITCHES{return Ok((result,searched));}
+            tried+=1;budget.branch()?;
+            let membership=samples.iter().map(|s|Ok(typed(s.input,field)?==&value)).collect::<Result<Vec<bool>>>()?;
+            let fit_counts=[false,true].map(|arm|samples.iter().zip(&membership).filter(|(s,m)|!s.selection&&**m==arm).count());
+            let selection_counts=[false,true].map(|arm|samples.iter().zip(&membership).filter(|(s,m)|s.selection&&**m==arm).count());
+            if fit_counts.iter().any(|n|*n<2)||selection_counts.contains(&0){continue;}
+            let mut arms=Vec::new();
+            for arm in [true,false]{
+                let indices=membership.iter().enumerate().filter(|(_,m)|**m==arm).map(|(i,_)|i).collect::<Vec<_>>();
+                let subset=indices.iter().map(|i|samples[*i]).collect::<Vec<_>>();
+                let observed=indices.iter().map(|i|target[*i]).collect::<Vec<_>>();
+                let project=|terms:&[(Value,Vec<f64>)]|terms.iter().map(|(expr,values)|(expr.clone(),indices.iter().map(|i|values[*i]).collect::<Vec<_>>())).collect::<Vec<_>>();
+                let local_base=project(base);let local_factors=project(dimensionless);
+                let (frontier,attempts)=numeric_frontier(&observed,&subset,&local_base,&local_factors,SWITCH_SEARCH,budget)?;
+                searched+=attempts;
+                // The first arm is chosen strictly by fit ranking; selection
+                // values are predictions only and never select an arm.
+                let Some(best)=frontier.into_iter().next()else{break;};
+                arms.push((best,indices));
+            }
+            if arms.len()!=2{continue;}
+            let mut predicted=vec![f64::NAN;samples.len()];
+            for (candidate,indices) in &arms{for (i,v) in indices.iter().zip(&candidate.values){predicted[*i]=*v;}}
+            let expr=json!({"op":"if","condition":{"op":"compare","operator":"eq","args":[input(field.path),constant(value)]},
+                "then":arms[0].0.expr,"else":arms[1].0.expr});
+            let fit=error(&predicted,target,samples,false);
+            if fit.is_finite(){result.push(Candidate{expr,values:predicted,fit,complexity:arms[0].0.complexity+arms[1].0.complexity+4});}
+        }
+    }
+    Ok((result,searched))
 }
 fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
     let target=samples.iter().map(|s|numeric(typed(s.output,out)?)).collect::<Result<Vec<_>>>()?;
@@ -187,7 +271,15 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
         if same_type(field,out){base.push((input(field.path),values.clone()));}
         if field.unit==&json!("1"){dimensionless.push((input(field.path),values));}
     }
-    let (beam,attempted)=numeric_frontier(&target,samples,&base,&dimensionless,budget)?;
+    expand_dimensionless(&mut dimensionless,samples,budget)?;
+    if out.unit==&json!("1"){
+        for (expr,values) in &dimensionless{if !base.iter().any(|(term,_)|term==expr){base.push((expr.clone(),values.clone()));}}
+    }
+    let (mut beam,attempted)=numeric_frontier(&target,samples,&base,&dimensionless,MAX_CANDIDATES,budget)?;
+    let (switches,switch_attempted)=switch_laws(ins,samples,&target,&base,&dimensionless,budget)?;
+    // The branch frontier is constructed using fit data only; preserve it
+    // separately rather than letting an already-good scalar beam erase it.
+    beam.extend(switches);
     // Freeze the fit-only ranked frontier before reading selection labels.
     // Selection may falsify or distinguish hypotheses, never refit them.
     let mut candidates=Vec::new();
@@ -213,7 +305,7 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     }).collect::<Vec<_>>();
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
-    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"fitMaximumError":best.fit,
+    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"switchSearchAttempts":switch_attempted,"fitMaximumError":best.fit,
         "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
@@ -445,7 +537,7 @@ fn temporal_row(pairs:&[AlignedRow<'_>],path:&str,hole:&str,budget:&mut Budget<'
     }
     Ok(None)
 }
-fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Vec<Value>,usize)>{
+fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Vec<(Value,bool)>,usize)>{
     let Some(t)=&out.temporal else{return Ok((Vec::new(),0));};
     let initial=ins.iter().find(|f|f.path==t.initial&&f.kind=="number").ok_or("E_TYPE: temporal initial state input")?;
     let schedule=ins.iter().find(|f|f.path==t.schedule&&f.kind=="array").ok_or("E_TYPE: temporal schedule input")?;
@@ -496,7 +588,9 @@ fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&m
         if control.semantic==state.semantic&&control.unit==state.unit{base.push((expression.clone(),values.clone()));}
         if control.unit==&json!("1"){dimensionless.push((expression,values));}
     }
-    let(beam,attempted)=numeric_frontier(&target,&fitting,&base,&dimensionless,budget)?;
+    expand_dimensionless(&mut dimensionless,&fitting,budget)?;
+    if state.unit==&json!("1"){for (expr,values) in &dimensionless{if !base.iter().any(|(term,_)|term==expr){base.push((expr.clone(),values.clone()));}}}
+    let(beam,attempted)=numeric_frontier(&target,&fitting,&base,&dimensionless,MAX_CANDIDATES,budget)?;
     // No teacher forcing after construction: each returned state is fed
     // into the next step. Selection never supplies an intermediate state.
     let mut result=Vec::new();
@@ -507,7 +601,8 @@ fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&m
             "body":{"op":"let","bindings":[{"name":"temporalNext","value":candidate.expr}],
                 "body":{"op":"record","fields":{"previous":variable_path("temporalNext",""),
                     "rows":{"op":"concat","args":[variable_path("temporalState","/rows"),{"op":"array","items":[row.clone()]}]}}}}});
-        result.push(json!({"op":"get","value":rollout,"path":"/rows"}));
+        let recurrence=references_variable(&candidate.expr,"temporalState");
+        result.push((json!({"op":"get","value":rollout,"path":"/rows"}),recurrence));
     }
     Ok((result,attempted))
 }
@@ -543,8 +638,8 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     let(temporal,temporal_attempted)=temporal_laws(out,ins,samples,budget)?;
     // Keep stateless explanations as alternatives, but record separately
     // which hypotheses actually exercise a discovered transition.
-    let temporal_terms=temporal.clone();
-    for term in temporal{if !hypotheses.contains(&term){hypotheses.push(term);}}
+    let temporal_terms=temporal.iter().filter(|(_,recurrent)|*recurrent).map(|(term,_)|term.clone()).collect::<Vec<_>>();
+    for (term,_) in temporal{if !hypotheses.contains(&term){hypotheses.push(term);}}
     let mut candidates=Vec::new();let mut rejected=Vec::new();let mut trajectory_replays=Vec::new();let mut recurrent_survivors=Vec::new();
     let witness_cap=budget.limits.memory_bytes/4;let mut witness_extent=0u64;
     for expr in hypotheses{
@@ -563,7 +658,7 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
                     }
                     if !measured_match(out,expected,&v,1.0,budget)?{counterexamples.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"reason":"nonmatching-output"}));}
                 },
-                Err(e)if ["E_PATH","E_TYPE","E_NUMERIC","E_RANGE"].iter().any(|prefix|e.to_string().starts_with(prefix))=>counterexamples.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"reason":"unsupported-row-domain"})),
+                Err(e)if ["E_PATH","E_TYPE","E_NUMERIC","E_RANGE"].iter().any(|prefix|e.to_string().starts_with(*prefix))=>counterexamples.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"reason":"unsupported-row-domain"})),
                 Err(e)=>return Err(e)
             }
         }
