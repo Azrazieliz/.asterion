@@ -56,7 +56,7 @@ def character_profile_functions():
         ("coverage",T(Q("eq",Len(V("fit")),C(0)),V("oldCoverage"),
             Merge(V("newCoverage"),R(priorCoverage=V("oldCoverage"),regimes=Unique(Concat(
                 Filter(V("oldRegimes"),Not(Q("in",G(V("item"),"/register"),V("supportedNew")))),
-                Filter(V("newRegimes"),Either(Not(Q("in",G(V("item"),"/register"),V("supportedOld"))),Q("in",G(V("item"),"/register"),V("supportedNew"))))))))),
+                Filter(V("newRegimes"),Either(Not(Q("in",G(V("item"),"/register"),V("supportedOld"))),Q("in",G(V("item"),"/register"),V("supportedNew")))))))))),
         ("missing",missing),("state",T(Q("eq",Len(V("missing")),C(0)),C("acquired"),T(Either(V("hasIdentity"),Q("gt",Len(V("samples")),C(0))),C("partial"),C("missing-evidence")))),
         ("availability",availability),
         ("voice",R(canonicalIdentity=G(I("/objective"),"/identity"),state=V("state"),samples=V("samples"),mechanisms=V("mechanisms"),
