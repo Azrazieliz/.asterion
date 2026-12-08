@@ -9,6 +9,9 @@ use image::RgbaImage;
 use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
 
+#[path="owned_vp8/mod.rs"]
+mod vp8;
+
 const SCRATCH:u64=512<<10;
 const MAX_HISTORY:usize=1<<20;
 const DISTANCE_MAP:[(i16,i16);120]=[
@@ -31,13 +34,13 @@ fn read(source:&mut impl ImageByteSource,at:usize,out:&mut[u8],b:&mut Budget,c:&
     b.charge((out.len()as u64).div_ceil(16)+1,c)?;source.read_at(at,out)
 }
 fn le24(v:&[u8])->usize{usize::from(v[0])|(usize::from(v[1])<<8)|(usize::from(v[2])<<16)}
-struct Layout{width:usize,height:usize,orientation:u16,body:usize,end:usize,lossless:bool,other_color_metadata:bool}
+struct Layout{width:usize,height:usize,orientation:u16,body:usize,end:usize,lossless:bool,alpha:Option<(usize,usize)>,other_color_metadata:bool}
 fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Layout>{
     let mut riff=[0u8;12];read(source,0,&mut riff,b,c)?;
     if &riff[..4]!=b"RIFF"||&riff[8..]!=b"WEBP"||add(u32::from_le_bytes(riff[4..8].try_into()?)as usize,8)?!=source.len(){
         return Err("E_TYPE: complete WebP RIFF extent".into());}
     let mut at=12usize;let mut image=None;let mut extended=None;let mut exif=None;let mut other_color_metadata=false;
-    let mut alpha=false;
+    let mut alpha=None;
     while at<source.len(){
         let mut chunk=[0u8;8];read(source,at,&mut chunk,b,c)?;
         let size=u32::from_le_bytes(chunk[4..].try_into()?)as usize;let start=add(at,8)?;let end=add(start,size)?;
@@ -57,7 +60,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
                 other_color_metadata|=data[0]&0x20!=0;
             }
             b"VP8L"=>{
-                if image.is_some()||size<5||alpha{return Err("E_TYPE: independent WebP lossless picture".into());}
+                if image.is_some()||size<5||alpha.is_some(){return Err("E_TYPE: independent WebP lossless picture".into());}
                 let mut data=[0u8;5];read(source,start,&mut data,b,c)?;
                 let word=u32::from_le_bytes(data[1..5].try_into()?);
                 if data[0]!=0x2f||word>>29!=0{return Err("E_TYPE: WebP lossless signature/version".into());}
@@ -70,7 +73,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
                 if data[0]&1!=0||data[3..6]!=[0x9d,1,0x2a]||w>>14!=0||h>>14!=0{return Err("E_TYPE: actual WebP VP8 keyframe".into());}
                 image=Some((usize::from(w),usize::from(h),start,end,false));
             }
-            b"ALPH"=>{if alpha||image.is_some(){return Err("E_TYPE: unique WebP alpha before lossy image".into());}alpha=true;}
+            b"ALPH"=>{if alpha.is_some()||image.is_some()||size==0{return Err("E_TYPE: unique WebP alpha before lossy image".into());}alpha=Some((start,end));}
             b"EXIF"=>{
                 if exif.is_some(){return Err("E_CONFLICT: WebP orientation sources".into());}
                 exif=Some(exif_orientation(source,start,size,b,c)?);
@@ -87,7 +90,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
     let(width,height,body,end,lossless)=image.ok_or("E_TYPE: actual WebP picture chunk")?;
     if width==0||height==0||amount(width,height)?>maximum{return Err("E_BUDGET: actual original WebP extent".into());}
     if extended.is_some_and(|v|v!=(width,height)){return Err("E_CONFLICT: WebP canvas/coded extent".into());}
-    Ok(Layout{width,height,orientation:exif.unwrap_or(1),body,end,lossless,other_color_metadata})
+    Ok(Layout{width,height,orientation:exif.unwrap_or(1),body,end,lossless,alpha,other_color_metadata})
 }
 struct Bits<'a,S:ImageByteSource>{source:&'a mut S,at:usize,end:usize,start:usize,len:usize,buffer:[u8;8192],value:u64,count:u8}
 impl<'a,S:ImageByteSource> Bits<'a,S>{
@@ -418,12 +421,91 @@ fn lossless_rows<S:ImageByteSource>(
     if !row.is_empty(){return Err("E_INTEGRITY: complete VP8L scanline coverage".into());}
     Ok(())
 }
+/// Separate ALPH filtering is applied to the actual green channel of the
+/// compressed VP8L alpha picture, or to the actual uncompressed bytes.
+/// Its row cursor is independent of the VP8 arithmetic partition cursors.
+enum AlphaInput<'a,S:ImageByteSource>{
+    Raw{source:&'a mut S,start:usize},
+    Compressed{bits:Bits<'a,S>,state:Entropy,transforms:Vec<Transform>,coded:usize,row:Vec<u32>,scratch:Vec<u32>},
+}
+struct Alpha<'a,S:ImageByteSource>{
+    input:AlphaInput<'a,S>,width:usize,height:usize,next_row:usize,filter:u8,previous:Vec<u8>,current:Vec<u8>,
+}
+impl<'a,S:ImageByteSource> Alpha<'a,S>{
+    fn new(source:&'a mut S,start:usize,end:usize,width:usize,height:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let mut info=[0u8;1];read(source,start,&mut info,b,c)?;
+        let header=info[0];let compression=header&3;let filter=(header>>2)&3;let preprocessing=(header>>4)&3;
+        if header&0xc0!=0||compression>1||preprocessing>1{return Err("E_TYPE: actual WebP alpha flags".into());}
+        let start=add(start,1)?;
+        if start>end{return Err("E_TRUNCATED: WebP alpha payload".into());}
+        b.reserve(u64::try_from(amount(width,2)?)?)?;
+        let input=if compression==0{
+            if end-start!=amount(width,height)?{return Err("E_INTEGRITY: exact uncompressed WebP alpha extent".into());}
+            AlphaInput::Raw{source,start}
+        }else{
+            b.reserve(u64::try_from(amount(width,8)?)?)?;
+            let mut bits=Bits::new(source,start,end);
+            let(transforms,coded)=transforms(&mut bits,width,height,b,c)?;
+            let state=Entropy::new(&mut bits,coded,height,true,b,c)?;
+            let(mut row,mut scratch)=(Vec::new(),Vec::new());row.try_reserve_exact(width)?;scratch.try_reserve_exact(width)?;
+            AlphaInput::Compressed{bits,state,transforms,coded,row,scratch}
+        };
+        Ok(Self{input,width,height,next_row:0,filter,previous:filled(width,0u8)?,current:filled(width,0u8)?})
+    }
+    fn row(&mut self,y:usize,b:&mut Budget,c:&AtomicBool)->Result<&[u8]>{
+        if y!=self.next_row||y>=self.height{return Err("E_INVARIANT: synchronized WebP alpha row".into());}
+        match &mut self.input{
+            AlphaInput::Raw{source,start}=>read(*source,add(*start,amount(y,self.width)?)?,&mut self.current,b,c)?,
+            AlphaInput::Compressed{bits,state,transforms,coded,row,scratch}=>{
+                row.clear();for _ in 0..*coded{row.push(state.next(bits,b,c)?);}
+                inverse_row(transforms,row,scratch,y,b,c)?;
+                if row.len()!=self.width{return Err("E_INTEGRITY: actual VP8L alpha scanline width".into());}
+                for(out,&pixel)in self.current.iter_mut().zip(row.iter()){*out=channel(pixel,1);}
+                if y+1==self.height&&(state.at!=state.total||state.copy_left!=0){return Err("E_INTEGRITY: complete compressed WebP alpha coverage".into());}
+            }
+        }
+        b.charge(u64::try_from(self.width)?.checked_mul(12).ok_or("E_LIMIT: WebP alpha filter work")?,c)?;
+        for x in 0..self.width{
+            let left=if x==0{if y==0{0}else{self.previous[0]}}else{self.current[x-1]};
+            let top=if y==0{left}else{self.previous[x]};
+            let top_left=if x==0||y==0{if x==0{top}else{left}}else{self.previous[x-1]};
+            let predictor=match self.filter{0=>0,1=>left,2=>top,3=>(i16::from(left)+i16::from(top)-i16::from(top_left)).clamp(0,255)as u8,_=>unreachable!()};
+            self.current[x]=self.current[x].wrapping_add(predictor);
+        }
+        self.previous.copy_from_slice(&self.current);self.next_row+=1;Ok(&self.current)
+    }
+}
+fn picture_rows(source:&mut impl ImageByteSource,layout:&Layout,b:&mut Budget,c:&AtomicBool,
+    mut emit:impl FnMut(usize,&[[u8;4]],&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
+    b.reserve(u64::try_from(amount(layout.width,4)?)?)?;
+    let mut row=filled(layout.width,[0u8;4])?;
+    if layout.lossless{
+        return lossless_rows(source,layout,b,c,|y,values,b,c|{
+            for(out,&value)in row.iter_mut().zip(values){*out=rgba(value);}
+            emit(y,&row,b,c)
+        });
+    }
+    // Both independent syntax cursors share the existing immutable resource
+    // grant. Their reads are serial, never a duplicated decoded alpha canvas.
+    let shared=vp8::SharedSource::new(source);
+    let mut alpha_source=shared.clone();
+    let mut alpha=match layout.alpha{
+        Some((start,end))=>Some(Alpha::new(&mut alpha_source,start,end,layout.width,layout.height,b,c)?),
+        None=>None,
+    };
+    vp8::rows(shared,layout.body,layout.end,[layout.width,layout.height],b,c,|y,color,b,c|{
+        if let Some(alpha)=&mut alpha{
+            let values=alpha.row(y,b,c)?;
+            for((out,&rgb),&a)in row.iter_mut().zip(color).zip(values){*out=[rgb[0],rgb[1],rgb[2],a];}
+            emit(y,&row,b,c)
+        }else{emit(y,color,b,c)}
+    })
+}
 pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<Option<(RgbaImage,(u32,u32),[u32;4],String)>>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let layout=layout(source,maximum,b,c)?;
-        if !layout.lossless{return Ok(None);}
         let hash=digest(source,b,c)?;
         let(dw,dh)=if layout.orientation>=5{(layout.height,layout.width)}else{(layout.width,layout.height)};
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
@@ -431,21 +513,21 @@ pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,m
         if pixels==0||pixels>maximum{return Err("E_BUDGET: VP8L destination extent".into());}
         b.reserve(u64::try_from(ScanlineProjection::allocation(out)?)?)?;
         let mut projection=ScanlineProjection::new([layout.width,layout.height],layout.orientation,selected.map(|v|v as usize),out,b,c)?;
-        lossless_rows(source,&layout,b,c,|y,row,b,c|projection.row(y,0,1,layout.width,|x|Ok(rgba(row[x])),b,c))?;
+        picture_rows(source,&layout,b,c,|y,row,b,c|projection.row(y,0,1,layout.width,|x|Ok(row[x]),b,c))?;
         Ok(Some((projection.finish(b,c)?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash)))
     })();
     let retained=if matches!(&result,Ok(Some(_))){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: VP8L output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: VP8L memory accounting")?);
     result
 }
-/// Exact expanded source code values, not the normalized conditioning image.
-/// No gamma transform, interpolation or transparent-color replacement.
+/// Expanded source code values of the specified native conventional decode,
+/// not the normalized conditioning image. VP8L is bit-exact; VP8 uses the
+/// same fixed-point RGB reconstruction as the independently sourced decoder.
 pub(crate) fn decode_webp_exact_tile(source:&mut impl ImageByteSource,maximum:usize,
     origin:[u32;2],output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<super::png_conditioning::ExactPngTile>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let layout=layout(source,maximum,b,c)?;
-        if !layout.lossless{return Err("E_CAPABILITY: exact WebP correction currently needs VP8L".into());}
         let hash=digest(source,b,c)?;
         let(dw,dh)=if layout.orientation>=5{(layout.height,layout.width)}else{(layout.width,layout.height)};
         let[x,y]=origin.map(|n|n as usize);let[w,h]=output.map(|n|n as usize);
@@ -454,12 +536,12 @@ pub(crate) fn decode_webp_exact_tile(source:&mut impl ImageByteSource,maximum:us
         b.reserve(u64::try_from(amount(count,8)?)?)?;
         let mut tile=filled(count,[0u16;4])?;
         let valid_w=w.min(dw-x);let valid_h=h.min(dh-y);let mut covered=0usize;
-        lossless_rows(source,&layout,b,c,|raw_y,row,b,c|{
+        picture_rows(source,&layout,b,c,|raw_y,row,b,c|{
             b.charge(u64::try_from(row.len())?.checked_mul(12).ok_or("E_LIMIT: exact WebP tile work")?,c)?;
             for(raw_x,&value)in row.iter().enumerate(){
                 let(tx,ty)=super::png_conditioning::oriented_xy(layout.width,layout.height,layout.orientation,raw_x,raw_y);
                 if tx>=x&&tx-x<valid_w&&ty>=y&&ty-y<valid_h{
-                    tile[(ty-y)*w+tx-x]=rgba(value).map(|v|u16::from(v)*257);covered+=1;
+                    tile[(ty-y)*w+tx-x]=value.map(|v|u16::from(v)*257);covered+=1;
                 }
             }
             Ok(())
