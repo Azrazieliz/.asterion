@@ -478,6 +478,11 @@ def install_silhouette_hull(assembly, character, authorized):
                     or any(type(v) is not int or not 1<=v<=128 for v in alternatives) or alternatives!=sorted(set(alternatives))):
                 fail("invalid_character_hull","Retain multiple explicitly bounded ordered material lobe alternatives")
             reflectance={"schema":schema,"exponents":alternatives}
+            spectral=measured.get("allowCalibratedSpectralLobe",False)
+            if type(spectral) is not bool:
+                fail("invalid_character_hull","Controlled spectral reflectance needs explicit signed authority")
+            if spectral:
+                reflectance["allowCalibratedSpectralLobe"]=True
             for key,minimum,maximum in (("maximumRegionFaces",2,policy["maximumFaces"]),
                     ("minimumPixelsPerFacePerView",3,color["maximumSamples"]),
                     ("minimumFitViews",3,policy["maximumViews"]-1),("minimumHeldoutViews",1,policy["maximumViews"]-3)):

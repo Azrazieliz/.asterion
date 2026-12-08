@@ -21418,6 +21418,8 @@
       "native/src/scene_directional_shadow.rs",
       "native/src/owned_character_bare_overlay.rs",
       "native/src/owned_mechanics_affine_time.rs",
+      "native/src/owned_character_reflectance.rs",
+      "native/src/owned_character_reflectance_view.rs",
       "native/src/owned_mechanics_collision.rs",
       "native/src/owned_codec_mechanical_glb.rs",
       "native/src/owned_codec_mechanical_normals.rs"

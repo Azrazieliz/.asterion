@@ -2884,3 +2884,17 @@ TRS profile under its existing cell/pair grants. Complementary membership
 uses both per-view and aggregate capture floors, rather than requiring
 each original pair to contain a whole face. Future compiler-side fixtures
 check signed-option preservation and over-grant rejection; not run.
+
+### Calibrated spectrally varying regional reflectance
+
+The K01 photometry fit can now separately identify actual RGB
+specular lobe strengths under an explicitly enrolled calibrated
+spectral policy. It accepts the extra unknowns only if calibrated
+fit data distinguish them from the best admissible neutral model,
+other lobe exponents and observed uncertainty. The independent
+held-out scan may still veto. Actual native material viewing
+reopens the retained per-channel response and its angular support
+without substituting a generic renderer lobe or changing appearance
+authority. Future source fixtures exercise colored and neutral
+controlled samples as well as held-out disagreement. This does
+not qualify arbitrary spectral transport, anisotropy or hidden views.

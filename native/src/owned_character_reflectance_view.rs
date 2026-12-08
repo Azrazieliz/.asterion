@@ -65,8 +65,17 @@ pub(super) fn evaluate(field:&Value,vertices:&[Point],triangles:&[[usize;3]],req
         return Ok(unresolved("unavailable-no-independently-tested-material"));
     };
     let material=&region["material"];let exponent=count(&material["directionalLobeExponent"])?;
-    let specular=positive(&material["neutralSpecularStrength"])?;
-    if !(1..=128).contains(&exponent)||specular>=1.{return Err("E_INTEGRITY: fitted candidate material domain".into());}
+    let specular=match material["specularModel"].as_str(){
+        Some("spectrally-varying-controlled-lobe") if material["neutralSpecularStrength"].is_null()=>
+            tuple::<3>(&material["spectralSpecularStrength"])?,
+        Some("neutral-controlled-lobe") if material["spectralSpecularStrength"].is_null()=>
+            [positive(&material["neutralSpecularStrength"])?;3],
+        None if material["specularModel"].is_null()&&material["spectralSpecularStrength"].is_null()=>
+            [positive(&material["neutralSpecularStrength"])?;3],
+        _=>return Err("E_BINDING: retained original controlled material lobe model and channels disagree".into()),
+    };
+    if !(1..=128).contains(&exponent)||specular.iter().any(|s|!s.is_finite()||!(0. ..1.).contains(s))
+        ||specular.iter().all(|s|*s==0.){return Err("E_INTEGRITY: fitted candidate material domain".into());}
     let rows=material["diffuseFaces"].as_array().ok_or("E_INTEGRITY: fitted material facet fields")?;
     if rows.len()>count(&policy["maximumViewFaces"])?{
         return Err("E_LIMIT: actual connected fitted regions exceed approved view extent".into());
@@ -100,9 +109,9 @@ pub(super) fn evaluate(field:&Value,vertices:&[Point],triangles:&[[usize;3]],req
             }
             let checked_envelope=covers(&row["independentCheckAngularEnvelope"],settings)?;
             let pigment=tuple::<3>(&row["linearDiffuseAlbedo"])?;
-            if pigment.iter().any(|v|*v<0.||*v+specular>1.){return Err("E_INTEGRITY: finite actual pigment and specular candidate".into());}
-            let directional=specular*(exponent as f64+2.)*half_cosine.powi(exponent as i32)/(2.*PI);
-            let radiance=pigment.map(|v|scale*light_cosine*(v/PI+directional));
+            if pigment.iter().zip(specular).any(|(&v,s)|v<0.||v+s>1.){return Err("E_INTEGRITY: finite actual pigment and specular candidate".into());}
+            let directional=(exponent as f64+2.)*half_cosine.powi(exponent as i32)/(2.*PI);
+            let radiance=std::array::from_fn::<_,3,_>(|k|scale*light_cosine*(pigment[k]/PI+specular[k]*directional));
             if radiance.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v)){
                 samples.push(json!({"face":id,"state":"unavailable-outside-calibrated-radiance-domain","linearRadianceRgb":null}));continue;
             }
@@ -166,6 +175,15 @@ mod tests{
             "shellVerification":{"state":"closed-oriented-manifold-grid-shell"},"vertices":positions,"triangles":faces,"regionalReflectance":field});
         let reopened=super::super::evaluate_retained_reflectance(&retained,&request,&json!({"maximumShellFaces":2,"maximumViewFaces":2}),&mut b,&c).unwrap();
         assert_eq!(reopened,result);
+        let mut spectral=field.clone();
+        spectral["regions"][0]["material"]["specularModel"]=json!("spectrally-varying-controlled-lobe");
+        spectral["regions"][0]["material"]["neutralSpecularStrength"]=Value::Null;
+        spectral["regions"][0]["material"]["spectralSpecularStrength"]=json!([0.03,0.06,0.15]);
+        let colored=evaluate(&spectral,&positions,&faces,&request,&json!({"maximumViewFaces":2}),"coat","rest",&mut b,&c).unwrap();
+        let chroma=colored["samples"][0]["linearRadianceRgb"].as_array().unwrap();
+        for (observed,expected) in chroma.iter().zip([0.32/PI,0.54/PI,1.0/PI]){
+            assert!((observed.as_f64().unwrap()-expected).abs()<1e-13);
+        }
         let mut wrong_shell=retained;wrong_shell["triangles"][0][2]=json!(200);
         assert!(super::super::evaluate_retained_reflectance(&wrong_shell,&request,&json!({"maximumShellFaces":2,"maximumViewFaces":2}),&mut b,&c).is_err());
         let mut off=request.clone();off["directionToView"]=json!([0.75f64.sqrt(),0.,0.5]);

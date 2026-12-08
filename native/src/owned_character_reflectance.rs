@@ -16,7 +16,7 @@ fn normal(ids:[usize;3],vertices:&[Point])->Option<Point>{
 }
 pub(super) struct Settings{
     exponents:Vec<u32>,maximum_faces:usize,min_fit:usize,min_check:usize,min_pixels:usize,
-    max_fit:f64,max_check:f64,max_uncertainty:f64,radius:f64,rank_margin:f64,peak_min:f64,gap:f64,
+    max_fit:f64,max_check:f64,max_uncertainty:f64,radius:f64,rank_margin:f64,peak_min:f64,gap:f64,spectral:bool,
 }
 impl Settings{
     pub(super) fn read(scope:&Value)->Result<Self>{
@@ -34,7 +34,10 @@ impl Settings{
             max_fit:positive(&scope["maximumFitChannelError"])?,max_check:positive(&scope["maximumHeldoutChannelError"])?,
             max_uncertainty:positive(&scope["maximumCalibratedChannelUncertainty"])?,radius:positive(&scope["maximumCameraCenterResidualMetres"])?,
             rank_margin:positive(&scope["minimumRelativeDesignRank"])?,peak_min:positive(&scope["minimumSupportedSpecularStrength"])?,
-            gap:positive(&scope["minimumFitRmsSeparation"])?};
+            gap:positive(&scope["minimumFitRmsSeparation"])?,
+            spectral:match scope.get("allowCalibratedSpectralLobe"){
+                None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: signed calibrated spectral lobe authority")?,
+            }};
         if s.maximum_faces<2||s.min_fit<3||s.min_check==0||s.min_pixels<3||s.max_fit>1.||s.max_check>1.
             ||s.max_uncertainty>=s.max_fit.min(s.max_check)||s.rank_margin>=1.||s.peak_min>=1.||s.gap>=1.{
             return Err("E_TYPE: bounded evidence and identifiability policy".into());
@@ -172,12 +175,12 @@ impl<'a> Collector<'a>{
                 b.charge(80,c)?;
                 let (d,s)=pixel.basis(material.exponent);
                 let capture=&self.captures[row.capture];
-                let drift=pixel.error*pixel.diffuse*f64::from(material.exponent*(material.exponent+2))*material.specular/(2.*PI);
+                let drift=pixel.error*pixel.diffuse*f64::from(material.exponent*(material.exponent+2))/(2.*PI);
                 for k in 0..3{
-                    let predicted=d*diffuse[k]+s*material.specular;
+                    let predicted=d*diffuse[k]+s*material.specular[k];
                     let nominal=(predicted-pixel.rgb[k]).abs();
                     if !predicted.is_finite()||!(0. ..=1.).contains(&predicted)||!drift.is_finite(){return Ok(None);}
-                    let uncertainty=capture.uncertainty+drift+128.*f64::EPSILON;
+                    let uncertainty=capture.uncertainty+drift*material.specular[k]+128.*f64::EPSILON;
                     square+=nominal*nominal;measurement_margin=measurement_margin.max(uncertainty);max=max.max(nominal+uncertainty);n+=1;
                 }
             }}
@@ -197,7 +200,7 @@ impl<'a> Collector<'a>{
         Ok(json!({"schema":"asterion.character-regional-reflectance/1","regions":results,"supportedRegions":supported,
             "state":if supported>0{"partially-identified-appearance"}else{"unresolved"},
             "calibrationSha256":self.captures.first().map(|capture|capture.calibration),
-            "modelScope":"Lambert diffuse per face and one isotropic neutral directional lobe under enrolled controlled unshadowed captures; each nominal first-hit point separately ray-checked for self-shadow; no transmission, anisotropy, composition, energy-conservation, or unobserved surface claim",
+            "modelScope":"Lambert diffuse per face and an isotropic neutral or independently distinguished calibrated spectral directional lobe under controlled unshadowed captures; each nominal first-hit point separately ray-checked for self-shadow; no transmission, anisotropy, composition, energy-conservation, or unobserved surface claim",
             "canonicalMutation":false}))
     }
     fn region(&self,region:&Value,ids:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -215,17 +218,33 @@ impl<'a> Collector<'a>{
             }
             faces.push(Face{fit,fit_all,check});
         }
-        let mut proposed=Vec::new();
+        let mut proposed=[Vec::new(),Vec::new()];
         for &exponent in &self.settings.exponents{
-            let Some(material)=estimate(exponent,&faces,self.settings.rank_margin,b,c)?else{continue;};
-            if let Some((error,rms,uncertainty))=self.errors(&faces,&material,false,b,c)?{
-                proposed.push((rms,error,uncertainty,material));
+            for spectral in [false,true]{
+                if spectral&&!self.settings.spectral{continue;}
+                b.reserve(u64::try_from(faces.len())?.checked_mul(128).and_then(|n|n.checked_add(1024))
+                    .ok_or("E_LIMIT: signed regional lobe fit candidates and sufficient statistics")?)?;
+                let Some(material)=estimate(exponent,&faces,self.settings.rank_margin,spectral,b,c)?else{continue;};
+                if let Some((error,rms,uncertainty))=self.errors(&faces,&material,false,b,c)?{
+                    proposed[usize::from(spectral)].push((rms,error,uncertainty,material));
+                }
             }
         }
-        proposed.sort_by(|a,z|a.0.total_cmp(&z.0));
-        let Some((rms,fit_error,uncertainty,material))=proposed.first()else{return Ok(unresolved("unresolved-rank-or-physical-domain"));};
-        let Some(rival)=proposed.get(1)else{return Ok(unresolved("unresolved-no-observed-alternative-comparison"));};
-        if material.specular<self.settings.peak_min||rival.0-*rms<self.settings.gap+*uncertainty+rival.2
+        for bank in &mut proposed{bank.sort_by(|a,z|a.0.total_cmp(&z.0));}
+        let neutral=proposed[0].first();
+        let spectral=proposed[1].first();
+        // Do not credit three unconstrained channels just because they
+        // give a nominally better fit. Require a calibrated improvement
+        // over the best actual neutral alternative before held-out use.
+        let spectral_wins=neutral.zip(spectral).is_some_and(|(neutral,spectral)|
+            neutral.0-spectral.0>=self.settings.gap+neutral.2+spectral.2);
+        let selected=if spectral_wins{spectral}else{neutral};
+        let Some((rms,fit_error,uncertainty,material))=selected else{return Ok(unresolved("unresolved-rank-or-physical-domain"));};
+        let rival=if spectral_wins{
+            neutral.into_iter().chain(proposed[1].get(1)).min_by(|a,z|a.0.total_cmp(&z.0))
+        }else{proposed[0].get(1)};
+        let Some(rival)=rival else{return Ok(unresolved("unresolved-no-observed-alternative-comparison"));};
+        if material.specular.iter().copied().fold(0.,f64::max)<self.settings.peak_min||rival.0-*rms<self.settings.gap+*uncertainty+rival.2
             ||*fit_error>self.settings.max_fit{return Ok(unresolved("unresolved-no-distinguishable-fitted-material-lobe"));}
         let Some((heldout,_,_))=self.errors(&faces,material,true,b,c)?else{return Ok(unresolved("unresolved-invalid-heldout-prediction"));};
         if heldout>self.settings.max_check{return Ok(unresolved("unresolved-independent-photometry-conflict"));}
@@ -254,17 +273,21 @@ impl<'a> Collector<'a>{
         }
         Ok(json!({"state":"independently-tested-material-candidate","feature":region["feature"],"regionSeedFace":region["regionSeedFace"],"faces":ids,
             "fitWorstChannelWithUncertainty":fit_error,"heldoutWorstChannelWithUncertainty":heldout,
-            "material":{"directionalLobeExponent":material.exponent,"neutralSpecularStrength":material.specular,"diffuseFaces":source},
-            "rankAndAlternativeEvidence":{"fitRms":rms,"nextFitRms":rival.0,"fitWorstObservedUncertainty":uncertainty,"identifiedOnlyAmongAdmittedLobes":true}}))
+            "material":{"directionalLobeExponent":material.exponent,
+                "specularModel":if spectral_wins{"spectrally-varying-controlled-lobe"}else{"neutral-controlled-lobe"},
+                "neutralSpecularStrength":(!spectral_wins).then_some(material.specular[0]),
+                "spectralSpecularStrength":spectral_wins.then_some(material.specular),"diffuseFaces":source},
+            "rankAndAlternativeEvidence":{"fitRms":rms,"nextFitRms":rival.0,"bestNeutralFitRms":neutral.map(|row|row.0),
+                "fitWorstObservedUncertainty":uncertainty,"identifiedOnlyAmongAdmittedLobes":true}}))
     }
 }
 struct Face<'a>{fit:Vec<&'a Row>,fit_all:Vec<&'a Row>,check:Vec<&'a Row>}
-struct Material{exponent:u32,specular:f64,diffuse:Vec<Point>}
-fn estimate(exponent:u32,faces:&[Face<'_>],rank:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Material>>{
+struct Material{exponent:u32,specular:Point,diffuse:Vec<Point>}
+fn estimate(exponent:u32,faces:&[Face<'_>],rank:f64,spectral:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Material>>{
     // Eliminate each face's three diffuse unknowns. The Schur complement
     // of the joint least-squares normal matrix identifies the one shared
     // neutral lobe independently of scene color and face incidence.
-    let mut normal=0.;let mut rhs=0.;let mut full=0.;let mut fields=Vec::new();
+    let mut normal=0.;let mut rhs=[0.;3];let mut full=0.;let mut fields=Vec::new();
     for face in faces{
         let(mut dd,mut ds,mut ss)=(0.,0.,0.);
         let(mut dy,mut sy)=([0.;3],[0.;3]);
@@ -275,26 +298,28 @@ fn estimate(exponent:u32,faces:&[Face<'_>],rank:f64,b:&mut Budget,c:&AtomicBool)
         }}
         if !dd.is_finite()||dd<=1e-14{return Ok(None);}
         let residual=ss-ds*ds/dd;if !residual.is_finite()||residual<=ss*rank{return Ok(None);}
-        full+=3.*ss;normal+=3.*residual;
-        rhs+=(0..3).map(|k|sy[k]-ds*dy[k]/dd).sum::<f64>();fields.push((dd,ds,dy));
+        full+=ss;normal+=residual;
+        for k in 0..3{rhs[k]+=sy[k]-ds*dy[k]/dd;}
+        fields.push((dd,ds,dy));
     }
     if !normal.is_finite()||normal<=full*rank{return Ok(None);}
-    let specular=rhs/normal;
-    if !specular.is_finite()||!(0. ..1.).contains(&specular){return Ok(None);}
-    let diffuse=fields.iter().map(|(dd,ds,dy)|dy.map(|k|(k-specular*ds)/dd)).collect::<Vec<_>>();
-    if diffuse.iter().flatten().any(|&v|!v.is_finite()||v<0.||v+specular>1.){return Ok(None);}
+    let specular=if spectral{rhs.map(|channel|channel/normal)}else{[rhs.into_iter().sum::<f64>()/(3.*normal);3]};
+    if specular.iter().any(|v|!v.is_finite()||!(0. ..1.).contains(v)){return Ok(None);}
+    let diffuse=fields.iter().map(|(dd,ds,dy)|std::array::from_fn::<_,3,_>(|k|(dy[k]-specular[k]*ds)/dd)).collect::<Vec<_>>();
+    if diffuse.iter().any(|row|row.iter().zip(specular).any(|(&v,lobe)|!v.is_finite()||v<0.||v+lobe>1.)){return Ok(None);}
     Ok(Some(Material{exponent,specular,diffuse}))
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn field(c:&AtomicBool,b:&mut Budget,bad_heldout:bool,unseen_face:bool)->Value{
+    fn field(c:&AtomicBool,b:&mut Budget,bad_heldout:bool,unseen_face:bool,spectral:Option<Point>)->Value{
         let policy=json!({"schema":"asterion.character-controlled-reflectance-policy/1","exponents":[1,6,16],
             "maximumRegionFaces":4,"minimumFitViews":3,"minimumHeldoutViews":1,"minimumPixelsPerFacePerView":3,
             "maximumFitChannelError":0.001,"maximumHeldoutChannelError":0.002,
             "maximumCalibratedChannelUncertainty":0.00005,"maximumCameraCenterResidualMetres":0.0001,
-            "minimumRelativeDesignRank":0.000001,"minimumSupportedSpecularStrength":0.01,"minimumFitRmsSeparation":0.0001});
+            "minimumRelativeDesignRank":0.000001,"minimumSupportedSpecularStrength":0.01,"minimumFitRmsSeparation":0.0001,
+            "allowCalibratedSpectralLobe":spectral.is_some()});
         let mut field=Collector::new(Settings::read(&policy).unwrap(),2,b).unwrap();
         let names=["fit-near","fit-mid","fit-wide","fit-grazing","heldout-new"];
         let cosines=[0.99,0.84,0.69,0.43,0.92];
@@ -309,7 +334,8 @@ mod tests{
                     let mut sample=Sample{diffuse:0.7,cos_half:cosines[i],light_cosine:0.7,view_cosine:0.75,rgb:[0.;3],coverage,error:0.};
                     let intrinsic=if face==0{[0.3,0.5,0.7]}else{[0.4,0.1,0.2]};
                     let independently_illuminated=cosines[i]*cosines[i]*cosines[i];
-                    sample.rgb=intrinsic.map(|v|0.7*(v+0.32*independently_illuminated*independently_illuminated)/std::f64::consts::PI);
+                    let strength=spectral.unwrap_or([0.08;3]);
+                    sample.rgb=std::array::from_fn(|k|0.7*(intrinsic[k]+4.*strength[k]*independently_illuminated*independently_illuminated)/std::f64::consts::PI);
                     if bad_heldout&&i==4&&face==0{sample.rgb[0]+=0.025;}
                     samples.push(sample);
                 }
@@ -322,7 +348,7 @@ mod tests{
     #[test]
     fn independently_revealed_region_distinguishes_material_and_keeps_each_face_pigment(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
-        let answer=field(&c,&mut b,false,false);let region=&answer["regions"][0];
+        let answer=field(&c,&mut b,false,false,None);let region=&answer["regions"][0];
         assert_eq!(region["state"],"independently-tested-material-candidate");
         let material=&region["material"];
         assert_eq!(material["directionalLobeExponent"],6);
@@ -331,9 +357,27 @@ mod tests{
         assert_eq!(material["diffuseFaces"][0]["heldoutCaptures"][0]["root"],"heldout-new");
     }
     #[test]
+    fn independently_measured_colored_lobe_must_beat_a_neutral_alternative_and_pass_original_holdout(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<25);
+        let truth=[0.018,0.08,0.14];
+        let result=field(&c,&mut b,false,false,Some(truth));
+        let region=&result["regions"][0];
+        assert_eq!(region["state"],"independently-tested-material-candidate");
+        assert_eq!(region["material"]["directionalLobeExponent"],6);
+        assert_eq!(region["material"]["specularModel"],"spectrally-varying-controlled-lobe");
+        assert!(region["material"]["neutralSpecularStrength"].is_null());
+        for (actual,expected) in region["material"]["spectralSpecularStrength"].as_array().unwrap().iter().zip(truth){
+            assert!((actual.as_f64().unwrap()-expected).abs()<1e-9);
+        }
+        let neutral=field(&c,&mut b,false,false,Some([0.08;3]));
+        assert_eq!(neutral["regions"][0]["material"]["specularModel"],"neutral-controlled-lobe");
+        assert_eq!(field(&c,&mut b,true,false,Some(truth))["regions"][0]["state"],"unresolved-independent-photometry-conflict");
+    }
+
+    #[test]
     fn failure_or_unseen_facet_rejects_the_whole_joint_material_region(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
-        assert_eq!(field(&c,&mut b,true,false)["regions"][0]["state"],"unresolved-independent-photometry-conflict");
-        assert_eq!(field(&c,&mut b,false,true)["regions"][0]["state"],"unresolved-insufficient-independent-angle-and-visible-face-support");
+        assert_eq!(field(&c,&mut b,true,false,None)["regions"][0]["state"],"unresolved-independent-photometry-conflict");
+        assert_eq!(field(&c,&mut b,false,true,None)["regions"][0]["state"],"unresolved-insufficient-independent-angle-and-visible-face-support");
     }
 }
