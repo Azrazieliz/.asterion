@@ -12,7 +12,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,costs:BTreeMap<CostKey,Cost>,overlap:Overlap}
+pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -66,6 +66,10 @@ impl State{
 struct Observation {calls:u64,work:u64,prepare_ns:u64,upload_ns:u64,execute_ns:u64,download_ns:u64,reference_ns:u64,
     peak_bytes:u64,transfer_bytes:u64,cache_hits:u64,process_rss_peak:u64,minimum_available:u64,qualified_calls:u64,last_qualification:Value,actual_device:Value,maximum_thermal:Option<u32>,rejected:u64,maximum_absolute:f64,maximum_relative:f64,diagnostic:String,kernels:BTreeMap<String,u64>}
 impl State {
+    pub(crate) fn record_paged(&mut self,op:&str,phase:&str){
+        let key=format!("{op}/{phase}");
+        if self.paged.len()<128||self.paged.contains_key(&key){let count=self.paged.entry(key).or_default();*count=count.saturating_add(1);}
+    }
     pub(crate) fn requires_device(&self,op:&str,phase:&str)->bool{
         self.rules.get(&format!("{op}/{phase}")).is_some_and(|r|r.required)
     }
@@ -127,7 +131,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"pagedPrimitiveCalls":self.paged,
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),

@@ -3,6 +3,7 @@
 //! deterministic layout recomputation verified against the original bytes.
 //! The existing host grant, content digests and evidence authority remain in force.
 use super::*;
+use super::paged;
 type Rows=serde_json::Map<String,Value>;
 type Records=BTreeMap<String,Value>;
 type Parse<'a>=dyn Fn(&Value,&Value)->Result<Tensor>+'a;
@@ -35,6 +36,34 @@ fn record64(store:&dyn CheckpointStorage,v:&[f64],shape:&[usize],b:&mut Budget,c
 fn activation_digest(t:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.charge(t.bytes()?,c)?;let mut h=Sha256::new();
     for block in t.values.chunks(16384){b.charge(1,c)?;for v in block{h.update(v.to_le_bytes());}}Ok(format!("{:x}",h.finalize()))
+}
+// Parse bounded windows without weakening the native dtype conversion.
+fn evidence_record(store:&dyn CheckpointStorage,raw:&Value,signature:&Value,expected:&[usize],parse:&Parse<'_>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let shape=integers(&raw["shape"])?;if shape!=expected{return Err("E_TYPE: actual evidence shape".into());}
+    let n=extent(&shape)?;
+    if bytes(n,4)?.checked_mul(3).and_then(|v|v.checked_add(1<<20)).is_some_and(|v|v<=b.max_bytes.saturating_sub(b.live_bytes)/2){
+        b.reserve(bytes(n,4)?.checked_add(1024).ok_or("E_LIMIT: evidence tensor")?)?;
+        let t=parse(raw,signature)?;if t.shape!=shape{return Err("E_TYPE: actual evidence tensor shape".into());}return store.save_f32(&t,b,c);
+    }
+    let packed=raw.get("bytes").map(|v|v.get("nativeBytes").unwrap_or(v));
+    if packed.is_some()&&raw.get("values").is_some(){return Err("E_TYPE: competing evidence scalar/byte representations".into());}
+    let (source,width)=if let Some(packed)=packed{(packed.as_array().ok_or("E_TYPE: packed evidence bytes")?,4usize)}
+        else{(raw["values"].as_array().ok_or("E_TYPE: actual evidence values")?,1usize)};
+    if source.len()!=n.checked_mul(width).ok_or("E_LIMIT: evidence coverage")?{return Err("E_TYPE: evidence scalar/byte coverage".into());}
+    store.write_f32_blocks(&shape,&mut |start,count,b,c|{
+        let mut out=Vec::new();out.try_reserve_exact(count)?;
+        for off in (0..count).step_by(4096){
+            let take=(count-off).min(4096);let lo=(start+off)*width;let hi=lo+take*width;
+            let block=b.with_live_scope(|b|{
+                b.reserve((take as u64).checked_mul(width as u64*128+16).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: bounded evidence conversion")?)?;
+                let mut value=json!({"shape":[take]});
+                if let Some(dtype)=raw.get("dtype"){value["dtype"]=dtype.clone();}
+                value[if width==4{"bytes"}else{"values"}]=Value::Array(source[lo..hi].to_vec());
+                let t=parse(&value,signature)?;if t.shape!=vec![take]{return Err("E_TYPE: bounded evidence conversion shape".into());}Ok(t.values)
+            })?;
+            out.extend(block);
+        }Ok(out)
+    },b,c)
 }
 fn lineage(row:&Value)->Result<()>{
     let a=&row["acquisition"];
@@ -125,6 +154,44 @@ impl<'a> Parameters<'a>{
         };
         if t.shape!=shape{return Err("E_INTEGRITY: streamed shared parameter shape".into());}Ok(t)
     }
+    fn edge_shape(&self,edge:&str,values:&Records,locals:&Rows)->Result<Vec<usize>>{
+        let record=values.get(edge).or_else(||locals.get(edge)).ok_or("E_MODEL: unresolved streamed edge topology")?;
+        integers(&record["shape"])
+    }
+    fn resident_fits(&self,names:&[&str],output:&[usize],values:&Records,locals:&Rows,reverse:bool,b:&Budget)->Result<bool>{
+        let mut need=bytes(extent(output)?,if reverse{32}else{16})?;
+        for name in names{
+            let n=extent(&self.edge_shape(name,values,locals)?)?;
+            need=need.checked_add(bytes(n,if reverse{40}else{12})?).ok_or("E_LIMIT: resident primitive estimate")?;
+        }
+        Ok(need.checked_add(2<<20).is_some_and(|n|n<=b.max_bytes.saturating_sub(b.live_bytes)/2))
+    }
+    fn prepare_paged(&self,names:&[&str],values:&mut Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        for name in names{
+            if values.get(*name).is_some_and(|v|v["nativeSpans"].is_array()){continue;}
+            let record=if values.contains_key(*name){
+                b.with_live_scope(|b|{let t=self.value(name,values,locals,catalog,source,b,c)?;self.store.save_f32(&t,b,c)})?
+            }else{
+                let local=locals.get(*name).ok_or("E_MODEL: unresolved paged parameter")?;let key=field(local,"acquisitionKey")?;
+                if self.rows.contains_key(key){continue;}
+                let descriptor=catalog.get(key).ok_or("E_MODEL: frozen owned parameter")?;
+                b.with_live_scope(|b|self.store.import_parameter(source,key,descriptor,b,c))?
+            };
+            let expected=self.edge_shape(name,values,locals)?;
+            if integers(&record["shape"])?!=expected{return Err("E_INTEGRITY: paged operand shape".into());}
+            put(values,(*name).to_owned(),record,b)?;
+        }
+        Ok(())
+    }
+    fn paged_record<'v>(&'v self,edge:&str,values:&'v Records,locals:&Rows)->Result<&'v Value>{
+        if let Some(record)=values.get(edge){if record["nativeSpans"].is_array(){return Ok(record);}}
+        let key=field(locals.get(edge).ok_or("E_MODEL: missing paged operand")?,"acquisitionKey")?;
+        let row=self.rows.get(key).ok_or("E_INVARIANT: frozen paged parameter not materialized")?;
+        Ok(&row["tensor"])
+    }
+    fn paged_records(&self,names:&[&str],values:&Records,locals:&Rows,b:&mut Budget)->Result<Vec<Value>>{
+        names.iter().map(|name|{let record=self.paged_record(name,values,locals)?;b.reserve(meta(record,b)?)?;Ok(record.clone())}).collect()
+    }
     fn prune(&self,values:&Records,gradients:&Records,merged:&Records,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let mut live=Vec::new();
         for row in self.rows.values(){for key in ["tensor","first","second"]{live.push(&row[key]);}}
@@ -143,9 +210,9 @@ impl<'a> Parameters<'a>{
             for (input,location) in stage["inputs"].as_object().ok_or("E_MODEL: stage input bindings")?{
                 let record=b.with_live_scope(|b|{
                     let d=signatures.get(input).ok_or("E_MODEL: unknown graph input")?;
-                    let shape=integers(&d["shape"])?;b.reserve(bytes(extent(&shape)?,4)?.checked_add(1024).ok_or("E_LIMIT: sample input")?)?;
+                    let shape=integers(&d["shape"])?;
                     let raw=sample["fields"].pointer(location.as_str().ok_or("E_MODEL: actual sample input pointer")?).ok_or("E_EVIDENCE: required actual native sample field missing")?;
-                    let t=parse(raw,d)?;if t.shape!=shape{return Err("E_TYPE: actual sample input shape".into());}self.store.save_f32(&t,b,c)
+                    evidence_record(self.store,raw,d,&shape,parse,b,c)
                 })?;
                 put(&mut values,input.clone(),record,b)?;
             }
@@ -153,9 +220,18 @@ impl<'a> Parameters<'a>{
                 b.charge(1,c)?;let id=field(node,"id")?;
                 if values.contains_key(id)||locals.contains_key(id)||signatures.contains_key(id){return Err("E_MODEL: duplicate acquisition edge identity".into());}
                 let names=node["inputs"].as_array().ok_or("E_MODEL: actual acquisition edges")?;
-                let record=b.with_live_scope(|b|{
-                    let args=names.iter().map(|name|self.value(name.as_str().ok_or("E_MODEL: edge identity")?,&values,locals,catalog,source,b,c)).collect::<Result<Vec<_>>>()?;
-                    let args=args.iter().collect::<Vec<_>>();let shape=integers(&node["shape"])?;let op=field(node,"op")?;
+                let input_names=names.iter().map(|name|name.as_str().ok_or("E_MODEL: edge identity")).collect::<std::result::Result<Vec<_>,_>>()?;
+                let shape=integers(&node["shape"])?;let op=field(node,"op")?;
+                let record=if !self.resident_fits(&input_names,&shape,&values,locals,false,b)?{
+                    self.prepare_paged(&input_names,&mut values,locals,catalog,source,b,c)?;
+                    b.with_live_scope(|b|{
+                        let records=self.paged_records(&input_names,&values,locals,b)?;
+                        let record=paged::run_forward(self.store,op,&records,&shape,&node["attrs"],b,c)?;
+                        b.acceleration.record_paged(op,"forward");Ok(record)
+                    })?
+                }else{b.with_live_scope(|b|{
+                    let args=input_names.iter().map(|name|self.value(name,&values,locals,catalog,source,b,c)).collect::<Result<Vec<_>>>()?;
+                    let args=args.iter().collect::<Vec<_>>();
                     if forward::primitive_shape(op,&args,&node["attrs"])?!=shape{return Err("E_MODEL: acquisition primitive typed shape".into());}
                     b.reserve(bytes(extent(&shape)?,4)?.checked_add(256+8*shape.len()as u64).ok_or("E_LIMIT: streamed output")?)?;
                     let t=forward::primitive(op,&args,&node["attrs"],b,c)?;if t.shape!=shape{return Err("E_MODEL: actual acquisition activation shape".into());}
@@ -168,7 +244,7 @@ impl<'a> Parameters<'a>{
                         t.bytes()?.checked_add(args[0].bytes()?).is_some_and(|n|n<=(8<<20).min(b.max_bytes/16)){
                         Ok(json!({"recompute":true,"op":op,"inputs":names,"attrs":node["attrs"],"shape":shape,"sha256":activation_digest(&t,b,c)?}))
                     }else{self.store.save_f32(&t,b,c)}
-                })?;
+                })?};
                 put(&mut values,id.to_owned(),record,b)?;
             }
             let mut loss=0.0;
@@ -193,7 +269,24 @@ impl<'a> Parameters<'a>{
                 b.charge(1,c)?;let id=field(node,"id")?;
                 if let Some(adjoint)=gradients.get(id){
                     let names=node["inputs"].as_array().ok_or("E_MODEL: reverse edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: reverse edge identity")).collect::<std::result::Result<Vec<_>,_>>()?;
-                    let records=b.with_live_scope(|b|{
+                    let shape=integers(&node["shape"])?;let op=field(node,"op")?;
+                    let differentiable=|i:usize|!matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask")&&!(op=="embedding"&&i==0)&&!(op=="attention"&&i==3);
+                    let records=if !self.resident_fits(&names,&shape,&values,locals,true,b)?{
+                        self.prepare_paged(&names,&mut values,locals,catalog,source,b,c)?;
+                        b.with_live_scope(|b|{
+                            let records=self.paged_records(&names,&values,locals,b)?;
+                            let mut unique=Vec::<&str>::new();let mut mapping=Vec::new();let mut groups=Vec::new();
+                            for(i,name)in names.iter().enumerate(){
+                                if !differentiable(i){mapping.push(None);continue;}
+                                if let Some(group)=unique.iter().position(|v|v==name){mapping.push(Some(group));continue;}
+                                let group=unique.len();unique.push(name);mapping.push(Some(group));
+                                groups.push((integers(&records[i]["shape"])?,gradients.get(*name)));
+                            }
+                            let out=paged::run_backward(self.store,op,&records,&shape,adjoint,&node["attrs"],&groups,&mapping,b,c)?;
+                            if out.len()!=unique.len(){return Err("E_INVARIANT: paged adjoint group coverage".into());}
+                            b.acceleration.record_paged(op,"backward");Ok(unique.into_iter().map(str::to_owned).zip(out).collect::<Vec<_>>())
+                        })?
+                    }else{b.with_live_scope(|b|{
                         let gradient=load64(self.store,adjoint,b,c)?;
                         let args=names.iter().map(|name|self.value(name,&values,locals,catalog,source,b,c)).collect::<Result<Vec<_>>>()?;
                         let refs=args.iter().collect::<Vec<_>>();let output=self.value(id,&values,locals,catalog,source,b,c)?;let op=field(node,"op")?;
@@ -212,7 +305,7 @@ impl<'a> Parameters<'a>{
                             *target+=value;if !target.is_finite(){return Err("E_NUMERIC: accumulated derivative overflow".into());}Ok(())
                         })?;
                         let mut saved=Vec::new();for(name,(i,v))in accum{let r=record64(self.store,&v,&args[i].shape,b,c)?;b.reserve(meta(&r,b)?)?;saved.push((name.to_owned(),r));}Ok(saved)
-                    })?;
+                    })?};
                     remove(&mut gradients,id,b)?;
                     for (name,record) in records{put(&mut gradients,name,record,b)?;}
                 }
@@ -225,9 +318,7 @@ impl<'a> Parameters<'a>{
                 if let Some(record)=gradients.get(local){
                     let combined=b.with_live_scope(|b|{
                         if let Some(prior)=merged.get(name){
-                            let mut a=load64(self.store,prior,b,c)?;let z=load64(self.store,record,b,c)?;
-                            if a.len()!=z.len(){return Err("E_INTEGRITY: shared parameter adjoint shape".into());}
-                            for (a,z) in a.iter_mut().zip(z){*a+=z;}self.store.save_f64(&a,&integers(&record["shape"])?,b,c)
+                            paged::merge(self.store,prior,record,b,c)
                         }else{b.reserve(meta(record,b)?)?;Ok(record.clone())}
                     })?;
                     put(&mut merged,name.to_owned(),combined,b)?;

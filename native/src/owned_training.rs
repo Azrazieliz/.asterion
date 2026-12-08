@@ -464,7 +464,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         let mut output=json!({"sourceRevision":inputs["revision"],"canonicalWrite":false,"acquisitionPerformed":end>start,"complete":complete,
             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
-            "residency":if storage.is_some(){"immutable-spill-single-node-f64-adjoint-streamed-adamw-v1"}else{"bounded-in-memory-reference"}});
+            "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
         output["checkpoint"]=checkpoint;
         if let Some(storage)=storage{storage.observed_result(&output,b,c)?;}Ok(output)
     })();b.live_bytes=baseline;outcome
