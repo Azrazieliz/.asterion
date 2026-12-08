@@ -247,7 +247,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .mechanical_cooperation import cooperation_functions
     from .motion_verification_native import verification_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
-    required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render",
+    required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render","spatial_events",
         "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov"}
     if plan.get("kind")=="native-spatial-render-task":
         required |= {"spatial_frame_png","spatial_frames_apng","spatial_frames_mov","spatial_frames_ugoira","mechanical_cycle_stage"}
@@ -266,6 +266,8 @@ def spatial_motion_program(namespace,plan,operations):
     functions.update(playback_functions())
     from .spatial_animation_correction_native import spatial_correction_functions
     functions.update(spatial_correction_functions(namespace,plan["operation"]))
+    from .spatial_events_native import event_functions
+    functions.update(event_functions(namespace,entries["spatial_events"]))
     # A pure structural predicate may reject a learned proposal without
     # hiding resource/cancellation faults. The subsequent numerical solve is
     # outside that pure attempt and retains its real finite unclosed state.
@@ -291,6 +293,7 @@ def spatial_motion_program(namespace,plan,operations):
     values=[
         ("spatial_edit",get(inputs,"/nativeSpatialCorrection",None)),
         ("prior_spatial",branch(compare("eq",var("spatial_edit"),const(None)),const(None),call("spatial.edit.source",var("spatial_edit")))),
+        ("event_requirements",call("spatial.events.requirements",get(inputs,"/nativeSpatialEvents",None),var("prior_spatial"))),
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
         ("base_encoded",var("encoded")),
         *condition_bindings(inputs),
@@ -305,10 +308,11 @@ def spatial_motion_program(namespace,plan,operations):
                 branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
                 require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation")))),
         ("observations",call("motion.observe-sources",get(inputs,"/motionSources",[]))),
-        ("scene_context",call("construction.context",record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
+        ("scene_context",call("construction.context",merge(record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
             temporalCorrection=branch(compare("eq",var("prior_spatial"),const(None)),const(None),record(
                 initialPlan=get(var("prior_spatial"),"/mechanicalPlan"),firstStep=get(var("spatial_edit"),"/firstStep"),
                 lastStepExclusive=get(var("spatial_edit"),"/lastStepExclusive")))),
+            branch(compare("eq",var("event_requirements"),const(None)),const({}),record(spatialEvents=var("event_requirements")))),
             get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask"))),
         ("motion",branch(compare("eq",get(inputs,"/nativeDynamics",None),const(None)),bind([
             ("decoded",get(native_invocation(namespace,entries["spatial_plan"],record(context_tensor=get(var("scene_context"),"/context"),context_mask=get(var("scene_context"),"/mask"))),"/result")),
@@ -318,7 +322,7 @@ def spatial_motion_program(namespace,plan,operations):
     # The long-task entry uses the same admitted native proposal, but a
     # nonperiodic solve no longer has to complete before its first checkpoint.
     spatial_setup=bind(values[:-1],record(scene=var("scene"),motion=var("motion"),observations=var("observations"),
-        prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded")))
+        prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded"),eventRequirements=var("event_requirements")))
     functions["motion.correction-proposal"]=function(["scene","base_encoded","observations","search","iteration"],bind([
         ("context",call("construction.context",record(scene=var("scene"),previous=get(var("search"),"/current"),
             sourceRequest=inputs,motionSources=var("observations"),numericPolicy=const(profile["mechanics"])),
@@ -348,10 +352,13 @@ def spatial_motion_program(namespace,plan,operations):
         from .spatial_animation_continuation_native import spatial_continuation
         return spatial_continuation(namespace,plan,entries,functions,spatial_setup,profile["correction_steps"])
     from .animation_exports import selected_export
-    render_values=[
+    prepared_values=[
         ("view",edit_view),
         ("verified_edit",verified_edit),
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]))),
+        ("spatial_events",call("spatial.events.observe",var("event_requirements"),var("animated"),var("solved"))),
+    ]
+    render_values=[
         ("times",times),("rendered",rendered),
         ("inspection_end",get(native_invocation(namespace,entries["spatial_render"],record(
             scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
@@ -372,7 +379,7 @@ def spatial_motion_program(namespace,plan,operations):
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),
         importedGeometry=var("imported_geometry"),sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
-        conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),
+        conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),spatialEvents=var("spatial_events"),
         playback=var("loop"),inspectionEndpoint=var("inspection_end"),
         spatialRevision=record(schema=const("asterion.spatial-animation-native-state/1"),producer=const(plan["operation"]),
             restScene=var("scene"),motionPins=map_(var("observations"),"source",get(var("source"),"/pin")),correction=var("verified_edit")),
@@ -382,8 +389,13 @@ def spatial_motion_program(namespace,plan,operations):
         return native_result("E04",namespace,plan,payload=merge(var("animated"),record(width=const(width),height=const(height),frameCount=const(frame_count),
             duration=get(var("motion"),"/duration"),native3D=const(True),complete=const(True))),construction=construction,encoded=var("encoded"),
             format_=get(var("encoded"),"/format"),medium="media:animation",alternate_exports=alternates)
-    completed=bind(render_values,branch(compare("eq",get(var("spatial_alternate"),"/state"),const("available")),
+    rendered_result=bind(render_values,branch(compare("eq",get(var("spatial_alternate"),"/state"),const("available")),
         spatial_result((("glb",get(var("spatial_alternate"),"/artifact")),)),spatial_result()))
+    unresolved_events=native_result("E04",namespace,plan,payload=record(native3D=const(True),complete=const(False),
+        status=const("spatial-event-obligations-unresolved")),
+        construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),
+            spatialEvents=var("spatial_events"),empiricalAcceptance=const("pending")))
+    completed=bind(prepared_values,branch(call("spatial.events.complete",var("spatial_events")),rendered_result,unresolved_events))
     incomplete=native_result("E04",namespace,plan,payload=record(native3D=const(True),complete=const(False),
         status=const("mechanical-frontier-unresolved"),actualCandidate=var("candidate")),
         construction=record(scene=var("scene"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),

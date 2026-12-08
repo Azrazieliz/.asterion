@@ -550,6 +550,13 @@ class ExecutableNativeConstructor:
                                 "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries[key],inputs_,outputs_,
                                     nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix"] if operation_kind=="constrained-step" else [])})
+                        native_entries["spatial_events"]=prefix+"observe-spatial-anchor-events"
+                        codecs.append({"operation":native_entries["spatial_events"],"program":{
+                            **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                            "operation":"observe-spatial-events"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["spatial_events"],["requirements","timeline","geometry","certified"],
+                                ["complete","sequences","scope","contactLoadOrGraspProved","rasterVisibilityProved","empiricalAcceptance"])})
                         native_entries["spatial_render"]=prefix+"spatial-render"
                         codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
                             "collisionGeometryInput":"collisionGeometry","collisionPositionPolicy":{
@@ -565,7 +572,7 @@ class ExecutableNativeConstructor:
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),
                                 **({"gifPolicy":gif} if name=="gif" else {}))
-                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,
+                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,

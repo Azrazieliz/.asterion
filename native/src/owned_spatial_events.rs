@@ -1,0 +1,352 @@
+//! E04 event obligations on actual certified mechanical surface trajectories.
+//! A distance event is not a grasp, support exchange or load witness.
+use super::{bytes,clock_projection,interval::{evaluate,Range,State},pose_binding,real,size,Budget,Result,Value};
+use serde_json::json;
+use std::cmp::Ordering;
+use std::sync::atomic::AtomicBool;
+
+const PHASES:[&str;5]=["reach","hold","release","recover","rest"];
+type Curve = [[Range;3];4];
+const ZERO:Range=Range{low:0.,high:0.,defined:true};
+
+#[derive(Clone,Copy)]
+enum Axis{Static(Range),World(usize)}
+struct Anchor{axes:[[Axis;3];3],weights:[Range;3]}
+
+fn shape(value:&Value,keys:&[&str])->bool{
+    value.as_object().is_some_and(|v|v.len()==keys.len()&&keys.iter().all(|k|v.contains_key(*k)))
+}
+fn ratio(value:&Value)->Result<(u128,u128)>{
+    if !shape(value,&["numerator","denominator"]){return Err("E_CLOCK: exact spatial event rational shape".into());}
+    Ok((u128::from(value["numerator"].as_u64().ok_or("E_CLOCK: exact spatial event numerator")?),
+        u128::from(value["denominator"].as_u64().filter(|n|*n!=0).ok_or("E_CLOCK: exact spatial event denominator")?)))
+}
+fn cmp(a:(u128,u128),z:(u128,u128))->Ordering{(a.0*z.1).cmp(&(z.0*a.1))}
+fn boundary(times:&[Value],value:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let wanted=ratio(value)?;
+    let(mut low,mut high)=(0,times.len());
+    while low<high{
+        b.charge(32,c)?;
+        let mid=low+(high-low)/2;
+        match cmp(ratio(&times[mid])?,wanted){
+            Ordering::Less=>low=mid+1,Ordering::Greater=>high=mid,Ordering::Equal=>return Ok(mid),
+        }
+    }
+    Err("E_CLOCK: event boundary is not an actual retained solver clock".into())
+}
+fn anchor(value:&Value,geometry:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Anchor>{
+    if !shape(value,&["component","triangle","weights","denominator"])||
+        value["component"].as_str().is_none_or(str::is_empty)||!value["triangle"].is_u64(){
+        return Err("E_TYPE: typed spatial event surface anchor".into());
+    }
+    let raw=value["weights"].as_array().filter(|a|a.len()==3).ok_or("E_TYPE: three spatial event anchor weights")?;
+    let mut integers=[0u32;3];
+    for n in 0..3{integers[n]=u32::try_from(size(&raw[n])?)?;}
+    let denom=u32::try_from(size(&value["denominator"])?)?;
+    if denom==0||integers.iter().map(|n|u64::from(*n)).sum::<u64>()!=u64::from(denom){
+        return Err("E_TYPE: event anchor weights must partition unity exactly".into());
+    }
+    let mut face=None;
+    for row in geometry["triangles"].as_array().ok_or("E_BINDING: certified surface faces")?{
+        b.charge(32,c)?;
+        if row["source"]["component"]==value["component"]&&row["source"]["triangle"]==value["triangle"]{
+            if face.replace(row).is_some(){return Err("E_BINDING: ambiguous certified event face".into());}
+        }
+    }
+    let face=face.ok_or("E_BINDING: event face absent from actual certified surface")?;
+    let incidence=face["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual event triangle incidence")?;
+    let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: certified world vertices")?;
+    let bindings=geometry["sourceBindings"].as_array().ok_or("E_BINDING: certified mechanical bindings")?;
+    let unusable=|_|Err("E_UNSUPPORTED: this event observer requires direct world positions or stationary expressions".into());
+    let stationary=State{coordinate:&unusable,velocity:&unusable,time:None};
+    let mut axes=[[Axis::Static(ZERO);3];3];
+    for corner in 0..3{
+        if integers[corner]==0{continue;}
+        let vertex=vertices.get(size(&incidence[corner])?).ok_or("E_BINDING: event face corner absent")?;
+        if vertex["source"]["component"]!=value["component"]{return Err("E_BINDING: foreign event face corner".into());}
+        let terms=vertex["position"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: event world face expressions")?;
+        for (axis,term) in terms.iter().enumerate(){
+            axes[corner][axis]=if term["op"]=="coordinate"{
+                let index=size(&term["index"])?;
+                let bound=bindings.get(index).ok_or("E_BINDING: event coordinate absent")?;
+                if bound["kind"]!="component"||bound["id"]!=vertex["source"]["component"]||
+                    bound["vertex"]!=vertex["source"]["vertex"]||bound["axis"].as_u64()!=Some(axis as u64)||
+                    bound["frame"]!="world"||bound["unit"]!="m"{
+                    return Err("E_BINDING: event requires exact direct world coordinate of its own face".into());
+                }
+                Axis::World(index)
+            }else{
+                let live=b.live_bytes;
+                let actual=evaluate(term,&stationary,policy,b,c);
+                b.live_bytes=live;
+                let actual=actual?;
+                if !actual.defined{return Err("E_UNSUPPORTED: unresolved stationary event anchor".into());}
+                Axis::Static(actual)
+            };
+        }
+    }
+    Ok(Anchor{axes,weights:integers.map(|n|Range::exact(f64::from(n)).div(Range::exact(f64::from(denom))))})
+}
+
+fn coordinate(state:&Value,key:&str,index:usize)->Result<Range>{
+    let item=state[key].as_array().and_then(|v|v.get(index)).ok_or("E_BINDING: event anchor coordinate absent from retained state")?;
+    Ok(Range::exact(real(item)?))
+}
+fn controls(anchor:&Anchor,left:&Value,right:&Value,dt:f64,cubic:bool)->Result<Curve>{
+    let mut output=[[ZERO;3];4];
+    let third=Range::exact(1.).div(Range::exact(3.));
+    let dt_third=Range::exact(dt).mul(third);
+    for corner in 0..3{
+        for axis in 0..3{
+            let points=match anchor.axes[corner][axis]{
+                Axis::Static(value)=>[value;4],
+                Axis::World(index)=>{
+                    let a=coordinate(left,"coordinates",index)?;let z=coordinate(right,"coordinates",index)?;
+                    if cubic{
+                        [a,a.add(coordinate(left,"velocity",index)?.mul(dt_third)),
+                           z.sub(coordinate(right,"velocity",index)?.mul(dt_third)),z]
+                    }else{
+                        let increment=z.sub(a).mul(third);
+                        [a,a.add(increment),z.sub(increment),z]
+                    }
+                }
+            };
+            for i in 0..4{output[i][axis]=output[i][axis].add(points[i].mul(anchor.weights[corner]));}
+        }
+    }
+    Ok(output)
+}
+fn relative(a:Curve,z:Curve)->Curve{std::array::from_fn(|i|std::array::from_fn(|j|a[i][j].sub(z[i][j])))}
+fn norm2(point:[Range;3])->Range{point.into_iter().fold(ZERO,|sum,axis|sum.add(axis.square()))}
+fn hull(values:impl Iterator<Item=Range>)->Range{
+    let mut lower=f64::INFINITY;let mut upper=f64::NEG_INFINITY;
+    for value in values{
+        if !value.defined{return Range::interval(f64::NEG_INFINITY,f64::INFINITY);}
+        lower=lower.min(value.low);upper=upper.max(value.high);
+    }
+    Range::interval(lower,upper)
+}
+fn enclosure(curve:&Curve)->(Range,Range){
+    let axis_hulls:[Range;3]=std::array::from_fn(|axis|hull(curve.iter().map(|p|p[axis])));
+    let slope=(0..3).fold(ZERO,|acc,axis|{
+        let derivative=hull((0..3).map(|k|curve[k+1][axis].sub(curve[k][axis])));
+        // The omitted positive factors (2*3 and segment duration) cannot change sign.
+        acc.add(axis_hulls[axis].mul(derivative))
+    });
+    (norm2(axis_hulls),slope)
+}
+fn split(mut t:Curve)->(Curve,Curve){
+    let mut left=[[ZERO;3];4];let mut right=left;left[0]=t[0];right[3]=t[3];
+    let half=Range::exact(0.5);
+    for n in 1..4{
+        for i in 0..4-n{
+            for axis in 0..3{t[i][axis]=t[i][axis].mul(half).add(t[i+1][axis].mul(half));}
+        }
+        left[n]=t[0];right[3-n]=t[3-n];
+    }
+    (left,right)
+}
+#[derive(Clone,Copy)]
+enum Gate { Closing, Hold, Opening }
+struct Bounds{near:Range,far:Range,max_depth:u32,min_width:f64,max_nodes:usize}
+fn prove(curve:&Curve,gate:Gate,bounds:&Bounds,b:&mut Budget,c:&AtomicBool)->Result<(bool,usize)>{
+    let original=b.live_bytes;
+    b.reserve(bytes(bounds.max_depth as usize+2,std::mem::size_of::<(Curve,u32)>()+64)?)?;
+    let result=(||->Result<(bool,usize)>{
+        let mut stack=Vec::new();stack.try_reserve_exact(bounds.max_depth as usize+2)?;
+        stack.push((*curve,0u32));let mut used=0;
+        while let Some((cell,depth))=stack.pop(){
+            if used>=bounds.max_nodes{return Ok((false,used));}
+            b.charge(400,c)?;used+=1;
+            let (distance,slope)=enclosure(&cell);
+            if !distance.defined||!slope.defined{return Ok((false,used));}
+            let settled=match gate{
+                Gate::Hold=>distance.high<bounds.near.low,
+                // Both disjoint ends are allowed to settle; only the actual
+                // hysteresis band must be strictly monotone. Strict endpoint
+                // brackets then prove one traversal of the band in this window.
+                Gate::Closing=>distance.high<bounds.near.low||distance.low>bounds.far.high||slope.high<0.,
+                Gate::Opening=>distance.high<bounds.near.low||distance.low>bounds.far.high||slope.low>0.,
+            };
+            if settled{continue;}
+            if matches!(gate,Gate::Hold)&&distance.low>=bounds.near.high{return Ok((false,used));}
+            if depth>=bounds.max_depth||2f64.powi(-(depth as i32))<=bounds.min_width{return Ok((false,used));}
+            let (a,z)=split(cell);stack.push((z,depth+1));stack.push((a,depth+1));
+        }
+        Ok((true,used))
+    })();
+    b.live_bytes=original;result
+}
+
+fn threshold(near:&Value,far:&Value,max_depth:u32,min_width:f64,max_nodes:usize)->Result<Bounds>{
+    let (near,far)=(real(near)?,real(far)?);
+    if !(near>0.&&far>near){return Err("E_RANGE: spatial event far/near thresholds in metres".into());}
+    let (near,far)=(Range::exact(near).square(),Range::exact(far).square());
+    if !near.defined||near.low<=0.||!far.defined||near.high>=far.low{
+        return Err("E_RANGE: numerically indistinguishable spatial event thresholds".into());
+    }
+    Ok(Bounds{near,far,max_depth,min_width,max_nodes})
+}
+fn distance_json(value:Range)->Value{if value.defined{json!([value.low,value.high])}else{Value::Null}}
+pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;
+    let requests=inputs["requirements"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: one or more typed spatial event sequences")?;
+    let timeline=&inputs["timeline"];let geometry=&inputs["geometry"];let track=&timeline["coordinatePath"];
+    if geometry["schema"]!="asterion.mechanical-collision-geometry/1"||geometry["frame"]!="world"||geometry["positionUnit"]!="m"{
+        return Err("E_BINDING: exact metre-based mechanical event surface authority".into());
+    }
+    let times=timeline["times"].as_array().filter(|v|v.len()>=2).ok_or("E_CLOCK: retained spatial event timeline")?;
+    // This private operation receives actual computed frames from the E04
+    // producer. Reuse the independent trajectory/geometry observer to reject
+    // unrelated continuous proofs before reading the event anchors.
+    let live=b.live_bytes;
+    let proof=pose_binding::verify_continuous_binding(timeline,&inputs["certified"],geometry,b,c);
+    b.live_bytes=live;
+    drop(proof?);
+    let states=track["states"].as_array().ok_or("E_BINDING: spatial event states")?;
+    let cubic=track["interpolation"]=="cubic-hermite";
+    let p=&program["continuous"];
+    let depth=u32::try_from(size(&p["maximumDepth"])?.min(52))?;
+    let minimum=real(&p["minimumParameterWidth"])?;
+    let nodes=size(&p["maximumIntervals"])?;
+    if !(minimum>0.&&minimum<=1.)||nodes==0{return Err("E_RANGE: event continuous proof policy".into());}
+    b.reserve(bytes(requests.len(),16_384)?)?;
+    let mut results=Vec::new();results.try_reserve_exact(requests.len())?;
+    for (index,request) in requests.iter().enumerate(){
+        if !shape(request,&["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"])||
+            request["schema"]!="asterion.spatial-anchor-events/1"||request["id"].as_str().is_none_or(str::is_empty)
+            ||!shape(&request["targetDistance"],&["nearMetres","farMetres"])
+            ||!shape(&request["recoveryDistance"],&["nearMetres","farMetres"]){
+            return Err("E_TYPE: typed spatial reach/hold/release/recover/rest obligations".into());
+        }
+        for previous in &requests[..index]{
+            let key=request["id"].as_str().ok_or("E_TYPE: spatial event sequence identifier")?;
+            b.charge(u64::try_from(key.len())?.saturating_add(16),c)?;
+            if previous["id"]==request["id"]{return Err("E_BINDING: duplicate spatial event sequence identifier".into());}
+        }
+        let same_face=|a:&Value,z:&Value|a["component"]==z["component"]&&a["triangle"]==z["triangle"];
+        for (a,z) in [("actor","target"),("actor","recoveryAnchor"),("target","recoveryAnchor")]{
+            if same_face(&request[a],&request[z]){return Err("E_BINDING: spatial event anchor faces must be distinct".into());}
+        }
+        let actor=anchor(&request["actor"],geometry,program,b,c)?;
+        let target=anchor(&request["target"],geometry,program,b,c)?;
+        let recovery=anchor(&request["recoveryAnchor"],geometry,program,b,c)?;
+        let distance=|key:&str|threshold(&request[key]["nearMetres"],&request[key]["farMetres"],depth,minimum,nodes);
+        let target_band=distance("targetDistance")?;let recovery_band=distance("recoveryDistance")?;
+        let windows=request["windows"].as_array().filter(|w|w.len()==PHASES.len()).ok_or("E_CLOCK: exact ordered event windows")?;
+        let mut previous_end=None;
+        let mut observed=Vec::with_capacity(PHASES.len());
+        let mut complete=true;
+        for (order,window) in windows.iter().enumerate(){
+            if !shape(window,&["kind","start","end"])||window["kind"]!=PHASES[order]{
+                return Err("E_CLOCK: explicit reach, hold, release, recover and rest order required".into());
+            }
+            let start=boundary(times,&window["start"],b,c)?;let end=boundary(times,&window["end"],b,c)?;
+            if start>=end||previous_end.is_some_and(|n|n!=start){
+                return Err("E_CLOCK: event windows must be contiguous, nonempty retained exact intervals".into());
+            }
+            previous_end=Some(end);
+            let (other,band)=if order<3{(&target,&target_band)}else{(&recovery,&recovery_band)};
+            let gate=match order{0|3=>Gate::Closing,2=>Gate::Opening,_=>Gate::Hold};
+            let mut first=ZERO;let mut last=ZERO;let mut covered=true;let mut cells=0usize;
+            for step in start..end{
+                b.charge(512,c)?;
+                let (_,dt)=clock_projection(&times[step],&times[step+1])?;
+                let curve=relative(controls(&actor,&states[step],&states[step+1],dt,cubic)?,
+                    controls(other,&states[step],&states[step+1],dt,cubic)?);
+                if step==start{first=norm2(curve[0]);}last=norm2(curve[3]);
+                let (proved,visited)=prove(&curve,gate,band,b,c)?;
+                cells=cells.checked_add(visited).ok_or("E_LIMIT: actual spatial event subdivision count")?;
+                covered&=proved;
+            }
+            let boundaries=first.defined&&last.defined&&match gate{
+                Gate::Closing=>first.low>band.far.high&&last.high<band.near.low,
+                Gate::Opening=>first.high<band.near.low&&last.low>band.far.high,
+                Gate::Hold=>first.high<band.near.low&&last.high<band.near.low,
+            };
+            complete&=covered&&boundaries;
+            observed.push(json!({"kind":PHASES[order],"clock":{"start":&times[start],"end":&times[end],"units":"s"},
+                "startDistanceSquaredMetres":distance_json(first),"endDistanceSquaredMetres":distance_json(last),
+                "endpointBracketsProved":boundaries,"continuousEventPredicateProved":covered,
+                "solverIntervals":end-start,"visitedSubcells":cells,"state":if covered&&boundaries{"proved"}else{"unresolved"}}));
+        }
+        let id=request["id"].as_str().ok_or("E_TYPE: spatial event sequence identifier")?;
+        b.reserve(u64::try_from(id.len())?.saturating_mul(2))?;
+        results.push(json!({"id":id,"complete":complete,"observed":observed}));
+    }
+    Ok(json!({"complete":results.iter().all(|r|r["complete"]==true),"sequences":results,
+        "scope":"certified-world-face-anchor-distance-band-traversal-and-hold",
+        "contactLoadOrGraspProved":false,"rasterVisibilityProved":false,"empiricalAcceptance":"pending"}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn time(index:usize)->Value{json!({"numerator":index,"denominator":1})}
+    fn input(hold_departure:f64)->Value{
+        let coordinates=[3.,0.2,0.2,4.,8.,8.];
+        let speeds=[0.,hold_departure,0.,0.,0.,0.];
+        let bindings=json!([{"kind":"component","id":"actor","vertex":0,"axis":0,"frame":"world","unit":"m"}]);
+        let vertices=["actor","target","rest"].into_iter().zip([json!({"op":"coordinate","index":0}),json!(0.),json!(8.)])
+            .enumerate().flat_map(|(id,(name,x))|(0..3).map(move |vertex|json!({
+                "source":{"component":name,"vertex":vertex},"position":[&x,if vertex==1{1.}else{0.},if vertex==2{1.}else{0.}],
+                "fixtureOrdinal":id,
+            }))).collect::<Vec<_>>();
+        let triangles=["actor","target","rest"].into_iter().enumerate().map(|(i,name)|
+            json!({"source":{"component":name,"triangle":0},"vertices":[i*3,i*3+1,i*3+2]})).collect::<Vec<_>>();
+        let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+            "sourceBindings":bindings,"vertices":vertices,"triangles":triangles});
+        let states=coordinates.into_iter().zip(speeds).map(|(q,v)|json!({"coordinates":[q],"velocity":[v]})).collect::<Vec<_>>();
+        let clock=|i|json!({"start":time(i),"end":time(i+1),"units":"s"});
+        let segments=(0..5).map(|i|json!({"startTime":i as f64,"dt":1.,"sourceClock":clock(i)})).collect::<Vec<_>>();
+        let timeline=json!({"times":(0..6).map(time).collect::<Vec<_>>(),"duration":time(5),
+            "coordinatePath":{"schema":"asterion.mechanical-coordinate-trajectory/1","bindings":bindings,"interpolation":"cubic-hermite",
+            "states":states,"segments":segments}});
+        let certified=(0..5).map(|i|json!({"continuousVerification":{"schema":"asterion.mechanical-continuous-verification/1",
+            "coverageComplete":true,"state":"proved",
+            "geometry":{"schema":"asterion.mechanical-collision-verification/1","coverageComplete":true,"state":"proved","geometry":geometry},
+            "path":{"kind":"cubic-hermite-coordinate","parameter":[0.,1.],"startTime":i as f64,"dt":1.,"sourceClock":clock(i),
+                "startCoordinates":[coordinates[i]],"endCoordinates":[coordinates[i+1]],"startVelocity":[speeds[i]],"endVelocity":[speeds[i+1]]}}})).collect::<Vec<_>>();
+        let anchor=|name|json!({"component":name,"triangle":0,"weights":[1,0,0],"denominator":1});
+        let windows=PHASES.iter().enumerate().map(|(i,name)|json!({"kind":name,"start":time(i),"end":time(i+1)})).collect::<Vec<_>>();
+        json!({"requirements":[{"schema":"asterion.spatial-anchor-events/1","id":"exact-relative-event","actor":anchor("actor"),"target":anchor("target"),
+            "recoveryAnchor":anchor("rest"),"targetDistance":{"nearMetres":0.5,"farMetres":2.},
+            "recoveryDistance":{"nearMetres":0.5,"farMetres":2.},"windows":windows}],"timeline":timeline,"geometry":geometry,"certified":certified})
+    }
+    fn check(request:&Value)->Result<Value>{
+        observe(&json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12,
+            "continuous":{"maximumIntervals":2048,"maximumDepth":16,"minimumParameterWidth":0.00001}}),
+            request,&mut Budget::new(1<<24,1<<25),&AtomicBool::new(false))
+    }
+    #[test]
+    fn exact_target_and_recovery_with_distinct_clock_windows_are_observed(){
+        let mut actual=input(0.);
+        actual["requirements"][0]["windows"][1]["start"]=json!({"numerator":2,"denominator":2});
+        let report=check(&actual).unwrap();
+        assert_eq!(report["complete"],true);
+        assert_eq!(report["sequences"][0]["observed"][1]["clock"]["start"],time(1));
+        assert_eq!(report["contactLoadOrGraspProved"],false);
+    }
+    #[test]
+    fn same_endpoint_keys_do_not_hide_an_interior_departure_from_the_target(){
+        let result=check(&input(8.)).unwrap();
+        assert_eq!(result["complete"],false);
+        assert_eq!(result["sequences"][0]["observed"][1]["endpointBracketsProved"],true);
+        assert_eq!(result["sequences"][0]["observed"][1]["continuousEventPredicateProved"],false);
+    }
+    #[test]
+    fn wrong_target_clock_order_and_unrelated_trajectory_fail_closed(){
+        let mut bad=input(0.);
+        bad["requirements"][0]["target"]["triangle"]=json!(9);
+        assert!(check(&bad).is_err());
+        let mut bad=input(0.);
+        bad["requirements"][0]["windows"][2]["kind"]=json!("recover");
+        assert!(check(&bad).is_err());
+        let mut bad=input(0.);
+        bad["requirements"][0]["windows"][1]["start"]=json!({"numerator":3,"denominator":2});
+        assert!(check(&bad).is_err());
+        let mut bad=input(0.);
+        bad["timeline"]["coordinatePath"]["states"][3]["velocity"]=json!([19.]);
+        assert!(check(&bad).is_err());
+    }
+}

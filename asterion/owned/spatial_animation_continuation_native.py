@@ -64,13 +64,17 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                 Q("le",G(V("delay"),"/denominator"),clock_max)))),
             V("delay"),"actual-long-spatial-exact-frame-clock")),
         ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])))),
+        ("events",Call("spatial.events.observe",G(V("prepared"),"/eventRequirements",C(None)),V("animated"),V("solved"))),
     ],R(schema=C("asterion.spatial-render-state/1"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
         solved=V("solved"),observations=G(V("prepared"),"/observations"),view=G(V("prepared"),"/view"),
         verifiedEdit=G(V("prepared"),"/verifiedEdit"),correctionSearch=G(V("prepared"),"/correctionSearch",C([])),frameCount=V("count"),
+        spatialEvents=V("events"),failed=T(Call("spatial.events.complete",V("events")),C(None),
+            R(state=C("spatial-event-obligations-unresolved"),spatialEvents=V("events"))),
         delay=V("exactClock"),frames=C([]))))
     define("native-setup",["captured"],_request(setup,V("captured")))
     base=V("setup")
-    setup_fields=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit"))
+    setup_fields=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit"),
+        eventRequirements=G(base,"/eventRequirements",C(None)))
     solve_schema=C("asterion.spatial-solve-state/2")
     cycle_schema=C("asterion.spatial-cycle-state/1")
     render_schema=C("asterion.spatial-render-state/1")
@@ -156,7 +160,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("edit",T(Q("eq",G(V("setup"),"/prior"),C(None)),C(None),
             Call("spatial.edit.verify",G(V("setup"),"/edit"),G(V("setup"),"/prior"),V("solved"),V("motion"),G(V("setup"),"/observations"),V("view")))),
     ],R(scene=G(V("setup"),"/scene"),observations=G(V("setup"),"/observations"),motion=V("motion"),solved=V("solved"),
-        view=V("view"),verifiedEdit=V("edit"),converged=C(True))))
+        view=V("view"),verifiedEdit=V("edit"),eventRequirements=G(V("setup"),"/eventRequirements",C(None)),converged=C(True))))
     def shared_solution(initial,frames,definitions,solution):
         return R(initial=initial,frames=frames,definitions=definitions,solution=solution,
             collisionGeometry=G(state,"/planned/collisionGeometry"),receiverState=G(state,"/planned/receiverState"),timeUnit=C("s"),
@@ -223,6 +227,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
     construction=R(scene=G(state,"/animated"),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
+        spatialEvents=G(state,"/spatialEvents",C(None)),
         correctionSearch=G(state,"/correctionSearch",C([])),
         conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),
         spatialRevision=R(schema=C("asterion.spatial-animation-native-state/1"),producer=C(operation),restScene=G(state,"/scene"),
@@ -288,7 +293,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("next_periodic",Q("eq",G(next_state,"/schema"),cycle_schema)),
         ("next_generated",Q("eq",G(next_state,"/schema"),proposal_schema)),
         ("result",T(V("complete"),call("finish",state,V("captured")),
-            R(state=T(Q("eq",V("failure"),C(None)),C("spatial-animation-in-progress"),C("mechanical-frontier-unresolved")),
+            R(state=T(Q("eq",V("failure"),C(None)),C("spatial-animation-in-progress"),
+                    G(V("failure"),"/state",C("mechanical-frontier-unresolved"))),
                 mechanicalFailure=V("failure"),objects=C([]),outputs=C([]),
                 artifacts=T(Q("eq",G(V("step"),"/artifact"),C(None)),prior_artifacts,Concat(prior_artifacts,List(G(V("step"),"/artifact")))),
                 completedFrames=T(Q("eq",G(next_state,"/schema"),render_schema),Len(G(next_state,"/frames")),C(0)),

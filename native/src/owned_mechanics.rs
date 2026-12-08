@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_observation.rs"]mod observation;
 #[path="owned_mechanics_pose_binding.rs"]pub(crate) mod pose_binding;
 #[path="owned_mechanics_joints.rs"]mod joints;
+#[path="owned_spatial_events.rs"]mod spatial_events;
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;
     if value.as_i64().is_some_and(|i|number as i128!=i as i128)||value.as_u64().is_some_and(|i|number as i128!=i as i128){return Err("E_NUMERIC: mechanical integer is not exactly representable in binary64".into());}Ok(number)}
@@ -47,6 +48,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
         Some("constrained-step")=>integration::step(program,inputs,budget,cancel),
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
+        Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),
         Some("observe-path")=>{
             let count=inputs["previous"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual retained observation path extent")?.len();
             let previous=vector(&inputs["previous"]["coordinates"],count,budget)?;let previous_velocity=vector(&inputs["previous"]["velocity"],count,budget)?;

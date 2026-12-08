@@ -1206,6 +1206,15 @@ continuation. No other branch is merged or changed.
   meeting the unchanged feature, skin and material obligations. Fixture
   source includes wrong expected topology and was not executed.
 
+- E04 now independently certifies declared spatial reach, hold,
+  release, recovery and rest events against exact rational windows and
+  actual retained collision-face anchors. Both finite and staged
+  generated/authored paths block rendering when continuous geometric
+  evidence is unresolved, and later scoped corrections preserve and
+  re-observe signed event requirements. This covers relative bound
+  anchor distance, not arbitrary event discovery, grasp forces or
+  appearance. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
