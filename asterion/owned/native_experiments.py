@@ -70,6 +70,58 @@ def exact_pointer(value, pointer):
     return current
 
 
+def artifact_set_contains(policy, identity):
+    prefix = policy["prefix"] + "-"
+    if not identity.startswith(prefix):
+        return False
+    suffix = identity[len(prefix):]
+    return suffix.isascii() and suffix.isdecimal() and (suffix == "0" or not suffix.startswith("0"))
+
+
+def artifact_selections(step, result, budget):
+    """Select all actual conventional members of a bounded retained result.
+
+    Native high-resolution studies include internal tile resources. PNG
+    membership is selected from the actual returned resource handles, not
+    assumed from a fixed artifact index or a candidate filename.
+    """
+    for export in step.get("artifacts", ()):
+        budget.charge(work=1)
+        if not isinstance(export, dict) or set(export) != {"id", "pointer"}:
+            fail("invalid_artifact", "An individual artifact requires an exact observed handle selector")
+        yield export["id"], exact_pointer(result, export["pointer"]), None
+    for policy in step.get("artifactSets", ()):
+        if (not isinstance(policy, dict) or set(policy) != {"prefix", "pointer", "mediaType", "minimumCount", "maximumCount"}
+                or not isinstance(policy["prefix"], str) or not policy["prefix"]
+                or not isinstance(policy["mediaType"], str) or not policy["mediaType"]
+                or type(policy["minimumCount"]) is not int or type(policy["maximumCount"]) is not int
+                or not 1 <= policy["minimumCount"] <= policy["maximumCount"] <= 4096):
+            fail("invalid_artifact", "A retained collection needs its independently frozen media and extent")
+        rows = exact_pointer(result, policy["pointer"])
+        if not isinstance(rows, list):
+            fail("invalid_artifact", "Actual retained resource collection is not a list")
+        count = 0
+        resources = set()
+        with MemoryOwner(budget) as owner:
+            for handle in rows:
+                budget.charge(work=1)
+                if not isinstance(handle, dict) or not isinstance(handle.get("mime"), str):
+                    fail("invalid_artifact", "Actual retained collection contains an invalid resource descriptor")
+                if handle["mime"] != policy["mediaType"]:
+                    continue
+                resource = handle.get("resource")
+                if not isinstance(resource, str) or resource in resources:
+                    fail("invalid_artifact", "Actual conventional collection repeats or lacks a resource identity")
+                resources.add(resource)
+                owner.claim(resources)
+                if count >= policy["maximumCount"]:
+                    fail("incompatible_output", "Actual retained collection exceeds its frozen membership limit")
+                yield policy["prefix"] + "-" + str(count), handle, policy["mediaType"]
+                count += 1
+            if count < policy["minimumCount"]:
+                fail("incompatible_output", "Actual retained collection omits required conventional outputs")
+
+
 def resolve_observed(value, observations, budget, depth=0):
     """References select actual preceding results; literals remain literals."""
     budget.charge(work=1)
@@ -570,7 +622,7 @@ class NativeExperimentSession:
                 or request.get("operation") != "start" or start.get("kind", "request") != "request"
                 or complete.get("kind") != "completeDerivativeTask" or complete.get("file", self.primary) != role
                 or complete.get("task") != {"observedStep": start["id"], "pointer": "/task/id"}
-                or start.get("artifacts") or start.get("expectedError") is not None
+                or start.get("artifacts") or start.get("artifactSets") or start.get("expectedError") is not None
                 or complete.get("expectedError") is not None or role not in self.files):
             fail("invalid_experiment", "Recoverable visual trial must complete its exact final signed task")
         # No canonical mutation or unrelated creative action can be skipped
@@ -641,7 +693,7 @@ class NativeExperimentSession:
         completed artifact. Recovery and resume remain explicit trial steps.
         """
         allowed = {"id", "kind", "file", "task", "maximumStages", "runBinding",
-                   "resultBinding", "runBudget", "resultBudget", "artifacts"}
+                   "resultBinding", "runBudget", "resultBudget", "artifacts", "artifactSets"}
         if set(step) - allowed:
             fail("invalid_experiment", "A completed-action trial cannot alter its captured request or authority")
         reference = step.get("task")
@@ -752,6 +804,8 @@ class NativeExperimentSession:
                 continue
             matching = [step.get("file", self.primary) for step in steps
                         for export in step.get("artifacts", ()) if export["id"] == artifact.identity]
+            matching.extend(step.get("file", self.primary) for step in steps
+                            for group in step.get("artifactSets", ()) if artifact_set_contains(group, artifact.identity))
             if len(matching) != 1:
                 fail("invalid_artifact", "Observed producer-resource source is ambiguous")
             readers[artifact.identity] = ActualArtifacts(sessions={
@@ -932,14 +986,15 @@ class NativeExperimentSession:
                 owner.claim(receipts)
                 # Conventional outputs are selected explicitly from actual
                 # returned handles. A candidate filename never grants a path.
-                for export in step.get("artifacts", ()):
-                    handle = exact_pointer(result, export["pointer"])
-                    identity = export["id"]
-                    if identity in artifacts or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str):
+                for identity, handle, expected_mime in artifact_selections(step, result, self.budget):
+                    if (not isinstance(identity, str) or not identity or identity in artifacts
+                            or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str)):
                         fail("invalid_artifact", "Trial export must select a unique actual native resource handle")
                     namespace = handle.get("namespace", handle.get("package", self.files[role].namespace))
                     revision = handle.get("revision", self.revisions[role])
                     info = MeteredExperimentResources(self, role, deadline).resource_info(handle["resource"], revision, handle=handle)
+                    if expected_mime is not None and info["mime"] != expected_mime:
+                        fail("stale_receipt", "Actual conventional collection member has a different authenticated media type")
                     artifact = Artifact(identity, info["mime"], info["sha256"], info["size"], namespace, revision,
                         resource=handle["resource"], grant={key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView") if key in handle})
                     artifacts[identity] = artifact
