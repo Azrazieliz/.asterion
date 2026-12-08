@@ -442,8 +442,10 @@ continuation. No other branch is merged or changed.
   are unchanged. Points and derivatives are exact outside selected regions and
   at both cuts; untouched native pixels are compared, never spliced after
   Motion verification. The physical-force path does not admit these targets,
-  and long-window, learned target nomination and repeat edits using inherited
-  prior kinematic targets remain open. Deferred scope-regression source added.
+  and long-window and learned target nomination remain open. Subsequent
+  corrections read the same pinned revision once, preserve its prior targets
+  and replace only exact native point/frame keys. Added deferred source for
+  continuation and scope regressions.
 
 ## Open entry points
 

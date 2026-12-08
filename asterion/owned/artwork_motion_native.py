@@ -217,8 +217,9 @@ def artwork_functions(namespace, plan, entries):
     return functions
 
 
-def prepare_artwork(namespace, plan, entries, inputs):
+def prepare_artwork(namespace, plan, entries, inputs, prior_controls=None):
     """Expression wired before temporal inference in ordinary E04 production."""
+    prior_controls = C([]) if prior_controls is None else prior_controls
     native_count = plan["context_shape"][1] + plan["construction_profile"]["nodes"]
     source_count = plan["artwork_context_count"]
     width = plan["context_width"]
@@ -243,16 +244,16 @@ def prepare_artwork(namespace, plan, entries, inputs):
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
         ("solved", T(V("physical"),
-            Require(Q("eq", Len(V("controls")), C(0)),
+            Require(Both(Q("eq", Len(V("controls")), C(0)),Q("eq",Len(prior_controls),C(0))),
                 Call("artwork.dynamic-solve", V("artwork"), V("sampled"), V("receiver")),
                 "localized-kinematic-constraints-cannot-bypass-source-owned-dynamics"),
-            Call("artwork.solve-with-targets", V("artwork"), V("sampled"), V("controls"), V("edit")))),
+            Call("artwork.solve-with-targets", V("artwork"), V("sampled"), V("controls"), V("edit"), prior_controls))),
         ("completionContext", Call("construction.context", R(nativeConstruction=G(inputs, "/nativeConstruction", C(None)),
             artwork=V("artwork"), sampledMotionFields=G(V("sampled"), "/fields"), solvedPlanarTrajectory=V("solved")),
             G(V("original_encoded"), "/context"), G(V("original_encoded"), "/mask")))],
         R(artwork=V("artwork"), receiver=V("receiver"), sources=V("sources"), sampled=V("sampled"), solved=V("solved"),
             context=G(V("completionContext"), "/context"), mask=G(V("completionContext"), "/mask"),
-            nativeState=G(V("completionContext"), "/retained"),
+            nativeState=G(V("completionContext"), "/retained"),kinematicControls=G(V("solved"),"/kinematicControls",C([])),
             sourceAuthorityUnchanged=C(True), receiverTrainingRequired=C(False)))
 
 
@@ -431,19 +432,26 @@ def _coupled_functions(functions, define, call, policy):
         ("targets",Map(V("controls"), target, "target"))],
         Require(Q("eq",Len({"op":"unique","value":Map(V("targets"),R(frame=G(V("item"),"/frame"),point=G(V("item"),"/globalPoint")))}),
             Len(V("targets"))),V("targets"),"one-owner-goal-per-native-point-and-sample"))))
-    define("solve", ["artwork", "sampled"], call("solve-with-targets", V("artwork"), V("sampled"), C([]), C(None)))
-    define("solve-with-targets", ["artwork", "sampled", "controls", "edit"], L([
+    target_key = lambda value: R(frame=G(value,"/frame"),point=G(value,"/globalPoint"))
+    define("merge-targets", ["prior", "updates"], L([
+        ("keys",Map(V("updates"),target_key(V("item"))))],
+        Concat(Filter(V("prior"),Q("eq",Q("in",target_key(V("item")),V("keys")),C(False))),V("updates"))))
+    define("solve", ["artwork", "sampled"], call("solve-with-targets", V("artwork"), V("sampled"), C([]), C(None), C([])))
+    define("solve-with-targets", ["artwork", "sampled", "controls", "edit", "priorControls"], L([
         ("physical", Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
             Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))),
         ("physicalScope", Require(Q("eq", Len(V("physical")), C(0)), C(True), "state-dependent-artwork-fields-require-the-actual-coupled-mechanical-path")),
-        ("targets", call("admit-targets", V("artwork"), V("sampled"), V("controls"), V("edit"))),
+        ("newTargets", call("admit-targets", V("artwork"), V("sampled"), V("controls"), V("edit"))),
+        ("priorTargets",call("admit-targets", V("artwork"), V("sampled"), V("priorControls"),
+            R(firstFrame=C(0),lastFrameExclusive=G(V("sampled"),"/frameCount")))),
+        ("targets",call("merge-targets",V("priorTargets"),V("newTargets"))),
         ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame-with-targets", V("artwork"), G(V("sampled"), "/fields"),
             V("sampleIndex"), V("targets")), "sampleIndex")),
         ("continuous", call("continuous-contacts", V("frames"), G(V("sampled"), "/times"))),
         ("first", At(V("frames"), C(0))), ("last", At(V("frames"), Z("sub", Len(V("frames")), C(1)))),
         ("positionError", norm(Call("style.sub", G(V("first"), "/coordinates"), G(V("last"), "/coordinates")))),
         ("velocityError", norm(Call("style.sub", G(V("first"), "/velocity"), G(V("last"), "/velocity"))))],
-        R(frames=V("frames"), positionSeam=V("positionError"), velocitySeam=V("velocityError"),
+        R(frames=V("frames"), kinematicControls=V("targets"), positionSeam=V("positionError"), velocitySeam=V("velocityError"),
             converged=Both(_all(V("frames"), G(V("item"), "/converged")), G(V("continuous"), "/passed"), Q("le", V("positionError"), C(policy["seamTolerance"])),
                 Q("le", V("velocityError"), C(policy["seamTolerance"]))),
             sourceClock=G(V("sampled"), "/times"), endpointIsObservation=C(True), continuousContacts=V("continuous"),

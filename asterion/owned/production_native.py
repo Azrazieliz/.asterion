@@ -348,7 +348,9 @@ def visual_program(profile, namespace, plan, operations):
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
         *([("original_encoded", var("encoded")),
-           ("time_edit", get(inputs,"/nativeAnimationCorrection",None))] if profile == "E04" else []),
+           ("time_edit", get(inputs,"/nativeAnimationCorrection",None)),
+           ("prior_animation",branch(compare("eq",var("time_edit"),const(None)),const(None),call("animation.source-state",var("time_edit"))))]
+          if profile == "E04" else []),
         *condition_bindings(inputs),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
@@ -362,7 +364,7 @@ def visual_program(profile, namespace, plan, operations):
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
         ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
         *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
-                prepare_artwork(namespace, plan, entries, inputs), const(None))),
+                prepare_artwork(namespace, plan, entries, inputs,get(var("prior_animation"),"/kinematicControls",[])), const(None))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
            ("mask", branch(compare("eq", var("artwork_motion"), const(None)), var("mask"), get(var("artwork_motion"), "/mask")))] if profile == "E04" else []),
         ("flow_inputs", record(state=var("initial"), native=var("context"), native_mask=var("mask"),
@@ -409,7 +411,7 @@ def visual_program(profile, namespace, plan, operations):
             ("time_correction", branch(compare("eq",var("time_edit"),const(None)),
                 record(media=var("media"),scope=const(None),editable=var("current_editable")),
                 call("animation.correct",var("media"),var("durations"),var("time_edit"),var("current_editable"),
-                    get(inputs,"/nativeProtection",None),var("motion_signature"),var("motion_boundary")))),
+                    get(inputs,"/nativeProtection",None),var("motion_signature"),var("motion_boundary"),var("prior_animation")))),
             ("media", get(var("time_correction"),"/media")),
         ])
         same_frame = lambda side: map_(get(var("artwork_render"),"/inspection/"+side+"/pixels"),
@@ -444,6 +446,7 @@ def visual_program(profile, namespace, plan, operations):
             animationSourceState=record(schema=const("asterion.native-animation-state/1"), operation=const(plan["operation"]),
                 media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
                 motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),
+                kinematicControls=get(var("artwork_motion"),"/kinematicControls",[]),
                 editable=get(var("time_correction"),"/editable"),
                 correction=get(var("time_correction"),"/scope")),
             exportFormat=get(var("encoded_output"), "/format"), conventionalEncoding=get(var("encoded_output"), "/metadata", None)))

@@ -129,6 +129,15 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertTrue(result["inspection"]["pixels"][0]["inferred"])
 
 
+    def test_subsequent_correction_replaces_only_the_same_native_point_and_clock(self):
+        old = [{"frame": 2, "globalPoint": 0, "position": [1., 0.]},
+               {"frame": 3, "globalPoint": 0, "position": [2., 0.]},
+               {"frame": 2, "globalPoint": 1, "position": [0., 4.]}]
+        updated = {"frame": 2, "globalPoint": 0, "position": [3., 0.]}
+        result = self.evaluate("artwork.merge-targets", {"prior": old, "updates": [updated]})
+        self.assertEqual(result, [old[1], old[2], updated])
+        self.assertEqual(self.evaluate("artwork.merge-targets", {"prior": old, "updates": []}), old)
+
     def test_native_kinematic_cut_locks_adjacent_derivatives_and_nonselected_regions(self):
         from asterion.owned.animation_correction_native import animation_correction_functions
         functions = animation_correction_functions("authored-regression", {"operation": "produce/planar"})

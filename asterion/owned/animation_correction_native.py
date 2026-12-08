@@ -39,7 +39,7 @@ def animation_correction_functions(namespace, plan):
     # An explicit correction can only make the old protected scope narrower.
     # No write to the source object is needed; query uses the exact admitted
     # source namespace/revision/lease and the canonical pointer for this type.
-    parsed = bind([
+    read = bind([
         ("schema", require(compare("eq", get(edit, "/schema"), const("asterion.animation-correction/1")), const(True),
             "typed-native-animation-correction")),
         ("handle", get(edit, "/source")),
@@ -47,9 +47,11 @@ def animation_correction_functions(namespace, plan):
             compare("ne", get(handle, "/revision"), const("self"))), const(True), "exact-producing-namespace-and-revision")),
         ("query", {"op": "native.query", "request": scoped_request(handle, operation=const("get"), kind=const("objects"),
             id=get(handle, "/object"), pointer=const("/payload/animationSourceState"))}),
-        ("prior", get(at(require(and_(get(var("query"), "/complete"),
-            compare("eq", length(get(var("query"), "/records")), const(1))), get(var("query"), "/records"),
-            "complete-pinned-animation-state"), const(0)), "/value")),
+    ],get(at(require(and_(get(var("query"), "/complete"),
+        compare("eq", length(get(var("query"), "/records")), const(1))), get(var("query"), "/records"),
+        "complete-pinned-animation-state"), const(0)), "/value"))
+    parsed = bind([
+        ("handle",get(edit,"/source")),
         ("extent", require(and_(
             compare("eq", get(prior, "/schema"), const("asterion.native-animation-state/1")),
             compare("eq", get(prior, "/operation"), const(plan["operation"])),
@@ -72,5 +74,6 @@ def animation_correction_functions(namespace, plan):
         computedProposalScope=const("full-model-window"), kinematicTargets=var("targets"), motionBound=compare("ne",var("motion"),const(None)),
         boundaryQuality=const("not-empirically-qualified")),
         editable=get(var("spliced"),"/editable")))
-    return {"animation.correct": function(["proposed", "durations", "edit", "currentEditable", "protection", "motion", "boundary"], parsed),
+    return {"animation.correct": function(["proposed", "durations", "edit", "currentEditable", "protection", "motion", "boundary", "prior"], parsed),
+        "animation.source-state": function(["edit"],read),
         "animation.check-kinematic": function(["boundary","old","edit"],boundary_check)}
