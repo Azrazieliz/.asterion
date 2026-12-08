@@ -105,20 +105,65 @@ pub(super) fn original_inventory(native:&Value,b:&mut Budget<'_>)->Result<Value>
     let mut rows=Vec::new();
     let candidate=native.pointer("/candidate/native").filter(|v|meaningful(v)).ok_or("E_EVIDENCE: original native construction is absent")?;
     inventory_walk(candidate,"/candidate/native","construction",false,&mut rows,b,0)?;
-    // The E03 producer retains actual editable native geometry separately
-    // from the Methodology design and its conventional GLB representation.
-    // Other producer bookkeeping, seed and latent state are retained in the
-    // full source envelope, not mistaken for intrinsic Character knowledge.
+    // These are actual retained native-result fields emitted by the owned
+    // WP03/WP04 production contracts, not inferred from raster resemblance.
+    // In particular, do not discard an analytic drawing, radiometric scene
+    // construction, or voice identity simply because the K02 design itself
+    // has no corresponding field. The independent selector decides which
+    // Character operation proves preservation; producer internals and
+    // scene-specific realization context remain separately retained.
     let objects=native.pointer("/realization/result/objects").and_then(Value::as_array).ok_or("E_EVIDENCE: actual original realization objects")?;
     for (index,row) in objects.iter().enumerate(){
         b.branch()?;
-        if row["type"]=="owned:E03-construction"{
-            let asset=&row["payload"]["asset"];
-            if !meaningful(asset){return Err("E_EVIDENCE: actual original E03 native asset is absent".into());}
-            let path=format!("/realization/result/objects/{index}/payload/asset");
-            // Include the complete asset, not a few geometry coordinates.
-            // A separately realized asset is not replaced by a preview.
-            inventory_row(asset,&path,"geometry",false,&mut rows,b)?;
+        let base=format!("/realization/result/objects/{index}/payload");
+        let payload=&row["payload"];
+        let kind=operative::field(row,"type")?;
+        match kind{
+            "owned:E03-construction"=>{
+                let asset=&payload["asset"];
+                if !meaningful(asset){return Err("E_EVIDENCE: actual original E03 native asset is absent".into());}
+                inventory_row(asset,&format!("{base}/asset"),"geometry",false,&mut rows,b)?;
+            },
+            "owned:E01-construction"=>{
+                if let Some(value)=payload.get("native").filter(|v|meaningful(v)){
+                    inventory_row(value,&format!("{base}/native"),"representations",false,&mut rows,b)?;
+                }
+                if let Some(value)=payload.get("sourceNativeConstruction").and_then(|v|v.get("nativeConstruction")).filter(|v|meaningful(v)){
+                    inventory_walk(value,&format!("{base}/sourceNativeConstruction/nativeConstruction"),"construction",false,&mut rows,b,0)?;
+                }
+            },
+            "owned:E02-construction"=>{
+                if let Some(value)=payload.get("physical").filter(|v|meaningful(v)){
+                    // Scene cameras/lights are not intrinsic identity, but
+                    // explicit geometry, material and appearance inside the
+                    // actual physical construction must not be discarded.
+                    inventory_walk(value,&format!("{base}/physical"),"construction",true,&mut rows,b,0)?;
+                }
+                if let Some(value)=payload.get("nativeConstruction").and_then(|v|v.get("nativeConstruction")).filter(|v|meaningful(v)){
+                    inventory_walk(value,&format!("{base}/nativeConstruction/nativeConstruction"),"construction",false,&mut rows,b,0)?;
+                }
+            },
+            "owned:visual-construction"|"owned:E04-construction"=>{
+                if let Some(value)=payload.get("nativeConstruction").and_then(|v|v.get("nativeConstruction")).filter(|v|meaningful(v)){
+                    inventory_walk(value,&format!("{base}/nativeConstruction/nativeConstruction"),"construction",false,&mut rows,b,0)?;
+                }
+                if kind=="owned:E04-construction"{
+                    if let Some(value)=payload.get("motionConstruction").filter(|v|meaningful(v)){
+                        // Particular animation trajectories remain context;
+                        // embedded typed rig/geometry/appearance evidence is
+                        // intrinsic where available.
+                        inventory_walk(value,&format!("{base}/motionConstruction"),"construction",true,&mut rows,b,0)?;
+                    }
+                }
+            },
+            "owned:E06-construction"=>{
+                for field in ["identity","audio"]{
+                    if let Some(value)=payload.get(field).filter(|v|meaningful(v)){
+                        inventory_row(value,&format!("{base}/{field}"),"voice",false,&mut rows,b)?;
+                    }
+                }
+            },
+            _=>{}
         }
     }
     if rows.is_empty(){return Err("E_EVIDENCE: original construction inventory is empty".into());}
