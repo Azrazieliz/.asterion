@@ -2262,7 +2262,12 @@ continuation. No other branch is merged or changed.
   actual laws. Both fixed and moving friction and gap-derived compliant
   loads use that demand. Velocity-dependent kinetic/potential laws,
   unresolved positivity and unsupported changing contact directions do
-  not receive a verified receipt.
+  not receive a verified receipt. Exactly active nonlinear contacts can
+  now use independently enclosed Jacobian wrenches. An admitted rigid
+  sliding moving-friction chart carries tangential traction through its
+  coupled normal-force column, and exact sticking recovers tangent
+  forces within the actual cone. Unknown active sets and singular
+  wrenches stay unresolved.
 
 ## Open entry points
 

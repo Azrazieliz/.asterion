@@ -6,7 +6,7 @@ use super::{bounds,residual,Status};
 use super::super::{bytes,continuous::{bernstein_cell,Path},interval::{evaluate,evaluate_with_coordinate_partial,evaluate_with_rate,sqrt_range,Range,State},optional,real,size,Budget,Result,Value};
 use crate::native_geometry::exact_affine_enclosure;
 use serde_json::json;
-use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 fn exact(v:f64)->Range{Range::exact(v)}
 fn zero(x:Range)->bool{x.defined&&x.low==0.&&x.high==0.}
@@ -399,12 +399,12 @@ fn verify_coulomb(tangent:&Tangent,normal:Range,reaction:[Range;2],u:Range,toler
         Ok((Status::Bound,if touches_zero{"slide-or-boundary-stick-without-reversal"}else{"slide-opposes-actual-slip"}))
     }else{Ok((Status::Unknown,"unresolved"))}
 }
-enum MovingReaction{Known([Range;2],&'static str),Stick([Vec<Range>;2])}
-fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:Range,remaining:&mut[Range],
+enum MovingReaction{
+    Slip{per_newton:[Range;2],columns:[Vec<Range>;2],regime:&'static str},
+    Stick([Vec<Range>;2]),
+}
+fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingReaction>>{
-    let cap=normal_load.mul(exact(model.frame.coefficient));
-    if zero(cap){return Ok(Some(MovingReaction::Known([exact(0.);2],"zero-reaction")));}
-    if !cap.defined{return Ok(None);}
     let mut basis=[[exact(0.);3];3];
     for (i,row) in model.frame.basis.iter().enumerate(){for (j,e) in row.iter().enumerate(){
         basis[i][j]=evaluate(e,state,program,b,c)?;
@@ -429,32 +429,24 @@ fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:R
     for (i,row) in model.frame.displacement.iter().enumerate(){
         velocities[i]=evaluate_with_rate(row,state,&|_|Ok(exact(0.)),program,b,c)?.1;
     }
-    if velocities.into_iter().all(zero){
-        b.reserve(bytes(remaining.len(),2*std::mem::size_of::<Range>())?)?;
-        let mut columns=[vec![exact(0.);remaining.len()],vec![exact(0.);remaining.len()]];
-        for (i,support) in model.support.iter().enumerate(){for &slot in support{
-            b.charge(12,c)?;
-            let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
-            if !gradient.defined{return Ok(None);}
-            columns[i][slot]=gradient;
-        }}
-        return Ok(Some(MovingReaction::Stick(columns)));
-    }
+    b.reserve(bytes(n,2*std::mem::size_of::<Range>())?)?;
+    let mut columns=[vec![exact(0.);n],vec![exact(0.);n]];
+    for (i,support) in model.support.iter().enumerate(){for &slot in support{
+        b.charge(12,c)?;
+        let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
+        if !gradient.defined{return Ok(None);}
+        columns[i][slot]=gradient;
+    }}
+    if velocities.into_iter().all(zero){return Ok(Some(MovingReaction::Stick(columns)));}
     let (unit,touches_zero)=if let Some(value)=nonreversing_direction(velocities){value}else{
         let norm=sqrt_range(velocities[0].square().add(velocities[1].square()),b,c)?;
         if !norm.defined||norm.low<=0.{return Ok(None);}
         (velocities.map(|s|s.div(norm)),false)
     };
-    let traction=unit.map(|s|cap.mul(s).neg());
-    for (i,support) in model.support.iter().enumerate(){for &slot in support{
-        b.charge(12,c)?;
-        let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
-        if !gradient.defined{return Ok(None);}
-        remaining[slot]=remaining[slot].sub(traction[i].mul(gradient));
-    }}
-    Ok(Some(MovingReaction::Known(traction,if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
+    let per_newton=unit.map(|s|exact(model.frame.coefficient).mul(s).neg());
+    Ok(Some(MovingReaction::Slip{per_newton,columns,regime:if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
         else if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
-        else{"slide-in-prescribed-moving-material-frame"})))
+        else{"slide-in-prescribed-moving-material-frame"}}))
 }
 enum Column<'a>{Fixed(&'a [f64]),Moving(&'a[Range])}
 impl Column<'_>{
@@ -531,13 +523,48 @@ impl Problem<'_,'_>{
         let mut friction_state=self.laws.iter().map(|v|(v.tangent.is_some()||v.moving_tangent.is_some()).then_some("zero-reaction"))
             .collect::<Vec<_>>();
         let mut moving_stick=Vec::new();
+        let mut moving_rigid_slip=BTreeMap::new();
+        let mut nonlinear_rigid=BTreeMap::new();
         for (i,law) in self.laws.iter().enumerate(){
+            if law.compliance==0.&&matches!(&law.normal,Normal::Nonlinear{..})&&zero(gaps[i]){
+                b.reserve(bytes(n,2*std::mem::size_of::<Range>())?.checked_add(192).ok_or("E_LIMIT: nonlinear rigid directional proof")?)?;
+                let mut gradient=Vec::new();gradient.try_reserve_exact(n)?;
+                for j in 0..n{
+                    let bound=law.partial(j,&state,program,b,c)?;
+                    if !bound.defined{return Ok(Local::early(Status::Unknown,gaps));}
+                    gradient.push(bound);
+                }
+                nonlinear_rigid.insert(i,gradient);
+            }
             if let Some(moving)=&law.moving_tangent{
-                let Some(observation)=verify_moving_coulomb(moving,&state,loads[i],&mut remaining,program,b,c)?else{
+                let active_rigid=law.compliance==0.&&(self.active.contains(&i)||nonlinear_rigid.contains_key(&i));
+                if (!active_rigid&&zero(loads[i]))||moving.frame.coefficient==0.{continue;}
+                let Some(observation)=moving_coulomb_chart(moving,&state,n,program,b,c)?else{
                     return Ok(Local::early(Status::Unknown,gaps));
                 };
                 match observation{
-                    MovingReaction::Known(reaction,regime)=>{tangent[i]=Some(reaction);friction_state[i]=Some(regime);},
+                    MovingReaction::Slip{per_newton,columns,regime}=>{
+                        if active_rigid{
+                            // A sliding rigid contact has one unknown normal
+                            // load, not independent unconstrained tangential
+                            // forces. Solve the coupled wrench column.
+                            b.reserve(bytes(n,std::mem::size_of::<Range>())?.checked_add(192).ok_or("E_LIMIT: rigid Coulomb wrench storage")?)?;
+                            let mut wrench=Vec::new();wrench.try_reserve_exact(n)?;
+                            for j in 0..n{
+                                b.charge(32,c)?;
+                                let normal=law.partial(j,&state,program,b,c)?;
+                                wrench.push(normal.add(per_newton[0].mul(columns[0][j])).add(per_newton[1].mul(columns[1][j])));
+                            }
+                            moving_rigid_slip.insert(i,(wrench,per_newton,regime));
+                        }else{
+                            let reaction=per_newton.map(|scale|scale.mul(loads[i]));
+                            for (j,force) in remaining.iter_mut().enumerate(){
+                                b.charge(24,c)?;
+                                *force=force.sub(reaction[0].mul(columns[0][j])).sub(reaction[1].mul(columns[1][j]));
+                            }
+                            tangent[i]=Some(reaction);friction_state[i]=Some(regime);
+                        }
+                    },
                     MovingReaction::Stick(columns)=>{b.reserve(128)?;moving_stick.push((i,columns));friction_state[i]=Some("zero-slip-zero-tangential-load");}
                 }
             }
@@ -553,22 +580,40 @@ impl Problem<'_,'_>{
             if admissible{return Ok(Local{state:Status::Bound,gaps,loads:Some(loads),tangent:Some(tangent),
                 friction_state:Some(friction_state),residuals:Some(remaining)});}
         }
-        if !self.directions.is_empty()||!moving_stick.is_empty(){
-            let extent=self.directions.len().checked_add(moving_stick.len().checked_mul(2).ok_or("E_LIMIT: moving friction dual axes")?)
+        if !self.directions.is_empty()||!moving_stick.is_empty()||!nonlinear_rigid.is_empty(){
+            let capacity=self.directions.len().checked_add(moving_stick.len().checked_mul(2).ok_or("E_LIMIT: moving friction dual axes")?)
+                .and_then(|v|v.checked_add(nonlinear_rigid.len().checked_mul(3)?))
                 .ok_or("E_LIMIT: coupled friction dual axes")?;
-            b.reserve(bytes(extent,192)?)?;
-            let mut active=Vec::new();active.try_reserve_exact(extent)?;
-            for &axis in &self.directions{active.push((axis,Column::Fixed(axis_coefficients(&self.laws,axis)?)));}
+            b.reserve(bytes(capacity,192)?)?;
+            let mut active=Vec::new();active.try_reserve_exact(capacity)?;
+            for &axis in &self.directions{
+                let column=if axis.tangent.is_none(){
+                    if let Some((wrench,_,_))=moving_rigid_slip.get(&axis.law){Column::Moving(wrench)}
+                    else{Column::Fixed(axis_coefficients(&self.laws,axis)?)}
+                }else{Column::Fixed(axis_coefficients(&self.laws,axis)?)};
+                active.push((axis,column));
+            }
+            for (&law,gradient) in &nonlinear_rigid{
+                let extent=Axis{law,tangent:None};
+                let column=moving_rigid_slip.get(&law).map_or(gradient,|(wrench,_,_)|wrench);
+                active.push((extent,Column::Moving(column)));
+                if self.laws[law].tangent.is_some(){
+                    for k in 0..2{
+                        let axis=Axis{law,tangent:Some(k)};
+                        active.push((axis,Column::Fixed(axis_coefficients(&self.laws,axis)?)));
+                    }
+                }
+            }
             for (index,vectors) in &moving_stick{for (k,column) in vectors.iter().enumerate(){
                 active.push((Axis{law:*index,tangent:Some(k)},Column::Moving(column)));
             }}
-            let rebuilt=if moving_stick.is_empty(){None}else{
+            let rebuilt=if moving_stick.is_empty()&&moving_rigid_slip.is_empty()&&nonlinear_rigid.is_empty(){None}else{
                 let count=active.len().checked_mul(active.len()).ok_or("E_LIMIT: coupled moving friction dual matrix")?;
                 b.reserve(bytes(count,std::mem::size_of::<Range>())?)?;
                 let mut matrix=vec![exact(0.);count];
                 for (i,(_,x)) in active.iter().enumerate(){for (j,(_,z)) in active[..=i].iter().enumerate(){
                     let mut sum=exact(0.);
-                    for k in 0..n{b.charge(8,c)?;sum=sum.add(x.at(k).mul(z.at(k)));}
+                    for k in 0..n{b.charge(8,c)?;sum=sum.add(if i==j{x.at(k).square()}else{x.at(k).mul(z.at(k))});}
                     matrix[i*active.len()+j]=sum;matrix[j*active.len()+i]=sum;
                 }}
                 let factor=Factor::read(&matrix,active.len(),b,c)?;
@@ -577,7 +622,7 @@ impl Problem<'_,'_>{
                 factor
             };
             let Some(dual)=rebuilt.as_ref().or(self.dual.as_ref()) else{return Ok(Local::early(Status::Unknown,gaps));};
-            let mut rhs=Vec::new();rhs.try_reserve_exact(extent)?;
+            let mut rhs=Vec::new();rhs.try_reserve_exact(active.len())?;
             for (_,column) in &active{
                 let value=if let Column::Fixed(g)=column{oriented_dot(g,&remaining,b,c)?}else{
                     let mut sum=exact(0.);
@@ -597,6 +642,9 @@ impl Problem<'_,'_>{
                     if self.laws[axis.law].unilateral&&coefficient.low<0.{nonnegative=Status::Unknown;}
                     loads[axis.law]=coefficient;
                 }
+            }
+            for (&i,(_,per_newton,regime)) in &moving_rigid_slip{
+                tangent[i]=Some(per_newton.map(|scale|scale.mul(loads[i])));friction_state[i]=Some(*regime);
             }
             for (row,r) in remaining.iter_mut().enumerate(){
                 let mut reaction=exact(0.);
@@ -693,12 +741,12 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             if !ids.insert(id){return Err("E_SCOPE: distinct load-bearing constraint identities".into());}
             let normal=if let Some(affine)=Affine::read(&source["expression"],n,program,b,c)?{
                 let gap=affine.path(path,time,b,c)?;Normal::Affine(affine,gap)
-            }else if compliance>0.{
+            }else{
                 let Some(coordinates)=compliant_support(&source["expression"],n,program,b,c)?else{
-                    return unresolved("compliance-needs-actual-coordinate-support-without-velocity-dependence",b);
+                    return unresolved("normal-load-needs-actual-coordinate-support-without-velocity-dependence",b);
                 };
                 Normal::Nonlinear{expression:&source["expression"],coordinates}
-            }else{return unresolved("rigid-coordinate-law-not-proved-affine",b);};
+            };
             let (mut tangent,mut moving_tangent)=(None,None);
             if optional(source,"friction").is_some(){
                 if let Some(([first,second],coefficient,basis_error))=super::super::friction::fixed_affine_friction_frame(source,program,b,c)?{
@@ -731,6 +779,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         let identifiers=problem.laws.iter().map(|r|r.id).collect::<Vec<_>>();
         let translating_planes=problem.laws.iter().filter(|r|matches!(&r.normal,Normal::Affine(a,_) if a.time_rate!=0.))
             .map(|r|r.id).collect::<Vec<_>>();
+        let nonlinear_rigid_laws=problem.laws.iter().filter(|r|r.compliance==0.&&matches!(&r.normal,Normal::Nonlinear{..})).map(|r|r.id).collect::<Vec<_>>();
         let compliant_rows=problem.laws.iter().filter(|r|r.compliance>0.).map(|r|
             json!({"constraint":r.id,"complianceMetresPerNewton":r.compliance,
                 "mode":if r.unilateral{"compression-only"}else{"bilateral"},
@@ -771,9 +820,9 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         }
         if edge!=1.{return Err("E_INVARIANT: actual full manifold clock partition".into());}
         Ok(Some(json!({"state":overall.text(),"coverageComplete":true,"constraintIds":identifiers,"certifiedExactActiveRows":problem.active,
-             "intervals":rows,"prescribedTranslatingPlaneRows":translating_planes,
+              "intervals":rows,"prescribedTranslatingPlaneRows":translating_planes,"independentNonlinearRigidSources":nonlinear_rigid_laws,
             "method":"directed Euler-Lagrange demand with independently recovered rigid duals and gap-derived compliant loads",
-            "coordinateTimeKineticMetricIndependentlyBound":overall==Status::Bound&&matches!(problem.metric,Kinetic::Configuration(_)),
+            "coordinateTimeKineticMetricIndependentlyBound":overall==Status::Bound&&matches!(&problem.metric,Kinetic::Configuration(_)),
             "independentPotentialGradientBound":overall==Status::Bound&&problem.potential.is_some(),
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,
             "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),
@@ -908,6 +957,25 @@ mod tests{
     }
 
     #[test]
+    fn rigid_nonlinear_normal_uses_the_actual_directed_constraint_jacobian(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let (program,mut inputs)=data();
+        let x=json!({"op":"coordinate","index":0});let y=json!({"op":"coordinate","index":1});
+        inputs["constraints"]=json!([{"id":"nonlinear-signed-support","kind":"nonnegative","unit":"m","compliance":0.,
+            "residualScale":1.,"expression":{"op":"mul","args":[x,{"op":"add","args":[1.,{"op":"mul","args":[y,y]}]}]}}]);
+        inputs["forces"]=json!([-2.5,0.,0.]);
+        let at=[0.,0.5,0.];let still=[0.;3];
+        let run=|received:&Value,b:&mut Budget|super::super::super::continuous::verify(&program,received,&at,&still,&at,&still,b,&c).unwrap();
+        let proof=run(&inputs,&mut b);
+        assert_eq!(proof["state"],"proved");
+        let witnessed=&proof["continuousManifoldForceBalance"];
+        assert_eq!(witnessed["independentNonlinearRigidSources"],json!(["nonlinear-signed-support"]));
+        let load=witnessed["intervals"][0]["dualCoefficientsNewtons"][0].as_array().unwrap();
+        assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+        inputs["forces"][0]=json!(2.5);
+        assert_ne!(run(&inputs,&mut b)["state"],"proved");
+    }
+
+    #[test]
     fn actual_time_prescribed_moving_material_frame_observes_compliant_sliding_traction(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let (mut program,mut inputs)=data();
         program["frictionSolve"]=json!({"basisTolerance":1e-7});
@@ -935,6 +1003,18 @@ mod tests{
         assert_eq!(fact["timePrescribedCoulombProved"],true);
         assert_eq!(fact["geometryAuthority"],false);
         assert_eq!(fact["intervals"][0]["frictionState"],json!(["slide-in-prescribed-moving-material-frame"]));
+        let mut rigid=inputs.clone();
+        rigid["constraints"][0]["compliance"]=json!(0.);rigid["dt"]=json!(1e-7);
+        let start_rigid=[0.;3];let end_rigid=[0.,1e-7,0.];
+        let run_rigid=|inputs:&Value,b:&mut Budget|super::super::super::continuous::verify(&program,inputs,
+            &start_rigid,&velocity,&end_rigid,&velocity,b,&c).unwrap();
+        let coupled=run_rigid(&rigid,&mut b);
+        assert_eq!(coupled["state"],"proved");
+        let moving_wrench=&coupled["continuousManifoldForceBalance"]["intervals"][0];
+        let tangent=moving_wrench["tangentCoefficientsNewtons"][0][0].as_array().unwrap();
+        assert!(tangent[0].as_f64().unwrap()<=-1.&&tangent[1].as_f64().unwrap()>=-1.);
+        rigid["forces"][1]=json!(0.);
+        assert_ne!(run_rigid(&rigid,&mut b)["state"],"proved");
         inputs["forces"][1]=json!(-1.);
         assert_ne!(run(&inputs,&mut b)["state"],"proved");
 
