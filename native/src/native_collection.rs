@@ -165,6 +165,7 @@ impl NativeSession{
                     "inspection":entry["audit"]["body"]})).collect::<Vec<_>>(),"after":page["after"],"complete":page["complete"]});
                 b.output(&result)?;result["budget"]=b.receipt();return Ok(result);},
             "pause"|"resume"|"cancel"=>{run=journal.collection_control(id,match operation{"pause"=>"paused","resume"=>"active",_=>"cancelled"},b)?;},
+            "renewalRequirements"=>return self.collection_renewal_requirements(&configuration,&mut journal,&run,q,b),
             "renewEntry"=>return self.collection_renew_entry(&configuration,&mut journal,&run,q,b,&cancel),
             "recover"|"retry"=>return self.collection_recover(&configuration,&authority,&mut journal,&run,q,b),
             "inspectEntry"=>return self.collection_inspect_entry(&configuration,&mut journal,&run,q,b,&cancel),
