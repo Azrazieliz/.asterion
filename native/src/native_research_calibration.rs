@@ -26,7 +26,8 @@ fn feature_payload(portrait:&Value,record:&Value)->Result<Value>{
         measured["identityVerified"]!=false||record["comparisonReceipt"].is_null()||
         measured["leftSource"]!=portrait["source"]["sha256"]||measured["rightSource"]!=record["referenceSha256"]||
         measured["leftSource"]==measured["rightSource"]||measured["leftRegion"]!=record["targetRegion"]||
-        measured["leftMaskDigest"]!=record["targetMaskDigest"]{
+        measured["leftMaskDigest"]!=record["targetMaskDigest"]||
+        measured["rightRegion"]!=record["referenceRegion"]||measured["rightMaskDigest"]!=record["referenceMaskDigest"]{
         return Err("E_EVIDENCE: exact actual cross-original measured comparison required".into());
     }
     pin(measured,"leftSource")?;pin(measured,"rightSource")?;
