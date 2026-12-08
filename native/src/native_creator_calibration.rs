@@ -94,6 +94,7 @@ impl NativeSession{
                     body["schema"]!="asterion.portrait-reference-adjudication/1"||body["consumer"]!=self.source.namespace()||
                     body["predictionScoresSupplied"]!=false||body["canonicalWrite"]!=false||
                     body["previewInspection"]["originalsInspected"]!=true||body["previewInspection"]["regionsInspected"]!=true||
+                    body["previewInspection"]["nativeResolutionInspected"]!=true||
                     body["excludedPredictionProducer"]["namespace"]!=producer_ns||body["excludedPredictionProducer"]["revision"]!=producer_rev||
                     !matches!(body["partition"].as_str(),Some("fit"|"selection"|"evaluation"))||
                     !matches!(body["decision"].as_str(),Some("same"|"distinct"))||payload["label"]!=json!(body["decision"]=="same"){
