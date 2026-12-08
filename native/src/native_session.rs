@@ -320,6 +320,7 @@ pub struct NativeSession {
     clips:Arc<Mutex<BTreeMap<(String,String,String,String),Value>>>,
     incoming:Vec<tempfile::TempDir>,live_clock:bool,
     registered_views:BTreeMap<String,Box<NativeSession>>,
+    candidate_preview:Option<Box<NativeSession>>,
     output_views:BTreeMap<(String,String),Box<NativeSession>>,output_only:bool,
     publication:Option<PublicationSnapshot>,dependency_paths:BTreeMap<String,PathBuf>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
@@ -440,7 +441,7 @@ impl NativeSession {
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),
             clips:Arc::new(Mutex::new(BTreeMap::new())),
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
-            registered_views:BTreeMap::new(),
+            registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
             publication,dependency_paths,task_runtime,acceleration_qualifications,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -803,7 +804,13 @@ impl NativeSession {
           if let Some(namespace)=q["namespace"].as_str().filter(|n|*n!=self.source.namespace()).map(str::to_owned){
             let _forward=self.reserve_external(crate::native_program::value_bytes(&q,self.available_memory()?,0)?.checked_add(4096).ok_or("E_LIMIT: forwarded request")?)?;
             let forwarded=self.limits_for(&q)?;
-            if let Some(target)=self.registered_views.get_mut(&namespace){
+            let revision=operative::field(&q,"revision")?;
+            let preview=self.candidate_preview.as_ref().is_some_and(|target|target.source.namespace()==namespace&&target.source.revision()==revision);
+            if preview&&!matches!(q["method"].as_str(),Some("capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"derivativeSelect"|"derivativeDescribe"|"derivativeValidate"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence")){
+                return Err("E_PERMISSION: private candidate preview grants inspection only".into());
+            }
+            let target=if preview{self.candidate_preview.as_mut()}else{self.registered_views.get_mut(&namespace).filter(|target|target.source.revision()==revision)};
+            if let Some(target)=target{
                 let forwarded=forwarded.intersection(&target.host_limits);
                 let _scope=target.restrict_external_to(forwarded.memory_bytes)?;
                 q["budget"]=serde_json::to_value(forwarded)?;
@@ -1054,7 +1061,8 @@ impl NativeSession {
             return target.render_object(&selected,width,height,cancel);
         }
         if let Some(namespace)=q["namespace"].as_str().filter(|n|*n!=self.source.namespace()){
-            if let Some(target)=self.registered_views.get(namespace){return target.render_object(q,width,height,cancel);}
+            if let Some(target)=self.candidate_preview.as_ref().filter(|target|target.source.namespace()==namespace&&q["revision"]==target.source.revision()){return target.render_object(q,width,height,cancel);}
+            if let Some(target)=self.registered_views.get(namespace).filter(|target|q["revision"]==target.source.revision()){return target.render_object(q,width,height,cancel);}
             return Err("E_PERMISSION: a scoped foreign viewport must be explicitly opened by its host grant".into());
         }
         if q.get("revision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: native viewport revision".into());}
@@ -1205,7 +1213,7 @@ impl NativeSession {
             scene_cache:Default::default(),media_cache:Default::default(),path,trust:self.trust.clone(),edit:false,compute:false,caller:self.caller.clone(),now:self.now,
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
-            registered_views:BTreeMap::new(),output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
+            registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
             task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn retained_output_right(&self,id:&str,body:&Value,retention:&str)->Result<()>{

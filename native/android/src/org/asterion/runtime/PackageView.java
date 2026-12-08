@@ -476,7 +476,8 @@ public final class PackageView extends View implements AutoCloseable {
             dialog=new AlertDialog.Builder(getContext()).setTitle("File construction").setView(layout).setNegativeButton("Close",null).create();
             dialog.setOnDismissListener(d->{active=false;continuing=false;});
             proceed.setOnClickListener(v->advance());pause.setOnClickListener(v->interrupt(false));cancel.setOnClickListener(v->interrupt(true));
-            inspect.setOnClickListener(v->{JSONObject target=latest.optJSONObject("targetFile");if(target!=null)openCreatedFile(target);});update(value);
+            inspect.setOnClickListener(v->{JSONObject target=latest.optJSONObject("targetFile");if(target!=null&&latest.optBoolean("published"))openCreatedFile(target);
+                else if(latest.optBoolean("previewAvailable"))worker.execute(()->{try{JSONObject candidate=request("preview");post(()->{if(active&&!closed)openCreatedFile(candidate);});}catch(Exception error){post(()->taskError(error));}});});update(value);
         }
         android.widget.Button control(String name,android.widget.LinearLayout layout){android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(name);layout.addView(button);return button;}
         boolean terminal(JSONObject value){String phase=value.optString("phase");return phase.equals("complete")||phase.equals("rejected")||phase.equals("cancelled");}
@@ -489,7 +490,14 @@ public final class PackageView extends View implements AutoCloseable {
             if(value.has("pending")&&!value.isNull("pending"))message+="\n"+String.valueOf(value.opt("pending"));
             if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";
             status.setText(message);proceed.setEnabled(!running&&!terminal(value));pause.setEnabled(!terminal(value));cancel.setEnabled(!terminal(value));
-            inspect.setEnabled(phase.equals("complete")&&value.optJSONObject("targetFile")!=null);
+            boolean published=value.optBoolean("published")&&value.optJSONObject("targetFile")!=null;
+            inspect.setText(published?"Open created file":"Inspect unpublished candidate");
+            inspect.setEnabled(!running&&(published||value.optBoolean("previewAvailable")));
+            JSONObject verification=value.optJSONObject("verification"),witnesses=verification==null?null:verification.optJSONObject("witnesses");
+            if(witnesses!=null){StringBuilder verdicts=new StringBuilder("\nIndependent review");java.util.Iterator<String> names=witnesses.keys();
+                while(names.hasNext()){String name=names.next();JSONObject witness=witnesses.optJSONObject(name);if(witness!=null)verdicts.append("\n").append(name.replace('_',' ')).append(": ").append(witness.optString("verdict","unknown"));}
+                status.append(verdicts.toString());}
+            if(value.has("uncertainty")&&!value.isNull("uncertainty"))status.append("\nRetained uncertainty: "+String.valueOf(value.opt("uncertainty")));
         }
         void advance(){
             if(running||closed||!active)return;running=true;continuing=true;proceed.setEnabled(false);
@@ -520,7 +528,7 @@ public final class PackageView extends View implements AutoCloseable {
                 if(closed){independent.close();return;}
                 PackageView viewer=new PackageView(getContext(),independent);viewer.setInputPicker(inputPicker);viewer.setFrameObserver(frameObserver);
                 android.widget.FrameLayout layout=new android.widget.FrameLayout(getContext());layout.addView(viewer,new android.widget.FrameLayout.LayoutParams(-1,-1));
-                AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Created "+capability.optString("profile","file")).setView(layout).setNegativeButton("Close",null).create();
+                AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle((capability.optBoolean("privateCandidate")?"Unpublished candidate · ":"Created ")+capability.optString("profile","file")).setView(layout).setNegativeButton("Close",null).create();
                 dialog.setOnDismissListener(d->{viewer.close();independent.close();});dialog.show();
                 if(dialog.getWindow()!=null)dialog.getWindow().setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT);
                 viewer.refresh();

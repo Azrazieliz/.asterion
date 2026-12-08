@@ -102,13 +102,14 @@ impl NativeSession{
     /// app, with compute/inspection authority and public trust roots only.
     pub(in crate::native_session) fn constructed_view(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let namespace=operative::field(q,"namespace")?;let revision=operative::field(q,"revision")?;
-        let target=self.registered_views.get(namespace).ok_or("E_PERMISSION: the host has not registered this actual constructed file")?;
+        let preview=self.candidate_preview.as_ref().filter(|target|target.source.namespace()==namespace&&target.source.revision()==revision);
+        let target=preview.map(Box::as_ref).or_else(||self.registered_views.get(namespace).map(Box::as_ref)).ok_or("E_PERMISSION: the host has not admitted this actual constructed file view")?;
         if target.source.revision()!=revision{return Err("E_STALE: constructed file view has a different actual revision".into());}
         let mut options=trust_options(&target.trust);options["compute"]=json!(target.compute);options["edit"]=json!(false);options["revision"]=json!(revision);
         options["caller"]=json!("constructed-file-inspection");options["budget"]=serde_json::to_value(target.host_limits.intersection(&self.host_limits))?;
         let mut result=json!({"namespace":namespace,"revision":revision,"path":target.path,"hostOptions":options,
             "object":target.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual created profile")?.object.to_string(),
-            "profile":target.source.reader.manifest().manifest.profile.map(|profile|profile.to_string()),"readOnly":true,"independentFile":true});
+            "profile":target.source.reader.manifest().manifest.profile.map(|profile|profile.to_string()),"readOnly":true,"independentFile":true,"privateCandidate":preview.is_some(),"published":preview.is_none()});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
 }

@@ -955,6 +955,10 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
     status.textContent = `${words(value.phase || "pending")} · ${words(value.derivative || "file")} · checkpoint ${value.sequence ?? 0}`;
     detail.textContent = value.pending ? display(value.pending) : value.published ? "The independently reviewed file has been published." : "Construction, independent native inspection and publication retain separate checkpoints.";
     proceed.disabled = running || terminal(value.phase); pause.disabled = terminal(value.phase); cancel.disabled = terminal(value.phase);
+    preview.disabled = running || !value.previewAvailable;
+    review.replaceChildren();
+    if(value.verification?.witnesses){review.append(el("h4","Independent review"));for(const [name,witness] of Object.entries(value.verification.witnesses))review.append(el("p",`${words(name)}: ${String(witness.verdict ?? "unknown")}`,"copy"));}
+    if(value.uncertainty!=null){review.append(el("h4","Retained uncertainty"),valueView(value.uncertainty));}
     if (value.phase === "complete" && value.targetFile?.hostView && opened !== value.targetFile.revision) {
       opened = value.targetFile.revision; output.replaceChildren(await embeddedFile(value.targetFile, expanded, scope));
     }
@@ -971,8 +975,10 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
     const value = await request(operation === "cancel" ? "cancel" : "inspect"); await draw(value);
     if (live && operation !== "cancel") detail.textContent = "Paused at the last durable construction checkpoint. Continue retains the exact request, source pins and independent policy.";
   };
+  const review=el("section",null,"detail-section");section.insertBefore(review,output);
+  const preview=button("Inspect unpublished candidate",async()=>{if(running||!latest.previewAvailable)return;const handle=await request("preview");if(!live)return;opened="";output.replaceChildren(el("p","Private candidate — not admitted or published.","incomplete-note"),await embeddedFile(handle,expanded,scope));});
   const proceed = button("Continue", run, "primary"), pause = button("Pause", () => interrupt("pause")), cancel = button("Cancel construction", () => interrupt("cancel"));
-  controls.append(proceed, pause, cancel, button("Refresh", async () => draw(await request("inspect")))); await draw(initial);
+  controls.append(proceed, pause, cancel, preview, button("Refresh", async () => draw(await request("inspect")))); await draw(initial);
   if (automaticallyRun && live && !terminal(latest.phase)) run().catch(error);
 }
 async function durableCollection(initial, box, owner, expanded, automaticallyRun = true) {
