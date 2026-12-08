@@ -251,7 +251,16 @@ def _motif_functions(prefix, family, era, functions):
     lower, upper = family["tessitura"]
     if type(lower) is not int or type(upper) is not int or lower > upper:
         fail("invalid_music_tessitura", "Motif tessitura must retain its actual pitch unit")
-    rhythm_rows = Map(C(rhythms), Merge(V("item"), R(value=Call("music.convert-ticks", G(V("item"), "/value"), C(source_resolution), V("resolution")))))
+    rhythm_rows = Map(C(rhythms), Merge(V("item"), R(sourceTicks=G(V("item"),"/value"),
+        value=Call("music.convert-ticks", G(V("item"), "/value"), C(source_resolution), V("resolution")))))
+    from .knowledge_music_rhythm import rhythm_cost
+    rhythm_response=rhythm_cost(prefix,family.get("contextualRhythm"),functions)
+    baseline_rhythm=Call("music.probability-cost",G(V("rhythm"),"/weight"),C(sum(row["weight"] for row in rhythms)))
+    path_events=G(V("path"),"/events")
+    rhythmic_cost=(Call(rhythm_response,
+        Z("rem",Call("music.convert-ticks",G(V("path"),"/elapsed"),V("resolution"),C(source_resolution)),C(source_resolution)),
+        T(Q("eq",Len(path_events),C(0)),C(0),G(At(path_events,Z("sub",Len(path_events),C(1))),"/sourceDurationTicks")),
+        G(V("rhythm"),"/sourceTicks"),baseline_rhythm) if rhythm_response else baseline_rhythm)
     reachable = Fold(Range(C(0), Z("add", V("length"), C(1))), C([]), Concat(V("table"), List(T(Q("eq", V("remaining"), C(0)), C(True),
         Q("gt", Len(Filter(V("rhythms"), Both(Q("le", G(V("choice"), "/value"), V("remaining")),
             At(V("table"), Z("sub", V("remaining"), G(V("choice"), "/value")))), "choice")), C(0))))), "remaining", "table")
@@ -272,13 +281,14 @@ def _motif_functions(prefix, family, era, functions):
         T(Both(Q("ge", V("pitch"), C(lower)), Q("le", V("pitch"), C(upper)), Either({"op": "not", "value": V("hard")}, V("resolved")),
             Either(Q("lt", V("end"), V("length")), Q("ge", Z("add", Len(G(V("path"), "/events")), C(1)), C(minimum_events)))),
             List(R(elapsed=V("end"), degree=V("degree"), events=Concat(G(V("path"), "/events"), List(R(degree=V("degree"), pitch=V("pitch"),
-                startTick=G(V("path"), "/elapsed"), durationTicks=G(V("rhythm"), "/value"), role=C(family["role"]),
+                startTick=G(V("path"), "/elapsed"), durationTicks=G(V("rhythm"), "/value"),
+                sourceDurationTicks=G(V("rhythm"),"/sourceTicks"), role=C(family["role"]),
                 anchor=Q("gt", Len(V("anchors")), C(0)), harmony=G(V("chord"), "/state"),
                 velocity=Call("weighted", C(velocities), R(seed=V("seed"), path=G(V("path"), "/events"), degree=V("degree"), field=C("velocity"))),
                 articulation=Call("weighted", C(articulations), R(seed=V("seed"), path=G(V("path"), "/events"), degree=V("degree"), field=C("articulation")))))),
                 factors=Concat(G(V("path"), "/factors"), List(
                     Call("music.probability-cost", G(V("step"), "/weight"), T(Q("eq", Len(G(V("path"), "/events")), C(0)), C(sum(row["weight"] for row in initial)), C(sum(row["weight"] for row in intervals)))),
-                    Call("music.probability-cost", G(V("rhythm"), "/weight"), C(sum(row["weight"] for row in rhythms))),
+                    rhythmic_cost,
                     T(Both(Q("gt", Len(V("anchors")), C(0)), {"op": "not", "value": V("resolved")}), C(weights["unresolvedAnchor"]), C(0.0)),
                     A("mul", C(weights["movement"]), T(Q("eq", Len(G(V("path"), "/events")), C(0)), C(0.0), A("abs", A("sub", V("degree"), G(V("path"), "/degree"))))),
                     A("mul", C(weights["contour"]), A("pow", A("sub", V("degree"), A("add", C(family["contour"][0]), A("mul",
@@ -1074,6 +1084,14 @@ def fit_artist_native_structure(examples, era_id, era, *, budget, selection=()):
                 families[family_id][field] = [{"value": value, "weight": weight} for value, weight in sorted(counter[field].items())]
         families[family_id]["observedRelations"] = counter["relations"]
     construction["motifFamilies"] = families
+    from .knowledge_music_rhythm import fit_rhythmic_responses
+    rhythmic=fit_rhythmic_responses(families,[row for row in examples if row["era"]==era_id],
+        [row for row in selection if row["era"]==era_id],resolution=result["rhythmTicksPerBeat"],budget=budget)
+    for family_id,family in families.items():
+        if family_id in rhythmic:
+            family["contextualRhythm"]=rhythmic[family_id]
+        elif selection:
+            family.pop("contextualRhythm",None)
     roles = keyed(result["arrangement"]["roles"])
     for role_id, counter in role_counts.items():
         if counter["pitches"]:
