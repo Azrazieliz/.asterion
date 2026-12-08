@@ -120,17 +120,40 @@ pub(super) fn add_tail(program: &Value, room: &Value, output: &mut Signal, diffu
         return Err("E_RANGE: nonzero energy-normalized room injection and receiver projection".into());
     }
 
+    let target=&config["calibration"];
+    let calibration=if target.is_null(){None}else{
+        let energy=list(&target["receiverBandEnergy"])?;
+        let from=size(&target["analysisStartSample"])?.checked_add(support).ok_or("E_LIMIT: measured room clock")?;
+        let to=size(&target["analysisEndSample"])?.checked_add(support).ok_or("E_LIMIT: measured room clock")?;
+        let peak=number(&policy["maximumCalibrationGain"])?;
+        if target["schema"]!="asterion.room-decay-fit-result/1"||target["state"]!="fitted"||size(&target["sampleRate"])?!=rate
+            ||target["splitHz"]!=config["splitHz"]||target["decaySeconds"]!=config["decaySeconds"]
+            ||target["roomRevision"]!=room["roomRevision"]||room["roomRevision"].as_str().is_none_or(str::is_empty)
+            ||target["receiverLayout"]!=room["receiverLayout"]||list(&room["receiverLayout"])?.len()!=output.channels
+            ||energy.len()!=output.channels||from<first_tap||from>=to||to>output.samples||peak<1.{
+            return Err("E_SCOPE: stable room calibration needs the admitted fitted revision, bands, receiver order and analysis window".into());
+        }
+        for r in energy {
+            b.charge(u64::try_from(bands.len())?,c)?;
+            let v=list(r)?;
+            if v.len()!=bands.len()||v.iter().any(|e|!e.as_f64().is_some_and(|x|x.is_finite()&&x>0.)){
+                return Err("E_TYPE: finite positive measured receiver/band energy".into());
+            }
+        }
+        Some((energy,from,to,peak))
+    };
+    let mut calibrated_signal=if calibration.is_some(){Some(Signal::zeros(output.channels,output.samples,b)?)}else{None};
     let mut matrix=vec![0.;count];
-    let section_samples=buffer_len.checked_mul(bands.len()).ok_or("E_LIMIT: multiband room feedback state")?;
-    let scratch2=[amount(section_samples,8)?,amount(delays,8+std::mem::size_of::<usize>())?]
+    let scratch2=[amount(buffer_len,8)?,amount(delays,8+std::mem::size_of::<usize>())?]
         .into_iter().try_fold(0u64,|sum,n|sum.checked_add(n).ok_or("E_LIMIT: room feedback line scratch"))?;
     b.reserve(scratch2)?;
-    b.reserve(amount(bands.len(),768)?.checked_add(1024).ok_or("E_LIMIT: acoustic feedback receipt")?)?;
-    let mut buffers=vec![0.;section_samples];
+    let receipt_ch=if calibration.is_some(){output.channels}else{0};
+    b.reserve(amount(bands.len(),receipt_ch.checked_mul(384).and_then(|n|n.checked_add(768)).ok_or("E_LIMIT: acoustic feedback receipt")?)?
+        .checked_add(1024).ok_or("E_LIMIT: acoustic feedback receipt")?)?;
+    let mut buffers=vec![0.;buffer_len];
     let mut position=vec![0;delays];
     let mut delayed=vec![0.;delays];
     let mut current=vec![0.;delays];
-    let mut lowpass=vec![0.;splits.len()];
     let mut certificate=Vec::with_capacity(bands.len());
     for (i,band) in bands.iter().enumerate() {
         let decay=number(band)?;
@@ -159,23 +182,26 @@ pub(super) fn add_tail(program: &Value, room: &Value, output: &mut Signal, diffu
         }
     }
     let mut max_numeric_energy_error=0f64;
-    for sample in start..output.samples {
-        let mut previous=0.;
-        let excitation=if sample==start { 1. } else { 0. };
-        let fade_gain=fade_at(sample).sqrt();
-        for band in 0..bands.len() {
+    let mut ending_energy=0.;
+    for band in 0..bands.len() {
+        b.charge(u64::try_from(buffer_len)?,c)?;
+        buffers.fill(0.);
+        position.fill(0);
+        let mut left=0.;
+        let mut right=0.;
+        let gains=&matrix[band*delays..(band+1)*delays];
+        for sample in start..output.samples {
+            let excitation=if sample==start { 1. } else { 0. };
+            let fade_gain=fade_at(sample).sqrt();
             b.charge(work,c)?;
-            let dry=if band<splits.len() {
-                let pole=crossover[band];
-                lowpass[band]=pole*lowpass[band]+(1.-pole)*excitation;
-                let x=lowpass[band]-previous;
-                previous=lowpass[band];
-                x
-            } else { excitation-previous };
-            let gains=&matrix[band*delays..(band+1)*delays];
-            let line_block=&mut buffers[band*buffer_len..(band+1)*buffer_len];
+            let lo=if band==0{0.}else{
+                let pole=crossover[band-1]; left=pole*left+(1.-pole)*excitation;left
+            };
+            let hi=if band==splits.len(){excitation}else{
+                let pole=crossover[band]; right=pole*right+(1.-pole)*excitation;right
+            };
             for i in 0..delays {
-                delayed[i]=line_block[bases[i]+position[i]];
+                delayed[i]=buffers[bases[i]+position[i]];
                 current[i]=delayed[i]*gains[i];
             }
             let expected=current.iter().map(|x|x*x).sum::<f64>();
@@ -192,22 +218,48 @@ pub(super) fn add_tail(program: &Value, room: &Value, output: &mut Signal, diffu
             max_numeric_energy_error=max_numeric_energy_error.max(difference);
             for (receiver,mix) in projection.chunks_exact(delays).enumerate() {
                 let audible=mix.iter().zip(&delayed).map(|(gain,x)|gain*x).sum::<f64>();
-                output.values[receiver*output.samples+sample]+=fade_gain*audible;
+                let i=receiver*output.samples+sample;
+                if let Some(window)=calibrated_signal.as_mut(){window.values[i]=fade_gain*audible;}
+                else{output.values[i]+=fade_gain*audible;}
             }
             for i in 0..delays {
-                line_block[bases[i]+position[i]]=current[i]+injection[i]*dry;
+                buffers[bases[i]+position[i]]=current[i]+injection[i]*(hi-lo);
+                position[i]=(position[i]+1)%lengths[i];
             }
         }
-        for i in 0..delays { position[i]=(position[i]+1)%lengths[i]; }
+        b.charge(u64::try_from(buffer_len)?,c)?;
+        ending_energy+=buffers.iter().map(|x|x*x).sum::<f64>();
+        if let (Some((targets,from,to,peak)),Some(window))=(calibration,calibrated_signal.as_ref()){
+            let mut rows=Vec::with_capacity(output.channels);
+            for receiver in 0..output.channels{
+                let i=receiver*output.samples;
+                b.charge(amount(to-from,5)?,c)?;
+                let measured=window.values[i+from..i+to].iter().map(|x|x*x).sum::<f64>();
+                let target=number(&targets[receiver][band])?;
+                let scale=(target/measured).sqrt();
+                if measured<=0.||!scale.is_finite()||scale>peak||scale<1./peak{
+                    return Err("E_CALIBRATION: realized late room receiver energy exceeds measured correction range".into());
+                }
+                // This post-loop gain cannot affect the certified feedback
+                // state. Scaling the actual band projection preserves decay.
+                for sample in start..output.samples{
+                    b.charge(3,c)?;
+                    output.values[i+sample]+=window.values[i+sample]*scale;
+                }
+                rows.push(json!({"receiver":receiver,"targetSquareSum":target,"uncalibratedSquareSum":measured,"pressureScale":scale}));
+            }
+            certificate[band]["projectionCalibration"]=json!(rows);
+        }
     }
-    b.charge(u64::try_from(section_samples)?,c)?;
-    let ending_energy=buffers.iter().map(|x|x*x).sum::<f64>();
+    if let Some(window)=calibrated_signal {window.release(b);}
     if !ending_energy.is_finite() { return Err("E_NUMERIC: remaining room feedback energy".into()); }
+    drop((lengths,bases,crossover,injection,projection,matrix,buffers,position,delayed,current));
     b.release(scratch1.checked_add(scratch2).ok_or("E_LIMIT: acoustic feedback live scratch")?);
     Ok(json!({"method":"band-decay-normalized-orthogonal-feedback-delays","firstPossibleArrivalSample":first_tap,"fadeInSamples":fade,
         "clockTerminationSample":output.samples,"bandCertificates":certificate,"maximumObservedOrthogonalEnergyError":max_numeric_energy_error,
         "retainedLineEnergyAtTruncation":ending_energy,"finiteRenderedImpulse":true,
-        "transition":"equal-power-complement-to-geometric-diffuse-only","independentBandDecayQualification":"required"}))
+        "transition":"equal-power-complement-to-geometric-diffuse-only","measuredLateBandProjectionCalibrated":calibration.is_some(),
+        "independentBandDecayQualification":"required"}))
 }
 
 #[cfg(test)]
@@ -240,5 +292,27 @@ mod future_acceptance {
         assert!(feedback_certificate(2,&[0,3],&[0.9,0.9]).is_err());
         assert!(feedback_certificate(2,&[2,3],&[0.2,1.001]).is_err());
         assert!(feedback_certificate(2,&[2,3],&[0.2,1.-f64::EPSILON]).is_err());
+    }
+    #[test]
+    fn fitted_late_projection_matches_measured_energy_without_changing_causality() -> Result<()> {
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1_000_000,1_000_000);
+        let mut output=Signal::zeros(1,21,&mut b)?;
+        let program=json!({"generalRoom":{"lateField":{"maximumLines":8,"maximumBands":4,
+            "maximumLineDelaySamples":300,"maximumCalibrationGain":10.}}});
+        let mut room=json!({"source":[1.,0.,0.],"receivers":[[2.,0.,0.]],"soundSpeed":1000.,"roomRevision":"r1","receiverLayout":["left"],
+            "lateField":{"delaySamples":[2,3],"sourceMix":[1.,0.],"receiverMix":[[1.,0.]],"startSample":1,
+            "fadeInSamples":0,"splitHz":[],"decaySeconds":[1.],
+            "calibration":{"schema":"asterion.room-decay-fit-result/1","state":"fitted","sampleRate":1000,"roomRevision":"r1",
+                "receiverLayout":["left"],"analysisStartSample":3,"analysisEndSample":15,"splitHz":[],"decaySeconds":[1.],
+                "receiverBandEnergy":[[2.25]]}}});
+        let receipt=add_tail(&program,&room,&mut output,None,1000,4,&mut b,&c)?;
+        assert_eq!(receipt["measuredLateBandProjectionCalibrated"],true);
+        assert!(output.values[..7].iter().all(|v|*v==0.));
+        let independent=output.values[7..19].iter().map(|x|x*x).sum::<f64>();
+        assert!((independent-2.25).abs()<1e-12);
+        room["lateField"]["calibration"]["roomRevision"]=json!("other");
+        assert!(add_tail(&program,&room,&mut output,None,1000,4,&mut b,&c).is_err());
+        Ok(())
     }
 }

@@ -307,15 +307,18 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
             point = hit;
         }
     }
+    let (outside,clipped,loss)=(painter.outside,painter.clipped,painter.absolute_loss);
+    if !loss.is_finite() { return Err("E_NUMERIC: acoustic finite-window truncation bound".into()); }
+    drop((mesh,receivers,painter,sequence,images));
     b.release(scratch);
-    if !painter.absolute_loss.is_finite() { return Err("E_NUMERIC: acoustic finite-window truncation bound".into()); }
     let tail=super::room_fdn::add_tail(program, v, &mut output, diffuse_output.as_mut(), rate, support, b, c)?;
     if let Some(temporary)=diffuse_output { temporary.release(b); }
+    b.reserve(3072)?;
     Ok((output, json!({"method":"finite-facet-image-source-and-seeded-lambertian-transport","paths":paths,"lateField":tail,
         "diffuseReceiverConnections":diffuse_paths,"diffuseRays":rays,"escapedRays":escaped,"seed":seed,
         "maximumReflectionOrder":order,"maximumDiffuseBounces":depth,"algorithmicLatencySamples":support,
-        "omittedOutsideDeclaredTimeWindow":painter.outside,"clippedFractionalFilterPaths":painter.clipped,
-        "discardedAbsoluteGainBound":painter.absolute_loss,"sourceUnit":v["sourceUnit"],"outputUnit":v["outputUnit"],
+        "omittedOutsideDeclaredTimeWindow":outside,"clippedFractionalFilterPaths":clipped,
+        "discardedAbsoluteGainBound":loss,"sourceUnit":v["sourceUnit"],"outputUnit":v["outputUnit"],
         "limits":["geometric-acoustics","opaque-triangular-boundaries","frequency-independent-facet-coefficients",
             "finite-reflection-frontier","incoherent-diffuse-pressure-realization","no-diffraction-model"],
         "independentAcousticAcceptance":"required"})))

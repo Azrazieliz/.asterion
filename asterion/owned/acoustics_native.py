@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from math import isfinite
 from .contracts import OwnedFault
 from .resolver import object_schema
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,merge,require,function
@@ -23,8 +24,11 @@ def acoustic_policy(value):
         if "lateField" in mesh:
             late=mesh["lateField"]
             keys=("maximumLines","maximumBands","maximumLineDelaySamples")
-            if not isinstance(late,dict) or set(late)!=set(keys) or any(type(late[k]) is not int or late[k]<=0 for k in keys) or late["maximumLines"]<2:
+            if not isinstance(late,dict) or set(late) not in (set(keys),set(keys)|{"maximumCalibrationGain"}) or any(type(late[k]) is not int or late[k]<=0 for k in keys) or late["maximumLines"]<2:
                 raise OwnedFault("invalid_resource_profile","Room decay requires bounded strictly delayed feedback lines and bands")
+            if "maximumCalibrationGain" in late and (type(late["maximumCalibrationGain"]) not in (int,float)
+                    or not isfinite(late["maximumCalibrationGain"]) or late["maximumCalibrationGain"]<1):
+                raise OwnedFault("invalid_resource_profile","Measured room calibration needs a bounded finite projection correction")
     return deepcopy(value)
 
 
@@ -60,6 +64,16 @@ def acoustic_schema(policy,text_bytes):
                 "fadeInSamples":{**count,"maximum":p["maximumImpulseSamples"]-1},
                 "splitHz":arr(strict,late["maximumBands"]-1),"decaySeconds":arr(strict,late["maximumBands"],1),
                 "sourceMix":mix,"receiverMix":arr(mix,p["maximumChannels"],1)})
+            if "maximumCalibrationGain" in late:
+                layout=arr(label,p["maximumChannels"],1)
+                room_mesh["properties"].update(roomRevision=label,receiverLayout=layout)
+                room_mesh["properties"]["lateField"]["properties"]["calibration"]=object_schema({
+                    "schema":{"const":"asterion.room-decay-fit-result/1"},"state":{"const":"fitted"},
+                    "roomRevision":label,"sampleRate":{**count,"minimum":1},"receiverLayout":layout,
+                    "analysisStartSample":{**count,"maximum":p["maximumImpulseSamples"]-1},
+                    "analysisEndSample":{**count,"minimum":1,"maximum":p["maximumImpulseSamples"]},
+                    "splitHz":arr(strict,late["maximumBands"]-1),"decaySeconds":arr(strict,late["maximumBands"],1),
+                    "receiverBandEnergy":arr(arr(strict,late["maximumBands"],1),p["maximumChannels"],1)})
         rooms.append(room_mesh)
     return object_schema({"excitationChannel":{**count,"maximum":p["maximumChannels"]-1},"forceScale":real,"observationGain":real,
         "sourceUnit":label,"outputUnit":label,"modes":arr(mode,p["maximumModes"]),"room":{"oneOf":rooms},

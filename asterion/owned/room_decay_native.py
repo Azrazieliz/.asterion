@@ -17,7 +17,8 @@ def room_decay_policy(value,physical,rate):
         raise OwnedFault("invalid_room_decay_policy","Original room decay capture and estimation extents must be explicit")
     if any(type(value[k]) not in (int,float) or not isfinite(value[k]) for k in numbers) or not 0<value["minimumR2"]<=1 or any(value[k]<1 for k in numbers[1:]):
         raise OwnedFault("invalid_room_decay_policy","Actual room decay independent selection needs finite relative limits")
-    if ("lateField" not in physical.get("generalRoom",{}) or value["maximumBands"]>physical["generalRoom"]["lateField"]["maximumBands"]
+    if ("maximumCalibrationGain" not in physical.get("generalRoom",{}).get("lateField",{})
+        or value["maximumBands"]>physical["generalRoom"]["lateField"]["maximumBands"]
         or value["maximumChannels"]>physical["maximumChannels"] or type(rate) is not int or rate<=0
         or value["minimumFitWorks"]+value["minimumSelectionWorks"]>value["maximumCaptures"]):
         raise OwnedFault("invalid_room_decay_policy","Measured bands and receiver layout must have a compatible E05 production operation")
@@ -70,5 +71,8 @@ def compile_room_decay(namespace,plan,operations):
             originalSha256=Map(V("captures"),G(V("item"),"/sourceRevision")))),
         ],R(state=G(V("fit"),"/state"),measurement=V("fit"),sourceScope=V("sourceScope"),independentlyAccepted=C(False),
             lateFieldFit=T(Q("eq",G(V("fit"),"/state"),C("fitted")),
-                R(splitHz=G(V("fit"),"/splitHz"),decaySeconds=G(V("fit"),"/decaySeconds"),receiverBandEnergy=G(V("fit"),"/receiverBandEnergy")),C(None))))
+                R(schema=C("asterion.room-decay-fit-result/1"),state=C("fitted"),
+                    roomRevision=G(V("fit"),"/roomRevision"),receiverLayout=G(calibration,"/receiverLayout"),sampleRate=G(V("fit"),"/sampleRate"),
+                    analysisStartSample=G(V("fit"),"/analysisStartSample"),analysisEndSample=G(V("fit"),"/analysisEndSample"),
+                    splitHz=G(V("fit"),"/splitHz"),decaySeconds=G(V("fit"),"/decaySeconds"),receiverBandEnergy=G(V("fit"),"/receiverBandEnergy")),C(None))))
     return Program(body,functions)
