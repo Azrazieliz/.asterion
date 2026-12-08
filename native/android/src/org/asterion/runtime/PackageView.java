@@ -492,11 +492,11 @@ public final class PackageView extends View implements AutoCloseable {
         if(closed)return;try{new CreatorPanel(value).open(run);}catch(Exception error){taskError(error);}
     }
     private final class CreatorPanel{
-        final String id,sourceRevision;final android.widget.TextView status;final AlertDialog dialog;
+        final String id,sourceRevision;final JSONObject promotion;final android.widget.TextView status;final AlertDialog dialog;
         final android.widget.Button proceed,pause,cancel,inspect;
         volatile boolean continuing=false,active=true,running=false;JSONObject latest;
         CreatorPanel(JSONObject value)throws Exception{
-            id=value.getString("job");sourceRevision=value.getString("producerRevision");latest=value;
+            id=value.getString("job");sourceRevision=value.getString("producerRevision");promotion=value.optJSONObject("promotion");latest=value;
             android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
             status=conversationText("");layout.addView(status);proceed=control("Continue",layout);pause=control("Pause",layout);
             cancel=control("Cancel construction",layout);inspect=control("Open created file",layout);
@@ -508,14 +508,27 @@ public final class PackageView extends View implements AutoCloseable {
         }
         android.widget.Button control(String name,android.widget.LinearLayout layout){android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(name);layout.addView(button);return button;}
         boolean terminal(JSONObject value){String phase=value.optString("phase");return phase.equals("complete")||phase.equals("rejected")||phase.equals("cancelled");}
-        JSONObject request(String operation)throws Exception{return new JSONObject(file.request(new JSONObject().put("method","nativeCreator").put("operation",operation)
-            .put("job",id).put("consumerRevision",sourceRevision).toString()));}
+        JSONObject request(String operation)throws Exception{
+            JSONObject q=new JSONObject().put("method","nativeCreator").put("operation",operation).put("job",id).put("consumerRevision",sourceRevision);
+            if(promotion!=null){
+                JSONObject selection=promotion.getJSONObject("selection");
+                q=new JSONObject().put("method","nativeOriginalCharacter").put("operation",operation).put("namespace",selection.getString("namespace"))
+                    .put("revision",selection.getString("revision")).put("expected",selection.getString("revision")).put("selection",selection)
+                    .put("route",promotion.getString("route")).put("identity",promotion.getString("identity"));
+            }
+            JSONObject value=new JSONObject(file.request(q.toString()));
+            if(promotion!=null&&(!value.has("promotion")||!promotion.getJSONObject("selection").toString().equals(value.getJSONObject("promotion").getJSONObject("selection").toString())
+                ||!promotion.getString("route").equals(value.getJSONObject("promotion").getString("route"))
+                ||!promotion.getString("identity").equals(value.getJSONObject("promotion").getString("identity"))))throw new IOException("E_STALE: original Character job changed");
+            if(!"preview".equals(operation)&&!id.equals(value.optString("job")))throw new IOException("E_STALE: exact construction job changed");
+            return value;
+        }
         void open(boolean run){dialog.show();if(run)advance();}
         void update(JSONObject value){
             latest=value;if(closed||!active)return;
             String phase=value.optString("phase","pending"),message=phase.replace('_',' ')+" · "+value.optString("derivative")+" · checkpoint "+value.optLong("sequence");
             if(value.has("pending")&&!value.isNull("pending"))message+="\n"+String.valueOf(value.opt("pending"));
-            if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";
+            if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";if(promotion!=null)message+="\nOriginal design preserved as source evidence. Canonical registration is separate.";
             status.setText(message);proceed.setEnabled(!running&&!terminal(value));pause.setEnabled(!terminal(value));cancel.setEnabled(!terminal(value));
             boolean published=value.optBoolean("published")&&value.optJSONObject("targetFile")!=null;
             inspect.setText(published?"Open created file":"Inspect unpublished candidate");
@@ -633,7 +646,7 @@ public final class PackageView extends View implements AutoCloseable {
             resultPane=new NativeResultPane(getContext(),file,worker,this::taskError,
                 (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},
                 ()->{resultPane=null;if(!closed)refresh();},textPane::show,
-                (variation,previous)->showTask(variation,true,previous),this::showTaskOutputs,this::editTask);
+                (variation,previous)->showTask(variation,true,previous),this::showTaskOutputs,this::editTask,value->showCreator(value,true));
             resultPane.open(output);
         }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }
