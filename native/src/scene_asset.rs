@@ -1601,7 +1601,7 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,
         "renderer":if view.directional_shadow.is_some_and(directional_shadow::Policy::has_environment){
-            "direct GGX, explicit ambient, posed shadows and sampled diffuse environment without light bounces"
+            "direct GGX, explicit ambient, posed shadows and sampled diffuse irradiance without reflected light bounces"
         }else if view.directional_shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional visibility"}
             else{"direct GGX and explicit ambient; no shadows or global illumination"},
         "directionalShadowObservation":view.directional_shadow.map(directional_shadow::Policy::describe),

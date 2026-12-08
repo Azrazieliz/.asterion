@@ -3321,3 +3321,16 @@ triangle identity in both established paths and native opening rejects
 an out-of-range bound face. Original semantic authority stays in the
 native file; this does not carry private bindings into a portable GLB.
 Future source exercises the actual split and native picking.
+
+### Native sampled area emitters illuminate real posed receiving surfaces
+
+The optional native hemisphere pass can now receive emission from the
+actual posed, materially bound triangles along its existing visibility
+rays, including a completely dark environment. The pass uses real
+handedness and sidedness, independent native alpha coverage, posed
+emissive material/UV texture values and attenuation from nearer RGB
+interfaces. Direct directional visibility still ignores emission.
+The same shared ray, hit and work grant accounts for the additional
+transport. Future source checks a front-facing area emitter, its back
+face and a nearer colored filter. This is sampled direct emission, not
+reflected global transport, full spectral rendering, or GLB parity.

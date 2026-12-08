@@ -1,6 +1,7 @@
 //! Native directional visibility on actual posed renderer triangles.
 //! The same admitted posed geometry also supports sampled environmental
-//! diffuse irradiance without claiming viewer equivalence or light bounces.
+//! diffuse irradiance and posed area emission without claiming viewer
+//! equivalence or reflected light bounces.
 use super::{cross,dot,norm,position,sample,vector3,Asset,Coord,NativeMode,NativeView,V3};
 use crate::{native_geometry::{Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
@@ -28,13 +29,13 @@ impl Environment{
 
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Policy{maximum_rays:u64,maximum_hits:usize,bias:f64,angular_radius:f64,angular_samples:usize,alpha_transmission:bool,
-    environment:Option<Environment>,rgb_transmission:bool}
+    environment:Option<Environment>,rgb_transmission:bool,emissive_area:bool}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
         if v["schema"]!="asterion.native-directional-hard-shadow/1"
             ||v.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),
                 "schema"|"maximumRays"|"maximumIntersectionsPerRay"|"surfaceBiasMetres"|"angularRadiusDegrees"|"angularSamples"|
-                "allowScalarAlphaTransmission"|"diffuseEnvironment"|"allowRGBSurfaceTransmission"))){
+                "allowScalarAlphaTransmission"|"diffuseEnvironment"|"allowRGBSurfaceTransmission"|"includeEmissiveSurfaces"))){
             return Err("E_TYPE: exact signed directional shadow sampling profile".into());
         }
         let maximum_rays=v["maximumRays"].as_u64().filter(|n|(1..=8_000_000).contains(n)).ok_or("E_LIMIT: native shadow ray grant")?;
@@ -52,7 +53,10 @@ impl Policy{
         let environment=v.get("diffuseEnvironment").map(Environment::read).transpose()?;
         let rgb_transmission=v.get("allowRGBSurfaceTransmission").map(|v|v.as_bool()
             .ok_or("E_TYPE: explicitly authorized native primary-color light transmission")).transpose()?.unwrap_or(false);
-        Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission,environment,rgb_transmission})
+        let emissive_area=v.get("includeEmissiveSurfaces").map(|v|v.as_bool()
+            .ok_or("E_TYPE: explicit native emissive area transport policy")).transpose()?.unwrap_or(false);
+        if emissive_area&&environment.is_none(){return Err("E_SCOPE: area emitters require an explicit native hemisphere sample grant".into());}
+        Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission,environment,rgb_transmission,emissive_area})
     }
     pub(super) fn value(self)->Value{
         let mut value=json!({"schema":"asterion.native-directional-hard-shadow/1","maximumRays":self.maximum_rays,
@@ -63,6 +67,7 @@ impl Policy{
         if self.alpha_transmission{value["allowScalarAlphaTransmission"]=json!(true);}
         if let Some(environment)=self.environment{value["diffuseEnvironment"]=environment.value();}
         if self.rgb_transmission{value["allowRGBSurfaceTransmission"]=json!(true);}
+        if self.emissive_area{value["includeEmissiveSurfaces"]=json!(true);}
         value
     }
     pub(super) fn describe(self)->Value{json!({"source":self.value(),"actualPosedScene":true,
@@ -70,8 +75,9 @@ impl Policy{
         "angularVisibility":if self.angular_samples>1{"deterministic solid-angle emitter samples"}else{"point direction"},
         "scalarPerSurfaceAlphaTransmission":self.alpha_transmission,
         "authoredRGBSurfaceTransmission":self.rgb_transmission,
+        "sampledPosedAreaEmission":self.emissive_area,
         "diffuseEnvironment":self.environment.map(|env|json!({"worldFrame":true,"samples":env.samples,
-            "scope":"native cosine quadrature against actual posed obstruction; no indirect bounce or specular environment integration"})),
+            "scope":"native cosine quadrature against actual posed obstruction; no reflected bounce or specular environment integration"})),
         "globalIllumination":false})}
     pub(super) fn has_environment(self)->bool{self.environment.is_some()}
     fn directions(self,direction:V3)->([V3;16],usize){
@@ -128,7 +134,7 @@ impl Shadow{
             Ok(g.triangles[face.triangle].map(|index|position(instance.world,g.positions[index as usize]).map(f64::from)))
         },&mut meter,c)?;
         let mut local_environment=Vec::new();
-        if let Some(env)=policy.environment.filter(|env|env.sky!=[0.;3]||env.ground!=[0.;3]){
+        if let Some(env)=policy.environment.filter(|env|policy.emissive_area||env.sky!=[0.;3]||env.ground!=[0.;3]){
             meter.reserve(u64::try_from(env.samples)?.checked_mul(32).ok_or("E_LIMIT: actual native cosine direction storage")?)?;
             local_environment.try_reserve_exact(env.samples)?;
             for i in 0..env.samples{
@@ -163,7 +169,7 @@ impl Shadow{
     pub(super) fn diffuse_environment(&mut self,asset:&Asset,face:u32,point:V3,shading:V3,geometric:V3,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         let Some(env)=self.policy.environment else{return Ok([0.;3]);};
-        if env.sky==[0.;3]&&env.ground==[0.;3]{return Ok([0.;3]);}
+        if env.sky==[0.;3]&&env.ground==[0.;3]&&!self.policy.emissive_area{return Ok([0.;3]);}
         if shading.iter().chain(&geometric).any(|v|!v.is_finite())||dot(shading,shading)<0.5||dot(geometric,geometric)<0.5{
             return Err("E_SCOPE: actual oriented nondegenerate environment receiving facet".into());
         }
@@ -179,13 +185,20 @@ impl Shadow{
             // receiving triangle when a normal map tilts the lobe.
             if dot(geometric,l)<=0.{continue;}
             let radiance=if dot(env.up,l)>=0.{env.sky}else{env.ground};
-            if radiance==[0.;3]{continue;}
-            let visible=self.ray(asset,face,point,l,work,limit,c)?;
-            for k in 0..3{sum[k]+=f64::from(radiance[k])*f64::from(visible[k]);}
+            let emissive=self.policy.emissive_area;
+            if radiance==[0.;3]&&!emissive{continue;}
+            let (visible,emitted)=self.transport(asset,face,point,l,emissive,work,limit,c)?;
+            for k in 0..3{sum[k]+=f64::from(radiance[k])*f64::from(visible[k])+emitted[k];}
         }
-        Ok(sum.map(|accum|(accum/env.samples as f64)as f32))
+        let value=sum.map(|accum|(accum/env.samples as f64)as f32);
+        if value.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: finite native sampled emitter radiance".into());}
+        Ok(value)
     }
     fn ray(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        Ok(self.transport(asset,face,point,direction,false,work,limit,c)?.0)
+    }
+    fn transport(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,emissive:bool,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3])>{
         let origin=point.map(f64::from);
         let direction=direction.map(f64::from);
         let receiver=usize::try_from(face)?;
@@ -193,41 +206,53 @@ impl Shadow{
         let before=self.meter.work;
         self.meter.max_work=before.checked_add(limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: directional shadow fragment work")?)
             .ok_or("E_LIMIT: aggregate directional shadow work")?;
-        let result=(||->Result<V3>{
+        let result=(||->Result<(V3,[f64;3])>{
             self.meter.charge(32,c)?;
             self.rays=self.rays.checked_add(1).filter(|n|*n<=self.policy.maximum_rays)
                 .ok_or("E_RESOURCE_EXHAUSTED: actual native directional shadow ray count")?;
             let mut excluded=[usize::MAX;65];excluded[0]=receiver;let mut used=1usize;
             let mut transmittance=[1f32;3];
+            let mut emission=[0f64;3];
             for _ in 0..self.policy.maximum_hits{
                 let hit=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
-                let Some(hit)=hit else{return Ok(transmittance);};
+                let Some(hit)=hit else{return Ok((transmittance,emission));};
                 self.meter.charge(160,c)?;
                 let source=&self.faces[hit.index];let instance=&asset.instances[source.instance];
                 let material=&asset.materials[instance.face_material(source.triangle)];
+                let g=&instance.geometry;
+                let vertices=g.triangles[source.triangle].map(|i|i as usize);
+                let weights=hit.barycentric.map(|w|w as f32);
+                let tex=|texture:&super::Texture|->Result<[f32;4]>{
+                    let uv=g.uvs.get(&texture.texcoord).ok_or("E_BINDING: actual posed transport texture UV set")?;
+                    let keyed=std::array::from_fn(|k|vertices.into_iter().zip(weights).map(|(i,w)|uv[i][k]*w).sum::<f32>());
+                    Ok(sample(&asset.images[texture.image],texture,Coord{uv:keyed,dx:[0.;2],dy:[0.;2]},true))
+                };
                 let coverage=if material.mask.is_some()||material.blend{
-                    let g=&instance.geometry;
-                    let vertices=g.triangles[source.triangle].map(|i|i as usize);
-                    let weights=hit.barycentric.map(|w|w as f32);
                     let mut opacity=material.base[3];
                     if let Some(colors)=&g.colors{
                         opacity*=vertices.into_iter().zip(weights).map(|(i,w)|colors[i][3]*w).sum::<f32>();
                     }
-                    if let Some(texture)=&material.base_texture{
-                        let uv=g.uvs.get(&texture.texcoord).ok_or("E_BINDING: actual posed shadow mask texture UV set")?;
-                        let keyed=std::array::from_fn(|k|vertices.into_iter().zip(weights).map(|(i,w)|uv[i][k]*w).sum::<f32>());
-                        opacity*=sample(&asset.images[texture.image],texture,Coord{uv:keyed,dx:[0.;2],dy:[0.;2]},true)[3];
-                    }
+                    if let Some(texture)=&material.base_texture{opacity*=tex(texture)?[3];}
                     if let Some(cutoff)=material.mask{
                         if opacity>=cutoff{1.}else{0.}
                     }else{opacity.clamp(0.,1.)}
                 }else{1.};
+                if emissive&&coverage>0.&&material.emissive!=[0.;3]{
+                    self.meter.charge(384,c)?;
+                    let w=instance.world;
+                    let mirrored=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]]))<0.;
+                    if material.double_sided||(hit.front_facing^mirrored){
+                        let modulation=material.emissive_texture.as_ref().map(tex).transpose()?.unwrap_or([1.;4]);
+                        for k in 0..3{emission[k]+=f64::from(transmittance[k])*f64::from(coverage)*
+                            f64::from(material.emissive[k])*f64::from(modulation[k]);}
+                    }
+                }
                 let pigment=material.ray_transmission.unwrap_or([0.;3]);
                 // A cutout contributes either no interface or one full
                 // interface. Blend coverage combines uncovered area with the
                 // explicitly authored spectral-neutral or RGB layer response.
                 for k in 0..3{transmittance[k]*=(1.-coverage)+coverage*pigment[k];}
-                if transmittance==[0.;3]{return Ok([0.;3]);}
+                if transmittance==[0.;3]{return Ok(([0.;3],emission));}
                 let at=excluded[..used].binary_search(&hit.index).err().ok_or("E_INVARIANT: duplicate actual shadow exclusion")?;
                 excluded.copy_within(at..used,at+1);excluded[at]=hit.index;used+=1;
 
@@ -235,7 +260,7 @@ impl Shadow{
             // Inspect the path after the last admitted transparent candidate
             // before declaring it clear. An additional hit remains unknown.
             let more=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
-            if more.is_none(){Ok(transmittance)}else{Err("E_RESOURCE_EXHAUSTED: actual transparent occluder chain exceeds shadow grant".into())}
+            if more.is_none(){Ok((transmittance,emission))}else{Err("E_RESOURCE_EXHAUSTED: actual transparent occluder chain exceeds shadow grant".into())}
         })();
         *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native shadow comparisons")?;
         result
@@ -324,6 +349,38 @@ mod future_directional_shadow_source{
         let roof=make(vec![receiver,blocker]);
         let mut trace=Shadow::new(&roof.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
         assert_eq!(trace.diffuse_environment(&roof.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.;3]);
+    }
+
+    #[test]
+    fn dark_environment_receives_actual_posed_area_emission_only_from_an_admitted_face(){
+        let c=AtomicBool::new(false);let mut work=0;
+        let receiver=json!({"id":"receiver","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],"material":0});
+        let emitter=|front:bool|json!({"id":"emitter","vertices":[[-8.,-8.,0.125],[8.,-8.,0.125],[0.,8.,0.125]],
+            "triangles":[if front{[0,2,1]}else{[0,1,2]}],"material":1});
+        let view=NativeView::from_value(&json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear","directional":[],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":16,
+                "maximumIntersectionsPerRay":4,"surfaceBiasMetres":0.00001,"includeEmissiveSurfaces":true,"allowRGBSurfaceTransmission":true,
+                "diffuseEnvironment":{"schema":"asterion.native-cosine-sampled-diffuse-environment/1","worldUp":[0.,0.,1.],
+                    "skyRadiance":[0.,0.,0.],"groundRadiance":[0.,0.,0.],"samples":16}}}})).unwrap();
+        let reopened=NativeView::from_value(&view.value()).unwrap();
+        let policy=reopened.directional_shadow.unwrap();
+        let make=|front|NativeAsset::from_mesh(&json!({"components":[receiver,emitter(front)],"materials":[{"id":"opaque"},
+            {"id":"emitting","emissive":[0.25,0.5,0.125]}]}),Value::Null,&RenderBudget::default(),&c).unwrap();
+        let zenith=[0.,0.,1.];
+        let facing=make(true);
+        let mut trace=Shadow::new(&facing.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
+        assert_eq!(trace.diffuse_environment(&facing.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.25,0.5,0.125]);
+        let reversed=make(false);
+        let mut trace=Shadow::new(&reversed.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
+        assert_eq!(trace.diffuse_environment(&reversed.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.;3]);
+        let cover=json!({"id":"pane","vertices":[[-8.,-8.,0.0625],[8.,-8.,0.0625],[0.,8.,0.0625]],
+            "triangles":[[0,1,2]],"material":2});
+        let filtered=NativeAsset::from_mesh(&json!({"components":[receiver,emitter(true),cover],"materials":[{"id":"opaque"},
+            {"id":"emitting","emissive":[0.25,0.5,0.125]},{"id":"filter","nativeRayTransmission":{
+                "schema":"asterion.native-rgb-surface-light-transmission/1","linearRGB":[0.5,0.25,1.]}}]}),
+            Value::Null,&RenderBudget::default(),&c).unwrap();
+        let mut trace=Shadow::new(&filtered.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
+        assert_eq!(trace.diffuse_environment(&filtered.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.125,0.125,0.125]);
     }
 
     #[test]
