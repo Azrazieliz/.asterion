@@ -253,8 +253,8 @@ impl NativeSession{
             let mut features=BTreeSet::new();Self::style_feature_ids(native,b,0,&mut features)?;
             let choice=json!({"handle":handle,"label":native["title"],"resource":native["resource"],"mime":native["mime"],
                 "protectedFeatureChoices":features});
-            b.output(&choice)?;choices.push(choice);
             if choices.len()>=64{return Err("E_RESOURCE_EXHAUSTED: bounded retained Style subject choices".into());}
+            b.output(&choice)?;choices.push(choice);
         }
         Ok(json!(choices))
     }
@@ -1286,6 +1286,7 @@ impl NativeSession{
             let mut bytes=[0u8;32];getrandom::fill(&mut bytes).map_err(|error|format!("E_ENTROPY: {error}"))?;json!(bytes)
         }else{json!(operative::digest("native-ordinary-action-seed",&json!({"inputs":supplied,"context":context}))?)};
         self.bind_visual_study(&study,&mut supplied,source.namespace(),source.revision(),&seed,b)?;
+        if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{if supplied.get(name)!=Some(value){return Err("E_PERMISSION: matched study changed signed action input".into());}}}
         let mut invocation=json!({"namespace":source.namespace(),"revision":source.revision(),"operation":operation,"inputs":supplied,
             "creative":creative,"seed":seed,"selection":context["selection"],"task":context["task"]});
         for key in ["lease","lease_epoch","generation"]{if let Some(value)=q.get(key){invocation[key]=value.clone();}}
