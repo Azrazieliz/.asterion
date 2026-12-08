@@ -108,7 +108,7 @@ impl<'a,S:ImageByteSource> Bits<'a,S>{
 struct Huff{single:Option<u16>,counts:[u16;15],symbols:Vec<u16>}
 impl Huff{
     fn new(lengths:&[u8])->Result<Self>{
-        let mut counts=[0u16;15];let mut symbols=Vec::new();
+        let mut counts=[0u16;15];let mut symbols=Vec::new();symbols.try_reserve_exact(lengths.len())?;
         for (i,&n) in lengths.iter().enumerate(){
             if n>15{return Err("E_TYPE: VP8L prefix length".into());}
             if n>0{counts[usize::from(n)-1]+=1;symbols.push(u16::try_from(i)?);}
@@ -379,6 +379,29 @@ fn digest(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<
 /// None identifies an admitted lossy VP8 picture. Its caller may explicitly
 /// use the pre-existing nonstreamed compatibility path; it must not claim
 /// the lossless bounded mechanism decoded it.
+/// Decode each actual VP8L row once, after all inverse transforms. The sink
+/// may construct a resampled conditioning projection or an exact source tile.
+fn lossless_rows<S:ImageByteSource>(
+    source:&mut S,layout:&Layout,b:&mut Budget,c:&AtomicBool,
+    mut emit:impl FnMut(usize,&[u32],&mut Budget,&AtomicBool)->Result<()>,
+)->Result<()>{
+    b.reserve(u64::try_from(amount(layout.width,8)?)?)?;
+    let mut bits=Bits::new(source,layout.body,layout.end);
+    let(mut transforms,coded)=transforms(&mut bits,layout.width,layout.height,b,c)?;
+    let(mut row,mut scratch)=(Vec::new(),Vec::new());row.try_reserve_exact(layout.width)?;scratch.try_reserve_exact(layout.width)?;
+    entropy(&mut bits,coded,layout.height,true,|at,value,b,c|{
+        row.push(value);
+        if (at+1)%coded==0{
+            let y=at/coded;inverse_row(&mut transforms,&mut row,&mut scratch,y,b,c)?;
+            if row.len()!=layout.width{return Err("E_INTEGRITY: VP8L reconstructed scanline width".into());}
+            emit(y,&row,b,c)?;
+            row.clear();
+        }
+        Ok(())
+    },b,c)?;
+    if !row.is_empty(){return Err("E_INTEGRITY: complete VP8L scanline coverage".into());}
+    Ok(())
+}
 pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<Option<(RgbaImage,(u32,u32),[u32;4],String)>>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
@@ -391,26 +414,50 @@ pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,m
         let out=output.map(|v|v as usize);let pixels=amount(out[0],out[1])?;
         if pixels==0||pixels>maximum{return Err("E_BUDGET: VP8L destination extent".into());}
         b.reserve(u64::try_from(ScanlineProjection::allocation(out)?)?)?;
-        b.reserve(u64::try_from(amount(layout.width,8)?)?)?;
         let mut projection=ScanlineProjection::new([layout.width,layout.height],layout.orientation,selected.map(|v|v as usize),out,b,c)?;
-        let mut bits=Bits::new(source,layout.body,layout.end);
-        let(mut transforms,coded)=transforms(&mut bits,layout.width,layout.height,b,c)?;
-        let(mut row,mut scratch)=(Vec::new(),Vec::new());row.try_reserve_exact(layout.width)?;scratch.try_reserve_exact(layout.width)?;
-        entropy(&mut bits,coded,layout.height,true,|at,value,b,c|{
-            row.push(value);
-            if (at+1)%coded==0{
-                let y=at/coded;inverse_row(&mut transforms,&mut row,&mut scratch,y,b,c)?;
-                if row.len()!=layout.width{return Err("E_INTEGRITY: VP8L reconstructed scanline width".into());}
-                projection.row(y,0,1,layout.width,|x|Ok(rgba(row[x])),b,c)?;
-                row.clear();
-            }
-            Ok(())
-        },b,c)?;
-        if !row.is_empty(){return Err("E_INTEGRITY: complete VP8L scanline coverage".into());}
+        lossless_rows(source,&layout,b,c,|y,row,b,c|projection.row(y,0,1,layout.width,|x|Ok(rgba(row[x])),b,c))?;
         Ok(Some((projection.finish(b,c)?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash)))
     })();
     let retained=if matches!(&result,Ok(Some(_))){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: VP8L output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: VP8L memory accounting")?);
+    result
+}
+/// Exact expanded source code values, not the normalized conditioning image.
+/// No gamma transform, interpolation or transparent-color replacement.
+pub(crate) fn decode_webp_exact_tile(source:&mut impl ImageByteSource,maximum:usize,
+    origin:[u32;2],output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<super::png_conditioning::ExactPngTile>{
+    let before=b.live_bytes;b.reserve(SCRATCH)?;
+    let result=(||->Result<_>{
+        let layout=layout(source,maximum,b,c)?;
+        if !layout.lossless{return Err("E_CAPABILITY: exact WebP correction currently needs VP8L".into());}
+        let hash=digest(source,b,c)?;
+        let(dw,dh)=if layout.orientation>=5{(layout.height,layout.width)}else{(layout.width,layout.height)};
+        let[x,y]=origin.map(|n|n as usize);let[w,h]=output.map(|n|n as usize);
+        let count=amount(w,h)?;
+        if count==0||count>maximum||x>=dw||y>=dh{return Err("E_SCOPE: exact oriented WebP tile extent".into());}
+        b.reserve(u64::try_from(amount(count,8)?)?)?;
+        let mut tile=filled(count,[0u16;4])?;
+        let valid_w=w.min(dw-x);let valid_h=h.min(dh-y);let mut covered=0usize;
+        lossless_rows(source,&layout,b,c,|raw_y,row,b,c|{
+            b.charge(u64::try_from(row.len())?.checked_mul(12).ok_or("E_LIMIT: exact WebP tile work")?,c)?;
+            for(raw_x,&value)in row.iter().enumerate(){
+                let(tx,ty)=super::png_conditioning::oriented_xy(layout.width,layout.height,layout.orientation,raw_x,raw_y);
+                if tx>=x&&tx-x<valid_w&&ty>=y&&ty-y<valid_h{
+                    tile[(ty-y)*w+tx-x]=rgba(value).map(|v|u16::from(v)*257);covered+=1;
+                }
+            }
+            Ok(())
+        })?;
+        if covered!=amount(valid_w,valid_h)?{return Err("E_INTEGRITY: exact WebP tile source coverage".into());}
+        b.charge(u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: WebP tile padding work")?,c)?;
+        for ty in 0..h{for tx in 0..w{if tx>=valid_w||ty>=valid_h{
+            tile[ty*w+tx]=tile[ty.min(valid_h-1)*w+tx.min(valid_w-1)];
+        }}}
+        Ok(super::png_conditioning::ExactPngTile{pixels:tile,extent:[u32::try_from(dw)?,u32::try_from(dh)?],depth:8,
+            digest:hash,srgb_intent:None,other_color_metadata:layout.other_color_metadata})
+    })();
+    let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: exact WebP output bytes")?}else{0};
+    b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: exact WebP tile accounting")?);
     result
 }
 pub(crate) fn decode_webp_conditioning(raw:&[u8],maximum:usize,window:Option<[u32;4]>,output:[u32;2],
