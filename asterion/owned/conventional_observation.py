@@ -14,7 +14,7 @@ from pathlib import Path
 import tempfile
 
 from .contracts import OwnedFault, digest
-from .conformance import (decode_images, decode_ugoira, decode_video, decode_audio,
+from .conformance import (decode_images, decode_png16, decode_ugoira, decode_video, decode_audio,
     decode_document, frozen_true_peak, png_schedule, strict_json, reserved)
 from .independent_glb import IndependentGLB
 from .independent_package import IndependentPackageReader, Limits
@@ -50,7 +50,14 @@ class ConventionalObservation:
 def _frames(raw, mime, request, budget, owner):
     frames, pixels = limit(request, "maximumFrames"), limit(request, "maximumPixels")
     envelope = png_schedule(raw, budget) if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
-    if mime in ("application/x-ugoira", "application/zip"):
+    sample_format = request.get("sampleFormat", "rgba8")
+    if sample_format not in ("rgba8", "rgba16"):
+        fail("invalid_observation", "Independent image observation requires an exact admitted sample format")
+    if sample_format == "rgba16":
+        if mime != "image/png" or envelope is None:
+            fail("unavailable_observation", "Independent RGBA16 reader requires an actual still PNG16")
+        decoder, implementation = decode_png16, "independent-libav-png16/1"
+    elif mime in ("application/x-ugoira", "application/zip"):
         decoder, implementation = decode_ugoira, "independent-zip-pillow/1"
     elif mime.startswith("video/"):
         decoder, implementation = decode_video, "independent-libav/1"
