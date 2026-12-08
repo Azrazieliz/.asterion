@@ -382,6 +382,13 @@ fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
         for value in normal{*value/=norm;}}
     Ok(normals.into_iter().map(|value|value as f32).collect())
 }
+fn world_outgoing_rates(part:&Value,frames:usize)->Result<Option<&[Value]>>{
+    let Some(value)=part.pointer("/finalWorldDeformation/outgoingVelocities") else{return Ok(None)};
+    let rates=value.as_array().filter(|v|v.len()==frames&&v.last().is_some_and(Value::is_null))
+        .ok_or("E_SHAPE: sparse outgoing world rates on the exact frame clock")?;
+    Ok(Some(rates))
+}
+
 fn mesh_normal_rates(positions:&[f32],velocities:&[f32],faces:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>{
     if positions.len()!=velocities.len()||positions.len()%3!=0{return Err("E_TYPE: exact world normal-rate vector domain".into());}
     let count=positions.len()/3;
@@ -833,7 +840,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
                 if derivatives.len()!=frames.len(){return Err("E_TYPE: final world derivative clock extent".into());}
                 let bytes=vertices.len().checked_mul(4).ok_or("E_LIMIT: decoded surface derivative extent")?;
                 b.reserve(u64::try_from(bytes.checked_mul(6).ok_or("E_LIMIT: derivative codec scratch")?)?)?;
-                for (frame,derivative) in frames.iter().zip(derivatives){
+                let after=world_outgoing_rates(part,frames.len())?;
+                for (frame,derivative) in frames.iter().zip(derivatives).chain(
+                    frames.iter().zip(after.into_iter().flatten()).filter(|(_,rate)|!rate.is_null())){
                     b.charge(u64::try_from(bytes)?,c)?;
                     let vectors=native_array(derivative,3)?;let positions=native_array(frame,3)?;
                     if vectors.len()!=vertices.len()||positions.len()!=vertices.len(){return Err("E_TYPE: complete final world vertex derivative".into());}
@@ -909,7 +918,12 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
         for(index,part)in parts.iter().enumerate(){if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let times=glb_times(&timeline["times"])?;if times.len()!=frames.len(){return Err("E_TYPE: cloth exact clock/frame extent".into());}
             let cubic=part.pointer("/finalWorldDeformation/velocities").is_some();
-            let basis=frames.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: morph basis width")?;
+            let after=world_outgoing_rates(part,frames.len())?;
+            if after.is_some()&&!cubic{return Err("E_TYPE: outgoing surface morph rates require cubic interpolation".into());}
+            let core_basis=frames.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: morph basis width")?;
+            let basis=core_basis.checked_add(after.into_iter().flatten().filter(|v|!v.is_null()).count())
+                .ok_or("E_LIMIT: separate outgoing morph basis width")?;
+            let mut next_extra=core_basis;
             let slots=if cubic{3}else{1};
             let derivative_scales=if cubic{part.pointer("/finalWorldDeformation/derivativeClockScales")
                 .and_then(Value::as_array).filter(|v|v.len()+1==frames.len())}else{None};
@@ -921,7 +935,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             for frame in 0..frames.len(){for slot in 0..slots{
                 b.charge(u64::try_from(basis)?,c)?;
                 let derivative=cubic&&slot!=1;
-                let coefficient=if derivative{frames.len()+frame}else{frame};
+                let coefficient=if derivative&&slot==2&&after.is_some_and(|v|!v[frame].is_null()){
+                    let extra=next_extra;next_extra+=1;extra
+                }else if derivative{frames.len()+frame}else{frame};
                 let scale_index=if derivative&&slot==0&&frame>0{Some(frame-1)}
                     else if derivative&&slot==2&&frame+1<frames.len(){Some(frame)}else{None};
                 let amplitude=if let Some(index)=scale_index{number(&derivative_scales.ok_or("E_CLOCK: known derivative frame clock")?[index])? as f32}else{1.};

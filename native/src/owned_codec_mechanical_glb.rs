@@ -93,14 +93,36 @@ fn admit_one_sided_export(states:&[Value],bindings:&[Value],cubic:bool,b:&mut Bu
         if left.len()!=bindings.len()||right.len()!=bindings.len(){
             return Err("E_SHAPE: complete source impact derivative extent".into());
         }
-        for (coordinate,binding) in bindings.iter().enumerate(){
-            b.charge(24,c)?;
-            if number(&left[coordinate])?!=number(&right[coordinate])?&&binding["kind"]=="component"{
-                return Err(unsupported("the derived surface alternative needs independently reopened one-sided derivative bases"));
-            }
-        }
+        b.charge(u64::try_from(bindings.len())?,c)?;
+        for (a,z) in left.iter().zip(right){number(a)?;number(z)?;}
     }
     Ok(())
+}
+
+// Only changed, actually consumed start tangents get another accessor.
+// Identical sides keep the original basis width, even on an impacted rig.
+fn surface_rate_splits(states:&[Value],indices:&[[usize;3]],cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<Vec<Option<usize>>>{
+    b.reserve(u64::try_from(byte_extent(&[states.len(),std::mem::size_of::<Option<usize>>()])?)?)?;
+    let mut slots=Vec::new();slots.try_reserve_exact(states.len())?;
+    let mut count=0usize;
+    for (frame,state) in states.iter().enumerate(){
+        b.charge(1,c)?;
+        let mut split=None;
+        if cubic&&frame+1<states.len(){
+            if let Some(after)=state.get("outgoingVelocity"){
+                let after=row(after)?;let before=row(&state["velocity"])?;
+                for key in indices.iter().flatten().copied(){
+                    b.charge(8,c)?;
+                    if number(after.get(key).ok_or("E_SHAPE: outgoing native surface coordinate")?)?!=
+                        number(before.get(key).ok_or("E_SHAPE: incoming native surface coordinate")?)?{
+                        split=Some(count);count+=1;break;
+                    }
+                }
+            }
+        }
+        slots.push(split);
+    }
+    Ok(slots)
 }
 
 pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
@@ -320,10 +342,14 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         let vertices=row(&part["vertices"])?.len();
         let indices=surface_indices(bindings,id,vertices,b,c)?;
         b.reserve(u64::try_from(byte_extent(&[states.len(),vertices,if cubic{512}else{256}])?)?)?;
+        let splits=surface_rate_splits(states,&indices,cubic,b,c)?;
+        let split_count=splits.iter().flatten().count();
+        b.reserve(u64::try_from(byte_extent(&[split_count,vertices,256])?)?)?;
         let mut positions=Vec::new();positions.try_reserve_exact(states.len())?;
-        let mut velocities=Vec::new();
+        let mut velocities=Vec::new();let mut right=Vec::new();
         if cubic{velocities.try_reserve_exact(states.len())?;}
-        for state in states{
+        if split_count>0{b.reserve(u64::try_from(byte_extent(&[states.len(),64])?)?)?;right.try_reserve_exact(states.len())?;}
+        for (frame,state) in states.iter().enumerate(){
             let mut field=|key:&str|->Result<Vec<[f32;3]>>{
                 let coordinates=row(&state[key])?;
                 if coordinates.len()!=bindings.len(){return Err("E_SHAPE: mechanical final surface state".into());}
@@ -338,9 +364,11 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
             };
             positions.push(field("coordinates")?);
             if cubic{velocities.push(field("velocity")?);}
+            if split_count>0{right.push(if splits[frame].is_some(){Some(field("outgoingVelocity")?)}else{None});}
         }
         let mut entry=json!({"component":id,"space":"world","deformation":"final","positions":positions});
         if cubic{entry["velocities"]=json!(velocities);entry["derivativeClockScales"]=json!(clock_scales);}
+        if split_count>0{entry["outgoingVelocities"]=json!(right);}
         cloth.push(entry);
     }
     Ok(Some(json!({"channels":channels,"cloth":cloth})))
@@ -1084,11 +1112,19 @@ fn verify_world_surface(
     if decoded.next().is_some(){return Err("E_EXPORT: extra decoded surface key".into());}
     let Some(ReadOutputs::MorphTargetWeights(weights))=animation.read_outputs()else{return Err("E_EXPORT: actual decoded surface morph weights".into());};
     let mut weights=weights.into_f32();
-    let basis_count=keys.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: decoded surface basis extent")?;
+    if states.len()!=keys.len(){return Err("E_EXPORT: retained world-surface clock extent".into());}
+    let splits=surface_rate_splits(states,&indices,cubic,b,c)?;
+    let core_basis=keys.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: decoded surface basis extent")?;
+    let split_count=splits.iter().flatten().count();
+    let basis_count=core_basis.checked_add(split_count).ok_or("E_LIMIT: decoded outgoing basis extent")?;
     for frame in 0..keys.len(){for slot in 0..(if cubic{3}else{1}){
         b.charge(u64::try_from(basis_count)?,c)?;
         let derivative=cubic&&slot!=1;
-        let identity=if derivative{keys.len()+frame}else{frame};
+        let identity=match (derivative,slot,splits[frame]){
+            (true,2,Some(extra))=>core_basis+extra,
+            (true,_,_)=>keys.len()+frame,
+            _=>frame,
+        };
         let factor=if derivative&&slot==0&&frame>0{segment_scale(keys,&times,frame-1)?.2}
             else if derivative&&slot==2&&frame+1<keys.len(){segment_scale(keys,&times,frame)?.2}else{1.};
         for basis in 0..basis_count{
@@ -1106,11 +1142,12 @@ fn verify_world_surface(
     verify_active_attributes(&primitive,part,binary,true,b,c)?;
     let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
     let mut targets=reader.read_morph_targets();
-    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),1024])?)?;
+    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),if split_count>0{1280}else{1024}])?)?;
     b.reserve(normal_scratch)?;
     let mut previous_key=Vec::new();let mut previous_rate=Vec::new();
     let mut previous_position=Vec::new();let mut previous_position_rate=Vec::new();
-    let mut shading_rates=reader.read_morph_targets().skip(keys.len());
+    let mut shading_rates=reader.read_morph_targets().skip(keys.len()).take(if cubic{keys.len()}else{0});
+    let mut outgoing_rates=reader.read_morph_targets().skip(core_basis);
     let mut maximum=0f64;let mut bounded=0usize;let mut unresolved=0usize;
     let mut reopened_maximum=0f64;let mut reopened_bounded=0usize;let mut reopened_unresolved=0usize;
     for (frame,state) in states.iter().enumerate(){
@@ -1151,28 +1188,53 @@ fn verify_world_surface(
         if base.next().is_some()||moves.next().is_some()||base_normals.next().is_some()||shading.next().is_some(){
             return Err("E_EXPORT: extra driven surface vertices or normals".into());}
         let mut this_rate=Vec::new();let mut this_position_rate=Vec::new();
+        let mut right=None;
         if cubic{
-            let (position_rate,actual,tangent)=shading_rates.next().ok_or("E_EXPORT: actual decoded normal derivative basis")?;
-            let mut observed_position=position_rate.ok_or("E_EXPORT: actual decoded world position derivative basis")?;
-            this_position_rate.try_reserve_exact(indices.len())?;
-            if tangent.is_some(){return Err("E_EXPORT: unexpected normal-rate tangent basis".into());}
-            let mut actual=actual.ok_or("E_EXPORT: actual decoded geometric normal-rate rows")?;
-            let reference=reference_normal_rate(part,&indices,coordinates,row(&state["velocity"])?,b,c)?;
-            this_rate.try_reserve_exact(indices.len())?;
-            for expected in reference{
-                b.charge(24,c)?;
-                let vector=actual.next().ok_or("E_EXPORT: short decoded geometric normal rate")?;
-                let velocity=observed_position.next().ok_or("E_EXPORT: short decoded world position rate")?;
-                this_position_rate.push(velocity.map(|v|Range::exact(f64::from(v))));
-                for axis in 0..3{
-                    let error=(f64::from(vector[axis])-expected[axis]).abs();
-                    if !error.is_finite()||error>1e-5+8e-6*expected[axis].abs(){
-                        return Err("E_EXPORT: decoded geometric normal derivative does not follow native key geometry".into());
+            let prev=if frame>0{Some(segment_scale(keys,&times,frame-1)?)}else{None};
+            let next=if frame+1<keys.len(){Some(segment_scale(keys,&times,frame)?)}else{None};
+            let mut observe_rates=|position:Option<gltf::mesh::util::ReadPositions<'_>>,
+                normal:Option<gltf::mesh::util::ReadNormals<'_>>,
+                has_tangent:bool,field:&str,clocks:[Option<(f64,f64,f32)>;2]|->Result<_>{
+                let derivatives=row(&state[field])?;
+                let reference=reference_normal_rate(part,&indices,coordinates,derivatives,b,c)?;
+                let mut observed_position: gltf::mesh::util::ReadPositions<'_>=position.ok_or("E_EXPORT: actual decoded world position derivative basis")?;
+                let mut observed_normal: gltf::mesh::util::ReadNormals<'_>=normal.ok_or("E_EXPORT: actual decoded geometric normal-rate rows")?;
+                if has_tangent{return Err("E_EXPORT: unexpected world derivative tangent basis".into());}
+                let mut rates=Vec::new();let mut motion=Vec::new();
+                rates.try_reserve_exact(indices.len())?;motion.try_reserve_exact(indices.len())?;
+                for (coordinate,expected_normal) in indices.iter().zip(reference){
+                    b.charge(64,c)?;
+                    let vector=observed_normal.next().ok_or("E_EXPORT: short decoded geometric normal rate")?;
+                    let velocity=observed_position.next().ok_or("E_EXPORT: short decoded world position rate")?;
+                    motion.push(velocity.map(|v|Range::exact(f64::from(v))));
+                    rates.push(vector.map(|v|Range::exact(f64::from(v))));
+                    for axis in 0..3{
+                        let error=(f64::from(vector[axis])-expected_normal[axis]).abs();
+                        if !error.is_finite()||error>1e-5+8e-6*expected_normal[axis].abs(){
+                            return Err("E_EXPORT: decoded geometric normal derivative does not follow native key geometry".into());
+                        }
+                        let desired=number(derivatives.get(coordinate[axis]).ok_or("E_SHAPE: retained surface derivative state")?)?;
+                        for (source_width,encoded_width,scale) in clocks.into_iter().flatten(){
+                            let expected=desired*source_width/3.;
+                            let actual=f64::from(velocity[axis])*f64::from(scale)*encoded_width/3.;
+                            if !actual.is_finite()||(actual-expected).abs()>1e-5+4e-6*expected.abs(){
+                                return Err("E_EXPORT: decoded final world vertex derivative changes its between-key curve".into());
+                            }
+                        }
                     }
                 }
-                this_rate.push(vector.map(|v|crate::owned_mechanics::interval::Range::exact(f64::from(v))));
+                if observed_normal.next().is_some()||observed_position.next().is_some(){
+                    return Err("E_EXPORT: extra actual decoded geometric normal or position rate rows".into());
+                }
+                Ok((rates,motion))
+            };
+            let (position,normals,tangent)=shading_rates.next().ok_or("E_EXPORT: actual decoded incoming normal derivative basis")?;
+            (this_rate,this_position_rate)=observe_rates(position,normals,tangent.is_some(),"velocity",
+                [prev,if splits[frame].is_none(){next}else{None}])?;
+            if splits[frame].is_some(){
+                let (position,normals,tangent)=outgoing_rates.next().ok_or("E_EXPORT: actual decoded outgoing normal derivative basis")?;
+                right=Some(observe_rates(position,normals,tangent.is_some(),"outgoingVelocity",[None,next])?);
             }
-            if actual.next().is_some()||observed_position.next().is_some(){return Err("E_EXPORT: extra actual decoded geometric normal or position rate rows".into());}
         }
         if frame>0{
             let (duration,projected,ratio)=segment_scale(keys,&times,frame-1)?;
@@ -1198,48 +1260,18 @@ fn verify_world_surface(
             bounded=bounded.checked_add(indices.len()-unresolved_vertices).ok_or("E_LIMIT: decoded normal coverage count")?;
             unresolved=unresolved.checked_add(unresolved_vertices).ok_or("E_LIMIT: unresolved decoded normal coverage count")?;
         }
-        previous_key=this_key;previous_rate=this_rate;
-        previous_position=this_position;previous_position_rate=this_position_rate;
+        previous_key=this_key;previous_position=this_position;
+        (previous_rate,previous_position_rate)=right.unwrap_or((this_rate,this_position_rate));
     }
-    if shading_rates.next().is_some(){return Err("E_EXPORT: extra decoded geometric normal-rate basis".into());}
+    if outgoing_rates.next().is_some(){return Err("E_EXPORT: extra decoded world-surface pose or derivative target".into());}
     drop((previous_key,previous_rate,previous_position,previous_position_rate));b.release(normal_scratch);
-    if cubic{
-        for (frame,state) in states.iter().enumerate(){
-            let derivatives=row(&state["velocity"])?;
-            let previous=if frame>0{Some(segment_scale(keys,&times,frame-1)?)}else{None};
-            let next=if frame+1<keys.len(){Some(segment_scale(keys,&times,frame)?)}else{None};
-            let (position,normal,tangent)=targets.next().ok_or("E_EXPORT: decoded final world derivative basis")?;
-            let mut basis=position.ok_or("E_EXPORT: decoded final world position derivative basis")?;
-            let mut normal=normal.ok_or("E_EXPORT: decoded actual normal derivative basis")?;
-            if tangent.is_some(){return Err("E_EXPORT: unexpected derivative tangent morph".into());}
-            for coordinate in &indices{
-                b.charge(32,c)?;
-                let vector=basis.next().ok_or("E_EXPORT: short decoded surface derivative")?;
-                if normal.next().is_none(){return Err("E_EXPORT: incomplete conventional geometric normal derivative basis".into());}
-                for axis in 0..3{
-                    let observed=f64::from(vector[axis]);
-                    let desired=number(derivatives.get(coordinate[axis]).ok_or("E_SHAPE: retained surface derivative state")?)?;
-                    // Hermite-to-Bernstein displacement is dt/3 times the
-                    // derivative; each adjacent segment must retain it.
-                    for (source_width,encoded_width,scale) in [previous,next].into_iter().flatten(){
-                        let expected=desired*source_width/3.;
-                        let actual=observed*f64::from(scale)*encoded_width/3.;
-                        if !actual.is_finite()||(actual-expected).abs()>1e-5+4e-6*expected.abs(){
-                            return Err("E_EXPORT: decoded final world vertex derivative changes its between-key curve".into());
-                        }
-                    }
-                }
-            }
-            if basis.next().is_some()||normal.next().is_some(){return Err("E_EXPORT: extra driven surface derivatives or normals".into());}
-        }
-    }
-    if targets.next().is_some(){return Err("E_EXPORT: extra driven surface pose".into());}
     // Verified weights give the conventional piecewise linear or Hermite
     // basis. Convexity of the equivalent Bernstein segment propagates the
     // decoded endpoint and derivative bounds to all intermediate positions.
     b.reserve(2048)?;
     Ok(json!({"component":id,"boundedVertexSegments":bounded,"unresolvedVertexSegments":unresolved,
         "verifiedMaterialPartitionsWithSharedMorphs":material_partitions,"geometricNormalDerivativesCompared":cubic,
+        "separateOutgoingSurfaceTangentsCompared":split_count,
         "maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum),
         "decodedGeometryBoundedVertexSegments":reopened_bounded,"decodedGeometryUnresolvedVertexSegments":reopened_unresolved,
         "decodedGeometryMaximumTangentUpperBound":(reopened_bounded>0).then_some(reopened_maximum),
@@ -1471,6 +1503,39 @@ mod independent_normal_tests{
         different_material["materials"][0]["base_color"][0]=json!(0.25);
         assert!(verify_binary(&different_material,&bytes,&mut b,&c).is_err());
         source["components"][0]["faceMaterials"]=json!([0,1]);
+        assert!(verify_binary(&source,&bytes,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_world_morph_reopens_different_surface_rates_on_either_side_of_one_key(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let a=json!({"numerator":0,"denominator":1});let m=json!({"numerator":1,"denominator":1});
+        let z=json!({"numerator":2,"denominator":1});
+        let bindings=(0..3).flat_map(|vertex|(0..3).map(move|axis|
+            json!({"kind":"component","id":"plate","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))).collect::<Vec<_>>();
+        let mut source=json!({"components":[{
+            "id":"plate","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "joints":[],"materials":[],"timeline":{"channels":[],"cloth":[],"times":[a,m,z],"duration":z,"coordinatePath":{
+            "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite","bindings":bindings,
+            "states":[{"coordinates":[0,0,0,1,0,0,0,1,0.25],"velocity":[0,0,0,0,0,0,0,0,-0.25]},
+                {"coordinates":[0,0,0,1,0,0,0,1,0],"velocity":[0,0,0,0,0,0,0,0,-0.25],
+                 "outgoingVelocity":[0,0,0,0,0,0,0,0,0.5]},
+                {"coordinates":[0,0,0,1,0,0,0,1,0.5],"velocity":[0,0,0,0,0,0,0,0,0.5]}],
+            "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":m,"units":"s"}},
+                        {"startTime":1.,"dt":1.,"sourceClock":{"start":m,"end":z,"units":"s"}}]
+        }}});
+        let (bytes,proof)=super::super::glb(&source,&mut b,&c).unwrap();
+        assert_eq!(proof["componentBounds"][0]["separateOutgoingSurfaceTangentsCompared"],1);
+        let decoded=gltf::Gltf::from_slice(&bytes).unwrap();
+        let primitive=decoded.meshes().next().unwrap().primitives().next().unwrap();
+        let reader=primitive.reader(|buffer|if buffer.index()==0{decoded.blob.as_deref()}else{None});
+        let (incoming,_,_)=reader.read_morph_targets().nth(4).unwrap();
+        let (outgoing,_,_)=reader.read_morph_targets().nth(6).unwrap();
+        assert_eq!(incoming.unwrap().nth(2),Some([0.,0.,-0.25]));
+        assert_eq!(outgoing.unwrap().nth(2),Some([0.,0.,0.5]));
+        assert!(verify_binary(&source,&bytes,&mut b,&c).is_ok());
+        source["timeline"]["coordinatePath"]["states"][1]["outgoingVelocity"][8]=json!(0.75);
         assert!(verify_binary(&source,&bytes,&mut b,&c).is_err());
     }
 

@@ -25,7 +25,8 @@ fn indexed(states:&serde_json::Value,field:&str,axes:[usize;3])->Result<V>{
 fn controls(start:&serde_json::Value,end:&serde_json::Value,axes:[usize;3],dt:f64,cubic:bool)->Result<[V;4]>{
     let first=indexed(start,"coordinates",axes)?;let last=indexed(end,"coordinates",axes)?;
     if !cubic{return Ok([first,last,[ZERO;3],[ZERO;3]]);}
-    let left=indexed(start,"velocity",axes)?;let right=indexed(end,"velocity",axes)?;
+    let right_field=if start.get("outgoingVelocity").is_some(){"outgoingVelocity"}else{"velocity"};
+    let left=indexed(start,right_field,axes)?;let right=indexed(end,"velocity",axes)?;
     let dt=Range::exact(dt).div(Range::exact(3.));
     Ok([first,std::array::from_fn(|k|first[k].add(left[k].mul(dt))),
         std::array::from_fn(|k|last[k].sub(right[k].mul(dt))),last])

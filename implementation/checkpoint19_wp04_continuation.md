@@ -2322,8 +2322,12 @@ continuation. No other branch is merged or changed.
   one-sided source controls. Their independently decoded samples are
   checked on both sides of the shared original clock knot. This is bounded
   continuous orientation equivalence, not exact conventional angular
-  derivative equivalence. Changed surface tangents still abstain pending
-  separate independently observed derivative morph bases. Automatic collision-time insertion, frictional
+  derivative equivalence. For final world surfaces, an actual changed
+  outgoing tangent adds a sparse position and oriented-normal rate basis.
+  The emitted cubic weight chooses the incoming basis before the knot and
+  the outgoing basis after it. The independent decoder checks both rate
+  accessors and weights, then bounds orientation against both retained
+  native and independently reopened world triangles over each interval. Automatic collision-time insertion, frictional
   discontinuities and periodic impact behavior remain open.
 
 ## Open entry points
