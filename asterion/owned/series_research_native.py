@@ -4,6 +4,7 @@ The native research graph primitive receives the file's actual typed predicate
 mapping and search strategy. Source language is interpreted and reconciled by
 the exact clipped WP06 operation, never a second parser or external AI.
 """
+from math import isfinite
 from .contracts import OwnedFault
 from .resolver_native import const, get, record, bind, require, compare, var
 from .construction_native import and_
@@ -25,7 +26,7 @@ PHRASES = {
     "portraitAttribution": "source publication explicitly identifying character and original image reference",
 }
 
-def research_policy(value=None):
+def research_policy(value=None, portrait_calibration=None):
     # This is a declared semantic vocabulary/search strategy, not acquired
     # character knowledge. A WP06 reconciliation profile maps its actual
     # learned predicate identifiers onto these typed semantic properties.
@@ -37,7 +38,7 @@ def research_policy(value=None):
         "maximumHits": 256, "maximumPreferenceFeatures": 8192,
     }
     policy = dict(default if value is None else value)
-    if set(policy) != set(default):
+    if not set(default)<=set(policy)<=set(default)|{"portraitCalibration"}:
         raise OwnedFault("invalid_research_policy", "E09 research requires an explicit complete owned policy")
     bounds = {"maximumClaims":32768,"maximumCandidates":4096,"maximumGoals":32768,
               "maximumHits":4096,"maximumPreferenceFeatures":65536}
@@ -59,6 +60,28 @@ def research_policy(value=None):
         raise OwnedFault("invalid_research_policy", "An enrolled portrait attribution predicate requires an actual search strategy")
     if not isinstance(policy["classValues"],dict) or set(policy["classValues"].values())!={"Major","Supporting","Minor"}:
         raise OwnedFault("invalid_research_policy", "Classification semantics must cover all three owner review categories")
+    if portrait_calibration is not None:
+        if policy.get("portraitCalibration") is not None and policy["portraitCalibration"] != portrait_calibration:
+            raise OwnedFault("conflict", "Conflicting cross-original portrait calibration")
+        policy["portraitCalibration"]=portrait_calibration
+    calibration=policy.get("portraitCalibration")
+    if calibration is not None:
+        from .identification import require_calibration
+        require_calibration(calibration,"cross-original portrait identity")
+        coefficients=calibration.get("logistic_coefficients")
+        low=calibration.get("maximum_distinct_probability")
+        high=calibration.get("minimum_same_probability")
+        producer=calibration.get("producer")
+        if (calibration.get("schema")!="asterion.portrait-reference-calibration/1"
+                or calibration.get("comparisonSchema")!="asterion.portrait-comparison/1"
+                or not isinstance(producer,dict) or any(not isinstance(producer.get(key),str) or not producer[key] for key in ("namespace","revision","mechanism"))
+                or not isinstance(calibration.get("taxonomyRevision"),str) or not calibration["taxonomyRevision"]
+                or not isinstance(coefficients,list) or len(coefficients)!=4
+                or any(type(x) not in (int,float) or not isfinite(x) for x in coefficients)
+                or type(low) not in (int,float) or type(high) not in (int,float) or not 0<=low<high<=1
+                or any(type(calibration.get(k)) is not int or calibration[k]<=0 for k in ("minimumReferenceWorks","minimumCommonFamilies"))
+                or not calibration.get("independentEvaluation") or not calibration.get("independenceScope")):
+            raise OwnedFault("invalid_calibration","Research requires separately acquired cross-original E08 calibration")
     return policy
 
 def reasoning_program(policy):
