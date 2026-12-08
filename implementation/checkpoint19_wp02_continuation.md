@@ -127,3 +127,7 @@ Connected construction/staging/publication and task/evolution request tails admi
 ## ASRC-010: C/JNI native opening grant
 
 The actual C and JNI open paths account for initial conversion, bounded format probing and typed NativeSession opening under one request. Temporary copies narrow actual opening capacity without permanently reducing the requested session ceiling. A deferred low-work fixture rejects before probing I/O; no build or runtime work ran.
+
+## ASRC-010: embedded Library transfer accounting
+
+The native embedded Library caller budgets its encoded/normalized request plus admitted response before Binder dispatch. Returned transport bytes and work are settled before cancellation; decoding and canonical observation hashing then spend the remaining workspace. A future canceled-reply fixture checks exact transport debit and no promoted observation.

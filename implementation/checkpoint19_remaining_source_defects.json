@@ -321,7 +321,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "56b89d52b2af5c078fcd8c2c9f2553c1c43774ee",
+    "sourceCheckpointParent": "f509ce995766bf391fa88269cff4c7ae86f67176",
+    "embeddedLibraryTransfer": "Transport and observation work remain recorded if embedded Library reply processing is canceled.",
     "physicalOpenFfi": "String conversion, parsing, format probing and native opening share one host grant.",
     "standaloneEngineCompletion": "Actual engine output denial preserves known durable file, task and evolution completions.",
     "standaloneDurableWire": "Reply interruption cannot erase a confirmed standalone durable outcome.",

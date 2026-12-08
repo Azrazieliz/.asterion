@@ -51,18 +51,31 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
     }else{0};
     let size=crate::native_program::value_bytes(request,b.limits.memory_bytes,0)?;
     if size>65536{return Err("E_RESOURCE_EXHAUSTED: embedded Library request extent".into());}
+    let (normalized,encoded_bytes)=crate::native_program::canonical_extent(request,b.limits.memory_bytes,0)?;
+    let live_request=size.checked_add(normalized.checked_mul(2).ok_or("E_LIMIT: embedded request projection")?)
+        .and_then(|bytes|bytes.checked_add(encoded_bytes)).and_then(|bytes|bytes.checked_add(8192))
+        .ok_or("E_LIMIT: embedded request working set")?;
+    let reply_memory=b.limits.memory_bytes.checked_sub(live_request).ok_or("E_RESOURCE_EXHAUSTED: embedded request and response overlap")?;
+    b.charge(size.checked_mul(8).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: embedded request work")?,0)?;
     let read_remaining=b.limits.read_bytes.saturating_sub(b.read_bytes);
-    let response_max=(256u64<<10).min(b.limits.memory_bytes/32).min(b.limits.output_bytes/2)
+    let response_max=(256u64<<10).min(reply_memory/32).min(b.limits.output_bytes.saturating_sub(b.output_bytes)/2)
         .min(b.limits.work.saturating_sub(b.work)/40).min(read_remaining.saturating_sub(raw_limit));
     if response_max<4096||raw_limit.saturating_mul(2)>response_max/2{
         return Err("E_RESOURCE_EXHAUSTED: embedded Library response workspace".into());
     }
-    b.charge(size.checked_mul(8).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: embedded request work")?,raw_limit)?;
     let encoded=operative::canonical(request)?;
-    let returned=port(std::str::from_utf8(&encoded)?,u32::try_from(response_max)?)?;
+    let encoded_request=std::str::from_utf8(&encoded)?;
+    b.charge(0,raw_limit)?;
+    let returned=port(encoded_request,u32::try_from(response_max)?)?;
+    drop(encoded);
+    let transferred=(returned.len()as u64).min(response_max);
+    // Binder transfer already happened. Record it before checking cancellation
+    // and before any response is promotable; failed parsing cannot refund it.
+    b.record_observed(transferred.div_ceil(16)+1,transferred,false)?;
     b.check()?;
     if returned.len() as u64>response_max{return Err("E_RESOURCE_EXHAUSTED: embedded Library reply extent".into());}
-    b.charge((returned.len() as u64).checked_mul(24).ok_or("E_LIMIT: embedded reply decode work")?,returned.len() as u64)?;
+    b.with_memory_cap(reply_memory,|b|{
+    b.charge(transferred.checked_mul(24).ok_or("E_LIMIT: embedded reply decode work")?,0)?;
     operative::transactions::json_extent(returned.as_bytes(),b)?;
     let mut observed:Value=serde_json::from_str(&returned)?;
     if observed["operation"]!=operation||observed["claimsCanonicalTruth"]!=false||
@@ -78,16 +91,36 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
             return Err("E_STALE: Library metadata is not bound to the exact original and observed metadata revision".into());
         }
     }
-    let digest=operative::digest("embedded-nexus-library-observation/v1",&observed)?;
+    let retained=crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?;
+    let scratch=b.limits.memory_bytes.checked_sub(retained).and_then(|n|n.checked_sub(transferred))
+        .ok_or("E_RESOURCE_EXHAUSTED: encoded Library reply and decoded observation")?;
+    drop(returned);
+    let digest=b.with_memory_cap(scratch,|b|{
+        let (normalized,encoded)=crate::native_program::canonical_extent(&observed,b.limits.memory_bytes,0)?;
+        if normalized.checked_mul(2).and_then(|n|n.checked_add(8192)).is_none_or(|n|n>b.limits.memory_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: Library observation hash workspace".into());
+        }
+        b.charge(encoded.checked_mul(2).ok_or("E_LIMIT: embedded observation digest work")?,0)?;
+        operative::digest("embedded-nexus-library-observation/v1",&observed)
+    })?;
     observed["observationDigest"]=json!(digest);
-    let extent=crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?;
-    if extent>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: embedded Library reply projection".into());}
     b.output(&observed)?;Ok(observed)
+    })
 }
 
 #[cfg(test)]
 mod future_library_port_fixtures{
     use super::*;
+    #[test]fn cancelled_library_reply_retains_transport_cost_and_no_observation(){
+        let cancel=Arc::new(AtomicBool::new(false));let cancelled=cancel.clone();
+        let reply=r#"{"operation":"metadata","claimsCanonicalTruth":false,"authorityWrite":false,"data":{"effectiveOwnerRating":0}}"#;
+        let port:EmbeddedLibrary=Arc::new(move|_,_|{cancelled.store(true,Ordering::Release);Ok(reply.into())});
+        let mut b=Budget::new(Limits::default(),cancel.as_ref());
+        let read=json!({"library":{"operation":"metadata","assetToken":"actual-owner-source"}});
+        assert!(query(&port,&read,&mut b).is_err());
+        assert_eq!(b.read_bytes,reply.len()as u64);
+        assert_eq!(b.output_bytes,0);
+    }
     #[test]fn a_file_cannot_route_library_mutations_or_change_their_scope(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let port:EmbeddedLibrary=Arc::new(|_,_|Ok(r#"{"operation":"metadata","claimsCanonicalTruth":false,"authorityWrite":false,"data":{"effectiveOwnerRating":0}}"#.into()));
