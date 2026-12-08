@@ -6,8 +6,9 @@ render, original-image crop or raster resource enters this operation.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from .knowledge_providers import (A, At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map,
-    Merge, Program, Q, R, Range, Require, T, V, Z, finite, fail, ordinary_contract)
+    Merge, Program, Q, R, Range, Require, T, V, Z, at_pointer, digest, finite, fail, ordinary_contract)
 
 
 def plate_policy(source, allowed):
@@ -96,7 +97,66 @@ def plate_policy(source, allowed):
     return result
 
 
-def compile_plate_fit(policy):
+def _feature_match_catalog(source, policy, assembly, character, evidence, representations, feature_ids):
+    requested = source.get("registeredFeatureMatching")
+    if requested is None:
+        return {}
+    if (not isinstance(requested,dict) or requested.get("schema")!="asterion.character-plate-feature-correspondence/1"
+            or not policy.get("regionDiscovery",{}).get("unseeded")):
+        fail("unscoped_character_plate_features","Automatic semantic correspondence requires enrolled unseeded acquisition with actual registered native paths")
+    registry = requested.get("registrations")
+    if not isinstance(registry,list) or not registry or len(registry)>policy["maximumRasterSources"]:
+        fail("invalid_character_plate_features","Actual source-specific Character registration extent is required")
+    numeric={}
+    for key in ("minimumOverlapPpm","minimumSeparationPpm"):
+        value=requested.get(key)
+        if type(value) is not int or not 1<=value<=1000000:
+            fail("invalid_character_plate_features","Signed feature overlap and separation must be integral parts per million")
+        numeric[key]=value
+    form = character["identity"]["canonicalForm"]
+    allowed=set(evidence)
+    catalog={}
+    for row in registry:
+        if not isinstance(row,dict) or not isinstance(row.get("representation"),str):
+            fail("invalid_character_plate_features","Every source registration must address an exact Character plate")
+        root, prototype, name = (row.get(key) for key in ("sourceEvidence","prototypeEvidence","representation"))
+        registration=row.get("registration")
+        if (row.get("form")!=form or not isinstance(root,str) or not isinstance(prototype,str) or root==prototype
+                or root not in allowed or prototype not in allowed or root in catalog or not isinstance(registration,str) or not registration):
+            fail("unscoped_character_plate_features","A registration needs exact distinct evidence and the existing signed K01 form")
+        identity=representations.get(name,name)
+        representation=assembly.records["objects"].get(identity,{})
+        native=representation.get("payload",{})
+        if (prototype not in representation.get("evidence",()) or native.get("units")!="px" or not native.get("frame")
+                or type(native.get("width")) is not int or type(native.get("height")) is not int
+                or native["width"]<=0 or native["height"]<=0):
+            fail("unscoped_character_plate_features","Registered prototype needs actual independently evidenced native plate geometry")
+        entries=row.get("features")
+        if not isinstance(entries,list) or not 1<=len(entries)<=policy["maximumRegions"]:
+            fail("invalid_character_plate_features","Registered feature geometry needs a bounded actual native domain")
+        features=[];seen=set()
+        for entry in entries:
+            if not isinstance(entry,dict) or not isinstance(entry.get("feature"),str):
+                fail("invalid_character_plate_features","Every registration needs its actual native feature identity")
+            feature=feature_ids.get(entry["feature"],entry["feature"])
+            pointer=entry.get("path")
+            if feature in seen or feature not in character["features"] or not isinstance(pointer,str) or not (
+                    pointer.startswith("/paths/") or pointer.startswith("/layers/") and "/paths/" in pointer):
+                fail("unscoped_character_plate_features","A feature needs a distinct exact existing native region locator")
+            seen.add(feature)
+            supports=[edge for edge in character["correspondences"] if edge["feature"]==feature and edge["representation"]==identity
+                and edge.get("frame")==native["frame"] and edge.get("locator",{}).get("path")==pointer and prototype in edge.get("evidence",())]
+            path=at_pointer(native,pointer)
+            if len(supports)!=1 or not isinstance(path,dict) or not path.get("id") or path.get("closed") is not True:
+                fail("unscoped_character_plate_features","A feature needs its actual independent native K01 path correspondence")
+            features.append({"feature":feature,"path":deepcopy(path)})
+        catalog[root]={"schema":"asterion.character-plate-feature-correspondence/1","source":root,"prototypeEvidence":prototype,
+            "representation":identity,"prototypeDigest":digest(native),"form":form,"registration":registration,
+            "extent":[native["width"],native["height"]],"frame":native["frame"],"features":features,**numeric}
+    return catalog
+
+
+def compile_plate_fit(policy, matching=None):
     functions = {}
     P = lambda key: G(V("policy"),"/"+key)
     define = lambda name, args, body: functions.update({"plate."+name: {"parameters": args, "body": body}})
@@ -200,7 +260,8 @@ def compile_plate_fit(policy):
         ("vectorPolicy",Require(T(Q("eq",G(request,"/traceObservedRegions",C(False)),C(True)),
             Both(V("observedRaster"),Q("ne",G(V("policy"),"/regionDiscovery/vectorContours",C(None)),C(None))),
             C(True)),C(True),"actual-owned-independent-plate-vector-tracing")),
-        ("source",T(V("observedRaster"),{"op":"media.observe-plate-contours","request":request,"policy":V("policy")},request)),
+        ("source",T(V("observedRaster"),{"op":"media.observe-plate-contours",
+            "request":Merge(request,R(featureMatchCatalog=C(matching or {}))),"policy":V("policy")},request)),
         ("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
         ("regionObservations",G(V("source"),"/regionObservations",C([]))),
         ("fitted",T(Both(Q("eq",Len(V("regions")),C(0)),Q("gt",Len(V("regionObservations")),C(0))),C([]),
@@ -222,12 +283,14 @@ def compile_plate_fit(policy):
     return Program(call("fit",I("/request"),C(policy)),functions)
 
 
-def install_plate_fit(assembly, character, evidence):
+def install_plate_fit(assembly, character, evidence, representations, feature_ids):
     source=character.get("nativePlateAcquisition")
     if source is not None:
         policy=plate_policy(source,evidence)
-        assembly.program("character.plate.construct",compile_plate_fit(policy),
-            ordinary_contract("character","plate-construct",["request"],["representation","diagnostics","regionObservations","canonicalMutation"]))
+        matching=_feature_match_catalog(source,policy,assembly,character,evidence,representations,feature_ids)
+        assembly.program("character.plate.construct",compile_plate_fit(policy,matching),
+            ordinary_contract("character","plate-construct",["request"],["representation","diagnostics","regionObservations","canonicalMutation"]),
+            dependencies=sorted({row["representation"] for row in matching.values()}))
 
 
 def plate_assembly_functions():

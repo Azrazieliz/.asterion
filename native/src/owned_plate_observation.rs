@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 mod region_discovery;
 #[path="owned_character_plate_tracing.rs"]mod plate_tracing;
 #[path="owned_character_plate_preservation.rs"]mod plate_preservation;
+#[path="owned_character_plate_match.rs"]mod plate_match;
 
 fn count(value:&Value,key:&str)->Result<usize>{
     Ok(usize::try_from(value[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: bounded plate {key}"))?)?)
@@ -402,6 +403,11 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
             if trace_regions{
                 let vector=plate_tracing::acquire(&evidence,trace_policy,&mut trace_totals,b,c)?;
                 evidence["editableVectorObservation"]=vector;
+            }
+            if let Some(catalog)=request["featureMatchCatalog"].get(root.as_str()){
+                if catalog["frame"]!=request["frame"]{return Err("E_BINDING: exact registered Character prototype frame".into());}
+                let matched=plate_match::observe(&evidence,catalog,expected,b,c)?;
+                evidence["featureCorrespondence"]=matched;
             }
             region_observations.push(evidence);
         }

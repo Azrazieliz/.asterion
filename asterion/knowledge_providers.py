@@ -3691,7 +3691,7 @@ class KnowledgeProvider:
         from .knowledge_character_studies import install_studies
         install_studies(assembly, character, representations, feature_ids, vocal_evidence)
         from .knowledge_character_plate_fit import install_plate_fit
-        install_plate_fit(assembly, character, vocal_evidence)
+        install_plate_fit(assembly, character, vocal_evidence, representations, feature_ids)
         from .knowledge_character_surface_completion import install_surface_completion
         install_surface_completion(assembly, character, vocal_evidence)
         from .knowledge_character_hull import install_silhouette_hull

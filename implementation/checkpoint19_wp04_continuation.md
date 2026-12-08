@@ -1215,6 +1215,14 @@ continuation. No other branch is merged or changed.
   anchor distance, not arbitrary event discovery, grasp forces or
   appearance. Future fixtures were not executed.
 
+- K01 now can automatically match anonymous visible regions to exact
+  already-known native Character features on an independently registered
+  same-form plate. A signed local operator rasterizes actual feature paths
+  and checks mutual unique overlap, including conservative uncertainty
+  at antialiased boundaries; ties, occlusion and novel features remain
+  unresolved. Caller data cannot replace the signed prototype catalog.
+  No taxonomy or canonical identity changes. Future fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
