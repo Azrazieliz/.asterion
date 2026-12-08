@@ -969,15 +969,18 @@ fn verify_world_surface(
             let scaled=crate::owned_mechanics::interval::Range::exact(projected)
                 .mul(crate::owned_mechanics::interval::Range::exact(f64::from(ratio)));
             let measured=cubic.then_some((previous_rate.as_slice(),this_rate.as_slice(),scaled));
-            let (bound,unresolved_vertices)=normals::observe(part,&indices,normals::Geometry::Retained{
+            let (bound,unresolved_vertices,source_conflicts)=normals::observe(part,&indices,normals::Geometry::Retained{
                 start:&states[frame-1],end:state,duration},&previous_key,&this_key,measured,cubic,b,c)?;
             // Position error per vertex is not an angular error bound: a
             // skinny or very small decoded triangle can fold while all
             // its actual f32 coordinates stay inside the position tolerance.
-            let (reopened,unknown)=normals::observe(part,&indices,normals::Geometry::Reopened{
+            let (reopened,unknown,reopened_conflicts)=normals::observe(part,&indices,normals::Geometry::Reopened{
                 first:&previous_position,last:&this_position,rates:cubic.then_some((
                     previous_position_rate.as_slice(),this_position_rate.as_slice(),scaled))},
                 &previous_key,&this_key,measured,cubic,b,c)?;
+            if source_conflicts>0||reopened_conflicts>0{
+                return Err(unsupported("independently proved a nonacute or degenerate world-surface normal between retained keys"));
+            }
             if let Some(tangent)=reopened{reopened_maximum=reopened_maximum.max(tangent);}
             reopened_bounded=reopened_bounded.checked_add(indices.len()-unknown).ok_or("E_LIMIT: reopened decoded normal coverage count")?;
             reopened_unresolved=reopened_unresolved.checked_add(unknown).ok_or("E_LIMIT: unresolved reopened normal coverage count")?;
@@ -1216,6 +1219,26 @@ mod independent_normal_tests{
         assert!(verify_binary(&different_material,&bytes,&mut b,&c).is_err());
         source["components"][0]["faceMaterials"]=json!([0,1]);
         assert!(verify_binary(&source,&bytes,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn conventional_world_alternate_refuses_between_key_normal_reversal_with_legal_keys(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let bindings=(0..3).flat_map(|vertex|(0..3).map(move|axis|
+            json!({"kind":"component","id":"plate","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))).collect::<Vec<_>>();
+        let source=json!({"components":[{
+            "id":"plate","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "joints":[],"materials":[],"timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+            "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite","bindings":bindings,
+            "states":[{"coordinates":[0,0,0,1,0,0,0,1,0],"velocity":[0,0,0,0,0,0,0,-8,0]},
+                {"coordinates":[0,0,0,1,0,0,0,1,0],"velocity":[0,0,0,0,0,0,0,8,0]}],
+            "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]
+        }}});
+        let error=super::super::glb(&source,&mut b,&c).unwrap_err();
+        assert!(error.is::<Unavailable>());
+        assert!(error.to_string().contains("nonacute or degenerate world-surface normal"));
     }
 
     #[test]

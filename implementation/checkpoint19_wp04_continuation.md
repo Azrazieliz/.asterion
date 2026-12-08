@@ -1087,6 +1087,13 @@ continuation. No other branch is merged or changed.
   this cannot infer a missing selection or split an ambiguous multipart
   source. Future source fixtures were not executed.
 
+- E04 now refuses a conventional world-morph alternate when source or
+  reopened trajectory independently proves an opposed, right-angle or
+  degenerate oriented surface normal at a real between-key time. A loose
+  Bernstein enclosure is only unresolved, not a proved fold. Primary native
+  evidence stays independent of the unavailable alternate. Future
+  real-encoder and narrow-coefficient fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

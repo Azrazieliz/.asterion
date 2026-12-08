@@ -51,30 +51,42 @@ fn split_cross(mut curve:Difference,degree:usize)->(Difference,Difference){
     }
     (left,right)
 }
-fn enclose(positive:Alignment,perpendicular:Difference,degree:usize,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+#[derive(Debug,PartialEq)]
+enum Orientation{Bound(f64),Unresolved,NotAcute}
+fn enclose(positive:Alignment,perpendicular:Difference,degree:usize,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Orientation>{
     b.charge(u64::try_from(degree+1)?.checked_mul(16).ok_or("E_LIMIT: decoded normal curve proof work")?,c)?;
+    let bad=|v:Range|v.defined&&v.high<=0.;
+    if bad(positive[0])||bad(positive[degree]){return Ok(Orientation::NotAcute);}
     let mut lower=f64::INFINITY;let mut best=f64::NEG_INFINITY;let mut upper=0f64;
     for (alignment,cross) in positive[..=degree].iter().zip(&perpendicular[..=degree]){
-        if !alignment.defined||cross.iter().any(|a|!a.defined){return Ok(None);}
+        if !alignment.defined||cross.iter().any(|a|!a.defined){return Ok(Orientation::Unresolved);}
         lower=lower.min(alignment.low);best=best.max(alignment.high);
         let one_norm=cross.iter().fold(ZERO,|sum,x|sum.add(Range::exact(x.low.abs().max(x.high.abs()))));
-        if !one_norm.defined{return Ok(None);}
+        if !one_norm.defined{return Ok(Orientation::Unresolved);}
         upper=upper.max(one_norm.high);
     }
+    if best<=0.{return Ok(Orientation::NotAcute);}
     if lower>0.{
         let ratio=Range::exact(upper).div(Range::exact(lower));
-        return Ok(ratio.defined.then_some(ratio.high));
+        return Ok(if ratio.defined{Orientation::Bound(ratio.high)}else{Orientation::Unresolved});
     }
-    // A definite nonpositive endpoint already falsifies the full interval.
-    // Otherwise an ambiguous control hull may merely be too conservative.
-    if depth==0||best<=0.||positive[0].high<=0.||positive[degree].high<=0.{return Ok(None);}
+    // A nonpositive interior Bernstein coefficient is NOT a witness of a
+    // folded or opposing actual surface. After subdivision, however, the
+    // shared terminal control is an enclosed value at a real temporal point.
+    if depth==0{return Ok(Orientation::Unresolved);}
     b.charge(u64::try_from(degree*degree*12)?,c)?;
     let(left,right)=split_dot(positive,degree);let(a,z)=split_cross(perpendicular,degree);
-    let Some(left)=enclose(left,a,degree,depth-1,b,c)?else{return Ok(None);};
-    let Some(right)=enclose(right,z,degree,depth-1,b,c)?else{return Ok(None);};
-    Ok(Some(left.max(right)))
+    if bad(left[degree]){return Ok(Orientation::NotAcute);}
+    let left=enclose(left,a,degree,depth-1,b,c)?;
+    if left==Orientation::NotAcute{return Ok(left);}
+    let right=enclose(right,z,degree,depth-1,b,c)?;
+    Ok(match (left,right){
+        (_,Orientation::NotAcute)=>Orientation::NotAcute,
+        (Orientation::Bound(x),Orientation::Bound(y))=>Orientation::Bound(x.max(y)),
+        _=>Orientation::Unresolved,
+    })
 }
-fn tangent(area:&[V],encoded:&[V],b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+fn tangent(area:&[V],encoded:&[V],b:&mut Budget,c:&AtomicBool)->Result<Orientation>{
     let mut positive=[ZERO;N];let mut perpendicular=[[ZERO;3];N];
     let d=area.len()-1;let e=encoded.len()-1;
     for (i,&area) in area.iter().enumerate(){for (j,&normal) in encoded.iter().enumerate(){
@@ -90,7 +102,7 @@ pub(super) enum Geometry<'a>{
     Reopened{first:&'a [V],last:&'a [V],rates:Option<(&'a [V],&'a [V],Range)>},
 }
 pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],geometry:Geometry<'_>,
-    first:&[V],last:&[V],encoded_rates:Option<(&[V],&[V],Range)>,cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<f64>,usize)>{
+    first:&[V],last:&[V],encoded_rates:Option<(&[V],&[V],Range)>,cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<f64>,usize,usize)>{
     let n=indices.len();let bytes=u64::try_from(n)?.checked_mul(2048).and_then(|v|v.checked_add(4096))
         .ok_or("E_LIMIT: decoded continuous normal bounds")?;
     if first.len()!=n||last.len()!=n{return Err("E_EXPORT: exact continuous shading key incidence".into());}
@@ -141,11 +153,12 @@ pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],geometry:Geom
                     std::array::from_fn(|k|last[i][k].sub(right[i][k].mul(scale))),last[i]]
             }else{[first[i],last[i],[ZERO;3],[ZERO;3]]};
             match tangent(&area[i][..=area_degree],&shading[..=degree],b,c)?{
-                Some(bound)=>upper=upper.max(bound),
-                None=>unknown+=1,
+                Orientation::Bound(bound)=>upper=upper.max(bound),
+                Orientation::Unresolved=>unknown+=1,
+                Orientation::NotAcute=>non_acute+=1,
             }
         }
-        Ok(((unknown<n).then_some(upper),unknown))
+        Ok(((unknown+non_acute<n).then_some(upper),unknown,non_acute))
     })();
     b.release(bytes);result
 }
@@ -170,7 +183,7 @@ mod tests{
         let reopened=observe(&part,&xyz,Geometry::Reopened{first:&positions,last:&positions,
             rates:Some((rates_start.as_slice(),rates_end.as_slice(),clock))},&shade,&shade,normal_rates,true,&mut b,&c).unwrap();
         assert_eq!(retained.1,0);
-        assert_eq!(reopened,(None,3));
+        assert_eq!(reopened,(None,0,3));
     }
 
     #[test]
@@ -179,10 +192,10 @@ mod tests{
         let point=|v:[f64;3]|v.map(Range::exact);
         let shading=[point([0.,0.,1.]),point([0.,0.,1.])];
         let flat=[point([0.,0.,1.]),point([0.,0.,2.]),point([0.,0.,1.])];
-        assert!(tangent(&flat,&shading,&mut b,&c).unwrap().unwrap()<1e-10);
+        assert!(matches!(tangent(&flat,&shading,&mut b,&c).unwrap(),Orientation::Bound(bound) if bound<1e-10));
         let actual=[point([0.,0.,1.]),point([0.,0.,-2.]),point([0.,0.,1.])];
-        assert!(tangent(&actual,&shading,&mut b,&c).unwrap().is_none());
+        assert_eq!(tangent(&actual,&shading,&mut b,&c).unwrap(),Orientation::NotAcute);
         let positive_with_loose_controls=[point([0.,0.,1.]),point([0.,0.,-0.1]),point([0.,0.,1.])];
-        assert!(tangent(&positive_with_loose_controls,&shading,&mut b,&c).unwrap().unwrap()<1e-10);
+        assert!(matches!(tangent(&positive_with_loose_controls,&shading,&mut b,&c).unwrap(),Orientation::Bound(bound) if bound<1e-10));
     }
 }
