@@ -91,6 +91,7 @@ def physical_schema(limits, spectral_count):
 
 
 def radiance_program(namespace,plan,operations):
+    from .production_native import bounded_image_projection
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","physical_scene","physical_source","source_decode","transport","physical_export"}
     if not required<=entries.keys():
@@ -106,8 +107,7 @@ def radiance_program(namespace,plan,operations):
     native_count=plan["context_shape"][1]+plan["construction_profile"]["nodes"]
     actual_source=bind([
         ("handle",require(compare("eq",length(var("source_handles")),const(1)),at(var("source_handles"),const(0)),"one-calibrated-source-image")),
-        ("raw",call("read_resource",var("handle"))),
-        ("image",get(native_invocation(namespace,entries["hires_source_decode"] if plan.get("kind")=="native-spectral-tiled-task" else entries["source_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
+        ("image",bounded_image_projection(var("handle"),plan)),
         ("fields",get(native_invocation(namespace,entries["physical_source"],record(media=get(var("image"),"/pixels"))),"/result/outputs/context")),
     ],record(context=var("fields"),mask=const([1.0]*source_count),source=var("handle"),sourceSha256=get(var("image"),"/sourceSha256")))
     # Masked zero fields mean no supplied reference. They are never presented
