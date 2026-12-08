@@ -270,7 +270,7 @@ class ExecutableNativeConstructor:
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_high_resolution","Global overview, absolute-position detail and seam fidelity require actual owned multiscale acquisition evidence")
                         native_entries["tile_retain"]=codec(prefix+"retained-native-image-tile","asterion-image-tile",layout="native-image-tile",maximumTilePixels=math.prod(extent))
-                        native_entries["edit_tile_retain"]=codec(prefix+"retained-exact-source-and-correction-tile","asterion-image-tile",layout="native-image-tile",sampleFormat="exact-source-and-candidate-rgba16",maximumTilePixels=math.prod(extent))
+                        native_entries["edit_tile_retain"]=codec(prefix+"retained-exact-source-and-correction-tile","asterion-image-tile",layout="native-image-tile",sampleFormat="exact-source-and-candidate-rgba16",maximumTilePixels=math.prod(extent),editCalibration=assets["edit_calibration"])
                         native_entries["tiles_export"]=codec(prefix+"complete-stream-image","png",layout="image-tiles",maximumTilePixels=math.prod(extent),**high)
                         native_entries["hires_source_decode"]=codec(prefix+"source-image-overview","image",kernel="media.decode",
                             conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=high["maximumPixels"])
@@ -295,7 +295,9 @@ class ExecutableNativeConstructor:
                              "contextualOperations":{"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[{"id":"reconstruction","label":"Reconstruct from original local detail"},{"id":"creative-reference","label":"Construct a new composition using reference"}],"default":"reconstruction"},
                                  "nativeEdit":{"input":"nativeEdit","schema":"asterion.image-region-correction/1",
                                  "coordinateFrame":"EXIF-oriented-original-pixels","regions":"half-open rectangles [x,y,width,height]",
-                                 "protected":"half-open rectangles [x,y,width,height]","featherPixels":"nonnegative integer, inward only",
+                                 "protected":"half-open rectangles [x,y,width,height]","featherPixels":"nonnegative integer, inward only for rectangles",
+                                 "maskRuns":"sorted disjoint [y,x,length,optional uint16 coverage] runs","protectedRuns":"sorted disjoint [y,x,length] runs; protection always wins",
+                                 "localization":{"default":"explicit","choices":["explicit","acquired-feature"],"feature":"typed selected feature/role/anchor; required for acquired-feature","ambiguity":"block publication until resolved"},
                                  "sourceRole":"source","requiresOriginalExtent":True,"promptRequired":False}}},role="executable.production")
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema
