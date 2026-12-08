@@ -277,6 +277,7 @@ class ExecutableNativeConstructor:
                         image_request=contract(image_task+"/request",["instruction","seed","revision",*image_defaults],
                             ["artifacts","objects","outputs","construction","state"],nullable=defaults)
                         plans.append({**plan,"operation":image_task,"kind":"native-tiled-image-task","high_resolution":high,"codec_factor":factor,"acquisition":provenance,
+                            "maximum_source_bytes":profile["maximum_source_bytes"],"source_conditioning_channels":spec.input_channels,
                             "mode":"creative","continuation_protocol":"asterion.continuation/1","request_contract":image_request,"request_defaults":image_defaults,"input_defaults":{},
                             "contract":contract(image_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                 ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
