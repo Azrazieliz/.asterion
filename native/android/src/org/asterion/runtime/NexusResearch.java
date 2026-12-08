@@ -19,6 +19,7 @@ import org.json.JSONObject;
 public final class NexusResearch {
     private final NexusCorpusClient client;
     private final NexusCorpusStore store;
+    private final WebResearch web;
     private final String issuer, publicKey, networkScope, providerPackage, providerSigner;
     private final PrivateKey signingKey;
     private final JSONArray snapshots;
@@ -30,22 +31,23 @@ public final class NexusResearch {
     private NexusResearch(JSONObject options,NexusCorpusClient client,NexusCorpusStore store,
             String publicKey,PrivateKey signingKey,int pageSize,long maximumReceiptBytes)throws Exception {
         JSONObject c=options.getJSONObject("taskRuntime").getJSONObject("research");
-        JSONObject grant=c.getJSONObject("nexusOriginalCapture");
-        NexusCorpusClient.require(client!=null&&store!=null&&!client.isEmbedded()&&c.getBoolean("executionAuthorized")&&c.getBoolean("researchGrant"),
-            "E_PERMISSION: explicit external Nexus research owner grant required");
+        JSONObject grant=c.optJSONObject("nexusOriginalCapture"),webGrant=c.optJSONObject("webOriginalCapture");
+        NexusCorpusClient.require((grant!=null||webGrant!=null)&&c.getBoolean("executionAuthorized")&&c.getBoolean("researchGrant")&&
+            (grant==null||(client!=null&&store!=null&&!client.isEmbedded())),"E_PERMISSION: explicit authorized research transport required");
         issuer=NexusCorpusClient.nonempty(c,"hostIssuer");networkScope=NexusCorpusClient.nonempty(c,"networkScope");
-        providerPackage=NexusCorpusClient.nonempty(grant,"providerPackage");providerSigner=NexusCorpusClient.nonempty(grant,"providerSigner");
-        NexusCorpusClient.digest(providerSigner);NexusCorpusClient.digest(publicKey);
-        NexusCorpusClient.require(client.matchesProvider(providerPackage,providerSigner)&&signingKey!=null,
-            "E_AUTHORITY: exact research provider and opening host signer required");
+        providerPackage=grant==null?null:NexusCorpusClient.nonempty(grant,"providerPackage");providerSigner=grant==null?null:NexusCorpusClient.nonempty(grant,"providerSigner");
+        if(grant!=null)NexusCorpusClient.digest(providerSigner);NexusCorpusClient.digest(publicKey);
+        NexusCorpusClient.require((grant==null||client.matchesProvider(providerPackage,providerSigner))&&signingKey!=null,
+            "E_AUTHORITY: exact authorized research provider and opening host signer required");
         maximumOriginalBytes=c.getLong("maximumOriginalBytes");
         NexusCorpusClient.require(maximumOriginalBytes>0&&maximumOriginalBytes<=(1L<<34)&&pageSize>0&&pageSize<=256&&pageSize<=c.getInt("maximumHits")&&
             maximumReceiptBytes>=4096&&maximumReceiptBytes<=16L*1024*1024,"E_RESOURCE: bounded research page and receipt");
         this.client=client;this.store=store;this.publicKey=publicKey;this.signingKey=signingKey;
         this.pageSize=pageSize;this.maximumReceiptBytes=maximumReceiptBytes;
-        snapshots=new JSONArray(grant.getJSONArray("snapshots").toString());
-        NexusCorpusClient.require(snapshots.length()>0&&snapshots.length()<=4096,"E_PERMISSION: exact approved snapshot set required");
-        JSONObject capabilities=client.capabilities();Set<String> ids=new HashSet<>();
+        web=webGrant==null?null:new WebResearch(webGrant,maximumOriginalBytes,pageSize,maximumReceiptBytes);
+        snapshots=grant==null?new JSONArray():new JSONArray(grant.getJSONArray("snapshots").toString());
+        NexusCorpusClient.require((grant==null||snapshots.length()>0)&&snapshots.length()<=4096,"E_PERMISSION: exact approved snapshot set required");
+        JSONObject capabilities=grant==null?null:client.capabilities();Set<String> ids=new HashSet<>();
         for(int i=0;i<snapshots.length();i++){
             JSONObject approved=snapshots.getJSONObject(i);String id=approved.getString("id");
             NexusCorpusClient.require(ids.add(id),"E_CONFLICT: repeated research snapshot");
@@ -64,6 +66,10 @@ public final class NexusResearch {
             try{runtime.bindNexusResearch(research);return runtime;}
             catch(IOException|RuntimeException error){runtime.close();throw error;}
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_AUTHORITY: exact E09 Nexus research host opening",error);}
+    }
+
+    public static NativePackage openWeb(File file,JSONObject ownerOptions,String publicKey,PrivateKey signingKey,int pageSize,long maximumReceiptBytes)throws IOException {
+        return open(file,ownerOptions,null,null,publicKey,signingKey,pageSize,maximumReceiptBytes);
     }
 
     private void validateSnapshot(JSONObject approved,JSONObject actual,JSONObject capabilities)throws Exception{
@@ -178,11 +184,13 @@ public final class NexusResearch {
             .put("media",action.getString("media")).put("locale",action.getString("locale")).put("networkScope",networkScope);
         String queryDigest=NexusCorpusClient.sha256(query);
         int index=0;long ordinal=0;
-        if(!action.isNull("continuation")){
-            JSONObject cursor=new JSONObject(action.getString("continuation"));
-            NexusCorpusClient.require(queryDigest.equals(cursor.getString("queryDigest")),"E_SCOPE: discovery continuation changed query");
-            index=cursor.getInt("snapshotIndex");ordinal=cursor.getLong("ordinal");
+        JSONObject cursor=action.isNull("continuation")?null:new JSONObject(action.getString("continuation"));
+        if(cursor!=null)NexusCorpusClient.require(queryDigest.equals(cursor.getString("queryDigest")),"E_SCOPE: discovery continuation changed query");
+        if((cursor!=null&&"web".equals(cursor.optString("transport")))||snapshots.length()==0){
+            NexusCorpusClient.require(web!=null,"E_PERMISSION: actual authorized web transport required");
+            return web.discover(action,queryDigest,cursor,signal);
         }
+        if(cursor!=null){index=cursor.getInt("snapshotIndex");ordinal=cursor.getLong("ordinal");}
         NexusCorpusClient.require(index>=0&&index<snapshots.length()&&ordinal>=0,"E_STALE: bounded discovery cursor");
         check(token,signal);JSONObject snapshot=live(snapshots.getJSONObject(index));String id=snapshot.getString("id");long count=snapshot.getLong("assetCount");
         NexusCorpusClient.require(ordinal<=count,"E_STALE: discovery cursor outside exact immutable population");
@@ -212,7 +220,8 @@ public final class NexusResearch {
             }
         }
         if(ordinal==count){index++;ordinal=0;}
-        Object next=index>=snapshots.length()?JSONObject.NULL:new JSONObject().put("queryDigest",queryDigest).put("snapshotIndex",index).put("ordinal",ordinal).toString();
+        Object next=index>=snapshots.length()?(web==null?JSONObject.NULL:new JSONObject().put("queryDigest",queryDigest).put("transport","web").put("webProviderIndex",0).toString()):
+            new JSONObject().put("queryDigest",queryDigest).put("snapshotIndex",index).put("ordinal",ordinal).toString();
         long expires=Math.min(now()+60,snapshot.getLong("expiresAtEpochMs")/1000);
         NexusCorpusClient.require(expires>now(),"E_REVOKED: discovery grant expired");
         return new JSONObject().put("status","ok").put("hits",hits).put("continuation",next).put("expires",expires);
@@ -225,6 +234,23 @@ public final class NexusResearch {
         NexusCorpusClient.require(key.equals(body.getString("captureKey"))&&same(frozen,body.getJSONObject("pin"))&&
             same(required.getJSONObject("nativeIdentity"),body.getJSONObject("nativeIdentity")),"E_INTEGRITY: source retrieval preflight changed the reserved source");
         check(token,signal);
+        if(WebResearch.CONTRACT.equals(frozen.optString("contract"))){
+            NexusCorpusClient.require(web!=null,"E_PERMISSION: selected web original has no actual authorized transport");
+            try(WebResearch.Original original=web.acquire(frozen,body.getBoolean("constructionAuthorized"),signal)){
+                check(token,signal);
+                JSONObject capture=request("captureDigest",run,sequence).put("captureKey",key).put("sourceReceipt",original.receipt);
+                if(original.construction!=null)capture.put("constructionReceipt",original.construction);
+                JSONObject challenge=invoke(runtime,capture);
+                NexusCorpusClient.require(key.equals(challenge.getJSONObject("body").getString("captureKey"))&&
+                    same(frozen,challenge.getJSONObject("body").getJSONObject("pin")),"E_INTEGRITY: native web capture changed source pin");
+                capture.put("operation","captureOriginal").put("path","/proc/self/fd/"+original.descriptor()).put("proof",proof(challenge));
+                JSONObject captured=invoke(runtime,capture);check(token,signal);
+                NexusCorpusClient.require(key.equals(captured.getString("captureKey"))&&run.equals(captured.getString("run"))&&
+                    original.receipt.getString("originalSha256").equals(captured.getJSONObject("source").getString("sha256")),
+                    "E_INTEGRITY: native capture changed actual web original bytes");
+                return captured;
+            }
+        }
         JSONObject snapshot=live(approved(frozen.getString("snapshotId")));
         JSONObject asset=store.asset(snapshot.getString("id"),frozen.getString("assetId"));
         NexusCorpusClient.require(same(frozen,pin(snapshot,asset)),"E_INTEGRITY: exact selected source pin changed");
