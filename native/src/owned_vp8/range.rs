@@ -7,9 +7,9 @@ use std::{cell::RefCell,rc::Rc,sync::atomic::{AtomicBool,Ordering}};
 const BLOCK:usize=8192;
 
 #[derive(Clone)]
-pub(super) struct SharedSource<'a>{inner:Rc<RefCell<&'a mut dyn ImageByteSource>>}
+pub(crate) struct SharedSource<'a>{inner:Rc<RefCell<&'a mut dyn ImageByteSource>>}
 impl<'a> SharedSource<'a>{
-    pub(super) fn new(source:&'a mut dyn ImageByteSource)->Self{Self{inner:Rc::new(RefCell::new(source))}}
+    pub(crate) fn new(source:&'a mut dyn ImageByteSource)->Self{Self{inner:Rc::new(RefCell::new(source))}}
 }
 impl ImageByteSource for SharedSource<'_>{
     fn len(&self)->usize{self.inner.borrow().len()}
