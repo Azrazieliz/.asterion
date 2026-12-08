@@ -2935,3 +2935,16 @@ inspected integration head for eventual reconciliation is
 `1682607deec030a3fd6dbe8dabcad02765bf2fdc` on
 `implementation/checkpoint19-wp09-integration`; this work does not
 modify that branch yet. The exact original specification remains binding.
+
+### Independently corroborated localized Character study correspondences
+
+An enrolled signed K01 semantic layer can now intersect actual first-hit
+barycentric ray envelopes across independent fitting captures, require
+a nonempty simplex domain and then verify it by containment in actual
+held-out original ray envelopes. Fit is fixed before any held-out check;
+no nominal point or canonical geometry is substituted. In the ordinary
+world-to-independent-study path, an explicitly localized study binding
+reuses the actual original fit and held-out rays only after the normal
+exact study-revision and mapped path-membership checks. An authored
+source fixture checks real fit/check incidence and no nominal point
+substitution. Unsupported and unobserved features are not assigned.

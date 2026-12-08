@@ -467,6 +467,11 @@ def install_silhouette_hull(assembly, character, authorized):
                 fail("invalid_character_hull","Complementary semantic view coverage needs an explicit boolean authority")
             if complementary:
                 result["allowComplementaryIndependentCoverage"]=True
+            anchor_support=semantic.get("corroborateLocalizedFeatureAnchors",False)
+            if type(anchor_support) is not bool:
+                fail("invalid_character_hull","Localized semantic anchors require explicit independent-view authority")
+            if anchor_support:
+                result["corroborateLocalizedFeatureAnchors"]=True
             color["semanticRegions"]=result
         if appearance.get("reflectance") is not None:
             measured=appearance["reflectance"]
@@ -583,6 +588,9 @@ def install_silhouette_hull(assembly, character, authorized):
     study_binding=prepare_study_binding(source.get("studyBinding"),character,witnesses,authorized)
     if study_binding is not None and "semanticRegions" not in policy.get("appearance",{}):
         fail("invalid_character_study_binding","Independent study links need an actual enrolled world-surface semantic observation")
+    if (study_binding is not None and any(item["requireLocalizedAnchor"] for item in study_binding["bindings"].values())
+            and not policy.get("appearance",{}).get("semanticRegions",{}).get("corroborateLocalizedFeatureAnchors",False)):
+        fail("invalid_character_study_binding","A localized native study binding needs the actual independently corroborated world anchor policy")
     membership,pairs,rig_sources,appearance_sources=prepare_membership(source.get("bodyEquipmentMembership"),character,set(authorized),set(witnesses),
         {**originals,**depth_originals})
     if membership is not None:

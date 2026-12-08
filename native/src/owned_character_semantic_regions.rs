@@ -1,7 +1,7 @@
 //! Typed semantic correspondence on the actual independent Character hull.
 //! Label authority comes from signed observations restricted to pre-existing
 //! Character features. This joins evidence; it does not invent feature names.
-use crate::{owned_inference::Budget,Result};
+use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
@@ -17,7 +17,7 @@ fn unit(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).co
 pub(super) struct Settings<'a>{
     layer:&'a str,form:&'a str,features:&'a serde_json::Map<String,Value>,
     minimum_pixels:usize,minimum_confidence:f64,minimum_fit:usize,minimum_check:usize,
-    complementary_coverage:bool,
+    complementary_coverage:bool,corroborate:bool,
 }
 impl<'a> Settings<'a>{
     pub(super) fn read(scope:&'a Value,layer:&'a Value)->Result<Self>{
@@ -31,6 +31,8 @@ impl<'a> Settings<'a>{
             minimum_check:positive_size(&scope["minimumHeldoutViews"])?,
             complementary_coverage:match scope.get("allowComplementaryIndependentCoverage"){
                 None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: signed complementary semantic coverage authority")?
+            },corroborate:match scope.get("corroborateLocalizedFeatureAnchors"){
+                None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: signed localized feature-anchor corroboration authority")?,
             }};
         if result.minimum_pixels<3||result.minimum_fit<2||result.minimum_confidence<=0.{
             return Err("E_EVIDENCE: semantic face classification requires spatial and independent original support".into());
@@ -179,6 +181,90 @@ impl<'a> Collector<'a>{
         b.release(capture_extent);result
     }
 
+    fn localized_corroboration(&self,face:usize,label:&str,all_fit_works:&BTreeSet<&'a str>,all_fit_lineage:&BTreeSet<&'a str>,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+        let rows=&self.rows[face];
+        let ray_for=|record:&Record<'a>,corner:usize|->Option<Locator>{
+            match record.vote{
+                Vote::Supported(id,stats)|Vote::Incomplete(id,stats) if id==label
+                    &&stats.pixels>=self.settings.minimum_pixels=>stats.corners[corner],
+                _=>None,
+            }
+        };
+        let bounds=|r:Locator|->Option<[[f64;2];3]>{
+            let intervals=r.bounds.map(|[a,z]|[a.max(0.),z.min(1.)]);
+            intervals.iter().all(|[lo,hi]|lo.is_finite()&&hi.is_finite()&&lo<=hi).then_some(intervals)
+        };
+        let possible=|intervals:[[f64;2];3]|{
+            let sum=|side|intervals.iter().fold(Range::exact(0.),|acc,interval|acc.add(Range::exact(interval[side])));
+            let lower=sum(0);let upper=sum(1);
+            lower.defined&&upper.defined&&lower.high<=1.&&upper.low>=1.
+        };
+        let mut selected:Option<(f64,Value)>=None;
+        for corner in 0..3{
+            for (seed,entry) in rows.iter().enumerate(){
+                b.charge(48,c)?;
+                let observation=&self.views[entry.capture];
+                let Some(base)=ray_for(entry,corner).and_then(bounds).filter(|_|!observation.heldout)else{continue;};
+                let candidate=b.with_live_scope(|b|->Result<Option<(f64,Value)>>{
+                    let workspace=u64::try_from(rows.len())?.checked_mul(6144).ok_or("E_LIMIT: signed localized feature support bank")?;
+                    b.reserve(workspace)?;
+                    let mut fit_works=BTreeSet::new();let mut fit_lineage=BTreeSet::new();
+                    let mut fit=Vec::new();let mut holdout=Vec::new();
+                    let mut check_works=BTreeSet::new();let mut check_lineage=BTreeSet::new();
+                    let mut location=base;
+                    // The exact source fit intersection is fixed before
+                    // any held-out observation may accept or veto it.
+                    for (index,record) in rows.iter().enumerate().skip(seed){
+                        let capture=&self.views[record.capture];
+                        b.charge(u64::try_from(capture.lineage.len())?.checked_mul(64).and_then(|n|n.checked_add(128))
+                            .ok_or("E_LIMIT: checked original anchor bank independence")?,c)?;
+                        if capture.heldout||fit_works.contains(capture.work)||capture.lineage.iter().any(|p|fit_lineage.contains(p)){continue;}
+                        let Some(ray)=ray_for(record,corner)else{continue;};
+                        let Some(around)=bounds(ray)else{continue;};
+                        let overlap=std::array::from_fn::<_,3,_>(|k|
+                            [location[k][0].max(around[k][0]),location[k][1].min(around[k][1])]);
+                        if overlap.iter().any(|[l,h]|l>h)||!possible(overlap){continue;}
+                        location=overlap;fit_works.insert(capture.work);fit_lineage.extend(capture.lineage.iter().copied());
+                        fit.push(json!({"originalViewOrdinal":index,"evidenceRoot":capture.root,"sourceMediaSha256":capture.original,"ray":ray.payload()}));
+                    }
+                    if fit.len()<self.settings.minimum_fit{return Ok(None);}
+                    for record in rows{
+                        let capture=&self.views[record.capture];
+                        b.charge(u64::try_from(capture.lineage.len())?.checked_mul(64).and_then(|n|n.checked_add(128))
+                            .ok_or("E_LIMIT: held-out localized feature bank independence")?,c)?;
+                        if !capture.heldout||all_fit_works.contains(capture.work)||check_works.contains(capture.work)
+                            ||capture.lineage.iter().any(|p|all_fit_lineage.contains(p)||check_lineage.contains(p)){continue;}
+                        let Some(ray)=ray_for(record,corner)else{continue;};
+                        let Some(around)=bounds(ray)else{continue;};
+                        if (0..3).all(|k|around[k][0]<=location[k][0]&&around[k][1]>=location[k][1]){
+                            check_works.insert(capture.work);check_lineage.extend(capture.lineage.iter().copied());
+                            holdout.push(json!({"evidenceRoot":capture.root,"sourceMediaSha256":capture.original,"ray":ray.payload()}));
+                        }
+                    }
+                    if holdout.len()<self.settings.minimum_check{return Ok(None);}
+                    let width=location.into_iter().map(|[lo,hi]|hi-lo).sum::<f64>();
+                    Ok(Some((width,json!({"triangle":face,"nearCorner":corner,"feature":label,
+                        "barycentricEnclosure":location,"fitOriginals":fit,"heldoutOriginals":holdout,
+                        "state":"source-localized-feature-anchor-with-independent-heldout-containment",
+                        "nominalPointSubstituted":false,"canonicalMutation":false}))))
+                })?;
+                if let Some((width,value))=candidate{
+                    if selected.as_ref().is_none_or(|(prior,_)|width<*prior){
+                        let bytes=crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                        b.reserve(bytes)?;
+                        if let Some((_,old))=selected.take(){
+                            let hold=crate::native_program::value_bytes(&old,b.max_bytes,0)?;
+                            drop(old);b.release(hold);
+                        }
+                        selected=Some((width,value));
+                    }
+                }
+            }
+        }
+        Ok(selected.map(|(_,value)|value))
+    }
+
     pub(super) fn finish(self,triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let size=u64::try_from(triangles.len())?;
         b.reserve(size.checked_mul(1280).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: semantic region native incidence")?)?;
@@ -219,7 +305,6 @@ impl<'a> Collector<'a>{
             }).collect::<Vec<_>>();
             diagnostics.push(json!({"face":face,"state":state,"fitIndependentViews":fit,"heldoutIndependentViews":check,"independentCornerCoverageMasks":coverage,"views":actual}));
         }
-        drop((all_fit_works,all_fit_lineage));b.release(index_storage);
         // Only edge adjacency of the actual retained hull can connect two
         // admitted faces. A hole and a vertex-only touch never merge regions.
         let mut edges=BTreeMap::<[usize;2],usize>::new();let mut adjacency=vec![[None;3];triangles.len()];
@@ -277,8 +362,18 @@ impl<'a> Collector<'a>{
                 }
                 if !observed_link.is_null(){break;}
             }
-            regions.push(json!({"regionSeedFace":region,"feature":label,"faces":faces,"correspondenceCandidate":observed_link}));
+            let mut linked=Value::Null;
+            if self.settings.corroborate{
+                for &face in &faces{
+                    if let Some(corroborated)=self.localized_corroboration(face,label,&all_fit_works,&all_fit_lineage,b,c)?{
+                        linked=corroborated;break;
+                    }
+                }
+            }
+            regions.push(json!({"regionSeedFace":region,"feature":label,"faces":faces,"correspondenceCandidate":observed_link,
+                "independentLocalizedAnchor":linked}));
         }
+        drop((all_fit_works,all_fit_lineage));b.release(index_storage);
         let faces=(0..assignments.len()).map(|face|assignments[face].map(|feature|
             json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face],"sourceQualification":qualifications[face]}))).collect::<Vec<_>>();
         let supported=assigned_regions.iter().filter(|v|v.is_some()).count();
@@ -330,7 +425,8 @@ mod tests{
     fn typed_regions_only_merge_shared_edges_and_keep_heldout_conflicts_unresolved(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
         let policy=json!({"characterForm":"exact-form-1","layers":{"surface":{"features":{"cloak":"char:feature-1","clasp":"char:feature-2"}}},
-            "minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,"minimumRegisteredConfidence":0.8});
+            "minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,"minimumRegisteredConfidence":0.8,
+            "corroborateLocalizedFeatureAnchors":true});
         let layer=json!("surface");let settings=Settings::read(&policy,&layer).unwrap();
         let triangles=[[0,1,2],[2,1,3],[2,4,5],[3,1,6]];
         let mut collector=Collector::new(settings,triangles.len(),&mut b).unwrap();
@@ -361,6 +457,11 @@ mod tests{
         assert_eq!(result["regions"][0]["correspondenceCandidate"]["observedPeer"]["evidenceRoot"],"fit-a");
         assert_eq!(result["regions"][0]["correspondenceCandidate"]["observedPeer"]["ray"]["pixel"],json!([0,0]));
         assert_eq!(result["regions"][0]["correspondenceCandidate"]["locator"]["barycentricEnclosure"][0],json!([0.59,0.61]));
+        let anchor=&result["regions"][0]["independentLocalizedAnchor"];
+        assert_eq!(anchor["state"],"source-localized-feature-anchor-with-independent-heldout-containment");
+        assert_eq!(anchor["fitOriginals"].as_array().unwrap().len(),2);
+        assert_eq!(anchor["heldoutOriginals"][0]["evidenceRoot"],"check");
+        assert_eq!(anchor["nominalPointSubstituted"],false);
         assert!(result["faceAssignments"][3].is_null());
         assert_eq!(result["faceObservations"][3]["state"],"conflicting-heldout-features");
         assert_eq!(result["canonicalMutation"],false);

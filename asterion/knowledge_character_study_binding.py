@@ -62,8 +62,11 @@ def prepare_study_binding(profile, character, witnesses, allowed):
                 fail("unscoped_character_study_binding","Original-to-study registration must use exact signed independently authorized evidence")
             roots.add(handle["evidenceRoot"])
             pins[capture]={key:handle[key] for key in required+optional if handle.get(key) is not None}
+        local=declaration.get("requireLocalizedAnchor",False)
+        if type(local) is not bool:
+            fail("invalid_character_study_binding","Choose whether this native study needs a separately corroborated localized anchor")
         prepared[name]={"path":path,"pathId":obj["id"],"feature":anchor["feature"],"representation":model["representation"],
-            "frame":model["frame"],"scope":anchor["scope"],"registrationWitnesses":pins}
+            "frame":model["frame"],"scope":anchor["scope"],"registrationWitnesses":pins,"requireLocalizedAnchor":local}
     return {**limits,"bindings":prepared}
 
 
@@ -173,11 +176,25 @@ def study_binding_functions(namespace, policy):
         registrationEvidence=T(G(V("observed"),"/complete"),rays,C([])),verification=V("observed"),
         scope=C("signed original-image first-hit rays linked to actual independent authored path membership; no new canonical correspondence"),
         canonicalMutation=C(False))))
+    local_view=V("localView")
+    define("corroborated-views",["semantic","face","declaration"],L([
+        ("anchors",Filter(Map(G(semantics,"/regions"),G(V("item"),"/independentLocalizedAnchor",C(None))),
+            Both(Q("eq",G(V("item"),"/triangle",C(None)),face),Q("eq",G(V("item"),"/feature",C(None)),G(declaration,"/feature")),
+                 Q("eq",G(V("item"),"/state",C(None)),C("source-localized-feature-anchor-with-independent-heldout-containment"))))),
+    ],T(Q("eq",Len(V("anchors")),C(1)),L([
+        ("anchor",At(V("anchors"),C(0))),
+    ],Concat(*[Map(G(V("anchor"),"/"+field),
+        R(root=G(local_view,"/evidenceRoot"),sourceMediaSha256=G(local_view,"/sourceMediaSha256"),
+          partition=C(partition),observation=R(matchedCornerRays={"op":"array","items":[G(local_view,"/ray")]})),"localView")
+        for field,partition in (("fitOriginals","fit"),("heldoutOriginals","heldout"))])),C([]))))
     define("qualified-face",["semantic","face","declaration","target"], L([
         ("registrations",Entries(G(declaration,"/registrationWitnesses"))),
         ("roots",Map(enrolled,At(V("item"),C(0)))),
-        ("views",Filter(G(At(G(semantics,"/faceObservations"),face),"/views"),
-            Both(Q("in",G(V("item"),"/root"),V("roots")),Q("eq",G(V("item"),"/observation/state"),C("full-corner-support"))))),
+        ("views",Filter(T(G(declaration,"/requireLocalizedAnchor",C(False)),
+            call("corroborated-views",semantics,face,declaration),
+            Filter(G(At(G(semantics,"/faceObservations"),face),"/views"),
+                Q("eq",G(V("item"),"/observation/state"),C("full-corner-support")))),
+            Q("in",G(V("item"),"/root"),V("roots")))),
         ("aggregateRays",Fold(V("views"),C(0),Z("add",V("acc"),Len(known_ray(view))),"view")),
         ("extent",Require(Q("le",V("aggregateRays"),C(policy["maximumMappedRaysPerBinding"])),C(True),"bounded-actual-fit-and-heldout-study-rays")),
         ("rays",Fold(V("views"),C([]),Concat(V("acc"),call("map-view",view,declaration,target,
