@@ -680,7 +680,8 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
         }else{
             if descriptor["profile"]=="E09"&&section["id"]=="laboratory"&&s.research_view_capability()["available"]==true{
                 let _scope=grant.hold(8192)?;
-                ui.button(&mut f,[24.,y,available,44.],"Research series and review characters",action(&snapshot,"nativeResearchSurface"),false)?;
+                let mut research=action(&snapshot,"nativeResearchSurface");research["revision"]=snapshot["revision"].clone();
+                ui.button(&mut f,[24.,y,available,44.],"Research series and review characters",research,false)?;
                 y+=64.;
             }
             // Section order and role multiplicity come from the validated
