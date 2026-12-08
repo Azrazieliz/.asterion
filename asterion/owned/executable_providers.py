@@ -322,6 +322,7 @@ class ExecutableNativeConstructor:
                             "inputSlots":[],"cooperationSlots":[{"id":"styleSource","label":"Art Style","semanticRole":"asterion:style/native",
                                 "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
+                            "contextualOperations":{"retainedDrawingCorrection":{"schema":"asterion.retained-drawing-correction/1","source":"retained-analytic-drawing","scope":"exclusive-feature-parameter-incidence","preserve":"all-other-native-state"}},
                             "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy
