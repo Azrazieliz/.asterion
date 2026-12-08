@@ -145,6 +145,7 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
         if !references.is_empty()&&witness["measurementBindings"].as_array().is_none_or(Vec::is_empty){
             return Err("E_EVIDENCE: extracted native measurements lack their actual source bindings".into());
         }
+        let expanded=crate::native_program::mechanism_induction::expanded_induced_body(payload,b)?;
         let retained=&state["mechanismSearch"]["entries"][identity]["checkpoint"];
         if !retained.is_null(){
             if retained["state"]!="ready"||retained["sourceRoots"]!=json!(roots)||
@@ -159,7 +160,7 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
             }
             for row in rows{
                 b.branch()?;
-                if induced_field(&payload["body"],operative::field(row,"path")?)?!=&row["body"]{
+                if induced_field(&expanded,operative::field(row,"path")?)?!=&row["body"]{
                     return Err("E_INTEGRITY: actual emitted mechanism changed a discovered native term".into());
                 }
             }
