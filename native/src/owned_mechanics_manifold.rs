@@ -1,4 +1,4 @@
-//! Independent continuous reactions for actual fixed affine contact
+//! Independent continuous reactions for actual affine contact
 //! manifolds and constant coupled kinetic metrics. No solver multiplier
 //! is used, and this result cannot authorize a geometric contact pair.
 use super::{bounds,residual,Status};
@@ -12,20 +12,25 @@ fn zero(x:Range)->bool{x.defined&&x.low==0.&&x.high==0.}
 fn unresolved(reason:&str,b:&mut Budget)->Result<Option<Value>>{
     b.reserve(1024)?;
     Ok(Some(json!({"state":"unresolved","reason":reason,
-        "scope":"fixed affine contact manifold and constant finite Cartesian metric only"})))
+         "scope":"fixed-gradient affine contact manifold, including prescribed plane motion, and constant finite Cartesian metric only"})))
 }
 fn literal(v:&Value)->Result<Option<f64>>{
     if v["op"]=="constant"{Ok(Some(real(&v["value"])?))}else{Ok(None)}
 }
-struct Affine{coefficients:Vec<f64>,offset:f64}
+struct Affine{coefficients:Vec<f64>,offset:f64,time_rate:f64}
 impl Affine{
     fn read(value:&Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let limits=[size(&program["maximumExpressionNodes"])?,size(&program["maximumExpressionDepth"])?];
         b.reserve(bytes(n,9)?)?;
-        let mut coefficients=vec![0.;n];let mut used=vec![false;n];let mut offset=None;
-        struct Parse<'a>{limits:[usize;2],visited:usize,coefficients:&'a mut[f64],used:&'a mut[bool],offset:&'a mut Option<f64>}
+        let mut coefficients=vec![0.;n];let mut used=vec![false;n];let mut offset=None;let mut time_rate=None;
+        struct Parse<'a>{limits:[usize;2],visited:usize,coefficients:&'a mut[f64],used:&'a mut[bool],
+            offset:&'a mut Option<f64>,time_rate:&'a mut Option<f64>}
         impl Parse<'_>{
             fn coordinate(&mut self,v:&Value,k:f64)->Result<bool>{
+                if v["op"]=="time"{
+                    if self.time_rate.is_some(){return Ok(false);}
+                    *self.time_rate=Some(k);return Ok(true);
+                }
                 if v["op"]!="coordinate"{return Ok(false);}
                 let index=size(&v["index"])?;
                 let used=self.used.get_mut(index).ok_or("E_BINDING: affine manifold coordinate outside actual state")?;
@@ -39,7 +44,7 @@ impl Affine{
                     if self.offset.is_some(){return Ok(false);}
                     *self.offset=Some(sign*constant);return Ok(true);
                 }
-                if v["op"]=="coordinate"{return self.coordinate(v,sign);}
+                if v["op"]=="coordinate"||v["op"]=="time"{return self.coordinate(v,sign);}
                 let Some(args)=v["args"].as_array()else{return Ok(false);};
                 match v["op"].as_str(){
                     Some("add") if !args.is_empty()=>{
@@ -59,22 +64,36 @@ impl Affine{
                 }
             }
         }
-        let mut parse=Parse{limits,visited:0,coefficients:&mut coefficients,used:&mut used,offset:&mut offset};
+        let mut parse=Parse{limits,visited:0,coefficients:&mut coefficients,used:&mut used,offset:&mut offset,time_rate:&mut time_rate};
         if !parse.walk(value,1.,0,b,c)?||coefficients.iter().all(|v|*v==0.){return Ok(None);}
         // Each coordinate and offset occurred only once. There is no
         // rounded coefficient aggregation masquerading as exact semantics.
-        Ok(Some(Self{coefficients,offset:offset.unwrap_or(0.)}))
+        Ok(Some(Self{coefficients,offset:offset.unwrap_or(0.),time_rate:time_rate.unwrap_or(0.)}))
     }
-    fn path(&self,path:&Path<'_>,b:&mut Budget,c:&AtomicBool)->Result<AffinePath>{
-        let at=|values:&[f64],offset:f64,b:&mut Budget|->Result<Range>{
-            let [lo,hi]=exact_affine_enclosure(&self.coefficients,values,offset,b,c)?;
-            Ok(Range::interval(lo,hi))
-        };
-        let a=at(path.previous,self.offset,b)?;let z=at(path.current,self.offset,b)?;
-        if !path.cubic{return Ok(AffinePath::Linear([a,z]));}
-        let u=at(path.previous_velocity,0.,b)?;let v=at(path.current_velocity,0.,b)?;
-        let scale=exact(path.dt).div(exact(3.));
-        Ok(AffinePath::Cubic([a,a.add(u.mul(scale)),z.sub(v.mul(scale)),z]))
+    fn path(&self,path:&Path<'_>,start:f64,b:&mut Budget,c:&AtomicBool)->Result<AffinePath>{
+        let baseline=b.live_bytes;
+        let result=(||->Result<_>{
+            let length=self.coefficients.len().checked_add(2).ok_or("E_LIMIT: actual time-affine endpoint domain")?;
+            b.reserve(bytes(length,24)?)?;
+            let mut augmented=Vec::new();augmented.try_reserve_exact(length)?;
+            augmented.extend_from_slice(&self.coefficients);augmented.extend_from_slice(&[self.time_rate;2]);
+            let mut state=Vec::new();state.try_reserve_exact(length)?;
+            let mut at=|values:&[f64],t0:f64,t1:f64,offset:f64,b:&mut Budget|->Result<Range>{
+                b.charge(u64::try_from(values.len())?,c)?;
+                state.clear();state.extend_from_slice(values);state.extend_from_slice(&[t0,t1]);
+                let [lo,hi]=exact_affine_enclosure(&augmented,&state,offset,b,c)?;
+                Ok(Range::interval(lo,hi))
+            };
+            // Evaluate s + dt as separate exact binary64 atoms. A rounded
+            // end timestamp could incorrectly turn a real gap into zero.
+            let a=at(path.previous,start,0.,self.offset,b)?;
+            let z=at(path.current,start,path.dt,self.offset,b)?;
+            if !path.cubic{return Ok(AffinePath::Linear([a,z]));}
+            let u=at(path.previous_velocity,1.,0.,0.,b)?;let v=at(path.current_velocity,1.,0.,0.,b)?;
+            let scale=exact(path.dt).div(exact(3.));
+            Ok(AffinePath::Cubic([a,a.add(u.mul(scale)),z.sub(v.mul(scale)),z]))
+        })();
+        b.live_bytes=baseline;result
     }
 }
 enum AffinePath{Linear([Range;2]),Cubic([Range;4])}
@@ -85,10 +104,10 @@ impl AffinePath{
 /// Same geometric-time equation as the nominal native solve, but rounded
 /// after evaluating each affine endpoint. This removes spurious violations
 /// caused by separately boxing two coordinates on one exact moving plane.
-pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)
+pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f64,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<impl Fn(Range)->Range>>{
     let Some(affine)=Affine::read(value,path.previous.len(),program,b,c)?else{return Ok(None);};
-    let form=affine.path(path,b,c)?;
+    let form=affine.path(path,start,b,c)?;
     Ok(Some(move|u|form.range(u)))
 }
 struct ForceLaw<'a>{id:&'a str,affine:Affine,path:AffinePath,unilateral:bool}
@@ -308,7 +327,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             let Some(affine)=Affine::read(&source["expression"],n,program,b,c)?else{
                 return unresolved("actual-constrained-coordinate-law-not-proved-affine",b);
             };
-            let gap=affine.path(path,b,c)?;
+            let gap=affine.path(path,time,b,c)?;
             if gap.always_zero(){active.push(laws.len());}
             laws.push(ForceLaw{id,affine,path:gap,unilateral});
         }
@@ -318,6 +337,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         let mut rows=Vec::new();let mut visited=0usize;let mut edge=0.;
         let mut overall=Status::Bound;
         let identifiers=problem.laws.iter().map(|r|r.id).collect::<Vec<_>>();
+        let translating_planes=problem.laws.iter().filter(|v|v.affine.time_rate!=0.).map(|r|r.id).collect::<Vec<_>>();
         while let Some((left,right,level))=queue.pop(){
             b.charge(12,c)?;
             let live=b.live_bytes;
@@ -344,7 +364,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         }
         if edge!=1.{return Err("E_INVARIANT: actual full manifold clock partition".into());}
         Ok(Some(json!({"state":overall.text(),"coverageComplete":true,"constraintIds":identifiers,"certifiedExactActiveRows":problem.active,
-            "intervals":rows,"method":"directed constant metric and affine gap complementarity with independently recovered coupled dual force",
+             "intervals":rows,"prescribedTranslatingPlaneRows":translating_planes,
+            "method":"directed constant metric and time-affine gap complementarity with independently recovered coupled dual force",
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,"frictionOrCompliantLoadProved":false})))
     })();
     b.live_bytes=baseline;
@@ -384,6 +405,22 @@ mod tests{
             assert!(lo<=wanted&&hi>=wanted&&hi-lo<1e-8);
         }
     }
+    #[test]
+    fn actual_translating_oblique_support_uses_the_retained_clock_not_a_static_gap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);let (program,mut inputs)=data();
+        let static_gap=inputs["constraints"][0]["expression"].clone();
+        inputs["constraints"][0]["expression"]=json!({"op":"sub","args":[static_gap,{"op":"time"}]});
+        let initial=[0.,0.,0.];let final_=[2.,-1.,1.];let v=[2.,-1.,1.];
+        let certificate=super::super::super::continuous::verify(&program,&inputs,&initial,&v,&final_,&v,&mut b,&c).unwrap();
+        assert_eq!(certificate["state"],"proved");
+        let witnessed=&certificate["continuousManifoldForceBalance"];
+        assert_eq!(witnessed["prescribedTranslatingPlaneRows"],json!(["oblique-a"]));
+        assert_eq!(witnessed["intervals"][0]["gapMetres"],json!([[0.,0.],[0.,0.]]));
+        inputs["time"]=json!(1.);
+        let shifted=super::super::super::continuous::verify(&program,&inputs,&initial,&v,&final_,&v,&mut b,&c).unwrap();
+        assert_eq!(shifted["state"],"violating");
+    }
+
     #[test]
     fn outward_force_or_an_actual_geometric_gap_does_not_inherit_active_support(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);let (program,mut inputs)=data();

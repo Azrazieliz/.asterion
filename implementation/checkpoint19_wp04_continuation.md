@@ -1532,6 +1532,13 @@ continuation. No other branch is merged or changed.
   blends cannot borrow this metric result. Future source fixtures
   were not executed.
 
+- Independent continuous manifold force balance now also verifies
+  explicitly translating affine supports under their actual retained
+  clock. Exact endpoint and derivative algebra checks relative gap
+  identity despite nonstationary coordinates. This does not claim
+  general rotating or curved support laws. Future source fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

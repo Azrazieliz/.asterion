@@ -116,7 +116,7 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
             let extent=maximum.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: continuous partition extent")?;
             b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,std::mem::size_of::<Enclosed>())?).ok_or("E_LIMIT: interval partition admission")?)?;
             let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push(Segment{low:0.,high:1.,depth:0});let mut output=Vec::new();output.try_reserve_exact(extent)?;let mut visited=0usize;
-            let affine=if manifold_affine{super::reactions::manifold::predicate(&constraint["expression"],&path,program,b,c)?}else{None};
+            let affine=if manifold_affine{super::reactions::manifold::predicate(&constraint["expression"],&path,start,program,b,c)?}else{None};
             while let Some(segment)=queue.pop(){b.charge(1,c)?;let u=Range::interval(segment.low,segment.high);
                 let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
                 let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(dt))))};
