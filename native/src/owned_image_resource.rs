@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_projection,decode_png_exact_tile,decode_jpeg_projection,decode_jpeg_exact_tile,decode_webp_projection,decode_webp_exact_tile},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,image_color},operative::Budget,Result};
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
@@ -107,6 +107,15 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let outcome=(||->Result<Value>{
         let mut source=CachedResource{length:usize::try_from(size)?,block,cache_start:0,cache:Vec::new(),
             read_cap,budget:b,read};
+        let profile=image_color::read_profile(&mut source,codec,&mut numeric,cancel)?;
+        let transform=if let Some(raw)=&profile{
+            numeric.reserve(image_color::PROFILE_WORKSPACE)?;
+            numeric.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: actual ICC initialization work")?,cancel)?;
+            Some(image_color::ColorTransform::new(raw)?)
+        }else{None};
+        let profile_digest=profile.as_ref().map(|raw|{
+            use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))
+        });
         if let Some(origin)=origin{
             let tile=if codec=="png"{decode_png_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
                 else if codec=="jpeg"{decode_jpeg_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
@@ -114,17 +123,34 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             let retained_bytes=pixels.checked_mul(8).ok_or("E_LIMIT: exact source tile allocation")?;
             let result=(||->Result<Value>{
                 if !tile.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: exact source tile digest mismatch".into());}
+                if tile.icc_present!=profile.is_some()||profile.is_some()&&(tile.other_color_metadata||tile.srgb_intent.is_some()){
+                    return Err("E_CONFLICT: actual source ICC and competing color metadata".into());
+                }
                 numeric.charge(result_elements,cancel)?;
-                let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
+                let n=usize::try_from(pixels)?;let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
+                values.resize(usize::try_from(elements)?,0f32);
                 let mut codes=Vec::new();codes.try_reserve_exact(usize::try_from(result_elements-elements)?)?;
-                for channel in 0..4{for pixel in &tile.pixels{
-                    let code=pixel[channel];codes.push(code);
-                    if channel<channels as usize{values.push(f32::from(((u32::from(code)+128)/257)as u8)/127.5-1.0);}
-                }}
+                for channel in 0..4{for pixel in &tile.pixels{codes.push(pixel[channel]);}}
+                for (i,pixel) in tile.pixels.iter().enumerate(){
+                    let mut converted=pixel.map(|v|f64::from(((u32::from(v)+128)/257)as u8)/255.);
+                    if let Some(transform)=&transform{
+                        numeric.charge(1024,cancel)?;
+                        let rgb=transform.linear([f64::from(pixel[0])/65535.,f64::from(pixel[1])/65535.,f64::from(pixel[2])/65535.])?;
+                        for k in 0..3{converted[k]=image_color::srgb(rgb[k]);}
+                    }
+                    for channel in 0..channels as usize{values[channel*n+i]=(converted[channel]*2.-1.)as f32;}
+                }
+                if let Some(raw)=&profile{
+                    // Account the full portable metadata tree separately
+                    // from pixels and transform workspace.
+                    numeric.reserve(u64::try_from(raw.len())?.checked_mul(64).ok_or("E_LIMIT: original ICC metadata projection")?)?;
+                }
                 Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
                     "sourcePixels":{"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"},
                     "sourceSha256":tile.digest,"native":{"mime":mime,"width":tile.extent[0],"height":tile.extent[1],
                         "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
+                        "iccProfile":profile.as_ref().map(|raw|image_color::descriptor(raw)),"iccProfileSha256":profile_digest,
+                        "conditioningColorSpace":if profile.is_some(){"sRGB-from-authenticated-original-ICC"}else{"native-source-code-values"},
                         "originalResourcePreserved":true,"presentationOrientationApplied":true,
                         "conditioning":{"origin":origin,"extent":output,"padding":"replicated-edge-outside-canvas",
                             "implementation":match codec{"png"=>"authenticated-range-png-exact-tile","jpeg"=>"authenticated-range-jpeg-native-decoded-tile",_=>"authenticated-range-webp-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
@@ -133,9 +159,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             drop(tile);numeric.release(retained_bytes);return result;
         }
         let(image,(width,height),selected,digest)=if codec=="png"{
-            decode_png_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?
-        }else if codec=="jpeg"{decode_jpeg_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?}
-        else{decode_webp_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?};
+            decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),&mut numeric,cancel)?
+        }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),&mut numeric,cancel)?}
+        else{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),&mut numeric,cancel)?};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);
@@ -154,7 +180,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
             "sourceSha256":digest,"native":{"mime":mime,"width":width,"height":height,
                 "originalResourcePreserved":true,"presentationOrientationApplied":true,
-                "colorSpace":"actual decoded source code values; original color-profile bytes retained",
+                "colorSpace":if profile.is_some(){"sRGB from authenticated original ICC; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
+                "iccProfileSha256":profile_digest,
                 "conditioning":{"width":output[0],"height":output[1],"channels":channels,"filter":"lanczos3",
                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
                     "globalOutputGrid":grid.map(|g|json!({"canvas":g.canvas,"origin":g.origin,"padding":"replicated-edge-outside-canvas"})),
