@@ -72,6 +72,25 @@ fn source_binding(s:&Value,root:&Value,receipt:&Value,b:&mut Budget<'_>)->Result
     }
     found.ok_or_else(||"E_EVIDENCE: comparison lacks its exact retained original acquisition".into())
 }
+fn review_region(s:&Value,candidate:&str,root:&Value,region:&Value,digest:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let portraits=s["portraits"].get(candidate).and_then(Value::as_array).ok_or("E_EVIDENCE: exact retained portrait review frontier")?;
+    let mut matched=None;
+    for portrait in portraits{
+        b.branch()?;if portrait["source"]["sha256"]!=*root{continue;}
+        let observation=&portrait["nativeVisualObservation"];
+        let locals=observation["regionObservations"].as_array().map(|v|v.iter().collect::<Vec<_>>()).unwrap_or_else(||vec![observation]);
+        for local in locals{
+            b.branch()?;
+            if local["region"]!=*region||local["maskDigest"]!=*digest{continue;}
+            let mask=&local["reviewMask"];
+            if mask["digest"]!=*digest||mask["frame"]!="E08-perception-grid"||operative::digest("research-original-subject-mask",&mask["values"])?!=*digest{
+                return Err("E_PENDING: renew exact visual observation with retained review mask".into());
+            }
+            if matched.replace(mask.clone()).is_some(){return Err("E_AMBIGUOUS: exact grounded review region repeated".into());}
+        }
+    }
+    matched.ok_or_else(||"E_EVIDENCE: actual grounded review region absent".into())
+}
 impl NativeSession{
     pub(super) fn research_capture_portrait_prediction(&self,c:&Value,work:&Work,s:&mut Value,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         let grant=&c["portraitCalibrationCapture"];
@@ -112,6 +131,15 @@ impl NativeSession{
         payload["sourceBindings"]=json!([left,right]);
         payload["research"] = json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"run":s["id"],
             "comparison":q["comparison"],"scope":s["scope"]});
+        // This score-free presentation material is separate from the
+        // numerical prediction package. The independent reviewer must obtain
+        // its own authorized originals and adjudicate without predictions.
+        let pair=&payload["sourcePair"];
+        let review_masks=json!({
+            "left":review_region(s,operative::field(q,"candidate")?,&pair["left"]["sha256"],&pair["left"]["region"],&pair["left"]["maskDigest"],b)?,
+            "right":review_region(s,operative::field(record,"referenceCandidate")?,&pair["right"]["sha256"],&pair["right"]["region"],&pair["right"]["maskDigest"],b)?
+        });
+        let review_pair=pair.clone();
         let digest=operative::digest("native-research-portrait-prediction",&payload)?;
         let signing=self.signing.as_ref().ok_or("E_AUTHORITY: actual prediction evidence owner")?.clone();
         if s["portraitPredictionCaptures"].is_null(){s["portraitPredictionCaptures"]=json!({});}
@@ -180,6 +208,7 @@ impl NativeSession{
             "manifestChunk":manifest.chunk_digest()?.to_string(),"recordDigest":record_digest,"sourceRoots":roots,
             "consumer":consumer,"ownerPublicKey":hex(&signing.verifying_key().to_bytes()),
             "lease":{"lease":lease,"proof":proof},"independentReferenceRequired":true,
+            "blindReviewMaterial":{"sourcePair":review_pair,"reviewMasks":review_masks,"predictionScoresSupplied":false},
             "labelSupplied":false,"calibrationAccepted":false,"canonicalWrite":false}))
     }
 }
