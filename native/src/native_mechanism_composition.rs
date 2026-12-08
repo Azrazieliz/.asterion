@@ -126,7 +126,7 @@ pub(super) fn aggregates(fields:&[Field<'_>],samples:&[Sample<'_>],b:&mut Budget
 }
 
 #[derive(Clone)]
-struct Factor{expr:Value,values:Vec<f64>,dimensions:BTreeMap<String,i16>,powers:Vec<i8>,order:usize}
+struct Factor{expr:Value,values:Vec<f64>,dimensions:BTreeMap<String,i16>,powers:Vec<i8>}
 fn dimensions(a:&BTreeMap<String,i16>,z:&BTreeMap<String,i16>,divide:bool)->Result<BTreeMap<String,i16>>{
     let mut output=a.clone();
     for(axis,power)in z{
@@ -161,7 +161,7 @@ pub(super) fn higher(features:&[MeasuredNumeric],unit:&Value,samples:&[Sample<'_
         let scale=scale_value(&unit.scale);
         let values=f.values.iter().map(|x|x*scale).collect::<Vec<_>>();
         if values.iter().zip(samples).any(|(x,s)|!s.selection&&!x.is_finite()){continue;}
-        leaves.push(Factor{expr:scaled_expression(f.expr.clone(),scale),values,dimensions:unit.dimensions,powers:vec![],order:1});
+        leaves.push(Factor{expr:scaled_expression(f.expr.clone(),scale),values,dimensions:unit.dimensions,powers:vec![]});
     }
     let count=leaves.len();
     let mut storage=0u64;
@@ -174,10 +174,11 @@ pub(super) fn higher(features:&[MeasuredNumeric],unit:&Value,samples:&[Sample<'_
     let mut retained=0u64;let mut capped=false;
     for order in 2..=MAX_ORDER{
         let mut next=Vec::<Factor>::new();let mut by_signature=BTreeMap::<BTreeMap<String,i16>,usize>::new();let mut next_bytes=0u64;
+        let order_end=attempted.saturating_add(MAX_HIGHER_ATTEMPTS/(MAX_ORDER-1)).min(MAX_HIGHER_ATTEMPTS);
         'frontier:for f in &frontier{
             for (index,leaf) in leaves.iter().enumerate(){
                 for divide in [false,true]{
-                    if attempted>=MAX_HIGHER_ATTEMPTS{capped=true;break 'frontier;}
+                    if attempted>=order_end{capped=true;break 'frontier;}
                     attempted+=1;b.branch()?;
                     let mut powers=f.powers.clone();
                     let previous=powers[index];
@@ -191,7 +192,7 @@ pub(super) fn higher(features:&[MeasuredNumeric],unit:&Value,samples:&[Sample<'_
                     let values=f.values.iter().zip(&leaf.values).map(|(x,y)|if divide{x/y}else{x*y}).collect::<Vec<_>>();
                     if values.iter().zip(samples).any(|(x,s)|!s.selection&&!x.is_finite()){continue;}
                     let candidate=Factor{expr:ar(if divide{"div"}else{"mul"},vec![f.expr.clone(),leaf.expr.clone()]),
-                        values,dimensions:dims.clone(),powers,order};
+                        values,dimensions:dims.clone(),powers};
                     if order>=3{
                         for (dimension,scale,dest) in [(&target.dimensions,1.0/scale_value(&target.scale),&mut terms),(&BTreeMap::new(),1.0,&mut factors)]{
                             if &dims!=dimension||dest.len()>=MAX_HIGHER_TERMS||!scale.is_finite(){continue;}
@@ -217,7 +218,7 @@ pub(super) fn higher(features:&[MeasuredNumeric],unit:&Value,samples:&[Sample<'_
         }
         reached=order;
         if next.is_empty()||attempted>=MAX_HIGHER_ATTEMPTS{break;}
-        frontier=next;storage=leaves.iter().try_fold(next_bytes,|n,f|Ok::<u64,Box<dyn std::error::Error+Send+Sync>>(n.checked_add(factor_size(f,b)?).ok_or("E_LIMIT: retained higher-order basis")?))?;
+        frontier=next;storage=next_bytes;for f in &leaves{storage=storage.checked_add(factor_size(f,b)?).ok_or("E_LIMIT: retained higher-order basis")?;}
     }
     let report=json!({"schema":"asterion.native-higher-order-basis/1","attempts":attempted,"sourceFactors":count,
         "maximumOrder":MAX_ORDER,"reachedOrder":reached,"targetTerms":terms.len(),"dimensionlessTerms":factors.len(),
