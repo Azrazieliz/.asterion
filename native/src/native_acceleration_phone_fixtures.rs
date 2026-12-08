@@ -134,6 +134,34 @@ fn dependency_wave(b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     Ok(json!({"actual":observed,"dependencyResultCompared":true,"referenceWork":oracle.work,"physicalOverlapObserved":waves["observedOverlappingPairs"].as_u64().unwrap_or(0)>0}))
 }
+fn reverse_wave_fixture(b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.acceleration.configure(&json!({"accelerationPolicy":{"schema":"asterion.acceleration-policy/1","operations":{
+        "linear":{"backward":policy(&["vulkan"],true,0.004)},
+        "batch_matmul":{"backward":policy(&["qnn-htp"],true,0.004)}
+    }}}))?;
+    let attrs=json!({});
+    let groups=vec![
+        vec![tensor(vec![64,64],1)?,tensor(vec![64,64],2)?],
+        vec![tensor(vec![1,64,64],3)?,tensor(vec![1,64,64],4)?],
+        vec![tensor(vec![64,64],5)?],
+    ];
+    let ops=["linear","batch_matmul","relu"];
+    b.reserve(2<<20)?;
+    let args=groups.iter().map(|g|g.iter().collect::<Vec<_>>()).collect::<Vec<_>>();
+    let outputs=ops.iter().zip(&args).map(|(op,ar)|owned_inference::primitive_reference(op,ar,&attrs,b,c)).collect::<Result<Vec<_>>>()?;
+    let upstream=outputs.iter().map(|t|vec![0.125f64;t.values.len()]).collect::<Vec<_>>();
+    let priors=groups.iter().map(|g|g.iter().map(|t|vec![0.0625f64;t.values.len()]).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let jobs=(0..3).map(|i|ReverseJob{op:ops[i],args:args[i].clone(),out:&outputs[i],upstream:&upstream[i],attrs:&attrs,prior:priors[i].iter().map(Vec::as_slice).collect()}).collect::<Vec<_>>();
+    let actual=execute_reverse_wave(&jobs,b,c)?.ok_or("E_FIXTURE: required reverse graph wave absent")?;
+    let mut oracle=priors.clone();
+    for i in 0..3{crate::owned_backward::backward_reference(ops[i],&args[i],&outputs[i],&upstream[i],&attrs,b,c,|a,j,v|{oracle[i][a][j]+=v;Ok(())})?;}
+    if actual.len()!=oracle.len()||actual.iter().zip(&oracle).any(|(x,z)|x.len()!=z.len()||x.iter().zip(z).any(|(x,z)|x.len()!=z.len()||x.iter().zip(z).any(|(x,z)|!x.is_finite()||(x-z).abs()>0.004+0.004*z.abs()))){
+        return Err("E_FIXTURE: reverse wave comparison".into());
+    }
+    let receipt=b.acceleration.receipt();let wave=&receipt["heterogeneousScheduler"]["reverseWaves"];
+    if ["completed","cpuJobs","vulkanJobs","htpJobs"].iter().any(|key|wave[*key].as_u64().unwrap_or(0)==0){return Err("E_FIXTURE: missing actual reverse routes".into());}
+    Ok(json!({"actual":receipt,"priorAccumulationCompared":true}))
+}
 extern "C"{fn asterion_accel_fixture_arm_v1(mode:u32)->i32;fn asterion_accel_fixture_observed_v1()->u32;}
 struct ArmedFixture;
 impl Drop for ArmedFixture{fn drop(&mut self){unsafe{asterion_accel_fixture_arm_v1(0);}}}
@@ -201,6 +229,7 @@ pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
         "heterogeneous"=>matrix("linear",&[vec![256,128],vec![192,128]],&["qnn-htp","vulkan"],&mut b,c),
         "optimizer"=>optimizer(&mut b,c),
         "dependency-wave"=>dependency_wave(&mut b,c),
+        "reverse-wave"=>reverse_wave_fixture(&mut b,c),
         "vulkan-inflight-revoke"|"vulkan-loss-recovery"|"htp-inflight-revoke"=>fault_case(mode,&mut b,c),
         "thermal-recovery"=>thermal_control(&mut b,c),
         "fallback"=>fallback(&mut b,c),

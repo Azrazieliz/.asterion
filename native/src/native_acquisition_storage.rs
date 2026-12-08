@@ -712,4 +712,46 @@ mod tests{
         storage.observed_result(&actual,&mut numeric,&cancelled).unwrap();storage.verify_result(&actual,&mut host).unwrap();
         assert!(storage.verify_result(&json!({"acquisitionPerformed":true,"complete":true,"step":9}),&mut host).is_err());
     }
+    #[test]
+    fn paged_primitives_match_independent_resident_forward_adjoint_and_objective(){
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&c);
+        let store=Storage::open(root.path(),256<<20,None,&mut host).unwrap();
+        store.admit_metadata(8<<20).unwrap();store.grant(Arc::new(operative::ReadMeter::new(1<<30)),256<<20).unwrap();
+        let mut b=NumericBudget::new(32<<20,2_000_000_000);
+        crate::owned_training::paged_reference_fixture(&store,&mut b,&c).unwrap();
+    }
+    #[test]
+    fn actual_streamed_acquisition_resume_matches_uninterrupted_checkpoint_and_rejects_revocation(){
+        use crate::owned_training::{acquire,tests::{Parents,parse,acquisition_fixture}};
+        let uninterrupted_root=tempfile::tempdir().unwrap();let resumed_root=tempfile::tempdir().unwrap();
+        let c=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&c);
+        let (program,graphs,input)=acquisition_fixture(4);
+        let full_store=Storage::open(uninterrupted_root.path(),64<<20,None,&mut host).unwrap();
+        full_store.admit_metadata(2<<20).unwrap();full_store.grant(Arc::new(operative::ReadMeter::new(1<<28)),64<<20).unwrap();
+        let mut b=NumericBudget::new(32<<20,1<<29);
+        let full=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,Some(&full_store),None).unwrap();
+        let (program,graphs,mut input)=acquisition_fixture(2);
+        let first_store=Storage::open(resumed_root.path(),64<<20,None,&mut host).unwrap();
+        first_store.admit_metadata(2<<20).unwrap();first_store.grant(Arc::new(operative::ReadMeter::new(1<<28)),64<<20).unwrap();
+        let mut b=NumericBudget::new(32<<20,1<<29);
+        let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,Some(&first_store),None).unwrap();
+        assert_eq!(first["complete"],false);assert_eq!(first["checkpoint"]["step"],2);drop(first_store);
+        input["checkpoint"]=first["checkpoint"].clone();
+        let second_store=Storage::open(resumed_root.path(),64<<20,Some(&input["checkpoint"]),&mut host).unwrap();
+        second_store.admit_metadata(2<<20).unwrap();second_store.grant(Arc::new(operative::ReadMeter::new(1<<28)),64<<20).unwrap();
+        let mut b=NumericBudget::new(32<<20,1<<29);c.store(true,Ordering::Release);
+        assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,Some(&second_store),None).is_err());
+        c.store(false,Ordering::Release);
+        let mut verification=Budget::new(Limits{read_bytes:128<<20,work:1<<30,..Limits::default()},&c);
+        verify_retained_checkpoint(resumed_root.path(),&input["checkpoint"],&mut verification).unwrap();
+        let mut b=NumericBudget::new(32<<20,1<<29);
+        let resumed=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,Some(&second_store),None).unwrap();
+        assert_eq!(resumed["complete"],true);assert_eq!(resumed["checkpoint"]["cursors"],full["checkpoint"]["cursors"]);
+        for name in ["weight","bias"]{
+            let a=&resumed["checkpoint"]["parameters"][name];let z=&full["checkpoint"]["parameters"][name];
+            for key in ["tensor","first","second"]{assert_eq!(a[key]["sha256"],z[key]["sha256"]);}
+            assert_eq!(a["step"],z["step"]);assert_eq!(a["acquisition"],z["acquisition"]);
+        }
+    }
+
 }

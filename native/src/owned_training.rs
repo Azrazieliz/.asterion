@@ -473,15 +473,15 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
 }
 
 #[cfg(test)]
-mod tests{
+pub(crate) mod tests{
     use super::*;
-    struct Parents;
+    pub(crate) struct Parents;
     impl ParameterSource for Parents{
         fn load(&self,name:&str,descriptor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
             b.charge(4,c)?;Tensor::new(integers(&descriptor["shape"])?,vec![if name=="weight"{0.25}else{0.1}])
         }
     }
-    fn parse(value:&Value,_:&Value)->Result<Tensor>{
+    pub(crate) fn parse(value:&Value,_:&Value)->Result<Tensor>{
         let shape=integers(&value["shape"])?;
         let values=if let Some(values)=value["values"].as_array(){values.iter().map(|value|value.as_f64().map(|v|v as f32).ok_or_else(||"E_TYPE: fixture scalar".into())).collect::<Result<Vec<_>>>()?}
             else{let raw=value["bytes"]["nativeBytes"].as_array().ok_or("E_TYPE: fixture actual bytes")?;
@@ -489,9 +489,9 @@ mod tests{
                     Ok(f32::from_le_bytes(bytes.try_into().map_err(|_|"E_TYPE: fixture word")?))}).collect::<Result<Vec<_>>>()?};
         Tensor::new(shape,values)
     }
-    fn acquisition_fixture(slice:u64)->(Value,BTreeMap<String,Value>,Value){
+    pub(crate) fn acquisition_fixture(slice:u64)->(Value,BTreeMap<String,Value>,Value){
         let mut parameters=json!({"weight":{"dtype":"<f4","shape":[1,1],"bytes":4,"chunks":[]},"bias":{"dtype":"<f4","shape":[1],"bytes":4,"chunks":[]}});
-        for value in parameters.as_object_mut().unwrap().values_mut(){value["acquisition"]=json!({"updates":2,"evidence":["actual-parent"],"objectives":["prior-owned-objective"]});}
+        for (name,value) in parameters.as_object_mut().unwrap().iter_mut(){value["sha256"]=json!(format!("{:x}",Sha256::digest(if name=="weight"{0.25f32}else{0.1f32}.to_le_bytes())));value["acquisition"]=json!({"updates":2,"evidence":["actual-parent"],"objectives":["prior-owned-objective"]});}
         let program=json!({"schema":"asterion.native-acquisition/1","origin":"asterion-developed","parameters":parameters,
             "policy":{"maximumStepsPerCall":4,"optimizer":{"kind":"adamw","learningRate":0.01,"weightDecay":0.01,"beta1":0.9,"beta2":0.999,"epsilon":1e-8,"gradientClip":1.0}}});
         let graph=json!({"version":1,"origin":"asterion-developed","inputs":{"input":{"shape":[1,1],"dtype":"f32le"}},
@@ -562,4 +562,63 @@ mod tests{
         next.counts.insert("actual-fit".into(),3);next.rows.remove(&("actual-fit".into(),2));let mut b=Budget::new(1<<26,1<<28);
         assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap_err().to_string().starts_with("E_PENDING"));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let tensor=|shape:Vec<usize>|->Result<Tensor>{let n=extent(&shape)?;Tensor::new(shape,(0..n).map(|i|(i%7)as f32/8.0+0.125).collect())};
+    let cases=vec![
+        ("linear",vec![vec![3,4],vec![2,4],vec![2]],json!({})),
+        ("batch_matmul",vec![vec![2,3,4],vec![2,4,5]],json!({})),
+        ("conv",vec![vec![1,2,4],vec![3,2,3],vec![3]],json!({"stride":[1],"padding":[1]})),
+        ("conv_transpose",vec![vec![1,2,3],vec![2,3,3],vec![3]],json!({"stride":[2],"padding":[1]})),
+        ("softmax",vec![vec![2,3]],json!({"axis":1})),
+        ("rms_norm",vec![vec![2,3],vec![3]],json!({"epsilon":1e-6})),
+        ("group_norm",vec![vec![1,4,3],vec![4],vec![4]],json!({"groups":2,"epsilon":1e-5})),
+        ("attention",vec![vec![1,3,4],vec![1,3,4],vec![1,3,4]],json!({"heads":2,"causal":true})),
+        ("mul",vec![vec![2,3],vec![3]],json!({})),
+        ("bilinear",vec![vec![1,2,3,4]],json!({"height":5,"width":6})),
+    ];
+    for (op,shapes,attrs) in cases{b.with_live_scope(|b|{
+        let args=shapes.into_iter().map(&tensor).collect::<Result<Vec<_>>>()?;
+        let refs=args.iter().collect::<Vec<_>>();
+        let expected=forward::primitive_reference(op,&refs,&attrs,b,c)?;
+        let records=args.iter().map(|t|b.with_live_scope(|b|store.save_f32(t,b,c))).collect::<Result<Vec<_>>>()?;
+        let actual=b.with_live_scope(|b|paged::run_forward(store,op,&records,&expected.shape,&attrs,b,c))?;
+        let actual=store.load_f32(&actual,b,c)?;
+        assert_eq!(actual.shape,expected.shape,"{op}");
+        assert!(actual.values.iter().zip(&expected.values).all(|(a,z)|a.to_bits()==z.to_bits()),"forward {op}");
+        let upstream=(0..expected.values.len()).map(|i|(i%5)as f64/8.0-0.25).collect::<Vec<_>>();
+        let grad=b.with_live_scope(|b|store.save_f64(&upstream,&expected.shape,b,c))?;
+        let groups=args.iter().map(|t|(t.shape.clone(),None)).collect::<Vec<_>>();
+        let mapping=(0..args.len()).map(Some).collect::<Vec<_>>();
+        let mut oracle=args.iter().map(|t|vec![0.0f64;t.values.len()]).collect::<Vec<_>>();
+        crate::owned_backward::backward_reference(op,&refs,&expected,&upstream,&attrs,b,c,|a,i,v|{oracle[a][i]+=v;Ok(())})?;
+        let actual=b.with_live_scope(|b|paged::run_backward(store,op,&records,&expected.shape,&grad,&attrs,&groups,&mapping,b,c))?;
+        for (i,record) in actual.iter().enumerate(){let observed=store.load_f64(record,&groups[i].0,b,c)?;
+            assert!(observed.iter().zip(&oracle[i]).all(|(a,z)|a.to_bits()==z.to_bits()),"backward {op}/{i}");}
+        Ok(())
+    })?;}
+    b.with_live_scope(|b|{
+        let t=tensor(vec![2,3])?;let g=vec![0.25f64;6];let attrs=json!({});
+        let r=b.with_live_scope(|b|store.save_f32(&t,b,c))?;let upstream=b.with_live_scope(|b|store.save_f64(&g,&t.shape,b,c))?;
+        let initial=vec![0.125f64;6];let prior=b.with_live_scope(|b|store.save_f64(&initial,&t.shape,b,c))?;
+        let groups=vec![(t.shape.clone(),Some(&prior))];
+        let result=b.with_live_scope(|b|paged::run_backward(store,"mul",&[r.clone(),r],&t.shape,&upstream,&attrs,&groups,&[Some(0),Some(0)],b,c))?;
+        let actual=store.load_f64(&result[0],&t.shape,b,c)?;let mut expected=initial;
+        for i in 0..6{expected[i]+=g[i]*t.values[i]as f64;expected[i]+=g[i]*t.values[i]as f64;}
+        assert_eq!(actual,expected);Ok(())
+    })?;
+    for (kind,attrs,target,validity) in [
+        ("mse",json!({"kind":"mse","weight":2.0}),tensor(vec![2,3])?,Some(Tensor::new(vec![2,3],vec![1.0,0.0,0.5,1.0,0.0,1.0])?)),
+        ("cross_entropy",json!({"kind":"cross_entropy","class_axis":1,"ignore_index":-100,"weight":1.0}),Tensor::new(vec![2],vec![2.0,-100.0])?,None),
+        ("cosine",json!({"kind":"cosine","axis":1,"epsilon":1e-8,"weight":1.0}),tensor(vec![2,3])?,Some(Tensor::new(vec![2],vec![1.0,0.5])?)),
+    ]{b.with_live_scope(|b|{
+        let p=tensor(vec![2,3])?;let (loss,grad)=objective(&p,&target,validity.as_ref(),&attrs,b,c)?;
+        let pr=b.with_live_scope(|b|store.save_f32(&p,b,c))?;let tr=b.with_live_scope(|b|store.save_f32(&target,b,c))?;
+        let vr=validity.as_ref().map(|v|b.with_live_scope(|b|store.save_f32(v,b,c))).transpose()?;
+        let (actual,r)=b.with_live_scope(|b|paged_objective::run(store,&pr,&tr,vr.as_ref(),None,&attrs,b,c))?;
+        assert!((actual-loss).abs()<1e-12,"objective {kind}");
+        assert!(store.load_f64(&r,&p.shape,b,c)?.iter().zip(&grad).all(|(a,z)|(a-z).abs()<1e-12),"objective adjoint {kind}");Ok(())
+    })?;}Ok(())
 }

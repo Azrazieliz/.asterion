@@ -58,7 +58,7 @@ fn evidence_record(store:&dyn CheckpointStorage,raw:&Value,signature:&Value,expe
                 b.reserve((take as u64).checked_mul(width as u64*128+16).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: bounded evidence conversion")?)?;
                 let mut value=json!({"shape":[take]});
                 if let Some(dtype)=raw.get("dtype"){value["dtype"]=dtype.clone();}
-                value[if width==4{"bytes"}else{"values"}]=Value::Array(source[lo..hi].to_vec());
+                if width==4{value["bytes"]=json!({"nativeBytes":source[lo..hi].to_vec()});}else{value["values"]=Value::Array(source[lo..hi].to_vec());}
                 let t=parse(&value,signature)?;if t.shape!=vec![take]{return Err("E_TYPE: bounded evidence conversion shape".into());}Ok(t.values)
             })?;
             out.extend(block);

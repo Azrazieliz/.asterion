@@ -536,12 +536,14 @@ pub(crate) fn matrix_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argument
             let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
             if receipt.status!=0{b.acceleration.observe_cost(op,stage,arg,args,&route,&receipt,false);b.acceleration.record(op,phase,&receipt,0,None);continue;}
             b.charge(count as u64,c)?;
-            let comparison=compare64(&candidate.values,expected,&rule);
+            let rounded=if stage==0{Some(expected.iter().map(|v|(*v as f32)as f64).collect::<Vec<_>>())}else{None};
+            let reference=rounded.as_deref().unwrap_or(expected);
+            let comparison=compare64(&candidate.values,reference,&rule);
             b.acceleration.observe_cost(op,stage,arg,args,&route,&receipt,comparison.2);
             b.acceleration.record(op,phase,&receipt,0,Some(comparison));
             let mut qualified_args=args.to_vec();let mut original=Vec::new();
             if let (Some(g),Some(raw))=(&gradient,upstream){qualified_args.push(g);original.push((args.len(),raw));}
-            observe_probe(op,phase,&provenance,&qualified_args,&candidate,crate::native_acceleration_qualification::Reference::F64(expected),&receipt,&rule,&original,b,c)?;
+            observe_probe(op,phase,&provenance,&qualified_args,&candidate,crate::native_acceleration_qualification::Reference::F64(reference),&receipt,&rule,&original,b,c)?;
             cancellation(c)?;
             if comparison.2{
                 if stage==0{b.acceleration.paged_forward_tiles=b.acceleration.paged_forward_tiles.saturating_add(1);}
