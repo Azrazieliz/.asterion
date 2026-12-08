@@ -19,6 +19,36 @@ fn array<'a>(v:&'a Value,key:&str,max:u64)->Result<&'a Vec<Value>>{v[key].as_arr
 fn append(v:&mut Value,key:&str,value:Value)->Result<()>{v[key].as_array_mut().ok_or("E_INTEGRITY: durable research array")?.push(value);Ok(())}
 fn object<'a>(v:&'a mut Value,key:&str)->Result<&'a mut serde_json::Map<String,Value>>{v[key].as_object_mut().ok_or_else(||"E_INTEGRITY: durable research map".into())}
 fn pin(v:&Value,key:&str)->Result<String>{let s=label(v,key,64)?;Digest::from_str(&s)?;Ok(s)}
+// Bind every external effect to the exact retained discovery frontier. A
+// file-owned planner can request a search but cannot replace a selected hit,
+// fabricate a continuation or send an unbound external acquisition.
+fn selected_discovery<'a>(s:&'a Value,action:&Value)->Result<&'a Value>{
+    let page=array(s,"discoveries",16384)?.iter().find(|row|row["pin"]==action["discoveryPin"]&&row["goal"]==action["goal"])
+        .ok_or("E_EVIDENCE: selected hit must come from an exact retained discovery page")?;
+    let hit=array(page,"hits",4096)?.iter().find(|hit|hit["id"]==action["hit"]&&hit["locator"]==action["locator"])
+        .ok_or("E_EVIDENCE: acquisition locator and hit must match the retained discovery page")?;
+    Ok(hit)
+}
+fn validate_research_action(s:&Value,action:&Value)->Result<()>{
+    label(action,"goal",512)?;
+    if !matches!(action["media"].as_str(),Some("text"|"image")){return Err("E_TYPE: research effect modality".into());}
+    match action["kind"].as_str(){
+        Some("discover")=>{
+            label(action,"query",4096)?;label(action,"locale",64)?;
+            let previous=array(s,"discoveries",16384)?.iter().rev().find(|row|row["goal"]==action["goal"]);
+            if let Some(page)=previous{
+                if page["continuation"].is_null()||action["previousDiscoveryPin"]!=page["pin"]||action["continuation"]!=page["continuation"]{
+                    return Err("E_STALE: discovery request does not extend the exact retained cursor".into());
+                }
+            }else if !action["continuation"].is_null()||!action["previousDiscoveryPin"].is_null(){
+                return Err("E_EVIDENCE: initial discovery cannot introduce an unobserved cursor".into());
+            }
+        },
+        Some("acquire")=>{label(action,"locator",2048)?;label(action,"hit",512)?;pin(action,"discoveryPin")?;selected_discovery(s,action)?;},
+        _=>return Err("E_OPERATION: unknown research effect".into())
+    }
+    Ok(())
+}
 fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
@@ -251,11 +281,52 @@ impl NativeSession{
             s["boundedStop"]=if s["proposal"]["next"].is_null(){Value::Null}else{json!("maximumActions")};return Ok(());
         }
         let next=s["proposal"]["next"].clone();
+        validate_research_action(s,&next)?;
         let body=json!({"protocol":"asterion.nexus-research/1","run":s["id"],"producer":s["owner"],"revision":s["baseline"],
             "scope":c["networkScope"],"ordinal":array(s,"history",16384)?.len(),"action":next});
         let digest=operative::digest("native-research-request",&body)?;
         s["pending"]=json!({"body":body,"digest":digest});s["phase"]=json!("awaiting-host");
         Ok(())
+    }
+    // Host authenticates possession of the explicitly trusted, non-revoked
+    // opening key before doing any external discovery or original retrieval.
+    // These are read-only challenge operations; no checkpoint is advanced.
+    fn research_host_preflight(&self,c:&Value,s:&Value,proof:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if s["phase"]!="awaiting-host"{return Err("E_STATE: no pending research effect".into());}
+        let pending=&s["pending"];
+        validate_research_action(s,&pending["body"]["action"])?;
+        if pending["digest"]!=operative::digest("native-research-request",&pending["body"])?{
+            return Err("E_INTEGRITY: retained research effect digest".into());
+        }
+        let body=json!({"run":s["id"],"sequence":s["sequence"],"scope":s["scope"],"networkScope":c["networkScope"],
+            "producer":s["owner"],"revision":s["baseline"],"requestDigest":pending["digest"]});
+        let digest=operative::digest("nexus-research-host-preflight",&body)?;
+        let verified=if proof.is_null(){false}else{
+            b.charge(6_400_000,0)?;
+            verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-host-preflight",&body,proof)?;
+            true
+        };
+        let result=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"verifiedHostKey":verified,"request":pending["body"]});
+        b.output(&result)?;Ok(result)
+    }
+    fn research_receipt_digest(&self,c:&Value,s:&Value,result:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let pending=&s["pending"];let action=&pending["body"]["action"];
+        if s["phase"]!="awaiting-host"{return Err("E_STATE: no pending research receipt".into());}
+        validate_research_action(s,action)?;
+        let values=result.as_object().ok_or("E_TYPE: bounded research result")?;
+        // Only provider results are accepted here. All effect identity fields
+        // are generated by the actual signed native checkpoint, not the host.
+        if values.keys().any(|key|!matches!(key.as_str(),"status"|"expires"|"hits"|"continuation"|"source"|"reason")){
+            return Err("E_SCOPE: result cannot supply research effect identity".into());
+        }
+        let mut body=result.clone();
+        for (key,value) in [("requestDigest",pending["digest"].clone()),("run",s["id"].clone()),("scope",c["networkScope"].clone()),
+            ("producer",s["owner"].clone()),("revision",s["baseline"].clone())]{body[key]=value;}
+        if action["kind"]=="acquire"{for key in ["locator","hit","discoveryPin"]{body[key]=action[key].clone();}}
+        b.charge(crate::native_program::value_bytes(&body,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
+        let digest=operative::digest("nexus-research-receipt",&body)?;
+        let out=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"signatureRequired":true});
+        b.output(&out)?;Ok(out)
     }
     fn research_handoff(&self,c:&Value,s:&mut Value,receipt:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let body=&receipt["body"];
@@ -268,12 +339,19 @@ impl NativeSession{
            body["producer"]!=s["owner"]||body["revision"]!=s["baseline"]||body["expires"].as_u64().is_none_or(|t|t<=self.now){
             return Err("E_STALE: receipt does not answer the exact pending authorized Nexus effect".into());
         }
+        validate_research_action(s,action)?;
         if body["status"]=="ok"{
             if action["kind"]=="discover"{
                 let hits=array(body,"hits",positive(c,"maximumHits",4096)?)?;
                 let mut seen=BTreeSet::new();
                 for h in hits{let id=label(h,"id",512)?;label(h,"locator",2048)?;label(h,"sourceGroup",512)?;for key in ["title","snippet"]{if !h[key].is_null(){label(h,key,8192)?;}}if !seen.insert(id){return Err("E_EVIDENCE: duplicate discovery hit".into());}}
-                if !body["continuation"].is_null(){label(body,"continuation",4096)?;if body["continuation"]==action["continuation"]{return Err("E_EVIDENCE: discovery continuation did not advance".into());}}
+                if !body["continuation"].is_null(){
+                    label(body,"continuation",4096)?;
+                    if body["continuation"]==action["continuation"]||array(s,"discoveries",16384)?.iter().any(|page|
+                        page["goal"]==action["goal"]&&(page["requestContinuation"]==body["continuation"]||page["continuation"]==body["continuation"])){
+                        return Err("E_EVIDENCE: discovery cursor repeated or cycled".into());
+                    }
+                }
                 append(s,"discoveries",json!({"goal":action["goal"],"pin":digest,"hits":hits,"continuation":body["continuation"],"requestContinuation":action["continuation"],"previousDiscoveryPin":action["previousDiscoveryPin"]}))?;
             }else if action["kind"]=="acquire"{
                 if array(s,"acquired",4096)?.len()as u64>=positive(c,"maximumSources",4096)?{return Err("E_LIMIT: research original-source frontier".into());}
@@ -283,6 +361,13 @@ impl NativeSession{
                 let mut total=bytes;for original in array(s,"acquired",4096)?{total=total.checked_add(positive(&original["source"],"bytes",maximum)?).ok_or("E_LIMIT: cumulative original extent")?;}
                 if total>maximum{return Err("E_RESOURCE: cumulative original-source grant exhausted".into());}
                 let mime=label(source,"mime",256)?;label(source,"sourceGroup",512)?;label(source,"rightsReceipt",4096)?;
+                let hit=selected_discovery(s,action)?;
+                // A differing original lineage may be more precise than a
+                // discovery grouping, but it must explicitly account for the
+                // selected hit rather than invent independent evidence.
+                if source["sourceGroup"]!=hit["sourceGroup"]&&source["sourceGroups"].as_array().is_none_or(|groups|!groups.contains(&hit["sourceGroup"])){
+                    return Err("E_EVIDENCE: acquired original does not preserve the selected discovery lineage".into());
+                }
                 let resource=&source["resource"];self.source_at(operative::field(resource,"namespace")?,operative::field(resource,"revision")?)?;
                 let mut query=resource.clone();query["id"]=resource["object"].clone();query["operation"]=json!("resourceInfo");
                 let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
@@ -323,6 +408,10 @@ impl NativeSession{
                 }else{return Err("E_TYPE: research acquisition modality".into());}
             }else{return Err("E_OPERATION: unknown pending discovery operation".into());}
         }else if body["status"]!="unavailable"{return Err("E_TYPE: Nexus research result state".into());}
+        // Preserve the actual signature and attested original/source rights,
+        // not only a digest which cannot be audited after a restart.
+        if s["transportReceipts"].is_null(){s["transportReceipts"]=json!({});}
+        object(s,"transportReceipts")?.insert(digest.clone(),receipt.clone());
         append(s,"history",json!({"kind":action["kind"],"goal":action["goal"],"locator":action["locator"],"continuation":action["continuation"],"previousDiscoveryPin":action["previousDiscoveryPin"],"receipt":digest,"status":body["status"]}))?;
         append(s,"receipts",json!(digest))?;s["pending"]=Value::Null;s["phase"]=json!("investigating");Ok(())
     }
@@ -360,7 +449,7 @@ impl NativeSession{
                 "phase":"investigating","objective":{"reference":reference,"locale":locale,"mode":mode,"seriesScope":series_scope},
                 "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"decisionBindings":{},"staleSelections":[],"withdrawnSelections":[],"identityChoices":{},"placementDecision":null,"submission":null,"admission":null,
                 "canonicalMatches":{},"seriesLookups":{},"portraits":{},"history":[],"discoveries":[],"acquired":[],"windows":[],"proofHandles":[],
-                "receipts":[],"reconciliation":null,"needsReconciliation":false,"frontierExhausted":false,"boundedStop":null})
+                "receipts":[],"transportReceipts":{},"reconciliation":null,"needsReconciliation":false,"frontierExhausted":false,"boundedStop":null})
         };
         if s["decisionBindings"].is_null(){s["decisionBindings"]=json!({});}
         if s["staleSelections"].is_null(){s["staleSelections"]=json!([]);}
@@ -368,6 +457,8 @@ impl NativeSession{
         if op!="start"&&q["expectedSequence"]!=s["sequence"]{return Err("E_CONFLICT: research checkpoint changed; inspect current sequence".into());}
         let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
         let _memory=self.reserve_external(live.saturating_mul(2).saturating_add(65536))?;
+        if op=="hostPreflight"{return self.research_host_preflight(&c,&s,&q["proof"],b);}
+        if op=="receiptDigest"{return self.research_receipt_digest(&c,&s,&q["result"],b);}
         if op=="canonicalHostPreflight"{return self.research_canonical_preflight(&c,&s,&q["proof"],b);}
         if op=="canonicalReceiptDigest"{return self.research_canonical_digest(&c,&s,&q["receipt"],b);}
         match op.as_str(){
@@ -424,5 +515,23 @@ impl NativeSession{
         }
         work.save(&mut s,self.signing.as_ref().ok_or("E_AUTHORITY: research checkpoint owner")?,&c,b)?;
         report(&s,b)
+    }
+}
+
+#[cfg(test)]
+mod future_research_effect_fixtures{
+    use super::*;
+    #[test]fn acquisition_requires_exact_retained_hit_and_locator(){
+        let pin="ab".repeat(32);
+        let state=json!({"discoveries":[{"pin":pin,"goal":"g","hits":[{"id":"h","locator":"original","sourceGroup":"work"}]}]});
+        let mut action=json!({"kind":"acquire","goal":"g","media":"image","discoveryPin":pin,"hit":"h","locator":"original"});
+        assert!(validate_research_action(&state,&action).is_ok());
+        action["locator"]=json!("substituted");assert!(validate_research_action(&state,&action).is_err());
+    }
+    #[test]fn continuation_requires_exact_previous_page(){
+        let state=json!({"discoveries":[{"pin":"page-a","goal":"g","continuation":"next"}]});
+        let mut action=json!({"kind":"discover","goal":"g","media":"text","query":"q","locale":"en","previousDiscoveryPin":"page-a","continuation":"next"});
+        assert!(validate_research_action(&state,&action).is_ok());
+        action["continuation"]=json!("unobserved");assert!(validate_research_action(&state,&action).is_err());
     }
 }
