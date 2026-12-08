@@ -546,14 +546,24 @@ class NativeExperimentSession:
         fields = {"schema", "lookupBinding", "recoverBinding", "resumeBinding",
                   "eventsBinding", "maximumEventPages", "eventPageSize",
                   "maximumAttempts", "recoveryBudget"}
-        if (not isinstance(recovery, dict) or set(recovery) != fields
+        if (not isinstance(recovery, dict) or set(recovery) not in (fields, fields | {"startStep", "completeStep"})
                 or recovery["schema"] != "asterion.visual-task-recovery/1"
                 or not isinstance(store, RetainedTrialStore)
                 or not isinstance(binding, dict) or binding.get("recipeDigest") != digest(experiment)):
             fail("invalid_experiment", "Recoverable visual work requires its actual frozen host store and binding")
         if len(steps) < 2:
             fail("invalid_experiment", "Recoverable visual work must end with one signed submission and completion")
-        start, complete = steps[-2:]
+        if "startStep" in recovery:
+            indices = [i for i, step in enumerate(steps) if step["id"] == recovery["startStep"]]
+            if len(indices) != 1 or indices[0] + 1 >= len(steps) or steps[indices[0] + 1]["id"] != recovery["completeStep"]:
+                fail("invalid_experiment", "Frozen recovery needs adjacent start and completion steps")
+            position = indices[0]
+        else:
+            position = len(steps) - 2
+        start, complete = steps[position:position + 2]
+        for step in steps[position + 2:]:
+            if step.get("kind", "request") != "request" or step.get("request", {}).get("method") not in INSPECTION:
+                fail("invalid_experiment", "Only actual nonproducing inspection may follow recoverable completion")
         request = start.get("request")
         role = start.get("file", self.primary)
         if (not isinstance(request, dict) or request.get("method") != "derivativeTask"
@@ -567,7 +577,7 @@ class NativeExperimentSession:
         # on recovery. The task itself captures transient selected originals
         # and clip policies; its independently observed preparation prefix
         # is retained before the native journal admits that task.
-        for step in steps[:-2]:
+        for step in steps[:position]:
             if step.get("kind", "request") == "closure":
                 continue
             method = step.get("request", {}).get("method")
@@ -590,7 +600,7 @@ class NativeExperimentSession:
         bound = recovery["recoveryBudget"]
         if not isinstance(bound, dict) or set(bound) != set(self.grant.native()) or any(type(v) is not int or v <= 0 for v in bound.values()):
             fail("invalid_budget", "Recovery requires its exact bounded native call resources")
-        return {**recovery, "role": role, "start": start["id"], "complete": complete["id"]}
+        return {**recovery, "role": role, "start": start["id"], "complete": complete["id"], "prefixOrder": [step["id"] for step in steps[:position]]}
 
     def _task_history(self, role, task, recovery, deadline, owner):
         after, events = None, []
@@ -799,7 +809,8 @@ class NativeExperimentSession:
                     fail("invalid_receipt", "Actual native submission lookup changed its frozen scope")
                 if lookup["found"]:
                     prefix = retained_store.restore_prefix(lookup.get("prefixDigest"), experiment, self.budget, owner)
-                    if (list(prefix.native_state.get("steps", {})) != ids[:-2]
+                    if (prefix.native_state.get("stepOrder") != recovery["prefixOrder"]
+                            or set(prefix.native_state.get("steps", {})) != set(recovery["prefixOrder"])
                             or prefix.native_state.get("receiversBefore") != before
                             or prefix.native_state.get("files") != self._file_pins()
                             or prefix.profile != self.files[self.primary].profile):
@@ -810,7 +821,7 @@ class NativeExperimentSession:
                     retained_prefix = prefix.sources
                     results[recovery["start"]] = {"result": lookup, "observation": observation}
                     receipts.append({"step": recovery["start"], **observation})
-                    skip.update(ids[:-1])
+                    skip.update(recovery["prefixOrder"] + [recovery["start"]])
                     owner.claim(results)
                     owner.claim(receipts)
                     owner.claim(artifacts)
@@ -834,7 +845,7 @@ class NativeExperimentSession:
                             if recovery is not None and step["id"] == recovery["start"]:
                                 prefix = RetainedTrial(self.files[self.primary].profile,
                                     {"experiment": digest(experiment), "files": self._file_pins(),
-                                     "steps": results, "receiversBefore": before},
+                                     "steps": results, "stepOrder": recovery["prefixOrder"], "receiversBefore": before},
                                     artifacts, receipts, self._artifact_sources(artifacts, steps, deadline))
                                 prefix_digest = retained_store.capture_prefix(prefix, experiment, self.budget)
                                 result, observation = self._invoke(role, request, deadline, owner, submission_prefix=prefix_digest)
