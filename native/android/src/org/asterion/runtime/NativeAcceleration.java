@@ -66,6 +66,10 @@ public final class NativeAcceleration {
         // Non-HTP host ABIs remain valid ordinary Vulkan/CPU hosts.
         if(!Arrays.asList(android.os.Build.SUPPORTED_ABIS).contains("arm64-v8a")||
                 !new File(libraries,"libQnnHtp.so").isFile())return null;
+        // The extracted DSP payload is explicitly V81, not a universal HTP
+        // image. Do not select this architecture on an unrelated SoC.
+        if(android.os.Build.VERSION.SDK_INT<31||
+                !android.os.Build.SOC_MODEL.toUpperCase(java.util.Locale.ROOT).startsWith("SM8850"))return null;
         final byte[] raw;
         try(InputStream in=app.getAssets().open(DSP_ASSETS+"manifest.json")){raw=readBounded(in,64<<10);}
         catch(FileNotFoundException missing){throw new IOException("E_UNAVAILABLE: host did not package declared V81 DSP assets",missing);}

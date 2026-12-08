@@ -14,6 +14,10 @@ pub(super) fn span_path(root:&Path,reference:&Value)->Result<PathBuf>{
     Digest::from_str(operative::field(reference,"nativeDigest")?)?;size(reference)?;
     Ok(root.join(format!("acquisition-span-{sha}")))
 }
+fn scratch_path(root:&Path,reference:&Value)->Result<PathBuf>{
+    span_path(root,reference)?;
+    Ok(root.join(format!("acquisition-scratch-{}",operative::field(reference,"sha256")?)))
+}
 fn chunk_hash(bytes:u64)->Sha256{
     let mut domain=b"chunk/v1/".to_vec();domain.extend_from_slice(&ChunkKind::NATIVE.0.to_le_bytes());
     let mut hash=Sha256::new();hash.update(b"ASTERION\0SHA256\0");hash.update((domain.len()as u64).to_le_bytes());hash.update(&domain);hash.update(bytes.to_le_bytes());hash
@@ -33,6 +37,14 @@ impl Storage{
         for entry in std::fs::read_dir(root)?{
             b.charge(1,0)?;files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: bounded learning-work file index".into());}
             let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected acquisition work entry".into());}
+            // The caller holds Work's exclusive lock. This namespace is
+            // never published in a signed state. A killed process may leave
+            // scratch behind; canonical spans and old signed states stay intact.
+            let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning-work file name")?;
+            if let Some(sha)=name.strip_prefix("acquisition-scratch-"){
+                if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: scratch content identity".into());}
+                std::fs::remove_file(entry.path())?;files-=1;continue;
+            }
             used=used.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: retained acquisition storage")?;
         }
         if used>maximum{return Err("E_RESOURCE_EXHAUSTED: actual learning work exceeds retained storage grant".into());}
@@ -71,7 +83,9 @@ impl Storage{
         }Ok(())
     }
     fn read_span(&self,reference:&Value,b:&mut NumericBudget,c:&AtomicBool,mut consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
-        self.authorize(reference)?;let path=span_path(&self.root,reference)?;let expected=size(reference)?;
+        self.authorize(reference)?;let canonical=span_path(&self.root,reference)?;
+        let path=if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains(operative::field(reference,"sha256")?){scratch_path(&self.root,reference)?}else{canonical};
+        let expected=size(reference)?;
         let metadata=std::fs::symlink_metadata(&path)?;
         if !metadata.file_type().is_file()||metadata.len()!=expected{return Err("E_INTEGRITY: immutable acquisition span type/extent changed".into());}
         let mut file=File::open(path)?;let mut raw=Sha256::new();let mut native=chunk_hash(expected);let mut remaining=expected;let mut buffer=[0u8;65536];
@@ -101,13 +115,14 @@ impl Storage{
             }
             allowed.insert(sha.clone(),reference.clone());
         }
-        if path.exists(){self.read_span(&reference,b,c,|_|Ok(()))?;return Ok(reference);}
+        let scratch=scratch_path(&self.root,&reference)?;
+        if path.exists()||scratch.exists(){self.read_span(&reference,b,c,|_|Ok(()))?;return Ok(reference);}
         let bytes=raw.len()as u64;
         let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: retained output capability")?.as_ref().ok_or("E_PERMISSION: retained acquisition output capability")?.output;
         self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=maximum)).map_err(|_|"E_RESOURCE_EXHAUSTED: actual retained acquisition output grant")?;
         self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|n.checked_add(bytes).is_some_and(|peak|peak<=self.maximum)))
             .map_err(|_|"E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
-        operative::durable::create_immutable(&path,raw)?;
+        operative::durable::create_immutable(&scratch,raw)?;
         self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.insert(sha);Ok(reference)
     }
     fn save(&self,count:usize,width:usize,shape:&[usize],dtype:&str,work_per_element:u64,b:&mut NumericBudget,c:&AtomicBool,mut element:impl FnMut(usize,&mut Vec<u8>)->Result<()>)->Result<Value>{
@@ -217,9 +232,7 @@ impl Drop for Storage{
     fn drop(&mut self){
         // A failed private invocation never authorized a new generation.
         // Old signed input spans and pre-existing files are never removed.
-        if self.result.get_mut().map(|v|v.is_none()).unwrap_or(false){
-            if let Ok(created)=self.created.get_mut(){for sha in created{let _=std::fs::remove_file(self.root.join(format!("acquisition-span-{sha}")));}}
-        }
+        if let Ok(created)=self.created.get_mut(){for sha in created{let _=std::fs::remove_file(self.root.join(format!("acquisition-scratch-{sha}")));}}
     }
 }
 
@@ -316,7 +329,7 @@ impl CheckpointStorage for Storage{
             for key in dead{
                 b.charge(1,c)?;let reference=refs.get(&key).ok_or("E_INVARIANT: scratch span")?;
                 if created.contains(&key){
-                    let path=span_path(&self.root,reference)?;
+                    let path=scratch_path(&self.root,reference)?;
                     std::fs::remove_file(path)?;self.used.fetch_sub(size(reference)?,Ordering::AcqRel);created.remove(&key);
                 }
                 let extra=crate::native_program::value_bytes(reference,b.max_bytes,0)?.checked_add(key.len()as u64+768).ok_or("E_LIMIT: span index reclamation")?;
@@ -326,8 +339,35 @@ impl CheckpointStorage for Storage{
     }
     fn observed_result(&self,result:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         let memory=crate::native_program::value_bytes(result,b.max_bytes,0)?;b.reserve(memory.checked_mul(4).ok_or("E_LIMIT: numerical acquisition result fingerprint")?)?;
-        let outcome=(||{b.charge(memory.checked_mul(4).ok_or("E_LIMIT: acquisition result work")?,c)?;
-            *self.result.lock().map_err(|_|"E_INTERNAL: observed acquisition result")?=Some(operative::digest("native-acquisition-result",result)?);Ok(())})();b.release(memory*4);outcome
+        let outcome=(||{
+            b.charge(memory.checked_mul(4).ok_or("E_LIMIT: acquisition result work")?,c)?;
+            let digest=operative::digest("native-acquisition-result",result)?;
+            // Only the exact returned checkpoint can make numerical spans
+            // durable. Scratch-only activations and intermediate gradients
+            // cannot be referenced by a published state or by another call.
+            let mut records=Vec::new();
+            if let Some(rows)=result["checkpoint"]["parameters"].as_object(){
+                for row in rows.values(){for name in ["tensor","first","second"]{records.push(&row[name]);}}
+            }
+            self.retain_live(&records,b,c)?;
+            for record in records{
+                for span in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: result checkpoint spans")?{
+                    b.charge(1,c)?;self.authorize(span)?;
+                    let key=operative::field(span,"sha256")?;
+                    let present=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains(key);
+                    if !present{continue;}
+                    self.read_span(span,b,c,|_|Ok(()))?;
+                    let canonical=span_path(&self.root,span)?;let scratch=scratch_path(&self.root,span)?;
+                    if canonical.exists(){return Err("E_CONFLICT: canonical span appeared inside exclusive work transaction".into());}
+                    operative::durable::replace(&scratch,&canonical)?;
+                    self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.remove(key);
+                }
+            }
+            if !self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.is_empty(){
+                return Err("E_INVARIANT: unpublished scratch retained by acquisition".into());
+            }
+            *self.result.lock().map_err(|_|"E_INTERNAL: observed acquisition result")?=Some(digest);Ok(())
+        })();b.release(memory*4);outcome
     }
 }
 
@@ -351,6 +391,11 @@ mod tests{
         assert!(record.get("values").is_none());assert!(record["bytes"].is_u64());assert!(serde_json::to_vec(&record).unwrap().len()<4096);
         assert_eq!(storage.written(),1<<20);
         let checkpoint=json!({"parameters":{"owned-parameter":{"tensor":record}}});
+        // This fixture intentionally publishes its single raw tensor as a
+        // standalone storage record; fill the three slot references to drive
+        // the same promotion path without creating a real acquisition result.
+        let promotion=json!({"checkpoint":{"parameters":{"owned-parameter":{"tensor":checkpoint["parameters"]["owned-parameter"]["tensor"],"first":checkpoint["parameters"]["owned-parameter"]["tensor"],"second":checkpoint["parameters"]["owned-parameter"]["tensor"]}}}});
+        storage.observed_result(&promotion,&mut numeric,&cancelled).unwrap();drop(storage);
         let recovered=Storage::open(root.path(),32<<20,Some(&checkpoint),&mut host).unwrap();recovered.admit_metadata(1<<20).unwrap();
         recovered.grant(Arc::new(operative::ReadMeter::new(16<<20)),8<<20).unwrap();
         let actual=recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).unwrap();
@@ -382,7 +427,7 @@ mod tests{
         }
         assert!(numeric.peak_bytes<20*n as u64);
         let checkpoint=json!({"parameters":{"owned":{"tensor":next[0],"first":next[1],"second":next[2]}}});
-        storage.observed_result(&checkpoint,&mut numeric,&cancelled).unwrap();drop(storage);
+        storage.observed_result(&json!({"checkpoint":checkpoint}),&mut numeric,&cancelled).unwrap();drop(storage);
         let recovered=Storage::open(root.path(),192<<20,Some(&checkpoint),&mut host).unwrap();
         recovered.admit_metadata(8<<20).unwrap();recovered.grant(Arc::new(operative::ReadMeter::new(192<<20)),128<<20).unwrap();
         for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
@@ -390,6 +435,17 @@ mod tests{
         assert!(recovered.update_adamw(&checkpoint["parameters"]["owned"],&gradient,controls,&mut numeric,&cancelled).is_err());
         cancelled.store(false,Ordering::Release);
         for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
+    }
+    #[test]
+    fn stale_scratch_is_reclaimed_without_touching_canonical_history(){
+        let root=tempfile::tempdir().unwrap();let cancelled=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&cancelled);
+        let raw=b"private interrupted activation";let sha=format!("{:x}",Sha256::digest(raw));
+        let reference=json!({"sha256":sha,"nativeDigest":Digest::chunk(ChunkKind::NATIVE,raw).to_string(),"bytes":raw.len()});
+        let scratch=scratch_path(root.path(),&reference).unwrap();let canonical=span_path(root.path(),&reference).unwrap();
+        std::fs::write(&scratch,raw).unwrap();std::fs::write(&canonical,raw).unwrap();
+        let storage=Storage::open(root.path(),1<<20,None,&mut host).unwrap();
+        assert!(!scratch.exists());assert_eq!(std::fs::read(canonical).unwrap(),raw);
+        assert!(storage.authorize(&reference).is_err());
     }
     #[test]
     fn unbound_spans_and_fabricated_acquisition_results_do_not_gain_authority(){

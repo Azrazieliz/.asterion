@@ -250,7 +250,7 @@ struct Driver {
         constexpr size_t stack_bytes=1u<<20;
         if(!run->worker_memory.reserve(2*stack_bytes,r.maximum_bytes))throw QFailure(AST_LIMIT,"HTP worker stack and control residency");
         auto holder=make_host_unique<std::shared_ptr<Run>>(run);
-        pthread_attr_t attr;
+        copy_gate(r,deadline);pthread_attr_t attr;
         if(pthread_attr_init(&attr)!=0)throw QFailure(AST_UNAVAILABLE,"HTP worker attributes");
         int attr_result=pthread_attr_setstacksize(&attr,stack_bytes);
         if(!attr_result)attr_result=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
@@ -262,7 +262,7 @@ struct Driver {
             {std::lock_guard<std::mutex> lock(run->mutex);run->error=status;run->complete_ns=nanos();run->done=true;}
             run->changed.notify_all();return nullptr;
         };
-        pthread_t worker;copy_gate(r,deadline);auto* raw=holder.release();start=nanos();
+        pthread_t worker;auto* raw=holder.release();start=nanos();
         const int launched=pthread_create(&worker,&attr,execute,raw);pthread_attr_destroy(&attr);
         if(launched){HostDelete<std::shared_ptr<Run>>{}(raw);throw QFailure(AST_UNAVAILABLE,"HTP execution worker could not start");}
         unsettled=run;submitted(start);receipt.submitted_work=r.maximum_work;

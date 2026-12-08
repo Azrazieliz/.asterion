@@ -72,6 +72,18 @@ fn optimizer(b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let receipt=b.acceleration.receipt();if !accepted(&receipt,"adamw/update/vulkan/"){return Err("E_FIXTURE: actual fused device update absent".into());}
     Ok(json!({"actual":receipt,"exactMasterAndMoments":true}))
 }
+fn fallback(b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.acceleration.configure(&graph_policy("linear",&["qnn-htp","vulkan"],true))?;
+    let x=Tensor::new(vec![3,5],vec![70000.0;15])?;let w=Tensor::new(vec![7,5],vec![0.125;35])?;
+    let args=[&x,&w];b.reserve(64<<10)?;
+    let out=forward("linear",&args,&json!({}),b,c)?.ok_or("E_FIXTURE: fallback did not return real GPU output")?;
+    let receipt=b.acceleration.receipt();
+    if out.values.iter().any(|v|*v!=43750.0)||!accepted(&receipt,"linear/forward/vulkan/")||
+        !receipt["paths"].as_array().is_some_and(|rows|rows.iter().any(|r|r["path"].as_str().is_some_and(|p|p.starts_with("linear/forward/qnn-htp/")&&!p.ends_with("/0")))){
+        return Err("E_FIXTURE: actual unsupported HTP precision did not fall back correctly".into());
+    }
+    Ok(json!({"actual":receipt,"ordinaryFallback":true}))
+}
 fn controls(mode:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let x=tensor(vec![64,64],1)?;let w=tensor(vec![64,64],2)?;let args=[&x,&w];let attrs=json!({});
     b.reserve(128<<10)?;b.acceleration.configure(&graph_policy("linear",&["vulkan"],true))?;
@@ -98,9 +110,27 @@ pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
         "htp-batched"=>matrix("batch_matmul",&[vec![2,64,64],vec![2,64,64]],&["qnn-htp"],&mut b,c),
         "heterogeneous"=>matrix("linear",&[vec![256,128],vec![192,128]],&["qnn-htp","vulkan"],&mut b,c),
         "optimizer"=>optimizer(&mut b,c),
+        "fallback"=>fallback(&mut b,c),
         "pre-cancel"|"low-memory"=>controls(mode,&mut b,c),
         _=>return Err("E_FIXTURE: unknown integrated phone fixture".into())
     };
+    let result=result.and_then(|v|{
+        if mode.starts_with("gpu-"){
+            let variant=if mode=="gpu-aligned"{"|coop-fp32-"}else{"|coop-fp32-padded"};
+            let actual=&v["actual"];
+            if !actual["paths"].as_array().is_some_and(|rows|rows.iter().any(|r|r["actualKernelVariants"].as_object().is_some_and(|m|m.keys().any(|k|k.contains(variant))))){
+                return Err("E_FIXTURE: expected actual cooperative variant was not observed".into());
+            }
+        }
+        if mode=="heterogeneous"{
+            let actual=&v["actual"];let scheduling=&actual["heterogeneousScheduler"];
+            if !accepted(actual,"linear/backward/vulkan/")||!accepted(actual,"linear/backward/qnn-htp/")||
+                scheduling["completedPairs"].as_u64().unwrap_or(0)==0||scheduling["observedSubmissionWindowOverlaps"].as_u64().unwrap_or(0)==0{
+                return Err("E_FIXTURE: no completed actual heterogeneous overlap was measured".into());
+            }
+        }
+        Ok(v)
+    });
     let value=match result{Ok(v)=>json!({"assertionsPassed":true,"observation":v}),Err(e)=>json!({"assertionsPassed":false,"error":e.to_string(),"actual":b.acceleration.receipt()})};
     Ok(json!({"schema":"asterion.sm8850-integrated-fixture-observation/1","case":mode,"result":value,"qualified":false,"independentAuthorityRequired":true}))
 }
