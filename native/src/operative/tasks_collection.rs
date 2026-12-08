@@ -185,7 +185,7 @@ impl Journal{
                 return Err("E_STATE: exact stopped collection binding and remaining retry grant required".into());
             }
             let old=required_state(db,previous)?;let new=required_state(db,next)?;
-            if old.status!="cancelled"||new.status!="queued"{return Err("E_STATE: previous task must be fenced and replacement independently admitted".into());}
+            if old.status!="cancelled"||!matches!(new.status.as_str(),"queued"|"paused")||new.stage!=0{return Err("E_STATE: previous task must be fenced and replacement independently admitted".into());}
             let prior=spec(db,&old,p,b)?;let replacement=spec(db,&new,p,b)?;
             let rebase=replacement.rebase.as_ref().ok_or("E_REBASE: replacement task requires exact prior checkpoint")?;
             if rebase.task!=previous||rebase.spec!=old.spec||rebase.checkpoint!=old.checkpoint||rebase.authorization!=*authorization||
@@ -201,6 +201,12 @@ impl Journal{
                 params![id,identity,previous,next,record,workspace])?;
             counts(db,id,item["status"].as_str(),"active",1,p,b)?;
             db.execute("UPDATE statistics SET value=value+?1 WHERE key='collection_workspace'",[workspace])?;
+            // An unbound stage-zero replacement may have been paused by a
+            // concurrent queue scan. Make it runnable atomically with binding.
+            if new.status=="paused"{
+                event(db,next,"collection_rebase_bound",json!({"checkpoint":new.checkpoint,"previous":previous}),p,b)?;
+                db.execute("UPDATE tasks SET status='queued',worker=NULL,claim=NULL,reason=NULL,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",[next])?;
+            }
             db.execute("UPDATE collection_entries SET task=?3,status='active',attempt=attempt+1,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity,next])?;
             db.execute("UPDATE collection_runs SET sweep_revision=NULL,sweep_after=NULL,sweep_verified=0 WHERE id=?1",[id])?;
             entry(db,id,identity,p,b)
