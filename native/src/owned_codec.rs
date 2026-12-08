@@ -950,3 +950,27 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         _=>Err("E_UNSUPPORTED: portable media decoder format".into()),
     }
 }
+
+#[cfg(test)]
+mod future_exact_still_correction_tests{
+    use super::*;
+    #[test]
+    fn fixed_extent_correction_preserves_sixteen_bit_protected_transparent_codes_and_color()->Result<()>{
+        let color=crate::owned_video::image_color::PngColor{gamma:50000,chromaticities:[31270,32900,68000,32000,26500,69000,15000,6000]};
+        let input=json!({"sourcePixels":{"shape":[1,4,1,2],"sampleFormat":"uint16-expanded-rgba","values":[1001,5000,43210,1200,42,65535,0,32768]},
+            "pixels":{"shape":[1,4,1,2],"values":[-1.,1.,-1.,0.,-1.,-1.,1.,1.]},
+            "sourceMetadata":{"width":2,"height":1,"presentationOrientationApplied":true,"otherColorMetadata":false,
+                "sourceBitDepth":16,"srgbIntent":null,"pngColor":color.descriptor(),"pngColorSha256":color.digest()},
+            "sourceSha256":"a".repeat(64),"editable":[false,true]});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,1<<30);
+        let result=exact_still_correction(&json!({"maximumPixels":2}),&input,&mut b,&cancel)?;
+        let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let output=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+        assert_eq!(output.dimensions(),(2,1));assert_eq!(output.get_pixel(0,0).0,[1001,43210,42,0]);
+        assert_eq!(output.get_pixel(1,0).0[3],65535);assert_eq!(result["metadata"]["protectedOrUnaffectedPixels"],1);
+        let mut source=crate::owned_video::SliceSource(&bytes);
+        let mut b=Budget::new(64<<20,1<<30);
+        assert_eq!(crate::owned_video::image_color::read_png_color(&mut source,&mut b,&cancel)?,Some(color));
+        Ok(())
+    }
+}
