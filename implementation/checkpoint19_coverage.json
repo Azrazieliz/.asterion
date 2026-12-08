@@ -16875,7 +16875,10 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/owned_surface_halfspace_trim.rs",
+        "native/src/owned_surface_plane_cap.rs",
+        "native/src/owned_surface_export.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -16891,7 +16894,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress.",
+        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification includes explicit exact oblique trims and a separately verified single-loop rigid cap. Arbitrary constructive solid edits, multi-loop and deforming closure, and broader reconstruction remain open.",
         "source_complete": false,
         "runtime_verified": false
       }

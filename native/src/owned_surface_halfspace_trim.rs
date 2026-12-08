@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Point=[f64;3];
 type Edge=[u64;2];
+#[path="owned_surface_plane_cap.rs"]mod plane_cap;
 fn uid(v:&Value)->Result<u64>{v.as_u64().ok_or_else(||"E_TYPE: actual immutable surface index".into())}
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(uid(v)?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).ok_or_else(||"E_TYPE: representable finite trim attribute".into())}
@@ -160,6 +161,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
         _=>return Err("E_TYPE: exact chosen half-space side".into())};
     let band=finite(&cut["ambiguityBandMetres"])?;
     if band<0.{return Err("E_UNIDENTIFIED: trim needs a nonnegative metric ambiguity band".into());}
+    let cap=cut.get("cap").filter(|v|!v.is_null()).map(|v|plane_cap::Scope::parse(v,source)).transpose()?;
     let max_new=count(&scope["maximumInsertedVertices"])?;
     let mut faces_authorized=BTreeSet::new();
     for index in rows(cut,"affectedFaces")?{
@@ -200,6 +202,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
         .and_then(|v|v.checked_add(u64::try_from(max_new).ok()?.checked_mul(4096)?)).ok_or("E_LIMIT: actual admitted trim workspaces")?;
     b.reserve(workspace)?;
     let skinned=nonempty(&part["weights"])||nonempty(&part["joint_indices"]);
+    if cap.is_some()&&skinned{return Err("E_CAPABILITY: scoped solid trim closure currently requires a rigid native component with no deforming cap".into());}
     if skinned&&(rows(part,"weights")?.len()!=n||rows(part,"joint_indices")?.len()!=n){
         return Err("E_EVIDENCE: complete exact original skin rows".into());
     }
@@ -270,6 +273,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     let mut output_faces=Vec::<[usize;3]>::new();let mut output_labels=Vec::new();let mut output_lineage=Vec::new();let mut output_materials=Vec::new();let mut output_owners=Vec::new();
     let mut original=Vec::new();let mut output_charts=Vec::new();let mut observed_faces=BTreeSet::new();let mut observed_roles=BTreeSet::new();
     let mut directed_cut=Vec::<[u64;2]>::new();let mut retained_receipts=Vec::new();let mut removed=Vec::new();let mut child_receipts=Vec::new();
+    let mut boundary_sources=BTreeMap::<u64,BTreeSet<u64>>::new();
     let mut expected_first=0usize;
     for chart in rows(part,"uvCharts")?{
         b.charge(8,c)?;
@@ -364,7 +368,18 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
                 let mut seam_count=0usize;
                 for i in 0..clip.len(){
                     let a=clip[i];let z=clip[(i+1)%clip.len()];
-                    if a.1&&z.1{directed_cut.push([topology_ids[a.0],topology_ids[z.0]]);seam_count+=1;}
+                    if a.1&&z.1{
+                        let ids=[topology_ids[a.0],topology_ids[z.0]];
+                        directed_cut.push(ids);seam_count+=1;
+                        if cap.is_some(){
+                            let lineage=face_sources[fi].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact clipped-face ancestry for constructed solid closure")?;
+                            for id in ids{
+                                b.reserve(64)?;
+                                let set=boundary_sources.entry(id).or_default();
+                                for parent in lineage{b.charge(6,c)?;if set.insert(uid(parent)?){b.reserve(64)?;}}
+                            }
+                        }
+                    }
                 }
                 if seam_count!=1{return Err("E_INVARIANT: each crossed face contributes exactly one actual cut edge".into());}
                 for corner in 1..clip.len()-1{
@@ -384,6 +399,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
             for _ in start..output_faces.len(){
                 output_labels.push(labels[fi].clone());output_lineage.push(face_sources[fi].clone());chart_sources.push(old_chart[fi-first].clone());
                 if let Some(material)=material{output_materials.push(material[fi].clone());}
+                else if cap.is_some(){output_materials.push(part["material"].clone());}
                 if let Some(ownership)=ownership{output_owners.push(ownership[fi].clone());}
             }
         }
@@ -396,16 +412,15 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     if expected_first!=source_faces.len()||observed_faces!=faces_authorized||observed_roles!=authorized_roles||directed_cut.is_empty(){
         return Err("E_SCOPE: actual topology and complete closed scope do not establish an expressly selected half-space trim".into());
     }
-    let final_topology=output_faces.iter().map(|tri|tri.map(|i|topology_ids[i])).collect::<Vec<_>>();
+    let mut final_topology=output_faces.iter().map(|tri|tri.map(|i|topology_ids[i])).collect::<Vec<_>>();
     let original_edges=boundary_weld::incidence(&original,b,c)?;
-    let derived_edges=boundary_weld::incidence(&final_topology,b,c)?;
+    let side_edges=boundary_weld::incidence(&final_topology,b,c)?;
     let (before,_)=boundary_weld::topology_numbers(&original_edges,original.len(),b,c)?;
-    let (after,_)=boundary_weld::topology_numbers(&derived_edges,final_topology.len(),b,c)?;
     // Trace an exactly ordered path only from independently re-enumerated
     // exposed edges in the output, not merely from construction requests.
     let cut_ids=cut_topology.values().map(|(i,_,_,_)|*i).collect::<BTreeSet<_>>();
     let mut actual_cut=Vec::new();
-    for (&e,rows) in &derived_edges{
+    for (&e,rows) in &side_edges{
         b.charge(12,c)?;
         if cut_ids.contains(&e[0])&&cut_ids.contains(&e[1]){
             if rows.len()!=1{return Err("E_TOPOLOGY: new trim-plane edge was filled or capped".into());}
@@ -414,7 +429,45 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     }
     actual_cut.sort_unstable();directed_cut.sort_unstable();
     if actual_cut!=directed_cut{return Err("E_INVARIANT: independently enumerated oriented trim edges differ from the actual clip".into());}
-    let paths=ordered_paths(&actual_cut,b,c)?;
+    let mut paths=ordered_paths(&actual_cut,b,c)?;
+    let mut cap_receipt=Value::Null;
+    let mut cap_vertices=0;
+    let after=if let Some(cap)=&cap{
+        if before[0]!=1||before[1]!=0{
+            return Err("E_SCOPE: cap requires one originally closed native solid; open source surfaces remain open".into());
+        }
+        let base=points.len();
+        let cap=plane_cap::construct(cap,&cut["cap"],part,plane,retained_side,&paths,&points,&topology_ids,&boundary_sources,
+            output_faces.len(),new_uv,max_new.saturating_sub(cut_vertices.len()),b,c)?;
+        cap_vertices=cap.vertices.len();
+        for row in &cap.vertices{
+            b.charge(24,c)?;
+            let p=vector::<3>(&row["point"])?;let uv=vector::<2>(&row["uv"])?;
+            let topo=uid(&row["topology"])?;let uv_id=uid(&row["uvId"])?;
+            let provenance=rows(&replacement,"sourceVertexWeights")?.get(count(&row["renderSource"])?)
+                .ok_or("E_BINDING: original cut-edge provenance for constructed cap vertex")?.clone();
+            for (key,value) in [("vertices",row["point"].clone()),("uv",row["uv"].clone()),("normals",row["normal"].clone()),
+                ("topologyVertices",row["topology"].clone()),("uvVertices",row["uvId"].clone()),("sourceVertexWeights",provenance)]{
+                replacement[key].as_array_mut().ok_or("E_INTEGRITY: editable retained cap array")?.push(value);
+            }
+            points.push(p);decoded_uv.push(uv);topology_ids.push(topo);native_uv.push(uv_id);keep.push(true);
+        }
+        for f in cap.faces{
+            let face=f.map(|i|base+i);
+            final_topology.push(face.map(|i|topology_ids[i]));output_faces.push(face);
+            output_materials.push(cap.material.clone());
+            if let Some(owner)=cap.ownership.as_ref(){output_owners.push(owner.clone());}
+        }
+        output_labels.extend(cap.labels);output_lineage.extend(cap.provenance);output_charts.push(cap.chart);
+        let full_edges=boundary_weld::incidence(&final_topology,b,c)?;
+        let (actual,_)=boundary_weld::topology_numbers(&full_edges,final_topology.len(),b,c)?;
+        if actual[0]!=1||actual[1]!=0||full_edges.values().any(|entry|entry.len()!=2){
+            return Err("E_TOPOLOGY: independently enumerated oriented solid boundary did not close the declared cap".into());
+        }
+        for path in &mut paths{path["capCreated"]=json!(true);}
+        cap_receipt=cap.receipt;
+        actual
+    }else{boundary_weld::topology_numbers(&side_edges,final_topology.len(),b,c)?.0};
     let mut updated_requirement=requirements.clone();
     for (i,key) in ["connectedComponents","boundaryLoops","genusSum"].into_iter().enumerate(){
         if (!prior[key].is_null()||i==0)&&prior[key].as_u64()!=Some(u64::try_from(before[i])?){
@@ -456,17 +509,17 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     if part.get("faces").is_some(){replacement["faces"]=replacement["triangles"].clone();}
     replacement["topologyFaces"]=json!(final_topology);
     replacement["faceLabels"]=Value::Array(output_labels);replacement["sourceFaces"]=Value::Array(output_lineage);replacement["uvCharts"]=Value::Array(output_charts);
-    if material.is_some(){replacement["faceMaterials"]=Value::Array(output_materials);}
+    if material.is_some()||cap.is_some(){replacement["faceMaterials"]=Value::Array(output_materials);}
     if ownership.is_some(){replacement["faceOwnership"]=Value::Array(output_owners);}
     let mut result=source.clone();result["components"][pi]=replacement;
     if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: retained audit extras object".into());}
     result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
         rows(&result,"components")?.iter().map(|p|json!({"id":p["id"],"topologyVertices":p["topologyVertices"],"uvVertices":p["uvVertices"],
             "sourceVertexWeights":p["sourceVertexWeights"],"sourceFaces":p["sourceFaces"],"charts":p["uvCharts"]})).collect::<Vec<_>>()});
-    Ok(json!({"asset":result,"surfaceRequirements":updated_requirement,"rigRequirements":revised_rig,"changedVertices":0,"insertedVertices":cut_vertices.len(),
+    Ok(json!({"asset":result,"surfaceRequirements":updated_requirement,"rigRequirements":revised_rig,"changedVertices":0,"insertedVertices":cut_vertices.len()+cap_vertices,
         "topologyChanges":[{"component":name,"operation":plane.operation(),"axis":cut["axis"],"keep":cut["keep"],"planeMetres":cut["planeMetres"],"nativePlane":plane.frame(),
             "ambiguousVerticesAdmitted":0,"retainedFacesBeforeAfter":retained_receipts,"retiredSourceFaces":removed,"clippedFaces":child_receipts,
-            "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":false}],
+            "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":cap.is_some(),"constructedCap":cap_receipt}],
         "untargetedState":"extant render coordinates, topology/UV identities and covering source evidence preserved","authority":"pinned-prior-native-surface"}))
 }
 
@@ -498,26 +551,72 @@ pub(super) fn verify_reopened(cut:&Value,component:&Value,positions:&[Value],ind
             if side==Ordering::Equal{on_plane+=1;}
             seam.push(side==Ordering::Equal);
         }
+        let cap=cut.get("cap").filter(|v|!v.is_null());
+        let cap_frame=cap.map(|_|plane_cap::outward(plane,inside)).transpose()?;
+        let labels=rows(component,"faceLabels")?;
+        if labels.len()!=indices.len()/3{return Err("E_BINDING: exact final decoded cut role correspondence".into());}
         let mut edges=BTreeMap::<Edge,[u64;2]>::new();
-        for row in indices.chunks_exact(3){
+        let mut cap_faces=Vec::<[u64;3]>::new();
+        for (face_index,row) in indices.chunks_exact(3).enumerate(){
             b.charge(12,c)?;
             let face=[vertex(&row[0],seam.len())?,vertex(&row[1],seam.len())?,vertex(&row[2],seam.len())?];
-            if face.iter().all(|&id|seam[id]){return Err("E_EXPORT: unexpected side or cap filling an independently decoded cut boundary".into());}
+            if face.iter().all(|&id|seam[id]){
+                let (_,axis,sign)=cap_frame.ok_or("E_EXPORT: unexpected side or cap filling an independently decoded cut boundary")?;
+                let cap=cap.ok_or("E_BINDING: explicit solid cap authority")?;
+                if labels[face_index]!=cap["faceLabel"]||component["faceMaterials"][face_index]!=cap["material"]{
+                    return Err("E_EXPORT: actual decoded cap face lost its authorized role or material".into());
+                }
+                let points=[vector(&positions[face[0]])?,vector(&positions[face[1]])?,vector(&positions[face[2]])?];
+                if orientation_2d(points.map(|v|plane_cap::project(v,axis,sign)),b,c)?!=Ordering::Greater{
+                    return Err("E_EXPORT: actual decoded cap is degenerate or not outward".into());
+                }
+                cap_faces.push([uid(&topology[face[0]])?,uid(&topology[face[1]])?,uid(&topology[face[2]])?]);
+                continue;
+            }
             for i in 0..3{
                 let [a,z]=[face[i],face[(i+1)%3]];
                 if seam[a]&&seam[z]{
                     let [a,z]=[uid(&topology[a])?,uid(&topology[z])?];
                     if a==z||edges.insert(edge(a,z),[a,z]).is_some(){
-                        return Err("E_EXPORT: decoded cut has duplicate, interior or collapsed seam edges".into());
+                        return Err("E_EXPORT: decoded cut has duplicate, interior or collapsed side seam edges".into());
                     }
                 }
             }
         }
-        if edges.is_empty(){return Err("E_EXPORT: actual decoded cut has no exposed boundary".into());}
+        if edges.is_empty(){return Err("E_EXPORT: actual decoded cut has no side boundary".into());}
         let ordered=edges.values().copied().collect::<Vec<_>>();
-        let paths=ordered_paths(&ordered,b,c)?;
+        let mut paths=ordered_paths(&ordered,b,c)?;
+        let mut cap_observation=Value::Null;
+        if cap.is_some(){
+            if cap_faces.is_empty()||paths.len()!=1||paths[0]["closed"]!=true{
+                return Err("E_EXPORT: actual reopened solid needs one cap with one closed seam".into());
+            }
+            let cap_edges=boundary_weld::incidence(&cap_faces,b,c)?;
+            let (topology,_)=boundary_weld::topology_numbers(&cap_edges,cap_faces.len(),b,c)?;
+            if topology!=[1,1,0]{
+                return Err("E_EXPORT: actual reopened cap is not one oriented connected disk".into());
+            }
+            let mut seam_count=0usize;
+            for (&ids,uses) in &cap_edges{
+                b.charge(12,c)?;
+                if uses.len()==1{
+                    let side=if uses[0].1{[ids[1],ids[0]]}else{ids};
+                    if edges.get(&ids)!=Some(&side){
+                        return Err("E_EXPORT: actual cap and clipped side do not share the exact opposite seam".into());
+                    }
+                    seam_count+=1;
+                }else if edges.contains_key(&ids){
+                    return Err("E_EXPORT: a capped solid seam was moved to the cap interior".into());
+                }
+            }
+            if seam_count!=edges.len(){return Err("E_EXPORT: actual decoded cap omits part of the closed side seam".into());}
+            paths[0]["capCreated"]=json!(true);
+            cap_observation=json!({"state":"observed-outward-disk-closing-exact-side-seam","faces":cap_faces.len(),"boundaryEdges":seam_count});
+        }
         Ok(json!({"state":"observed-exact-retained-plane-boundary","nativePlane":plane.frame(),"observedCutVertices":on_plane,
-            "exposedEdges":edges.len(),"cutPaths":paths,"capCreated":false,"actualDecodedIndicesCompared":true}))
+            "sideBoundaryEdges":edges.len(),"exposedEdges":if cap.is_some(){0}else{edges.len()},
+            "cutPaths":paths,"capCreated":cap.is_some(),"capVerification":cap_observation,"actualDecodedIndicesCompared":true}))
+
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{
@@ -563,6 +662,56 @@ mod tests{
         assert_eq!(mesh["sourceFaces"],json!([[50],[51],[51]]));
         assert_eq!(mesh["sourceVertexWeights"][2],json!([[20,0.5],[21,0.5]]));
         assert_eq!(mesh["uv"][2],json!([0.5,0.0]));assert_eq!(mesh["joint_indices"][2],json!([0]));
+    }
+    fn rigid_closed_cube()->Value{
+        let points=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+        let quads=[([0,3,2,1],[0,0,-1]),([4,5,6,7],[0,0,1]),([0,1,5,4],[0,-1,0]),
+            ([3,7,6,2],[0,1,0]),([0,4,7,3],[-1,0,0]),([1,2,6,5],[1,0,0])];
+        let (mut pts,mut normals,mut uv,mut ids,mut origins,mut topology_faces,mut triangles,mut charts)=
+            (Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
+        for (i,(quad,normal)) in quads.into_iter().enumerate(){
+            let u=i as f64/8.;
+            let coordinates=[[u,0.],[u+0.125,0.],[u+0.125,0.125],[u,0.125]];
+            let first=pts.len();let source=triangles.len();
+            for (p,coordinate) in quad.into_iter().zip(coordinates){
+                pts.push(points[p]);normals.push(normal);uv.push(coordinate);ids.push(p);origins.push([[p+20,1]]);
+            }
+            triangles.extend([[first,first+1,first+2],[first,first+2,first+3]]);
+            topology_faces.extend([[quad[0],quad[1],quad[2]],[quad[0],quad[2],quad[3]]]);
+            charts.push(json!({"firstFace":source,"faceCount":2,"sourceFaces":[source,source+1]}));
+        }
+        let count=triangles.len();
+        json!({"source":{"lengthUnit":"m","joints":[],"materials":[{"id":"shell"},{"id":"cut"}],"components":[{
+            "id":"surface","vertices":pts,"normals":normals,"triangles":triangles,"topologyFaces":topology_faces,"topologyVertices":ids,
+            "sourceVertexWeights":origins,"uvVertices":(0..24).collect::<Vec<_>>(),"uv":uv,"uvCharts":charts,"joint_indices":[],"weights":[],
+            "sourceFaces":(0..count).map(|i|[i]).collect::<Vec<_>>(),"faceLabels":vec!["shell";count],"material":0}]},
+          "scope":{"schema":"asterion.surface-correction/1","mode":"trim-halfspace","maximumInsertedVertices":32,
+            "regions":[{"component":"surface","faceLabels":["shell"]}],"halfspace":{
+                "component":"surface","coordinateFrame":"component-local-metric","axis":"x","keep":"below","planeMetres":0.0,
+                "ambiguityBandMetres":0.001,"affectedFaces":[0,1,2,3,4,5,6,7,10,11],
+                "expectedResultTopology":{"connectedComponents":1,"boundaryLoops":0,"genusSum":0},
+                "cap":{"schema":"asterion.constructed-metric-plane-cap/1","material":1,"faceLabel":"planar-cut",
+                    "maximumBoundaryVertices":12,"uvRectangle":[[0.,0.5],[0.25,0.75]]}}},
+          "proposal":null,"surfaceRequirements":{"components":[{"component":"surface","protectedVertices":[],"featureEdges":[],
+            "connectedComponents":1,"boundaryLoops":0,"genusSum":0}]},"rigRequirements":{"components":[],"jointAnchors":[],"poses":[]}})
+    }
+    #[test]
+    fn exact_solid_intersection_adds_authorized_outward_disk_and_rechecks_actual_decoded_faces(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);let request=rigid_closed_cube();
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        let mesh=&reply["asset"]["components"][0];
+        let cut=&request["scope"]["halfspace"];
+        let operation=&reply["topologyChanges"][0];
+        assert_eq!(operation["revisedTopology"],json!([1,0,0]));
+        assert_eq!(operation["constructedCap"]["faces"],6);
+        assert_eq!(operation["constructedCap"]["boundarySourcesAreObservedCapEvidence"],false);
+        let decoded=rows(mesh,"vertices").unwrap().iter().map(|p|json!(f32d(vector::<3>(p).unwrap()))).collect::<Vec<_>>();
+        let mut indices=rows(mesh,"triangles").unwrap().iter().flat_map(|v|v.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let check=verify_reopened(cut,mesh,&decoded,&indices,&mut b,&c).unwrap();
+        assert_eq!(check["capVerification"]["boundaryEdges"],8);
+        assert_eq!(check["exposedEdges"],0);
+        let last=indices.len();indices.swap(last-1,last-2);
+        assert!(verify_reopened(cut,mesh,&decoded,&indices,&mut b,&c).is_err());
     }
     #[test]
     fn exact_oblique_cut_survives_binary32_reopening_and_rejects_moved_seam(){

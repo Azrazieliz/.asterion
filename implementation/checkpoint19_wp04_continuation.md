@@ -1399,6 +1399,16 @@ continuation. No other branch is merged or changed.
   unrepresentable intersections, cap the cut, or implement arbitrary
   multi-surface Boolean solids. Future source fixtures were not executed.
 
+- E03 now optionally constructs the actual outward disk for a signed
+  single-loop trim of a previously closed rigid solid. It retains the
+  cut-edge identities, constructs a bounded editable atlas chart and
+  applies the explicitly chosen face role/material. The independent
+  reopen observes the actual closed disk and exact opposite incidences
+  across the full seam; an open source, cut holes, mutually disconnected
+  cut loops and deforming caps remain outside this source path. The
+  cap is constructive, not observed anatomy or original evidence.
+  Future finite and negative fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
