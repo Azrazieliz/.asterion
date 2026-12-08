@@ -21061,7 +21061,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "75588f4a17339d31b45f35445ae52e85cda06b3c",
+    "sourceCheckpointParent": "c07c5d854f411afcbcc583e56f76a5ed31b23d50",
+    "footerScratch": "Old and new manifests, closure decoding and locator growth share publication workspace.",
     "boundedJournalMutation": "Meter exact attempted journal writes and immutable replay under one grant.",
     "rollbackLineage": "Revalidate live owner authority before the first durable decision; rollback needs a new signed child.",
     "ffiJsonLifetime": "JSON admission, dispatch and reply transfer share bounded work and live ABI memory.",

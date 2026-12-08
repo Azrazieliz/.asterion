@@ -47,3 +47,7 @@ The first durable commit rechecks live owner authority, closure, independently g
 ## ASRC-010: journal mutation and retry storage
 
 Signed journal mutation checks retained Value and encoding workspace, charges physical canonical bytes before I/O, and stream-compares immutable retry records rather than allocating and charging them as new storage. Interrupted reads keep their debit. Future fixtures were authored, not run.
+
+## ASRC-010: simultaneous manifests and publication codecs
+
+The neutral writer meters guarded closure reads and the codec/hash work for verifying staged or deduplicated manifests, including retry. The explicit scratch API treats the writer locator as separately reserved and avoids retaining signed bytes through locator assembly. Future interruption and pre-admission fault fixtures were not run.

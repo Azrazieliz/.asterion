@@ -135,3 +135,49 @@ fn branch_parent_cannot_borrow_the_live_storage_head_workspace(){
     assert_eq!(std::fs::metadata(&fixture.path).unwrap().len(),before);
     assert_eq!(Reader::open(&fixture.path,ReadLimits::default(),authorize).unwrap().revision(),fixture.last);
 }
+
+#[test]
+fn denied_payload_codec_work_cannot_publish_or_refund_its_physical_debit(){
+    let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
+    let source=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let mut child=source.manifest().manifest.clone();child.parents=vec![source.revision()];
+    let key=SigningKey::from_bytes(&[7;32]);let mut writer=Writer::append(&fixture.path,ReadLimits::default(),source.revision(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let bytes=vec![0x67;7919];let digest=writer.put(ChunkKind::NATIVE,&bytes).unwrap();child.owned_roots.insert(digest);
+    let committed=writer.head().unwrap().manifest.digest().unwrap();let stage=writer.physical_bytes();
+    let signed=SignedManifest::sign(child,AuthorityScope::publication(source.manifest().manifest.namespace,0),&key).unwrap();
+    let payload_read=Cell::new(0u64);let debit=Cell::new(0);
+    let denied_work=(bytes.len()as u64)*40+512;
+    let result=writer.commit_metered_with_scratch(signed,1<<20,|m|fixture.trust.authorize(m),&cancel,|reference,physical|{
+        if reference.digest==digest{payload_read.set(payload_read.get()+physical);}
+        Ok(1<<20)
+    },&|work|{
+        if work==denied_work{
+            debit.set(debit.get()+1);
+            return Err("E_RESOURCE_EXHAUSTED: authored payload work denial".into());
+        }
+        Ok(())
+    });
+    assert!(matches!(result,Err(error) if error.to_string().contains("authored payload work denial")));
+    assert_eq!(debit.get(),1);assert_eq!(payload_read.get(),RECORD_BYTES+bytes.len()as u64);
+    assert_eq!(writer.physical_bytes(),stage);assert_eq!(writer.head().unwrap().manifest.digest().unwrap(),committed);
+    drop(writer);
+    assert_eq!(Reader::open(&fixture.path,ReadLimits::default(),|m|fixture.trust.authorize(m)).unwrap().revision(),fixture.last);
+}
+
+#[test]
+fn retry_verifies_retained_manifest_through_the_same_read_grant(){
+    let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
+    let source=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let mut child=source.manifest().manifest.clone();child.parents=vec![source.revision()];
+    let key=SigningKey::from_bytes(&[7;32]);let mut writer=Writer::append(&fixture.path,ReadLimits::default(),source.revision(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let signed=SignedManifest::sign(child,AuthorityScope::publication(source.manifest().manifest.namespace,0),&key).unwrap();
+    let manifest=writer.put(ChunkKind::MANIFEST,&signed.bytes().unwrap()).unwrap();
+    let stage=writer.physical_bytes();let hits=Cell::new(0);
+    let result=writer.commit_metered(signed,|m|fixture.trust.authorize(m),&cancel,|reference,_|{
+        if reference.digest==manifest{hits.set(hits.get()+1);return Err("E_RESOURCE_EXHAUSTED: authored reuse grant denial".into());}
+        Ok(1<<20)
+    },&|_|Ok(()));
+    assert!(matches!(result,Err(error) if error.to_string().contains("authored reuse grant denial")));
+    assert_eq!(hits.get(),1);assert_eq!(writer.physical_bytes(),stage);
+    assert_eq!(writer.head().unwrap().manifest.digest().unwrap(),fixture.last);
+}
