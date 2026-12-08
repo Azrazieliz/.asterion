@@ -287,8 +287,8 @@ async function mesh(card, expanded) {
     const hit = await rpc("scenePick", { ...nativePin(card), object: card.id, address: card.id, x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height, width: canvas.width, height: canvas.height, ...camera() });
     if (hit.feature) await selectFeature(card, hit.feature); else if (hit.selection) { state.selection = { ...card.handle, nativeSelection: hit.selection }; selectionCaption(); await showContext(card, { native: hit.selection, evidence: hit.evidence }); } } catch (reason) { error(reason); } };
   canvas.onpointercancel = () => pointer = null;
-  canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(30, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
-  canvas.onkeydown = e => { if (e.key === "ArrowLeft") yaw -= .1; else if (e.key === "ArrowRight") yaw += .1; else if (e.key === "ArrowUp") pitch -= .1; else if (e.key === "ArrowDown") pitch += .1; else return; e.preventDefault(); schedule(); };
+  canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(20, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
+  canvas.onkeydown = e => { if (e.key === "ArrowLeft") yaw -= .1; else if (e.key === "ArrowRight") yaw += .1; else if (e.key === "ArrowUp") pitch = Math.max(-1.55,pitch-.1); else if (e.key === "ArrowDown") pitch = Math.min(1.55,pitch+.1); else return; e.preventDefault(); schedule(); };
   const chooser = el("select"); chooser.setAttribute("aria-label", "Asset view"); for (const value of description.viewerModes || card.native.viewModes || ["surface"]) { const option = el("option", words(value)); option.value = value; chooser.append(option); }
   const sliceControls = el("div", null, "view-controls"), axis = el("select"), depth = el("input"); axis.setAttribute("aria-label", "Section axis"); depth.setAttribute("aria-label", "Section position");
   for (const value of ["x", "y", "z"]) { const option = el("option", value.toUpperCase()); option.value = value; axis.append(option); } axis.value = "y"; depth.type = "range"; depth.min = 0; depth.max = 1; depth.step = .001; depth.value = .5;

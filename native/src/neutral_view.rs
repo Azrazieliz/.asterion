@@ -175,7 +175,7 @@ fn view(s:&NativeSession,q:&Value)->Result<NativeView>{
     }
     if q.get("animation").is_none()&&q["object"].is_string()&&q["object"]!=s.view_state["media"]{state["animation"]=Value::Null;state["time"]=json!(0);}
     if q.get("time").is_none()&&state["animation"].is_u64(){state["time"]=json!(s.view_state["animationStart"].as_f64().unwrap_or(0.)+s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50)) as f64/1000.);}
-    if state["feature"].is_null(){state["feature"]=s.view_state["selected"]["feature"].clone();}
+    if q.get("feature").is_none()&&state["feature"].is_null(){state["feature"]=s.view_state["selected"]["feature"].clone();}
     NativeView::from_value(&state)
 }
 fn frame(w:u32,h:u32)->Result<Frame>{
@@ -982,6 +982,15 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                 asset.describe()["animation"]["clips"].as_array().is_some_and(|clips|!clips.is_empty())
             }else{image||audio};
             let mut out=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"title":card["title"],"medium":card["medium"],"mesh":mesh,"image":image,"playable":false});
+            if mesh{
+                let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
+                let description=asset.describe();
+                for key in ["viewerModes","components"]{
+                    let bytes=value_memory(&[&description[key]])?;
+                    let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32)+1)?;
+                    out[key]=description[key].clone();
+                }
+            }
             if playable{
                 let info=media_info(s,snapshot,id,Some(0),grant,held,c)?;
                 for key in ["playable","durationMs","animation","startSeconds","clips","medium","timeUnit"]{if let Some(value)=info.get(key){out[key]=value.clone();}}

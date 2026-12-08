@@ -95,7 +95,17 @@ final class NativeResultPane {
     private final class Slot{
         static final int W=480,H=320;
         final LinearLayout root=new LinearLayout(context), orbit=new LinearLayout(context), media=new LinearLayout(context);
-        final Spinner selection=new Spinner(context), clip=new Spinner(context);
+        final Spinner selection=new Spinner(context), clip=new Spinner(context), modeChoice=new Spinner(context), isolateChoice=new Spinner(context), uvChoice=new Spinner(context), axisChoice=new Spinner(context);
+        final SeekBar sectionDepth=new SeekBar(context);
+        final LinearLayout sliceControls=new LinearLayout(context);
+        final ArrayList<String> modes=new ArrayList<>();
+        final ArrayList<JSONObject> components=new ArrayList<>();
+        final ArrayList<Integer> uvSets=new ArrayList<>();
+        String mode="surface",sectionAxis="y";
+        int uvSet=0;
+        double sectionPosition=.5;
+        JSONArray isolation=new JSONArray();
+        boolean configuringMesh=false;
         final ImageView view=new ImageView(context);
         final TextView detail=new TextView(context), clock=new TextView(context), selectedTarget=new TextView(context);
         final SeekBar seek=new SeekBar(context);
@@ -128,6 +138,40 @@ final class NativeResultPane {
             magnify.addView(action("Zoom +",()->{zoom=Math.min(8,zoom*1.25);draw();}));magnify.addView(action("Zoom −",()->{zoom=Math.max(.1,zoom/1.25);draw();}));
             magnify.addView(action("Reset",()->{yaw=.35;pitch=.15;zoom=1;draw();}));
             orbit.addView(rotation);orbit.addView(tilt);orbit.addView(magnify);
+            modeChoice.setContentDescription("Native mesh inspection mode");orbit.addView(modeChoice);
+            isolateChoice.setContentDescription("Isolate actual mesh component");orbit.addView(isolateChoice);
+            uvChoice.setContentDescription("Authored UV set");orbit.addView(uvChoice);uvChoice.setVisibility(View.GONE);
+            sliceControls.setOrientation(1);axisChoice.setContentDescription("Cross-section axis");
+            axisChoice.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,Arrays.asList("X","Y","Z")));axisChoice.setSelection(1);
+            sectionDepth.setContentDescription("Cross-section position");sectionDepth.setMax(1000);sectionDepth.setProgress(500);
+            sliceControls.addView(axisChoice);sliceControls.addView(sectionDepth);orbit.addView(sliceControls);sliceControls.setVisibility(View.GONE);
+            modeChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int index,long id){
+                    if(configuringMesh||index<0||index>=modes.size())return;
+                    mode=modes.get(index);updateMeshControls();draw();
+                }
+                public void onNothingSelected(AdapterView<?> parent){}
+            });
+            isolateChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int index,long id){
+                    if(configuringMesh||index<0||index>components.size())return;
+                    isolation=new JSONArray();if(index>0)isolation.put(components.get(index-1).optJSONObject("id"));draw();
+                }
+                public void onNothingSelected(AdapterView<?> parent){}
+            });
+            uvChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int index,long id){if(!configuringMesh&&index>=0&&index<uvSets.size()){uvSet=uvSets.get(index);draw();}}
+                public void onNothingSelected(AdapterView<?> parent){}
+            });
+            axisChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int index,long id){if(!configuringMesh&&index>=0&&index<3){sectionAxis=Arrays.asList("x","y","z").get(index);if("cross-section".equals(mode))draw();}}
+                public void onNothingSelected(AdapterView<?> parent){}
+            });
+            sectionDepth.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user)sectionPosition=progress/1000.;}
+                public void onStartTrackingTouch(SeekBar bar){pause();}
+                public void onStopTrackingTouch(SeekBar bar){if("cross-section".equals(mode))draw();}
+            });
             view.setOnTouchListener((v,event)->{
                 if(event.getAction()==android.view.MotionEvent.ACTION_UP){pick(event.getX(),event.getY());return true;}
                 return event.getAction()==android.view.MotionEvent.ACTION_DOWN;
@@ -158,6 +202,36 @@ final class NativeResultPane {
                 public void onNothingSelected(AdapterView<?> parent){}
             });
         }
+        void configureMesh(JSONObject info){
+            configuringMesh=true;
+            try{
+                modes.clear();components.clear();uvSets.clear();isolation=new JSONArray();mode="surface";sectionAxis="y";sectionPosition=.5;uvSet=0;
+                ArrayList<String> labels=new ArrayList<>(),componentLabels=new ArrayList<>(),uvLabels=new ArrayList<>();
+                componentLabels.add("Complete asset");
+                JSONArray declared=info.optJSONArray("viewerModes");
+                if(declared!=null)for(int i=0;i<declared.length();i++){
+                    String value=declared.optString(i);
+                    if(!Arrays.asList("surface","topology","uv","cross-section").contains(value)||modes.contains(value))continue;
+                    modes.add(value);labels.add("surface".equals(value)?"Surface and materials":"topology".equals(value)?"Triangle topology":"uv".equals(value)?"Texture coordinates":"Cross-section");
+                }
+                JSONArray parts=info.optJSONArray("components");TreeSet<Integer> sets=new TreeSet<>();
+                if(parts!=null)for(int i=0;i<parts.length();i++){
+                    JSONObject part=parts.optJSONObject(i);if(part==null||part.optJSONObject("id")==null)continue;
+                    components.add(part);componentLabels.add(part.optString("label","Component")+" · "+part.optInt("node")+" / "+part.optInt("primitive"));
+                    JSONArray authored=part.optJSONArray("uvSets");if(authored!=null)for(int k=0;k<authored.length();k++)if(authored.optInt(k,-1)>=0)sets.add(authored.optInt(k));
+                }
+                uvSets.addAll(sets);for(int value:uvSets)uvLabels.add("UV "+value);if(!uvSets.isEmpty())uvSet=uvSets.get(0);
+                if(!modes.isEmpty())mode=modes.contains("surface")?"surface":modes.get(0);
+                modeChoice.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));if(!modes.isEmpty())modeChoice.setSelection(modes.indexOf(mode));
+                isolateChoice.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,componentLabels));isolateChoice.setSelection(0);
+                uvChoice.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,uvLabels));axisChoice.setSelection(1);sectionDepth.setProgress(500);
+                updateMeshControls();
+            }finally{configuringMesh=false;}
+        }
+        void updateMeshControls(){
+            sliceControls.setVisibility("cross-section".equals(mode)?View.VISIBLE:View.GONE);
+            uvChoice.setVisibility("uv".equals(mode)&&!uvSets.isEmpty()?View.VISIBLE:View.GONE);
+        }
         void clearFrame(){view.setImageDrawable(null);displayedRequest=null;if(frame!=null){frame.recycle();frame=null;}}
         void pause(){
             ui.removeCallbacks(next);
@@ -180,7 +254,7 @@ final class NativeResultPane {
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native"));
-                    orbit.setVisibility(mesh?View.VISIBLE:View.GONE);media.setVisibility(playable&&duration>0?View.VISIBLE:View.GONE);
+                    if(mesh)configureMesh(info);orbit.setVisibility(mesh?View.VISIBLE:View.GONE);media.setVisibility(playable&&duration>0?View.VISIBLE:View.GONE);
                     JSONArray clips=info.optJSONArray("clips");
                     if(clips!=null&&clips.length()>1){ArrayList<String> labels=new ArrayList<>();for(int k=0;k<clips.length();k++){JSONObject c=clips.optJSONObject(k);labels.add(c==null?"Clip "+(k+1):c.optString("name","Clip "+(k+1)));}
                         clip.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));clip.setSelection(Math.max(0,animation));clip.setVisibility(View.VISIBLE);
@@ -251,12 +325,16 @@ final class NativeResultPane {
             if(!open||currentHandle==null||presentation==null)return;
             final JSONObject handle=currentHandle;final int g=++generation;final double y=yaw,p=pitch,z=zoom,start=clipStart;
             final int anim=animation;final long at=position;final boolean timed=playable&&!audible&&!mesh, isMesh=mesh;
-            final JSONObject target=nativeTarget;
+            final JSONObject target=nativeTarget;final JSONArray selectedParts=isolation;final String displayMode=mode,axis=sectionAxis;
+            final double depth=sectionPosition;final int texture=uvSet;final boolean looping=loop.isChecked();
             worker.execute(()->{try{
                 JSONObject q=pin(handle,"derivativeSelect").put("object",handle.getString("object")).put("yaw",y).put("pitch",p).put("zoom",z);
                 q.put("animation",isMesh&&anim>=0?anim:JSONObject.NULL);
-                if(isMesh&&anim>=0)q.put("time",start+at/1000.);
-                if(target!=null&&!target.isNull("feature")&&target.has("feature"))q.put("feature",target.get("feature"));
+                if(isMesh){
+                    q.put("mode",displayMode).put("isolation",selectedParts).put("uvSet",texture).put("sectionAxis",axis).put("sectionPosition",depth)
+                     .put("time",anim>=0?start+at/1000.:0.).put("loopAnimation",looping);
+                    q.put("feature",target!=null&&!target.isNull("feature")&&target.has("feature")?target.get("feature"):JSONObject.NULL);
+                }
                 if(timed)file.request(pin(handle,"mediaSeek").put("object",handle.getString("object")).put("milliseconds",at).toString());
                 int[] pixels=file.objectFrame(q.toString(),W,H);
                 Bitmap bitmap=Bitmap.createBitmap(pixels,W,H,Bitmap.Config.ARGB_8888);
