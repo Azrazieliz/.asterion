@@ -80,6 +80,15 @@ def test_temporal_closure_uses_exact_endpoint_relations_and_reports_negative_cyc
     assert conflict.value.details["cycle"]
 
 
+def test_replayed_actions_distinguish_ongoing_from_required_completion():
+    begun={**event("leave",1,"home","harbor"),"duration":2}
+    gated={**event("arrive",2,"harbor","ship",causes=["leave"]),"completedCauses":["leave"]}
+    with pytest.raises(OwnedFault) as ambiguous:
+        revise_graph(memory(),plan(begun,gated),protected=[],budget=budget())
+    assert ambiguous.value.code == "conflicting_causality"
+    assert revise_graph(memory(),plan(begun,{**gated,"time":3}),protected=[],budget=budget())["temporal"]["feasible"]
+
+
 def clause(text, claims, *, mentions=(), commitment="asserted"):
     return {"span": {"start": 0, "end": len(text), "text": text}, "commitment": commitment, "speaker": None, "claims": claims, "mentions": list(mentions)}
 

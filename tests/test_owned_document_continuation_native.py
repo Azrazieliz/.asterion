@@ -146,6 +146,24 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         self.assertFalse(result["worldFactEstablished"])
         self.assertEqual(result["support"],[])
 
+    def test_exact_causal_window_checks_middle_threats_and_touching_boundaries(self):
+        from asterion.owned.narrative_causal_windows_native import causal_window_functions
+        functions=causal_window_functions()
+        requirement={"entity":"bridge","property":"open","value":True,"holds":"through-end"}
+        crossing={"id":"cross","time":10,"duration":8}
+        initial={"entity":"bridge","property":"open","value":True,"status":"observed","start":0,"end":14}
+        def verify(extra):
+            return self.invoke(call("narrative.window",const(crossing),const(requirement),
+                const({"first":initial,**extra})),extra_functions=functions)
+        admitted=verify({"refresh":{**initial,"start":14,"end":18},"closure":{**initial,"start":18,"end":None,"value":False}})
+        self.assertTrue(admitted["valid"])
+        self.assertEqual(admitted["assertions"],["first","refresh"])
+        threatened=verify({"reopen":{**initial,"start":16,"end":18},
+            "closure":{**initial,"start":14,"end":16,"value":False,"source":"tide"}})
+        self.assertFalse(threatened["valid"])
+        self.assertEqual(threatened["threats"],[{"id":"closure","event":"tide"}])
+        self.assertFalse(verify({"unobserved-gap":{**initial,"start":15,"end":18}})["valid"])
+
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""
     def structure(self, expression):

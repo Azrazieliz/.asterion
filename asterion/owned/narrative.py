@@ -35,17 +35,67 @@ def local_record(table, value):
     return value.get("authority") == LOCAL_AUTHORITY and (table != "assertions" or value.get("status") == "inferred")
 
 
+def claim_matches(fact, requirement):
+    return (canonical(fact["value"]) == canonical(requirement["value"])
+            and fact.get("polarity","positive") == requirement.get("polarity","positive"))
+
+
+def claim_opposes(fact, requirement):
+    identical_value = canonical(fact["value"]) == canonical(requirement["value"])
+    return (not claim_matches(fact,requirement) if identical_value else
+            fact.get("polarity","positive") == requirement.get("polarity","positive") == "positive")
+
+
+def continuous_support(event, requirement, assertions, budget):
+    start = time_value(event["time"])
+    end = start + time_value(event["duration"])
+    intervals, threats = [], []
+    for key, fact in assertions.items():
+        budget.charge(work=1)
+        if (fact["entity"],fact["property"]) != (requirement["entity"],requirement["property"]):
+            continue
+        begin = time_value(fact.get("start",0))
+        finish = end if fact.get("end") is None else min(end,time_value(fact["end"]))
+        if begin >= end or finish <= max(begin,start):
+            continue
+        if fact["status"] == "conflict" or fact["status"] in SUPPORTED and claim_opposes(fact,requirement):
+            threats.append({"id":key,"event":fact.get("source")})
+        elif fact["status"] in SUPPORTED and claim_matches(fact,requirement):
+            intervals.append((begin,finish,key))
+    budget.charge(work=len(intervals)*max(1,len(intervals).bit_length()))
+    cursor, supporting = start, []
+    for begin, finish, key in sorted(intervals):
+        if begin > cursor:
+            break
+        if finish > cursor:
+            cursor=finish
+            supporting.append(key)
+    if threats or cursor < end:
+        raise OwnedFault("unresolved_continuity","A replayed event threatens or leaves a gap in continuous support",event=event["id"],
+            requirement=requirement,continuousUntil=list(cursor.as_integer_ratio()),threats=threats)
+    rational_record=lambda value:{"numerator":value.numerator,"denominator":value.denominator}
+    return {"valid":True,"event":event["id"],"requirement":requirement,
+        "window":{"start":rational_record(start),"end":rational_record(end),"endpoint":"exclusive-end"},
+        "continuousUntil":rational_record(cursor),"assertions":supporting,"threats":[]}
+
+
 def event_schema(bounds):
     label = {"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]}
     scalar = {"oneOf": [label, {"type": "number", "maxDigits": 20}, {"type": "boolean"}, {"type": "null"}]}
     assertion = object_schema({"entity": label, "property": label, "value": scalar})
+    assertion["properties"]["holds"] = {"enum":["at-start","through-end"]}
+    assertion["properties"]["polarity"] = {"enum":["positive","negative"]}
+    effect = object_schema({"id": label, "entity": label, "property": label, "value": scalar})
+    effect["properties"]["polarity"] = {"enum":["positive","negative"]}
     bounded = lambda item, count, minimum=0: {"type": "array", "items": item, "minItems": minimum, "maxItems": count}
-    return object_schema({"id": label, "time": {"type": "number", "minimum": 0, "maxDigits": 20},
+    schema = object_schema({"id": label, "time": {"type": "number", "minimum": 0, "maxDigits": 20},
         "duration": {"type": "number", "minimum": 0, "maxDigits": 20}, "viewpoint": label,
         "participants": bounded(label, bounds["maximum_entities"], 1), "causes": bounded(label, bounds["maximum_events"]),
         "preconditions": bounded(assertion, bounds["maximum_claims"]),
-        "effects": bounded(object_schema({"id": label, "entity": label, "property": label, "value": scalar}), bounds["maximum_claims"]),
+        "effects": bounded(effect, bounds["maximum_claims"]),
         "purpose": label, "discourse": label})
+    schema["properties"]["completedCauses"] = bounded(label,bounds["maximum_events"])
+    return schema
 
 
 def mutation_schema(memory, bounds):
@@ -225,15 +275,21 @@ def revise_graph(memory, plan, *, protected, budget):
         event, instant = events[identity], time_value(events[identity]["time"])
         if any(time_value(events[cause]["time"]) > instant for cause in event["causes"]):
             raise OwnedFault("conflicting_causality", "An actual causal support lies after its consequence", event=identity)
+        completed_causes=event.get("completedCauses",[])
+        if (len(set(completed_causes)) != len(completed_causes) or not set(completed_causes) <= set(event["causes"])
+                or any(time_value(events[cause]["time"])+time_value(events[cause]["duration"]) > instant for cause in completed_causes)):
+            raise OwnedFault("conflicting_causality","A prerequisite requiring completion has not ended",event=identity)
         if not set(event["participants"]) <= entities.keys() or event["viewpoint"] not in entities:
             raise OwnedFault("unavailable_referent", "Narrative event lost a participant or viewpoint", event=identity)
         current = _facts(assertions, instant)
         supports = []
         for requirement in event["preconditions"]:
             budget.charge(work=len(current) + 1)
+            if requirement.get("holds","at-start") not in ("at-start","through-end") or requirement.get("polarity","positive") not in ("positive","negative"):
+                raise OwnedFault("invalid_precondition","An exact causal precondition needs valid scope and polarity",event=identity)
             known = {key: fact for key, fact in current.items() if fact["entity"] == requirement["entity"] and fact["property"] == requirement["property"]}
-            supporting = [key for key, fact in known.items() if fact["status"] in SUPPORTED and canonical(fact["value"]) == canonical(requirement["value"])]
-            conflicting = [key for key, fact in known.items() if fact["status"] in ("accepted", "observed") and canonical(fact["value"]) != canonical(requirement["value"])]
+            supporting = [key for key, fact in known.items() if fact["status"] in SUPPORTED and claim_matches(fact,requirement)]
+            conflicting = [key for key, fact in known.items() if fact["status"] == "conflict" or fact["status"] in SUPPORTED and claim_opposes(fact,requirement)]
             if not supporting or conflicting:
                 raise OwnedFault("unresolved_continuity", "Graph revision threatens an actual event precondition", event=identity,
                     requirement=requirement, support=supporting, contradictions=conflicting)
@@ -241,14 +297,16 @@ def revise_graph(memory, plan, *, protected, budget):
         effects = {}
         for index, effect in enumerate(event["effects"]):
             budget.charge(work=len(assertions) + 1)
+            if effect.get("polarity","positive") not in ("positive","negative"):
+                raise OwnedFault("invalid_effect","An exact causal effect needs valid polarity",event=identity)
             if effect["entity"] not in entities:
                 raise OwnedFault("unavailable_referent", "Narrative effect has no actual subject", event=identity)
             slot = effect["entity"], effect["property"]
-            if slot in effects and canonical(effects[slot]) != canonical(effect["value"]):
+            if any(claim_opposes(prior,effect) for prior in effects.get(slot,())):
                 raise OwnedFault("conflicting_effect", "One event assigns incompatible simultaneous values", event=identity, slot=slot)
-            effects[slot] = effect["value"]
+            effects.setdefault(slot,[]).append(effect)
             for key, fact in list(assertions.items()):
-                if (fact["entity"], fact["property"]) != slot or canonical(fact["value"]) == canonical(effect["value"]):
+                if (fact["entity"], fact["property"]) != slot or not claim_opposes(fact,effect):
                     continue
                 if time_value(fact.get("start", 0)) > instant or fact.get("end") is not None and time_value(fact["end"]) <= instant:
                     continue
@@ -259,11 +317,19 @@ def revise_graph(memory, plan, *, protected, budget):
                 assertions[key] = {**fact, "priorEnd": fact.get("end"), "end": event["time"], "endSource": identity}
             key = effect["id"]
             emitted = {**deepcopy(effect), "status": "inferred", "source": identity, "start": event["time"], "end": None, "authority": LOCAL_AUTHORITY}
+            if "viewpoints" in event:
+                emitted["viewpoints"] = deepcopy(event["viewpoints"])
             assertions[key] = emitted
         complete.add(identity)
         pending.remove(identity)
         trace.append({"event": identity, "causes": list(event["causes"]), "supports": supports, "effects": deepcopy(event["effects"])})
     candidate["assertions"] = assertions
+    for step in trace:
+        event = events[step["event"]]
+        windows = [continuous_support(event,requirement,assertions,budget) for requirement in event["preconditions"]
+                   if requirement.get("holds","at-start") == "through-end" and time_value(event["duration"]) > 0]
+        step["windows"] = windows
+        step["supports"].extend(windows)
     temporal = temporal_closure(events, plan.get("temporal", ()), budget)
     for key in protected:
         if key not in assertions or canonical(assertions[key]) != canonical(old["assertions"][key]):
