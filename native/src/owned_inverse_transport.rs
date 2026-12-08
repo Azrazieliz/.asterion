@@ -47,7 +47,7 @@ impl Evaluation{
         "maximumMonteCarloVarianceRatio":self.monte_carlo,"measurements":self.measurements,"excludedMeasurements":self.excluded,"views":self.views,"perView":self.per_view})}
 }
 #[derive(Serialize,Deserialize)]
-struct Pending{values:Vec<f64>,view:usize,evaluation:Evaluation,transport:Option<Value>}
+struct Pending{values:Vec<f64>,view:usize,window:usize,current_view:observation::ViewEvaluation,evaluation:Evaluation,transport:Option<Value>}
 #[derive(Serialize,Deserialize)]
 struct Fitted{values:Vec<f64>,fit:Evaluation,held_out:Option<Evaluation>,termination:String,rounds:usize,evaluations:usize,step:f64}
 #[derive(Serialize,Deserialize)]
@@ -72,17 +72,23 @@ fn initial_state(binding:String,hypotheses:&[Value],p:&Policy)->Result<State>{
     Ok(State{schema:"asterion.inverse-transport-state/1".into(),binding,branch:0,phase:"fit".into(),values:parameters::initial(&hypotheses[0])?,best:None,
         round:0,direction:0,step:p.initial_step,improved:false,evaluations:0,pending:None,fitted:vec![]})
 }
-fn validate_state(state:&State,scope:&str,hypotheses:&[Value],p:&Policy)->Result<()>{
+fn validate_state(state:&State,scope:&str,hypotheses:&[Value],observations:&[Value],p:&Policy)->Result<()>{
     if state.schema!="asterion.inverse-transport-state/1"||state.binding!=scope||state.branch>hypotheses.len()
         ||!matches!(state.phase.as_str(),"fit"|"held-out"|"complete")||state.round>p.maximum_rounds
         ||state.evaluations>p.maximum_evaluations||state.direction>p.maximum_directions.checked_add(p.maximum_parameters.checked_mul(2).ok_or("E_LIMIT: polling directions")?).ok_or("E_LIMIT: polling directions")?
         ||!state.step.is_finite()||state.step<=0.||state.step>p.initial_step||state.fitted.len()>hypotheses.len()
-        ||state.best.as_ref().is_some_and(|e|!e.valid())||state.pending.as_ref().is_some_and(|e|!e.evaluation.valid())
+        ||state.best.as_ref().is_some_and(|e|!e.valid())||state.pending.as_ref().is_some_and(|e|!e.evaluation.valid()||!e.current_view.valid())
         ||state.fitted.iter().any(|e|!e.fit.valid()||e.held_out.as_ref().is_some_and(|v|!v.valid())){
         return Err("E_STALE: inverse state is outside its exact original inputs and owned policy".into());}
     let expected=match state.phase.as_str(){"fit"=>state.branch,"held-out"=>hypotheses.len(),_=>hypotheses.len()};
     if state.fitted.len()!=expected||state.phase=="complete"&&state.branch!=hypotheses.len()
         ||state.phase!="complete"&&state.branch>=hypotheses.len(){return Err("E_INCONSISTENT: inverse branch continuation".into());}
+    if let Some(pending)=&state.pending{
+        if pending.view>observations.len()||pending.window!=pending.current_view.window_count()||
+            pending.view==observations.len()&&(pending.window!=0||pending.transport.is_some())||
+            pending.view<observations.len()&&pending.window>=observation::windows(&observations[pending.view])?.len(){
+            return Err("E_INCONSISTENT: authenticated inverse original sensor window cursor".into());}
+    }
     for(i,result)in state.fitted.iter().enumerate(){parameters::check_values(&hypotheses[i],&result.values)?;}
     if state.branch<hypotheses.len(){parameters::check_values(&hypotheses[state.branch],&state.values)?;
         if let Some(pending)=&state.pending{parameters::check_values(&hypotheses[state.branch],&pending.values)?;}}
@@ -115,11 +121,14 @@ fn start_poll(state:&mut State,hypothesis:&Value,p:&Policy,b:&mut Budget,c:&Atom
     }
     if candidate==state.values||!parameters::feasible(hypothesis,&candidate,b,c)?{return Ok(None);}Ok(Some(candidate))
 }
-fn transport(program:&Value,physical:&Value,observation:&Value,view:usize,seed:&Value,checkpoint:&Option<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let shape=observation["pixels"]["shape"].as_array().ok_or("E_TYPE: original observation extent")?;
-    let mut inputs=json!({"scene":physical["scene"],"camera":physical["cameras"][view],"extent":[shape[3],shape[2]],"seed":stream(seed,observation["sourceSha256"].as_str().ok_or("E_TYPE: exact original digest")?,observation["partition"]=="held-out")?});
+fn transport(program:&Value,physical:&Value,observation:&Value,window:&Value,view:usize,seed:&Value,checkpoint:&Option<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let rect=observation::rectangle(observation,window)?;
+    let mut inputs=json!({"scene":physical["scene"],"camera":physical["cameras"][view],"extent":[rect.w,rect.h],"seed":stream(seed,observation["sourceSha256"].as_str().ok_or("E_TYPE: exact original digest")?,observation["partition"]=="held-out")?});
     let transport=&program["transport"];let role=transport["checkpointInput"].as_str().ok_or("E_TYPE: inverse render checkpoint role")?;
     inputs[role]=checkpoint.clone().unwrap_or(Value::Null);
+    if let Some(role)=transport["rasterWindowInput"].as_str(){
+        inputs[role]=json!({"origin":[rect.x,rect.y],"fullExtent":observation::full_extent(observation)?});
+    }else if observation.get("windows").is_some(){return Err("E_CAPABILITY: actual full-sensor window transport required".into());}
     let memory=value_extent(&inputs,b,c)?;b.reserve(memory)?;let mut child=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
     let result=crate::owned_transport::execute(transport,&inputs,&mut child,c);
     let work=b.charge(child.work,c);b.peak_bytes=b.peak_bytes.max(b.live_bytes.saturating_add(child.peak_bytes));b.release(memory);work?;
@@ -151,11 +160,14 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
     for hypothesis in hypotheses{parameters::admit(hypothesis,observations.len(),protected,program,&policy,b,c)?;}
     let scope=binding(program,inputs,b,c)?;
     let state_memory=if inputs["state"].is_null(){value_extent(&inputs["hypotheses"],b,c)?}else{value_extent(&inputs["state"],b,c)?};
-    let largest_pixels=observations.iter().map(|view|view["pixels"]["values"].as_array().map(|v|v.len()/3).unwrap_or(0)).max().unwrap_or(0);
+    let mut largest_pixels=0usize;
+    for view in observations{for window in observation::windows(view)?{
+        largest_pixels=largest_pixels.max(window["pixels"]["values"].as_array().ok_or("E_TYPE: actual inverse window samples")?.len()/3);
+    }}
     let state_scratch=(largest_pixels as u64).checked_mul(4096).and_then(|n|n.checked_add(state_memory.checked_mul(4)?)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: inverse continuation memory")?;
     b.reserve(state_scratch)?;
     let mut state=if inputs["state"].is_null(){initial_state(scope.clone(),hypotheses,&policy)?}else{serde_json::from_value::<State>(inputs["state"].clone())?};
-    validate_state(&state,&scope,hypotheses,&policy)?;
+    validate_state(&state,&scope,hypotheses,observations,&policy)?;
     let mut steps=0usize;
     while state.phase!="complete"&&steps<policy.maximum_stage_steps{
         steps+=1;b.charge(1,c)?;
@@ -165,11 +177,14 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
                     let reason=if state.step<policy.minimum_step{"poll-scale-exhausted"}else{"owned-search-budget-exhausted"};done_branch(&mut state,hypotheses,&policy,reason)?;continue;
                 }
                 let Some(values)=start_poll(&mut state,&hypotheses[state.branch],&policy,b,c)?else{continue;};
-                state.pending=Some(Pending{values,view:0,evaluation:Evaluation::default(),transport:None});
-            }else{state.pending=Some(Pending{values:state.fitted[state.branch].values.clone(),view:0,evaluation:Evaluation::default(),transport:None});}
+                state.pending=Some(Pending{values,view:0,window:0,current_view:observation::ViewEvaluation::default(),evaluation:Evaluation::default(),transport:None});
+            }else{state.pending=Some(Pending{values:state.fitted[state.branch].values.clone(),view:0,window:0,current_view:observation::ViewEvaluation::default(),evaluation:Evaluation::default(),transport:None});}
         }
         let held_out=state.phase=="held-out";let pending=state.pending.as_mut().ok_or("E_INVARIANT: inverse pending evaluation")?;
-        while pending.view<observations.len()&&(observations[pending.view]["partition"]=="held-out")!=held_out{pending.view+=1;b.charge(1,c)?;}
+        while pending.view<observations.len()&&(observations[pending.view]["partition"]=="held-out")!=held_out{
+            if pending.window!=0||pending.transport.is_some(){return Err("E_INCONSISTENT: pending inverse window partition".into());}
+            pending.view+=1;b.charge(1,c)?;
+        }
         if pending.view==observations.len(){
             let completed=state.pending.take().ok_or("E_INVARIANT: completed inverse evaluation")?;
             if completed.evaluation.measurements==0{return Err("E_EVIDENCE: inverse partition has no usable calibrated measurements".into());}
@@ -184,13 +199,19 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
             }continue;
         }
         let physical=parameters::materialize(&hypotheses[state.branch],&pending.values,b,c)?;
-        let result=transport(program,&physical,&observations[pending.view],pending.view,&inputs["seed"],&pending.transport,b,c)?;
+        let view=&observations[pending.view];let windows=observation::windows(view)?;
+        let window=windows.get(pending.window).ok_or("E_INCONSISTENT: actual inverse window cursor")?;
+        let result=transport(program,&physical,view,window,pending.view,&inputs["seed"],&pending.transport,b,c)?;
         if result["transport"]["samplingComplete"]==true&&result["transport"]["complete"]!=true{
             return Err("E_UNACCEPTED: inverse observations cannot be fitted with truncated physical paths".into());
         }
         if result["transport"]["complete"]==true{
-            observation::accumulate(program,&observations[pending.view],&result,real(&physical["exposures"][pending.view])?,&policy,&mut pending.evaluation,b,c)?;
-            pending.view+=1;pending.transport=None;
+            observation::accumulate(program,view,window,&result,real(&physical["exposures"][pending.view])?,&policy,&mut pending.evaluation,&mut pending.current_view,b,c)?;
+            pending.window+=1;pending.transport=None;
+            if pending.window==windows.len(){
+                observation::finish_view(program,view,&mut pending.evaluation,std::mem::take(&mut pending.current_view))?;
+                pending.view+=1;pending.window=0;
+            }
         }else{pending.transport=Some(result["checkpoint"].clone());}
         // The returned Value and native scene are invocation-local scratch.
         // The serialized state keeps only sufficient statistics and the one
