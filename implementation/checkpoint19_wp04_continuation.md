@@ -1604,6 +1604,15 @@ continuation. No other branch is merged or changed.
   explicitly to the dependent journals and finish paths. Inner network
   rendering remains separate. Future source fixtures were not executed.
 
+- Representable fixed-axis lifted E04 trajectories now have an actual
+  conventional GLB rotation path. It admits only exact source clocks
+  and affine angular sections with unambiguous short arcs; decoded
+  quaternion data is independently checked in the original plane
+  with a directed whole-interval angular error bound. This applies
+  to glTF Appendix C.4 spherical interpolation, not arbitrary
+  Hermite rotations, other importers or lighting. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

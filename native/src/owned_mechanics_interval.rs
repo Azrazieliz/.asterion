@@ -28,7 +28,7 @@ impl Range{
 }
 fn pi()->Range{Range::interval(f64::from_bits(0x4009_21fb_5444_2d18),f64::from_bits(0x4009_21fb_5444_2d19))}
 fn reciprocal_factorial(n:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{let mut result=Range::exact(1.);for k in 2..=n{b.charge(1,c)?;result=result.div(Range::exact(k as f64));}Ok(result)}
-fn sine_cosine(value:Range,cosine:bool,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+pub(crate) fn sine_cosine(value:Range,cosine:bool,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !value.defined{return Ok(Range::unknown());}
     let half_pi=pi().mul(Range::exact(0.5));let middle=value.low*0.5+value.high*0.5;
     let quotient=libm::round(middle/f64::from_bits(0x3ff9_21fb_5444_2d18));

@@ -17,6 +17,7 @@ fn unsupported(why:&'static str)->Box<dyn std::error::Error>{Box::new(Unavailabl
 
 fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: mechanical GLB index")?)?)}
 #[path="owned_codec_mechanical_normals.rs"]mod normals;
+#[path="owned_codec_mechanical_axis_glb.rs"]mod axis_glb;
 fn row(value:&Value)->Result<&[Value]>{value.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: mechanical GLB array".into())}
 
 fn quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],width:f64)->[[f64;4];4]{
@@ -149,6 +150,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     let extent=u64::try_from(byte_extent(&[bindings.len(),192])?)?;
     b.reserve(extent)?;
     let mut groups=BTreeMap::<(usize,&str),[Option<usize>;4]>::new();
+    let mut lifts=BTreeMap::<usize,(usize,&Value)>::new();
     let mut surfaces=std::collections::BTreeSet::new();
     for (coordinate,bind) in bindings.iter().enumerate(){
         b.charge((joints.len()as u64).checked_mul(16).ok_or("E_LIMIT: mechanical GLB target lookup")?,c)?;
@@ -156,11 +158,20 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
             let id=bind["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: mechanical GLB component identity")?;
             surfaces.insert(id);continue;
         }
+        if bind["kind"]=="joint"&&bind["path"]=="rotation-axis-lift"{
+            let id=bind["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: lifted mechanical GLB joint identity")?;
+            let mut ids=joints.iter().enumerate().filter(|(_,joint)|joint["id"]==id);
+            let (joint,_)=ids.next().ok_or("E_SCOPE: original lifted mechanical GLB joint")?;
+            if ids.next().is_some()||lifts.insert(joint,(coordinate,bind)).is_some(){
+                return Err("E_BINDING: a lifted mechanical GLB joint needs one fixed signed coordinate".into());
+            }
+            continue;
+        }
         let (property,units)=match (bind["kind"].as_str(),bind["path"].as_str()){
             (Some("joint"),Some("translation"))=>("translation","m"),
             (Some("joint"),Some("scale"))=>("scale","unit"),
             (Some("joint"),Some("rotation"))=>("rotation","unit"),
-            (Some("joint"),Some("rotation-log"|"rotation-axis-lift"|"rotation-log-factor"))=>return Err(unsupported("actual native local rotation path must not be replaced by unverified quaternion interpolation")),
+            (Some("joint"),Some("rotation-log"|"rotation-log-factor"))=>return Err(unsupported("actual native local rotation path must not be replaced by unverified quaternion interpolation")),
             _=>return Err(unsupported("world surface binding has no admitted conventional representation in this profile")),
         };
         let axis=index(&bind["axis"])?;
@@ -174,8 +185,17 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         let axes=groups.entry((joint,property)).or_insert([None;4]);
         if axes[axis].replace(coordinate).is_some(){return Err("E_CONFLICT: repeated mechanical GLB joint axis".into());}
     }
-    b.reserve(u64::try_from(byte_extent(&[groups.len(),states.len(),1024])?)?)?;
-    let mut channels=Vec::new();channels.try_reserve_exact(groups.len())?;
+    if lifts.keys().any(|joint|groups.contains_key(&(*joint,"rotation"))){
+        return Err("E_BINDING: actual lifted GLB rotation and raw quaternion have conflicting owners".into());
+    }
+    let channels_count=groups.len().checked_add(lifts.len()).ok_or("E_LIMIT: mechanical GLB retained channels")?;
+    b.reserve(u64::try_from(byte_extent(&[channels_count,states.len(),1024])?)?)?;
+    let mut channels=Vec::new();channels.try_reserve_exact(channels_count)?;
+    for (joint,(coordinate,binding)) in lifts{
+        let source=axis_glb::source(binding,coordinate,&joints[joint],source_times,&times,states,bindings.len(),cubic,b,c)?;
+        let samples=axis_glb::samples(&source,b,c)?;
+        channels.push(json!({"target":{"kind":"joint","id":joints[joint]["id"]},"path":"rotation","interpolation":"LINEAR","samples":samples}));
+    }
     for ((joint,property),axes) in groups{
         let rotation=property=="rotation";
         let width=if rotation{4}else{3};
@@ -285,6 +305,34 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_fixed_axis_glb_reopens_constant_speed_lift_across_the_principal_cut(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mut mesh=json!({"joints":[{"id":"wheel","translation":[0.,0.,0.],
+            "rotationAxisLift":{"schema":"asterion.native-joint-axis-lift/1","axis":2,"maximumAbsRadians":7.}}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "components":[{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],"materials":[],
+            "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                "states":[{"coordinates":[1.5],"velocity":[2.5]},{"coordinates":[4.],"velocity":[2.5]}],
+                "bindings":[{"kind":"joint","id":"wheel","path":"rotation-axis-lift","axis":2,"frame":"local","unit":"rad","maximumAbsRadians":7.}],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]}}});
+        let (bytes,witness)=super::super::glb(&mesh,&mut b,&c).unwrap();
+        let proof=&witness["independentLiftedAxisRotationBounds"][0];
+        assert_eq!(proof["physicalWindingPreservedOnEveryInterval"],true);
+        assert!(proof["maximumContinuousAngularErrorRadians"].as_f64().unwrap()<=8e-6);
+        mesh["timeline"]["coordinatePath"]["states"][1]["velocity"][0]=json!(2.);
+        assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
+        assert!(lower(&mesh,&mut b,&c).is_err());
+        mesh["timeline"]["coordinatePath"]["states"][1]["velocity"][0]=json!(2.5);
+        let alias=json!({"numerator":9007199254740991u64,"denominator":9007199254740990u64});
+        mesh["timeline"]["times"][1]=alias.clone();mesh["timeline"]["duration"]=alias.clone();
+        mesh["timeline"]["coordinatePath"]["segments"][0]["sourceClock"]["end"]=alias;
+        assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
+    }
+
     #[test]
     fn lowering_retains_cubic_derivatives_and_unbound_axes(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<21);
@@ -1060,7 +1108,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
         if animations.next().is_some(){return Err("E_EXPORT: ambiguous mechanical GLB timeline".into());}
-        let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();let mut normal_bounds=Vec::new();
+        let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();let mut normal_bounds=Vec::new();let mut axis_observations=Vec::new();
         for channel in animation.channels(){
             b.charge(32,c)?;
             let target=channel.target();let node=target.node();
@@ -1077,6 +1125,25 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             let mut matching=joints.iter().filter(|joint|joint["id"]==id);
             let joint=matching.next().ok_or("E_EXPORT: decoded channel does not target a retained joint")?;
             if matching.next().is_some(){return Err("E_EXPORT: decoded joint identity is ambiguous".into());}
+            if property=="rotation"{
+                let mut sources=bindings.iter().enumerate().filter(|(_,row)|row["kind"]=="joint"&&row["id"]==id&&row["path"]=="rotation-axis-lift");
+                if let Some((coordinate,binding))=sources.next(){
+                    if sources.next().is_some()||!used.insert(coordinate)||channel.sampler().interpolation()!=Interpolation::Linear
+                        ||bindings.iter().any(|row|row["kind"]=="joint"&&row["id"]==id&&
+                            matches!(row["path"].as_str(),Some("rotation"|"rotation-log"|"rotation-log-factor"))){
+                        return Err("E_EXPORT: conflicting or non-linear decoded lifted mechanical joint".into());
+                    }
+                    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+                    let times=reader.read_inputs().ok_or("E_EXPORT: actual decoded lifted GLB clock")?.collect::<Vec<_>>();
+                    let expected=axis_glb::source(binding,coordinate,joint,keys,&times,states,bindings.len(),cubic,b,c)?;
+                    let received=match reader.read_outputs(){
+                        Some(ReadOutputs::Rotations(values))=>values.into_f32().collect::<Vec<_>>(),
+                        _=>return Err("E_EXPORT: expected a conventional lifted rotation accessor".into()),
+                    };
+                    axis_observations.push(axis_glb::verify(&expected,&received,id,b,c)?);
+                    continue;
+                }
+            }
             let rotation=property=="rotation";
             let width=if rotation{4}else{3};
             let cubic_output=cubic||rotation;
@@ -1175,7 +1242,8 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         Ok(json!({"scope":"decoded morph normals versus independently derived continuous oriented geometry from both retained source and actual decoded positions at corresponding segment phase",
             "method":"outward Bernstein cross/dot bounds; coverage is not a tolerance or lighting verdict",
             "bothGeometryProofsCoveredAllWorldMorphVertexSegments":complete_bound_coverage,
-            "componentBounds":normal_bounds,"activeSceneAndPrimitiveMaterialsObserved":true,"materialRecordObservation":material_observation,
+            "componentBounds":normal_bounds,"independentLiftedAxisRotationBounds":axis_observations,
+            "activeSceneAndPrimitiveMaterialsObserved":true,"materialRecordObservation":material_observation,
             "betweenKeyMaterialOrLightingEquivalence":false}))
     })();
     b.live_bytes=baseline;

@@ -488,11 +488,29 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
         if values.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: cubic animation overflow".into());}return Ok(values);
     }
     if channel.property==Property::Rotation{
-        let a=quaternion(a.try_into().map_err(|_|"E_SHAPE: quaternion sample")?)?;let mut b=quaternion(b.try_into().map_err(|_|"E_SHAPE: quaternion sample")?)?;
-        let mut cosine=(0..4).map(|k|a[k]*b[k]).sum::<f32>();if cosine<0.{b=b.map(|v|-v);cosine=-cosine;}
-        if cosine>0.9995{return Ok(quaternion(std::array::from_fn(|k|a[k]+u*(b[k]-a[k])))?.to_vec());}
-        let angle=cosine.clamp(-1.,1.).acos();let sine=angle.sin();let left=((1.-u)*angle).sin()/sine;let right=(u*angle).sin()/sine;
-        return Ok(quaternion(std::array::from_fn(|k|a[k]*left+b[k]*right))?.to_vec());
+        let unit=|value:&[f32]|->Result<[f64;4]>{
+            let q:[f32;4]=value.try_into().map_err(|_|"E_SHAPE: quaternion sample")?;
+            let q=q.map(f64::from);let length=q.iter().map(|v|v*v).sum::<f64>().sqrt();
+            if !length.is_finite()||length<1e-12{return Err("E_INTEGRITY: degenerate rotation quaternion".into());}
+            Ok(q.map(|v|v/length))
+        };
+        let a=unit(a)?;let mut z=unit(b)?;
+        let mut cosine=(0..4).map(|k|a[k]*z[k]).sum::<f64>();
+        if cosine<0.{z=z.map(|v|-v);cosine=-cosine;}
+        let phase=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
+        // Appendix C.4 shortest-arc spherical interpolation. Use the
+        // actual orthogonal component and atan2 for near parallel keys
+        // instead of substituting normalized linear playback at a coarse cutoff.
+        let tangent: [f64;4]=std::array::from_fn(|k|z[k]-cosine*a[k]);
+        let sine=tangent.iter().map(|v|v*v).sum::<f64>().sqrt();
+        let value=if sine<1e-12{
+            std::array::from_fn(|k|(a[k]+phase*(z[k]-a[k]))as f32)
+        }else{
+            let phase_angle=phase*libm::atan2(sine,cosine);
+            let first=libm::cos(phase_angle);let second=libm::sin(phase_angle)/sine;
+            std::array::from_fn(|k|(a[k]*first+tangent[k]*second)as f32)
+        };
+        return Ok(quaternion(value)?.to_vec());
     }
     Ok((0..components).map(|k|a[k]*(1.-u)+b[k]*u).collect())
 }
