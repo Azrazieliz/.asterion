@@ -791,11 +791,14 @@ impl Machine<'_,'_,'_>{
                 let id=self.eval(&e["mechanism"],scope,depth+1)?;
                 let derivative=self.eval(&e["derivative"],scope,depth+1)?;
                 let contract=self.eval(&e["contract"],scope,depth+1)?;
+                let search=if let Some(search)=e.get("search"){self.eval(search,scope,depth+1)?}else{Value::Null};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: induction shared live memory")?;
-                let result=self.budget.with_memory_cap(available,|budget|mechanism_induction::induce(&evidence,
-                    id.as_str().ok_or("E_TYPE: mechanism discovery identity")?,
-                    derivative.as_str().ok_or("E_TYPE: discovery derivative")?,&contract,budget))?;
+                let id=id.as_str().ok_or("E_TYPE: mechanism discovery identity")?;
+                let derivative=derivative.as_str().ok_or("E_TYPE: discovery derivative")?;
+                let result=self.budget.with_memory_cap(available,|budget|if search.is_null(){
+                    mechanism_induction::induce(&evidence,id,derivative,&contract,budget)
+                }else{mechanism_induction::induce_search(&evidence,id,derivative,&contract,&search,budget)})?;
                 self.memory.reserve(value_bytes(&result,available,0)?)?;result
             }
             "numeric.sum"=>{
