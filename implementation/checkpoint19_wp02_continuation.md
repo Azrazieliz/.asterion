@@ -159,3 +159,7 @@ The connected Android cache path serializes actual transfers and separately boun
 ## ASRC-010: GLB and pose work on interrupted render
 
 Existing GLB cold loads debit actual and admitted syntax/typed construction, codec and geometry work, while frame work retains admitted posing, selected animation sampling and visited fragments. Failed loading or rendering does not enter the cache. No viewing, codec execution or fault fixture was run.
+
+## ASRC-010: GLB rig construction workspace
+
+Rig loading pre-admits jointly live hierarchy, weights, skin palettes and inverse matrices, track metadata and per-accessor clocks/outputs against already retained scene state. Denied later stages retain earlier admitted work. The exact-six-sample and denied-output fixture source was authored only.

@@ -423,9 +423,22 @@ impl Asset{
         description["mediaDecodeWork"]=json!(image_work);description["documentInspectionWork"]=json!(inspection_work);
         description["preparationWork"]=json!(inspection_work.checked_add(image_work).and_then(|n|n.checked_add(geometry_work)).ok_or("E_LIMIT: GLB preparation work")?);
         description["textures"]=json!(images.iter().map(|i|json!({"width":i.linear[0].width,"height":i.linear[0].height,"mipLevels":i.linear.len()})).collect::<Vec<_>>());
-        let rig=if native_dynamic{Some(Arc::new(dynamic::Rig::load(doc,blob,budget,budget.decoded_bytes.saturating_sub(geometry_bytes+image_bytes),c)?))}else{None};
-        if let Some(rig)=&rig{description["animation"]=rig.describe();description["renderer"]=json!("native-gltf/2");}
-        Ok(Self{description,instances,materials,images,bounds,bindings:json!(bindings),rig})
+        let own_preparation=inspection_work.checked_add(image_work).and_then(|n|n.checked_add(geometry_work)).ok_or("E_LIMIT: GLB preparation work")?;
+        drop(cache);drop(nodes);
+        let mut asset=Self{description,instances,materials,images,bounds,bindings:json!(bindings),rig:None};
+        drop(bindings);
+        if native_dynamic{
+            let mut rig_budget=budget.clone();
+            rig_budget.fragment_work=rig_budget.fragment_work.checked_sub(image_work).and_then(|n|n.checked_sub(geometry_work))
+                .ok_or("E_RESOURCE_EXHAUSTED: GLB rig after image and geometry work")?;
+            let before=observed.get();
+            let mut retained=RetainedScene(0);retained.asset(&asset)?;
+            let limit=budget.decoded_bytes.checked_sub(usize::try_from(retained.0)?).ok_or("E_LIMIT: GLB scene and retained rig memory")?;
+            let rig=Arc::new(dynamic::Rig::load(doc,blob,&rig_budget,limit,c,observed)?);
+            asset.description["preparationWork"]=json!(own_preparation.checked_add(observed.get().checked_sub(before).ok_or("E_INVARIANT: GLB rig observation")?).ok_or("E_LIMIT: GLB preparation work")?);
+            asset.description["animation"]=rig.describe();asset.description["renderer"]=json!("native-gltf/2");asset.rig=Some(rig);
+        }
+        Ok(asset)
     }
 }
 

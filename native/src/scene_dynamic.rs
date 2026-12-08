@@ -277,46 +277,103 @@ impl Rig{
         let animations=if let Some(timeline)=value.get("timeline"){vec![native_timeline(timeline,parts,instances,&names,start,&nodes,&mut bytes,limit,c)?]}else{Vec::new()};
         Ok(Some(Self{nodes,order,skins,animations,bytes}))
     }
-    pub fn load(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Self>{
-        if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: rig nodes".into());}
-        let mut nodes=Vec::new();let mut bytes=0usize;
+    pub fn load(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,limit:usize,c:&AtomicBool,observed:&Cell<u64>)->Result<Self>{
+        fn exact<T>(input:impl IntoIterator<Item=T>,count:usize,c:&AtomicBool)->Result<Vec<T>>{
+            let mut values=Vec::new();values.try_reserve_exact(count)?;
+            for(index,value)in input.into_iter().enumerate(){
+                if index%4096==0{check(c)?;}if index>=count{return Err("E_INTEGRITY: typed rig accessor overrun".into());}
+                values.push(value);
+            }
+            if values.len()!=count{return Err("E_INTEGRITY: typed rig accessor underrun".into());}Ok(values)
+        }
+        let base=observed.get();let mut work=0u64;let mut bytes=std::mem::size_of::<Self>()+64;
+        let admit=|retained:usize,temporary:usize,units:u64,bytes:&mut usize,work:&mut u64|->Result<()>{
+            check(c)?;
+            let next=bytes.checked_add(retained).and_then(|n|n.checked_add(if retained==0{0}else{64})).ok_or("E_LIMIT: retained GLB rig extent")?;
+            if next.checked_add(temporary).is_none_or(|peak|peak>limit){return Err("E_RESOURCE_EXHAUSTED: simultaneous GLB rig and scratch memory".into());}
+            let spent=work.checked_add(units).filter(|n|*n<=budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: GLB rig construction work")?;
+            observed.set(base.checked_add(spent).ok_or("E_LIMIT: observed GLB rig work")?);
+            *bytes=next;*work=spent;Ok(())
+        };
+        let accessor_work=|accessor:gltf::accessor::Accessor<'_>|->Result<u64>{
+            (accessor.count()as u64).checked_mul(accessor.size()as u64).and_then(|n|n.checked_mul(16))
+                .and_then(|n|n.checked_add((accessor.sparse().map_or(0,|s|s.count()) as u64).checked_mul(64)?))
+                .and_then(|n|n.checked_add(128)).ok_or_else(||"E_LIMIT: GLB typed accessor work".into())
+        };
+        let node_count=doc.nodes().count();
+        if node_count>budget.nodes{return Err("E_LIMIT: rig nodes".into());}
+        admit(node_count.checked_mul(std::mem::size_of::<Node>()).ok_or("E_LIMIT: GLB rig node slots")?,0,128,&mut bytes,&mut work)?;
+        let mut nodes=Vec::new();nodes.try_reserve_exact(node_count)?;
         for node in doc.nodes(){
-            check(c)?;let transform=node.transform();let (translation,rotation,scale)=transform.clone().decomposed();
+            let morph_count=node.mesh().and_then(|m|m.primitives().next()).map_or(0,|p|p.morph_targets().len());
+            let declared=node.weights().or_else(||node.mesh().and_then(|m|m.weights()));
+            if declared.is_some_and(|weights|weights.len()!=morph_count){return Err("E_INTEGRITY: native morph weights".into());}
+            let weights_bytes=morph_count.checked_mul(4).ok_or("E_LIMIT: rig morph weights memory")?;
+            admit(weights_bytes,0,512u64.checked_add((morph_count as u64).checked_mul(16).ok_or("E_LIMIT: rig morph weight work")?)
+                .ok_or("E_LIMIT: rig node work")?,&mut bytes,&mut work)?;
+            let transform=node.transform();let (translation,rotation,scale)=transform.clone().decomposed();
             let matrix=match transform{gltf::scene::Transform::Matrix{matrix}=>Some(matrix),_=>None};
             if translation.iter().chain(rotation.iter()).chain(scale.iter()).any(|n|!n.is_finite())||matrix.as_ref().is_some_and(|m|m.iter().flatten().any(|n|!n.is_finite())){
                 return Err("E_INTEGRITY: native rig node transform".into());
             }
-            let morph_count=node.mesh().and_then(|m|m.primitives().next()).map_or(0,|p|p.morph_targets().len());
-            let weights=node.weights().or_else(||node.mesh().and_then(|m|m.weights())).map(<[f32]>::to_vec).unwrap_or_else(||vec![0.;morph_count]);
-            if weights.len()!=morph_count||weights.iter().any(|n|!n.is_finite()){return Err("E_INTEGRITY: native morph weights".into());}
+            let weights=if let Some(values)=declared{if values.iter().any(|n|!n.is_finite()){return Err("E_INTEGRITY: native morph weights".into());}
+                exact(values.iter().copied(),morph_count,c)?}else{exact(std::iter::repeat_n(0.,morph_count),morph_count,c)?};
             nodes.push(Node{matrix,translation,rotation,scale,weights,skin:node.skin().map(|s|s.index()),parent:None});
-            bytes=bytes.checked_add(160+morph_count*4).filter(|n|*n<=limit).ok_or("E_LIMIT: rig memory")?;
         }
-        for node in doc.nodes(){for child in node.children(){
-            let entry=nodes.get_mut(child.index()).ok_or("E_INTEGRITY: rig child")?;
-            if entry.parent.replace(node.index()).is_some(){return Err("E_INTEGRITY: multiply parented rig node".into());}
-        }}
-        let mut order=Vec::with_capacity(nodes.len());let mut pending=BTreeSet::new();
-        for (i,node) in nodes.iter().enumerate(){if node.parent.is_none(){pending.insert(i);}}
-        let mut children=vec![Vec::new();nodes.len()];for(i,node)in nodes.iter().enumerate(){if let Some(p)=node.parent{children[p].push(i);}}
-        while let Some(node)=pending.pop_first(){order.push(node);for child in &children[node]{pending.insert(*child);}}
-        if order.len()!=nodes.len(){return Err("E_INTEGRITY: cyclic rig hierarchy".into());}
-        let mut skins=Vec::new();
+        let order={
+            let scratch=node_count.checked_mul(192).ok_or("E_LIMIT: rig hierarchy scratch")?;
+            admit(node_count.checked_mul(std::mem::size_of::<usize>()).ok_or("E_LIMIT: rig node order")?,scratch,
+                (node_count as u64).checked_mul(512).ok_or("E_LIMIT: rig hierarchy work")?,&mut bytes,&mut work)?;
+            for node in doc.nodes(){for child in node.children(){
+                check(c)?;let entry=nodes.get_mut(child.index()).ok_or("E_INTEGRITY: rig child")?;
+                if entry.parent.replace(node.index()).is_some(){return Err("E_INTEGRITY: multiply parented rig node".into());}
+            }}
+            let mut order=Vec::new();order.try_reserve_exact(node_count)?;
+            let mut pending=BTreeSet::new();
+            for(i,node)in nodes.iter().enumerate(){if node.parent.is_none(){pending.insert(i);}}
+            let mut children=vec![Vec::new();node_count];for(i,node)in nodes.iter().enumerate(){if let Some(p)=node.parent{children[p].push(i);}}
+            while let Some(node)=pending.pop_first(){check(c)?;order.push(node);for child in &children[node]{pending.insert(*child);}}
+            if order.len()!=node_count{return Err("E_INTEGRITY: cyclic rig hierarchy".into());}order
+        };
+        let skin_count=doc.skins().count();
+        admit(skin_count.checked_mul(std::mem::size_of::<Skin>()).ok_or("E_LIMIT: GLB skin slots")?,0,0,&mut bytes,&mut work)?;
+        let mut skins=Vec::new();skins.try_reserve_exact(skin_count)?;
         for skin in doc.skins(){
-            check(c)?;let joints=skin.joints().map(|n|n.index()).collect::<Vec<_>>();
-            if joints.is_empty()||joints.len()>budget.nodes||joints.iter().copied().collect::<BTreeSet<_>>().len()!=joints.len(){return Err("E_LIMIT: rig joint set".into());}
-            bytes=bytes.checked_add(joints.len()*72).filter(|n|*n<=limit).ok_or("E_LIMIT: inverse bind matrices")?;
-            let inverse=skin.reader(|buffer|if buffer.index()==0{Some(blob)}else{None}).read_inverse_bind_matrices().map(|i|i.collect::<Vec<_>>()).unwrap_or_else(||vec![IDENTITY;joints.len()]);
-            if inverse.len()!=joints.len()||inverse.iter().flatten().flatten().any(|n|!n.is_finite()){return Err("E_INTEGRITY: inverse bind matrix extent or value".into());}
+            let joint_count=skin.joints().count();
+            if joint_count==0||joint_count>budget.nodes{return Err("E_LIMIT: rig joint set".into());}
+            let joint_bytes=joint_count.checked_mul(std::mem::size_of::<usize>()).ok_or("E_LIMIT: joint index memory")?;
+            admit(joint_bytes,joint_count.checked_mul(96).ok_or("E_LIMIT: joint uniqueness scratch")?,
+                (joint_count as u64).checked_mul(128).ok_or("E_LIMIT: joint index work")?,&mut bytes,&mut work)?;
+            let joints=exact(skin.joints().map(|node|node.index()),joint_count,c)?;
+            if joints.iter().copied().collect::<BTreeSet<_>>().len()!=joint_count{return Err("E_INTEGRITY: duplicate rig joints".into());}
+            let inverse_bytes=joint_count.checked_mul(std::mem::size_of::<M4>()).ok_or("E_LIMIT: inverse bind matrices")?;
+            let inverse=if let Some(accessor)=skin.inverse_bind_matrices(){
+                if accessor.count()!=joint_count||accessor.size()!=std::mem::size_of::<M4>(){return Err("E_INTEGRITY: inverse bind matrix accessor extent".into());}
+                admit(inverse_bytes,0,accessor_work(accessor)?,&mut bytes,&mut work)?;
+                let reader=skin.reader(|buffer|if buffer.index()==0{Some(blob)}else{None});
+                exact(reader.read_inverse_bind_matrices().ok_or("E_INTEGRITY: inverse bind matrix accessor unavailable")?,joint_count,c)?
+            }else{
+                admit(inverse_bytes,0,(joint_count as u64).checked_mul(16).ok_or("E_LIMIT: implicit bind work")?,&mut bytes,&mut work)?;
+                exact(std::iter::repeat_n(IDENTITY,joint_count),joint_count,c)?
+            };
+            if inverse.iter().flatten().flatten().any(|n|!n.is_finite()){return Err("E_INTEGRITY: inverse bind matrix value".into());}
             skins.push(Skin{joints,inverse});
         }
-        if doc.animations().len()>1024{return Err("E_LIMIT: animation clips".into());}
-        let mut animations=Vec::new();
+        let animation_count=doc.animations().len();
+        if animation_count>1024{return Err("E_LIMIT: animation clips".into());}
+        admit(animation_count.checked_mul(std::mem::size_of::<Animation>()).ok_or("E_LIMIT: GLB animation slots")?,0,0,&mut bytes,&mut work)?;
+        let mut animations=Vec::new();animations.try_reserve_exact(animation_count)?;
         for animation in doc.animations(){
-            let mut channels=Vec::new();let mut start=f64::INFINITY;let mut end=0f64;let mut bindings=BTreeSet::new();
+            let channel_count=animation.channels().count();
+            if channel_count==0||channel_count>65536{return Err("E_LIMIT: animation channel count".into());}
+            let name=animation.name().unwrap_or("Animation");
+            let temporary=channel_count.checked_mul(96).ok_or("E_LIMIT: rig channel uniqueness scratch")?;
+            admit(channel_count.checked_mul(std::mem::size_of::<Channel>()).and_then(|n|n.checked_add(name.len())).ok_or("E_LIMIT: retained animation metadata")?,
+                temporary,(channel_count as u64).checked_mul(128).ok_or("E_LIMIT: rig channel metadata work")?,&mut bytes,&mut work)?;
+            let mut channels=Vec::new();channels.try_reserve_exact(channel_count)?;
+            let mut start=f64::INFINITY;let mut end=0f64;let mut bindings=BTreeSet::new();
             for channel in animation.channels(){
-                check(c)?;if channels.len()>=65536{return Err("E_LIMIT: animation channel count".into());}
-                let target=channel.target();let node=target.node().index();let property=match target.property(){
+                check(c)?;let target=channel.target();let node=target.node().index();let property=match target.property(){
                     gltf::animation::Property::Translation=>Property::Translation,gltf::animation::Property::Rotation=>Property::Rotation,
                     gltf::animation::Property::Scale=>Property::Scale,gltf::animation::Property::MorphTargetWeights=>Property::Weights,
                 };
@@ -326,27 +383,30 @@ impl Rig{
                     gltf::animation::Interpolation::Linear=>Interpolation::Linear,gltf::animation::Interpolation::CubicSpline=>Interpolation::Cubic};
                 let components=match property{Property::Rotation=>4,Property::Weights=>nodes[node].weights.len(),_=>3};
                 if components==0||components>256{return Err("E_INTEGRITY: animation component count".into());}
-                let count=channel.sampler().input().count();let multiplicity=if interpolation==Interpolation::Cubic{3}else{1};
-                let scalars=count.checked_mul(components).and_then(|n|n.checked_mul(multiplicity)).ok_or("E_LIMIT: animation sampler extent")?;
-                bytes=bytes.checked_add(count.checked_mul(8).and_then(|n|n.checked_add(scalars.checked_mul(4)?)).ok_or("E_LIMIT: animation bytes")?).filter(|n|*n<=limit).ok_or("E_LIMIT: animation bytes")?;
+                let input=channel.sampler().input();let count=input.count();
                 if count==0||count>10_000_000{return Err("E_LIMIT: animation timestamps".into());}
+                let multiplicity=if interpolation==Interpolation::Cubic{3}else{1};
+                let scalars=count.checked_mul(components).and_then(|n|n.checked_mul(multiplicity)).ok_or("E_LIMIT: animation sampler extent")?;
+                let output=channel.sampler().output();let scalar_width=if property==Property::Weights{1}else{components};
+                if output.count().checked_mul(scalar_width)!=Some(scalars){return Err("E_INTEGRITY: animation output accessor extent".into());}
                 let reader=channel.reader(|buffer|if buffer.index()==0{Some(blob)}else{None});
-                let times=reader.read_inputs().ok_or("E_INTEGRITY: animation time sampler")?.map(f64::from).collect::<Vec<_>>();
-                if times.len()!=count||times.iter().any(|t|!t.is_finite()||*t<0.)||times.windows(2).any(|w|w[0]>=w[1]){return Err("E_INTEGRITY: strictly ordered animation time".into());}
+                admit(count.checked_mul(8).ok_or("E_LIMIT: animation clock memory")?,temporary,accessor_work(input)?,&mut bytes,&mut work)?;
+                let times=exact(reader.read_inputs().ok_or("E_INTEGRITY: animation time sampler")?.map(f64::from),count,c)?;
+                if times.iter().any(|t|!t.is_finite()||*t<0.)||times.windows(2).any(|w|w[0]>=w[1]){return Err("E_INTEGRITY: strictly ordered animation time".into());}
+                admit(scalars.checked_mul(4).ok_or("E_LIMIT: animation samples memory")?,temporary,accessor_work(output)?,&mut bytes,&mut work)?;
                 let values=match reader.read_outputs().ok_or("E_INTEGRITY: animation output sampler")?{
-                    gltf::animation::util::ReadOutputs::Translations(v) if property==Property::Translation=>v.flatten().collect::<Vec<_>>(),
-                    gltf::animation::util::ReadOutputs::Scales(v) if property==Property::Scale=>v.flatten().collect::<Vec<_>>(),
-                    gltf::animation::util::ReadOutputs::Rotations(v) if property==Property::Rotation=>v.into_f32().flatten().collect::<Vec<_>>(),
-                    gltf::animation::util::ReadOutputs::MorphTargetWeights(v) if property==Property::Weights=>v.into_f32().collect::<Vec<_>>(),
+                    gltf::animation::util::ReadOutputs::Translations(v) if property==Property::Translation=>exact(v.flatten(),scalars,c)?,
+                    gltf::animation::util::ReadOutputs::Scales(v) if property==Property::Scale=>exact(v.flatten(),scalars,c)?,
+                    gltf::animation::util::ReadOutputs::Rotations(v) if property==Property::Rotation=>exact(v.into_f32().flatten(),scalars,c)?,
+                    gltf::animation::util::ReadOutputs::MorphTargetWeights(v) if property==Property::Weights=>exact(v.into_f32(),scalars,c)?,
                     _=>return Err("E_INTEGRITY: animation output type".into()),
                 };
-                if values.len()!=scalars||values.iter().any(|v|!v.is_finite()){return Err("E_INTEGRITY: animation sample extent or value".into());}
+                if values.iter().any(|v|!v.is_finite()){return Err("E_INTEGRITY: animation sample value".into());}
                 start=start.min(times[0]);end=end.max(times[count-1]);channels.push(Channel{node,property,interpolation,times,values,components});
             }
-            if channels.is_empty(){return Err("E_INTEGRITY: empty native animation".into());}
-            animations.push(Animation{name:animation.name().unwrap_or("Animation").into(),channels,surfaces:Vec::new(),coordinate:None,start,end,clock:None});
+            animations.push(Animation{name:name.into(),channels,surfaces:Vec::new(),coordinate:None,start,end,clock:None});
         }
-        Ok(Self{nodes,order,skins,animations,bytes})
+        check(c)?;Ok(Self{nodes,order,skins,animations,bytes})
     }
     pub fn describe(&self)->Value{json!({"nodes":self.nodes.len(),"skins":self.skins.len(),"decodedBytes":self.bytes,
         "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"mechanicalCoordinatePath":a.coordinate.is_some(),"clock":a.clock})).collect::<Vec<_>>(),
@@ -519,4 +579,33 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     // Keep the inspection camera in the original coordinate frame. Recentring
     // on every evaluated bound would make a translated subject appear still.
     result.description["decodedLiveBytes"]=json!(bytes);result.description["evaluatedBounds"]=json!(bounds);result.description["evaluatedTime"]=json!(view.time);result.description["evaluatedAnimation"]=json!(view.animation);Ok(result)
+}
+
+#[cfg(test)]
+mod glb_rig_accounting {
+    use super::*;
+    #[test]
+    fn denied_output_accessor_keeps_the_completed_time_accessor_and_never_promotes_a_rig()->Result<()>{
+        let document=gltf::Gltf::from_slice(br#"{
+            "asset":{"version":"2.0"},"buffers":[{"byteLength":32}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+                         {"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}],
+            "nodes":[{}],"animations":[{"samplers":[{"input":0,"output":1}],
+                                      "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}]
+        }"#)?;
+        let blob=[0f32,1.,0.,0.,0.,1.,0.,0.].into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
+        let mut limits=RenderBudget::default();
+        limits.fragment_work=128+512+512+128+(2*4*16+128);
+        let observed=Cell::new(23);let stop=AtomicBool::new(false);
+        let outcome=Rig::load(&document.document,&blob,&limits,1<<20,&stop,&observed);
+        assert!(outcome.err().ok_or("denied output sampler promoted a rig")?.to_string().contains("GLB rig construction work"));
+        assert_eq!(observed.get(),23+limits.fragment_work);
+        limits.fragment_work+=2*12*16+128;
+        let observed=Cell::new(23);
+        let rig=Rig::load(&document.document,&blob,&limits,1<<20,&stop,&observed)?;
+        assert_eq!(rig.animations[0].channels[0].values.len(),6);
+        assert_eq!(observed.get(),23+limits.fragment_work);
+        Ok(())
+    }
 }
