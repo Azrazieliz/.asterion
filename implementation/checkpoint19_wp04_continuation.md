@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:32 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `ae62ce9837204bf803472e481e1e4f266ee3dd3f`.
+this update: `d5ffa9367c5242cb166085e8f257f0eb9790dc29`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3185,3 +3185,18 @@ remain distinct; there is no finished 1600 × 2400 performance claim.
 Future source covers native disocclusion, the exact digest, and detected
 protected-content conflict. The portable short/algebra path remains the
 reference for those existing smaller operations.
+
+### Multi-joint K01 metric binding from original alternate poses
+
+The existing independent retained Character body/rig route now fits
+authorized three- and four-joint palettes rather than only one or two
+influences. The actual metric fit observations define the affine
+unity-constrained system. A separately directed conditioning and
+metrology bound certifies the identifiable solution region, including
+each joint weight, with no held-out data in the solve. The unchanged
+independent held-out pose measurements, collision and native rig gates
+still control admission. Rank-deficient, inconsistent and unobserved
+vertices are not filled. Future source separates four exact influence
+coefficients, withholding a contradictory pose and nearly dependent
+support. This is acquired skinning within an authorized retained rig,
+not autonomous anatomy, arbitrary deformation or runtime qualification.

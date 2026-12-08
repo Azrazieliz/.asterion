@@ -8,6 +8,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 type Matrix=[[f64;4];4];
+#[path="owned_character_body_rig_multi.rs"]mod multi;
 
 pub(super) fn digest(domain:&str,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.with_live_scope(|b|{
@@ -80,14 +81,18 @@ struct Observation{point:Point,error:f64}
 type Samples=Vec<Option<Observation>>;
 struct Pose<'a>{scope:&'a Value,bank:&'a[Matrix],samples:&'a[Option<Observation>],heldout:bool}
 struct Acquired{
-    ids:[usize;2],weights:[f64;2],count:usize,weight_enclosure:[f64;2],
+    ids:[usize;4],weights:[f64;4],count:usize,weight_enclosure:[f64;2],per_joint_enclosure:[[f64;2];4],
     max_fit:f64,max_check:f64,
 }
 impl Acquired{
     fn deformed(&self,p:Point,bank:&[Matrix])->Point{
         let a=transform(&bank[self.ids[0]],p);if self.count==1{return a;}
-        let z=transform(&bank[self.ids[1]],p);
-        std::array::from_fn(|k|self.weights[0]*a[k]+self.weights[1]*z[k])
+        let mut result=a.map(|x|x*self.weights[0]);
+        for i in 1..self.count{
+            let z=transform(&bank[self.ids[i]],p);
+            for k in 0..3{result[k]+=self.weights[i]*z[k];}
+        }
+        result
     }
 }
 fn arithmetic_allowance(coordinates:Point,a:&Matrix,z:&Matrix,actual:Point)->f64{
@@ -102,14 +107,20 @@ fn outward(x:f64,up:bool)->f64{
 }
 fn fit_vertex(p:Point,id:usize,support:&Value,poses:&[Pose<'_>],s:&Settings,maximum_influences:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
     if support.is_null(){return Ok(None);}
-    let declared=support.as_array().filter(|v|(1..=2).contains(&v.len()))
-        .ok_or("E_EVIDENCE: exact authorized one- or two-joint binding support, absent support must remain null")?;
+    let declared=support.as_array().filter(|v|(1..=4).contains(&v.len()))
+        .ok_or("E_EVIDENCE: exact authorized retained joint palette, absent support must remain null")?;
     let count_joints=declared.len();if count_joints>maximum_influences{return Ok(None);}
-    let one=count(&declared[0])?;
-    let two=if count_joints>1{count(&declared[1])?}else{one};
-    if one>=poses[0].bank.len()||two>=poses[0].bank.len()||count_joints==2&&one==two{
-        return Err("E_EVIDENCE: unambiguous supported actual native joint palette".into());
+    let mut palette=[0usize;4];
+    for (i,joint) in declared.iter().enumerate(){
+        b.charge(20,c)?;
+        let joint=count(joint)?;
+        if palette[..i].contains(&joint)||poses.iter().any(|pose|joint>=pose.bank.len()){
+            return Err("E_EVIDENCE: unambiguous actual native joint palette".into());
+        }
+        palette[i]=joint;
     }
+    if count_joints>2{return multi::fit(p,id,&palette[..count_joints],poses,s,b,c);}
+    let one=palette[0];let two=if count_joints>1{palette[1]}else{one};
     let mut lo=0f64;let mut hi=1f64;let mut numerator=0f64;let mut denominator=0f64;let mut excited=0usize;
     for pose in poses.iter().filter(|v|!v.heldout){
         b.charge(96,c)?;
@@ -137,7 +148,8 @@ fn fit_vertex(p:Point,id:usize,support:&Value,poses:&[Pose<'_>],s:&Settings,maxi
         }
         (numerator/denominator).clamp(lo,hi)
     };
-    let mut out=Acquired{ids:[one,two],weights:[1.-w,w],count:count_joints,weight_enclosure:[lo,hi],max_fit:0.,max_check:0.};
+    let mut out=Acquired{ids:[one,two,0,0],weights:[1.-w,w,0.,0.],count:count_joints,weight_enclosure:[lo,hi],
+        per_joint_enclosure:[[outward(1.-hi,false).max(0.),outward(1.-lo,true).min(1.)],[lo,hi],[0.,0.],[0.,0.]],max_fit:0.,max_check:0.};
     for pose in poses{
         b.charge(128,c)?;
         let Some(sample)=pose.samples[id].as_ref()else{return Ok(None);};
@@ -341,13 +353,15 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
         let mut requirements=Vec::new();
         let mut uncertainties=Vec::new();
         for part in &sources{
-            b.reserve(u64::try_from(part.vertices.len())?.checked_mul(672).and_then(|n|n.checked_add(u64::try_from(part.faces.len()).ok()?.checked_mul(288)?))
+            b.reserve(u64::try_from(part.vertices.len())?.checked_mul(1152).and_then(|n|n.checked_add(u64::try_from(part.faces.len()).ok()?.checked_mul(288)?))
                 .ok_or("E_LIMIT: retained measured body skin incidence and numerical support")?)?;
             let ids=part.binding.iter().map(|row|&row.ids[..row.count]).collect::<Vec<_>>();
             let weights=part.binding.iter().map(|row|&row.weights[..row.count]).collect::<Vec<_>>();
             output_parts.push(json!({"id":part.label,"vertices":part.vertices,"triangles":part.faces,"joint_indices":ids,"weights":weights}));
             requirements.push(json!({"component":part.label,"mode":"articulated"}));
-            uncertainties.push(json!({"component":part.label,"fittedWeightIntervals":part.binding.iter().map(|row|row.weight_enclosure).collect::<Vec<_>>()}));
+            uncertainties.push(json!({"component":part.label,"fittedWeightIntervals":part.binding.iter().map(|row|row.weight_enclosure).collect::<Vec<_>>(),
+                "perJointIntervals":part.binding.iter().map(|row|json!({"jointIndices":&row.ids[..row.count],
+                    "weightBounds":&row.per_joint_enclosure[..row.count]})).collect::<Vec<_>>()}));
         }
         let rigged=json!({"frame":request["frame"],"units":"m","space":"rig-bind-world","matrixConvention":"row-major","materials":[],
             "characterForm":membership["characterForm"],"restPoseSha256":policy["restPoseSha256"],"bindingGeometryDigest":policy["bindingGeometryDigest"],
@@ -371,7 +385,9 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             "characterForm":membership["characterForm"],"frame":request["frame"],"restPoseSha256":policy["restPoseSha256"],
             "bindingGeometryDigest":policy["bindingGeometryDigest"],"actualRigCatalogDigest":policy["rigCatalogDigest"],
             "bodyComponentReceipts":receipts,"actualHeldoutSurfaceObservations":observations,"actualWeightInferenceIntervals":uncertainties,
-            "bindingProfile":"bounded-measured-one-or-two-joint-linear-blend; exact named retained rig, not new anatomy",
+            "bindingProfile":if sources.iter().any(|part|part.binding.iter().any(|row|row.count>2)){
+                "bounded independently conditioned multi-joint blend from measured original fit and withheld pose; exact retained rig"
+            }else{"bounded-measured-one-or-two-joint-linear-blend; exact named retained rig, not new anatomy"},
             "heldoutUsedForFitting":false,"preservedUnboundBody":true,"empiricalRenderOrAnatomicalAcceptance":false,
             "rigAltered":false,"canonicalMutation":false});
         output["nativeRiggedBody"]=rigged;output["ordinaryNativeSkinVerification"]=normal_verification["witness"].clone();Ok(output)
