@@ -467,7 +467,12 @@ impl NativeSession{
                     let (_,checkpoint)=journal.historical_checkpoint(task,None,b)?;
                     if checkpoint.phase=="association"&&checkpoint.native_state["associationRebaseRequired"]==true{
                         self.collection_finish_entry(configuration,journal,task,b)?;
-                        results.push(json!({"identity":item["identity"],"task":task,"status":"association-rebase-required","ownerApprovalRequired":true}));continue;
+                        let restored=if run["status"]=="active"{
+                            self.collection_external_rebase(configuration,journal,run,&json!({"operation":"restoreApprovedAssociation","identity":item["identity"],"task":task}),b)?
+                        }else{json!({"restored":false,"ownerApprovalRequired":true})};
+                        results.push(json!({"identity":item["identity"],"task":task,
+                            "status":if restored["restored"]==true{"association-successor-restored"}else{"association-rebase-required"},
+                            "ownerApprovalRequired":restored["restored"]!=true,"recovery":restored}));continue;
                     }
                 }
                 if q["operation"]=="retry"&&current["task"]["status"]=="paused"{
