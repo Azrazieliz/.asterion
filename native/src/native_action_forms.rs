@@ -399,7 +399,7 @@ impl NativeSession{
         let actual=self.generated.get(construction).ok_or("E_INCOMPLETE: original retained construction")?;
         let retained=&actual["payload"];
         if actual["type"]!=format!("owned:{profile}-construction")||retained["profile"]!=profile||
-            retained["revision"]!=self.source.revision()||retained["ownedOperations"]["edit_localization"].as_str().is_none(){
+            retained["revision"]!=self.source.revision(){
             return Ok(json!({"available":false,"reason":"this-construction-needs-its-own-structural-correction-contract"}));
         }
         let info=self.resource_info_bounded(resource,b)?;
@@ -419,7 +419,31 @@ impl NativeSession{
             b.charge(1,0)?;
             let object=object.as_str().ok_or("E_TYPE: actual production object")?;
             let declaration=self.source.record("objects",object,b)?.ok_or("E_REFERENT: production interface")?;
-            let capability=&declaration["payload"]["localizedCorrection"];
+            let payload=&declaration["payload"];
+            // The high-resolution producer owns sparse runs, source decoding,
+            // source extent admission and independently checked final PNG.
+            // A dense raster mask is neither required nor allowed here.
+            let tiled=payload.pointer("/contextualOperations/nativeEdit").unwrap_or(&Value::Null);
+            if tiled["schema"]=="asterion.image-region-correction/1"&&tiled["input"]=="nativeEdit"&&tiled["sourceRole"]=="source"&&
+                tiled["requiresOriginalExtent"]==true&&tiled["coordinateFrame"]=="EXIF-oriented-original-pixels"&&
+                self.task_runtime.as_ref().is_some_and(|host|host["taskGrant"]==true&&host["executionAuthorized"]==true){
+                for(action,signed)in payload["actions"].as_object().into_iter().flatten(){
+                    if signed["continuationProtocol"]!="asterion.continuation/1"||!signed["taskOperation"].is_string(){continue;}
+                    let binding=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action});
+                    let(_,_,signed,mechanism,_)=self.action_task_binding(&binding,b)?;
+                    let request=mechanism["payload"].get("requestContract").or_else(||signed.get("requestContract")).ok_or("E_INCOMPLETE: actual high-resolution request contract")?;
+                    let contract:operative::contracts::Contract=serde_json::from_value(request.clone())?;
+                    if !contract.effects.is_empty()||!["nativeInputs","nativeEdit","width","height","nativeReferenceMode","instruction","seed"].iter().all(|role|contract.inputs.contains_key(*role))||
+                        signed["inputs"].as_object().is_some_and(|fields|["nativeInputs","nativeEdit","width","height","nativeReferenceMode","nativeProtection","nativeConstruction","instruction","seed"].iter().any(|role|fields.contains_key(*role))){
+                        continue;
+                    }
+                    let source_slot=payload["inputSlots"].as_array().and_then(|slots|slots.iter().find(|slot|slot["id"]=="source"));
+                    if source_slot.and_then(|slot|slot["maxBytes"].as_u64()).is_none_or(|maximum|info["size"].as_u64().is_none_or(|size|size>maximum)){continue;}
+                    choices.push(json!({"object":object,"action":action,"title":payload["title"],"execution":"task","scope":"native-sparse-image-region-correction"}));
+                }
+            }
+            if retained["ownedOperations"]["edit_localization"].as_str().is_none(){continue;}
+            let capability=&payload["localizedCorrection"];
             if capability["protocol"]!="asterion.native-raster-correction/1"||capability["width"].as_u64()!=Some(width)||
                 capability["height"].as_u64()!=Some(height)||capability["sourceRole"]!="source"||capability["protectionRole"]!="nativeProtection"{continue;}
             let action=operative::field(capability,"action")?;
@@ -430,7 +454,7 @@ impl NativeSession{
                 signed["inputs"].as_object().is_some_and(|fields|["nativeInputs","nativeProtection","nativeConstruction","instruction","seed"].iter().any(|role|fields.contains_key(*role))){
                 continue;
             }
-            choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"]}));
+            choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"],"execution":"single","scope":"native-dense-raster-correction"}));
         }
         if q["operation"]=="prepare"{
             let result=json!({"available":!choices.is_empty(),"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),
@@ -447,8 +471,51 @@ impl NativeSession{
         let radius=q["radius"].as_f64().filter(|v|v.is_finite()&&*v>=1.&&*v<=width.max(height)as f64).ok_or("E_RANGE: native correction radius")?;
         let instruction=operative::field(q,"instruction")?.trim();
         if instruction.is_empty(){return Err("E_TYPE: specify the requested precise correction".into());}
-        let count=width.checked_mul(height).ok_or("E_LIMIT: actual protection mask extent")?;
         let retained_input=retained.pointer("/nativeConstruction/nativeConstruction").unwrap_or(&Value::Null);
+        if choice["execution"]=="task"{
+            // The same disk selection is represented as sorted disjoint
+            // half-open scanline runs. Memory scales with its height, not
+            // full image area. All exterior samples remain protected.
+            if width>i64::MAX as u64||height>i64::MAX as u64||width>9_007_199_254_740_991||height>9_007_199_254_740_991{
+                return Err("E_RANGE: native image extent not exactly representable in selection coordinates".into());
+            }
+            let start=((y-radius-0.5).ceil().max(0.0)as u64).min(height);
+            let stop=((y+radius-0.5).floor().max(-1.0)as i64+1).max(0)as u64;
+            let stop=stop.min(height);
+            let rows=stop.saturating_sub(start);
+            let memory=rows.checked_mul(512).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual sparse correction extent")?;
+            if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: selected scanline runs".into());}
+            let _runs=self.reserve_external(memory)?;
+            let mut runs=Vec::new();runs.try_reserve_exact(usize::try_from(rows)?)?;
+            let radius2=radius*radius;
+            for row in start..stop{
+                b.charge(1,0)?;b.check()?;
+                let dy=row as f64+0.5-y;let remainder=radius2-dy*dy;
+                if remainder<0.0{continue;}
+                let half=remainder.sqrt();
+                let mut left=((x-half-0.5).ceil().max(0.0)as u64).min(width);
+                let mut right=((x+half-0.5).floor().max(-1.0)as i64+1).max(0)as u64;
+                right=right.min(width);
+                let inside=|column:u64|{let dx=column as f64+0.5-x;dx*dx+dy*dy<=radius2};
+                while left<right&&!inside(left){left+=1;b.charge(1,0)?;}
+                while right>left&&!inside(right-1){right-=1;b.charge(1,0)?;}
+                if left<right{runs.push(json!([row,left,right-left]));}
+            }
+            if runs.is_empty(){return Err("E_RANGE: correction does not contain any native sample".into());}
+            let edit=json!({"schema":"asterion.image-region-correction/1","regions":[],"protected":[],"maskRuns":runs,
+                "protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":null});
+            let selection_digest=operative::digest("owned-native-image-selection/v1",&edit)?;
+            let request=json!({"operation":"start","namespace":self.source.namespace(),"revision":self.source.revision(),
+                "object":choice["object"],"action":choice["action"],"selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"point":[x,y]},
+                "inputs":{"instruction":instruction,"width":width,"height":height,"nativeReferenceMode":"reconstruction",
+                    "nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
+                    "nativeEdit":edit,"nativeProtection":null,"nativeConstruction":retained_input}});
+            let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
+                "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples","canonicalPublication":false});
+            let mut result=self.action_task(&request,b,cancel)?;
+            result["correction"]=provenance;b.output(&result)?;return Ok(result);
+        }
+        let count=width.checked_mul(height).ok_or("E_LIMIT: actual protection mask extent")?;
         let original_extent=crate::native_program::value_bytes(retained_input,b.limits.memory_bytes,0)?;
         let bytes=count.checked_mul((std::mem::size_of::<Value>()as u64).max(32)).and_then(|n|n.checked_add(original_extent))
             .and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: native correction input extent")?;
