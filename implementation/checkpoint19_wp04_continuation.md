@@ -1676,6 +1676,14 @@ continuation. No other branch is merged or changed.
   dynamics are not silently replaced. Future source fixtures were
   authored, not executed.
 
+- E04 now accepts variable authored spatial action graphs in addition
+  to the existing five-phase profile. Reach/approach, departure,
+  hold and clearance can refer to distinct actual material anchors
+  and overlap when their exact precedence permits. The same certified
+  trajectory gate observes every action and feeds unresolved generated
+  candidates back into the real correction search. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

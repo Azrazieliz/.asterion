@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 const PHASES:[&str;5]=["reach","hold","release","recover","rest"];
 #[path="owned_spatial_visibility.rs"]mod visibility;
+#[path="owned_spatial_action_program.rs"]mod action_program;
 type Curve = [[Range;3];4];
 const ZERO:Range=Range{low:0.,high:0.,defined:true};
 
@@ -162,7 +163,7 @@ fn split(mut t:Curve)->(Curve,Curve){
     (left,right)
 }
 #[derive(Clone,Copy)]
-enum Gate { Closing, Hold, Opening }
+enum Gate { Closing, Hold, Opening, Clear }
 struct Bounds{near:Range,far:Range,max_depth:u32,min_width:f64,max_nodes:usize}
 fn prove(curve:&Curve,gate:Gate,bounds:&Bounds,b:&mut Budget,c:&AtomicBool)->Result<(bool,usize)>{
     let original=b.live_bytes;
@@ -177,6 +178,7 @@ fn prove(curve:&Curve,gate:Gate,bounds:&Bounds,b:&mut Budget,c:&AtomicBool)->Res
             if !distance.defined||!slope.defined{return Ok((false,used));}
             let settled=match gate{
                 Gate::Hold=>distance.high<bounds.near.low,
+                Gate::Clear=>distance.low>bounds.far.high,
                 // Both disjoint ends are allowed to settle; only the actual
                 // hysteresis band must be strictly monotone. Strict endpoint
                 // brackets then prove one traversal of the band in this window.
@@ -234,6 +236,7 @@ fn prove_actual(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,gate
             let (distance,slope)=actual_enclosure(actor,other,path,time,Range::interval(lo,hi),program,b,c)?;
             let settled=distance.defined&&match gate{
                 Gate::Hold=>distance.high<bounds.near.low,
+                Gate::Clear=>distance.low>bounds.far.high,
                 Gate::Closing=>distance.high<bounds.near.low||distance.low>bounds.far.high||slope.defined&&slope.high<0.,
                 Gate::Opening=>distance.high<bounds.near.low||distance.low>bounds.far.high||slope.defined&&slope.low>0.,
             };
@@ -301,10 +304,15 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
     }
     let mut first_step=times.len();let mut end_step=0;
     for request in requests{
-        let windows=request["windows"].as_array().filter(|w|w.len()==PHASES.len()).ok_or("E_CLOCK: exact ordered event windows")?;
-        for window in windows{
-            first_step=first_step.min(boundary(times,&window["start"],b,c)?);
-            end_step=end_step.max(boundary(times,&window["end"],b,c)?);
+        if request["schema"]=="asterion.spatial-anchor-action-program/1"{
+            let (start,end)=action_program::extent(request,times,size(&program["continuous"]["maximumIntervals"])?,b,c)?;
+            first_step=first_step.min(start);end_step=end_step.max(end);
+        }else{
+            let windows=request["windows"].as_array().filter(|w|w.len()==PHASES.len()).ok_or("E_CLOCK: exact ordered event windows")?;
+            for window in windows{
+                first_step=first_step.min(boundary(times,&window["start"],b,c)?);
+                end_step=end_step.max(boundary(times,&window["end"],b,c)?);
+            }
         }
     }
     let live=b.live_bytes;
@@ -321,6 +329,15 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
     b.reserve(bytes(requests.len(),16_384)?)?;
     let mut results=Vec::new();results.try_reserve_exact(requests.len())?;
     for (index,request) in requests.iter().enumerate(){
+        let request_id=request["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual spatial event sequence identifier")?;
+        for previous in &requests[..index]{
+            b.charge(u64::try_from(request_id.len())?.saturating_add(16),c)?;
+            if previous["id"]==request["id"]{return Err("E_BINDING: duplicate spatial event sequence identifier".into());}
+        }
+        if request["schema"]=="asterion.spatial-anchor-action-program/1"{
+            results.push(action_program::observe(request,geometry,times,states,cubic,depth,minimum,nodes,program,b,c)?);
+            continue;
+        }
         let event_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"];
         let visibility_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows","visibility"];
         if !(shape(request,&event_keys)||shape(request,&visibility_keys))||
@@ -328,11 +345,6 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             ||!shape(&request["targetDistance"],&["nearMetres","farMetres"])
             ||!shape(&request["recoveryDistance"],&["nearMetres","farMetres"]){
             return Err("E_TYPE: typed spatial reach/hold/release/recover/rest obligations".into());
-        }
-        for previous in &requests[..index]{
-            let key=request["id"].as_str().ok_or("E_TYPE: spatial event sequence identifier")?;
-            b.charge(u64::try_from(key.len())?.saturating_add(16),c)?;
-            if previous["id"]==request["id"]{return Err("E_BINDING: duplicate spatial event sequence identifier".into());}
         }
         let same_face=|a:&Value,z:&Value|a["component"]==z["component"]&&a["triangle"]==z["triangle"];
         for (a,z) in [("actor","target"),("actor","recoveryAnchor"),("target","recoveryAnchor")]{
@@ -380,6 +392,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
                 Gate::Closing=>first.low>band.far.high&&last.high<band.near.low,
                 Gate::Opening=>first.high<band.near.low&&last.low>band.far.high,
                 Gate::Hold=>first.high<band.near.low&&last.high<band.near.low,
+                Gate::Clear=>first.low>band.far.high&&last.low>band.far.high,
             };
             let visibility=if let Some(scope)=visible.as_ref().filter(|v|v.applies(PHASES[order])){
                 Some(visibility::observe(scope,geometry,times,states,start,end,cubic,program,depth,minimum,nodes,b,c)?)
@@ -439,6 +452,26 @@ mod tests{
         observe(&json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12,
             "continuous":{"maximumIntervals":2048,"maximumDepth":16,"minimumParameterWidth":0.00001}}),
             request,&mut Budget::new(1<<24,1<<25),&AtomicBool::new(false))
+    }
+    #[test]
+    fn spatial_action_graph_allows_concurrent_distinct_anchors_and_checks_actual_precedence(){
+        let mut actual=input(0.);
+        let original=actual["requirements"][0].clone();
+        let action=|id:&str,kind:&str,target:&Value,start:usize,end:usize|json!({
+            "id":id,"kind":kind,"actor":original["actor"],"target":target,
+            "distance":original["targetDistance"],"window":{"start":time(start),"end":time(end)}});
+        actual["requirements"]=json!([{"schema":"asterion.spatial-anchor-action-program/1","id":"authored-action-graph",
+            "actions":[action("maintain","hold",&original["target"],1,2),action("clear-other","clear",&original["recoveryAnchor"],1,2),
+                action("leave","separate",&original["target"],2,3)],
+            "precedence":[{"before":"maintain","after":"leave"},{"before":"clear-other","after":"leave"}]}]);
+        let observed=check(&actual).unwrap();
+        assert_eq!(observed["complete"],true);
+        assert_eq!(observed["independentlyReboundSolverStepExtent"],json!([1,3]));
+        assert_eq!(observed["sequences"][0]["observed"][1]["kind"],"clear");
+        actual["requirements"][0]["precedence"][0]=json!({"before":"leave","after":"maintain"});
+        let rejected=check(&actual).unwrap();
+        assert_eq!(rejected["complete"],false);
+        assert_eq!(rejected["sequences"][0]["observedPrecedence"][0]["ordered"],false);
     }
     #[test]
     fn unrelated_tail_does_not_repeat_full_solver_proof_for_a_requested_event_sequence(){

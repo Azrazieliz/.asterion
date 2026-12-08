@@ -15,7 +15,10 @@ def event_functions(namespace, entry):
         ratio(var("clock")),ratio(get(var("window"),"/"+endpoint))))}
     return {
         "spatial.events.schedule": function(["requirements", "times"],branch(compare("eq", requirements, const(None)),const(True),
-            all_(requirements,"event",all_(get(var("event"),"/windows"),"window",and_(complete_window("start"),complete_window("end")))))),
+            all_(requirements,"event",branch(compare("eq",get(var("event"),"/schema"),const("asterion.spatial-anchor-action-program/1")),
+                all_(get(var("event"),"/actions"),"action",bind([("window",get(var("action"),"/window"))],
+                    and_(complete_window("start"),complete_window("end")))),
+                all_(get(var("event"),"/windows"),"window",and_(complete_window("start"),complete_window("end"))))))),
         "spatial.events.requirements": function(["requested", "prior"],
             branch(compare("eq", prior, const(None)), requested, bind([
                 ("old", get(prior, "/spatialEvents/requirements", None)),
