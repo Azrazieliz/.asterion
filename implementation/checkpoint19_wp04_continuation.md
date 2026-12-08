@@ -2222,10 +2222,11 @@ continuation. No other branch is merged or changed.
   checks each capture while preserving all seam weights and exact planar
   ancestry. The final GLB omits no fitted anchor: each is independently
   rebound to decoded topology and must meet measured error at every
-  required held-out pose. The current conservative specialization is one
-  fitted point per initial cap triangle; multiple corrective stages,
-  nonlinear interior laws and continuous pose-space verification remain
-  open.
+  required held-out pose. Multiple points may refine the same initial
+  triangle, including exact subdivision of both faces on a generated
+  interior edge. The original boundary and ancestry are independent of
+  refinement order. Multiple corrective stages, nonlinear interior laws
+  and continuous pose-space verification remain open.
 
 ## Open entry points
 

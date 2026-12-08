@@ -206,6 +206,27 @@ pub(super) fn construct(scope:&Scope<'_>,cap:&Value,part:&Value,plane:Plane,side
 mod tests{
     use super::*;
     #[test]
+    fn fitted_points_can_share_an_original_triangle_and_refine_both_sides_of_a_new_interior_edge(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let point=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];
+        let vertices=(0..3).map(|i|json!({"point":point[i],"uv":[point[i][0],point[i][1]],
+            "renderSource":i,"topology":i,"uvId":i,"normal":[0.,0.,1.]})).collect();
+        let mut cap=Constructed{vertices,faces:vec![[0,1,2]],labels:vec![json!("cap")],
+            material:json!(0),chart:json!({"firstFace":0}),provenance:vec![json!([5,6])],ownership:None,receipt:json!({})};
+        let pin=|id:&str,point:Point|super::super::cap_fit::Pin{id:id.to_owned(),point,
+            joints:BTreeMap::from([(0,0.75),(1,0.25)]),fit_observation:json!({})};
+        refine(&mut cap,vec![pin("larger",[0.5,0.25,0.]),pin("shared-edge",[0.25,0.125,0.])],
+            Plane::Axis{axis:2,bound:0.},Ordering::Less,3,0,&mut b,&c).unwrap();
+        assert_eq!(cap.faces.len(),5);
+        assert_eq!(cap.vertices.len(),5);
+        let true_boundary=[[0,1],[1,2],[0,2]];
+        let edges=super::super::boundary_weld::incidence(&cap.faces.iter().map(|f|f.map(|i|i as u64)).collect::<Vec<_>>(),&mut b,&c).unwrap();
+        assert!(true_boundary.iter().all(|edge|edges[edge].len()==1));
+        assert_eq!(edges.iter().filter(|(_,uses)|uses.len()==1).count(),3);
+        assert_eq!(cap.vertices[4]["ancestrySources"],json!([0,1,2]));
+        assert_eq!(cap.vertices[4]["ancestryWeights"],json!([0.625,0.25,0.125]));
+    }
+    #[test]
     fn exact_triangulation_keeps_a_concave_notch_and_rejects_crossed_cut(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let notch=[[0.,0.],[3.,0.],[3.,3.],[2.,3.],[2.,1.],[1.,1.],[1.,3.],[0.,3.]];
@@ -224,6 +245,48 @@ mod tests{
 /// Introduce actual material samples without changing source seam incidence
 /// or any original corner. Every child is an exact planar subdivision in
 /// both native and conventional geometric domains.
+fn insert_material_point(current:&[[usize;3]],cap:&Constructed,point:Point,id:usize,axis:usize,sign:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
+    use crate::native_geometry::exact_triangle_weights;
+    let mut matched=Vec::new();
+    let mut ownership=None;
+    let mut next=Vec::new();next.try_reserve_exact(current.len().checked_add(2).ok_or("E_LIMIT: fitted cap subdivision faces")?)?;
+    let uv_new=vector::<2>(&cap.vertices[id]["uv"])?;
+    for (face,&tri) in current.iter().enumerate(){
+        b.charge(32,c)?;
+        let mut positions=[[0.;3];3];
+        let mut uv=[[0.;2];3];
+        for i in 0..3{positions[i]=vector::<3>(&cap.vertices[tri[i]]["point"])?;uv[i]=vector::<2>(&cap.vertices[tri[i]]["uv"])?;}
+        let Some(weights)=exact_triangle_weights(point,positions,b,c)?else{next.push(tri);continue;};
+        let zeros=(0..3).filter(|&j|weights[j][1]==0.).collect::<Vec<_>>();
+        if weights.iter().any(|w|w[0]==0.&&w[1]!=0.)||zeros.len()>1{
+            return Err("E_UNIDENTIFIED: duplicate or unresolved actual fitted cap point in current topology".into());
+        }
+        let edge=zeros.first().map(|j|{
+            let (a,z)=(tri[(j+1)%3],tri[(j+2)%3]);[a.min(z),a.max(z)]
+        });
+        if ownership.is_some_and(|known|known!=edge)||matched.len()==2||edge.is_none()&&!matched.is_empty(){
+            return Err("E_TOPOLOGY: new fitted cap point spans conflicting material faces".into());
+        }
+        ownership=Some(edge);matched.push(face);
+        for j in 0..3{
+            let k=(j+1)%3;let opposite=(j+2)%3;
+            if zeros.first()==Some(&opposite){continue;}
+            let cast=|p:Flat|p.map(|v|f64::from(v as f32));
+            if orientation_2d([positions[j],positions[k],point].map(|p|project(p,axis,sign)),b,c)?!=Ordering::Greater
+                ||orientation_2d([uv[j],uv[k],uv_new],b,c)?!=Ordering::Greater
+                ||orientation_2d([uv[j],uv[k],uv_new].map(cast),b,c)?!=Ordering::Greater{
+                return Err("E_EXPORT: independent fit anchor would fold the actual native or portable cap chart".into());
+            }
+            next.push([tri[j],tri[k],id]);
+        }
+    }
+    let count=match ownership{Some(Some(_))=>2,Some(None)=>1,None=>0};
+    if count==0||matched.len()!=count||current.len().checked_add(2)!=Some(next.len()){
+        return Err("E_TOPOLOGY: exact interior placement did not preserve the complete active material triangulation".into());
+    }
+    Ok(next)
+}
 pub(super) fn refine(cap:&mut Constructed,pins:Vec<super::cap_fit::Pin>,plane:Plane,side:Ordering,next_top:u64,next_uv:u64,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     let original_vertices=cap.vertices.len();
@@ -237,7 +300,7 @@ pub(super) fn refine(cap:&mut Constructed,pins:Vec<super::cap_fit::Pin>,plane:Pl
         vector::<3>(&cap.vertices[f[1]]["point"])?,
         vector::<3>(&cap.vertices[f[2]]["point"])?,
     ])).collect::<Result<Vec<_>>>()?;
-    let mut resolved=BTreeMap::new();
+    let mut resolved=BTreeMap::<usize,Vec<(super::cap_fit::Pin,[f64;3])>>::new();
     for pin in pins{
         let mut hit=None;
         for (face,&tri) in cap_triangles.iter().enumerate(){
@@ -247,9 +310,7 @@ pub(super) fn refine(cap:&mut Constructed,pins:Vec<super::cap_fit::Pin>,plane:Pl
             }
         }
         let (face,weights)=hit.ok_or("E_EVIDENCE: independently supported fit anchor not found in the actual section")?;
-        if resolved.insert(face,(pin,weights)).is_some(){
-            return Err("E_SCOPE: more than one fitted point in the same initial triangle needs independently authorized adaptive refinement".into());
-        }
+        resolved.entry(face).or_default().push((pin,weights));
     }
     let old_labels=std::mem::take(&mut cap.labels);
     let old_sources=std::mem::take(&mut cap.provenance);
@@ -257,7 +318,8 @@ pub(super) fn refine(cap:&mut Constructed,pins:Vec<super::cap_fit::Pin>,plane:Pl
     for (face,old) in std::mem::take(&mut cap.faces).into_iter().enumerate(){
         b.charge(16,c)?;
         let first=cap.faces.len();
-        if let Some((pin,weights))=resolved.remove(&face){
+        let mut descendants=vec![old];
+        for (pin,weights) in resolved.remove(&face).unwrap_or_default(){
             let mut u=[[0.;2];3];let mut refs=[0usize;3];
             for i in 0..3{u[i]=vector::<2>(&cap.vertices[old[i]]["uv"])?;refs[i]=count(&cap.vertices[old[i]]["renderSource"])?;}
             let coordinate:[f64;2]=std::array::from_fn(|k|(0..3).map(|i|u[i][k]*weights[i]).sum());
@@ -267,19 +329,12 @@ pub(super) fn refine(cap:&mut Constructed,pins:Vec<super::cap_fit::Pin>,plane:Pl
             cap.vertices.push(json!({"point":pin.point,"normal":normal,"uv":coordinate,"topology":topology,"uvId":uv,
                 "ancestrySources":refs,"ancestryWeights":weights,"fitSkin":{"jointIndices":pin.joints.keys().collect::<Vec<_>>(),
                 "weights":pin.joints.values().collect::<Vec<_>>()}}));
-            for j in 0..3{
-                let k=(j+1)%3;let triangle=[old[j],old[k],i];
-                let cast=|p:Flat|p.map(|v|f64::from(v as f32));
-                if orientation_2d([cap_triangles[face][j],cap_triangles[face][k],pin.point].map(|p|project(p,axis,sign)),b,c)?!=Ordering::Greater
-                    ||orientation_2d([u[j],u[k],coordinate],b,c)?!=Ordering::Greater
-                    ||orientation_2d([u[j],u[k],coordinate].map(cast),b,c)?!=Ordering::Greater{
-                    return Err("E_EXPORT: independent fit anchor would fold the actual native or portable cap chart".into());
-                }
-                cap.faces.push(triangle);
-            }
+            b.charge(u64::try_from(descendants.len())?.checked_mul(16).ok_or("E_LIMIT: fitted interior point current triangle walk")?,c)?;
+            descendants=insert_material_point(&descendants,cap,pin.point,i,axis,sign,b,c)?;
             witnesses.push(json!({"anchor":pin.id,"fitObservation":pin.fit_observation,"newTopologyVertex":topology,
                 "exactMaterialPoint":pin.point,"originalBoundarySources":refs,"sourceFaceLocalIndex":face}));
-        }else{cap.faces.push(old);}
+        }
+        cap.faces.extend(descendants);
         for _ in first..cap.faces.len(){
             let amount=crate::native_program::value_bytes(&old_sources[face],b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(amount.checked_add(256).ok_or("E_LIMIT: refined cap lineage retained storage")?)?;
