@@ -3,6 +3,27 @@
 use super::*;
 
 fn entry_id(row:&Value)->Result<String>{label(row,"canonicalId",128)}
+fn canonical_names(row:&Value)->Result<BTreeSet<String>>{
+    let mut names=BTreeSet::from([crate::canonical_series::normalize(&label(row,"canonicalName",2048)?)?]);
+    for alias in array(row,"aliases",4096)?{
+        let text=alias.as_str().or_else(||alias["text"].as_str()).ok_or("E_TYPE: actual canonical alias")?;
+        names.insert(crate::canonical_series::normalize(text)?);
+    }Ok(names)
+}
+fn endpoint_matches(endpoint:&Value,row:&Value,authority:&Value)->Result<bool>{
+    if endpoint["kind"]=="pinned-correspondence"{
+        return Ok(endpoint["namespace"]==authority["namespace"]&&(endpoint["id"]==row["object"]||endpoint["id"]==row["canonicalId"]));
+    }
+    let text=match endpoint["kind"].as_str(){
+        Some("local-source-mention")=>endpoint["anchor"]["literal"].as_str(),
+        Some("exact-literal"|"pinned-typed-value")=>endpoint["value"].as_str(),
+        _=>None};
+    if let Some(text)=text{Ok(canonical_names(row)?.contains(&crate::canonical_series::normalize(text)?))}else{Ok(false)}
+}
+fn series_member(row:&Value,series:&str)->bool{
+    row["series_code"]==series||row["relationships"].as_array().is_some_and(|links|links.iter().any(|link|
+        link["target"]["canonicalNamespace"]=="SE"&&link["target"]["canonicalId"]==series))
+}
 fn actual_entry(session:&NativeSession,code:&str,id:&str,b:&mut Budget<'_>)->Result<Value>{
     let result=crate::canonical_catalog::query(&session.source.reader,&json!({"revision":session.source.revision(),"canonicalNamespace":code,"mode":"get","canonicalId":id}),&session.lease(),session.now,b)?;
     let entries=array(&result,"entries",1)?;let row=entries.first().ok_or("E_UNAVAILABLE: actual approved canonical identity")?;
@@ -52,7 +73,14 @@ impl NativeSession{
                 let name=label(choice,"name",2048)?;
                 if !proposal["names"].as_array().is_some_and(|a|a.iter().any(|v|v==&name)){return Err("E_SCOPE: owner must select an actual investigated series name".into());}
                 let pins=evidence(&s["proposal"]["sourceAssertions"])?;
-                let aliases=proposal["names"].as_array().ok_or("E_TYPE: series alternatives")?.iter().filter(|v|*v!=&name).cloned().collect::<Vec<_>>();
+                let mut aliases=BTreeSet::new();
+                // Only owner-selected, source-supported aliases are admitted.
+                // Discovery alternatives are not automatically synonyms.
+                for alias in choice["aliases"].as_array().into_iter().flatten(){
+                    let alias=alias.as_str().ok_or("E_TYPE: selected series alias")?;
+                    if !proposal["names"].as_array().is_some_and(|a|a.iter().any(|v|v==alias)){return Err("E_EVIDENCE: selected alias outside investigated names".into());}
+                    if alias!=name{aliases.insert(alias.to_owned());}
+                }
                 let distinct=choice["distinctFromMatches"]==true;
                 if proposal["canonicalMatches"]["entries"].as_array().is_some_and(|v|!v.is_empty())&&!distinct{return Err("E_AMBIGUOUS: existing SE alternatives require explicit distinct-identity confirmation".into());}
                 let parent=if mode=="new-child"{
@@ -67,6 +95,18 @@ impl NativeSession{
                     if relation["contested"]==true||!matches!(relation["role"].as_str(),Some("franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff")){
                         return Err("E_EVIDENCE: explicit supported series relation required".into());
                     }
+                    let mut supported=false;
+                    for side in ["subject","object"]{
+                        if endpoint_matches(&relation[side],row,&c["taxonomy"])?{supported=true;}
+                        // A relationship may identify an existing child of
+                        // this franchise; retain the exact child-to-root link.
+                        for related in proposal["relatedCanonicalMatches"]["entries"].as_array().into_iter().flatten(){
+                            if related["franchise"]==id&&related["lifecycle"]!="retired"&&endpoint_matches(&relation[side],related,&c["taxonomy"])?{
+                                supported=true;
+                            }
+                        }
+                    }
+                    if !supported{return Err("E_EVIDENCE: selected franchise is not grounded by either endpoint of the investigated relation".into());}
                     json!({"canonicalId":id,"entryDigest":row["entryDigest"],"relation":relation})
                 }else{Value::Null};
                 json!({"mode":mode,"name":name,"aliases":aliases,"parent":parent,"evidence":pins,"distinctFromMatches":distinct})
@@ -176,7 +216,7 @@ impl NativeSession{
             let choice=&decision["identityChoice"];let candidate=&decision["candidate"];
             if choice["mode"]=="existing"{
                 let actual=actual_entry(&taxonomy,"CH",&entry_id(choice)?,b)?;
-                if actual["entryDigest"]!=choice["entryDigest"]||actual["series_code"]!=series{
+                if actual["entryDigest"]!=choice["entryDigest"]||!series_member(&actual,&series){
                     return Err("E_STALE: reviewed CH changed or belongs to a different canonical series; preserve its existing identity".into());
                 }
                 object(&mut s["admission"],"characters")?.insert(key,actual);return Ok(());
@@ -187,12 +227,21 @@ impl NativeSession{
             let mut links=Vec::new();
             if let Some(roles)=definition["definition"]["relationships"].as_object(){
                 for(role,rule)in roles{
-                    if rule["targetKinds"].as_array().is_some_and(|v|v.iter().any(|k|k=="series"))&&rule["minimum"].as_u64().unwrap_or(0)>0{
+                    if rule["targetKinds"].as_array().is_some_and(|v|v.iter().any(|k|k=="series"))&&rule["minimum"].as_u64().unwrap_or(0)>0&&rule["maximum"].as_u64().unwrap_or(0)>0{
                         links.push(json!({"role":role,"target":{"canonicalNamespace":"SE","canonicalId":series}}));
                     }
                 }
             }
-            let pins=evidence(&candidate["evidence"])?;
+            let mut pins=evidence(&candidate["evidence"])?;
+            // Only a native verified portrait may be treated as an identity
+            // source, and construction permission is still separate.
+            for portrait in candidate["portraits"].as_array().into_iter().flatten(){
+                if portrait["identityVerified"]==true&&portrait["nativeIdentityWitness"].is_object(){
+                    let hash=pin(&portrait["source"],"sha256")?;
+                    if !pins.contains(&hash){pins.push(hash);}
+                }
+            }
+            if pins.len()>256{return Err("E_RESOURCE: approved original evidence extent".into());}
             let action=json!({"operation":"add","canonicalNamespace":"CH","object":SemanticId::mint(namespace)?.to_string(),
                 "entry":{"canonicalName":candidate["name"],"aliases":candidate["aliases"],"locale":body["objective"]["locale"],"scope":series,
                     "series_code":series,"character":null,"associationStatus":"unassociated","attributes":{},"relationships":links,
@@ -206,9 +255,25 @@ impl NativeSession{
         }
         let rows=s["admission"]["characters"].as_object().ok_or("E_INTEGRITY: approved CH allocations")?.values().cloned().collect::<Vec<_>>();
         let mut identities=BTreeSet::new();for row in &rows{if !identities.insert(entry_id(row)?){return Err("E_IDENTITY: duplicate approved construction identity".into());}}
+        let mut original_sources=serde_json::Map::new();
+        let wanted=rows.iter().flat_map(|row|row["evidence"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect::<BTreeSet<_>>();
+        let mut missing=BTreeSet::new();
+        for root in wanted{
+            b.branch()?;
+            if let Some(original)=array(s,"acquired",4096)?.iter().find(|row|row["source"]["sha256"]==root){
+                let source=&original["source"];
+                if source["purposes"].as_array().is_some_and(|a|a.iter().any(|p|p=="construct_owned_file"))&&
+                    source["groups"].as_array().is_some_and(|a|!a.is_empty())&&source["notBefore"].as_u64().is_some_and(|n|n<=self.now)&&
+                    source["expires"].as_u64().is_some_and(|n|n>self.now){
+                    original_sources.insert(root.into(),json!({"kind":"original-media","modality":original["media"],"resource":source["resource"],
+                        "sha256":source["sha256"],"bytes":source["bytes"],"mime":source["mime"],"purposes":source["purposes"],"groups":source["groups"],
+                        "rightsReceipt":source["rightsReceipt"],"notBefore":source["notBefore"],"expires":source["expires"],"researchReceipt":original["receipt"]}));
+                }else{missing.insert(root.to_owned());}
+            }else{missing.insert(root.to_owned());}
+        }
         let queue=json!({"protocol":"asterion.research-approved-construction/1","producer":s["owner"],"revision":s["baseline"],"run":s["id"],
             "submission":submission,"taxonomy":{"namespace":taxonomy.source.namespace(),"revision":taxonomy.source.revision()},
-            "series":series,"identities":identities,"ownerAuthorized":true,"independentlyAdmitted":false});
+            "series":series,"identities":identities,"originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
         s["admission"]["constructionQueue"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue owner")?,"native-research-construction-queue",&queue,b)?;
         s["phase"]=json!("admitted");Ok(())
     }
