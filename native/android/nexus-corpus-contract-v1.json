@@ -422,10 +422,12 @@
       ],
       "stages": [
         "inventory-verification",
+        "inventory-blocked",
         "verified-snapshot-pending",
         "selection-admission",
         "selection-admitted"
       ],
+      "verification": "The bounded activation shares the same call allowance between first attempts and existing polls. Persisted ordinal rotation resumes after interruption. A full provider verification queue defers first attempts without dropping them or preventing polls. inventory-blocked is terminal for automatic verification of the exact selection: enumeration is complete, no active items remain, and failed or unavailable items are still selected. Failed originals may be retried explicitly with NexusCorpusStore.retryObserved; ordinary Library reading remains independent. A changed selection needs new keys.",
       "open": "NexusAcquisition.openPreparedEmbedded",
       "openByExactBinding": "NexusAcquisition.openObserved",
       "preparedOpening": "Host provides completed selection frontiers keyed by owner-declared corpus. The runtime compares the exact snapshot revision, selected count and digest to its durable admitted selection before native open. Opening does not start learning, acquire media or grant canonical effects.",

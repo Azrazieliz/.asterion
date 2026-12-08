@@ -1,0 +1,72 @@
+package org.asterion.runtime;
+
+import android.database.sqlite.SQLiteDatabase;
+import android.test.AndroidTestCase;
+import java.io.File;
+import java.io.IOException;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Future fixtures with synthetic observed rows only. */
+public final class NexusVerificationSchedulingTest extends AndroidTestCase {
+    private File file;
+    private SQLiteDatabase db;
+
+    @Override protected void setUp()throws Exception{
+        super.setUp();
+        file=File.createTempFile("asterion-verification-", ".db", getContext().getCacheDir());
+        try(NexusCorpusStore ignored=new NexusCorpusStore(getContext(),file,4*1024*1024)){}
+        db=SQLiteDatabase.openDatabase(file.getPath(),null,SQLiteDatabase.OPEN_READWRITE);
+        db.execSQL("INSERT INTO observed_runs(id,collection_id,collection_policy,authority_epoch) VALUES('run','collection','[]','epoch')");
+    }
+
+    @Override protected void tearDown()throws Exception{
+        try{if(db!=null)db.close();if(file!=null)SQLiteDatabase.deleteDatabase(file);}
+        finally{super.tearDown();}
+    }
+
+    private void asset(long ordinal,String state)throws Exception{
+        String id="source-"+ordinal;
+        db.execSQL("INSERT INTO observed_assets(run,asset,ordinal,source_revision,payload,state) VALUES('run',?,?,'rev',?,?)",
+            new Object[]{id,ordinal,new JSONObject().put("assetId",id).put("sourceRevision","rev").toString(),state});
+    }
+
+    public void testSaturatedPendingLaneStillGivesFreshOriginalAFirstAttempt()throws Exception{
+        for(int ordinal=0;ordinal<64;ordinal++)asset(ordinal,"pending");
+        asset(64,"unrequested");asset(65,"failed");
+        JSONArray batch=NexusCorpusStore.verificationBatch(db,"run",64,1,64);
+        assertEquals(64,batch.length());
+        assertEquals("unrequested",batch.getJSONObject(0).getString("state"));
+        assertEquals(64L,batch.getJSONObject(0).getLong("ordinal"));
+        assertEquals(62L,batch.getJSONObject(63).getLong("ordinal"));
+    }
+
+    public void testSingleCallHonorsRetainedPreferenceAndPollWrap()throws Exception{
+        asset(0,"pending");asset(1,"pending");asset(2,"pending");asset(3,"unrequested");
+        assertEquals(3L,NexusCorpusStore.verificationBatch(db,"run",1,1,3).getJSONObject(0).getLong("ordinal"));
+        db.execSQL("UPDATE observed_runs SET prefer_pending=1,last_poll_ordinal=1 WHERE id='run'");
+        db.close();db=SQLiteDatabase.openDatabase(file.getPath(),null,SQLiteDatabase.OPEN_READWRITE);
+        assertEquals(2L,NexusCorpusStore.verificationBatch(db,"run",1,1,3).getJSONObject(0).getLong("ordinal"));
+        JSONArray wrapped=NexusCorpusStore.verificationBatch(db,"run",3,1,3);
+        assertEquals(2L,wrapped.getJSONObject(1).getLong("ordinal"));
+        assertEquals(0L,wrapped.getJSONObject(2).getLong("ordinal"));
+    }
+
+    public void testOnlyExactQueueRefusalBecomesBackpressure()throws Exception{
+        assertTrue(NexusCorpusStore.isVerificationQueueFull(new IOException("E_PARTNER_RESOURCE: Verification queue is full")));
+        assertFalse(NexusCorpusStore.isVerificationQueueFull(new IOException("E_PARTNER_RESOURCE: Reply cannot hold next complete inventory entry")));
+        assertFalse(NexusCorpusStore.isVerificationQueueFull(new IOException("E_PARTNER_STALE: Selected provider revision changed")));
+    }
+
+    public void testTerminalFailureNeverLooksLikeProgressOrDisappearsFromSelection()throws Exception{
+        JSONObject counts=new JSONObject().put("verified",5).put("failed",1);
+        JSONObject progress=new JSONObject().put("enumerated",true).put("counts",counts);
+        assertTrue(NexusCorpusStore.observedVerificationBlocked(progress));
+        counts.put("pending",1);
+        assertFalse(NexusCorpusStore.observedVerificationBlocked(progress));
+        counts.put("pending",0).put("failed",0).put("unavailable",1);
+        assertTrue(NexusCorpusStore.observedVerificationBlocked(progress));
+        progress.put("enumerated",false);
+        assertFalse(NexusCorpusStore.observedVerificationBlocked(progress));
+    }
+}

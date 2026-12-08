@@ -191,7 +191,8 @@ public final class NexusAcquisition {
             JSONObject inventory=prepareEmbeddedInventory(client,store,collection,inventoryKey,mediaTypes,pageSize,maximumPages,maximumVerifications,signal);
             JSONObject result=new JSONObject().put("protocol","asterion.embedded-selection-frontier/1").put("inventory",inventory)
                 .put("snapshotRequestId",snapshotRequestId).put("complete",false).put("intelligenceExecuted",false);
-            if(!inventory.getBoolean("compatibleOriginalsVerified"))return result.put("stage","inventory-verification");
+            if(!inventory.getBoolean("compatibleOriginalsVerified"))return result.put("stage",
+                NexusCorpusStore.observedVerificationBlocked(inventory)?"inventory-blocked":"inventory-verification");
             NexusCorpusClient.require(inventory.getJSONObject("counts").optLong("verified")>0,"E_INCOMPLETE: no compatible verified originals");
             JSONObject snapshot;
             try{snapshot=retainEmbeddedVerifiedSnapshot(client,store,inventory.getString("inventoryId"),snapshotRequestId,null);}

@@ -22,7 +22,7 @@ public final class NexusCorpusStore implements Closeable {
     private final long maximumBytes;
     public NexusCorpusStore(Context context,File file,long maximumBytes)throws IOException {
         NexusCorpusClient.require(file!=null&&maximumBytes>0,"E_RESOURCE: metadata storage grant required");this.maximumBytes=maximumBytes;
-        helper=new SQLiteOpenHelper(context,file.getAbsolutePath(),null,3){
+        helper=new SQLiteOpenHelper(context,file.getAbsolutePath(),null,4){
             @Override public void onCreate(SQLiteDatabase database){
                 database.execSQL("CREATE TABLE snapshots(id TEXT PRIMARY KEY,pin TEXT NOT NULL,query_digest TEXT NOT NULL,asset_cursor TEXT,asset_count INTEGER NOT NULL DEFAULT 0,asset_complete INTEGER NOT NULL DEFAULT 0,taxonomy_cursor TEXT,taxonomy_count INTEGER NOT NULL DEFAULT 0,taxonomy_complete INTEGER NOT NULL DEFAULT 0,taxonomy_header TEXT)");
                 database.execSQL("CREATE TABLE assets(snapshot TEXT NOT NULL,id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(snapshot,id),UNIQUE(snapshot,ordinal))");
@@ -31,11 +31,13 @@ public final class NexusCorpusStore implements Closeable {
                 database.execSQL("CREATE TABLE prepared(snapshot TEXT NOT NULL,asset TEXT NOT NULL,recipe TEXT NOT NULL,source_revision TEXT NOT NULL,observation TEXT NOT NULL,PRIMARY KEY(snapshot,asset,recipe))");
                 createObservedTables(database);
                 createObservedAdmissions(database);
+                createVerificationFrontier(database);
             }
             @Override public void onUpgrade(SQLiteDatabase database,int oldVersion,int newVersion){
-                if(oldVersion<1||oldVersion>2||newVersion!=3)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
+                if(oldVersion<1||oldVersion>3||newVersion!=4)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
                 if(oldVersion==1)createObservedTables(database);
-                createObservedAdmissions(database);
+                if(oldVersion<3)createObservedAdmissions(database);
+                createVerificationFrontier(database);
             }
         };
         db=helper.getWritableDatabase();db.execSQL("PRAGMA foreign_keys=ON");db.execSQL("PRAGMA journal_mode=DELETE");db.execSQL("PRAGMA synchronous=FULL");
@@ -45,6 +47,11 @@ public final class NexusCorpusStore implements Closeable {
         db.execSQL("CREATE TABLE observed_runs(id TEXT PRIMARY KEY,collection_id TEXT NOT NULL,collection_policy TEXT NOT NULL,authority_epoch TEXT NOT NULL,cursor TEXT,next_ordinal INTEGER NOT NULL DEFAULT 0,enumerated INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE observed_assets(run TEXT NOT NULL,asset TEXT NOT NULL,ordinal INTEGER NOT NULL,source_revision TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,verification TEXT,PRIMARY KEY(run,asset),UNIQUE(run,ordinal),FOREIGN KEY(run) REFERENCES observed_runs(id) ON DELETE CASCADE)");
         db.execSQL("CREATE INDEX observed_work ON observed_assets(run,state,ordinal)");
+    }
+
+    private static void createVerificationFrontier(SQLiteDatabase db){
+        db.execSQL("ALTER TABLE observed_runs ADD COLUMN last_poll_ordinal INTEGER NOT NULL DEFAULT -1");
+        db.execSQL("ALTER TABLE observed_runs ADD COLUMN prefer_pending INTEGER NOT NULL DEFAULT 0");
     }
 
     private static void createObservedAdmissions(SQLiteDatabase db){
@@ -152,17 +159,69 @@ public final class NexusCorpusStore implements Closeable {
             NexusCorpusClient.require(client.isEmbedded()&&maximumRows>0&&maximumRows<=64,"E_RESOURCE: bounded embedded verification activation");
             JSONObject progress=observedProgress(id);
             NexusCorpusClient.require(progress.getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),"E_STALE: observed source authority changed");
-            JSONArray selected=new JSONArray();
-            try(Cursor c=db.rawQuery("SELECT payload FROM observed_assets WHERE run=? AND state IN ('unrequested','pending') ORDER BY CASE state WHEN 'pending' THEN 0 ELSE 1 END,ordinal LIMIT ?",
-                new String[]{id,Integer.toString(maximumRows)})){
-                while(c.moveToNext())selected.put(new JSONObject(c.getString(0)));
-            }
+            JSONArray selected=verificationBatch(db,id,maximumRows,progress.getJSONObject("counts").optLong("unrequested"),
+                progress.getJSONObject("counts").optLong("pending"));
+            boolean queueFull=false;
             for(int i=0;i<selected.length();i++){
                 if(cancelled!=null)cancelled.throwIfCanceled();
-                advanceVerification(client,id,selected.getJSONObject(i),false);
+                JSONObject work=selected.getJSONObject(i);
+                String state=work.getString("state");
+                boolean firstAttempt="unrequested".equals(state);
+                if(firstAttempt&&queueFull)continue;
+                try{
+                    advanceVerification(client,id,work.getJSONObject("asset"),state,work.getLong("ordinal"));
+                }catch(IOException error){
+                    if(!firstAttempt||!isVerificationQueueFull(error))throw error;
+                    queueFull=true;
+                    // Do not skip the original or mark it failed: the provider
+                    // allocated no slot. Let a one-row activation poll next.
+                    ContentValues frontier=new ContentValues();frontier.put("prefer_pending",1);
+                    NexusCorpusClient.require(db.update("observed_runs",frontier,"id=?",new String[]{id})==1,
+                        "E_CONFLICT: observed verification frontier removed");
+                }
             }
-            return observedProgress(id);
+            return observedProgress(id).put("verificationQueueFull",queueFull);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: earlier source verification receipts remain committed",error);}
+    }
+
+    /** Select both lanes before provider calls so a newly started original
+     * cannot also occupy a poll slot in the same activation. Indexed ordinal
+     * ranges rotate existing polls without scanning/sorting the pending set. */
+    static JSONArray verificationBatch(SQLiteDatabase db,String id,int limit,long fresh,long pending)throws Exception{
+        long lastPoll;boolean preferPending;
+        try(Cursor row=db.rawQuery("SELECT last_poll_ordinal,prefer_pending FROM observed_runs WHERE id=?",new String[]{id})){
+            NexusCorpusClient.require(row.moveToFirst(),"E_UNAVAILABLE: observed verification frontier");
+            lastPoll=row.getLong(0);preferPending=row.getInt(1)!=0;
+        }
+        int freshTarget=(int)Math.min(fresh,limit/2+(limit%2==1&&!preferPending?1:0));
+        int pollLimit=(int)Math.min(pending,limit-freshTarget);
+        int startLimit=(int)Math.min(fresh,limit-pollLimit);
+        JSONArray batch=new JSONArray();
+        appendVerificationRows(db,batch,id,"unrequested",">",-1,startLimit);
+        int beforePoll=batch.length();
+        appendVerificationRows(db,batch,id,"pending",">",lastPoll,pollLimit);
+        appendVerificationRows(db,batch,id,"pending","<=",lastPoll,pollLimit-(batch.length()-beforePoll));
+        return batch;
+    }
+
+    private static void appendVerificationRows(SQLiteDatabase db,JSONArray batch,String id,String state,String side,long cutoff,int limit)throws Exception{
+        if(limit<=0)return;
+        try(Cursor rows=db.rawQuery("SELECT payload,ordinal FROM observed_assets WHERE run=? AND state=? AND ordinal "+side+" ? ORDER BY ordinal LIMIT ?",
+                new String[]{id,state,Long.toString(cutoff),Integer.toString(limit)})){
+            while(rows.moveToNext())batch.put(new JSONObject().put("asset",new JSONObject(rows.getString(0))).put("state",state).put("ordinal",rows.getLong(1)));
+        }
+    }
+
+    static boolean isVerificationQueueFull(IOException error){
+        // This is the current Nexus inventoryVerify queue refusal, not an
+        // arbitrary resource/integrity error from the provider.
+        return "E_PARTNER_RESOURCE: Verification queue is full".equals(error.getMessage());
+    }
+
+    static boolean observedVerificationBlocked(JSONObject inventory)throws Exception{
+        JSONObject counts=inventory.getJSONObject("counts");
+        return inventory.getBoolean("enumerated")&&counts.optLong("unrequested")==0&&counts.optLong("pending")==0
+            &&(counts.optLong("failed")>0||counts.optLong("unavailable")>0);
     }
 
     public synchronized JSONObject retryObserved(NexusCorpusClient client,String id,String asset,CancellationSignal cancelled)throws IOException{
@@ -174,11 +233,12 @@ public final class NexusCorpusStore implements Closeable {
             try(Cursor c=db.rawQuery("SELECT payload FROM observed_assets WHERE run=? AND asset=? AND state='failed'",new String[]{id,asset})){
                 NexusCorpusClient.require(c.moveToFirst(),"E_SCOPE: only an explicitly failed observed original may retry");row=new JSONObject(c.getString(0));
             }
-            return advanceVerification(client,id,row,true);
+            return advanceVerification(client,id,row,"failed",-1);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact observed retry",error);}
     }
 
-    private JSONObject advanceVerification(NexusCorpusClient client,String inventory,JSONObject observed,boolean retry)throws Exception{
+    private JSONObject advanceVerification(NexusCorpusClient client,String inventory,JSONObject observed,String previousState,long ordinal)throws Exception{
+        boolean retry="failed".equals(previousState);
         String id=observed.getString("assetId"),source=observed.getString("sourceRevision");
         JSONObject receipt=client.inventoryVerify(inventory,id,source,retry);
         NexusCorpusClient.require(id.equals(receipt.getString("assetId"))&&source.equals(receipt.getString("sourceRevision")),
@@ -192,9 +252,15 @@ public final class NexusCorpusStore implements Closeable {
         }
         db.beginTransaction();try{
             ContentValues values=new ContentValues();values.put("state",state);values.put("verification",receipt.toString());
-            String allowed=retry?"'failed'":"'pending','unrequested'";
-            NexusCorpusClient.require(db.update("observed_assets",values,"run=? AND asset=? AND source_revision=? AND state IN ("+allowed+")",
-                new String[]{inventory,id,source})==1,"E_CONFLICT: observed verification already advanced");
+            NexusCorpusClient.require(db.update("observed_assets",values,"run=? AND asset=? AND source_revision=? AND state=?",
+                new String[]{inventory,id,source,previousState})==1,"E_CONFLICT: observed verification already advanced");
+            if(!retry){
+                boolean poll="pending".equals(previousState);
+                ContentValues frontier=new ContentValues();frontier.put("prefer_pending",poll?0:1);
+                if(poll)frontier.put("last_poll_ordinal",ordinal);
+                NexusCorpusClient.require(db.update("observed_runs",frontier,"id=?",new String[]{inventory})==1,
+                    "E_CONFLICT: observed verification frontier removed");
+            }
             checkStorage();db.setTransactionSuccessful();
         }finally{db.endTransaction();}
         return receipt;
