@@ -53,6 +53,85 @@ fn phase(clock:&Value,period:&Value)->Result<f64>{
     if !projected.is_finite()||projected<0.||projected>=1.{return Err("E_NUMERIC: exact event phase is unresolved at binary64 boundary".into());}Ok(projected)
 }
 fn classification(value:Range,threshold:f64)->Option<bool>{if !value.defined{None}else if value.high<=threshold{Some(true)}else if value.low>threshold{Some(false)}else{None}}
+// A derivative enclosure of the actual retained scalar event law. No
+// derivative is inferred from signs or from a discrete frame difference.
+fn event_rate(expr:&Value,path:&Path<'_>,u:Range,depth:usize,maximum:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    b.charge(1,c)?;
+    if depth>maximum{return Ok(None);}
+    if expr.is_number()||expr["op"]=="constant"{return Ok(Some(Range::exact(0.)));}
+    match expr["op"].as_str(){
+        Some("time")=>Ok(Some(Range::exact(1.))),
+        Some("coordinate")=>Ok(Some(path.value(size(&expr["index"])?,u,true)?)),
+        Some("velocity")=>Ok(Some(path.acceleration(size(&expr["index"])?,u)?)),
+        Some("add"|"sub"|"neg")=>{
+            let Some(args)=expr["args"].as_array()else{return Ok(None);};
+            let op=expr["op"].as_str().unwrap_or_default();
+            if args.is_empty()||op=="sub"&&args.len()!=2||op=="neg"&&args.len()!=1{return Ok(None);}
+            let mut value=Range::exact(0.);
+            for (i,arg) in args.iter().enumerate(){
+                let Some(rate)=event_rate(arg,path,u,depth+1,maximum,b,c)?else{return Ok(None);};
+                value=value.add(if op=="neg"||op=="sub"&&i==1{rate.neg()}else{rate});
+            }
+            Ok(Some(value))
+        },
+        Some("mul")=>{
+            let Some(args)=expr["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+            let constant=|v:&Value|if v.is_number(){v.as_f64()}else if v["op"]=="constant"{v["value"].as_f64()}else{None};
+            for i in 0..2{
+                if let Some(scale)=constant(&args[i]){
+                    return Ok(event_rate(&args[1-i],path,u,depth+1,maximum,b,c)?.map(|v|v.mul(Range::exact(scale))));
+                }
+            }
+            Ok(None)
+        },
+        _=>Ok(None),
+    }
+}
+fn monotone_transition(row:&Value,path:&Path<'_>,start:f64,ends:[Option<bool>;2],threshold:f64,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let Some(width)=row.get("maximumTransitionParameterWidth").map(real).transpose()?else{return Ok(None);};
+    if width<=0.||width>=1.{return Err("E_TYPE: actual monotone event enclosure width in (0,1)".into());}
+    let [Some(before),Some(after)]=ends else{return Ok(None);};
+    if before==after{return Ok(None);}
+    let depth=size(&program["continuous"]["maximumDepth"])?;
+    if depth==0||depth>53{return Err("E_TYPE: actual monotone event enclosure depth".into());}
+    let maximum=size(&program["maximumExpressionDepth"])?;
+    let Some(rate)=event_rate(&row["expression"],path,Range::interval(0.,1.),0,maximum,b,c)?else{return Ok(None);};
+    if !rate.defined||!(if before{rate.low>0.}else{rate.high<0.}){return Ok(None);}
+    let (mut lo,mut hi)=(0.,1.);
+    for _ in 0..depth{
+        b.charge(8,c)?;
+        let span=Range::exact(hi).sub(Range::exact(lo));
+        if span.defined&&span.high<=width{break;}
+        let Some((next_lo,next_hi))=(||->Result<Option<(f64,f64)>>{
+            // A midpoint can be exactly on the threshold, with directed
+            // evaluation unable to choose a side. Two quarter probes can
+            // still keep a strictly classified bracket around the root.
+            let step=(hi-lo)*0.25;let mut left=lo;let mut right=hi;
+            for x in [lo+step,lo+2.*step,lo+3.*step]{
+                if x<=left||x>=right{continue;}
+                let actual=evaluate(&row["expression"],path,start,Range::exact(x),program,b,c)?;
+                match classification(actual,threshold){
+                    Some(side) if side==before=>left=x,
+                    Some(side) if side==after=>right=x,
+                    _=>{},
+                }
+            }
+            Ok((left>lo||right<hi).then_some((left,right)))
+        })()?else{break;};
+        (lo,hi)=(next_lo,next_hi);
+    }
+    let final_width=Range::exact(hi).sub(Range::exact(lo));
+    if !final_width.defined||final_width.high>width{return Ok(None);}
+    let seconds=Range::exact(start).add(Range::interval(lo,hi).mul(Range::exact(path.dt)));
+    b.reserve(2048)?;
+    Ok(Some(json!({"parameter":[lo,hi],"secondsEnclosure":numeric(seconds),
+        "derivativeEnclosurePerSecond":numeric(rate),"transition":if before{"exit"}else{"enter"},
+        "continuousRootCount":1,"predicate":"outward strict monotonicity on actual retained trajectory",
+        "scope":"unique threshold crossing, not independently proved physical contact or impulse"})))
+}
+
 fn events(plan:&Value,path:&Path<'_>,start:f64,clock:&Value,period:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if plan.get("eventUnits").is_none_or(Value::is_null)||plan.get("eventFrame").is_none_or(Value::is_null){return Err("E_TYPE: actual event measurement units and frame".into());}
     let rows=plan["events"].as_array().ok_or("E_TYPE: explicit owned event observer set")?;let mut ids=BTreeSet::new();let mut before=Vec::new();let mut after=Vec::new();let mut traces=Vec::new();let mut boundaries=true;let mut resolved=true;
@@ -63,14 +142,18 @@ fn events(plan:&Value,path:&Path<'_>,start:f64,clock:&Value,period:&Value,progra
         let active_start=classification(left,threshold);let active_end=classification(right,threshold);boundaries&=active_start.is_some()&&active_end.is_some();
         if active_start==Some(true){before.push(json!({"id":id,"kind":kind,"phase":phase(&clock["start"],period)?,"predicateEnclosure":numeric(left)}));}
         if active_end==Some(true){after.push(json!({"id":id,"kind":kind,"phase":phase(&clock["end"],period)?,"predicateEnclosure":numeric(right)}));}
+        let crossing=monotone_transition(row,path,start,[active_start,active_end],threshold,program,b,c)?;
+        let mut unresolved_leaves=false;
         let held=bytes(depth+2,std::mem::size_of::<Slice>())?;b.reserve(held)?;let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push(Slice{low:0.,high:1.,depth:0});let mut visited=0usize;let mut leaves=Vec::new();let mut cursor=0.;
         while let Some(slice)=queue.pop(){b.charge(1,c)?;let range=if visited<maximum{visited+=1;evaluate(&row["expression"],path,start,Range::interval(slice.low,slice.high),program,b,c)?}else{Range::interval(f64::NEG_INFINITY,f64::INFINITY)};
             let active=classification(range,threshold);if active.is_none()&&visited<maximum&&slice.depth<depth&&slice.high-slice.low>width{
                 let middle=slice.low+(slice.high-slice.low)*0.5;if middle>slice.low&&middle<slice.high{queue.push(Slice{low:middle,high:slice.high,depth:slice.depth+1});queue.push(Slice{low:slice.low,high:middle,depth:slice.depth+1});continue;}}
-            if cursor!=slice.low||slice.high<=slice.low{return Err("E_INVARIANT: complete event observation partition".into());}cursor=slice.high;resolved&=active.is_some();b.reserve(1024)?;
+            if cursor!=slice.low||slice.high<=slice.low{return Err("E_INVARIANT: complete event observation partition".into());}cursor=slice.high;unresolved_leaves|=active.is_none();b.reserve(1024)?;
             leaves.push(json!({"parameter":[slice.low,slice.high],"predicateEnclosure":numeric(range),"active":active,"state":if active.is_some(){"known"}else{"unresolved-transition-window"}}));
         }b.release(held);if cursor!=1.{return Err("E_INVARIANT: native event timeline omitted an interval".into());}
-        traces.push(json!({"id":id,"kind":kind,"clock":clock,"parameterCoverage":[0,1],"coverageComplete":true,"intervals":leaves,"before":active_start,"after":active_end}));
+        resolved&=!unresolved_leaves||crossing.is_some();
+        traces.push(json!({"id":id,"kind":kind,"clock":clock,"parameterCoverage":[0,1],"coverageComplete":true,
+            "intervals":leaves,"before":active_start,"after":active_end,"certifiedTransition":crossing}));
     }
     let status=if boundaries{"known"}else{"unknown"};Ok(json!({"start":{"value":before,"units":plan["eventUnits"],"frame":plan["eventFrame"],"status":status},
         "end":{"value":after,"units":plan["eventUnits"],"frame":plan["eventFrame"],"status":status},"timeline":{"events":traces,"coverageComplete":true,"allTransitionsResolved":resolved,"transitionTimesAreEnclosures":true}}))
@@ -117,6 +200,26 @@ pub(super) fn step(program:&Value,inputs:&Value,previous:&[f64],previous_velocit
 }
 
 #[cfg(test)]mod source_authored_tests{
+    #[test]fn a_strict_actual_event_crossing_has_one_certified_time_but_sampled_or_nonmonotone_evidence_does_not(){
+        let q0=[0.];let q1=[3.];let v=[3.];let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);
+        let path=Path{previous:&q0,previous_velocity:&v,current:&q1,current_velocity:&v,dt:1.,cubic:false};
+        let clock=json!({"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1}});
+        let mut plan=json!({"eventUnits":"event","eventFrame":"world","events":[{
+            "id":"surface-exit","kind":"exit","activeAtOrBelow":1.5,"maximumTransitionParameterWidth":0.001,
+            "expression":{"op":"coordinate","index":0}}]});
+        let observed=events(&plan,&path,0.,&clock,&json!([1,1]),&program(),&mut b,&c).unwrap();
+        let crossing=&observed["timeline"]["events"][0]["certifiedTransition"];
+        assert_eq!(crossing["transition"],"exit");
+        assert_eq!(crossing["continuousRootCount"],1);
+        assert!(crossing["parameter"][0].as_f64().unwrap()<=0.5);
+        assert!(crossing["parameter"][1].as_f64().unwrap()>=0.5);
+        assert_eq!(observed["timeline"]["allTransitionsResolved"],true);
+        plan["events"][0]["expression"]=json!({"op":"mul","args":[{"op":"coordinate","index":0},{"op":"coordinate","index":0}]});
+        let observed=events(&plan,&path,0.,&clock,&json!([1,1]),&program(),&mut b,&c).unwrap();
+        assert_eq!(observed["timeline"]["allTransitionsResolved"],false);
+        assert!(observed["timeline"]["events"][0]["certifiedTransition"].is_null());
+    }
+
     use super::*;
     fn program()->Value{json!({"maximumExpressionNodes":4096,"maximumExpressionDepth":64,"continuous":{"maximumIntervals":4096,"maximumDepth":24,"minimumParameterWidth":1e-8,"scaledTolerance":1e-9}})}
     #[test]fn a_true_flux_integral_does_not_replace_the_actual_storage_difference(){

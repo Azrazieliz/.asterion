@@ -1094,6 +1094,13 @@ continuation. No other branch is merged or changed.
   evidence stays independent of the unavailable alternate. Future
   real-encoder and narrow-coefficient fixtures not run.
 
+- K06/E04 source-owned event timelines can now certify a unique
+  enter/exit bracket when an enrolled width, opposite endpoints and a
+  strict directed derivative of the independently retained trajectory
+  support it. Unsupported/nonmonotone channels and insufficient brackets
+  stay unresolved. This does not invent an impulse or prove contact.
+  Actual source-trajectory fixture authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
