@@ -221,6 +221,46 @@ impl<'a> Parameters<'a>{
             Ok(Some(records))
         })
     }
+    // A conservative reverse frontier: consecutive canonical reverse nodes
+    // with disjoint edge sets are simultaneously ready. A shared destination
+    // or an intra-wave dependency stays serial to preserve contribution order.
+    fn try_reverse_wave(&self,indices:&[usize],nodes:&[Value],values:&Records,gradients:&Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(String,Vec<(String,Value)>)>>>{
+        if !cfg!(target_os="android")||indices.len()<2||!indices.iter().any(|i|nodes[*i]["op"].as_str().is_some_and(|op|b.acceleration.has_device_route(op,"backward"))){return Ok(None);}
+        let mut all=BTreeSet::<&str>::new();let mut names=Vec::new();let mut need=0u64;
+        for idx in indices{
+            let node=&nodes[*idx];let id=field(node,"id")?;if gradients.get(id).is_none()||!all.insert(id){return Ok(None);}
+            let op=field(node,"op")?;
+            // Discrete and repeated edges use the canonical direct scatter.
+            if matches!(op,"constant"|"position_grid"|"not_equal"|"threshold_mask"|"embedding"|"attention"){return Ok(None);}
+            let ns=node["inputs"].as_array().ok_or("E_MODEL: reverse ready edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: reverse ready edge")).collect::<std::result::Result<Vec<_>,_>>()?;
+            if ns.is_empty(){return Ok(None);}
+            for name in &ns{if !all.insert(*name){return Ok(None);}need=need.checked_add(bytes(extent(&self.edge_shape(name,values,locals)?)?,48)?).ok_or("E_LIMIT: reverse wave operands")?;}
+            let shape=integers(&node["shape"])?;need=need.checked_add(bytes(extent(&shape)?,28)?).ok_or("E_LIMIT: reverse wave upstream")?;names.push(ns);
+        }
+        if need.checked_add(16<<20).is_none_or(|n|n>b.max_bytes.saturating_sub(b.live_bytes)/2){return Ok(None);}
+        b.with_live_scope(|b|{
+            let mut inputs=Vec::new();let mut upstream=Vec::new();let mut output=Vec::new();let mut prior=Vec::new();
+            for(idx,ns)in indices.iter().zip(&names){
+                let id=field(&nodes[*idx],"id")?;output.push(self.value(id,values,locals,catalog,source,b,c)?);upstream.push(load64(self.store,gradients.get(id).ok_or("E_INVARIANT: ready upstream")?,b,c)?);
+                let mut tensors=Vec::new();let mut adjoints=Vec::new();
+                for name in ns{
+                    let t=self.value(name,values,locals,catalog,source,b,c)?;
+                    let g=if let Some(r)=gradients.get(*name){load64(self.store,r,b,c)?}else{b.reserve(bytes(t.values.len(),8)?.checked_add(256).ok_or("E_LIMIT: ready prior")?)?;vec![0.0;t.values.len()]};
+                    if g.len()!=t.values.len(){return Err("E_INTEGRITY: ready prior extent".into());}tensors.push(t);adjoints.push(g);
+                }inputs.push(tensors);prior.push(adjoints);
+            }
+            let mut jobs=Vec::new();for(i,idx)in indices.iter().enumerate(){let node=&nodes[*idx];jobs.push(crate::native_acceleration::ReverseJob{op:field(node,"op")?,args:inputs[i].iter().collect(),out:&output[i],upstream:&upstream[i],attrs:&node["attrs"],prior:prior[i].iter().map(Vec::as_slice).collect()});}
+            let Some(results)=crate::native_acceleration::execute_reverse_wave(&jobs,b,c)?else{return Ok(None);};
+            if results.len()!=indices.len(){return Err("E_INVARIANT: reverse wave coverage".into());}
+            for result in &results{for v in result{b.reserve(bytes(v.len(),8)?)?;}}
+            let mut saved=Vec::new();for(i,result)in results.iter().enumerate(){
+                if result.len()!=names[i].len(){return Err("E_INVARIANT: reverse wave result edges".into());}
+                let mut records=Vec::new();for(j,gradient)in result.iter().enumerate(){
+                    let record=record64(self.store,gradient,&inputs[i][j].shape,b,c)?;b.reserve(meta(&record,b)?)?;records.push((names[i][j].to_owned(),record));
+                }saved.push((field(&nodes[indices[i]],"id")?.to_owned(),records));
+            }Ok(Some(saved))
+        })
+    }
     fn prune(&self,values:&Records,gradients:&Records,merged:&Records,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let mut live=Vec::new();
         for row in self.rows.values(){for key in ["tensor","first","second"]{live.push(&row[key]);}}
@@ -317,8 +357,15 @@ impl<'a> Parameters<'a>{
                 loss+=v;put(&mut gradients,edge.to_owned(),record,b)?;
             }
             if !loss.is_finite(){return Err("E_NUMERIC: combined acquisition loss".into());}
-            for (ordinal,node) in nodes.iter().rev().enumerate(){
-                b.charge(1,c)?;let id=field(node,"id")?;
+            let mut ordinal=0usize;
+            while ordinal<nodes.len(){
+                let indices=(ordinal..(ordinal+3).min(nodes.len())).map(|i|nodes.len()-1-i).collect::<Vec<_>>();
+                let mut wave=None;for width in (2..=indices.len()).rev(){if let Some(records)=self.try_reverse_wave(&indices[..width],nodes,&values,&gradients,locals,catalog,source,b,c)?{wave=Some((width,records));break;}}
+                if let Some((width,records))=wave{
+                    for(id,edges)in records{remove(&mut gradients,&id,b)?;for(name,record)in edges{put(&mut gradients,name,record,b)?;}remove(&mut values,&id,b)?;}
+                    ordinal+=width;self.prune(&values,&gradients,&merged,b,c)?;continue;
+                }
+                let node=&nodes[indices[0]];b.charge(1,c)?;let id=field(node,"id")?;
                 if let Some(adjoint)=gradients.get(id){
                     let names=node["inputs"].as_array().ok_or("E_MODEL: reverse edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: reverse edge identity")).collect::<std::result::Result<Vec<_>,_>>()?;
                     let shape=integers(&node["shape"])?;let op=field(node,"op")?;
@@ -363,7 +410,7 @@ impl<'a> Parameters<'a>{
                 }
                 remove(&mut values,id,b)?;
                 // Drop consumed graph edges, never an input-generation span.
-                if ordinal%16==15{self.prune(&values,&gradients,&merged,b,c)?;}
+                if ordinal%16==15{self.prune(&values,&gradients,&merged,b,c)?;}ordinal+=1;
             }
             for (local,d) in locals{
                 let name=field(d,"acquisitionKey")?;if !trainable.contains(name){continue;}

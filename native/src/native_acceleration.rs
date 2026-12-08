@@ -9,12 +9,14 @@ use std::{collections::BTreeMap,ffi::{c_char,c_int,c_void},sync::atomic::{Atomic
 
 #[path="native_acceleration_wave.rs"]mod wave;
 pub(crate) use wave::{ForwardJob,execute_ready_wave};
+#[path="native_acceleration_reverse_wave.rs"]mod reverse_wave;
+pub(crate) use reverse_wave::{ReverseJob,execute_reverse_wave};
 #[derive(Clone,Debug)]
 struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics}
+pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics,reverse_waves:reverse_wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -137,7 +139,7 @@ impl State {
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
-            "graphWaves":self.waves.receipt(),"scope":"independent matrix adjoints and dependency-ready forward graph waves; submission/completion envelopes, not actual accelerator occupancy or model throughput"}})}
+            "graphWaves":self.waves.receipt(),"reverseWaves":self.reverse_waves.receipt(),"scope":"independent matrix adjoints and dependency-ready forward graph waves; submission/completion envelopes, not actual accelerator occupancy or model throughput"}})}
     fn record(&mut self,op:&str,stage:&str,r:&Receipt,reference_ns:u64,comparison:Option<(f64,f64,bool)>){
         let key=format!("{op}/{stage}/{}/{}/{}",backend(r.backend),precision(r.precision),r.status);let value=self.observed.entry(key).or_default();
         value.calls=value.calls.saturating_add(1);value.work=value.work.saturating_add(r.submitted_work);value.prepare_ns=value.prepare_ns.saturating_add(r.prepare_ns);

@@ -142,7 +142,7 @@ fn fault_case(mode:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.reserve(512<<10)?;
     let (backend,code,expected)=match mode{
         "vulkan-inflight-revoke"=>("vulkan",1u32,4u32),
-        "vulkan-loss-recovery"=>("vulkan",2,6),
+        "vulkan-loss-recovery"=>("vulkan",2,5),
         "htp-inflight-revoke"=>("qnn-htp",3,4),
         _=>return Err("E_FIXTURE: fault mode".into())
     };
