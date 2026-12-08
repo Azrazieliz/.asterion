@@ -76,6 +76,60 @@ fn build(asset:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<
     Ok(domains)
 }
 
+fn material_edits(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let regions=rows(scope,"regions")?;
+    let edits=rows(scope,"materialEdits")?;
+    let parts=rows(source,"components")?;
+    let materials=rows(source,"materials")?;
+    if regions.is_empty()||edits.len()!=regions.len()||edits.len()>parts.len(){
+        return Err("E_SCOPE: one material correction per selected complete component".into());
+    }
+    let mut allowance=BTreeSet::new();
+    for region in regions{
+        b.charge(16,c)?;
+        if !region["faceLabels"].is_null()||!allowance.insert(id(region,"component")?){
+            return Err("E_SCOPE: per-component material correction cannot silently broaden a face-label cut".into());
+        }
+    }
+    let mut index=BTreeMap::new();
+    for (i,part) in parts.iter().enumerate(){
+        b.charge(16,c)?;
+        if index.insert(id(part,"id")?,i).is_some(){return Err("E_INTEGRITY: exact native component identity".into());}
+    }
+    let mut result=source.clone();
+    let mut receipts=Vec::new();
+    let unit=|v:&Value|v.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v)).is_some();
+    for edit in edits{
+        b.charge(64,c)?;
+        let name=id(edit,"component")?;
+        if !allowance.remove(name){return Err("E_SCOPE: unauthorized or repeated material component".into());}
+        let part=*index.get(name).ok_or("E_SCOPE: unknown actual material component")?;
+        let original=usize::try_from(parts[part]["material"].as_u64().ok_or("E_TYPE: actual original material identity")?)?;
+        let material=materials.get(original).ok_or("E_SCOPE: actual original material index")?;
+        let extent=crate::native_program::value_bytes(material,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(extent,c)?;b.reserve(extent.checked_mul(3).and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: local material derivative")?)?;
+        let mut copied=material.clone();let object=edit.as_object().ok_or("E_TYPE: scoped native material edit object")?;
+        for (key,value) in object{
+            let native=match key.as_str(){
+                "component"=>continue,
+                "baseColor" if value.as_array().is_some_and(|v|v.len()==4&&v.iter().all(unit))=>"base_color",
+                "metallic"|"roughness" if unit(value)=>key.as_str(),
+                _=>return Err("E_TYPE: only explicitly admitted finite base color, metallic and roughness may change".into()),
+            };
+            copied[native]=value.clone();
+        }
+        if &copied==material{return Err("E_SCOPE: material correction must change a selected material field".into());}
+        // Append a private copy for this component so other users of the old
+        // index retain the exact same shared material and texture bindings.
+        let catalog=result["materials"].as_array_mut().ok_or("E_TYPE: native material catalog")?;
+        let new_index=catalog.len();catalog.push(copied);
+        result["components"][part]["material"]=json!(new_index);
+        receipts.push(json!({"component":name,"priorMaterial":original,"material":new_index}));
+    }
+    Ok(json!({"asset":result,"changedVertices":0,"materialChanges":receipts,
+        "untargetedState":"exactly-retained","authority":"pinned-prior-native-surface"}))
+}
+
 pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let source=&request["source"];let scope=&request["scope"];
@@ -84,6 +138,11 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let extra=crate::native_program::value_bytes(scope,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(size.checked_mul(4).and_then(|n|n.checked_add(extra.checked_mul(2)?)).and_then(|n|n.checked_add(8192))
         .ok_or("E_LIMIT: scoped surface working trees")?)?;
+    if scope["mode"]=="material"{
+        if !request["proposal"].is_null(){return Err("E_SCOPE: localized material revision does not import a geometry proposal".into());}
+        return material_edits(source,scope,b,c);
+    }
+    if !scope["mode"].is_null()&&scope["mode"]!="geometry"{return Err("E_TYPE: exact scoped surface operation mode".into());}
     let domains=build(source,scope,b,c)?;
     let parts=rows(source,"components")?;
     let proposal=&request["proposal"];
@@ -157,4 +216,22 @@ mod tests{
         fitted["components"][0]["vertices"][0][2]=json!(0.1);
         assert!(apply(&json!({"source":source,"scope":scope,"proposal":fitted}),&mut b,&cancel).is_err());
     }
+
+    #[test]
+    fn component_material_correction_does_not_change_other_users_of_the_same_material(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let source=json!({"components":[{"id":"cloth","material":0,"vertices":[[0,0,0]]},
+            {"id":"strap","material":0,"vertices":[[1,0,0]]}],
+            "materials":[{"base_color":[1.,1.,1.,1.],"metallic":0.,"roughness":0.6,"detailPin":"preserved"}]});
+        let mut request=json!({"source":source,"proposal":null,"scope":{"schema":"asterion.surface-correction/1","mode":"material",
+            "regions":[{"component":"cloth","faceLabels":null}],"materialEdits":[{"component":"cloth","roughness":0.2}]}});
+        let output=apply(&request,&mut b,&c).unwrap();
+        assert_eq!(output["asset"]["components"][0]["material"],1);
+        assert_eq!(output["asset"]["components"][1],request["source"]["components"][1]);
+        assert_eq!(output["asset"]["materials"][0],request["source"]["materials"][0]);
+        assert_eq!(output["asset"]["materials"][1]["detailPin"],"preserved");
+        request["scope"]["regions"][0]["faceLabels"]=json!(["hem"]);
+        assert!(apply(&request,&mut b,&c).is_err());
+    }
+
 }

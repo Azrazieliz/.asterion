@@ -511,6 +511,13 @@ continuation. No other branch is merged or changed.
   operation needs exact signed `nativeSilhouetteHull.witnesses` referring to
   calibrated silhouette records, not arbitrary supplied camera masks.
 
+- E03 now has a typed whole-component local material edit. It branches the
+  actual shared material, applies selected base color, metallic and roughness,
+  retains every unaffected component/geometry/old material exactly, and
+  uses the same independent decoded GLB and rig checks. Face-label material
+  selection is not silently expanded; arbitrary face-scoped material
+  splitting and topology replacement remain open.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -521,7 +528,7 @@ continuation. No other branch is merged or changed.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: scoped topology/material changes, dynamic and long Motion-bound
+- E03/E04: scoped topology replacement and face-level material splits, dynamic and long Motion-bound
   planar kinematic correction, independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or periodic verification replay remain. Continue from `asterion/owned/artwork_motion_native.py` and
