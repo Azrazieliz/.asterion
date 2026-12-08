@@ -234,7 +234,11 @@ continuation. No other branch is merged or changed.
   vertex/centroid containment and proper edge crossing distinguish planar
   contact from an adjacent edge or merely near-coplanar samples. This is a
   contact witness, not permission for load-bearing contact or proof of
-  solid penetration. General moving oblique or grazing contacts remain open.
+  solid penetration. For a full path cell with exact singleton point bounds,
+  the shared exact dyadic triangle predicates now also identify oblique
+  or grazing boundary intersections without welding distinct vertices or
+  treating adjacent native topology as a collision. General moving oblique
+  and grazing trajectories still lack exhaustive contact certificates.
 
 - A blank closed K01 plate region can now acquire an editable flat pigment
   from measured sRGB raster patches on authorized evidence. Fits use channel

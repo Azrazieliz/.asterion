@@ -105,6 +105,31 @@ fn intersects(first:Triangle,fi:[usize;3],second:Triangle,si:[usize;3],a:&mut Ar
     }Ok(false)
 }
 
+/// Reuse exact dyadic predicates for a retained singleton surface state.
+/// This is an intersection/contact observation, not a penetration conclusion.
+pub(crate) fn singleton_boundary_contact(first:Triangle,fi:[usize;3],second:Triangle,si:[usize;3],b:&mut Budget,c:&AtomicBool)->Result<Option<&'static str>>{
+    if first.iter().chain(&second).flatten().any(|v|!v.is_finite()){return Ok(None);}
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Option<&'static str>>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        for face in [first,second]{
+            let mut area=false;
+            for k in 0..3{
+                if orient2(face.map(|point|planar(point,k)),&mut a)?.sign()!=Sign::NoSign{area=true;break;}
+            }
+            if !area{return Ok(None);}
+        }
+        let mut coplanar=true;
+        for q in second{
+            coplanar &= orient3([first[0],first[1],first[2],q],&mut a)?.sign()==Sign::NoSign;
+        }
+        if intersects(first,fi,second,si,&mut a)?{
+            Ok(Some(if coplanar{"exact-oblique-or-planar-boundary-contact"}else{"exact-noncoincident-boundary-intersection"}))
+        }else{Ok(None)}
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 impl Bvh{
     /// Enumerate actual overlapping leaf bounds, then evaluate exact triangle
     /// predicates. Only explicitly shared mesh vertices/edges may touch.
@@ -162,5 +187,23 @@ mod wp04_cross_domain_source_tests{
         let (tested,found)=tree.cross_surface_intersections(&indices,&[0,0],16,1,&mut b,&c).unwrap();
         assert_eq!(tested,0);
         assert!(found.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod singleton_motion_contacts{
+    use super::*;
+    #[test]
+    fn exact_oblique_contact_is_not_a_near_plane_contact_or_shared_mesh_incidence(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<22);
+        let f=[[0.,0.,0.],[2.,0.,2.],[0.,2.,2.]];
+        let z=[[0.5,0.5,1.],[1.,0.5,1.5],[0.5,1.,1.5]];
+        assert_eq!(singleton_boundary_contact(f,[0,1,2],z,[3,4,5],&mut b,&cancel).unwrap(),
+            Some("exact-oblique-or-planar-boundary-contact"));
+        let near=z.map(|[x,y,z]|[x,y,z+1e-8]);
+        assert_eq!(singleton_boundary_contact(f,[0,1,2],near,[3,4,5],&mut b,&cancel).unwrap(),None);
+        let joined=[[2.,0.,2.],[0.,0.,0.],[0.,-2.,-2.]];
+        assert_eq!(singleton_boundary_contact(f,[0,1,2],joined,[1,0,3],&mut b,&cancel).unwrap(),None);
     }
 }

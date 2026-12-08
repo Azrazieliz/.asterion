@@ -195,6 +195,11 @@ fn coplanar_contact(a:[Point;3],z:[Point;3],common:[bool;3],b:&mut Budget,c:&Ato
     }
     Ok(None)
 }
+fn singleton_contact(a:[Point;3],a_ids:[usize;3],z:[Point;3],z_ids:[usize;3],b:&mut Budget,c:&AtomicBool)->Result<Option<&'static str>>{
+    if a.iter().chain(&z).flatten().any(|v|!v.defined||v.low!=v.high){return Ok(None);}
+    crate::native_geometry::singleton_boundary_contact(a.map(|p|p.map(|v|v.low)),a_ids,
+        z.map(|p|p.map(|v|v.low)),z_ids,b,c)
+}
 fn contact_gap(policy:&Value)->Result<Option<f64>>{
     policy.get("contactObservationMetres").map(|value|{
         let gap=real(value)?;
@@ -327,7 +332,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: collision interval extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut near=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
             if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;let am=midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?);
@@ -347,6 +352,9 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                         None=>{let value=shared_plane_expression(&triangles[first],&triangles[second],sources,b,c)?;common_plane=Some(value);value}
                     };
                     planar_contact=coplanar_contact(a,z,common,b,c)?;
+                    if planar_contact.is_none(){
+                        fixed_contact=singleton_contact(a,triangles[first].vertices,z,triangles[second].vertices,b,c)?;
+                    }
                 }
             }
             if let Some(gap)=contact{
@@ -356,10 +364,12 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     near=Some(json!({"state":"within-distance","cause":"observed-transverse-intersection","distanceUpperSquaredSquareMetres":0.}));
                 }else if planar_contact.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"proved-coplanar-area-contact","distanceUpperSquaredSquareMetres":0.}));
+                }else if fixed_contact.is_some(){
+                    near=Some(json!({"state":"within-distance","cause":"exact-singleton-boundary-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else{near=proximity(a,z,gap,b,c)?;}
             }
         }
-        if ((crossing.is_none()&&planar_contact.is_none()&&axis.is_none()&&topological.is_none())||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
+        if ((crossing.is_none()&&planar_contact.is_none()&&fixed_contact.is_none()&&axis.is_none()&&topological.is_none())||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||topological.is_some();proved&=separated;
         penetration|=crossing.is_some();
@@ -372,8 +382,10 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "localWitness":[a,z],"authorization":"unresolved","penetrationInferred":false}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
-                else if contact_patch.is_some(){"proved-coplanar-area-contact"}else{"unresolved-overlap"},
+                else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){"proved-fixed-pose-contact"}else{"unresolved-overlap"},
             "axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
+            "exactFixedContact":fixed_contact.map(|predicate|json!({"predicate":predicate,"scope":"exact-coordinates-throughout-cell",
+                "authorization":"unresolved","penetrationInferred":false})),
             "surfaceProximity":near.or_else(||contact.map(|_|json!({"state":"unresolved"}))),"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
     }
     b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,"state":if proved{"proved"}else if penetration{"violating"}else{"unresolved"}}))
