@@ -11,6 +11,24 @@ use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/knowledge.rs"]mod knowledge;
 #[path="neutral_view/identification.rs"]mod identification;
 #[path="neutral_view/recognition_pages.rs"]mod recognition_pages;
+
+/// Read and compare actual result-owned evidence pages under the originating
+/// request budget. A page's transport identity is not its semantic evidence.
+pub(crate) fn compare_recognition_pages<T>(s:&NativeSession,left:&Value,left_path:&str,right:&Value,right_path:&str,
+    caller:&mut crate::operative::Budget<'_>,compare:impl FnOnce(&Value,&Value,&mut crate::operative::Budget<'_>)->Result<T>)->Result<T>{
+    let grant=media::Grant::from_caller(s,caller,s.available_memory()?.min(caller.limits.memory_bytes))?;
+    let result=(||{
+        let cancel=caller.cancellation();
+        let a=recognition_pages::load(left,left_path,&grant,cancel)?;
+        let _a=grant.hold(value_memory(&[&a])?)?;
+        let z=recognition_pages::load(right,right_path,&grant,cancel)?;
+        let _z=grant.hold(value_memory(&[&z])?)?;
+        let _normalized=grant.hold(value_memory(&[&a,&z])?.checked_mul(2).ok_or("E_LIMIT: normalized evidence comparison")?)?;
+        grant.with_budget(|b|compare(&a,&z,b))
+    })();
+    grant.finish(caller)?;result
+}
+
 #[path="neutral_view/studies.rs"]mod studies;
 #[path="neutral_view/music.rs"]mod music;
 
@@ -182,7 +200,7 @@ fn view(s:&NativeSession,q:&Value)->Result<NativeView>{
     }
     if q.get("animation").is_none()&&q["object"].is_string()&&q["object"]!=s.view_state["media"]{state["animation"]=Value::Null;state["time"]=json!(0);}
     if q.get("time").is_none()&&state["animation"].is_u64(){state["time"]=json!(s.view_state["animationStart"].as_f64().unwrap_or(0.)+s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50)) as f64/1000.);}
-    if state["feature"].is_null(){state["feature"]=s.view_state["selected"]["feature"].clone();}
+    if q.get("feature").is_none()&&state["feature"].is_null(){state["feature"]=s.view_state["selected"]["feature"].clone();}
     NativeView::from_value(&state)
 }
 fn frame(w:u32,h:u32)->Result<Frame>{
@@ -685,6 +703,12 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
                 y+=count.div_ceil(columns) as f32*540.;
             }
         }else{
+            if descriptor["profile"]=="E09"&&section["id"]=="laboratory"&&s.research_view_capability()["available"]==true{
+                let _scope=grant.hold(8192)?;
+                let mut research=action(&snapshot,"nativeResearchSurface");research["revision"]=snapshot["revision"].clone();
+                ui.button(&mut f,[24.,y,available,44.],"Research series and review characters",research,false)?;
+                y+=64.;
+            }
             // Section order and role multiplicity come from the validated
             // profile. Large complete works lead; specific systems and studies
             // expand into their native workspace rather than an inspector grid.
@@ -913,7 +937,7 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
 pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
     let c=budget.cancellation();guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
     if let Some(value)=state_request(s,q,method,budget)?{return Ok(value);}
-    if !matches!(method,"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
+    if !matches!(method,"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
         return Err("E_OPERATION: native view method".into());
     }
     let state_bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(196608)).ok_or("E_LIMIT: native view request state")?;
@@ -943,6 +967,67 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
         "viewRecognitionEvidence"=>recognition_pages::request(s,snapshot,q,grant,held,state,c),
         "viewEditorial"=>editorial::request(s,snapshot,q,grant,held,state,c),
         "viewScore"|"mediaStem"=>music::request(s,snapshot,q,method,grant,held,state,c),
+        "resultPick"=>{
+            // Select the representation as it was actually rendered, not a
+            // nominal screenshot rectangle or a fabricated semantic feature.
+            let id=q["object"].as_str().ok_or("E_TYPE: retained result object")?;
+            let width=u32::try_from(q["width"].as_u64().ok_or("E_TYPE: result viewport width")?)?;
+            let height=u32::try_from(q["height"].as_u64().ok_or("E_TYPE: result viewport height")?)?;
+            let x=q["x"].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<f64::from(width)).ok_or("E_RANGE: result pixel x")?;
+            let y=q["y"].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<f64::from(height)).ok_or("E_RANGE: result pixel y")?;
+            let card=card_for(snapshot,id,grant)?;let bytes=value_memory(&[&card])?;let _card=grant.hold(bytes)?;
+            let held=held.checked_add(bytes).ok_or("E_LIMIT: retained result selection")?;
+            let mut result=if is_mesh(snapshot,&card){
+                request_readonly(s,snapshot,q,"scenePick",grant,held,state,c)?
+            }else{
+                let pixels=u64::from(width).checked_mul(u64::from(height)).ok_or("E_LIMIT: result viewport")?;
+                let _frame=grant.hold(pixels.checked_mul(4).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: result pick frame")?)?;
+                grant.charge(pixels.checked_mul(8).ok_or("E_LIMIT: result pick work")?)?;
+                let mut rendered=frame(width,height)?;
+                draw_content(s,snapshot,&card,&mut rendered,[0.,0.,width as f32,height as f32],true,grant,held,c)?;
+                let action=rendered.hits.iter().rev().find(|hit|{
+                    let r=hit.rect;let kind=hit.action["method"].as_str();
+                    (matches!(kind,Some("imagePick"))||(kind==Some("viewSelect")&&hit.action["feature"].is_string()))&&
+                    x>=f64::from(r[0])&&y>=f64::from(r[1])&&x<f64::from(r[0]+r[2])&&y<f64::from(r[1]+r[3])
+                }).map(|hit|hit.action.clone());
+                drop(rendered);drop(_frame);
+                if let Some(mut action)=action{
+                    action["x"]=json!(x);action["y"]=json!(y);
+                    if action["method"]=="imagePick"{image_pick(snapshot,&action,grant,state,c)?}
+                    else{request_readonly(s,snapshot,&action,"viewSelect",grant,held,state,c)?}
+                }else{json!({"selection":null,"state":"no-native-target-at-point"})}
+            };
+            if result["selection"].is_null(){state["selected"]=Value::Null;result["target"]=Value::Null;}
+            else{result["target"]=state["selected"].clone();}
+            Ok(result)
+        },
+        "resultPresentation"=>{
+            let id=q["object"].as_str().ok_or("E_TYPE: retained presentation object")?;
+            let card=card_for(snapshot,id,grant)?;let bytes=value_memory(&[&card])?;let _card=grant.hold(bytes)?;
+            let mesh=is_mesh(snapshot,&card);let image=is_image(snapshot,&card);
+            let native=&card["native"];
+            let audio=matches!(card["medium"].as_str(),Some("audio"|"audio-study"))||native["audio"].is_object()||native["mime"].as_str().is_some_and(|m|m.starts_with("audio/"));
+            let held=held.checked_add(bytes).ok_or("E_LIMIT: retained presentation descriptor")?;
+            let playable=if mesh{
+                let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
+                asset.describe()["animation"]["clips"].as_array().is_some_and(|clips|!clips.is_empty())
+            }else{image||audio};
+            let mut out=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"title":card["title"],"medium":card["medium"],"mesh":mesh,"image":image,"text":crate::operative::text::available(native),"playable":false});
+            if mesh{
+                let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
+                let description=asset.describe();
+                for key in ["viewerModes","components"]{
+                    let bytes=value_memory(&[&description[key]])?;
+                    let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32)+1)?;
+                    out[key]=description[key].clone();
+                }
+            }
+            if playable{
+                let info=media_info(s,snapshot,id,Some(0),grant,held,c)?;
+                for key in ["playable","durationMs","animation","startSeconds","clips","medium","timeUnit","frames"]{if let Some(value)=info.get(key){out[key]=value.clone();}}
+            }
+            Ok(out)
+        },
         "sceneDescribe"=>{let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?;
             let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;let bytes=value_memory(&[asset.describe()])?;
             let _cap=grant.cap(available(s,held)?)?;let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32))?;Ok(asset.describe().clone())},
