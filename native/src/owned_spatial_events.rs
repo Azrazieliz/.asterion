@@ -288,6 +288,10 @@ fn threshold(near:&Value,far:&Value,max_depth:u32,min_width:f64,max_nodes:usize)
     Ok(Bounds{near,far,max_depth,min_width,max_nodes})
 }
 fn distance_json(value:Range)->Value{if value.defined{json!([value.low,value.high])}else{Value::Null}}
+pub(super) fn schedule(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let times=input["times"].as_array().ok_or("E_CLOCK: exact active native motion clock")?;
+    action_program::schedule(&input["requirements"],times,size(&program["continuous"]["maximumIntervals"])?,b,c)
+}
 pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let requests=inputs["requirements"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: one or more typed spatial event sequences")?;

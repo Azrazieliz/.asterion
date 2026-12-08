@@ -119,6 +119,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
         Some("conserved-liquid-channel")=>fluid::animate(program,inputs,budget,cancel),
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),
+        Some("schedule-spatial-actions")=>spatial_events::schedule(program,inputs,budget,cancel),
         Some("observe-planar-force-window")=>force_window::observe(program,inputs,budget,cancel),
         Some("observe-planar-feedback-curve")=>force_window::observe_feedback(program,inputs,budget,cancel),
         Some("observe-path")=>{

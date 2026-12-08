@@ -2478,6 +2478,14 @@ continuation. No other branch is merged or changed.
   and conventional material exports, using the exact verified scene clock. Staged render consumes the checked
   bounded solver output; the channel solve itself is currently atomic.
 
+- E04 can now schedule authorized flexible action windows on the actual
+  existing native solver knot clock. It propagates order through the typed
+  precedence graph, retains fixed anchors/windows and refuses circular or
+  infeasible timing. Both finite and staged production feed these resolved
+  windows into their normal authored mechanical constraints and separate
+  distance, facing and visibility verification. This is bounded authored
+  task scheduling, not unrestricted automatic grasp generation.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

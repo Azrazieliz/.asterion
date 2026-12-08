@@ -133,7 +133,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("setup",call("native-setup",V("captured")))],
         T(Q("eq",V("authored"),C(None)),
             R(schema=proposal_schema,setup=base,search=C(None),candidate=C(None),failed=C(None)),
-            L([("admitted",Call("motion.validate",G(base,"/scene"),
+            L([("setup",Merge(base,R(eventRequirements=Call("motion.schedule-events",G(base,"/motion"),G(base,"/eventRequirements",C(None)))))),
+               ("admitted",Call("motion.validate",G(base,"/scene"),
                 Call("spatial.action.bind-plan",G(base,"/motion"),G(base,"/eventRequirements",C(None))))),
                ("ready",T(G(V("admitted"),"/periodic"),
                     Call("motion.prepare-solve",G(base,"/scene"),V("admitted"),G(base,"/observations")),
@@ -172,6 +173,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("choice",T(Q("eq",search,C(None)),R(motion=G(base,"/motion"),seed=C(None)),
             Call("motion.correction-proposal",G(base,"/scene"),G(base,"/baseEncoded"),G(base,"/observations"),
                 search,Len(G(search,"/trace")),G(base,"/eventRequirements",C(None))))),
+        ("setup",Merge(base,R(eventRequirements=Call("motion.schedule-events",G(chosen,"/motion"),G(base,"/eventRequirements",C(None)))))),
         ("admission",{"op":"attempt","value":Call("motion.validate",G(base,"/scene"),
             Call("spatial.action.bind-plan",G(chosen,"/motion"),G(base,"/eventRequirements",C(None))))}),
     ],T(G(V("admission"),"/accepted"),L([
@@ -260,14 +262,16 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             collisionGeometry=G(work,"/planned/collisionGeometry"),receiverState=G(work,"/planned/receiverState"),timeUnit=C("s"),
             failed=G(work,"/failed"),converged=V("converged"))),
     ],call("retain-generated-assessment",state,G(nested,"/choice"),
-        R(motion=G(work,"/planned/motion"),solved=V("solved"),admission=G(nested,"/admission"),converged=V("converged")))))
+        R(motion=G(work,"/planned/motion"),solved=V("solved"),admission=G(nested,"/admission"),converged=V("converged"),
+            eventRequirements=G(work,"/setup/eventRequirements",C(None))))))
     define("advance-proposal",["state"],T(Q("eq",nested,C(None)),
         call("begin-generated-candidate",state),
         T(T(nested_failure,C(True),nested_finished),call("finish-generated-candidate",state),
             Merge(state,R(candidate=Merge(nested,R(work=T(nested_periodic,call("advance-cycle",work),call("advance-solve",work)))))))))
     define("prepared-after-proposals",["state","captured"],L([
         ("candidate",G(state,"/search/current")),
-        ("prepared",call("prepared-spatial",Merge(state,R(planned=R(motion=G(V("candidate"),"/motion")))),V("captured"),G(V("candidate"),"/solved"))),
+        ("prepared",call("prepared-spatial",Merge(state,R(planned=R(motion=G(V("candidate"),"/motion")),
+            setup=Merge(G(state,"/setup"),R(eventRequirements=G(V("candidate"),"/eventRequirements",C(None)))))),V("captured"),G(V("candidate"),"/solved"))),
         ("retry",T(Q("eq",G(V("prepared"),"/eventRequirements",C(None)),C(None)),C(None),
             R(schema=proposal_schema,setup=G(state,"/setup"),candidate=C(None),failed=C(None),
                 search=R(trace=G(state,"/search/trace"),current=Merge(V("candidate"),

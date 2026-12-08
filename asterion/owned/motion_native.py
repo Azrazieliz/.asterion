@@ -377,7 +377,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .motion_verification_native import verification_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render","spatial_events",
-        "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov","mechanical_fluid"}
+        "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov","mechanical_fluid","spatial_action_schedule"}
     if plan.get("kind")=="native-spatial-render-task":
         required |= {"spatial_frame_png","spatial_frames_apng","spatial_frames_mov","spatial_frames_ugoira","mechanical_cycle_stage"}
     if not required<=entries.keys():
@@ -432,7 +432,11 @@ def spatial_motion_program(namespace,plan,operations):
             const(None)))],
         record(motion=var("motion"),solved=var("solved"),converged=and_(get(var("solved"),"/converged"),get(var("events"),"/complete",True)),
             eventAssessment=var("events"),admission=var("admission")))
+    functions["motion.schedule-events"]=function(["motion","eventRequirements"],branch(
+        compare("eq",var("eventRequirements"),const(None)),const(None),get(native_invocation(namespace,
+            entries["spatial_action_schedule"],record(requirements=var("eventRequirements"),times=candidate_times)),"/result/requirements")))
     functions["motion.assess"] = function(["scene","motion","sources","eventRequirements","viewOverride"],bind([
+        ("eventRequirements",call("motion.schedule-events",var("motion"),var("eventRequirements"))),
         ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),
             call("spatial.action.bind-plan",var("motion"),var("eventRequirements")))}),
     ],branch(get(var("admission"),"/accepted"),assessed,

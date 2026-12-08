@@ -203,3 +203,99 @@ mod fixtures{
         Ok(())
     }
 }
+
+/// Materialize explicit admissible windows into actual existing solver
+/// knots. Only precedence, author limits and the chosen native clock
+/// determine scheduling; motion/visibility still need their own proof.
+pub(crate) fn schedule(requirements:&Value,times:&[Value],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let requests=requirements.as_array().filter(|v|v.len()<=maximum).ok_or("E_SCOPE: bounded actual spatial scheduling requests")?;
+    if times.len()<2{return Err("E_CLOCK: schedule needs actual available solver knots".into());}
+    for (i,key) in times.iter().enumerate(){
+        b.charge(24,c)?;let now=super::ratio(key)?;
+        if i>0&&super::cmp(super::ratio(&times[i-1])?,now)!=std::cmp::Ordering::Less{
+            return Err("E_CLOCK: actual signed scheduler knots are not strictly increasing".into());
+        }
+    }
+    let mut all=Vec::new();
+    for request in requests{
+        let mut resolved=super::super::copy(request,b,c)?;
+        if request["schema"]=="asterion.spatial-anchor-action-program/1"{
+            let typed=plan(request,maximum)?;
+            let n=typed.actions.len();
+            b.reserve(bytes(n,640)?.checked_add(bytes(typed.precedence.len(),64)?).ok_or("E_LIMIT: actual native action graph workset")?)?;
+            let mut keys=BTreeMap::new();
+            let mut spans=Vec::new();
+            for (i,action) in typed.actions.iter().enumerate(){
+                b.charge(32,c)?;
+                let action_id=action["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_IDENTITY: actual optional native action scheduling id")?;
+                if keys.insert(action_id,i).is_some(){return Err("E_IDENTITY: duplicate scheduled action".into());}
+                if let Some(available)=action.get("schedule"){
+                    if action.get("window").is_some()||!shape(available,&["earliest","latest","minimumIntervals"]){
+                        return Err("E_SCOPE: actual scheduling authority must choose either fixed window or enclosed flexibility".into());
+                    }
+                    let a=boundary(times,&available["earliest"],b,c)?;
+                    let z=boundary(times,&available["latest"],b,c)?;
+                    let span=super::size(&available["minimumIntervals"])?;
+                    if span==0||a.checked_add(span).is_none_or(|v|v>z){
+                        return Err("E_UNIDENTIFIED: no room for the admitted native action interval".into());
+                    }
+                    spans.push((a,z,span,false));
+                }else{
+                    let (a,z)=window(action,times,b,c)?;spans.push((a,z,z-a,true));
+                }
+            }
+            let mut counts=vec![0usize;n];let mut next=vec![Vec::<usize>::new();n];let mut unique=BTreeSet::new();
+            for edge in typed.precedence{
+                b.charge(48,c)?;
+                if !shape(edge,&["before","after"]){return Err("E_SCOPE: actual typed scheduler precedence edge".into());}
+                let a=*keys.get(edge["before"].as_str().ok_or("E_IDENTITY: scheduler predecessor name")?).ok_or("E_BINDING: missing predecessor action")?;
+                let z=*keys.get(edge["after"].as_str().ok_or("E_IDENTITY: scheduler successor name")?).ok_or("E_BINDING: missing successor action")?;
+                if a==z||!unique.insert((a,z)){return Err("E_SCOPE: duplicate or self-dependent native action".into());}
+                counts[z]+=1;next[a].push(z);
+            }
+            let mut ready=counts.iter().enumerate().filter(|(_,n)|**n==0)
+                .map(|(i,_)|(typed.actions[i]["id"].as_str().unwrap_or(""),i)).collect::<BTreeSet<_>>();
+            let mut lower=vec![0usize;n];let mut written=0usize;
+            while let Some((_,i))=ready.pop_first(){
+                b.charge(48,c)?;
+                let (first,last,width,fixed)=spans[i];
+                let start=first.max(lower[i]);let end=start.checked_add(width).ok_or("E_LIMIT: actual scheduler end knot")?;
+                if end>last||fixed&&start!=first{return Err("E_UNIDENTIFIED: precedence and actual enrolled native action windows conflict".into());}
+                let selected=&mut resolved["actions"][i];
+                selected.as_object_mut().ok_or("E_BINDING: actual scheduled action")?.remove("schedule");
+                selected["window"]=json!({"start":times[start],"end":times[end]});
+                window(selected,times,b,c)?;
+                written+=1;
+                for &z in &next[i]{
+                    b.charge(24,c)?;
+                    lower[z]=lower[z].max(end);counts[z]-=1;
+                    if counts[z]==0{ready.insert((typed.actions[z]["id"].as_str().unwrap_or(""),z));}
+                }
+            }
+            if written!=n{return Err("E_UNIDENTIFIED: authored native spatial action graph contains a directed cycle".into());}
+        }
+        all.push(resolved);
+    }
+    Ok(json!({"requirements":all}))
+}
+
+#[cfg(test)]
+mod future_schedule_fixtures{
+    use super::*;
+    #[test]
+    fn chooses_actual_native_knots_after_precedence_and_refuses_cycle(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<23);
+        let times=(0..=5).map(|n|json!({"numerator":n,"denominator":1})).collect::<Vec<_>>();
+        let action=|id:&str,kind:&str|json!({"id":id,"kind":kind,"actor":{},"target":{},
+            "schedule":{"earliest":times[0],"latest":times[5],"minimumIntervals":2},
+            "distance":{"nearMetres":1.,"farMetres":2.}});
+        let mut request=json!([{"schema":"asterion.spatial-anchor-action-program/1","id":"scene",
+            "actions":[action("approach","approach"),action("retreat","separate")],
+            "precedence":[{"before":"approach","after":"retreat"}]}]);
+        let solved=schedule(&request,&times,16,&mut b,&c).unwrap();
+        assert_eq!(solved["requirements"][0]["actions"][0]["window"],json!({"start":times[0],"end":times[2]}));
+        assert_eq!(solved["requirements"][0]["actions"][1]["window"],json!({"start":times[2],"end":times[4]}));
+        request[0]["precedence"].as_array_mut().unwrap().push(json!({"before":"retreat","after":"approach"}));
+        assert!(schedule(&request,&times,16,&mut b,&c).is_err());
+    }
+}

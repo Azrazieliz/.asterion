@@ -720,6 +720,11 @@ class ExecutableNativeConstructor:
                             "contract":contract(native_entries["mechanical_fluid"],
                                 ["channel","times","trajectory","periodic","coordinates","bindings","initial","collisionGeometry","collidingNativeSurface"],
                                 ["state","initial","frames","converged","conservation"])})
+                        native_entries["spatial_action_schedule"]=prefix+"schedule-spatial-actions"
+                        codecs.append({"operation":native_entries["spatial_action_schedule"],"program":{**spatial["mechanics"],
+                            "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"schedule-spatial-actions"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["spatial_action_schedule"],["requirements","times"],["requirements"])})
                         native_entries["spatial_events"]=prefix+"observe-spatial-anchor-events"
                         codecs.append({"operation":native_entries["spatial_events"],"program":{
                             **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
