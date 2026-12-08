@@ -2913,3 +2913,25 @@ not reuse this finite-step law for instantaneous impact or independent
 continuous traction claims. The E04 file provider carries both the new
 typed frame and the existing signed virtual-work frame. Authored source
 covers rotating projections, actual covectors and zero slip at rest.
+
+### Non-dyadic measured chart geometry stays exact
+
+An explicitly signed metric presentation limit now lets folded
+common refinements retain non-dyadic corners as canonical homogeneous
+rationals alongside ordinary native vertices. Each original oriented
+triangle is independently repartitioned using rational containment,
+area conservation and separating-axis checks. Both the producer and
+body consumer independently verify the projection hull and full
+triangle incidence; uncertain cross-domain conflicts are withheld,
+not averaged. Exact-seam joining does not mistake a rounded projection
+for an unchanged measured boundary. Reusable body authority includes
+the rational geometry and a separately pinned digest, preserving the
+old digest contract for purely binary64 sources. Future source covers
+a real non-dyadic crossing, missing signed projection authority, changed
+rational witness and improper partitions. Not compiled or tested.
+
+WP09 is authorized after genuine WP04 source closure. The independently
+inspected integration head for eventual reconciliation is
+`1682607deec030a3fd6dbe8dabcad02765bf2fdc` on
+`implementation/checkpoint19-wp09-integration`; this work does not
+modify that branch yet. The exact original specification remains binding.

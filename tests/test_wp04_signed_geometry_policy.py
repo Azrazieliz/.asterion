@@ -35,7 +35,7 @@ def governed_pairs():
         "bareCounterpart":{"schema":"asterion.character-measured-bare-counterpart-policy/1",
             "primaryFitPair":"paired-0","alternateFitPairs":["paired-1"],"maximumSupplementalPatchComparisons":32,
             "maximumSupplementalTrianglePairs":256,"minimumSupplementalSeparationMetres":0.01,
-            "exactPartialSupport":True,"maximumExactPlanarOverlaySteps":128,
+            "exactPartialSupport":True,"maximumExactPlanarOverlaySteps":128,"maximumExactPlanarProjectionErrorMetres":1e-8,
             "crossViewNearSupport":{"maximumMetricVertexDifferenceMetres":0.001,"maximumPatchPairs":8,
                 "maximumVertexPairs":64,"allowBoundedSeamRebind":True},
             "sampleStridePixels":2,"maximumWitnessRaysPerView":8,"maximumCandidateVertices":8,
@@ -54,6 +54,7 @@ class SignedGeometryPolicy(unittest.TestCase):
         chart=compiled["bareCounterpart"]
         self.assertTrue(chart["exactPartialSupport"])
         self.assertEqual(chart["maximumExactPlanarOverlaySteps"],128)
+        self.assertEqual(chart["maximumExactPlanarProjectionErrorMetres"],1e-8)
         self.assertTrue(chart["crossViewNearSupport"]["allowBoundedSeamRebind"])
         altered=deepcopy(raw)
         altered["bareCounterpart"]["maximumExactPlanarOverlaySteps"]=257

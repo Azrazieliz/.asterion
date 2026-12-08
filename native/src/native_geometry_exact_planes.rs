@@ -3,6 +3,7 @@
 //! integer coordinates until an explicitly qualified presentation.
 use super::{exponent,Arithmetic,Budget,Point,Triangle,Result,EXACT_SCRATCH};
 use num_bigint::{BigInt,Sign};
+use serde_json::{json,Value};
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
 #[derive(Clone,PartialEq,Eq,PartialOrd,Ord)]
 pub(crate) struct RationalVertex{numerators:[BigInt;3],denominator:BigInt}
@@ -41,6 +42,22 @@ fn work<T>(b:&mut Budget,c:&AtomicBool,f:impl FnOnce(&mut Arithmetic<'_>)->Resul
     let result=f(&mut Arithmetic{budget:b,cancel:c});
     b.release(EXACT_SCRATCH);result
 }
+/// Twice the oriented projected area with an actual homogeneous
+/// denominator. All input coordinates remain exact rationals.
+fn projected_det(row:[&RationalVertex;3],axis:usize,m:&mut Arithmetic<'_>)->Result<(BigInt,BigInt)>{
+    let (i,j)=((axis+1)%3,(axis+2)%3);
+    let [x,y,z]=row;
+    let det=|x:&RationalVertex,y:&RationalVertex,m:&mut Arithmetic<'_>|->Result<BigInt>{
+        let one=m.mul(&x.numerators[i],&y.numerators[j])?;
+        let two=m.mul(&x.numerators[j],&y.numerators[i])?;
+        m.sub(&one,&two)
+    };
+    let xy=det(x,y,m)?;let yz=det(y,z,m)?;let zx=det(z,x,m)?;
+    let a=m.mul(&xy,&z.denominator)?;let t=m.mul(&yz,&x.denominator)?;let u=m.mul(&zx,&y.denominator)?;
+    let sum=m.add(&a,&t)?;let numerator=m.add(&sum,&u)?;
+    let denominator=m.mul(&x.denominator,&y.denominator)?;
+    Ok((numerator,m.mul(&denominator,&z.denominator)?))
+}
 impl RationalVertex{
     fn with(values:[BigInt;3],denominator:BigInt,a:&mut Arithmetic<'_>)->Result<Self>{
         if denominator.sign()!=Sign::Plus{return Err("E_NUMERIC: positive exact spatial vertex denominator".into());}
@@ -52,6 +69,88 @@ impl RationalVertex{
         work(b,c,|a|{
             let e=exponent(point.into_iter().chain([1.]));
             Self::with(a.vector(point,e)?,a.shift(&BigInt::from(1u8),e.unsigned_abs()as usize)?,a)
+        })
+    }
+    pub(crate) fn wire(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let bytes=self.resident_bytes()?.checked_mul(2).ok_or("E_LIMIT: retained canonical rational vertex encoding")?;
+        b.charge(bytes.checked_mul(4).ok_or("E_LIMIT: retained rational encoding work")?,c)?;
+        b.reserve(bytes)?;
+        Ok(json!({"numerators":self.numerators.each_ref().map(|v|v.to_string()),"denominator":self.denominator.to_string()}))
+    }
+    pub(crate) fn read(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if value.as_object().is_none_or(|v|v.len()!=2){return Err("E_BINDING: actual retained rational source vertex fields".into());}
+        let parse=|v:&Value,b:&mut Budget|->Result<BigInt>{
+            let text=v.as_str().filter(|v|!v.is_empty()&&v.len()<=5000).ok_or("E_LIMIT: actual retained rational coordinate digits")?;
+            let extent=u64::try_from(text.len())?;
+            b.charge(extent.checked_mul(48).ok_or("E_LIMIT: retained exact vertex parsing work")?,c)?;
+            b.reserve(extent.checked_mul(4).ok_or("E_LIMIT: exact retained integer parsing memory")?)?;
+            let number=BigInt::parse_bytes(text.as_bytes(),10).ok_or("E_BINDING: actual base-10 rational integer")?;
+            if number.to_string()!=text{return Err("E_BINDING: retained exact integer spelling is not canonical".into());}
+            Ok(number)
+        };
+        let p=value["numerators"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: exact three homogeneous vertex numerators")?;
+        let numerators=[parse(&p[0],b)?,parse(&p[1],b)?,parse(&p[2],b)?];
+        let denominator=parse(&value["denominator"],b)?;
+        let normalized=work(b,c,|m|Self::with(numerators,denominator,m))?;
+        if normalized.denominator.to_string()!=value["denominator"].as_str().unwrap_or("")||
+            normalized.numerators.iter().zip(p).any(|(actual,prior)|prior.as_str().is_none_or(|v|actual.to_string()!=v)){
+            return Err("E_BINDING: retained rational Character vertex was not canonically reduced".into());
+        }
+        Ok(normalized)
+    }
+    pub(crate) fn axis_compare(&self,other:&Self,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+        if axis>=3{return Err("E_TYPE: argument of exact rational coordinate ordering".into());}
+        work(b,c,|m|{
+            let a=m.mul(&self.numerators[axis],&other.denominator)?;
+            let z=m.mul(&other.numerators[axis],&self.denominator)?;
+            m.compare(&a,&z)
+        })
+    }
+    pub(crate) fn exact_partition(source:[&Self;3],children:&[[&Self;3]],plane:&RationalPlane,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        if children.is_empty(){return Ok(false);}
+        let axis=plane.dominant().0;
+        work(b,c,|m|{
+            let (outer,outer_den)=projected_det(source,axis,m)?;
+            let sign=outer.sign();
+            if sign==Sign::NoSign{return Ok(false);}
+            for p in source{if plane.signed(p,m)?.sign()!=Sign::NoSign{return Ok(false);}}
+            let mut total=BigInt::from(0);let mut scale=BigInt::from(1);
+            for child in children{
+                let (area,denominator)=projected_det(*child,axis,m)?;
+                if area.sign()!=sign{return Ok(false);}
+                for &corner in child{
+                    if plane.signed(corner,m)?.sign()!=Sign::NoSign{return Ok(false);}
+                    for i in 0..3{
+                        let (area,_)=projected_det([source[i],source[(i+1)%3],corner],axis,m)?;
+                        if area.sign()!=Sign::NoSign&&area.sign()!=sign{return Ok(false);}
+                    }
+                }
+                let one=m.mul(&total,&denominator)?;let two=m.mul(&area,&scale)?;
+                let numerator=m.add(&one,&two)?;let denominator=m.mul(&scale,&denominator)?;
+                let common=gcd(&numerator,&denominator,m)?;
+                total=numerator/&common;scale=denominator/common;
+            }
+            if m.mul(&total,&outer_den)?!=m.mul(&outer,&scale)?{return Ok(false);}
+            // SAT on both actual oriented child domains excludes overlap
+            // of their interiors. A shared boundary is not overlap.
+            let separating=|a:[&Self;3],z:[&Self;3],m:&mut Arithmetic<'_>|->Result<bool>{
+                for i in 0..3{
+                    let mut outside=true;
+                    for p in z{
+                        let (side,_)=projected_det([a[i],a[(i+1)%3],p],axis,m)?;
+                        if side.sign()==sign{outside=false;break;}
+                    }
+                    if outside{return Ok(true);}
+                }
+                Ok(false)
+            };
+            for (i,a) in children.iter().enumerate(){
+                for z in &children[i+1..]{
+                    m.work(16)?;
+                    if !separating(*a,*z,m)?&&!separating(*z,*a,m)?{return Ok(false);}
+                }
+            }
+            Ok(true)
         })
     }
     pub(crate) fn resident_bytes(&self)->Result<u64>{
@@ -92,30 +191,12 @@ impl RationalVertex{
         let axis=plane.dominant().0;
         work(b,c,|m|{
             if plane.signed(self,m)?.sign()!=Sign::NoSign{return Ok(None);}
-            let (i,j)=((axis+1)%3,(axis+2)%3);
-            // Twice projected area as determinant of three homogeneous
-            // points; multiplying by their common denominators is exact.
-            let det=|row:[&Self;3],m:&mut Arithmetic<'_>|->Result<(BigInt,BigInt)>{
-                let [x,y,z]=row;
-                let one=m.mul(&x.numerators[i],&y.numerators[j])?;
-                let two=m.mul(&x.numerators[j],&y.numerators[i])?;
-                let a=m.sub(&one,&two)?;let a=m.mul(&a,&z.denominator)?;
-                let one=m.mul(&y.numerators[i],&z.numerators[j])?;
-                let two=m.mul(&y.numerators[j],&z.numerators[i])?;
-                let t=m.sub(&one,&two)?;let t=m.mul(&t,&x.denominator)?;
-                let one=m.mul(&z.numerators[i],&x.numerators[j])?;
-                let two=m.mul(&z.numerators[j],&x.numerators[i])?;
-                let u=m.sub(&one,&two)?;let u=m.mul(&u,&y.denominator)?;
-                let sum=m.add(&a,&t)?;let numerator=m.add(&sum,&u)?;
-                let denominator=m.mul(&x.denominator,&y.denominator)?;
-                Ok((numerator,m.mul(&denominator,&z.denominator)?))
-            };
-            let (area,scale)=det(triangle,m)?;
+            let (area,scale)=projected_det(triangle,axis,m)?;
             if area.sign()==Sign::NoSign{return Err("E_GEOMETRY: actual rational donor triangle is degenerate".into());}
             let mut out=[[0.;2];3];
             for v in 0..3{
                 let mut child=triangle;child[v]=self;
-                let (area_child,scale_child)=det(child,m)?;
+                let (area_child,scale_child)=projected_det(child,axis,m)?;
                 if area_child.sign()!=Sign::NoSign&&area_child.sign()!=area.sign(){return Ok(None);}
                 let top=m.mul(&abs(&area_child),&scale)?;
                 let bottom=m.mul(&abs(&area),&scale_child)?;
@@ -213,6 +294,26 @@ impl RationalPlane{
 #[cfg(test)]
 mod fixtures{
     use super::*;
+    #[test]
+    fn reopened_exact_rational_halves_prove_partition_and_reject_repeated_or_missing_area()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let p=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]];
+        let plane=RationalPlane::from_triangle(p,&mut b,&c)?;
+        let cut=RationalPlane::from_triangle([[0.,1.,0.],[1.,-2.,0.],[0.,1.,2.]],&mut b,&c)?;
+        let a=RationalVertex::from_binary64(p[0],&mut b,&c)?;
+        let z=RationalVertex::from_binary64(p[1],&mut b,&c)?;
+        let q=RationalVertex::from_binary64(p[2],&mut b,&c)?;
+        let intersection=RationalVertex::cut(&a,&z,&cut,&mut b,&c)?;
+        let wire=intersection.wire(&mut b,&c)?;
+        let read=RationalVertex::read(&wire,&mut b,&c)?;
+        assert!(intersection==read);
+        assert!(RationalVertex::exact_partition([&a,&z,&q],&[[&a,&read,&q],[&read,&z,&q]],&plane,&mut b,&c)?);
+        assert!(!RationalVertex::exact_partition([&a,&z,&q],&[[&a,&read,&q],[&a,&read,&q]],&plane,&mut b,&c)?);
+        let redundant=json!({"numerators":["2","0","0"],"denominator":"6"});
+        assert!(RationalVertex::read(&redundant,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn actual_planar_crossing_preserves_nondyadic_metric_coordinates_until_presentation()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);

@@ -3,7 +3,8 @@
 //! covered, or preferred over contrary original observations.
 use super::{count,positive,size};
 use super::super::{tuple,Interval,Point};
-use crate::{native_geometry::{orientation_2d,Bvh},owned_codec,owned_inference::Budget,Result};
+use crate::{native_geometry::{orientation_2d,Bvh,RationalPlane,RationalVertex},owned_codec,owned_inference::Budget,
+    owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_exact_body_seam.rs"]mod exact_seam;
@@ -22,10 +23,11 @@ impl Settings {
         Ok(s)
     }
 }
+struct RationalChart{vertices:Vec<RationalVertex>,bounds:Vec<[Range;3]>,maximum_error:f64}
 struct Piece{
     family:&'static str,region:usize,source_object_index:usize,
     vertices:Vec<Point>,faces:Vec<[usize;3]>,vertex_source:Vec<usize>,face_source:Vec<usize>,
-    bare_patch_incidence:Option<Value>,partial_face_incidence:Option<Vec<Value>>,
+    bare_patch_incidence:Option<Value>,partial_face_incidence:Option<Vec<Value>>,rational_refinement:Option<RationalChart>,
 }
 impl Piece{
     fn read(family:&'static str,ordinal:usize,region:usize,native:&Value,vertex_map:Option<&Value>,face_source:Vec<usize>,frame:&Value,
@@ -59,7 +61,7 @@ impl Piece{
             let rows=source.as_array().filter(|v|v.len()==positions.len()).ok_or("E_INTEGRITY: body source vertex provenance")?;
             rows.iter().map(|value|{b.charge(16,c)?;count(value)}).collect::<Result<Vec<_>>>()?
         }else{(0..positions.len()).collect()};
-        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None,partial_face_incidence:None})
+        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None,partial_face_incidence:None,rational_refinement:None})
     }
 }
 #[derive(Clone,Copy)]
@@ -75,7 +77,56 @@ fn source_face_indices(rows:&Value,field:Option<&str>,b:&mut Budget,c:&AtomicBoo
     b.reserve(u64::try_from(rows.len())?.checked_mul(24).ok_or("E_LIMIT: actual body face provenance")?)?;
     rows.iter().map(|v|{b.charge(16,c)?;count(field.map_or(v,|key|&v[key]))}).collect()
 }
-fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Vec<Value>)>{
+fn reread_rational_refinement(evidence:&Value,maximum:f64,pair_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<RationalChart>>{
+    let authority=&evidence["rationalRefinement"];
+    if authority.is_null(){return Ok(None);}
+    if authority["schema"]!="asterion.character-exact-rational-chart-refinement/1"||maximum<=0.||maximum>1e-6
+        ||authority["completeDirectedShellProof"]!=true{
+        return Err("E_BINDING: signed exact rational body source and bounded portable presentation are required".into());
+    }
+    let mesh=&evidence["geometry"];
+    let displayed=mesh["vertices"].as_array().ok_or("E_BINDING: actual portable rational body vertices")?;
+    let exact=authority["exactVertices"].as_array().filter(|rows|rows.len()==displayed.len())
+        .ok_or("E_BINDING: actual retained rational body source vertex incidence")?;
+    b.reserve(u64::try_from(exact.len())?.checked_mul(256).ok_or("E_LIMIT: rational body source geometry reopening")?)?;
+    let mut vertices=Vec::new();let mut bounds=Vec::new();let mut maximum_error=0.0f64;let mut seen=BTreeSet::new();
+    vertices.try_reserve_exact(exact.len())?;bounds.try_reserve_exact(exact.len())?;
+    for (raw,shown) in exact.iter().zip(displayed){
+        b.charge(128,c)?;
+        let exact=RationalVertex::read(raw,b,c)?;
+        let (point,extent)=exact.presentation(b,c)?;
+        if point!=tuple::<3>(shown)?||!seen.insert(point.map(|v|if v==0.{0}else{v.to_bits()})){
+            return Err("E_BINDING: actual rational body presentation is shifted or ambiguously aliased".into());
+        }
+        let mut error=Range::exact(0.);
+        for k in 0..3{
+            if extent[k]==[point[k];2]{continue;}
+            let delta=Range::interval(extent[k][0],extent[k][1]).sub(Range::exact(point[k]));
+            if !delta.defined{return Err("E_NUMERIC: actual rational body coordinate error".into());}
+            error=error.add(Range::exact(delta.low.abs().max(delta.high.abs())));
+        }
+        if !error.defined||error.high>maximum{return Err("E_EVIDENCE: actual rational body projection exceeds original grant".into());}
+        maximum_error=maximum_error.max(error.high);
+        vertices.push(exact);bounds.push(extent.map(|[lo,hi]|Range::interval(lo,hi)));
+    }
+    if authority["maximumPortableProjectionErrorMetres"].as_f64()!=Some(maximum_error){
+        return Err("E_BINDING: actual reopened rational projection bound differs from its signed receipt".into());
+    }
+    let faces=mesh["triangles"].as_array().ok_or("E_BINDING: actual rational overlay surface triangle incidence")?;
+    b.reserve(u64::try_from(faces.len())?.checked_mul(64).ok_or("E_LIMIT: actual rational overlay faces")?)?;
+    let faces=faces.iter().map(|row|{
+        let values=row.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual rational overlay triangle extent")?;
+        Ok([count(&values[0])?,count(&values[1])?,count(&values[2])?])
+    }).collect::<Result<Vec<_>>>()?;
+    let mut remaining=pair_limit;
+    if !crate::owned_mechanics::verify_directed_shell_cell(&bounds,&faces,pair_limit,&mut remaining,b,c)?{
+        return Err("E_EVIDENCE: independently reopened rational shell does not exclude new intersections or degeneracy".into());
+    }
+    Ok(Some(RationalChart{vertices,bounds,maximum_error}))
+}
+
+fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pair_limit:usize,b:&mut Budget,c:&AtomicBool)
+    ->Result<(Vec<usize>,Vec<Value>,Option<RationalChart>)>{
     let evidence=&receipt["evidence"];
     let rows=|value:&Value,key:&str|value.get(key).and_then(Value::as_array).map(Vec::len)
         .ok_or("E_INTEGRITY: exact measured partial body incidence");
@@ -99,6 +150,7 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
     b.reserve(u64::try_from(maps.len())?.checked_mul(384).ok_or("E_LIMIT: actual source location rebind worksets")?)?;
     let mut ids=Vec::new();let mut result=Vec::new();let mut seen=BTreeSet::new();
     let mut complete_partitions=BTreeMap::<(usize,usize),Vec<[Point;3]>>::new();
+    let mut rational_partitions=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();
     let mut links=[0u8;5];
     let reciprocal=&evidence["reciprocalPartialMatch"];
     let mut observed_near=BTreeMap::new();
@@ -122,8 +174,10 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
             }
         }
     }
-    let exact_common_refinement=evidence["commonRefinement"]=="exact-dyadic-planar-common-refinement";
-    if exact_common_refinement&&(stages.len()!=2||!reciprocal.is_null()||
+    let exact_rational=evidence["commonRefinement"]=="exact-rational-planar-common-refinement";
+    let exact_common_refinement=exact_rational||evidence["commonRefinement"]=="exact-dyadic-planar-common-refinement";
+    let rational=reread_rational_refinement(evidence,maximum_rational_error,pair_limit,b,c)?;
+    if exact_rational!=rational.is_some()||exact_common_refinement&&(stages.len()!=2||!reciprocal.is_null()||
         evidence["addsExactlySupportedPlanarIncidence"]!=true){
         return Err("E_BINDING: independently exact planar refinement cannot replace a near or ambiguous seam".into());
     }
@@ -170,7 +224,18 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
     for (refs,merged) in maps.iter().zip(triangles){
         b.charge(96,c)?;
         let refs=refs.as_array().filter(|r|(1..=stages.len()).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
-        let actual=triangle(mesh,merged)?;
+                    if let (Some(authority),Some(indices))=(&rational,actual_rational_ids){
+                        let original=[RationalVertex::from_binary64(expected[0],b,c)?,RationalVertex::from_binary64(expected[1],b,c)?,
+                            RationalVertex::from_binary64(expected[2],b,c)?];
+                        if !(0..3).any(|shift|(0..3).all(|k|authority.vertices[indices[k]]==original[(shift+k)%3])){
+                            return Err("E_BINDING: an unchanged rational source facet differs beneath the displayed projection".into());
+                        }
+                    }
+                    if complete_partitions.contains_key(&(side,old))||rational_partitions.contains_key(&(side,old))||!seen.insert((side,old))
+        let actual_rational_ids=if rational.is_some(){
+            let row=merged.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: exact rational overlay facet indices")?;
+            Some([count(&row[0])?,count(&row[1])?,count(&row[2])?])
+        }else{None};
         if !refs.iter().any(|r|r["relation"]=="exact-original-triangle")&&
             !(refs.len()==1&&!rebinding.is_null()&&refs[0]["relation"]=="reciprocal-registered-seam-rebound-triangle")
             &&!(exact_common_refinement&&refs.iter().all(|row|row["relation"]=="exact-oriented-partition-of-original")){
@@ -259,7 +324,9 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
                 Some("exact-oriented-partition-of-original")=>{
                     if seen.contains(&(side,old)){return Err("E_BINDING: an original chart cannot carry both a complete face and its subdivided copies".into());}
                     b.reserve(192)?;
-                    complete_partitions.entry((side,old)).or_default().push(actual);
+                    if let Some(indices)=actual_rational_ids{
+                        rational_partitions.entry((side,old)).or_default().push(indices);
+                    }else{complete_partitions.entry((side,old)).or_default().push(actual);}
                 },
                 _=>return Err("E_BINDING: unsupported claimed partial chart geometry relation".into()),
             }
@@ -282,6 +349,21 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
             return Err("E_BINDING: original body triangle is not completely and exactly covered by its measured refined children".into());
         }
     }
+    for ((side,old),subdivision) in rational_partitions{
+        b.charge(96,c)?;
+        let authority=rational.as_ref().ok_or("E_INVARIANT: retained exact rational original partition authority")?;
+        let orig=&stages[side]["geometry"];
+        let face=orig["triangles"].as_array().and_then(|v|v.get(old)).ok_or("E_BINDING: exact original rational partition source facet")?;
+        let source=triangle(orig,face)?;
+        let parent=[RationalVertex::from_binary64(source[0],b,c)?,RationalVertex::from_binary64(source[1],b,c)?,
+            RationalVertex::from_binary64(source[2],b,c)?];
+        let plane=RationalPlane::from_triangle(source,b,c)?;
+        let partition=subdivision.iter().map(|f|f.map(|i|&authority.vertices[i])).collect::<Vec<_>>();
+        b.reserve(u64::try_from(partition.len())?.checked_mul(96).ok_or("E_LIMIT: rational facet independent partition workspace")?)?;
+        if !RationalVertex::exact_partition(parent.each_ref(),&partition,&plane,b,c)?||!seen.insert((side,old)){
+            return Err("E_EVIDENCE: actual rational chart no longer exactly partitions its independently registered original facet".into());
+        }
+    }
     let total=stages.iter().try_fold(0usize,|sum,input|->Result<usize>{
         Ok(sum.checked_add(rows(&input["geometry"],"triangles")?).ok_or("E_LIMIT: actual joined original chart incidence")?)
     })?;
@@ -298,9 +380,9 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
     if seen.len()!=total||connected!=(1u8<<stages.len())-1{
         return Err("E_BINDING: joined chart lost original faces or lacks a connected independent overlap proof".into());
     }
-    Ok((ids,result))
+    Ok((ids,result,rational))
 }
-fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Vec<Piece>>{
+fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,maximum_rational_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<Piece>>{
     let mut out=Vec::new();let mut vertices=s.vertices;let mut faces=s.faces;
     for (i,region) in visible.as_array().ok_or("E_INTEGRITY: actual classified visible body regions")?.iter().enumerate(){
         b.charge(16,c)?;
@@ -395,10 +477,10 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
                     }
                     stages.push(extension);
                 }
-                let (indices,observations)=rebind_partial(receipt,&stages,b,c)?;
+                let (indices,observations,rational)=rebind_partial(receipt,&stages,maximum_rational_error,s.pairs,b,c)?;
                 let mut piece=Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,
                     &receipt["evidence"]["geometry"],None,indices,frame,&mut vertices,&mut faces,b,c)?;
-                piece.partial_face_incidence=Some(observations);piece
+                piece.partial_face_incidence=Some(observations);piece.rational_refinement=rational;piece
             }else{
                 let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
                 Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
@@ -434,8 +516,29 @@ fn conflicts(pieces:&[Piece],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Co
         let r=refs[id];let p=&pieces[r.domain];
         Ok(p.faces[r.face].map(|i|p.vertices[i]))
     },b,c)?;
-    let (tested,pairs)=tree.cross_surface_intersections(&vertices,&domains,s.pairs,s.conflicts+1,b,c)?;
+    let (mut tested,mut pairs)=tree.cross_surface_intersections(&vertices,&domains,s.pairs,s.conflicts+1,b,c)?;
     let resident=tree.resident_bytes();drop(tree);b.release(resident);
+    if pieces.iter().any(|p|p.rational_refinement.is_some()){
+        let known=pairs.iter().copied().collect::<BTreeSet<_>>();
+        b.reserve(u64::try_from(known.len())?.checked_mul(128).ok_or("E_LIMIT: retained rational cross-domain hit index")?)?;
+        'extra:for (i,a) in refs.iter().enumerate(){
+            for (j,z) in refs.iter().enumerate().skip(i+1){
+                b.charge(8,c)?;
+                let first=&pieces[a.domain];let second=&pieces[z.domain];
+                if a.domain==z.domain||first.rational_refinement.is_none()&&second.rational_refinement.is_none()||known.contains(&[i,j]){continue;}
+                tested=tested.checked_add(1).filter(|n|*n<=s.pairs).ok_or("E_LIMIT: actual rational body cross-domain pair grant")?;
+                let bounds=|piece:&Piece,index|piece.rational_refinement.as_ref().map_or_else(
+                    ||piece.vertices[index].map(Range::exact),|authority|authority.bounds[index]);
+                let [x,y,q]=first.faces[a.face].map(|index|bounds(first,index));
+                let [s,t,u]=second.faces[z.face].map(|index|bounds(second,index));
+                let mut remaining=1;
+                if !crate::owned_mechanics::verify_directed_shell_cell(&[x,y,q,s,t,u],&[[0,1,2],[3,4,5]],1,&mut remaining,b,c)?{
+                    b.reserve(64)?;pairs.push([i,j]);
+                    if pairs.len()>s.conflicts{break 'extra;}
+                }
+            }
+        }
+    }
     b.reserve(u64::try_from(pairs.len())?.checked_mul(32).ok_or("E_LIMIT: actual unresolved body region pair evidence")?)?;
     Ok(Conflict{tested,pairs,refs})
 }
@@ -659,8 +762,12 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
     let result=b.with_live_scope(|b|->Result<Value>{
         let s=Settings::read(policy)?;
         let frame=&request["frame"];
-        let pieces=pieces(regions,bare,frame,&s,b,c)?;
-        let mut stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else{
+        let maximum_rational_error=membership["bareCounterpart"].get("maximumExactPlanarProjectionErrorMetres").map(positive).transpose()?.unwrap_or(0.);
+        let pieces=pieces(regions,bare,frame,&s,maximum_rational_error,b,c)?;
+        let has_rational=pieces.iter().any(|piece|piece.rational_refinement.is_some());
+        let mut stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else if has_rational{
+            json!({"state":"unavailable-exact-seam-law-does-not-treat-rounded-body-corners-as-unchanged","nativeBody":null})
+        }else{
             exact_seam::assemble(&pieces,frame,membership,&policy["exactSeamJoining"],s.outputs,b,c)?
         };
         if !stitched["nativeBody"].is_null(){
@@ -695,9 +802,16 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
         for part in &parts{
             let source=&pieces[part.piece];
             b.charge(u64::try_from(part.vertices.len())?.checked_add(u64::try_from(part.faces.len())?).ok_or("E_LIMIT: native body representation product")?,c)?;
-            components.push(json!({"id":part.name,"vertices":part.vertices.iter().map(|v|source.vertices[*v]).collect::<Vec<_>>(),
+            let rational=source.rational_refinement.as_ref().map(|authority|->Result<Value>{
+                let vertices=part.vertices.iter().map(|&v|authority.vertices[v].wire(b,c)).collect::<Result<Vec<_>>>()?;
+                Ok(json!({"schema":"asterion.character-exact-rational-chart-refinement/1","exactVertices":vertices,
+                    "maximumPortableProjectionErrorMetres":authority.maximum_error,"completeDirectedShellProof":true}))
+            }).transpose()?;
+            let mut component=json!({"id":part.name,"vertices":part.vertices.iter().map(|v|source.vertices[*v]).collect::<Vec<_>>(),
                 "triangles":part.faces,"sourceAuthority":{"kind":source.family,"patch":source.source_object_index,
-                    "regionSeed":source.region}}));
+                    "regionSeed":source.region}});
+            if let Some(authority)=rational{component["sourceAuthority"]["rationalRefinement"]=authority;}
+            components.push(component);
             receipts.push(json!({"component":part.name,"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,
                 "sourceRegionSeed":source.region,"barePatchIncidence":source.bare_patch_incidence,
                 "sourceVertexIndices":part.vertices.iter().map(|&v|source.vertex_source[v]).collect::<Vec<_>>(),
@@ -722,6 +836,12 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
             "rigOrMaterialsInferred":false,"wholeBodyCoverageCertified":false,"canonicalMutation":false,
             "actualCrossDomainTrianglePairsChecked":dispute.tested,"facesExcludedForExactCrossDomainFindings":invalid.len(),
             "partSourceEvidence":receipts,"conflicts":pairs,"glbVerification":glb_status,"exactSeamJoinedBody":stitched});
+        if has_rational&&!native.is_null(){
+            let digest=super::body_rig::body_geometry_digest(&native,b,c)?;
+            b.reserve(512)?;
+            output["bindingGeometryDigest"]=json!(digest);
+            output["bodyContainsIndependentlyRetainedRationalSource"]=json!(true);
+        }
         output["nativeBody"]=native.take();output["glb"]=glb;Ok(output)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;

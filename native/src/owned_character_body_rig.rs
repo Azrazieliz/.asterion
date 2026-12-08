@@ -27,9 +27,14 @@ pub(super) fn body_geometry_digest(body:&Value,b:&mut Budget,c:&AtomicBool)->Res
         let source_size=crate::native_program::value_bytes(&body["components"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(source_size.checked_add(1024).ok_or("E_LIMIT: exact measured editable body geometry digest extent")?)?;
         b.charge(source_size.div_ceil(16)+1,c)?;
-        let shape=json!({"frame":body["frame"],"units":body["units"],"components":components.iter().map(|part|
-            json!({"id":part["id"],"vertices":part["vertices"],"triangles":part["triangles"]})).collect::<Vec<_>>()});
-        digest("K01-measured-body-bind-geometry/v1",&shape,b,c)
+        let rational=components.iter().any(|part|!part["sourceAuthority"]["rationalRefinement"].is_null());
+        let shape=json!({"frame":body["frame"],"units":body["units"],"components":components.iter().map(|part|{
+            let mut value=json!({"id":part["id"],"vertices":part["vertices"],"triangles":part["triangles"]});
+            if rational{value["rationalRefinement"]=part["sourceAuthority"]["rationalRefinement"].clone();}
+            value
+        }).collect::<Vec<_>>()});
+        digest(if rational{"K01-measured-body-bind-geometry-and-exact-rational-source/v2"}
+            else{"K01-measured-body-bind-geometry/v1"},&shape,b,c)
     })
 }
 struct Settings{

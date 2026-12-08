@@ -2,7 +2,7 @@
 //! A split adds only incidence on existing original material triangles;
 //! it may not invent unobserved geometry or round a crossing off its plane.
 use super::{exact_point,shell,ExactPatch,MetricPosition};
-use crate::{native_geometry::{exact_planar_partition,Bvh,RationalPlane,RationalVertex},owned_inference::Budget,Result};
+use crate::{native_geometry::{exact_planar_partition,Bvh,RationalPlane,RationalVertex},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
@@ -102,26 +102,27 @@ fn side_cells(source:[usize;3],planes:&BTreeSet<RationalPlane>,vertices:&mut Vec
 /// Conform cuts at the boundary between two supporting planes, without
 /// moving either plane or extending them as a replacement surface. Every
 /// inserted corner was already produced from an original exact domain.
-fn conform(polygon:&[usize],points:&[[f64;3]],grant:&mut Grant,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
+fn conform(polygon:&[usize],points:&[[f64;3]],bounds:&[[Range;3]],vertices:&[RationalVertex],grant:&mut Grant,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
     let mut output=Vec::new();
     for i in 0..polygon.len(){
         let a=polygon[i];let z=polygon[(i+1)%polygon.len()];
         let axis=(0..3).max_by(|&k,&j|(points[a][k]-points[z][k]).abs().total_cmp(&(points[a][j]-points[z][j]).abs()))
             .ok_or("E_INVARIANT: actual planar seam coordinate")?;
-        if points[a][axis]==points[z][axis]{return Ok(None);}
+        let order=vertices[a].axis_compare(&vertices[z],axis,b,c)?;
+        if order==Ordering::Equal{return Ok(None);}
         if !grant.take(points.len(),b,c)?{return Ok(None);}
         let mut interior=Vec::new();
-        for (candidate,&q) in points.iter().enumerate(){
+        for (candidate,q) in bounds.iter().enumerate(){
             if candidate==a||candidate==z{continue;}
-            let (x,y)=(points[a][axis],points[z][axis]);
-            if q[axis]<=x.min(y)||q[axis]>=x.max(y)||(0..3).any(|k|q[k]<points[a][k].min(points[z][k])||q[k]>points[a][k].max(points[z][k])){
-                continue;
-            }
+            if (0..3).any(|k|q[k].high<bounds[a][k].low.min(bounds[z][k].low)
+                ||q[k].low>bounds[a][k].high.max(bounds[z][k].high)){continue;}
+            if !grant.take(2,b,c)?{return Ok(None);}
+            if vertices[a].axis_compare(&vertices[candidate],axis,b,c)?!=order
+                ||vertices[candidate].axis_compare(&vertices[z],axis,b,c)?!=order{continue;}
             for offset in 1..=2{
                 if !grant.take(1,b,c)?{return Ok(None);}
-                let k=(axis+offset)%3;
-                let project=|p:[f64;3]|[p[axis],p[k]];
-                if crate::native_geometry::orientation_2d([points[a],points[z],q].map(project),b,c)?!=Ordering::Equal{
+                let dropped=(axis+offset)%3;
+                if RationalVertex::orientation(&vertices[a],&vertices[z],&vertices[candidate],dropped,b,c)?!=Ordering::Equal{
                     break;
                 }
                 if offset==2{b.reserve(64)?;interior.push(candidate);}
@@ -130,15 +131,25 @@ fn conform(polygon:&[usize],points:&[[f64;3]],grant:&mut Grant,b:&mut Budget,c:&
         let n=u64::try_from(interior.len())?;
         b.charge(n.checked_mul(u64::from(u64::BITS-n.leading_zeros())+1)
             .ok_or("E_LIMIT: retained exact conformed boundary sort work")?,c)?;
-        interior.sort_unstable_by(|&i,&j|{let order=points[i][axis].total_cmp(&points[j][axis]);
-            if points[a][axis]<points[z][axis]{order}else{order.reverse()}});
+        interior.sort_unstable_by(|&i,&j|{let present=points[i][axis].total_cmp(&points[j][axis]);
+            if order==Ordering::Less{present}else{present.reverse()}});
+        for i in 1..interior.len(){
+            let mut j=i;
+            while j>0{
+                if !grant.take(1,b,c)?{return Ok(None);}
+                let compare=vertices[interior[j-1]].axis_compare(&vertices[interior[j]],axis,b,c)?;
+                if compare==order{break;}
+                if compare==Ordering::Equal{return Ok(None);}
+                interior.swap(j-1,j);j-=1;
+            }
+        }
         b.reserve(64)?;output.push(a);output.extend(interior);
     }
     Ok(Some(output))
 }
 
 pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
-    maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    maximum:usize,projection_tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if first.root==second.root||first.media==second.media||first.frame!=second.frame||first.region!=second.region
         ||first.oriented.is_empty()||second.oriented.is_empty()
         ||first.oriented.len().saturating_add(second.oriented.len())>MAX_SOURCE_FACES||maximum==0{return Ok(None);}
@@ -203,18 +214,30 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             }
         }
         let mut positions=Vec::new();positions.try_reserve_exact(vertices.len())?;
+        let mut outward=Vec::new();outward.try_reserve_exact(vertices.len())?;
+        let mut shown=BTreeSet::new();let mut maximum_error=0.0f64;
         for v in &vertices{
             if !grant.take(1,b,c)?{return Ok(None);}
             let (point,bounds)=v.presentation(b,c)?;
-            // K01 body reuse does not authorize metric projection error.
-            // Non-dyadic geometry remains an explicit unresolved dependency.
-            if bounds.iter().any(|p|p[0]!=p[1]){return Ok(None);}
+            let mut error=Range::exact(0.);
+            for k in 0..3{
+                if bounds[k]==[point[k];2]{continue;}
+                let delta=Range::interval(bounds[k][0],bounds[k][1]).sub(Range::exact(point[k]));
+                if !delta.defined{return Ok(None);}
+                error=error.add(Range::exact(delta.low.abs().max(delta.high.abs())));
+            }
+            if !error.defined||error.high>projection_tolerance||!shown.insert(point.map(|v|if v==0.{0}else{v.to_bits()})){
+                return Ok(None);
+            }
+            maximum_error=maximum_error.max(error.high);
             positions.push(point);
+            outward.push(bounds.map(|[lo,hi]|Range::interval(lo,hi)));
         }
+        let rounded=maximum_error>0.;
         let mut output=BTreeMap::<[usize;3],Vec<Witness>>::new();
         let mut assignments=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();
         for region in regions{
-            let Some(conformed)=conform(&region.corners,&positions,&mut grant,b,c)?else{return Ok(None);};
+            let Some(conformed)=conform(&region.corners,&positions,&outward,&vertices,&mut grant,b,c)?else{return Ok(None);};
             let Some(children)=triangulate(conformed,&vertices,region.axis,region.orientation,&mut grant,b,c)?else{return Ok(None);};
             for child in children{
                 if !grant.take(1,b,c)?{return Ok(None);}
@@ -230,10 +253,18 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
         if shared==0||extension==0{return Ok(None);}
         for ((side,face),children) in &assignments{
             if !grant.take(children.len().saturating_add(1),b,c)?{return Ok(None);}
-            let source=[first,second][*side].oriented[*face].map(exact_point);
-            let partition=children.iter().map(|row|row.map(|i|positions[i])).collect::<Vec<_>>();
-            b.reserve(u64::try_from(partition.len())?.checked_mul(96).ok_or("E_LIMIT: measured planar source partition proof")?)?;
-            if !exact_planar_partition(source,&partition,b,c)?{return Ok(None);}
+            let original=[first,second][*side].oriented[*face];
+            let source=original.map(exact_point);
+            b.reserve(u64::try_from(children.len())?.checked_mul(96).ok_or("E_LIMIT: measured planar source partition proof")?)?;
+            if rounded{
+                let parent=original.map(|p|&vertices[input[&p]]);
+                let plane=RationalPlane::from_triangle(source,b,c)?;
+                let partition=children.iter().map(|row|row.map(|i|&vertices[i])).collect::<Vec<_>>();
+                if !RationalVertex::exact_partition(parent,&partition,&plane,b,c)?{return Ok(None);}
+            }else{
+                let partition=children.iter().map(|row|row.map(|i|positions[i])).collect::<Vec<_>>();
+                if !exact_planar_partition(source,&partition,b,c)?{return Ok(None);}
+            }
         }
         let mut retained=BTreeMap::new();let mut geometry=Vec::new();let mut faces=Vec::new();
         for tri in output.keys(){
@@ -241,6 +272,21 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             faces.push(tri.map(|at|*retained.entry(at).or_insert_with(||{let i=geometry.len();geometry.push(positions[at]);i})));
         }
         let Some(boundary)=shell(&faces,geometry.len(),b,c)?else{return Ok(None);};
+        let mut rational=Value::Null;
+        if rounded{
+            let mut bounds=vec![[Range::exact(0.);3];geometry.len()];
+            let mut witness=vec![Value::Null;geometry.len()];
+            b.reserve(u64::try_from(geometry.len())?.checked_mul(768).ok_or("E_LIMIT: exact rational body overlay source map")?)?;
+            for (&exact,&portable) in &retained{
+                bounds[portable]=outward[exact];witness[portable]=vertices[exact].wire(b,c)?;
+            }
+            let allowance=grant.remaining;
+            if allowance==0||!crate::owned_mechanics::verify_directed_shell_cell(&bounds,&faces,allowance,&mut grant.remaining,b,c)?{
+                return Ok(None);
+            }
+            rational=json!({"schema":"asterion.character-exact-rational-chart-refinement/1","exactVertices":witness,
+                "maximumPortableProjectionErrorMetres":maximum_error,"completeDirectedShellProof":true});
+        }
         if grant.remaining==0{return Ok(None);}
         let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|p|geometry[p])),b,c)?;
         let (pairs,crossings)=match tree.surface_intersections(&faces,grant.remaining,1,b,c){
@@ -266,8 +312,8 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             }
             provenance.push(Value::Array(actual));
         }
-        Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","commonRefinement":"exact-dyadic-planar-common-refinement",
-            "geometry":{"vertices":geometry,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
+        Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","commonRefinement":if rounded{"exact-rational-planar-common-refinement"}else{"exact-dyadic-planar-common-refinement"},
+            "rationalRefinement":rational,"geometry":{"vertices":geometry,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
             "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,"exactSharedOrientedFaces":shared,
             "actualUniqueExtensionFaces":extension,"actualSupportingPlanes":groups.len(),"actualCommonSupportingPlanes":shared_planes,
             "actualSurfacePairsInspected":pairs,"boundaryEdges":boundary,

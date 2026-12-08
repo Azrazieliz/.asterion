@@ -9,8 +9,8 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_overlay.rs"]mod overlay;
 
 pub(super) fn stitch_overlay(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
-    maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    overlay::stitch(first,second,p,q,maximum,b,c)
+    maximum:usize,projection_tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    overlay::stitch(first,second,p,q,maximum,projection_tolerance,b,c)
 }
 
 fn exact_point(point:MetricPosition)->[f64;3]{point.map(f64::from_bits)}

@@ -173,6 +173,11 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
                     or not 1<=overlay<=min(1_048_576,spec["maximumSupplementalTrianglePairs"])):
                 fail("invalid_character_membership", "Exact measured common refinement must fit the signed chart proof grant")
             spec["maximumExactPlanarOverlaySteps"]=overlay
+        if "maximumExactPlanarProjectionErrorMetres" in counterpart:
+            projection=finite(counterpart["maximumExactPlanarProjectionErrorMetres"])
+            if overlay is None or not 0<projection<=1e-6:
+                fail("invalid_character_membership","Rational measured charts require explicit bounded portable metric projection")
+            spec["maximumExactPlanarProjectionErrorMetres"]=projection
         near=counterpart.get("crossViewNearSupport")
         if near is not None:
             if not alternates or not isinstance(near,dict):
