@@ -906,7 +906,7 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
 pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
     let c=budget.cancellation();guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
     if let Some(value)=state_request(s,q,method,budget)?{return Ok(value);}
-    if !matches!(method,"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
+    if !matches!(method,"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
         return Err("E_OPERATION: native view method".into());
     }
     let state_bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(196608)).ok_or("E_LIMIT: native view request state")?;
@@ -936,6 +936,40 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
         "viewRecognitionEvidence"=>recognition_pages::request(s,snapshot,q,grant,held,state,c),
         "viewEditorial"=>editorial::request(s,snapshot,q,grant,held,state,c),
         "viewScore"|"mediaStem"=>music::request(s,snapshot,q,method,grant,held,state,c),
+        "resultPick"=>{
+            // Select the representation as it was actually rendered, not a
+            // nominal screenshot rectangle or a fabricated semantic feature.
+            let id=q["object"].as_str().ok_or("E_TYPE: retained result object")?;
+            let width=u32::try_from(q["width"].as_u64().ok_or("E_TYPE: result viewport width")?)?;
+            let height=u32::try_from(q["height"].as_u64().ok_or("E_TYPE: result viewport height")?)?;
+            let x=q["x"].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<f64::from(width)).ok_or("E_RANGE: result pixel x")?;
+            let y=q["y"].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<f64::from(height)).ok_or("E_RANGE: result pixel y")?;
+            let card=card_for(snapshot,id,grant)?;let bytes=value_memory(&[&card])?;let _card=grant.hold(bytes)?;
+            let held=held.checked_add(bytes).ok_or("E_LIMIT: retained result selection")?;
+            let mut result=if is_mesh(snapshot,&card){
+                request_readonly(s,snapshot,q,"scenePick",grant,held,state,c)?
+            }else{
+                let pixels=u64::from(width).checked_mul(u64::from(height)).ok_or("E_LIMIT: result viewport")?;
+                let _frame=grant.hold(pixels.checked_mul(4).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: result pick frame")?)?;
+                grant.charge(pixels.checked_mul(8).ok_or("E_LIMIT: result pick work")?)?;
+                let mut rendered=frame(width,height)?;
+                draw_content(s,snapshot,&card,&mut rendered,[0.,0.,width as f32,height as f32],true,grant,held,c)?;
+                let action=rendered.hits.iter().rev().find(|hit|{
+                    let r=hit.rect;let kind=hit.action["method"].as_str();
+                    (matches!(kind,Some("imagePick"))||(kind==Some("viewSelect")&&hit.action["feature"].is_string()))&&
+                    x>=f64::from(r[0])&&y>=f64::from(r[1])&&x<f64::from(r[0]+r[2])&&y<f64::from(r[1]+r[3])
+                }).map(|hit|hit.action.clone());
+                drop(rendered);drop(_frame);
+                if let Some(mut action)=action{
+                    action["x"]=json!(x);action["y"]=json!(y);
+                    if action["method"]=="imagePick"{image_pick(snapshot,&action,grant,state,c)?}
+                    else{request_readonly(s,snapshot,&action,"viewSelect",grant,held,state,c)?}
+                }else{json!({"selection":null,"state":"no-native-target-at-point"})}
+            };
+            if result["selection"].is_null(){state["selected"]=Value::Null;result["target"]=Value::Null;}
+            else{result["target"]=state["selected"].clone();}
+            Ok(result)
+        },
         "resultPresentation"=>{
             let id=q["object"].as_str().ok_or("E_TYPE: retained presentation object")?;
             let card=card_for(snapshot,id,grant)?;let bytes=value_memory(&[&card])?;let _card=grant.hold(bytes)?;

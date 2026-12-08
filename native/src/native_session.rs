@@ -691,6 +691,7 @@ impl NativeSession {
             fields.remove("consumerRevision");fields.remove("outputView");fields.remove("hostView");
             let mut result=target.request_after_host(&selected,cancel,host_work,false)?;
             if matches!(q["method"].as_str(),Some("derivativeDescribe"|"derivativeSelect"|"derivativeValidate")){result["readLease"]=json!({"outputView":true});}
+            if q["method"]=="resultPick"&&result["target"].is_object(){result["target"]["outputView"]=json!(true);}
             return Ok(result);
         }
         // A newly constructed target is an independently authorized native
@@ -715,7 +716,7 @@ impl NativeSession {
         }
         let method=operative::field(&q,"method")?.to_owned();
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
-            "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
+            "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
             "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
@@ -903,7 +904,7 @@ impl NativeSession {
                 if operation["operationRequest"]["method"]=="derivativeAction"{return self.action_form(&operation["operationRequest"],&mut b,cancel.clone());}
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
-            "resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
+            "resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
             "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"=>
                 crate::neutral_view::request_bounded(self,&q,&mut b),
             "history"=>self.history(&q,&mut b),

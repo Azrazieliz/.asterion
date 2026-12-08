@@ -97,7 +97,7 @@ final class NativeResultPane {
         final LinearLayout root=new LinearLayout(context), orbit=new LinearLayout(context), media=new LinearLayout(context);
         final Spinner selection=new Spinner(context), clip=new Spinner(context);
         final ImageView view=new ImageView(context);
-        final TextView detail=new TextView(context), clock=new TextView(context);
+        final TextView detail=new TextView(context), clock=new TextView(context), selectedTarget=new TextView(context);
         final SeekBar seek=new SeekBar(context);
         final CheckBox loop=new CheckBox(context);
         final Button play=action("Play",()->toggle());
@@ -106,7 +106,9 @@ final class NativeResultPane {
         long duration=0,position=0,anchorTime,anchorPosition;
         int generation=0,animation=-1;
         boolean mesh,playable,audible,dragging;
-        JSONObject currentHandle,presentation;
+        JSONObject currentHandle,presentation,displayedRequest;
+        long displayedTime;
+        JSONObject nativeTarget;
         AudioTransport transport;
         Bitmap frame;
         Slot(String title,int index){
@@ -118,9 +120,18 @@ final class NativeResultPane {
             selection.setSelection(index);root.addView(selection);
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
-            root.addView(detail);
-            orbit.addView(action("Rotate left",()->{yaw-=20;draw();}));orbit.addView(action("Rotate right",()->{yaw+=20;draw();}));
-            orbit.addView(action("Zoom +",()->{zoom=Math.min(8,zoom*1.25);draw();}));orbit.addView(action("Reset",()->{yaw=0;pitch=0;zoom=1;draw();}));
+            root.addView(detail);root.addView(selectedTarget);
+            orbit.setOrientation(1);
+            LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
+            rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
+            tilt.addView(action("Tilt up",()->{pitch=Math.min(1.55,pitch+.22);draw();}));tilt.addView(action("Tilt down",()->{pitch=Math.max(-1.55,pitch-.22);draw();}));
+            magnify.addView(action("Zoom +",()->{zoom=Math.min(8,zoom*1.25);draw();}));magnify.addView(action("Zoom −",()->{zoom=Math.max(.1,zoom/1.25);draw();}));
+            magnify.addView(action("Reset",()->{yaw=.35;pitch=.15;zoom=1;draw();}));
+            orbit.addView(rotation);orbit.addView(tilt);orbit.addView(magnify);
+            view.setOnTouchListener((v,event)->{
+                if(event.getAction()==android.view.MotionEvent.ACTION_UP){pick(event.getX(),event.getY());return true;}
+                return event.getAction()==android.view.MotionEvent.ACTION_DOWN;
+            });
             root.addView(orbit);orbit.setVisibility(View.GONE);
             loop.setText("Loop");media.addView(clip);media.addView(play);media.addView(loop);
             seek.setMax(10000);media.addView(seek);media.addView(clock);root.addView(media);media.setVisibility(View.GONE);
@@ -147,7 +158,7 @@ final class NativeResultPane {
                 public void onNothingSelected(AdapterView<?> parent){}
             });
         }
-        void clearFrame(){view.setImageDrawable(null);if(frame!=null){frame.recycle();frame=null;}}
+        void clearFrame(){view.setImageDrawable(null);displayedRequest=null;if(frame!=null){frame.recycle();frame=null;}}
         void pause(){
             ui.removeCallbacks(next);
             if(playing==this){playing=null;play.setText("Play");generation++;}
@@ -160,7 +171,7 @@ final class NativeResultPane {
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;
-            yaw=0;pitch=0;zoom=1;animation=-1;orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
+            yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
                 JSONObject info=new JSONObject(file.request(pin(handle,"resultPresentation").put("object",handle.getString("object")).toString()));
@@ -205,17 +216,51 @@ final class NativeResultPane {
                 });
             }catch(Exception error){ui.post(()->{if(open&&playing==this&&g==generation){pause();failure.report(error);}});}});
         }
+        void pick(float x,float y){
+            if(!open||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image")))return;
+            float scale=Math.min((float)view.getWidth()/W,(float)view.getHeight()/H);
+            if(scale<=0)return;double nx=(x-(view.getWidth()-W*scale)*.5)/scale,ny=(y-(view.getHeight()-H*scale)*.5)/scale;
+            if(nx<0||nx>=W||ny<0||ny>=H)return;
+            pause();position=displayedTime;updateClock();
+            final JSONObject exact=displayedRequest;final int g=++generation;final boolean timed=playable&&!audible&&!mesh;
+            final long at=displayedTime;
+            worker.execute(()->{try{
+                JSONObject request=new JSONObject(exact.toString()).put("method","resultPick").put("width",W).put("height",H).put("x",nx).put("y",ny);
+                if(timed)file.request(pin(currentHandle,"mediaSeek").put("object",exact.getString("object")).put("milliseconds",at).toString());
+                JSONObject response=new JSONObject(file.request(request.toString()));
+                JSONObject target=response.optJSONObject("target");
+                ui.post(()->{if(!open||g!=generation)return;
+                    nativeTarget=target;
+                    if(target==null){selectedTarget.setText("No native feature at this point.");return;}
+                    JSONArray candidates=response.optJSONArray("matches");
+                    if(candidates!=null&&candidates.length()>1){
+                        // Preserve the actual point and the ambiguity. Do not
+                        // invent a choice among overlapping feature bindings.
+                        StringBuilder labels=new StringBuilder("Overlapping native features:");
+                        for(int k=0;k<candidates.length();k++){JSONObject candidate=candidates.optJSONObject(k);if(candidate!=null)labels.append("\n").append(candidate.optString("feature"));}
+                        selectedTarget.setText(labels.toString());
+                    }else if(!target.isNull("feature")&&target.has("feature"))selectedTarget.setText("Native feature: "+target.optString("feature"));
+                    else if(target.has("triangle"))selectedTarget.setText("Native mesh node "+target.optString("node")+", primitive "+target.optString("primitive")+", triangle "+target.optString("triangle"));
+                    else if(target.has("point"))selectedTarget.setText("Native image point "+target.optJSONArray("point"));
+                    else selectedTarget.setText("Selected native object "+target.optString("object"));
+                    draw();
+                });
+            }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
         void draw(){
             if(!open||currentHandle==null||presentation==null)return;
             final JSONObject handle=currentHandle;final int g=++generation;final double y=yaw,p=pitch,z=zoom,start=clipStart;
             final int anim=animation;final long at=position;final boolean timed=playable&&!audible&&!mesh, isMesh=mesh;
+            final JSONObject target=nativeTarget;
             worker.execute(()->{try{
                 JSONObject q=pin(handle,"derivativeSelect").put("object",handle.getString("object")).put("yaw",y).put("pitch",p).put("zoom",z);
-                if(isMesh&&anim>=0)q.put("animation",anim).put("time",start+at/1000.);
+                q.put("animation",isMesh&&anim>=0?anim:JSONObject.NULL);
+                if(isMesh&&anim>=0)q.put("time",start+at/1000.);
+                if(target!=null&&!target.isNull("feature")&&target.has("feature"))q.put("feature",target.get("feature"));
                 if(timed)file.request(pin(handle,"mediaSeek").put("object",handle.getString("object")).put("milliseconds",at).toString());
                 int[] pixels=file.objectFrame(q.toString(),W,H);
                 Bitmap bitmap=Bitmap.createBitmap(pixels,W,H,Bitmap.Config.ARGB_8888);
-                ui.post(()->{if(open&&g==generation){clearFrame();frame=bitmap;view.setImageBitmap(bitmap);if(playing==this&&!audible)ui.postDelayed(next,30);}else bitmap.recycle();});
+                ui.post(()->{if(open&&g==generation){clearFrame();frame=bitmap;displayedRequest=q;displayedTime=at;view.setImageBitmap(bitmap);if(playing==this&&!audible)ui.postDelayed(next,30);}else bitmap.recycle();});
             }catch(Exception error){ui.post(()->{if(open&&g==generation){pause();detail.setText(String.valueOf(error.getMessage()));}});}});
         }
     }
