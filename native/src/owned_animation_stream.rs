@@ -3,6 +3,7 @@
 use crate::{operative::{field,Budget,tasks::{TaskReadBinding,TaskOutputWriter}},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
+#[path="owned_animation_ugoira_stream.rs"]mod ugoira;
 
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: animation stream extent")?)?)}
 fn chunk(writer:&mut TaskOutputWriter,kind:&[u8;4],prefix:&[u8],data:&[u8],b:&mut Budget<'_>)->Result<()>{
@@ -100,6 +101,7 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
 pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     b.charge(0,0)?;
     if program["format"]=="mov"{return encode_movie(program,inputs,binding,namespace,revision,b);}
+    if program["format"]=="ugoira"{return ugoira::encode(program,inputs,binding,namespace,revision,b);}
     let media=&inputs["media"];
     if media["schema"]!="asterion.native-animation-frames/1"||program["format"]!="apng"{
         return Err("E_TYPE: retained-frame APNG operation".into());

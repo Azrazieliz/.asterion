@@ -1123,6 +1123,13 @@ continuation. No other branch is merged or changed.
   on every contributing face. Wholly unobserved, transmitting, layered or
   anisotropic cases remain unresolved. Future fixtures not executed.
 
+- E04 retained-frame codec now supports bounded Ugoira archives with
+  authenticated independent PNG members and an exact millisecond clock.
+  It writes only a frame plus a bounded directory/schedule in memory. An
+  ordinary independent ZIP readback checks actual member order, source
+  digests and decoded canvas before any archive publishes. Classic ZIP
+  bounds and nonrepresentable clocks are explicit. Source fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
