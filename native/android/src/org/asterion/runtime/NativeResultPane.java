@@ -277,6 +277,7 @@ final class NativeResultPane {
         final Button animationEdit=action("Correct selected frames and region",()->correctAnimation());
         final Button surfaceEdit=action("Correct selected native surface",()->correctSurface());
         final Button spatialEdit=action("Correct selected mechanical intervals",()->correctSpatialAnimation());
+        final Button recognitionReview=action("Review protected Identification alternatives",()->reviewRecognition());
         JSONObject correction,structural,animationCorrection,surfaceCorrection,spatialCorrection;
         JSONObject audioHandle,phraseRange;
         long mixDuration,waveStart=-1,waveEnd;
@@ -306,7 +307,7 @@ final class NativeResultPane {
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
-            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);
+            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);recognitionReview.setVisibility(View.GONE);root.addView(recognitionReview);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -426,7 +427,7 @@ final class NativeResultPane {
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
-            correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
+            correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);recognitionReview.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
@@ -467,6 +468,7 @@ final class NativeResultPane {
                     animationCorrection=animationAvailable;animationEdit.setVisibility(animationAvailable!=null&&animationAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     surfaceCorrection=surfaceAvailable;surfaceEdit.setVisibility(surfaceAvailable!=null&&surfaceAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     spatialCorrection=spatialAvailable;spatialEdit.setVisibility(spatialAvailable!=null&&spatialAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
+                    recognitionReview.setVisibility(!handle.optBoolean("hostView")&&!handle.optBoolean("outputView")&&("identification".equals(info.optString("medium"))||currentOutput.optJSONObject("reinspection")!=null)?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
@@ -708,6 +710,89 @@ final class NativeResultPane {
                     JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
                 }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);pick.setEnabled(true);producer.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
             }catch(Exception e){failure.report(e);}}));edit.show();
+        }
+        void reviewRecognition(){
+            if(!open||currentHandle==null)return;pause();
+            final JSONObject handle=currentHandle;
+            final ArrayList<JSONObject> alternatives=new ArrayList<>();final ArrayList<String> alternativeNames=new ArrayList<>();
+            for(JSONObject row:objects){if(!row.optBoolean("hostView")&&!row.optBoolean("outputView")&&handle.optString("namespace").equals(row.optString("namespace"))&&handle.optString("revision").equals(row.optString("revision"))){
+                alternatives.add(row);alternativeNames.add(row.optString("title","Retained output")+" · "+row.optString("object"));
+            }}
+            if(alternatives.isEmpty())return;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Compare actual retained interpretations. The native operation rejects changed source evidence and all unrelated semantic fields. It performs no new inference and writes no canonical facts.");panel.addView(guidance);
+            Spinner baseline=new Spinner(context),candidate=new Spinner(context),otherReading=new Spinner(context),subject=new Spinner(context),kind=new Spinner(context),family=new Spinner(context);
+            java.util.function.BiConsumer<String,Spinner> add=(label,node)->{TextView title=new TextView(context);title.setText(label);panel.addView(title);node.setContentDescription(label);panel.addView(node);};
+            add.accept("Original interpretation",baseline);add.accept("Observed subject region",subject);add.accept("Correction scope",kind);add.accept("Observation family",family);add.accept("Actual alternative output",candidate);add.accept("Alternative interpretation",otherReading);
+            kind.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,new String[]{"Identity hypothesis","One observation family","One region's semantic observation"}));
+            candidate.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,alternativeNames));
+            for(int i=0;i<alternatives.size();i++)if(!handle.optString("object").equals(alternatives.get(i).optString("object"))){candidate.setSelection(i);break;}
+            TextView note=new TextView(context),evidence=new TextView(context);panel.addView(note);panel.addView(evidence);
+            Button readFirst=action("Read first subject page",()->{}),readMore=action("Read next subject page",()->{}),compare=action("Verify actual protected fields",()->{}),inspect=action("Inspect exact verified alternative",()->{});
+            panel.addView(readFirst);panel.addView(readMore);panel.addView(compare);panel.addView(inspect);inspect.setEnabled(false);readMore.setEnabled(false);
+            ImageView alternativeImage=new ImageView(context);alternativeImage.setScaleType(ImageView.ScaleType.FIT_CENTER);alternativeImage.setContentDescription("Actual verified retained alternative");panel.addView(alternativeImage,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
+            ScrollView scroll=new ScrollView(context);scroll.addView(panel);
+            AlertDialog review=new AlertDialog.Builder(context).setTitle("Protected Identification alternative review").setView(scroll).setPositiveButton("Close",null).create();
+            final JSONObject[] proof={null};final Bitmap[] bitmap={null};final int[] originalGeneration={0},candidateGeneration={0},compareGeneration={0},next={-1},baseCount={0};
+            final ArrayList<JSONObject> subjects=new ArrayList<>();final ArrayList<String> families=new ArrayList<>();
+            final boolean[] populating={false};
+            Runnable invalidate=()->{proof[0]=null;compareGeneration[0]++;inspect.setEnabled(false);evidence.setText("");alternativeImage.setImageDrawable(null);if(bitmap[0]!=null){bitmap[0].recycle();bitmap[0]=null;}};
+            Runnable showFamilies=()->{invalidate.run();families.clear();int index=subject.getSelectedItemPosition();
+                if(index>=0&&index<subjects.size()){JSONArray rows=subjects.get(index).optJSONArray("families");for(int i=0;rows!=null&&i<rows.length();i++)families.add(rows.optString(i));}
+                family.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,families));family.setEnabled(kind.getSelectedItemPosition()==1);
+            };
+            java.util.function.IntConsumer loadBase=after->{
+                final int reading=Math.max(0,baseline.getSelectedItemPosition()),g=++originalGeneration[0];invalidate.run();readFirst.setEnabled(false);readMore.setEnabled(false);note.setText("Reading exact native subject scope…");
+                worker.execute(()->{try{
+                    JSONObject page=new JSONObject(file.request(pin(handle,"nativeRecognitionCorrection").put("operation","prepare").put("object",handle.getString("object")).put("reading",reading).put("after",after).put("limit",24).toString()));
+                    if(!handle.getString("object").equals(page.getString("object"))||!handle.getString("namespace").equals(page.getString("namespace"))||!handle.getString("revision").equals(page.getString("revision"))||reading!=page.getInt("reading"))throw new IOException("Actual retained scope changed.");
+                    JSONArray rows=page.getJSONArray("subjects");ArrayList<JSONObject> loaded=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);loaded.add(row);labels.add("Region "+(row.optInt("region")+1)+" · "+row.getString("subject"));}
+                    int total=page.getInt("readingCount");ArrayList<String> readings=new ArrayList<>();for(int i=0;i<total;i++)readings.add("Interpretation "+(i+1));
+                    ui.post(()->{if(open&&review.isShowing()&&g==originalGeneration[0]){
+                        populating[0]=true;if(baseCount[0]!=total){baseCount[0]=total;baseline.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,readings));baseline.setSelection(reading);}
+                        subjects.clear();subjects.addAll(loaded);subject.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));populating[0]=false;
+                        next[0]=page.optInt("next",-1);readFirst.setEnabled(true);readMore.setEnabled(next[0]>=0);showFamilies.run();note.setText("Original native subject page loaded.");
+                    }});
+                }catch(Exception e){ui.post(()->{if(open&&review.isShowing()&&g==originalGeneration[0]){readFirst.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
+            };
+            Runnable loadCandidate=()->{
+                int index=candidate.getSelectedItemPosition();if(index<0||index>=alternatives.size())return;
+                final JSONObject selected=alternatives.get(index);final int g=++candidateGeneration[0];invalidate.run();otherReading.setAdapter(null);
+                worker.execute(()->{try{
+                    JSONObject page=new JSONObject(file.request(pin(selected,"nativeRecognitionCorrection").put("operation","prepare").put("object",selected.getString("object")).put("reading",0).put("after",0).put("limit",1).toString()));
+                    if(!selected.getString("namespace").equals(page.getString("namespace"))||!selected.getString("revision").equals(page.getString("revision"))||!selected.getString("object").equals(page.getString("object")))throw new IOException("Alternative authority changed.");
+                    int total=page.getInt("readingCount");ArrayList<String> readings=new ArrayList<>();for(int i=0;i<total;i++)readings.add("Interpretation "+(i+1));
+                    ui.post(()->{if(open&&review.isShowing()&&g==candidateGeneration[0]){otherReading.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,readings));
+                        if(total>1&&selected.optString("object").equals(handle.optString("object"))&&baseline.getSelectedItemPosition()==0)otherReading.setSelection(1);}});
+                }catch(Exception e){ui.post(()->{if(open&&review.isShowing()&&g==candidateGeneration[0])note.setText(String.valueOf(e.getMessage()));});}});
+            };
+            baseline.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View item,int pos,long id){if(!populating[0]&&baseCount[0]>0)loadBase.accept(0);}public void onNothingSelected(AdapterView<?> p){}});
+            candidate.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){loadCandidate.run();}public void onNothingSelected(AdapterView<?> p){}});
+            for(Spinner node:new Spinner[]{subject,kind})node.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){if(!populating[0])showFamilies.run();}public void onNothingSelected(AdapterView<?> p){}});
+            for(Spinner node:new Spinner[]{family,otherReading})node.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){invalidate.run();}public void onNothingSelected(AdapterView<?> p){}});
+            readFirst.setOnClickListener(v->loadBase.accept(0));readMore.setOnClickListener(v->{if(next[0]>=0)loadBase.accept(next[0]);});
+            compare.setOnClickListener(v->{
+                int si=subject.getSelectedItemPosition(),ci=candidate.getSelectedItemPosition(),ki=kind.getSelectedItemPosition(),fi=family.getSelectedItemPosition(),old=baseline.getSelectedItemPosition(),newReading=otherReading.getSelectedItemPosition();
+                if(si<0||si>=subjects.size()||ci<0||ci>=alternatives.size()||ki<0||ki>2||old<0||newReading<0||ki==1&&(fi<0||fi>=families.size())){note.setText("Select actual retained observations and another interpretation.");return;}
+                JSONObject observed=subjects.get(si),target=alternatives.get(ci);String scope=new String[]{"hypothesis","attribute","region"}[ki],selectedFamily=ki==1?families.get(fi):null;
+                if(ki==0&&!observed.optBoolean("hasDecision")){note.setText("No actual identity decision for this observed region.");return;}
+                invalidate.run();final int g=++compareGeneration[0];compare.setEnabled(false);note.setText("Verifying actual source evidence and protected fields…");
+                worker.execute(()->{try{
+                    JSONObject q=pin(handle,"nativeRecognitionCorrection").put("operation","compare").put("object",handle.getString("object")).put("reading",old).put("alternativeObject",target.getString("object")).put("alternativeReading",newReading).put("subject",observed.getString("subject")).put("kind",scope);if(selectedFamily!=null)q.put("family",selectedFamily);
+                    JSONObject result=new JSONObject(file.request(q.toString())),w=result.getJSONObject("verification");
+                    if(!"asterion.retained-recognition-correction/1".equals(result.getString("schema"))||!handle.getString("object").equals(result.getString("object"))||!target.getString("object").equals(result.getString("alternativeObject"))||!observed.getString("subject").equals(result.getString("subject"))||
+                        !"exact".equals(w.getString("sourceEvidence"))||!"exact".equals(w.getString("unselectedSemanticFields"))||w.getBoolean("canonicalPublication")||w.getLong("actualSemanticChanges")<=0)throw new IOException("No actual protected comparison certificate.");
+                    ui.post(()->{if(open&&review.isShowing()){compare.setEnabled(true);if(g==compareGeneration[0]){proof[0]=result;inspect.setEnabled(true);note.setText("Compatible retained alternative · independent acceptance pending");evidence.setText("Actual original\n"+result.optJSONObject("before")+"\nActual alternative\n"+result.optJSONObject("after")+"\nProtected evidence\n"+w);}}});
+                }catch(Exception e){ui.post(()->{if(open&&review.isShowing()){compare.setEnabled(true);if(g==compareGeneration[0])note.setText(String.valueOf(e.getMessage()));}});}});
+            });
+            inspect.setOnClickListener(v->{final JSONObject actual=proof[0];if(actual==null)return;final int g=compareGeneration[0];inspect.setEnabled(false);
+                worker.execute(()->{try{
+                    JSONObject selected=actual.getJSONObject("selection"),q=pin(selected,"derivativeSelect").put("object",selected.getString("object")).put("nativePath",selected.getString("nativePath"));
+                    file.request(q.toString());int[] pixels=file.objectFrame(q.toString(),W,H);Bitmap image=Bitmap.createBitmap(pixels,W,H,Bitmap.Config.ARGB_8888);
+                    ui.post(()->{if(open&&review.isShowing()&&proof[0]==actual&&g==compareGeneration[0]){alternativeImage.setImageBitmap(image);if(bitmap[0]!=null)bitmap[0].recycle();bitmap[0]=image;inspect.setEnabled(true);}else image.recycle();});
+                }catch(Exception e){ui.post(()->{if(open&&review.isShowing()&&g==compareGeneration[0]){inspect.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
+            });
+            review.setOnDismissListener(d->{originalGeneration[0]++;candidateGeneration[0]++;invalidate.run();});review.setOnShowListener(d->{loadBase.accept(0);loadCandidate.run();});review.show();
         }
         void correctSpatialAnimation(){
             if(!open||spatialCorrection==null||!spatialCorrection.optBoolean("available")||currentHandle==null)return;
