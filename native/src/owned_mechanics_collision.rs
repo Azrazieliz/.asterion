@@ -1230,8 +1230,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                             // Clear the stationary finite-face witness: it
                             // cannot stand in for currently sliding faces.
                             let overlap=opposed_projected_area(a,z,b,c)?;
-                            found.projected_open_area=overlap;
-                            if !overlap{found.metric_threshold=found.metric_threshold.filter(|order|*order==Ordering::Greater);}
+                            found.set_projected_overlap(overlap);
                             moving_thick=true;
                         }
                     }
@@ -1385,7 +1384,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 &&collar_proof.is_none()&&interior_contact.is_none()&&isolated_point.is_none()
                 &&moving_edge.is_none()&&anchored_edge.is_none()&&!admitted_thick
                 &&separating_impact_boundary.is_none()&&approaching_impact_boundary.is_none()
-                &&exact_envelope.is_none()&&thick.is_none()&&anchor_envelope.is_none()
+                &&exact_envelope.is_none()&&!thick.as_ref().is_some_and(|proof|proof.thickness==Ordering::Greater||proof.projected_open_area)
+                &&anchor_envelope.is_none()
                 &&harmonic_envelope.is_none()&&normalized_envelope.is_none()&&strict_moving_overlap.is_none()
                 &&moving_feature_envelope.and_then(|proof|proof.thickness).is_none();
             if need_relation||contact.is_some()&&near.is_none(){
@@ -2468,6 +2468,22 @@ mod translated_contact_tests{
         sources[3]["position"]=json!([0.,1.,0.]);
         let folded=pair_with_join(0,1,&triangles,&sources,&path,0.,&program,&policy,None,Some(0.25),&mut b,&c).unwrap();
         assert_ne!(folded["state"],"proved");
+    }
+
+    #[test]
+    fn tangent_projection_can_activate_a_previously_unattained_parallel_plane_gap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=[[0.,0.,0.],[3.,0.,0.],[0.,3.,0.]];
+        let z=[[4.,0.25,0.25],[4.,0.75,0.25],[4.5,0.25,0.25]];
+        let mut band=crate::native_geometry::parallel_envelope(a,z,[0.125,0.125],Some(0.3),&mut b,&c).unwrap().unwrap();
+        assert_eq!(band.metric_threshold,None);
+        let fixed=a.map(|p|p.map(Range::exact));
+        let moved=z.map(|[x,y,z]|[Range::interval(x-3.75,x-3.70),Range::exact(y),Range::exact(z)]);
+        assert!(opposed_projected_area(fixed,moved,&mut b,&c).unwrap());
+        band.set_projected_overlap(true);
+        assert_eq!(band.metric_threshold,Some(Ordering::Less));
+        band.set_projected_overlap(false);
+        assert_eq!(band.metric_threshold,None);
     }
 
     #[test]

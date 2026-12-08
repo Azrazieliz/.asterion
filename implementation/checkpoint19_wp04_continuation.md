@@ -2849,3 +2849,11 @@ to the signed or independently derived initial phase (or its prior
 replayed phase), and the exit to the actual certified path or its
 explicit terminal post-impact receipt. Matching cursor bits alone cannot
 hide a changed retained derivative.
+
+Moving parallel contacts now retain the exact normal-gap comparison
+separately from proof of finite tangential overlap. Independently
+confirmed sliding overlap can activate metric proximity even if the
+reference triangles never overlapped. Losing the overlap removes the
+near claim, and unresolved parallel cases can use the strict whole-
+triangle swept-metric fallback. Future source exercises a genuinely
+sliding overlap and its removal.

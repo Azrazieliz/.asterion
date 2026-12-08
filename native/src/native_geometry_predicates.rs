@@ -339,6 +339,16 @@ pub(crate) struct ParallelEnvelope{
     pub thickness:Ordering,
     pub projected_open_area:bool,
     pub metric_threshold:Option<Ordering>,
+    plane_threshold:Option<Ordering>,
+}
+impl ParallelEnvelope{
+    /// Separation of the planes suffices for a finite distance lower
+    /// bound. A near result needs independently attained projected
+    /// overlap at the actual evaluated pose or over the actual cell.
+    pub(crate) fn set_projected_overlap(&mut self,open:bool){
+        self.projected_open_area=open;
+        self.metric_threshold=self.plane_threshold.filter(|relation|open||*relation==Ordering::Greater);
+    }
 }
 pub(crate) fn parallel_envelope(first:Triangle,second:Triangle,radii:[f64;2],threshold:Option<f64>,
     b:&mut Budget,c:&AtomicBool)->Result<Option<ParallelEnvelope>>{
@@ -384,11 +394,10 @@ pub(crate) fn parallel_envelope(first:Triangle,second:Triangle,radii:[f64;2],thr
             Ok(true)
         };
         let projected_open_area=in_projection(&p,&q,&m,&mut a)?||in_projection(&q,&p,&n,&mut a)?;
-        let metric_threshold=if let Some(value)=threshold{
-            let relation=compare_threshold(a.scaled(value,e)?,&mut a)?;
-            (projected_open_area||relation==Ordering::Greater).then_some(relation)
-        }else{None};
-        Ok(Some(ParallelEnvelope{thickness,projected_open_area,metric_threshold}))
+        let plane_threshold=if let Some(value)=threshold{Some(compare_threshold(a.scaled(value,e)?,&mut a)?)}else{None};
+        let mut result=ParallelEnvelope{thickness,projected_open_area,metric_threshold:None,plane_threshold};
+        result.set_projected_overlap(projected_open_area);
+        Ok(Some(result))
     })();
     b.release(EXACT_SCRATCH);result
 }
