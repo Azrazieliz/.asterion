@@ -377,7 +377,7 @@ impl NativeSession{
         for id in names{
             b.branch()?;let id=id.as_str().ok_or("E_TYPE: actual source evidence key")?;
             if !seen.insert(id){return Err("E_EVIDENCE: duplicate evidence cannot increase independent construction coverage".into());}
-            let source=actual_source(configuration,id,self.now)?;let handle=&source["resource"];
+            let source=actual_source(configuration,id,self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))?;let handle=&source["resource"];
             let protected=configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: protected independent source groups must be explicit")?;
             if source["groups"].as_array().ok_or("E_EVIDENCE: actual evidence groups")?.iter().any(|group|group.as_str().is_none_or(str::is_empty)||protected.contains(group)){
                 return Err("E_EVIDENCE: native construction cannot consume protected truth or ungrouped sources".into());
@@ -474,11 +474,12 @@ impl NativeSession{
                 state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
             }
             if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
+            self.creator_attach_specialists(state,b,cancel)?;
             let Some(induction_checkpoints)=self.creator_discover(&profile,operation,state,b,cancel)?else{return Ok(());};
             let observed=state["sourceEvidence"].clone();let mut media=state["mediaAssets"].clone();
             let mut original_assets=BTreeSet::new();
             for id in request["evidence"].as_array().into_iter().flatten(){
-                let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual evidence key")?,self.now)?;
+                let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual evidence key")?,self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))?;
                 if source["kind"]!="retained-methodology-candidate"{continue;}
                 let (current,buffers)=self.creator_methodology_evidence(configuration,&request,source,b,cancel)?;
                 if observed.as_array().is_none_or(|rows|!rows.iter().any(|row|row["root"]==current["root"]&&row["native"]==current["native"])){
@@ -544,6 +545,7 @@ impl NativeSession{
 
     pub(in crate::native_session) fn creator_fit(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
+        if !self.creator_original_specialists(configuration,state,b,cancel)?{return Ok(());}
         let request=state["request"].clone();let derivative=operative::field(&request,"derivative")?;let profile=self.creator_profile(b)?;
         let enrolled=profile["payload"]["data"]["nativeReconstructionOperations"][derivative].as_array();
         let requested=request["reconstructionOperation"].as_str();
