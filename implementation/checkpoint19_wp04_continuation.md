@@ -2404,6 +2404,15 @@ continuation. No other branch is merged or changed.
   Nonmatching seams, unequal uncovered parts and complex non-nested or
   multiply ambiguous overlaps still abstain.
 
+- E03 can now require independently reopened **continuous** cap validation
+  along its signed translation-only articulated pose path. It checks the
+  actual decoded inverse bind, weights and topology; verifies unchanged
+  local rotations/scales and effective matrix linear blocks; then bounds
+  cap area and edge ratios and independently enumerates all swept shell
+  triangle pairs. It fails if any interval is unresolved. This covers
+  fixed-linear-block pose interpolation, not rotating/scaling or arbitrary
+  nonlinear cap mechanisms.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

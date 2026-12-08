@@ -23,8 +23,18 @@ def skin_policy(value):
     positive=("minimumEdgeLength","minimumDoubleArea","minimumScale","maximumScale","weightTolerance","quaternionTolerance",
         "matrixTolerance","inverseTolerance","polarTolerance","solverTolerance","minimumEdgeRatio","maximumEdgeRatio",
         "minimumAreaRatio","maximumAreaRatio")
-    if not isinstance(value,dict) or set(value)!=set(counts+positive)|{"maximumDualLinearDifference"}:
+    fields=set(counts+positive)|{"maximumDualLinearDifference"}
+    if not isinstance(value,dict) or not fields<=set(value) or set(value)-fields-{"continuousCapPoseChecks"}:
         raise OwnedFault("invalid_resource_profile","Native rig acquisition requires every actual solver, memory, deformation and export tolerance")
+    if "continuousCapPoseChecks" in value:
+        config=value["continuousCapPoseChecks"]
+        limits={"schema","maximumIntervalCells","maximumPairIntervalCells","maximumSubdivisionDepth","maximumSweptPairs"}
+        if not isinstance(config,dict) or set(config)!=limits or config["schema"]!="asterion.native-decoded-cap-affine-path-proof/1":
+            raise OwnedFault("invalid_resource_profile","Continuous decoded cap coverage needs the signed affine path and proof budgets")
+        if any(type(config[k]) is not int or config[k]<=0 for k in limits-{"schema"}) or config["maximumSubdivisionDepth"]>24:
+            raise OwnedFault("invalid_resource_profile","Continuous cap proof limits must be positive and bounded")
+        if type(value["maximumPairChecks"]) is not int or config["maximumSweptPairs"]>value["maximumPairChecks"]:
+            raise OwnedFault("invalid_resource_profile","Continuous cap sweep cannot exceed the native rig pair admission")
     if any(type(value[k]) is not int or value[k]<=0 for k in counts):
         raise OwnedFault("invalid_resource_profile","Actual native rig work and influence bounds must be explicit")
     if any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in positive):

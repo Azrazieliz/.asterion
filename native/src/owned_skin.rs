@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::AtomicBool};
 #[path = "owned_skin_math.rs"] mod math;
 #[path = "owned_skin_cap_measurements.rs"] mod cap_measurements;
+#[path = "owned_skin_cap_path.rs"] mod cap_path;
 use math::*;
 
 type Point = [f64; 3];
@@ -285,8 +286,17 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         let source_faces=mesh.faces.iter().map(|f|f.map(|i|mesh.positions[i])).collect::<Vec<_>>();
         let source_orientation=crate::native_geometry::shell_orientation(&source_faces,b,c)?;
         if source_orientation==std::cmp::Ordering::Equal{return Err("E_EXPORT: zero oriented original decoded capped solid".into());}
+        let trajectory=policy.get("continuousCapPoseChecks").filter(|v|!v.is_null());
+        if let Some(trajectory)=trajectory{
+            if trajectory["schema"]!="asterion.native-decoded-cap-affine-path-proof/1"||
+                trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
+                return Err("E_SCOPE: signed exact affine cap path with adjacent independently measured poses".into());
+            }
+        }
+        let mut previous=None::<Vec<Point>>;
+        let mut previous_bytes=0u64;
         let mut tested_pairs=0usize;
-        for (pose,matrices) in poses.iter().zip(&bank){
+        for (ordinal,(pose,matrices)) in poses.iter().zip(&bank).enumerate(){
             b.charge(64,c)?;
             let id=pose["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact decoded capped pose identity")?;
             if !unique.insert(id)||pose["partition"]!="heldout"||pose["independent"]!=true||array(&pose["evidence"])?.is_empty(){
@@ -305,7 +315,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                     }
                 }
             }
-            let check=b.with_live_scope(|b|->Result<Value>{
+            let (check,positions)=b.with_live_scope(|b|->Result<(Value,Option<Vec<Point>>)> {
                 b.reserve(u64::try_from(mesh.positions.len())?.checked_mul(192)
                     .and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(128)?))
                     .ok_or("E_LIMIT: actual decoded posed cap geometry")?)?;
@@ -357,15 +367,31 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                 }
                 tested_pairs=tested_pairs.checked_add(tested).ok_or("E_LIMIT: total decoded posed-cap pair work")?;
                 let interior=cap_measurements::observe(component,pose,&source_faces,&posed,&mesh.faces,&cap_faces,face_labels,required_measured_caps,b,c)?;
-                Ok(json!({"pose":id,"capFaces":cap_faces.len(),"wholeShellFacePairs":tested,"minimumCapAreaRatio":minimum_ratio,
+                let mut path=Value::Null;
+                if let (Some(config),Some(first))=(trajectory,&previous){
+                    let local_a=array(&poses[ordinal-1]["joints"])?;let local_z=array(&pose["joints"])?;
+                    if local_a.len()!=local_z.len()||local_a.iter().zip(local_z).any(|(a,z)|a["rotation"]!=z["rotation"]||a["scale"]!=z["scale"])||
+                        !cap_path::same_linear_transform(&bank[ordinal-1],matrices,b,c)?{
+                        return Err("E_SCOPE: a changing joint rotation or scale cannot claim affine decoded-cap coverage".into());
+                    }
+                    path=cap_path::observe(first,&positions,&source_faces,&mesh.faces,&cap_faces,config,&p,b,c)?;
+                    path["fromPose"]=poses[ordinal-1]["id"].clone();path["toPose"]=json!(id);
+                }
+                Ok((json!({"pose":id,"capFaces":cap_faces.len(),"wholeShellFacePairs":tested,"minimumCapAreaRatio":minimum_ratio,
                     "maximumCapAreaRatio":maximum_ratio,"minimumCapEdgeRatio":minimum_edge,"maximumCapEdgeRatio":maximum_edge,
-                    "signedVolumeOrientationRetained":true,"registeredInteriorObservation":interior}))
+                    "signedVolumeOrientationRetained":true,"registeredInteriorObservation":interior,"affinePoseInterval":path}),
+                    trajectory.map(|_|positions)))
             })?;
             let held=crate::native_program::value_bytes(&check,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-            b.reserve(held.checked_add(128).ok_or("E_LIMIT: retained decoded cap pose observation")?)?;reports.push(check);
+            let retained=positions.as_ref().map_or(0,Vec::capacity);
+            let retained=u64::try_from(retained)?.checked_mul(24).ok_or("E_LIMIT: retained continuous cap endpoints")?;
+            b.reserve(held.checked_add(retained).and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: retained decoded cap pose observation")?)?;
+            drop(previous.take());b.release(previous_bytes);
+            previous=positions;previous_bytes=retained;reports.push(check);
         }
         Ok(json!({"state":"independently-reopened-conventional-cap-poses","poses":reports,
-            "actualDecodedInverseBindAndWeightsUsed":true,"betweenPoseGuarantee":false,"poseGeometryAcceptance":"recorded-source-poses-only"}))
+            "actualDecodedInverseBindAndWeightsUsed":true,"betweenPoseGuarantee":trajectory.is_some(),
+            "poseGeometryAcceptance":if trajectory.is_some(){"adjacent-heldout-pairs-on-signed-translation-only-joint-paths"}else{"recorded-source-poses-only"}}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}

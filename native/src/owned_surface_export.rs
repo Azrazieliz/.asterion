@@ -606,6 +606,9 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                     &decoded_cap["policy"],&cap_labels,face_labels,&required_measured_caps,b,c)?;
             }
         }
+        if !decoded_cap["policy"]["continuousCapPoseChecks"].is_null()&&decoded_poses["betweenPoseGuarantee"]!=true{
+            return Err("E_EVIDENCE: requested continuous cap path lacks an independently reopened articulated pose bank and verified intervals".into());
+        }
         if !required_measured_caps.is_empty()&&decoded_poses.is_null(){
             return Err("E_EVIDENCE: requested held-out cap deformation measurements did not bind to a decoded cap and pose bank".into());
         }

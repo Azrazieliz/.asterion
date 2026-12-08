@@ -44,6 +44,44 @@ fn held(value:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<u64>{
 fn copy(value:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{let amount=held(value,budget,cancel)?;budget.reserve(amount)?;Ok(value.clone())}
 pub(crate) fn clock_projection(start:&Value,end:&Value)->Result<(f64,f64)>{cycle::clock_projection(start,end)}
 
+/// Reuse the complete swept-triangle engine on actual reopened affine cap
+/// endpoints. The caller independently owns articulation and interval
+/// geometry; this path admits no unilateral contacts or projection.
+pub(crate) fn verify_reopened_affine_shell(first:&[[f64;3]],last:&[[f64;3]],triangles:&[[usize;3]],
+    maximum_pairs:usize,maximum_cells:usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if first.is_empty()||first.len()!=last.len()||triangles.is_empty()||maximum_pairs==0||maximum_cells==0||!(1..=24).contains(&maximum_depth){
+        return Err("E_SCOPE: bounded independently reopened affine cap shell".into());
+    }
+    let result=b.with_live_scope(|b|->Result<_>{
+        b.reserve(bytes(first.len(),2048)?.checked_add(bytes(triangles.len(),1024)?)
+            .ok_or("E_LIMIT: actual affine shell verification source")?)?;
+        let mut vertices=Vec::new();let mut faces=Vec::new();
+        for i in 0..first.len(){
+            b.charge(24,c)?;
+            let base=i.checked_mul(3).ok_or("E_LIMIT: affine cap coordinate index")?;
+            vertices.push(json!({"id":i,"position":(0..3).map(|k|json!({"op":"coordinate","index":base+k})).collect::<Vec<_>>()}));
+        }
+        for (i,t) in triangles.iter().enumerate(){
+            b.charge(24,c)?;
+            if t.iter().any(|v|*v>=first.len()){return Err("E_BINDING: actual reopened affine shell triangle indices".into());}
+            faces.push(json!({"id":i,"source":{"component":"decoded-cap-shell","triangle":i},"vertices":t,"thickness":0.}));
+        }
+        let program=json!({"maximumExpressionNodes":8,"maximumExpressionDepth":4,"collision":{
+            "maximumVertices":first.len(),"maximumTriangles":triangles.len(),"maximumPairs":maximum_pairs,"leafTriangles":8,
+            "maximumCoverageCells":maximum_pairs,"maximumDepth":maximum_depth,"maximumIntervals":maximum_cells,
+            "minimumParameterWidth":libm::ldexp(1.,-(maximum_depth as i32))}});
+        let input=json!({"constraints":[],"collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1",
+            "frame":"world","positionUnit":"m","vertices":vertices,"triangles":faces}});
+        let first=first.iter().flatten().copied().collect::<Vec<_>>();let last=last.iter().flatten().copied().collect::<Vec<_>>();
+        let zero=vec![0.;first.len()];
+        let path=continuous::Path{previous:&first,previous_velocity:&zero,current:&last,current_velocity:&zero,dt:1.,cubic:false};
+        collision::verify(&program,&input,&path,0.,b,c)?.ok_or_else(||"E_BINDING: actual affine shell coverage absent".into())
+    })?;
+    let retained=held(&result,b,c)?;
+    b.reserve(retained)?;
+    Ok(result)
+}
+
 pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     budget.charge(1,cancel)?;
     if program["schema"]!="asterion.mechanics/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: actual owned mechanical integration program".into());}
