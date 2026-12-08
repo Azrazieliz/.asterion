@@ -677,7 +677,7 @@ def compile_theme_study(namespace, produce_operation):
         ("originalObject",At(G(V("result"),"/objects"),V("index"))),
         ("object",Merge(V("originalObject"),R(id=Call("identity",C(namespace),I("/seed"),
             R(study=V("studyScope"),side=V("sideLabel"),actual=G(V("originalObject"),"/id"))),
-            payload=Merge(G(V("originalObject"),"/payload"),R(originalConstruction=G(V("originalObject"),"/id"))))))),
+            payload=Merge(G(V("originalObject"),"/payload"),R(originalConstruction=G(V("originalObject"),"/id")))))),
         ("production",G(At(G(V("result"),"/outputs"),V("index")),"/production")),
         ("admission",Require(Both(G(V("solution"),"/verification/hardValid"),
             G(V("solution"),"/support/valid"),G(V("solution"),"/authority/accepted"),
