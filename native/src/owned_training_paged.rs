@@ -55,6 +55,7 @@ impl<'a> Pages<'a>{
         }Ok(result)
     }
 }
+#[path="owned_training_operator_tiles.rs"]mod operator_tiles;
 fn shape_list(records:&[Value])->Result<Vec<Vec<usize>>>{records.iter().map(|r|integers(&r["shape"])).collect()}
 fn count_work(n:usize,factor:u64,b:&mut Budget,c:&AtomicBool)->Result<()>{b.charge((n as u64).checked_mul(factor).ok_or("E_LIMIT: paged arithmetic")?,c)}
 fn dot_logit(p:&mut Pages<'_>,s:&[Vec<usize>],batch:usize,head:usize,row:usize,col:usize,heads:usize,causal:bool,backward:bool,b:&mut Budget,c:&AtomicBool)->Result<f64>{
@@ -290,7 +291,12 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
                     if take==0||take!=tile.len(){return Err("E_INVARIANT: split matrix tile progress".into());}values.append(&mut tile);continue;
                 }
             }
-            if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a complete reduction tile".into());}
+            if !matches!(op,"linear"|"batch_matmul"){
+                if let Some((take,mut tile))=operator_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,b,c)?{
+                    if take==0||tile.len()!=take{return Err("E_INVARIANT: bounded operator tile progress".into());}values.append(&mut tile);continue;
+                }
+            }
+            if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a mathematically complete admitted tile".into());}
             let before=b.work;let clock=std::time::Instant::now();
             let value=forward_scalar(op,index,&s,expected,attrs,&mut pages,&mut stats,b,c)?;
             reference_work=reference_work.saturating_add(b.work.saturating_sub(before));
@@ -406,13 +412,25 @@ pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value]
     let s=shape_list(records)?;let shapes=s.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if forward::primitive_shape_only(op,&shapes,attrs)?!=shape||integers(&gradient["shape"])?!=shape||gradient["dtype"]!="f64le"||mapping.len()!=s.len(){return Err("E_MODEL: paged reverse topology".into());}
     if let Some(result)=matrix_reverse(store,op,records,shape,gradient,attrs,groups,mapping,b,c)?{return Ok(result);}
-    // Aliased scatter and non-matrix reductions preserve their original
-    // contribution order. Never silently bypass a mandatory route.
-    if b.acceleration.requires_device(op,"backward"){return Err("E_RESOURCE_EXHAUSTED: required device route unavailable for paged scatter topology".into());}
+    // Every eligible sliced device adjoint is independently checked. The
+    // shared/aliased destination accumulator retains the canonical direct
+    // scatter order, never adds a rounded partial gradient to another.
     let started=std::time::Instant::now();let before=b.work;
     let mut workspace=store.adjoint_workspace(groups,b,c)?;
     let mut refs=records.iter().collect::<Vec<_>>();let gi=refs.len();refs.push(gradient);let mut p=Pages::new(store,&refs,b,c)?;
     let n=extent(shape)?;count_work(n,8,b,c)?;
+    if b.acceleration.has_device_route(op,"backward"){
+        if matches!(op,"linear"|"batch_matmul"){
+            // Repeated/aliased matrix edges still receive real phase-specific
+            // device proposals, while the subsequent scatter stays ordered.
+            for(arg,shape)in s.iter().enumerate(){if mapping[arg].is_none(){continue;}let mut at=0usize;let total=extent(shape)?;
+                while at<total{let(take,_)=matrix_adjoint_run(op,arg,at,total-at,&s,&mut p,gi,None,attrs,b,c)?;
+                    if take==0{return Err("E_INVARIANT: aliased matrix tile coverage".into());}at+=take;}
+            }
+        }else{
+            operator_tiles::backward_proposals(op,&s,shape,attrs,&mut p,gi,mapping,b,c)?;
+        }
+    }
     macro_rules! v{($a:expr,$i:expr)=>{p.get($a,$i,b,c)?}}
     macro_rules! g{($i:expr)=>{p.get(gi,$i,b,c)?}}
     macro_rules! add{($a:expr,$i:expr,$z:expr)=>{{let value=$z;if let Some(group)=mapping[$a]{workspace.add(group,$i,value,b,c)?;}else if value!=0.0{return Err("E_INVARIANT: nonzero discrete paged adjoint".into());}}}}

@@ -136,7 +136,29 @@ float attention(uint id){uint queries=p[20],keys=p[21],width=p[22],part=p[23];fl
     for(uint row=0;row<queries;++row){if(!attended(batch,head,row,column))continue;vec3 stats=row_statistics(batch,head,row,p[2]==1);if(stats.y==0)continue;float probability=exp(score(batch,head,row,column)-stats.x)/stats.y;
         value+=p[2]==1?probability*(probability_gradient(batch,head,row,column)-stats.z)*a[(batch*queries+row)*width+head*part+j]*inversesqrt(float(part)):probability*e[(batch*queries+row)*width+head*part+j];}return value;
 }
-float bilinear(uint id){uint ih=dim(0,2),iw=dim(0,3),oh=p[19],ow=p[20];
+// A host-derived output window uses original interpolation coordinates and
+// only its authenticated source rectangle. The ordinary ABI is unchanged.
+float bilinear_window(uint id){
+    uint ih=dim(0,2),iw=dim(0,3),oh=p[19],ow=p[20];
+    uint gih=p[22],giw=p[23],goh=p[24],gow=p[25],iy0=p[26],ix0=p[27],oy0=p[28],ox0=p[29];
+    if(p[1]==0){
+        uint y=id/ow%oh,x=id%ow;
+        float fy=max((float(y+oy0)+.5)*float(gih)/float(goh)-.5,0),fx=max((float(x+ox0)+.5)*float(giw)/float(gow)-.5,0);
+        uint gy0=min(uint(floor(fy)),gih-1),gx0=min(uint(floor(fx)),giw-1),gy1=min(gy0+1,gih-1),gx1=min(gx0+1,giw-1);
+        if(gy0<iy0||gx0<ix0||gy1-iy0>=ih||gx1-ix0>=iw)return uintBitsToFloat(0x7fc00000);
+        uint y0=gy0-iy0,x0=gx0-ix0,y1=gy1-iy0,x1=gx1-ix0;float dy=fy-float(gy0),dx=fx-float(gx0);
+        return (a[y0*iw+x0]*(1-dx)+a[y0*iw+x1]*dx)*(1-dy)+(a[y1*iw+x0]*(1-dx)+a[y1*iw+x1]*dx)*dy;
+    }
+    uint iy=id/iw+iy0,ix=id%iw+ix0;float value=0;
+    for(uint y=0;y<oh;++y){float fy=max((float(y+oy0)+.5)*float(gih)/float(goh)-.5,0);
+        uint y0=min(uint(floor(fy)),gih-1),y1=min(y0+1,gih-1);if(iy!=y0&&iy!=y1)continue;float dy=fy-float(y0),wy=(iy==y0?1-dy:0)+(iy==y1?dy:0);
+        for(uint x=0;x<ow;++x){float fx=max((float(x+ox0)+.5)*float(giw)/float(gow)-.5,0);
+            uint x0=min(uint(floor(fx)),giw-1),x1=min(x0+1,giw-1);if(ix!=x0&&ix!=x1)continue;float dx=fx-float(x0),wx=(ix==x0?1-dx:0)+(ix==x1?dx:0);
+            value+=e[y*ow+x]*wy*wx;}}
+    return value;
+}
+
+float bilinear(uint id){if(p[21]==1)return bilinear_window(id);uint ih=dim(0,2),iw=dim(0,3),oh=p[19],ow=p[20];
     if(p[1]==0){uint plane=id/(oh*ow),y=id/ow%oh,x=id%ow;float fy=max((float(y)+.5)*float(ih)/float(oh)-.5,0),fx=max((float(x)+.5)*float(iw)/float(ow)-.5,0);
         uint y0=min(uint(floor(fy)),ih-1),x0=min(uint(floor(fx)),iw-1),y1=min(y0+1,ih-1),x1=min(x0+1,iw-1),start=plane*ih*iw;float dy=fy-float(y0),dx=fx-float(x0);
         return (a[start+y0*iw+x0]*(1-dx)+a[start+y0*iw+x1]*dx)*(1-dy)+(a[start+y1*iw+x0]*(1-dx)+a[start+y1*iw+x1]*dx)*dy;

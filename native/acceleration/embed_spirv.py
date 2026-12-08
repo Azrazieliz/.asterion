@@ -45,7 +45,7 @@ if fixture_mode not in ("0", "1"):
 digest.update(b"ASTERION\0native-fixture-build\0" + fixture_mode.encode("ascii"))
 for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "android/package_qairt.py", "android/src/org/asterion/runtime/NativeAcceleration.java", "android/AndroidManifest.xml", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
                  "acceleration/shaders/tensor.comp", "acceleration/shaders/cooperative.comp", "acceleration/embed_spirv.py", "src/native_acceleration.rs", "src/native_acceleration_wave.rs", "src/native_acceleration_reverse_wave.rs", "src/native_acceleration_qualification.rs",
-                 "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs", "src/owned_training_streamed.rs", "src/owned_training_paged.rs", "src/owned_inference_paged.rs", "src/owned_training_paged_objective.rs", "src/native_acquisition_storage.rs", "src/native_kernels.rs", "src/native_session.rs", "src/native_memory.rs", "src/neutral/container.rs"):
+                 "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs", "src/owned_training_streamed.rs", "src/owned_training_paged.rs", "src/owned_training_operator_tiles.rs", "src/owned_inference_paged.rs", "src/owned_training_paged_objective.rs", "src/native_acquisition_storage.rs", "src/native_kernels.rs", "src/native_session.rs", "src/native_memory.rs", "src/neutral/container.rs"):
     data = (root / relative).read_bytes()
     digest.update(relative.encode("utf8") + b"\0" + len(data).to_bytes(8,"little") + data)
 digest.update(raw)
