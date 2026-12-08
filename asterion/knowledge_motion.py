@@ -329,6 +329,45 @@ def nonlinear_functions(functions, mechanism):
             "actual-native-nonlinear-state-model-and-physical-scope")))
 
 
+def intensity_functions(functions):
+    """Apply only an authored task-local harmonic amplitude interval.
+
+    Affine source-to-receiver retargeting already transforms the offset and
+    each harmonic vector separately. Scale the transformed vectors, not the
+    baseline, coordinate frame, force law, constraint or response coefficients.
+    A Motion with no authored envelope retains exactly its original amplitude.
+    """
+    driver, factor = V("driver"), V("factor")
+    policy = G(driver, "/intensityVariation", C(None))
+    functions["motion.intensity-admitted"] = {"parameters": ["driver", "factor"], "body":
+        T(Q("eq", factor, C(1.0)), C(True),
+            T(Q("eq", policy, C(None)), C(False), Both(
+                Q("eq", G(policy, "/mode"), C("harmonic-amplitude")),
+                Q("eq", G(driver, "/basis"), C("harmonic")),
+                Q("in", G(driver, "/effect"), C(["kinematic", "appearance", "soft-trajectory"])),
+                Q("eq", G(driver, "/stateLaw", C(None)), C(None)),
+                Q("eq", Len(G(policy, "/interval")), C(2)),
+                Q("ge", At(G(policy, "/interval"), C(0)), C(0.0)),
+                Q("le", At(G(policy, "/interval"), C(0)), C(1.0)),
+                Q("ge", At(G(policy, "/interval"), C(1)), C(1.0)),
+                Q("ge", factor, At(G(policy, "/interval"), C(0))),
+                Q("le", factor, At(G(policy, "/interval"), C(1))))))}
+    scaled = Map(G(driver, "/harmonics"), Merge(V("term"), R(
+        sin=Map(G(V("term"), "/sin"), A("mul", V("item"), factor)),
+        cos=Map(G(V("term"), "/cos"), A("mul", V("item"), factor)))), "term")
+    functions["motion.intensity"] = {"parameters": ["driver", "factor"], "body":
+        Require(Call("motion.intensity-admitted", driver, factor),
+            T(Q("eq", factor, C(1.0)), driver, Merge(driver, R(harmonics=scaled,
+                intensityApplication=R(factor=factor, mode=C("harmonic-amplitude"),
+                    admittedInterval=G(policy, "/interval"), baselineUnchanged=C(True),
+                    scope=C("derived-native-task"), sourceAuthorityUnchanged=C(True))))),
+            "actual-owned-Motion-intensity-envelope")}
+    functions["motion.request-intensity"] = {"parameters": ["requested", "id"], "body":
+        T(Q("eq", V("requested"), C(None)), C(1.0),
+            T(Q("in", V("id"), {"op": "keys", "value": V("requested")}),
+                At(V("requested"), V("id")), C(1.0)))}
+
+
 def compile_motion_mechanical_fields(motion, profile_id, retarget_operation):
     """Export continuous owned laws for one actual coupled receiving solve.
 
@@ -344,6 +383,7 @@ def compile_motion_mechanical_fields(motion, profile_id, retarget_operation):
     from .knowledge_motion_observation import observation_plan_functions
     observation_plan_functions(functions)
     period_functions(functions)
+    intensity_functions(functions)
     request = lambda name: G(I(), "/" + name, C(None))
     number = lambda value: R(op=C("constant"), value=value)
     operation = lambda name, *values: R(op=C(name), args=List(*values))
@@ -430,7 +470,11 @@ def compile_motion_mechanical_fields(motion, profile_id, retarget_operation):
                 ("periodScope", Require(T(Q("eq", request("periods"), C(None)), C(True), Q("eq",
                     Len(Filter({"op": "keys", "value": request("periods")}, Q("in", V("item"), V("selected")))), Len({"op": "keys", "value": request("periods")}))),
                     C(True), "actual-selected-Motion-period-map")),
-                ("drivers", Map(V("originalDrivers"), retimed, "driver"))],
+                ("intensityScope", Require(T(Q("eq", request("intensities"), C(None)), C(True), Q("eq",
+                    Len(Filter({"op": "keys", "value": request("intensities")}, Q("in", V("item"), V("selected")))),
+                    Len({"op": "keys", "value": request("intensities")}))), C(True), "actual-selected-Motion-intensity-map")),
+                ("drivers", Map(V("originalDrivers"), Call("motion.intensity", retimed,
+                    Call("motion.request-intensity", request("intensities"), G(V("driver"), "/id"))), "driver"))],
                 R(state=T(V("admitted"), C("native-continuous-fields"), C("out-of-domain")), clock=clock,
                     fields=Map(V("drivers"), row, "driver"), retargeting=V("retargeting"), source=V("pin"),
                     receiverModified=C(False), sourceAuthorityUnchanged=C(True), empiricalAcceptance=C("required"))),
