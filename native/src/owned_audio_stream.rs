@@ -67,6 +67,45 @@ impl<'a> Stream<'a>{
     fn release(self,b:&mut Budget<'_>){let reserved=self.reserved;drop(self);b.limits.memory_bytes+=reserved;}
 }
 
+struct StreamFingerprint<'a,'b,'c>{source:Stream<'a>,budget:&'b mut Budget<'c>,gain:f64}
+impl super::music_fingerprint::FingerprintTrace for StreamFingerprint<'_, '_, '_>{
+    fn sample(&mut self,channel:usize,index:usize)->Result<f64>{Ok(self.source.sample(index,channel,self.budget)?*self.gain)}
+    fn charge(&mut self,work:u64)->Result<()>{self.budget.charge(work,0)}
+    fn reserve(&mut self,bytes:u64)->Result<()>{reserve(bytes,self.budget)}
+    fn release(&mut self,bytes:u64){self.budget.limits.memory_bytes+=bytes;}
+}
+
+/// Verify gain-adjusted real samples with the same law as the single-window
+/// renderer. Source windows and matching runs continue across artifact edges.
+pub(crate) fn fingerprint(program:&Value,inputs:&Value,binding:&TaskReadBinding,b:&mut Budget<'_>)->Result<Value>{
+    let before=b.limits.memory_bytes;
+    let result=fingerprint_inner(program,inputs,binding,b);
+    if result.is_err(){b.limits.memory_bytes=before;}
+    result
+}
+
+fn fingerprint_inner(program:&Value,inputs:&Value,binding:&TaskReadBinding,b:&mut Budget<'_>)->Result<Value>{
+    if program["schema"]!="asterion.signal/1"||program["numericPolicy"]!="strict-reference-v1"||
+        program["operation"]!="music-fingerprint-verify-stream"||inputs["signal"]["schema"]!="asterion.audio-blocks/1"{
+        return Err("E_TYPE: actual complete-stream sample fingerprint program".into());
+    }
+    let media=&inputs["signal"];
+    let rate=size(&inputs["sampleRate"])?;
+    let source=Stream::read(&media["blocks"],program,binding,b)?;
+    let gain=number(&media["gain"])?;
+    if rate!=source.rate||media["sampleRate"].as_u64()!=Some(rate as u64)||
+        media["channels"].as_u64()!=Some(source.channels as u64)||media["samples"].as_u64()!=Some(source.samples as u64)||
+        !(0.0..=1.0).contains(&gain){
+        return Err("E_SCOPE: actual mastered sample stream for fingerprint comparison".into());
+    }
+    let channels=source.channels;let samples=source.samples;
+    let mut trace=StreamFingerprint{source,budget:b,gain};
+    let result=super::music_fingerprint::verify_trace(program,&inputs["references"],rate,channels,samples,&mut trace);
+    let StreamFingerprint{source,budget,..}=trace;
+    source.release(budget);
+    result
+}
+
 pub(crate) fn master(program:&Value,inputs:&Value,binding:&TaskReadBinding,b:&mut Budget<'_>)->Result<Value>{
     if program["schema"]!="asterion.signal/1"||program["numericPolicy"]!="strict-reference-v1"||program["operation"]!="master-blocks"{
         return Err("E_TYPE: actual owned complete-stream mastering program".into());}

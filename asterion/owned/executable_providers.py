@@ -635,6 +635,14 @@ class ExecutableNativeConstructor:
                         native_entries["block_master"]=signal(prefix+"complete-stream-master","master-blocks",["blocks","references","sampleRate","ceiling"],
                             maximumBlocks=long_sound["maximumBlocks"],maximumSamples=long_sound["maximumSamples"],maximumSources=long_sound["maximumSources"],
                             support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])
+                        fingerprint_stream=prefix+"sample-fingerprint-verify-stream"
+                        native_entries["music_fingerprint_verify_stream"]=fingerprint_stream
+                        codecs.append({"operation":fingerprint_stream,"kernel":"signal.program","max_input_bytes":maximum_input,
+                            "program":{**fingerprint_settings,"schema":"asterion.signal/1","operation":"music-fingerprint-verify-stream",
+                                "numericPolicy":"strict-reference-v1","maximumBlocks":long_sound["maximumBlocks"],
+                                "maximumSamples":long_sound["maximumSamples"],
+                                "maximumFingerprintWindows":profile.get("maximum_fingerprint_windows",long_sound["maximumSamples"])},
+                            "contract":contract(fingerprint_stream,["signal","sampleRate","references"],["measurement"])})
                         for format_ in ("wav","flac"):
                             native_entries["blocks_"+format_]=codec(prefix+"complete-stream-"+format_,format_,layout="audio-blocks",sampleRate=spec.sample_rate,bitDepth=24,
                                 maximumBlocks=long_sound["maximumBlocks"],maximumSamples=long_sound["maximumSamples"],

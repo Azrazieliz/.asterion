@@ -179,6 +179,9 @@ def sound_task_program(namespace,plan,entries,functions):
     functions=dict(functions)
     functions.update(structural_functions({**plan,"samples":p["maximumSamples"],"maximum_output_samples":p["maximumSamples"]}))
     functions.update(artist_functions(namespace,{**plan,"maximum_output_samples":p["maximumSamples"]}))
+    if "music_fingerprint_verify_stream" in entries:
+        from .music_originality_native import report_functions
+        functions.update(report_functions(namespace,entries["music_fingerprint_verify_stream"],plan["sample_rate"]))
     temporal_functions(functions,p,plan);boundary_functions(functions,p)
     call=lambda name,*args:Call("long-sound."+name,*args)
     define=lambda name,args,body:functions.update({"long-sound."+name:{"parameters":args,"body":body}})
@@ -271,15 +274,25 @@ def sound_task_program(namespace,plan,entries,functions):
         ("handle",At(Require(Q("eq",Len(V("handles")),C(1)),V("handles"),"journal-authenticated-exact-audio-block"),C(0)))],V("handle")))
     define("blocks",["state","source","context"],Map(G(state,"/chunks"),R(startSample=G(V("chunk"),"/startSample"),
         retained=call("read-block",state,T(Q("eq",V("source"),C(None)),G(V("chunk"),"/mix"),At(G(V("chunk"),"/stems"),V("source"))),V("context"))),"chunk"))
+    def mastered_stem():
+        return R(schema=C("asterion.audio-blocks/1"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
+            channels=At(G(state,"/sourceChannels"),G(V("source"),"/id")),gain=G(V("master"),"/measurement/masterGain"),blocks=G(V("source"),"/blocks"))
+    score=G(state,"/nativeScore")
+    long_fingerprints=L([("fingerprints",Filter(G(score,"/score/sourceFingerprints",C([])),Q("ne",G(V("item"),"/kind"),C("score")))),
+        ("bound",Require(Q("eq",V("fingerprints"),G(score,"/score/arrangement/originality/acousticFingerprints",C([]))),
+            V("fingerprints"),"exact-retained-long-Artist-acoustic-fingerprint-scope"))],
+        Call("sound.sample-originality",V("bound"),T(
+            Q("gt",Len(Filter(V("bound"),Q("eq",G(V("item"),"/kind"),C("sample-fingerprint")))),C(0)),
+            Concat(List(R(id=C("mastered-mix"),signal=G(V("master"),"/signal"))),
+                Map(V("sources"),R(id=G(V("source"),"/id"),signal=mastered_stem()),"source")),C([]))))
     retained=R(score=G(state,"/score"),soundMode=Call("sound.mode",G(state,"/soundMode",C(None))),nativeScore=G(state,"/nativeScore"),sourceConditioning=G(state,"/sourceConditioning"),selected=G(state,"/selected"),
         chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),physicalState=G(state,"/physicalState"),sourceChannels=G(state,"/sourceChannels"),mastering=G(V("master"),"/measurement"),
-        totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
+        totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),sampleOriginality=V("sampleOriginality"),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
     final=native_result("E05",namespace,plan,payload=R(sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
-        channelLayout=G(state,"/score/signalGraph/channelLayout"),score=G(state,"/score"),complete=C(True)),construction=retained,
+        channelLayout=G(state,"/score/signalGraph/channelLayout"),score=G(state,"/score"),sampleOriginality=V("sampleOriginality"),complete=C(True)),construction=retained,
         encoded=V("wav"),format_="wav",medium="media:audio",alternate_exports=(("flac",V("flac")),))
     final=_replace_inputs(final,request)
-    stem_final=L([("signal",R(schema=C("asterion.audio-blocks/1"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
-        channels=At(G(state,"/sourceChannels"),G(V("source"),"/id")),gain=G(V("master"),"/measurement/masterGain"),blocks=G(V("source"),"/blocks"))),
+    stem_final=L([("signal",mastered_stem()),
         ("encoded",invoke("blocks_wav",R(media=V("signal")))),
         ("object",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem"),source=G(V("source"),"/id")))),
         ("resource",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem-bytes"),source=G(V("source"),"/id"))))],
@@ -292,6 +305,7 @@ def sound_task_program(namespace,plan,entries,functions):
         ("blocks",call("blocks",state,C(None),V("context"))),
         ("sources",Map(G(state,"/score/sources"),R(id=G(V("item"),"/id"),blocks=call("blocks",state,G(V("item"),"/id"),V("context"))))),
         ("master",invoke("block_master",R(blocks=V("blocks"),references=V("sources"),sampleRate=C(plan["sample_rate"]),ceiling=C(plan["master_ceiling"])))),
+        ("sampleOriginality",long_fingerprints if "music_fingerprint_verify_stream" in entries else R(state=C("not-enrolled"),perceptualOriginality=C("unverified"))),
         ("wav",invoke("blocks_wav",R(media=G(V("master"),"/signal")))),("flac",invoke("blocks_flac",R(media=G(V("master"),"/signal")))),
         ("result",final),("stems",Map(V("sources"),stem_final,"source"))],Merge(V("result"),R(
             artifacts=Concat(G(V("result"),"/artifacts"),Map(V("stems"),G(V("item"),"/artifact")),G(state,"/artifacts")),

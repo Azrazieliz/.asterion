@@ -33,16 +33,33 @@ fn base_signal(value: &Value, plan: &Value, budget: &mut Budget, cancel: &Atomic
     Signal::read(value, budget, cancel)
 }
 
-fn normalized(signal: &Signal, channel: usize, offset: usize, geometry: Geometry,
-    floor: f64, bins: &mut [f64], budget: &mut Budget, cancel: &AtomicBool) -> Result<bool>
+/// A comparison addresses candidate samples by absolute clock. This is
+/// implemented for an in-memory production and for authenticated task audio.
+pub(super) trait FingerprintTrace {
+    fn sample(&mut self, channel: usize, index: usize) -> Result<f64>;
+    fn charge(&mut self, work: u64) -> Result<()>;
+    fn reserve(&mut self, bytes: u64) -> Result<()>;
+    fn release(&mut self, bytes: u64);
+}
+
+struct DenseTrace<'a> { signal: &'a Signal, budget: &'a mut Budget, cancel: &'a AtomicBool }
+impl FingerprintTrace for DenseTrace<'_> {
+    fn sample(&mut self, channel: usize, index: usize) -> Result<f64> { Ok(self.signal.value(channel, index)) }
+    fn charge(&mut self, work: u64) -> Result<()> { self.budget.charge(work, self.cancel) }
+    fn reserve(&mut self, bytes: u64) -> Result<()> { self.budget.reserve(bytes) }
+    fn release(&mut self, bytes: u64) { self.budget.release(bytes); }
+}
+
+fn normalized(input: &mut impl FingerprintTrace, channel: usize, offset: usize, geometry: Geometry,
+    floor: f64, bins: &mut [f64]) -> Result<bool>
 {
-    budget.charge(u64::try_from(geometry.window)?.checked_add(u64::try_from(geometry.bins)? * 4)
-        .ok_or("E_LIMIT: fingerprint frame work")?, cancel)?;
+    input.charge(u64::try_from(geometry.window)?.checked_add(u64::try_from(geometry.bins)? * 4)
+        .ok_or("E_LIMIT: fingerprint frame work")?)?;
     let stride = geometry.window / geometry.bins;
     for (index, bin) in bins.iter_mut().enumerate() {
         let begin = offset + index * stride;
         let mut sum = 0.0;
-        for i in begin..begin + stride { sum += signal.value(channel, i); }
+        for i in begin..begin + stride { sum += input.sample(channel, i)?; }
         *bin = sum / stride as f64;
     }
     let mean: f64 = bins.iter().sum::<f64>() / geometry.bins as f64;
@@ -89,10 +106,11 @@ fn observe_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Ato
     let mut buffer = vec![0.0; geometry.bins];
     let mut channels = Vec::with_capacity(signal.channels);
     let mut non_silent = 0usize;
+    let mut input = DenseTrace { signal: &signal, budget, cancel };
     for channel in 0..signal.channels {
         let mut features = Vec::with_capacity(frames);
         for frame in 0..frames {
-            let present = normalized(&signal, channel, frame * geometry.hop, geometry, floor, &mut buffer, budget, cancel)?;
+            let present = normalized(&mut input, channel, frame * geometry.hop, geometry, floor, &mut buffer)?;
             if present { non_silent += 1; features.push(json!(buffer)); } else { features.push(Value::Null); }
         }
         channels.push(Value::Array(features));
@@ -108,27 +126,26 @@ fn observe_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Ato
 #[derive(Clone, Copy, Default)]
 struct Run { direct: usize, inverted: usize }
 
-fn compare_track(plan: &Value, candidate: &Signal, candidate_channel: usize, source: &[Value], frames: usize,
-    geometry: Geometry, floor: f64, threshold: f64, budget: &mut Budget, cancel: &AtomicBool)
+fn compare_track(candidate: &mut impl FingerprintTrace, candidate_channel: usize, source: &[Value], frames: usize,
+    geometry: Geometry, floor: f64, threshold: f64)
     -> Result<(usize, usize, usize, bool)>
 {
     let source_windows = source.len();
     let allocation = amount(source_windows, std::mem::size_of::<Run>())?
         .checked_add(amount(geometry.bins, 8)?).ok_or("E_LIMIT: sample fingerprint comparison scratch")?;
-    budget.reserve(allocation)?;
+    candidate.reserve(allocation)?;
     let result = (||{
         let mut rolling = vec![Run::default(); source_windows];
         let mut buffer = vec![0.0; geometry.bins];
         let mut best = (0, 0, 0, false);
-        if source_windows > size(&plan["maximumFingerprintWindows"])? { return Err("E_RESOURCE_EXHAUSTED: source music fingerprint windows".into()); }
         for i in 0..frames {
-            let present = normalized(candidate, candidate_channel, i * geometry.hop, geometry, floor, &mut buffer, budget, cancel)?;
-            budget.charge(u64::try_from(source_windows)?, cancel)?;
+            let present = normalized(candidate, candidate_channel, i * geometry.hop, geometry, floor, &mut buffer)?;
+            candidate.charge(u64::try_from(source_windows)?)?;
             if !present { rolling.fill(Run::default()); continue; }
             for j in (0..source_windows).rev() {
                 let previous = if j > 0 { rolling[j - 1] } else { Run::default() };
                 let Some(features) = source[j].as_array() else { rolling[j] = Run::default(); continue; };
-                budget.charge(u64::try_from(geometry.bins)?, cancel)?;
+                candidate.charge(u64::try_from(geometry.bins)?)?;
                 let mut dot = 0.0;
                 for (value, feature) in buffer.iter().zip(features) { dot += *value * number(feature)?; }
                 let direct = if dot >= threshold { previous.direct + 1 } else { 0 };
@@ -140,7 +157,7 @@ fn compare_track(plan: &Value, candidate: &Signal, candidate_channel: usize, sou
         }
         Ok(best)
     })();
-    budget.release(allocation);
+    candidate.release(allocation);
     result
 }
 
@@ -152,17 +169,28 @@ pub(super) fn verify(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: 
 }
 
 fn verify_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &AtomicBool) -> Result<Value> {
-    let rate = size(&inputs["sampleRate"])?;
-    let evidence = inputs["references"].as_array().ok_or("E_TYPE: acquired musical fingerprint references")?;
+    let candidate = base_signal(&inputs["signal"], plan, budget, cancel)?;
+    let result = verify_trace(plan, &inputs["references"], size(&inputs["sampleRate"])?, candidate.channels, candidate.samples,
+        &mut DenseTrace { signal: &candidate, budget, cancel });
+    candidate.release(budget);
+    result
+}
+
+pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candidate_channels: usize, candidate_samples: usize,
+    candidate: &mut impl FingerprintTrace) -> Result<Value> {
+    let evidence = references.as_array().ok_or("E_TYPE: acquired musical fingerprint references")?;
     if evidence.len() > size(&plan["maximumFingerprints"])? { return Err("E_RESOURCE_EXHAUSTED: musical fingerprint count".into()); }
     let maximum_channels = size(&plan["maximumFingerprintChannels"])?;
-    let candidate = base_signal(&inputs["signal"], plan, budget, cancel)?;
+    if rate == 0 || candidate_samples == 0 || candidate_samples > size(&plan["maximumSamples"])?
+        || candidate_channels == 0 || candidate_channels > maximum_channels {
+        return Err("E_RESOURCE_EXHAUSTED: actual fingerprint candidate extent".into());
+    }
     let mut compared = 0usize;
     let mut unmatched_clock = 0usize;
     let mut unobservable = 0usize;
     let mut matches = Vec::new();
     for row in evidence {
-        budget.charge(1, cancel)?;
+        candidate.charge(1)?;
         if row["kind"] != "sample-fingerprint" { return Err("E_TYPE: musical sample fingerprint reference".into()); }
         let trace = &row["fingerprint"];
         if trace["schema"] != "asterion.native-sample-fingerprint/1" || trace["startSample"] != 0 {
@@ -179,14 +207,14 @@ fn verify_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Atom
         if threshold <= 0.0 || threshold > 1.0 || salient < 2 || salient > bound {
             return Err("E_TYPE: actual calibrated near-reuse duration and correlation".into());
         }
-        let frames = proposed_extent(geometry, candidate.samples, plan)?;
+        let frames = proposed_extent(geometry, candidate_samples, plan)?;
         let floor = floor(&trace["amplitudeFloor"])?;
         let tracks = trace["channels"].as_array().filter(|rows| !rows.is_empty() && rows.len() <= maximum_channels)
             .ok_or("E_TYPE: sample fingerprint channels")?;
         let mut has_salient_source = false;
         for track in tracks {
             let features = track.as_array().filter(|features| features.len() == bound).ok_or("E_TYPE: exact retained original window extent")?;
-            budget.charge(u64::try_from(features.len())?, cancel)?;
+            candidate.charge(u64::try_from(features.len())?)?;
             let mut active = 0usize;
             for feature in features {
                 let Some(vector) = feature.as_array() else {
@@ -194,7 +222,7 @@ fn verify_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Atom
                     active = 0; continue;
                 };
                 if vector.len() != geometry.bins { return Err("E_TYPE: actual fingerprint bin count".into()); }
-                budget.charge(u64::try_from(vector.len())?, cancel)?;
+                candidate.charge(u64::try_from(vector.len())?)?;
                 let mut norm = 0.0; let mut mean = 0.0;
                 for value in vector { let value = number(value)?; norm += value * value; mean += value; }
                 if (norm - 1.0).abs() > 1e-8 || mean.abs() > 1e-8 { return Err("E_INTEGRITY: normalized source fingerprint".into()); }
@@ -206,13 +234,13 @@ fn verify_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Atom
         compared += 1;
         for (original_channel, track) in tracks.iter().enumerate() {
             let features = track.as_array().ok_or("E_TYPE: original fingerprint track")?;
-            for candidate_channel in 0..candidate.channels {
+            for candidate_channel in 0..candidate_channels {
                 let (length, generated_start, original_start, inverted) =
-                    compare_track(plan, &candidate, candidate_channel, features, frames, geometry, floor, threshold, budget, cancel)?;
+                    compare_track(candidate, candidate_channel, features, frames, geometry, floor, threshold)?;
                 if length >= salient {
                     let metadata_len = identity.len().checked_add(calibration.len()).and_then(|n| n.checked_add(source_root.len()))
                         .ok_or("E_LIMIT: native fingerprint match description")?;
-                    budget.reserve(4096u64.checked_add(amount(metadata_len, 4)?)
+                    candidate.reserve(4096u64.checked_add(amount(metadata_len, 4)?)
                         .ok_or("E_LIMIT: native fingerprint match description")?)?;
                     matches.push(json!({"fingerprint":identity,"source":source_root,"calibration":calibration,
                         "originalChannel":original_channel,"candidateChannel":candidate_channel,"firstSourceSample":original_start * geometry.hop,
@@ -223,7 +251,6 @@ fn verify_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Atom
             }
         }
     }
-    candidate.release(budget);
     Ok(json!({"measurement":{"matches":matches,"veto":!matches.is_empty(),"compared":compared,
         "differentSampleClock":unmatched_clock,"noObservableSpan":unobservable,"scope":"bounded-calibrated-original-clock-sample-shape",
         "acceptedPerceptualOriginality":false}}))

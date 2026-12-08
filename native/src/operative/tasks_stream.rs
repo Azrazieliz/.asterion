@@ -238,4 +238,48 @@ mod future_stream_regressions{
         let decoded=reader.samples::<i32>().collect::<std::result::Result<Vec<_>,_>>()?;let gain=actual["measurement"]["masterGain"].as_f64().unwrap();
         let expected=[.25,-.5,1.,-.75].into_iter().map(|value|crate::owned_signal::blocks::quantize(value*gain,24)).collect::<Result<Vec<_>>>()?;assert_eq!(decoded,expected);Ok(())
     }
+    #[test]
+    fn sample_reuse_crosses_authenticated_audio_artifact_boundaries()->Result<()>{
+        let directory=tempfile::tempdir()?;let inputs=tempfile::tempdir()?;
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+        let actual=[0.2,-0.2,0.2,-0.2,0.3,0.3,-0.3,-0.3,-0.5,0.5,0.5,-0.5];
+        let mut originals=Vec::new();
+        for(index,values)in[&actual[..5],&actual[5..9],&actual[9..]].into_iter().enumerate(){
+            let bytes=crate::owned_signal::blocks::float_wav(&json!({"layout":"NCT","sampleRate":48000,"bitDepth":64}),
+                &json!({"shape":[1,1,values.len()],"values":values}),&mut crate::owned_inference::Budget::new(1<<20,100_000),&cancel)?;
+            let path=inputs.path().join(format!("fingerprint-block-{index}"));std::fs::write(&path,&bytes)?;
+            originals.push(SourceFile{name:format!("fingerprint-block-{index}"),role:"authored-audio".into(),media_type:"audio/wav".into(),
+                path,bytes:bytes.len()as u64,receipt:json!({"actualFixture":"exact cross-boundary sample shapes"})});
+        }
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        journal.submit_with_inputs(specification("fingerprint-stream"),&originals,&Boundary,&mut b)?;drop(inputs);
+        let lease=journal.claim_task("unit","fingerprint-stream",&Boundary,&mut b)?.lease.ok_or("actual sample fingerprint claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&lease.call);let description=binding.describe();
+        let mut blocks=Vec::new();
+        for (index,start) in [0,5,9].into_iter().enumerate(){
+            let handle=description["artifacts"].as_array().unwrap().iter().find(|row|row["name"]==format!("fingerprint-block-{index}")).ok_or("actual retained source")?;
+            blocks.push(json!({"startSample":start,"retained":handle}));
+        }
+        // Independent, normalized vectors for each four-sample shape, rather
+        // than invoking the production observer to create the oracle.
+        let references=json!([{"id":"known-exact","source":"native-source-fixture","kind":"sample-fingerprint",
+            "calibration":"independent-frame-law","minimumCorrelation":0.99,"minimumConsecutiveWindows":3,
+            "fingerprint":{"schema":"asterion.native-sample-fingerprint/1","startSample":0,"samples":12,"amplitudeFloor":0.001,
+                "geometry":{"sampleRate":48000,"windowSamples":4,"hopSamples":4,"bins":4},
+                "channels":[[[0.5,-0.5,0.5,-0.5],[0.5,0.5,-0.5,-0.5],[-0.5,0.5,0.5,-0.5]]]}}]);
+        let policy=json!({"schema":"asterion.signal/1","operation":"music-fingerprint-verify-stream","numericPolicy":"strict-reference-v1",
+            "maximumBlocks":4,"maximumSamples":32,"maximumFingerprints":2,"maximumFingerprintWindows":8,
+            "maximumFingerprintBins":8,"maximumFingerprintChannels":1});
+        let request=json!({"signal":{"schema":"asterion.audio-blocks/1","sampleRate":48000,"channels":1,"samples":12,
+            "gain":0.75,"blocks":blocks},"sampleRate":48000,"references":references});
+        let match_=crate::owned_signal::stream::fingerprint(&policy,&request,&binding,&mut b)?;
+        assert_eq!(match_["measurement"]["veto"],true);
+        assert_eq!(match_["measurement"]["matches"][0]["consecutiveWindows"],3);
+        assert_eq!(match_["measurement"]["matches"][0]["sampleSpan"],12);
+        let mut discontinuous=request;discontinuous["signal"]["blocks"][1]["startSample"]=json!(6);
+        let before=b.limits.memory_bytes;
+        assert!(crate::owned_signal::stream::fingerprint(&policy,&discontinuous,&binding,&mut b).is_err());
+        assert_eq!(b.limits.memory_bytes,before);
+        Ok(())
+    }
 }
