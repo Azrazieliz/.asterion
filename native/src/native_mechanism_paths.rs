@@ -56,6 +56,7 @@ fn tuples<'a>(chain:&Chain,fields:&[Field<'_>],sample:&Sample<'a>,cap:usize,b:&m
         let left=&fields[chain.field(link.parent)].row_ports[link.parent_port];
         let field=&fields[link.field];let right=&field.row_ports[link.port];
         let collection=typed(sample.input,field)?.as_array().ok_or("E_TYPE: measured join collection")?;
+        if collection.len()>cap{return Ok(None); }
         let mut keys=BTreeMap::<String,Vec<(&Value,&Value)>>::new();
         // Hash-based narrowing is an optimization only. Compare the exact
         // typed values after a digest hit, retaining collision safety.
@@ -63,7 +64,7 @@ fn tuples<'a>(chain:&Chain,fields:&[Field<'_>],sample:&Sample<'a>,cap:usize,b:&m
             b.charge(1,0)?;
             let value=port_value(row,right)?;
             let extent=value_bytes(value,b.limits.memory_bytes,0)?;
-            if extent>4096||keys.len()>=cap{return Ok(None);}
+            if extent>4096{return Ok(None); }
             b.charge(extent.div_ceil(16)+1,0)?;
             keys.entry(operative::digest("induced-graph-port-key",value)?).or_default().push((value,row));
         }
@@ -77,7 +78,7 @@ fn tuples<'a>(chain:&Chain,fields:&[Field<'_>],sample:&Sample<'a>,cap:usize,b:&m
                     b.charge(index as u64+2,0)?;
                     if key!=*other{continue;}
                     if next.len()>=cap{return Ok(None);}
-                    let mut joined=tuple.clone();joined.push(row);next.push(joined);
+                    let mut joined=tuple.clone();joined.push(*row);next.push(joined);
                 }
             }
         }
@@ -100,7 +101,7 @@ fn abstraction(rows:&[Aligned<'_>],b:&mut Budget<'_>,depth:u32)->Result<Option<V
         }
     }
     b.charge(rows.len()as u64,0)?;
-    if rows.iter().all(|(_,y)|y==output){return Ok(Some(constant((*output).clone())));}
+    if rows.iter().all(|(_,y)|y==output){return Ok(Some(constant((**output).clone()))); }
     if let Some(fields)=output.as_object(){
         if rows.iter().any(|(_,row)|row.as_object().is_none_or(|m|m.keys().ne(fields.keys()))){return Ok(None);}
         let mut result=Map::new();
