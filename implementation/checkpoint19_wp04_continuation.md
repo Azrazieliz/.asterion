@@ -1692,22 +1692,47 @@ continuation. No other branch is merged or changed.
   grips, forces or inferred motion in unsupported windows. Future
   source fixtures were not executed.
 
+- Signed approach/separation actions can now operate through a continuous
+  exact-window distance envelope in the same coupled solver. The owner
+  supplies an explicit relaxed starting bound. Its physical distance moves
+  toward a strict threshold margin; the independent observer still checks
+  motion direction and both endpoints on the actual solved trajectory.
+  This envelope cannot establish a grip, autonomous target selection or
+  general path planning. Future source fixtures were not executed.
+
 ## Open entry points
 
-- ASRC-008: connect continuous world/skin normals, animated material response
-  and independent decoded surfaces beyond checked key/raster samples. Relative
-  rotating/deforming grazing contact, general thick and load-bearing manifolds and remaining joint
-  profiles are still open. Enter at `native/src/owned_mechanics_collision.rs`,
-  `native/src/scene_dynamic.rs` and `native/src/owned_surface_export.rs`.
-- K01 / ASRC-012: automatic semantic regions and hidden textured/material
-  completion beyond isolated charts/patches and silhouette envelopes; continue from
-  `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: arbitrary scoped topology replacement, more general and short-path inverse physical planar correction,
-  learned phase trajectories tied to actual continuous visible output beyond authored C1 replay, within-stage force-based planar
-  recovery, and checkpointing inside a single mechanical solve or verified interval remain. Continue from `asterion/owned/artwork_motion_native.py` and
-  `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
-  cross-branch execution fixtures remain separately deferred.
-- WP03 and WP07/WP08 remain separately owned. Reuse shared resource and hardware
-  mechanisms; do not merge parallel work during WP04.
-- Empirical qualification remains deferred. No compile, test, product execution,
-  acquisition, training, media materialization, migration, or device operation.
+- ASRC-008: `native/src/owned_mechanics_collision.rs` and
+  `native/src/owned_mechanics_continuous.rs` independently verify supported
+  swept contacts, solids and constraints. General rotating/deforming grazing,
+  changing-gap thick manifolds, nonlinear friction/load laws and uncovered
+  anatomical joint profiles remain. Newton probes, outer force iterations and
+  XPBD sweeps now journal actual progress; interruption inside one dense
+  factorization, projection or independent swept-proof subcell remains.
+- E03: `native/src/owned_surface_convex_trim.rs` and
+  `native/src/owned_surface_cap_arrangement.rs` now cover signed convex
+  intersection and disconnected/hole-preserving caps. Arbitrary nonconvex
+  Boolean solids, general deforming caps, broader source-driven topology and
+  acquisition of unobserved surfaces remain.
+- K01 / ASRC-012: `native/src/owned_plate_observation.rs` and K01 native
+  surface completion now isolate actual body/equipment, reconstruct some
+  independently evidenced hidden content and bind some measured alternate
+  poses to an actual reusable rig. Autonomous semantic regions, general
+  concave/hidden topology repair, broadly calibrated materials, and
+  decomposition where the evidence does not isolate a body or item remain.
+- E04: `asterion/owned/artwork_motion_native.py` has scoped inverse planar
+  correction and recoverable actual long planar generation.
+  `asterion/owned/spatial_animation_continuation_native.py` now recovers
+  actual spatial solving and production. Still open: arbitrary contact
+  manipulation and generated action scheduling, broader learned physical
+  trajectories (including general retimed hidden state), and independent
+  conventional equivalence for arbitrary authored skin normals, layered
+  time-varying materials, lighting and visibility. Independent geometric
+  world normals and supported visible anchors, material response controls,
+  sampled learned seams, and fixed-axis conventional interpolation already
+  have bounded connected implementations.
+- WP03 and WP07/WP08 remain separately owned. Reuse shared resource and
+  hardware mechanisms; do not merge parallel work during WP04.
+- Empirical qualification remains deferred. No compile, test, product
+  execution, acquisition, training, media materialization, migration, or
+  device operation.

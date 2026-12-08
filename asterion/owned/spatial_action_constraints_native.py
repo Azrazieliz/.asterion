@@ -1,10 +1,10 @@
-"""Lower enrolled spatial hold/clear actions into operative native constraints.
+"""Lower enrolled spatial actions into operative native distance constraints.
 
 Only actions explicitly opting into this solver authority affect motion.
 Geometry/visibility and the original action window remain separately
 observed. These are squared-distance constraints, not contact or grip laws.
 """
-from .construction_native import and_, fold, range_
+from .construction_native import and_, fold
 from .production_native import arithmetic, integer, length
 from .resolver_native import (array, at, bind, branch, call, compare, concat, const, filter_, function, get, map_,
                               merge, record, require, var)
@@ -37,14 +37,36 @@ def constraint_functions():
     near=get(a,"/distance/nearMetres")
     far=get(a,"/distance/farMetres")
     margin=get(limits,"/marginMetres")
-    derive_limit=branch(compare("eq",event_kind,const("hold")),arithmetic("sub",near,margin),arithmetic("add",far,margin))
+    upper=compare("in",event_kind,const(["hold","approach"]))
+    ramp=compare("in",event_kind,const(["approach","separate"]))
+    derive_limit=branch(upper,arithmetic("sub",near,margin),arithmetic("add",far,margin))
+    clock=lambda value:{"op":"rational","value":value,"float":True}
+    physical_window={"op":"rational","value":get(a,"/window/end"),
+        "offset":rational(get(a,"/window/start"),-1),"float":True}
+    threshold=branch(upper,near,far)
+    square=lambda scalar:arithmetic("mul",scalar,scalar)
+    loose=get(limits,"/looseMetres",None)
+    seconds=record(op=const("time"))
+    # Ramp in physical distance rather than squared distance. The independently
+    # rebound observer still requires native monotonicity and strict endpoints.
+    limit_expr=branch(ramp,bind([
+        ("loose",require(branch(upper,compare("gt",loose,far),
+            and_(compare("gt",loose,const(0.)),compare("lt",loose,near))),
+            loose,"actual-relaxed-start-envelope-for-moving-action")),
+        ("start",clock(get(a,"/window/start"))),
+        ("span",require(and_(compare("gt",difference(get(a,"/window/end"),get(a,"/window/start")),const(0)),
+            compare("gt",clock(get(a,"/window/end")),var("start")),compare("gt",physical_window,const(0.))),
+            physical_window,
+            "positive-exact-action-envelope-window")),
+    ],expr("add",scalar(var("loose")),expr("mul",scalar(arithmetic("sub",var("limit_value"),var("loose"))),
+        expr("div",expr("sub",seconds,scalar(var("start"))),scalar(var("span")))))),scalar(var("limit_value")))
     define("one",["geometry","programId","action"],bind([
-        ("safe",require(and_(compare("in",event_kind,const(["hold","clear"])),
+        ("safe",require(and_(compare("in",event_kind,const(["hold","clear","approach","separate"])),
             compare("eq",get(limits,"/schema"),const("asterion.spatial-distance-solver-authority/1")),
             compare("gt",near,const(0.)),compare("gt",far,near),
-            compare("gt",margin,const(0.)),branch(compare("eq",event_kind,const("hold")),compare("lt",margin,near),const(True)),
+            compare("gt",margin,const(0.)),branch(upper,compare("lt",margin,near),const(True)),
             compare("gt",get(limits,"/residualScale"),const(0.))),
-            const(True),"explicit-spatial-hold-clear-solver-authority-and-positive-physical-margin")),
+            const(True),"explicit-spatial-action-solver-authority-and-positive-physical-margin")),
         ("actor",call("contact.anchor",var("geometry"),call("spatial.action.anchor",get(a,"/actor")))),
         ("target",call("contact.anchor",var("geometry"),call("spatial.action.anchor",get(a,"/target")))),
         ("distinct",require(compare("ne",get(var("actor"),"/selected"),get(var("target"),"/selected")),const(True),
@@ -52,14 +74,21 @@ def constraint_functions():
         ("difference",call("contact.diff",get(var("actor"),"/point"),get(var("target"),"/point"))),
         ("distance2",call("contact.dot",var("difference"),var("difference"))),
         ("derived",derive_limit),
-        ("limit",require(branch(compare("eq",event_kind,const("hold")),
+        ("limit_value",require(branch(upper,
             and_(compare("gt",var("derived"),const(0.)),compare("lt",var("derived"),near)),
-            compare("gt",var("derived"),far)),scalar(var("derived")),"actual-positive-separation-from-observed-action-threshold")),
+            compare("gt",var("derived"),far)),var("derived"),"actual-positive-separation-from-observed-action-threshold")),
+        # Keep a strict physical margin even after the numerical interval
+        # observer's roundoff allowance. The event proof stays independent.
+        ("slack",arithmetic("mul",const(0.125),arithmetic("abs",
+            arithmetic("sub",square(threshold),square(var("limit_value")))))),
+        ("allowance",require(compare("gt",var("slack"),const(0.)),var("slack"),
+            "positive-contained-continuous-action-roundoff-margin")),
+        ("limit",limit_expr),
         ("limit2",expr("mul",var("limit"),var("limit"))),
     ],record(id=concat(const("spatial-action/"),{"op":"digest","domain":"native-E04-authored-action-constraint/v1",
         "value":record(program=var("programId"),action=get(a,"/id"))}),kind=const("nonnegative"),compliance=const(0.),
-        unit=const("m^2"),residualScale=get(limits,"/residualScale"),continuousTolerance=const(0.),friction=const(None),
-        expression=branch(compare("eq",event_kind,const("hold")),expr("sub",var("limit2"),var("distance2")),
+        unit=const("m^2"),residualScale=get(limits,"/residualScale"),continuousTolerance=var("allowance"),friction=const(None),
+        expression=branch(upper,expr("sub",var("limit2"),var("distance2")),
             expr("sub",var("distance2"),var("limit2"))))))
     native=var("program")
     action=var("scoped")

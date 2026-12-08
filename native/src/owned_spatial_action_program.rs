@@ -24,9 +24,26 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
         return Err("E_TYPE: actual typed spatial action, bound material anchors and exact window".into());
     }
     if let Some(solver)=action.get("solverConstraint").filter(|v|!v.is_null()){
-        if !shape(solver,&["schema","marginMetres","residualScale"])||solver["schema"]!="asterion.spatial-distance-solver-authority/1"||
-            !matches!(action["kind"].as_str(),Some("hold"|"clear"))||super::real(&solver["marginMetres"])?<=0.||super::real(&solver["residualScale"])?<=0.{
-            return Err("E_TYPE: actual authorized hold or clear solver control".into());
+        let kind=action["kind"].as_str().ok_or("E_TYPE: actual action kind")?;
+        let moving=matches!(kind,"approach"|"separate");
+        let fields=if moving{shape(solver,&["schema","marginMetres","residualScale","looseMetres"])}
+            else{shape(solver,&["schema","marginMetres","residualScale"])};
+        let margin=super::real(&solver["marginMetres"])?;
+        let near=super::real(&action["distance"]["nearMetres"])?;
+        let far=super::real(&action["distance"]["farMetres"])?;
+        let upper=matches!(kind,"hold"|"approach");
+        let separation=if upper{near-margin}else{far+margin};
+        if !fields||solver["schema"]!="asterion.spatial-distance-solver-authority/1"||
+            !matches!(kind,"hold"|"clear"|"approach"|"separate")||margin<=0.||super::real(&solver["residualScale"])?<=0.||
+            near<=0.||far<=near||!separation.is_finite()||
+            (upper&&(separation<=0.||separation>=near))||(!upper&&separation<=far){
+            return Err("E_TYPE: actual authorized spatial distance solver envelope".into());
+        }
+        if moving{
+            let loose=super::real(&solver["looseMetres"])?;
+            if (upper&&loose<=far)||(!upper&&(loose<=0.||loose>=near)){
+                return Err("E_TYPE: actual relaxed starting envelope for spatial motion".into());
+            }
         }
     }
     let start=boundary(times,&action["window"]["start"],b,c)?;

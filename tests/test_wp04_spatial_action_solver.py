@@ -33,21 +33,37 @@ class SpatialActionConstraintSource(unittest.TestCase):
         args={"geometry":geometry,"programs":programs,"left":time(1),"right":time(2)}
         [constraint]=self.invoke(program,args,["result"])["result"]
         assert constraint["kind"]=="nonnegative" and constraint["friction"] is None
-        def direct(node,position):
+        def direct(node,position,clock=0.):
             op=node["op"]
             if op=="coordinate":
                 assert node["index"]==0
                 return position
+            if op=="time":
+                return clock
             if op=="constant":
                 return node["value"]
-            values=[direct(value,position) for value in node["args"]]
+            values=[direct(value,position,clock) for value in node["args"]]
             if op=="add":
                 return sum(values)
             if op=="sub":
                 return values[0]-values[1]
+            if op=="div":
+                return values[0]/values[1]
             assert op=="mul"
             return values[0]*values[1]
         assert direct(constraint["expression"],0.5)==0.
         assert direct(constraint["expression"],0.25)>0.
         assert direct(constraint["expression"],0.75)<0.
         assert self.invoke(program,{**args,"left":time(0),"right":time(1)},["result"])["result"]==[]
+
+        # Actual expression at physical timestamps; neither action
+        # requires the final distance throughout its approach window.
+        for kind,loose,checks in (
+            ("approach",3.,[(1.,2.5,True),(1.5,1.75,True),(2.,0.6,False),(2.,0.45,True)]),
+            ("separate",0.25,[(1.,0.5,True),(1.5,1.,False),(2.,2.1,False),(2.,2.5,True)]),
+        ):
+            action["kind"]=kind
+            action["solverConstraint"]["looseMetres"]=loose
+            [constraint]=self.invoke(program,args,["result"])["result"]
+            for clock,distance,inside in checks:
+                assert (direct(constraint["expression"],distance,clock)>=0.) is inside
