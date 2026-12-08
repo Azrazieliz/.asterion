@@ -25,6 +25,7 @@ from .ownership import MemoryOwner, inventory
 from .package_observation import native_deadline, observe_three_readers, ReaderGrant
 from .experiment_authority import ExperimentCapability, HOST_METHODS, SENSITIVE_FIELDS, operation_capability
 from .native_backend import _native_grant
+from .retained_trial import RetainedTrialStore, RetainedTrial, CombinedSources
 
 
 def fail(code, message, **details):
@@ -223,6 +224,33 @@ class MeteredExperimentResources:
             start = stop
 
 
+class TrialArtifactSources:
+    """Each actual resource handle retains the particular granting session."""
+    def __init__(self, path_reader, readers):
+        self.path_reader, self.readers = path_reader, readers
+
+    def _reader(self, artifact):
+        if artifact.resource is not None:
+            if artifact.identity not in self.readers:
+                fail("unavailable_source", "Actual artifact has no exact session grant")
+            return self.readers[artifact.identity]
+        return self.path_reader
+
+    def blocks(self, artifact, budget):
+        yield from self._reader(artifact).blocks(artifact, budget)
+
+    def read(self, artifact, budget):
+        return self._reader(artifact).read(artifact, budget)
+
+
+def recovery_submission(experiment, plan, task, side):
+    """Independent host derives a separate key per frozen plan/trial/side."""
+    if side not in {"baseline", "candidate"} or not all(isinstance(v, str) and v for v in (plan, task)):
+        fail("invalid_experiment", "Exact frozen recovery allocation is required")
+    return {"key": digest({"scope": "asterion.independent-visual-submission/1", "plan": plan, "task": task, "side": side}),
+            "recipeDigest": digest(experiment)}
+
+
 class NativeExperimentSession:
     """Execute real query/invoke/edit/view/export sequences on exact files.
 
@@ -324,7 +352,7 @@ class NativeExperimentSession:
     def __exit__(self, *_):
         self.close()
 
-    def _invoke(self, role, request, deadline, owner):
+    def _invoke(self, role, request, deadline, owner, *, submission_prefix=None):
         if role in self._reopen_required:
             fail("stale_receipt", "An actual publication requires the explicit native reopen step before further use", file=role)
         method = request.get("method")
@@ -339,6 +367,13 @@ class NativeExperimentSession:
             fail("permission_denied", "This native owner effect is not granted on the disposable trial file", method=method)
         call, binding = operation_capability(request, self.files[role].operation_capabilities,
             self._capability_uses[role], self.files[role].writable_root)
+        if submission_prefix is not None:
+            if (method != "derivativeTask" or request.get("operation") != "start"
+                    or binding is None or not isinstance(call.get("submission"), dict)
+                    or not isinstance(submission_prefix, str) or len(submission_prefix) != 64
+                    or any(char not in "0123456789abcdef" for char in submission_prefix)):
+                fail("permission_denied", "A prefix can be injected only by its actual frozen submission host")
+            call["submissionPrefixDigest"] = submission_prefix
         remaining_work = min(self.grant.work, self.budget.max_work - self.budget.work)
         available = self.budget.max_bytes - self.budget.reservations
         request_size = sum(inventory(call).values())
@@ -502,7 +537,91 @@ class NativeExperimentSession:
             reader.unchanged_source()
             return result
 
-    def _complete_derivative_task(self, role, step, observations, deadline, owner):
+    def _recovery_plan(self, experiment, steps, store, binding):
+        recovery = experiment.get("recovery")
+        if recovery is None:
+            if store is not None or binding is not None:
+                fail("invalid_experiment", "Unallocated native trial recovery")
+            return None
+        fields = {"schema", "lookupBinding", "recoverBinding", "resumeBinding",
+                  "eventsBinding", "maximumEventPages", "eventPageSize",
+                  "maximumAttempts", "recoveryBudget"}
+        if (not isinstance(recovery, dict) or set(recovery) != fields
+                or recovery["schema"] != "asterion.visual-task-recovery/1"
+                or not isinstance(store, RetainedTrialStore)
+                or not isinstance(binding, dict) or binding.get("recipeDigest") != digest(experiment)):
+            fail("invalid_experiment", "Recoverable visual work requires its actual frozen host store and binding")
+        if len(steps) < 2:
+            fail("invalid_experiment", "Recoverable visual work must end with one signed submission and completion")
+        start, complete = steps[-2:]
+        request = start.get("request")
+        role = start.get("file", self.primary)
+        if (not isinstance(request, dict) or request.get("method") != "derivativeTask"
+                or request.get("operation") != "start" or start.get("kind", "request") != "request"
+                or complete.get("kind") != "completeDerivativeTask" or complete.get("file", self.primary) != role
+                or complete.get("task") != {"observedStep": start["id"], "pointer": "/task/id"}
+                or start.get("artifacts") or start.get("expectedError") is not None
+                or complete.get("expectedError") is not None or role not in self.files):
+            fail("invalid_experiment", "Recoverable visual trial must complete its exact final signed task")
+        # No canonical mutation or unrelated creative action can be skipped
+        # on recovery. The task itself captures transient selected originals
+        # and clip policies; its independently observed preparation prefix
+        # is retained before the native journal admits that task.
+        for step in steps[:-2]:
+            if step.get("kind", "request") == "closure":
+                continue
+            method = step.get("request", {}).get("method")
+            if step.get("kind", "request") != "request" or method not in INSPECTION | {"nativeImport", "clipAttach", "clipDetach"}:
+                fail("invalid_experiment", "Recovery prefix may only contain actual inspection or transient input/clip preparation")
+        caps = self.files[role].operation_capabilities
+        selections = {"start": request.get("hostBinding"), "lookupSubmission": recovery["lookupBinding"],
+                      "recover": recovery["recoverBinding"], "resume": recovery["resumeBinding"], "events": recovery["eventsBinding"]}
+        for operation, name in selections.items():
+            cap = caps.get(name) if isinstance(name, str) else None
+            if not isinstance(cap, ExperimentCapability) or cap.method != "derivativeTask" or cap.operation != operation:
+                fail("permission_denied", "Missing exact recoverable task host capability", operation=operation)
+            if operation in {"start", "lookupSubmission"} and cap.bindings.get("/submission") != binding:
+                fail("stale_receipt", "Host recovery allocation differs from the frozen trial side")
+        for key in ("maximumEventPages", "eventPageSize", "maximumAttempts"):
+            if type(recovery[key]) is not int or recovery[key] <= 0:
+                fail("invalid_budget", "Recoverable native work needs an explicit bounded history and attempt allocation")
+        if recovery["eventPageSize"] > 128 or recovery["maximumAttempts"] < complete.get("maximumStages", 0):
+            fail("invalid_budget", "Recovery history or attempt grant cannot cover the complete task")
+        bound = recovery["recoveryBudget"]
+        if not isinstance(bound, dict) or set(bound) != set(self.grant.native()) or any(type(v) is not int or v <= 0 for v in bound.values()):
+            fail("invalid_budget", "Recovery requires its exact bounded native call resources")
+        return {**recovery, "role": role, "start": start["id"], "complete": complete["id"]}
+
+    def _task_history(self, role, task, recovery, deadline, owner):
+        after, events = None, []
+        owner.claim(events)
+        for _ in range(recovery["maximumEventPages"]):
+            if time.monotonic() >= deadline:
+                fail("resource_exhausted", "Actual task history exceeded its frozen wall grant")
+            request = {"method": "derivativeTask", "operation": "events", "task": task,
+                       "limit": recovery["eventPageSize"], "hostBinding": recovery["eventsBinding"],
+                       "budget": recovery["recoveryBudget"]}
+            if after is not None:
+                request["after"] = after
+            result, _ = self._invoke(role, request, deadline, owner)
+            rows = result.get("events")
+            if result.get("task") != task or not isinstance(rows, list) or len(rows) > recovery["eventPageSize"]:
+                fail("invalid_receipt", "Actual task history changed identity or page extent")
+            for row in rows:
+                sequence = row.get("sequence")
+                if (type(sequence) is not int or (after is not None and sequence <= after)
+                        or row.get("event", {}).get("task") != task or not isinstance(row.get("digest"), str)):
+                    fail("invalid_receipt", "Actual durable event order or task scope differs")
+                after = sequence
+                events.append(row)
+            if result.get("after") != after:
+                fail("invalid_receipt", "Actual task history cursor differs from its last retained event")
+            owner.claim(events)
+            if len(rows) < recovery["eventPageSize"]:
+                return events
+        fail("resource_exhausted", "Actual task history exceeds its complete frozen page allocation")
+
+    def _complete_derivative_task(self, role, step, observations, deadline, owner, *, recovery=None):
         """Drive only the previously observed signed action's durable task.
 
         High-resolution image production/studies can require a data-dependent
@@ -521,7 +640,7 @@ class NativeExperimentSession:
             fail("invalid_experiment", "A completion trial must reference an actual preceding task identity")
         prior = observations.get(reference["observedStep"])
         if (not isinstance(prior, dict) or prior["observation"].get("operation") != "derivativeTask"
-                or prior["observation"].get("nativeOperation") not in {"start", "state", "resume", "recover"}):
+                or prior["observation"].get("nativeOperation") not in {"start", "state", "resume", "recover", "lookupSubmission"}):
             fail("invalid_experiment", "Completion requires an actual authenticated derivative task state")
         task = resolve_observed(reference, observations, self.budget)
         state = prior["result"]["task"]
@@ -541,36 +660,100 @@ class NativeExperimentSession:
             if not isinstance(bound, dict) or set(bound) != set(self.grant.native()) or any(
                     type(value) is not int or value <= 0 for value in bound.values()):
                 fail("invalid_budget", "Completion requires explicit per-call resource ceilings", field=key)
-        calls = []
+        calls, historical = [], []
         owner.claim(calls)
-        for _ in range(maximum):
-            if state.get("status") == "completed":
-                break
+        attempts = 0
+        if recovery is not None:
+            historical = self._task_history(role, task, recovery, deadline, owner)
+            attempts = sum(row["event"].get("kind") == "claimed" for row in historical)
+            if type(state.get("stage")) is not int or not 0 <= state["stage"] <= maximum:
+                fail("invalid_receipt", "Recovered task exceeds the original frozen stage allocation")
+            # Recover only a dead durable worker under the exact host grant.
+            # A live worker is never displaced. Resume of a paused task is
+            # admitted by a separate frozen native operation capability.
+            for operation, statuses, field in (
+                    ("recover", {"running", "pause_requested", "cancel_requested", "invalidate_requested"}, "recoverBinding"),
+                    ("resume", {"paused"}, "resumeBinding")):
+                if state.get("status") in statuses:
+                    result, receipt = self._invoke(role, {"method": "derivativeTask", "operation": operation,
+                        "task": task, "hostBinding": recovery[field], "budget": recovery["recoveryBudget"]}, deadline, owner)
+                    calls.append({"result": result, "observation": receipt})
+                    owner.claim(calls)
+                    state = result.get("task")
+                    if not isinstance(state, dict) or state.get("id") != task:
+                        fail("invalid_receipt", "Recovery returned another durable task")
+                    if state.get("status") in statuses:
+                        fail("resumable_pause", "The actual task still has an unresolved or live execution", task=task)
+        limit = maximum if recovery is None else recovery["maximumAttempts"]
+        while state.get("status") != "completed" and attempts < limit:
+            if state.get("status") != "queued":
+                fail("unavailable_observation", "Actual task is not an admitted queued continuation", task=task)
+            if recovery is not None and state["stage"] >= maximum:
+                fail("resource_exhausted", "Actual task exceeded the original frozen stage bound")
             if time.monotonic() >= deadline:
                 fail("resource_exhausted", "Actual derivative completion exceeded its frozen wall grant")
             request = {"method": "derivativeTask", "operation": "run", "task": task,
                        "hostBinding": bindings["run"], "budget": step["runBudget"]}
+            prior_stage, prior_spec = state.get("stage"), state.get("spec")
             result, receipt = self._invoke(role, request, deadline, owner)
+            attempts += 1
             calls.append({"result": result, "observation": receipt})
             owner.claim(calls)
-            if (result.get("stageExecuted") is not True or result.get("incomplete") is True
-                    or result.get("canonicalPublication") is not False):
+            if result.get("stageExecuted") is not True or result.get("incomplete") is True:
+                reason = result.get("reason", {})
+                message = reason.get("error", "") if isinstance(reason, dict) else ""
+                if (recovery is not None and (result.get("status") == "pending" or
+                        (result.get("status") == "paused" and any(code in message for code in ("E_RESOURCE_EXHAUSTED", "E_CANCELLED", "E_PENDING"))))):
+                    fail("resumable_pause", "Actual task has not completed its durable stage", task=task)
                 fail("unavailable_observation", "Actual task did not complete its admitted stage", task=task)
+            if result.get("canonicalPublication") is not False:
+                fail("invalid_receipt", "Noncanonical visual task cannot publish canonical content")
             state = result.get("task")
-            if not isinstance(state, dict) or state.get("id") != task or result.get("status") != state.get("status"):
+            if (not isinstance(state, dict) or state.get("id") != task or result.get("status") != state.get("status")
+                    or recovery is not None and (state.get("stage") != prior_stage + 1 or state.get("spec") != prior_spec)):
                 fail("invalid_receipt", "Actual stage returned a different durable task state")
         if state.get("status") != "completed":
-            fail("resource_exhausted", "Actual derivative did not finish inside its frozen stage grant", task=task)
+            fail("resource_exhausted", "Actual derivative did not finish inside its frozen attempt grant", task=task)
         result, receipt = self._invoke(role, {"method": "derivativeTask", "operation": "result", "task": task,
             "hostBinding": bindings["result"], "budget": step["resultBudget"]}, deadline, owner)
         checkpoint = result.get("taskCheckpoint")
         if (not isinstance(checkpoint, dict) or checkpoint.get("task") != task
                 or checkpoint.get("recoveredActualBytes") is not True or checkpoint.get("newExecution") is not False):
             fail("invalid_receipt", "Actual completed task result lacks its authenticated retained checkpoint")
-        return result, {"operation": "completeDerivativeTask", "task": task, "stageCalls": calls,
-                        "resultObservation": receipt, "actualCompletedTask": True}
+        witness = {"operation": "completeDerivativeTask", "task": task, "stageCalls": calls,
+                   "resultObservation": receipt, "actualCompletedTask": True}
+        if recovery is not None:
+            if checkpoint.get("stage") != state.get("stage") or checkpoint.get("checkpoint") != state.get("checkpoint"):
+                fail("stale_receipt", "Restored result differs from the exact completed task checkpoint")
+            history = self._task_history(role, task, recovery, deadline, owner)
+            completed = [row["event"] for row in history if "actual" in row["event"] and "stage" in row["event"]]
+            if ([event["stage"] for event in completed] != list(range(1, state["stage"] + 1))
+                    or any(event.get("spec") != state["spec"] for event in completed)
+                    or sum(row["event"].get("kind") == "claimed" for row in history) > limit):
+                fail("invalid_receipt", "Actual retained stage history does not cover the complete frozen task")
+            witness["durableEvents"] = history
+            witness["priorStageHistoryRetained"] = True
+        return result, witness
 
-    def run(self, experiment):
+    def _artifact_sources(self, artifacts, steps, deadline, retained=None):
+        readers = {}
+        for artifact in artifacts.values():
+            if artifact.resource is None or retained is not None and artifact.identity in retained.artifacts:
+                continue
+            matching = [step.get("file", self.primary) for step in steps
+                        for export in step.get("artifacts", ()) if export["id"] == artifact.identity]
+            if len(matching) != 1:
+                fail("invalid_artifact", "Observed producer-resource source is ambiguous")
+            readers[artifact.identity] = ActualArtifacts(sessions={
+                (artifact.namespace, artifact.revision): MeteredExperimentResources(self, matching[0], deadline)})
+        live = TrialArtifactSources(ActualArtifacts(roots=self.artifact_roots), readers)
+        return CombinedSources(retained, live)
+
+    def _file_pins(self):
+        return {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile}
+                for role, file in self.files.items()}
+
+    def run(self, experiment, *, retained_store=None, submission_binding=None):
         if self._closed or experiment.get("schema") != "asterion.native-experiment/1":
             fail("invalid_experiment", "A live native session and frozen native experiment are required")
         steps = experiment.get("steps")
@@ -584,13 +767,14 @@ class NativeExperimentSession:
         # Expansion is bounded before any actual operation is attempted.
         # Each completion step consumes at most maximumStages runs plus one
         # retained result request, not merely one nominal outer recipe step.
-        call_bound = 0
+        recovery = self._recovery_plan(experiment, steps, retained_store, submission_binding)
+        call_bound = 0 if recovery is None else 3 + 2 * recovery["maximumEventPages"]
         for step in steps:
             if step.get("kind") == "completeDerivativeTask":
                 maximum = step.get("maximumStages")
                 if type(maximum) is not int or maximum <= 0:
                     fail("invalid_budget", "A complete derivative trial needs an explicit positive stage bound")
-                call_bound += maximum + 1
+                call_bound += (maximum if recovery is None else recovery["maximumAttempts"]) + 1
             else:
                 call_bound += 1
             if call_bound > self.grant.maximum_steps:
@@ -605,7 +789,34 @@ class NativeExperimentSession:
         try:
             before = {role: self.closure_observation(role) for role in sorted(fixed)}
             owner.claim(before)
+            retained_prefix = None
+            skip = set()
+            if recovery is not None:
+                lookup, observation = self._invoke(recovery["role"], {"method": "derivativeTask",
+                    "operation": "lookupSubmission", "hostBinding": recovery["lookupBinding"],
+                    "budget": recovery["recoveryBudget"]}, deadline, owner)
+                if lookup.get("submission") != submission_binding or type(lookup.get("found")) is not bool:
+                    fail("invalid_receipt", "Actual native submission lookup changed its frozen scope")
+                if lookup["found"]:
+                    prefix = retained_store.restore_prefix(lookup.get("prefixDigest"), experiment, self.budget, owner)
+                    if (list(prefix.native_state.get("steps", {})) != ids[:-2]
+                            or prefix.native_state.get("receiversBefore") != before
+                            or prefix.native_state.get("files") != self._file_pins()
+                            or prefix.profile != self.files[self.primary].profile):
+                        fail("stale_receipt", "Recovered prefix differs from the actual frozen source allocation")
+                    results.update(prefix.native_state["steps"])
+                    receipts.extend(prefix.receipts)
+                    artifacts.update(prefix.outputs)
+                    retained_prefix = prefix.sources
+                    results[recovery["start"]] = {"result": lookup, "observation": observation}
+                    receipts.append({"step": recovery["start"], **observation})
+                    skip.update(ids[:-1])
+                    owner.claim(results)
+                    owner.claim(receipts)
+                    owner.claim(artifacts)
             for step in steps:
+                if step["id"] in skip:
+                    continue
                 self.budget.charge(work=1)
                 if time.monotonic() >= deadline:
                     fail("resource_exhausted", "Full native experiment exceeded its frozen wall grant")
@@ -620,10 +831,21 @@ class NativeExperimentSession:
                         with MemoryOwner(self.budget) as transient:
                             request = resolve_observed(step["request"], results, self.budget)
                             transient.claim(request)
-                            result, observation = self._invoke(role, request, deadline, owner)
+                            if recovery is not None and step["id"] == recovery["start"]:
+                                prefix = RetainedTrial(self.files[self.primary].profile,
+                                    {"experiment": digest(experiment), "files": self._file_pins(),
+                                     "steps": results, "receiversBefore": before},
+                                    artifacts, receipts, self._artifact_sources(artifacts, steps, deadline))
+                                prefix_digest = retained_store.capture_prefix(prefix, experiment, self.budget)
+                                result, observation = self._invoke(role, request, deadline, owner, submission_prefix=prefix_digest)
+                                if (result.get("submission") != submission_binding or result.get("found") is not True
+                                        or result.get("prefixDigest") != prefix_digest):
+                                    fail("invalid_receipt", "Actual native submission did not bind the exact retained prefix")
+                            else:
+                                result, observation = self._invoke(role, request, deadline, owner)
                             request = None
                     elif kind == "completeDerivativeTask":
-                        result, observation = self._complete_derivative_task(role, step, results, deadline, owner)
+                        result, observation = self._complete_derivative_task(role, step, results, deadline, owner, recovery=recovery)
                     elif kind == "reopen":
                         if set(step) - {"id", "kind", "file"}:
                             fail("invalid_experiment", "Reopen cannot replace a captured source or its policy")
@@ -714,21 +936,11 @@ class NativeExperimentSession:
             after = {role: self.closure_observation(role) for role in sorted(fixed)}
             if before != after:
                 fail("receiver_adaptation", "Native experiment changed an actual immutable receiver closure")
-            observed = {"experiment": digest(experiment), "files": {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile} for role, file in self.files.items()},
+            observed = {"experiment": digest(experiment), "files": self._file_pins(),
                 "steps": results, "receiversBefore": before, "receiversAfter": after, "receiverUnchanged": before == after,
                 "networkConfinementObserved": False, "processPeakMemoryObserved": False}
             owner.claim(observed)
-            sources = ActualArtifacts(roots=self.artifact_roots,
-                sessions={(self.files[role].namespace, self.revisions[role]): MeteredExperimentResources(self, role, deadline) for role in self.sessions})
-            # Output views may belong to another actual producer. The same
-            # host session mediates that handle's independent read authority.
-            for artifact in artifacts.values():
-                if artifact.resource is None:
-                    continue
-                matching = [MeteredExperimentResources(self, step.get("file", self.primary), deadline) for step in steps for export in step.get("artifacts", ()) if export["id"] == artifact.identity]
-                if len(matching) != 1:
-                    fail("invalid_artifact", "Observed producer-resource source is ambiguous")
-                sources.sessions[(artifact.namespace, artifact.revision)] = matching[0]
+            sources = self._artifact_sources(artifacts, steps, deadline, retained=retained_prefix)
             return NativeExperimentOutcome(profile=self.files[self.primary].profile, native_state=observed,
                 outputs=artifacts, receipts=receipts, _owner=owner, _sources=sources)
         except BaseException:

@@ -18,7 +18,7 @@ from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
 from .conventional_observation import observe_outputs
 from .native_evaluation import observed_fingerprint, save_evaluation_record
-from .native_experiments import NativeExperimentSession
+from .native_experiments import NativeExperimentSession, recovery_submission
 from .ownership import MemoryOwner
 from .retained_trial import RetainedTrialStore
 
@@ -177,7 +177,11 @@ class FullProductValidation:
                                             session.close()
                                         fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                                     actual_execution.enter_context(session)
-                                    observed = actual_execution.enter_context(session.run(experiment))
+                                    if experiment.get("recovery") is None:
+                                        observed = actual_execution.enter_context(session.run(experiment))
+                                    else:
+                                        submission = recovery_submission(experiment, self.plan.identity, identity, side)
+                                        observed = actual_execution.enter_context(session.run(experiment, retained_store=self.trial_store, submission_binding=submission))
                                     if side == "candidate" and observed.profile != frozen["profile"]:
                                         fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                                     evidence = self.trial_store.capture(observed, experiment, budget)
