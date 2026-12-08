@@ -68,20 +68,13 @@ public final class DocumentPackage implements Closeable {
                     if(!(direct instanceof IOException)||diagnostic!=null&&(diagnostic.startsWith("E_")||diagnostic.contains("file is not a database")))throw direct;
                 }
             }
-            File tmp=File.createTempFile("asterion-document-",".pkg",context.getCacheDir());
+            File tmp;
+            try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd)){
+                tmp=HostStaging.copy(context,in,maximumStagingBytes,".pkg",
+                    cancelled==null?null:cancelled::throwIfCanceled);
+            }
             NativePackage runtime=null;boolean opened=false;
             try {
-                long total=0;
-                try(ForeignMemory.Lease transfer=ForeignMemory.reserve(128L<<10);
-                    InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd);OutputStream out=new FileOutputStream(tmp)){
-                    byte[] buf=new byte[65536];int n;
-                    while((n=in.read(buf))!=-1) {
-                        if(cancelled!=null)cancelled.throwIfCanceled();
-                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                        if(total>maximumStagingBytes-n)throw new IOException("E_RESOURCE_EXHAUSTED: neutral document staging grant");
-                        out.write(buf,0,n);total+=n;
-                    }
-                }
                 runtime=new NativePackage(tmp,options);
                 if(library!=null)runtime.bindNexusLibrary(library);
                 opened=true;return new DocumentPackage(runtime,null,tmp);

@@ -249,3 +249,7 @@ Canonical closure descriptors now verify order directly in the decoded fields in
 ### Owned value grammar expansion and beam work
 
 The shared constrained decoder now admits token/context projection, grammar state copies and candidate beam buffers before allocation. Stable online top-k retains the same score/token ordering without holding every vocabulary expansion simultaneously. Its surrounding scope releases temporary memory on failure or cancellation without refunding actual work. The native encoder path also admits byte/merge tables, tensor inputs, masks and returned projection. A deferred failure fixture checks exact restoration of the caller's live-byte slot and retention of actual work; no linguistic capability or product output was evaluated.
+
+### Aggregate Android document/original stage storage
+
+The existing nonseekable native-document route and explicit selected-original spool use one private owned staging pool. Its local filesystem writer lock binds inventory, aggregate capacity, bounded input windows, actual file length and atomic publication. Existing complete spools remain charged while their users or failed cleanup retain them; an interrupted unpublished `.pending` is eligible only when its originating OS lock is gone. EOF is checked with a one-byte sentinel, and cancellation cannot authorize additional bytes. The arithmetic fault fixture was authored only; no provider was accessed.

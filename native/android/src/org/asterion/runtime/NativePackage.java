@@ -139,21 +139,11 @@ public final class NativePackage implements Closeable {
                 new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
             if(cursor!=null&&cursor.moveToFirst())filename=cursor.getString(0);
         }
-        File temporary=File.createTempFile("asterion-selected-",".input",context.getCacheDir());
+        File temporary;
+        try(java.io.InputStream input=context.getContentResolver().openInputStream(uri)){
+            temporary=HostStaging.copy(context,input,maximumBytes,".input",null);
+        }
         try{
-            long total=0;
-            try(ForeignMemory.Lease transfer=ForeignMemory.reserve(128L<<10);
-                    java.io.InputStream input=context.getContentResolver().openInputStream(uri);
-                    java.io.FileOutputStream output=new java.io.FileOutputStream(temporary)){
-                if(input==null)throw new IOException("E_UNAVAILABLE: the selected original cannot be read");
-                byte[] block=new byte[65536];int count;
-                while((count=input.read(block))!=-1){
-                    if(Thread.currentThread().isInterrupted())throw new IOException("E_CANCELLED: original media selection");
-                    if(count==0)continue;if(total>maximumBytes-count)throw new IOException("E_RESOURCE_EXHAUSTED: selected original exceeds this input slot's byte grant");
-                    output.write(block,0,count);total+=count;
-                }
-                output.getFD().sync();
-            }
             try{return request(new org.json.JSONObject().put("method","nativeImport").put("path",temporary.getCanonicalPath())
                 .put("filename",filename).put("mime",mime).put("maximumBytes",maximumBytes).toString());}
             catch(org.json.JSONException error){throw new IOException("E_TYPE: original media input descriptor",error);}
