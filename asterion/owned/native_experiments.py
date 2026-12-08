@@ -843,7 +843,10 @@ class NativeExperimentSession:
                         or steps[index + 1].get("kind") != "reopen"
                         or steps[index + 1].get("file", self.primary) != role):
                     fail("invalid_experiment", "Each actual Theme publication must follow its staged witness and precede a reopen")
-            elif method is not None and method not in INSPECTION | {"nativeInvoke", "derivativeInvoke", "nativeStagePatch"}:
+            elif method in {"nativeInvoke", "derivativeInvoke"}:
+                if selected not in {role, "theme-failure", "historical"} or step["request"].get("operation") not in {"theme.resolve", "theme.construct", "theme.study"}:
+                    fail("invalid_experiment", "Theme publication recovery only admits the allocated Theme resolution/construction/study operations")
+            elif method is not None and method not in INSPECTION | {"nativeStagePatch"}:
                 fail("invalid_experiment", "Theme trial cannot resume another effectful native operation")
         return policy
 
@@ -873,7 +876,7 @@ class NativeExperimentSession:
             fail("invalid_publication", "Actual staged Theme admission has no exact candidate/parent binding")
         return parent, candidate
 
-    def _resume_publication(self, role, request, staged, stage_step, results, deadline, owner):
+    def _resume_publication(self, role, request, staged, stage_step, deadline, owner):
         parent, candidate = self._staged_publication(staged, role)
         if request.get("patchId") != staged["patchId"]:
             fail("invalid_publication", "Publication request differs from the exact retained stage")
@@ -1052,7 +1055,7 @@ class NativeExperimentSession:
                                 stage_request = resolve_observed(previous_step["request"], results, self.budget)
                                 transient.claim([request, stage_request])
                                 result, observation = self._resume_publication(role, request, results[previous_step["id"]]["result"],
-                                    stage_request, results, deadline, owner)
+                                    stage_request, deadline, owner)
                             else:
                                 result, observation = self._invoke(role, request, deadline, owner)
                             request = None

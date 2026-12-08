@@ -53,7 +53,8 @@ impl NativeSession{
         value["prefixDigest"]=spec.context["submissionPrefixDigest"].clone();
         value["capturedSourceProfiles"]=spec.context["submissionSourceProfiles"].clone();
         value["capturedEntry"]=serde_json::to_value(&spec.entry)?;
-        let native_roles=spec.request["nativeInputs"].as_object().map(|roles|roles.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let mut native_roles=spec.request["nativeInputs"].as_object().map(|roles|roles.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        native_roles.sort();
         let spatial_input=spec.request.get("nativeConstruction").is_some_and(|v|!v.is_null())
             ||spec.request.get("physicalScene").is_some_and(|v|!v.is_null())
             ||spec.request.get("camera").is_some_and(|v|!v.is_null())
@@ -275,7 +276,7 @@ impl NativeSession{
                 let mut profiles=Vec::new();
                 for ((namespace,revision),reader) in &selected{
                     b.charge(1,0)?;
-                    profiles.push(json!({"namespace":namespace,"revision":revision,"profile":reader.manifest().manifest.profile.map(|p|p.to_string())}));
+                    profiles.push(json!({"namespace":namespace,"revision":revision,"profile":reader.manifest().manifest.profile.as_ref().map(|p|p.to_string())}));
                 }
                 context["submissionSourceProfiles"]=json!(profiles);
             }

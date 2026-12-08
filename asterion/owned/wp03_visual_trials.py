@@ -325,7 +325,11 @@ def d03_theme_trial(*, version, contexts, sides, controlled_paths, changed_paths
     required = ("frontal", "occluded", "blocked-light", "repaired")
     if set(contexts) != set(required) or len(sides) != 2 or not controlled_paths or not changed_paths:
         fail("D03 requires actual independent branch contexts and two controlled scene versions")
+    if any(not isinstance(side, dict) or not isinstance(side.get("version"), str) or not side["version"] for side in sides):
+        fail("D03 needs actual independently selected version identities")
     steps = [theme_construct_step(branch, version, contexts[branch], seed, search) for branch in required]
+    steps.extend(invoke("resolve-" + label, "theme", "theme.resolve", {"version": side["version"]})
+                 for label, side in zip(("a", "b"), sides))
     steps.append(step("study", "theme", "derivativeInvoke", operation="theme.study",
         inputs={"title": "D03 controlled scene versions", "sides": deepcopy(sides),
                 "controlledPaths": deepcopy(controlled_paths), "changedPaths": deepcopy(changed_paths),
@@ -337,6 +341,7 @@ def d03_theme_trial(*, version, contexts, sides, controlled_paths, changed_paths
     if set(regions) != {"version-a", "version-b"}:
         fail("D03 needs separately registered evidence for both actual renders")
     truth = {"worked": {"D03": numerical_references("D03")},
+             "D03Versions": {"a": sides[0]["version"], "b": sides[1]["version"]},
              "D03Roles": deepcopy(independent_roles or {}), "D03Visibility": [1, 0], "D03LightOcclusion": [1, 0], "D03Contact": [0, 0]}
     policies = {}
     for version_id, rows in regions.items():
@@ -434,7 +439,8 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
             or not controlled_paths):
         fail("D27 requires actual complete version studies, independently registered regions and selected systems")
     truth = {"worked": {"D27": numerical_references("D27")},
-             "D27Versions": {"a": version_a, "b": version_b}, "D27Systems": deepcopy(system_objects)}
+             "D27Versions": {"a": version_a, "b": version_b}, "D27Systems": deepcopy(system_objects),
+             "D27FailureCode": failure_code}
     policies = {}
     def studies(phase, role, a_context, b_context):
         sides = [{"version": v, "context": deepcopy(c), "solutionIndex": i}
@@ -458,6 +464,7 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
     steps = [resolve("initial-a", "theme", version_a), resolve("initial-b", "theme", version_b),
              construct("initial-scene-a", version_a, initial_a_context),
              construct("initial-scene-b", version_b, initial_b_context),
+             *studies("initial", "theme", initial_a_context, initial_b_context),
              stage_patch("stage-local", "theme", patch(local_patch, initial_revision)),
              commit("publish-local", "theme", "stage-local"),
              {"id": "reopen-local", "kind": "reopen", "file": "theme"},
@@ -554,6 +561,7 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
             relative_different("/publish-local/result/revision", "/publish-shared/result/revision"),
             eq(p("shared-a", ratio_path), 2.5), eq(p("shared-b", ratio_path), 3), *focal], **args),
         exact_measure("D27/rollback", "/native_state/steps", [
+            truth_check("/reject-shared/result/actualError", "/D27FailureCode"),
             relative_equal(p("failure-initial-a"), p("failure-final-a")),
             relative_equal(p("failure-initial-b"), p("failure-final-b"))], **args),
         exact_measure("D27/historical_versions", "/native_state/steps", [
@@ -747,7 +755,10 @@ def d03_instruments(*, role_paths, contact_components, visibility_components, li
         numeric_witness("D03/contact_ik", components=contact_components, truth="/D03Contact", tolerance=.003, **n_args),
         numeric_witness("D03/visibility_ray", components=visibility_components, truth="/D03Visibility", tolerance=0, **n_args),
         numeric_witness("D03/lighting_occluder_branch", components=light_components, truth="/D03LightOcclusion", tolerance=0, **n_args),
-        exact_measure("D03/complete_versions", "/native_state", [eq("/receiverUnchanged", True)], **args),
+        exact_measure("D03/complete_versions", "", [eq("/native_state/receiverUnchanged", True),
+            *[check for side in ("a", "b") for check in (
+                eq(result_path("resolve-" + side, "/result/state"), "resolved"),
+                truth_check(result_path("resolve-" + side, "/result/version"), "/D03Versions/" + side))]], **args),
         exact_measure("D03/actual_render", "/independentVisual", render_checks, **args),
         *numerical_instruments("D03", selectors=selectors, tolerances=tolerances,
             maximum_checks=maximum_checks, **args)]
@@ -777,7 +788,7 @@ def d06_instruments(*, contact_components, occlusion_components, extent, selecto
     return [
         exact_measure("D06/three_native_knowledge_calls", root, checks, **args),
         exact_measure("D06/no_methodology_grant", result_path("start"), [
-            truth_check("/capturedSourceProfiles", "/D06Scope/sourceProfiles", "exact-set"),
+            truth_check("/capturedSourceProfiles", "/D06Scope/sourceProfiles"),
             truth_check("/capturedEntry", "/D06Scope/entry")], **args),
         numeric_witness("D06/contact_repair", components=contact_components, truth="/D06Contact", tolerance=.003, **n_args),
         numeric_witness("D06/occlusion_repair", components=occlusion_components, truth="/D06Occlusion", tolerance=0, **n_args),
@@ -1048,7 +1059,8 @@ def visual_source_scope(pins, *, require_knowledge):
         fail("An independent visual authority trial needs its actual captured source and entry pins")
     rows = pins["sourceProfiles"]
     if not rows or any(not isinstance(row, dict) or set(row) != {"namespace", "revision", "profile"}
-            or not isinstance(row["namespace"], str) or not isinstance(row["revision"], str)
+            or not isinstance(row["namespace"], str) or not row["namespace"] or not isinstance(row["revision"], str)
+            or row["profile"] is not None and (not isinstance(row["profile"], str) or not row["profile"])
             or not re.fullmatch(r"[0-9a-f]{64}", row["revision"]) for row in rows):
         fail("Visual source authority must be an exact pinned manifest allocation")
     profiles = {row["profile"] for row in rows}
@@ -1057,9 +1069,12 @@ def visual_source_scope(pins, *, require_knowledge):
         fail("This ordinary visual fixture requires its independent Knowledge scope without a Methodology grant")
     if len({(row["namespace"], row["revision"]) for row in rows}) != len(rows):
         fail("Visual source pins cannot repeat")
-    if pins["entry"].get("namespace") is None or pins["entry"].get("revision") is None or pins["entry"].get("operation") is None:
-        fail("Visual fixture must address its actual acquired native entry")
-    return {"sourceProfiles": deepcopy(rows), "entry": deepcopy(pins["entry"])}
+    entry = pins["entry"]
+    if not isinstance(entry.get("operation"), str) or not entry["operation"] or not any(
+            row["profile"] == "E01" and row["namespace"] == entry.get("namespace") and row["revision"] == entry.get("revision") for row in rows):
+        fail("Visual fixture must address its actual acquired E01 native entry")
+    return {"sourceProfiles": deepcopy(sorted(rows, key=lambda row: (row["namespace"], row["revision"]))),
+            "entry": deepcopy(entry)}
 
 
 def d24_scope(trial, pins, *, export_policy, max_input_bytes, maximum_elements, require_knowledge):
@@ -1068,10 +1083,12 @@ def d24_scope(trial, pins, *, export_policy, max_input_bytes, maximum_elements, 
         fail("The direct flat-art scope belongs to the actual D24 fixture")
     result = deepcopy(trial)
     result["truth"]["D24Scope"] = visual_source_scope(pins, require_knowledge=require_knowledge)
+    result["truth"]["D24Scope"]["nativeInputRoles"] = ["source"] if "D24Edit" in trial["truth"] else []
     descriptor = exact_measure("D24/no_3d_dependency", "", [
-        truth_check(result_path("start", "/capturedSourceProfiles"), "/D24Scope/sourceProfiles", "exact-set"),
+        truth_check(result_path("start", "/capturedSourceProfiles"), "/D24Scope/sourceProfiles"),
         truth_check(result_path("start", "/capturedEntry"), "/D24Scope/entry"),
         eq(result_path("start", "/capturedInputScope/spatialInputPresent"), False),
+        truth_check(result_path("start", "/capturedInputScope/nativeInputRoles"), "/D24Scope/nativeInputRoles"),
         eq(result_path("output", "/records/0/payload/native2D"), True)],
         export_policy=export_policy, max_input_bytes=max_input_bytes, maximum_elements=maximum_elements)
     return result, descriptor
