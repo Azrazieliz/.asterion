@@ -11,6 +11,12 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_mechanism_continuation.rs"]mod mechanism_continuation;
 #[path="native_action_tasks.rs"]mod action_tasks;
 #[path="native_action_forms.rs"]mod action_forms;
+#[path="native_structural_correction.rs"]mod structural_correction;
+#[path="native_recognition_correction.rs"]mod recognition_correction;
+#[path="native_animation_interface.rs"]mod animation_interface;
+#[path="native_planar_animation_interface.rs"]mod planar_animation_interface;
+#[path="native_spatial_animation_interface.rs"]mod spatial_animation_interface;
+#[path="native_surface_interface.rs"]mod surface_interface;
 #[path="native_task_cache.rs"]mod task_cache;
 #[path="native_memory.rs"]mod memory;
 #[path="native_registration.rs"]mod registration;
@@ -321,6 +327,7 @@ pub struct NativeSession {
     clips:Arc<Mutex<BTreeMap<(String,String,String,String),Value>>>,
     incoming:Vec<tempfile::TempDir>,live_clock:bool,
     registered_views:BTreeMap<String,Box<NativeSession>>,
+    candidate_preview:Option<Box<NativeSession>>,
     output_views:BTreeMap<(String,String),Box<NativeSession>>,output_only:bool,
     publication:Option<PublicationSnapshot>,dependency_paths:BTreeMap<String,PathBuf>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
@@ -449,7 +456,7 @@ impl NativeSession {
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),
             clips:Arc::new(Mutex::new(BTreeMap::new())),
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
-            registered_views:BTreeMap::new(),
+            registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
             publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -507,6 +514,172 @@ impl NativeSession {
         }
         Ok(snapshot)
     }
+    // Context choices are session-local selections of existing, signed grants.
+    // The human interface never creates a lease, supplies a path, or copies a
+    // grant to a different receiver merely by choosing a Knowledge card.
+    // A contextual grant is an exact signed policy already present in the
+    // receiving manifest or enrolled by the trusted opening host. A file
+    // picker supplies bytes, never permission to query/invoke the source.
+    fn context_grants(&self,namespace:Option<&str>,b:&mut Budget<'_>)->Result<BTreeMap<(String,String),Value>>{
+        let mut grants=BTreeMap::new();let mut retained=0u64;
+        let mut add=|namespace:String,revision:String,manifest:String,policy:Value,b:&mut Budget<'_>|->Result<()>{
+            if policy["activeLease"].as_str().is_none_or(str::is_empty){return Ok(());}
+            let key=(namespace.clone(),revision.clone());
+            let request=json!({"namespace":namespace,"revision":revision,"manifestChunk":manifest,"policy":policy});
+            let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
+            retained=retained.checked_add(extent).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact contextual grant catalog")?;
+            b.charge(extent.div_ceil(32)+1,0)?;
+            if let Some(previous)=grants.insert(key,request.clone()){if previous!=request{return Err("E_AMBIGUOUS: multiple policies for an exact contextual source".into());}}
+            Ok(())
+        };
+        for pin in &self.source.reader.manifest().manifest.dependencies{
+            b.charge(1,0)?;let owner=pin.namespace.to_string();
+            if namespace.is_some_and(|wanted|wanted!=owner){continue;}
+            let extent=projected_bytes(&pin.policy,b.limits.memory_bytes,0)?;
+            if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: contextual manifest policy".into());}
+            add(owner,pin.revision.to_string(),pin.manifest_chunk.to_string(),projection(&pin.policy)?,b)?;
+        }
+        if let Some(config)=self.task_runtime.as_ref().and_then(|host|host.get("contextGrants")).filter(|v|!v.is_null()){
+            for grant in config.as_array().ok_or("E_TYPE: opening-host contextual source grants")?{
+                b.charge(1,0)?;
+                if grant["recipient"]["namespace"]!=self.source.namespace()||grant["recipient"]["revision"]!=self.source.revision(){continue;}
+                let owner=operative::field(grant,"namespace")?;let revision=operative::field(grant,"revision")?;
+                if namespace.is_some_and(|wanted|wanted!=owner){continue;}
+                NamespaceId::from_str(owner)?;Digest::from_str(revision)?;Digest::from_str(operative::field(grant,"manifestChunk")?)?;
+                let extent=crate::native_program::value_bytes(&grant["policy"],b.limits.memory_bytes,0)?;
+                if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: host contextual grant policy".into());}
+                add(owner.to_owned(),revision.to_owned(),operative::field(grant,"manifestChunk")?.to_owned(),grant["policy"].clone(),b)?;
+            }
+        }
+        Ok(grants)
+    }
+
+    fn context_clips(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||!matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(_)|Profile::Knowledge(2|5))){
+            return Err("E_PERMISSION: contextual Knowledge selection belongs to a human production workspace".into());
+        }
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"sourceNamespace"|"sourceRevision"|"expected"|"after"|"limit"|"budget"))){
+            return Err("E_PERMISSION: context selection cannot supply a source grant or host path".into());
+        }
+        if q["expected"]!=self.source.revision(){return Err("E_STALE: exact receiving workspace revision required".into());}
+        let op=operative::field(q,"operation")?;
+        if op=="select"||op=="detach"{
+            let namespace=operative::field(q,"sourceNamespace")?.to_owned();
+            let revision=operative::field(q,"sourceRevision")?.to_owned();
+            let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),namespace.clone(),revision.clone());
+            if op=="detach"{
+                let removed=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.remove(&key).is_some();
+                if removed{self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;}
+                return Ok(json!({"protocol":"asterion.context-clips/1","selected":false,"detached":removed,"sourceNamespace":namespace,"sourceRevision":revision,"receiverUnchanged":true,
+                    "canonicalDependencyRevoked":false}));
+            }
+            // Only a manifest-pinned owner policy can be selected here. The
+            // existing host clipAttach path remains the way to admit a new
+            // independently signed grant supplied by the opening host.
+            if self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key){
+                return Err("E_CONFLICT: this exact source is already selected; detach before selecting a different grant".into());
+            }
+            let mut grants=self.context_grants(Some(&namespace),b)?;
+            let request=grants.remove(&(namespace.clone(),revision.clone())).ok_or("E_PERMISSION: no enrolled signed context policy for this source")?;
+            let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
+            let _retained=self.reserve_external(extent.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: context grant selection")?)?;
+            b.check()?;
+            // A historical matched study may select a signed earlier revision
+            // of this same producer. Reopen only the exact authorized revision
+            // from the existing container, without replacing the receiver.
+            let historical=namespace==self.source.namespace()&&revision!=self.source.revision()&&self.source_at(&namespace,&revision).is_err();
+            if historical{
+                let reader=memory::open_reader(&self.path,Some(&revision),false,&self.trust,self.resident_bytes()?,b)?;
+                if reader.authority()!=AuthorityState::Authorized||reader.manifest().manifest.namespace.to_string()!=namespace||
+                    reader.revision().to_string()!=revision||reader.manifest().chunk_digest()?.to_string()!=request["manifestChunk"]{
+                    return Err("E_STALE: exact trusted historical source revision".into());
+                }
+                self.pinned_sources.insert((namespace.clone(),revision.clone()),Arc::new(reader));
+            }
+            let result=self.attach_clip(&request,cancel);
+            if historical&&result.is_err(){self.pinned_sources.remove(&(namespace,revision));}
+            return result;
+        }
+        if op!="list"{return Err("E_OPERATION: contextual Knowledge selection".into());}
+        let limit=q["limit"].as_u64().unwrap_or(16);
+        if limit==0||limit>64{return Err("E_LIMIT: context choice page".into());}
+        let after=q["after"].as_array().filter(|v|v.len()==2).map(|v|->Result<(String,String)>{
+            Ok((v[0].as_str().ok_or("E_TYPE: context cursor namespace")?.to_owned(),v[1].as_str().ok_or("E_TYPE: context cursor revision")?.to_owned()))
+        }).transpose()?;
+        if !q["after"].is_null()&&after.is_none(){return Err("E_TYPE: context choice cursor".into());}
+        let manifest=&self.source.reader.manifest().manifest;
+        let grants=self.context_grants(None,b)?;
+        let grant_bytes=grants.values().try_fold(0u64,|sum,value|->Result<u64>{sum.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
+            .ok_or_else(||"E_LIMIT: context policy catalog".into())})?;
+        let _grant_memory=self.reserve_external(grant_bytes)?;
+        let clips=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
+        let mut keys=grants.keys().cloned().collect::<BTreeSet<_>>();
+        for (consumer,consumer_revision,namespace,revision) in clips.keys(){
+            b.charge(1,0)?;
+            if consumer==self.source.namespace()&&consumer_revision==self.source.revision(){
+                keys.insert((namespace.clone(),revision.clone()));
+                if (keys.len()as u64).saturating_mul(512)>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: context choice index".into());}
+            }
+        }
+        drop(clips);
+        let router=self.router(cancel);let mut entries=Vec::new();let mut next=None;
+        for (namespace,revision) in keys.into_iter().filter(|key|after.as_ref().is_none_or(|cursor|key>cursor)){
+            b.check()?;
+            if entries.len()as u64==limit{next=entries.last().map(|row:&Value|json!([row["namespace"],row["revision"]]));break;}
+            let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),namespace.clone(),revision.clone());
+            let attached=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key);
+            let mut row=json!({"namespace":namespace,"revision":revision,"selected":attached,"available":false,"state":"source-unavailable"});
+            if let Ok(source)=self.source_at(&namespace,&revision){
+                let manifest_grant=manifest.dependencies.iter().any(|pin|pin.namespace.to_string()==namespace&&pin.revision.to_string()==revision);
+                if !attached&&!manifest_grant{
+                    if let Some(grant)=grants.get(&(namespace.clone(),revision.clone())){
+                        // No temporary query authority is exposed until the
+                        // owner selects and the actual lease book admits it.
+                        row["title"]=grant["policy"]["title"].clone();row["purpose"]=grant["policy"]["purpose"].clone();
+                        row["profile"]=json!(source.manifest().manifest.profile.map(|p|p.to_string()));
+                        row["state"]=json!("enrolled-grant-select-to-verify");
+                        row["available"]=json!(grant["manifestChunk"]==source.manifest().chunk_digest()?.to_string());
+                    }
+                    b.output(&row)?;entries.push(row);continue;
+                }
+                let extent=router.foreign_policy_extent(&namespace,&revision,b.limits.memory_bytes)?;
+                let reservation=extent.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: context policy")?;
+                if reservation>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: context policy".into());}
+                let _scope=self.reserve_external(reservation)?;
+                b.charge(reservation.div_ceil(32)+1,0)?;
+                let policy=router.foreign_policy(&namespace,&revision)?;
+                row["state"]=json!("grant-unavailable");
+                // Validate the actual active grant using its declared scope,
+                // not an assumed invocation capability on every source.
+                let operation=policy["leases"].as_array().and_then(|chain|chain.iter().find(|signed|signed["lease"]["id"]==policy["activeLease"]))
+                    .and_then(|signed|signed["lease"]["operations"].as_array()).and_then(|ops|ops.first()).and_then(Value::as_str);
+                if let Some(operation)=operation{
+                    if let Ok(lease)=router.foreign_lease(&namespace,&revision,operation,"",0){
+                        row["available"]=json!(true);row["state"]=json!("available");
+                        row["title"]=policy["title"].clone();row["profile"]=json!(source.manifest().manifest.profile.map(|profile|profile.to_string()));
+                        row["purpose"]=json!(lease.purpose);row["operations"]=json!(lease.operations);
+                        if let Some(object)=policy["object"].as_str(){
+                            if let Ok(read)=router.foreign_lease(&namespace,&revision,"query",object,0){
+                                row["readHandle"]=json!({"namespace":namespace,"revision":revision,"object":object,"lease":read.id,"lease_epoch":read.epoch,
+                                    "generation":self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation()});
+                            }
+                        }
+                    }
+                }
+            }else if namespace==self.source.namespace()&&revision!=self.source.revision(){
+                if let Some(grant)=grants.get(&(namespace.clone(),revision.clone())){
+                    row["title"]=grant["policy"]["title"].clone();row["purpose"]=grant["policy"]["purpose"].clone();
+                    row["state"]=json!("enrolled-historical-revision-select-to-verify");
+                    row["available"]=json!(true);
+                }
+            }
+            b.output(&row)?;entries.push(row);
+        }
+        let result=json!({"protocol":"asterion.context-clips/1","receiverRevision":self.source.revision(),"entries":entries,"after":next,"complete":next.is_none(),
+            "scope":"existing signed dependency or independently enrolled host grant","receiverUnchanged":true,
+            "maximumAttachmentBytes":self.context_attachment_limit(),"attachmentAvailable":!grants.is_empty()});
+        b.output(&result)?;Ok(result)
+    }
     fn contextual_clips(&self,cancel:&AtomicBool)->Result<Vec<Value>>{
         let mut budget=Budget::new(self.limits_for(&json!({}))?,cancel);
         self.contextual_clips_metered(cancel,&mut budget)
@@ -527,6 +700,8 @@ impl NativeSession {
                 clip["state"]=json!("no_active_invocation_grant");clip["reason"]=json!(error.to_string());clips.push(clip);continue;
             }};
             clip["lease_epoch"]=json!(lease.epoch);clip["generation"]=json!(self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation());
+            let profile_object=source.manifest().manifest.exports.get("asterion.profile").map(|export|export.object.to_string())
+                .filter(|id|router.foreign_lease(&namespace,&revision,"query",id,0).is_ok());
             let before_work=budget.work;
             let reservation=self.leases.lock().map_err(|_|"E_INTERNAL: lease accounting")?.reserve_cost(&lease.id,&router.root,"invoke",router.observed_authority_time()?,budget.limits.work.saturating_sub(budget.work))?;
             let mut charge=LeaseCharge{book:self.leases.clone(),reservation:Some(reservation)};
@@ -536,7 +711,7 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
@@ -544,6 +719,7 @@ impl NativeSession {
                 let mut offer=json!({"namespace":namespace,"revision":revision,"operation":operation,"mechanism":export.object.to_string(),
                     "constructionRole":construction_role,"semanticRole":semantic_role,"contract":contract,"contractFingerprint":contract.fingerprint()?,"lease":lease.id,
                     "lease_epoch":lease.epoch,"generation":clip["generation"],"profile":clip["profile"],"title":policy["title"],"grantedOperations":lease.operations,"inputs":record["payload"]["inputDefaults"]});
+                if let Some(id)=&profile_object{offer["readableProfileObject"]=json!(id);}
                 match &binding{
                     Ok(binding)=>{offer["bindingStatus"]=json!("bound");offer["binding"]=binding.clone();},
                     Err(error)=>{offer["bindingStatus"]=json!("unavailable");offer["reason"]=json!(error.to_string());},
@@ -666,6 +842,21 @@ impl NativeSession {
     /// The host may already hold this exact input tree and charge work for
     /// parsing plus its bounded response transfer. Do not duplicate its
     /// reservation, or let the native handler reuse that precharged work.
+    /// Presentation capability for the actual enrolled WP07 research runtime.
+    /// No source paths, journal keys, signing secrets, or writable source
+    /// configuration are exposed to the human interface.
+    pub(crate) fn research_view_capability(&self)->Value{
+        let manifest=&self.source.reader.manifest().manifest;
+        let config=self.task_runtime.as_ref().and_then(|v|v.get("research"));
+        let available=self.compute&&self.edit&&self.signing.is_some()&&!self.output_only
+            &&self.source.reader.authority()==AuthorityState::Authorized&&manifest.profile==Some(Profile::Executable(9))
+            &&manifest.exports.contains_key("creator.research.reason")&&manifest.exports.contains_key("creator.research.reconcile")
+            &&config.is_some_and(|v|v["executionAuthorized"]==true&&v["researchGrant"]==true);
+        json!({"protocol":"asterion.research-view/1","available":available,
+            "namespace":self.source.namespace(),"revision":self.source.revision(),
+            "ownerSubmission":available&&config.is_some_and(|v|v["ownerSubmissionGrant"]==true),
+            "canonicalAdmission":available&&config.is_some_and(|v|v["canonicalAdmissionGrant"]==true)})
+    }
     pub(crate) fn request_after_host(&mut self,request:&Value,cancel:Arc<AtomicBool>,
         host_work:u64,projection_held:bool)->Result<Value>{
         request.as_object().ok_or("E_TYPE: native request envelope")?;
@@ -700,6 +891,7 @@ impl NativeSession {
             fields.remove("consumerRevision");fields.remove("outputView");fields.remove("hostView");
             let mut result=target.request_after_host(&selected,cancel,host_work,false)?;
             if matches!(q["method"].as_str(),Some("derivativeDescribe"|"derivativeSelect"|"derivativeValidate")){result["readLease"]=json!({"outputView":true});}
+            if q["method"]=="resultPick"&&result["target"].is_object(){result["target"]["outputView"]=json!(true);}
             return Ok(result);
         }
         // A newly constructed target is an independently authorized native
@@ -709,7 +901,13 @@ impl NativeSession {
           if let Some(namespace)=q["namespace"].as_str().filter(|n|*n!=self.source.namespace()).map(str::to_owned){
             let _forward=self.reserve_external(crate::native_program::value_bytes(&q,self.available_memory()?,0)?.checked_add(4096).ok_or("E_LIMIT: forwarded request")?)?;
             let forwarded=self.limits_for(&q)?;
-            if let Some(target)=self.registered_views.get_mut(&namespace){
+            let revision=operative::field(&q,"revision")?;
+            let preview=self.candidate_preview.as_ref().is_some_and(|target|target.source.namespace()==namespace&&target.source.revision()==revision);
+            if preview&&!matches!(q["method"].as_str(),Some("capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"derivativeSelect"|"derivativeDescribe"|"derivativeValidate"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence")){
+                return Err("E_PERMISSION: private candidate preview grants inspection only".into());
+            }
+            let target=if preview{self.candidate_preview.as_mut()}else{self.registered_views.get_mut(&namespace).filter(|target|target.source.revision()==revision)};
+            if let Some(target)=target{
                 let forwarded=forwarded.intersection(&target.host_limits);
                 let _scope=target.restrict_external_to(forwarded.memory_bytes)?;
                 q["budget"]=serde_json::to_value(forwarded)?;
@@ -724,7 +922,7 @@ impl NativeSession {
         }
         let method=operative::field(&q,"method")?.to_owned();
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
-            "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
+            "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
             "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
@@ -750,10 +948,20 @@ impl NativeSession {
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
+            "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),
             "nativeCollection"=>self.collection(&q,&mut b,cancel.clone()),
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
+            "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
+            "nativeStructuralCorrection"=>self.structural_correction(&q,&mut b,cancel.clone()),
+            "nativeRetainedAnimationCorrection"=>self.retained_animation_correction(&q,&mut b,cancel.clone()),
+            "nativeRecognitionCorrection"=>self.recognition_correction(&q,&mut b,cancel.clone()),
+            "nativeRetainedSpatialAnimationCorrection"=>self.retained_spatial_animation_correction(&q,&mut b,cancel.clone()),
+            "nativeRetainedSurfaceCorrection"=>self.retained_surface_correction(&q,&mut b,cancel.clone()),
+            "nativeAudioCorrection"=>self.retained_audio_correction(&q,&mut b,cancel.clone()),
+            "nativeContextClips"=>self.context_clips(&q,&mut b,cancel.clone()),
+            "nativeContextAttach"=>self.context_attach_source(&q,&mut b,cancel.clone()),
             "nativeTask"|"nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"=>{
                 if method!="nativeTask"&&!self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
                 let added=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096)
@@ -786,7 +994,13 @@ impl NativeSession {
             }
             "capabilities"=>Ok(json!({"protocol":"asterion.native/1","profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "namespace":self.source.namespace(),"revision":self.source.revision(),"authority":format!("{:?}",self.source.reader.authority()),
-                "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"trainedOrValidated":false})),
+                "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"research":self.research_view_capability(),"trainedOrValidated":false})),
+            "nativeResearchSurface"=>{
+                if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){return Err("E_STALE: research view receiver".into());}
+                let surface=self.research_view_capability();
+                if surface["available"]!=true{return Err("E_PERMISSION: actual enrolled E09 research and opening-host grant required".into());}
+                b.output(&surface)?;Ok(surface)
+            },
             "inspect"|"packages"=>Ok(json!({"revision":self.source.revision(),"namespace":self.source.namespace(),
                 "profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "discovery":projection(&self.source.reader.manifest().manifest.discovery)?,"viewState":self.view_state})),
@@ -814,7 +1028,9 @@ impl NativeSession {
                     let id=operative::field(&q,"id")?;let start=q["start"].as_u64().ok_or("E_TYPE: range start")?;let end=q["end"].as_u64().ok_or("E_TYPE: range end")?;
                     if start>end||end-start>1<<20{return Err("E_RANGE: native resource request extent".into());}
                     if (end-start).checked_mul(96).is_none_or(|extent|extent>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: resource JSON projection".into());}
-                    let info=self.resource_info_bounded(id,&mut b)?;let bytes=self.resource_bounded(id,start,end,&mut b)?;
+                    let info=self.resource_info_bounded(id,&mut b)?;
+                    if q["retention"]=="export"{self.retained_output_right(id,&info,"export")?;}
+                    let bytes=self.resource_bounded(id,start,end,&mut b)?;
                     return Ok(json!({"bytes":bytes,"namespace":self.source.namespace(),"revision":self.source.revision(),"resource":id,"start":start,"end":end,"sha256":info["sha256"],"mime":info["mime"],"budget":b.receipt()}));
                 }
                 let copied=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096).ok_or("E_LIMIT: resource request copy")?;
@@ -911,7 +1127,7 @@ impl NativeSession {
                 if operation["operationRequest"]["method"]=="derivativeAction"{return self.action_form(&operation["operationRequest"],&mut b,cancel.clone());}
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
-            "sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
+            "resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
             "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"=>
                 crate::neutral_view::request_bounded(self,&q,&mut b),
             "history"=>self.history(&q,&mut b),
@@ -957,7 +1173,8 @@ impl NativeSession {
             return target.render_object(&selected,width,height,cancel);
         }
         if let Some(namespace)=q["namespace"].as_str().filter(|n|*n!=self.source.namespace()){
-            if let Some(target)=self.registered_views.get(namespace){return target.render_object(q,width,height,cancel);}
+            if let Some(target)=self.candidate_preview.as_ref().filter(|target|target.source.namespace()==namespace&&q["revision"]==target.source.revision()){return target.render_object(q,width,height,cancel);}
+            if let Some(target)=self.registered_views.get(namespace).filter(|target|q["revision"]==target.source.revision()){return target.render_object(q,width,height,cancel);}
             return Err("E_PERMISSION: a scoped foreign viewport must be explicitly opened by its host grant".into());
         }
         if q.get("revision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: native viewport revision".into());}
@@ -1111,7 +1328,7 @@ impl NativeSession {
             scene_cache:Default::default(),media_cache:Default::default(),path,trust:self.trust.clone(),edit:false,compute:false,caller:self.caller.clone(),now:self.now,
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
-            registered_views:BTreeMap::new(),output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
+            registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
             task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn retained_output_right(&self,id:&str,body:&Value,retention:&str)->Result<()>{
@@ -1120,7 +1337,24 @@ impl NativeSession {
         }Ok(())
     }
     fn export(&mut self,q:&Value,cancel:Arc<AtomicBool>,budget:&mut Budget<'_>)->Result<Value>{
-        let snapshot=self.snapshot(&cancel)?;let id=operative::field(q,"object")?;
+        let id=operative::field(q,"object")?;
+        // A retained conventional artifact already contains the exact encoder
+        // output. Do not rerun an encoder or read a canonical source object in
+        // its place. Export rights are those captured at native admission.
+        if q["format"]=="retained-artifact"{
+            if q.get("revision").is_some_and(|pin|pin!=self.source.revision())||
+                q.get("namespace").is_some_and(|pin|pin!=self.source.namespace()){
+                return Err("E_STALE: retained artifact export pin".into());
+            }
+            if !self.artifacts.contains_key(id){return Err("E_REFERENT: actual retained artifact".into());}
+            let info=self.resource_info_bounded(id,budget)?;
+            self.retained_output_right(id,&info,"export")?;
+            budget.check()?;
+            return Ok(json!({"resource":id,"mime":info["mime"],"size":info["size"],"sha256":info["sha256"],
+                "filename":info["filename"],"namespace":self.source.namespace(),"revision":self.source.revision(),
+                "outputView":self.output_only,"published":false}));
+        }
+        let snapshot=self.snapshot(&cancel)?;
         let object=snapshot["objects"].get(id).ok_or("E_REFERENT: native output object")?;let body=&object["payload"];
         self.retained_output_right(id,body,"export")?;
         let format=operative::field(q,"format")?;

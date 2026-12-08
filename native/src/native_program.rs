@@ -23,6 +23,7 @@ use sha2::{Digest,Sha256};
 #[path="native_nasal_fit.rs"]mod nasal_fit;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
+#[path="native_mechanism_induction.rs"]mod mechanism_induction;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
@@ -204,7 +205,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|
                     
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"mechanism.induce"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -976,6 +977,18 @@ impl Machine<'_,'_,'_>{
                 let mut numerical=crate::owned_inference::Budget::new(available,remaining);
                 let result=crate::native_geometry::query(&triangles,&rays,leaf,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
+            }
+            "mechanism.induce"=>{
+                let evidence=self.eval(&e["evidence"],scope,depth+1)?;
+                let id=self.eval(&e["mechanism"],scope,depth+1)?;
+                let derivative=self.eval(&e["derivative"],scope,depth+1)?;
+                let contract=self.eval(&e["contract"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: induction shared live memory")?;
+                let result=self.budget.with_memory_cap(available,|budget|mechanism_induction::induce(&evidence,
+                    id.as_str().ok_or("E_TYPE: mechanism discovery identity")?,
+                    derivative.as_str().ok_or("E_TYPE: discovery derivative")?,&contract,budget))?;
+                self.memory.reserve(value_bytes(&result,available,0)?)?;result
             }
             "numeric.sum"=>{
                 let values=self.eval(&e["values"],scope,depth+1)?;
