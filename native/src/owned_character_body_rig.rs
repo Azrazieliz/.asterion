@@ -207,6 +207,78 @@ fn measured_collision(parts:&[Part],pose:&Pose<'_>,s:&Settings,b:&mut Budget,c:&
     })
 }
 
+fn only_translation(first:&Value,last:&Value,a:&[Matrix],z:&[Matrix],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let first=first["joints"].as_array().filter(|v|v.len()==a.len()).ok_or("E_BINDING: first exact source pose joints")?;
+    let last=last["joints"].as_array().filter(|v|v.len()==z.len()).ok_or("E_BINDING: terminal exact source pose joints")?;
+    if a.len()!=z.len(){return Err("E_BINDING: same retained pose transform scope".into());}
+    for (((one,two),a),z) in first.iter().zip(last).zip(a).zip(z){
+        b.charge(128,c)?;
+        if one["id"]!=two["id"]||one["rotation"]!=two["rotation"]||one["scale"]!=two["scale"]||
+            !one["rotation"].is_array()||!one["scale"].is_array()||!one["translation"].is_array()||!two["translation"].is_array()
+            ||(0..3).any(|i|a[i][..3]!=z[i][..3])||a[3]!=z[3]{
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+fn independently_sweep(parts:&[Part],records:&[Value],bank:&[Vec<Matrix>],policy:&Value,s:&Settings,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(scope)=policy.get("continuousHeldoutTranslation")else{return Ok(Value::Null);};
+    if scope["schema"]!="asterion.character-retained-heldout-translation-spans/1"||scope.as_object().is_none_or(|v|v.len()!=4){
+        return Err("E_SCOPE: actual signed heldout translation envelope".into());
+    }
+    let cells=size(&scope["maximumPairTemporalCells"])?;let depth=size(&scope["maximumDepth"])?;
+    if cells>4096||depth>24||records.len()!=bank.len(){return Err("E_LIMIT: bounded native measured body sweep".into());}
+    let spans=scope["spans"].as_array().filter(|v|!v.is_empty()&&v.len()<=records.len().saturating_mul(records.len().saturating_sub(1)))
+        .ok_or("E_SCOPE: unique actual selected spans between the same heldout source domain")?;
+    let locate=|name:&Value|->Result<usize>{
+        let id=key(name)?;
+        records.iter().position(|row|row["partition"]=="heldout"&&row["evidenceRoot"]==id)
+            .ok_or_else(||"E_SCOPE: continuous geometry must start and finish on independently enrolled heldout poses".into())
+    };
+    let mut by_span=Vec::new();let mut used=BTreeSet::new();
+    for law in spans{
+        b.charge(256,c)?;b.reserve(192)?;
+        let first=locate(&law["firstEvidenceRoot"])?;let last=locate(&law["lastEvidenceRoot"])?;
+        if first==last||!used.insert((first,last))||law.as_object().is_none_or(|v|v.len()!=2){
+            return Err("E_BINDING: exact distinct heldout affine span endpoints".into());
+        }
+        if !only_translation(&records[first],&records[last],&bank[first],&bank[last],b,c)?{
+            return Ok(json!({"state":"unresolved","reason":"heldout-endpoints-change-nontranslation-rig-state",
+                "first":records[first]["registeredPoseSha256"],"last":records[last]["registeredPoseSha256"]}));
+        }
+        let span=b.with_live_scope(|b|->Result<Value>{
+            let (vertices,faces)=parts.iter().try_fold((0usize,0usize),|(n,f),part|Some((n.checked_add(part.vertices.len())?,f.checked_add(part.faces.len())?)))
+                .ok_or("E_LIMIT: actual retained whole-body boundary incidence")?;
+            let extent=u64::try_from(vertices)?.checked_mul(64).and_then(|n|n.checked_add(u64::try_from(faces).ok()?.checked_mul(40)?))
+                .ok_or("E_LIMIT: admitted heldout whole-body affine endpoint storage")?;
+            b.reserve(extent)?;
+            let mut a=Vec::with_capacity(vertices);let mut z=Vec::with_capacity(vertices);let mut incidence=Vec::with_capacity(faces);
+            for part in parts{
+                let offset=a.len();
+                for (&p,bind) in part.vertices.iter().zip(&part.binding){
+                    b.charge(192,c)?;a.push(bind.deformed(p,&bank[first]));z.push(bind.deformed(p,&bank[last]));
+                }
+                for face in &part.faces{b.charge(24,c)?;incidence.push(face.map(|i|offset+i));}
+            }
+            let swept=crate::owned_mechanics::verify_reopened_affine_shell(&a,&z,&incidence,s.pairs,cells,depth,b,c)?;
+            let mut span=json!({"first":records[first]["registeredPoseSha256"],"last":records[last]["registeredPoseSha256"],
+                "firstOriginal":records[first]["sourceMediaSha256"],"lastOriginal":records[last]["sourceMediaSha256"],
+                "parameter":[0,1],"law":"owned linear local translations with fixed actual rotations and scales",
+                "state":if swept["state"]=="proved"&&swept["coverageComplete"]==true{"proved-indexed-affine-surface"}else{"unresolved"}});
+            span["actualBoundaryProof"]=swept;
+            Ok(span)
+        })?;
+        let retained=crate::native_program::value_bytes(&span,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(retained)?;
+        if span["state"]!="proved-indexed-affine-surface"{return Ok(json!({"state":"unresolved","actualConflict":span}));}
+        by_span.push(span);
+    }
+    let mut result=json!({"state":"proved","scope":"retained bound body surface only; no inferred intermediate capture or solid occupancy"});
+    result["spans"]=Value::Array(by_span);
+    Ok(result)
+}
+
 pub(super) fn bind_composed<'a>(composition:&Value,request:&'a Value,policy:&Value,membership:&Value,
     occupied:&BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
@@ -349,6 +421,11 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             }
             b.reserve(1024)?;observations.push(checked);
         }
+        let swept=independently_sweep(&sources,records,&bank,policy,&s,b,c)?;
+        if !swept.is_null()&&swept["state"]!="proved"{
+            return Ok(json!({"state":"unresolved-heldout-affine-body-sweep","nativeRiggedBody":null,
+                "actualHeldoutSweep":swept,"preservedUnboundBody":true,"canonicalMutation":false}));
+        }
         let mut output_parts=Vec::new();
         let mut requirements=Vec::new();
         let mut uncertainties=Vec::new();
@@ -390,6 +467,7 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             }else{"bounded-measured-one-or-two-joint-linear-blend; exact named retained rig, not new anatomy"},
             "heldoutUsedForFitting":false,"preservedUnboundBody":true,"empiricalRenderOrAnatomicalAcceptance":false,
             "rigAltered":false,"canonicalMutation":false});
+        if !swept.is_null(){output["actualHeldoutTranslationSweep"]=swept;}
         output["nativeRiggedBody"]=rigged;output["ordinaryNativeSkinVerification"]=normal_verification["witness"].clone();Ok(output)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -518,4 +596,37 @@ mod tests{
         request["bodyRigBinding"]["poses"][2]["captureLineage"]=json!(["signed-independent-capture-0"]);
         assert!(run(&body,&request,&policy,&membership).unwrap_err().to_string().contains("must be independent"));
     }
+    #[test]
+    fn heldout_body_sweep_rebinds_translation_before_continuous_intersection_verification(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let motion=|z|[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,z],[0.,0.,0.,1.]];
+        let joint=|id,z|json!({"id":id,"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.],"translation":[0.,0.,z]});
+        let capture=|id:&str,tip:f64|json!({"evidenceRoot":id,"registeredPoseSha256":id,"sourceMediaSha256":id,
+            "partition":"heldout","joints":[joint("fixed",0.),joint("moving",tip)]});
+        let first=capture("actual-original-a",0.);
+        let mut last=capture("actual-original-b",0.25);
+        let policy=json!({"continuousHeldoutTranslation":{
+            "schema":"asterion.character-retained-heldout-translation-spans/1","maximumPairTemporalCells":48,"maximumDepth":8,
+            "spans":[{"firstEvidenceRoot":"actual-original-a","lastEvidenceRoot":"actual-original-b"}]}});
+        let s=Settings{excitation:0.1,measurement:1e-5,fit:1e-4,heldout:1e-4,width:0.01,vertices:16,samples:24,pairs:16};
+        let binding=|id|Acquired{ids:[id,0,0,0],weights:[1.,0.,0.,0.],count:1,weight_enclosure:[0.,0.],
+            per_joint_enclosure:[[1.,1.],[0.,0.],[0.,0.],[0.,0.]],max_fit:0.,max_check:0.};
+        let fixed=Part{label:"fixed".into(),vertices:vec![[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]],faces:vec![[0,1,2]],
+            binding:(0..3).map(|_|binding(0)).collect()};
+        let moving=Part{label:"moving".into(),vertices:vec![[0.25,0.25,1.],[1.,0.25,1.],[0.25,1.,1.]],faces:vec![[0,1,2]],
+            binding:(0..3).map(|_|binding(1)).collect()};
+        let geometry=[fixed,moving];
+        let independent=independently_sweep(&geometry,&[first.clone(),last.clone()],
+            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(0.25)]],&policy,&s,&mut b,&c).unwrap();
+        assert_eq!(independent["state"],"proved");
+        last["joints"][1]["translation"][2]=json!(-2.);
+        let crossed=independently_sweep(&geometry,&[first.clone(),last.clone()],
+            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(-2.)]],&policy,&s,&mut b,&c).unwrap();
+        assert_eq!(crossed["state"],"unresolved");
+        last["joints"][1]["rotation"]=json!([0.,0.,1.,0.]);
+        let unsupported=independently_sweep(&geometry,&[first,last],
+            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(0.25)]],&policy,&s,&mut b,&c).unwrap();
+        assert_eq!(unsupported["reason"],"heldout-endpoints-change-nontranslation-rig-state");
+    }
+
 }

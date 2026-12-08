@@ -3213,3 +3213,15 @@ solid-volume authority: the existing exact closed-shell and decoded pose
 checks still govern it. Authored future source independently distinguishes
 a translating separated pair from an actual mid-cell crossing. No source
 acceptance code was executed.
+
+### Continuous boundary checks between enrolled heldout Character poses
+
+K01 now optionally requires a separately enrolled affine translation
+span between two actual heldout source poses. It checks every native
+local rotation and scale is fixed and rebinds the unchanged linear
+matrix block, then independently traces the complete represented
+body surface through the declared span. A start and end that appear
+separated cannot hide a crossing between them. No claim is made that
+unobserved intermediate frames were physically captured or that this
+establishes enclosed volume or arbitrary articulated motion. Future
+source exercises clear paths, actual crossing and a changed rotation.

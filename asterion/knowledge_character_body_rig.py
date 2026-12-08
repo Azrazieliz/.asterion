@@ -82,6 +82,28 @@ def prepare_body_rig(raw, membership, authorized, already_used):
         policy[key]=val
     if policy["maximumMeasurementErrorMetres"]>=min(policy["maximumFitErrorMetres"],policy["maximumHeldoutErrorMetres"]):
         fail("invalid_character_body_rig","Withheld metric verification must admit actual calibrated uncertainty")
+    motion=raw.get("continuousHeldoutTranslation")
+    if motion is not None:
+        schema="asterion.character-retained-heldout-translation-spans/1"
+        if (not isinstance(motion,dict) or set(motion)!={"schema","spans","maximumPairTemporalCells","maximumDepth"}
+                or motion.get("schema")!=schema):
+            fail("invalid_character_body_rig","Continuous validation requires an exact authored heldout translation law")
+        population={p["evidenceRoot"] for p in poses if p["role"]=="heldout"}
+        spans=motion.get("spans")
+        if not isinstance(spans,list) or not spans or len(spans)>len(population)*(len(population)-1):
+            fail("invalid_character_body_rig","Actual heldout pose pairs must be selected and bounded")
+        used=set()
+        for span in spans:
+            if (not isinstance(span,dict) or set(span)!={"firstEvidenceRoot","lastEvidenceRoot"}
+                    or not all(isinstance(span[k],str) and span[k] in population for k in span)
+                    or span["firstEvidenceRoot"]==span["lastEvidenceRoot"]):
+                fail("invalid_character_body_rig","Only different registered independent heldout endpoints name an actual span")
+            used.add((span["firstEvidenceRoot"],span["lastEvidenceRoot"]))
+        cells,depth=motion.get("maximumPairTemporalCells"),motion.get("maximumDepth")
+        if (len(used)!=len(spans) or type(cells) is not int or not 1<=cells<=4096
+                or type(depth) is not int or not 1<=depth<=24):
+            fail("invalid_character_body_rig","Actual pose spans need unique endpoint pairs and a finite swept-geometry grant")
+        policy["continuousHeldoutTranslation"]=motion
     return policy,{"rig":rig,"poses":poses}
 
 
