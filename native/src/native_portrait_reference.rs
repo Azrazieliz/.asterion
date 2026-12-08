@@ -30,6 +30,13 @@ fn validate_pair(pair:&Value)->Result<()>{
     }
     Ok(())
 }
+/// Exact grid identity includes the frame and geometry, not only the flattened
+/// bits. Equal bit sequences laid out in different shapes are different regions.
+pub(super) fn review_mask_digest(mask:&Value)->Result<String>{
+    if mask["schema"]!="asterion.grounded-review-mask/2"||mask["frame"]!="E08-perception-grid"||
+        !mask["shape"].is_array()||!mask["values"].is_array(){return Err("E_EVIDENCE: versioned grounded review grid".into());}
+    operative::digest("research-original-subject-mask-v2",&json!({"schema":mask["schema"],"frame":mask["frame"],"shape":mask["shape"],"values":mask["values"]}))
+}
 fn validate_review_mask(mask:&Value,region:&Value,b:&mut Budget<'_>)->Result<()>{
     let shape=mask["shape"].as_array().filter(|v|v.len()==2).ok_or("E_EVIDENCE: exact original review mask grid")?;
     let height=shape[0].as_u64().filter(|v|*v>0).ok_or("E_TYPE: review mask height")?;
@@ -37,9 +44,9 @@ fn validate_review_mask(mask:&Value,region:&Value,b:&mut Budget<'_>)->Result<()>
     let size=height.checked_mul(width).filter(|v|*v<=b.limits.memory_bytes/128).ok_or("E_RESOURCE_EXHAUSTED: bounded original review mask")?;
     let values=mask["values"].as_array().filter(|v|v.len()as u64==size).ok_or("E_EVIDENCE: complete original review mask")?;
     b.charge(size,0)?;
-    if mask.as_object().is_none_or(|m|m.len()!=4)||mask["frame"]!="E08-perception-grid"||mask["digest"]!=region["maskDigest"]||
+    if mask.as_object().is_none_or(|m|m.len()!=5)||mask["frame"]!="E08-perception-grid"||mask["digest"]!=region["maskDigest"]||
         values.iter().any(|v|!v.is_boolean())||!values.iter().any(|v|v==true)||
-        operative::digest("research-original-subject-mask",&mask["values"])?!=region["maskDigest"]{
+        review_mask_digest(mask)?!=region["maskDigest"]{
         return Err("E_INTEGRITY: exact assigned original region mask differs".into());
     }
     Ok(())
@@ -109,8 +116,13 @@ impl NativeSession{
             return Err("E_PERMISSION: frozen independent reference consumer and partition".into());
         }
         let now=self.observed_reference_time()?;
-        let expires=plan["expires"].as_u64().filter(|v|*v>now).ok_or("E_REVOKED: reference authorization")?;
-        let not_before=plan["notBefore"].as_u64().filter(|v|*v<=now).ok_or("E_PERMISSION: current reference authorization")?;
+        let mut expires=plan["expires"].as_u64().filter(|v|*v>now).ok_or("E_REVOKED: reference authorization")?;
+        let mut not_before=plan["notBefore"].as_u64().filter(|v|*v<=now).ok_or("E_PERMISSION: current reference authorization")?;
+        for side in ["left","right"]{
+            let original=&plan["originals"][side];
+            expires=expires.min(original["expires"].as_u64().filter(|v|*v>now).ok_or("E_REVOKED: original calibration authorization")?);
+            not_before=not_before.max(original["notBefore"].as_u64().filter(|v|*v<=now).ok_or("E_PERMISSION: original calibration authorization is not current")?);
+        }
         let maximum=c["maximumOriginalBytes"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: actual original review grant")?;
         let maximum_file=c["maximumFileBytes"].as_u64().filter(|v|*v>0&&*v<=64<<20).ok_or("E_RESOURCE: reference package grant")?;
         let read_work=c["maximumReadWork"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: reference clip read grant")?;
@@ -128,11 +140,13 @@ impl NativeSession{
             "reviewer":reviewer,"reviewerRevision":self.source.revision(),"sourcePair":pair,
             "originalBindings":[left,right],"reviewMasks":masks,"predictionScoresSupplied":false});
         let presentation_digest=operative::digest("native-blind-portrait-presentation",&presentation)?;
+        b.check()?;if self.observed_reference_time()?>=expires{return Err("E_REVOKED: original or reference authorization expired during preparation".into());}
         if q["operation"]=="prepare"{
             let result=json!({"protocol":"asterion.native-portrait-reference/1","state":"awaiting-independent-original-inspection",
                 "presentation":presentation,"presentationDigest":presentation_digest,
                 "originals":{"left":plan["originals"]["left"]["resource"],"right":plan["originals"]["right"]["resource"]},
-                "ownerAdjudicationRequired":true,"labelSupplied":false,"canonicalWrite":false});
+                "ownerAdjudicationRequired":true,"labelSupplied":false,"canonicalWrite":false,
+                "notBefore":not_before,"expires":expires,"maximumOriginalBytes":maximum});
             b.output(&result)?;return Ok(result);
         }
         let decision=operative::field(q,"decision")?;
@@ -185,6 +199,7 @@ impl NativeSession{
             manifest.semantic_roots.insert("objects".into(),index.root.ok_or("E_INTEGRITY: independent reference index")?);
             let signed=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,0),key,writer.budget())?;
             let result=writer.finish(signed,&trust,&cancel)?;b.check()?;
+            if self.observed_reference_time()?>=expires{return Err("E_REVOKED: original or reference authorization expired before publication".into());}
             std::fs::hard_link(&temp,&path)?;operative::durable::sync_directory(&work.root)?;result
         };
         if reader.authority()!=AuthorityState::Authorized||reader.manifest().manifest.namespace!=namespace||
@@ -213,9 +228,13 @@ impl NativeSession{
     use super::*;
     #[test]fn mask_digest_and_exact_binary_extent_cannot_be_substituted(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:1_000_000,memory_bytes:8<<20,..Default::default()},&cancel);
-        let values=json!([true,false,false,true]);let digest=operative::digest("research-original-subject-mask",&values).unwrap();
-        let region=json!({"maskDigest":digest});let mut mask=json!({"frame":"E08-perception-grid","shape":[2,2],"values":values,"digest":digest});
+        let values=json!([true,false,false,true]);
+        let mut mask=json!({"schema":"asterion.grounded-review-mask/2","frame":"E08-perception-grid","shape":[2,2],"values":values});
+        let digest=review_mask_digest(&mask).unwrap();mask["digest"]=json!(digest);
+        let region=json!({"maskDigest":digest});
         assert!(validate_review_mask(&mask,&region,&mut b).is_ok());
+        let mut reshaped=mask.clone();reshaped["shape"]=json!([1,4]);
+        assert!(validate_review_mask(&reshaped,&region,&mut b).is_err());
         mask["values"][0]=json!(false);assert!(validate_review_mask(&mask,&region,&mut b).is_err());
     }
 }
