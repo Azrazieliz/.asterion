@@ -92,6 +92,28 @@ fn review_region(s:&Value,candidate:&str,root:&Value,region:&Value,digest:&Value
     matched.ok_or_else(||"E_EVIDENCE: actual grounded review region absent".into())
 }
 impl NativeSession{
+    pub(super) fn research_portrait_calibration_cases(&self,c:&Value,s:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if c["portraitCalibrationCapture"]["enabled"]!=true{return Err("E_PERMISSION: separately approved calibration-evidence transfer is required".into());}
+        let candidate=label(q,"candidate",512)?;let original=pin(q,"originalSha256")?;
+        let rows=s["portraits"].get(&candidate).and_then(Value::as_array).ok_or("E_EVIDENCE: actual retained portrait frontier")?;
+        let mut cases=Vec::new();let mut seen=BTreeSet::new();
+        for row in rows{
+            b.branch()?;
+            if row["source"]["sha256"]!=original{continue;}
+            if let Some(comparisons)=row["provisionalComparisons"].as_object(){
+                for (id,record) in comparisons{
+                    b.branch()?;
+                    if !seen.insert(id.clone()){return Err("E_AMBIGUOUS: exact comparison identity repeated".into());}
+                    if cases.len()>=4096{return Err("E_RESOURCE: bounded retained calibration case frontier".into());}
+                    let payload=feature_payload(row,record)?;
+                    cases.push(json!({"comparison":id,"sourcePair":payload["sourcePair"],"labelSupplied":false}));
+                }
+            }
+        }
+        let result=json!({"protocol":"asterion.research-portrait-calibration-cases/1","run":s["id"],"sequence":s["sequence"],
+            "candidate":candidate,"originalSha256":original,"cases":cases,"predictionScoresSupplied":false,"canonicalWrite":false});
+        b.output(&result)?;Ok(result)
+    }
     // A score-free transfer request is not a calibration grant. The
     // separately authorized host must still sign actual source-use rights.
     pub(super) fn research_portrait_calibration_requirements(&self,c:&Value,s:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
