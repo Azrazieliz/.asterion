@@ -157,6 +157,15 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         let topology=rows(part,"topologyVertices")?;
         if topology.len()!=count{return Err("E_INTEGRITY: complete native topology identity".into());}
         let original=[topology[start].as_u64().ok_or("E_TYPE: topological vertex ID")?,topology[end].as_u64().ok_or("E_TYPE: topological vertex ID")?];
+        if let Some(features)=part.get("surfaceFeatures"){
+            for feature in features.as_array().ok_or("E_TYPE: current retained native surface features")?{
+                b.charge(8,c)?;
+                let edge=rows(feature,"vertices")?;
+                if edge.len()!=2{return Err("E_TYPE: actual retained feature edge endpoints".into());}
+                let pair=[edge[0].as_u64().ok_or("E_TYPE: exact retained feature endpoint")?,edge[1].as_u64().ok_or("E_TYPE: exact retained feature endpoint")?];
+                if pair==original||pair==[original[1],original[0]]{return Err("E_SCOPE: cannot replace a current protected topology edge".into());}
+            }
+        }
         let faces=rows(part,"triangles")?;
         let face_labels=rows(part,"faceLabels")?;
         let all_lineage=rows(part,"sourceFaces")?;

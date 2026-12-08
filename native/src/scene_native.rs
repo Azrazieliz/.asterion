@@ -61,6 +61,29 @@ impl<'a> Textures<'a>{
             check(c)?;self.charge((pixels as u64).checked_mul(256).ok_or("E_LIMIT: texture decode work")?)?;
             let image=reader.decode()?.into_rgba8();check(c)?;if image.dimensions()!=(w,h){return Err("E_INTEGRITY: native texture decoded extent".into());}
             (w,h,image.into_raw(),json!({"resource":resource,"sourceImage":source["index"],"sha256":verified,"width":w,"height":h}))
+        }else if let Some(shape)=source["shape"].as_array().filter(|v|v.len()==3){
+            let height=u32::try_from(shape[0].as_u64().ok_or("E_SHAPE: native material texture height")?)?;
+            let width=u32::try_from(shape[1].as_u64().ok_or("E_SHAPE: native material texture width")?)?;
+            let channels=usize::try_from(shape[2].as_u64().filter(|n|matches!(*n,1|3|4)).ok_or("E_SHAPE: native material texture channels")?)?;
+            let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=self.budget.texture_pixels.saturating_sub(self.pixels))
+                .ok_or("E_LIMIT: native material texture pixels")?;
+            let extent=count.checked_mul(channels).ok_or("E_LIMIT: native material texture extent")?;
+            let input=source["values"].as_array().filter(|v|v.len()==extent).ok_or("E_SHAPE: complete HWC texture samples")?;
+            if count.checked_mul(8).is_none_or(|n|n>allowance){return Err("E_LIMIT: native HWC texture allocation".into());}
+            let mut rgba=Vec::with_capacity(count*4);
+            for (i,pixel) in input.chunks_exact(channels).enumerate(){
+                if i%4096==0{check(c)?;}
+                let mut color=[255u8;4];
+                for (j,value) in pixel.iter().enumerate(){
+                    let sample=value.as_f64().filter(|n|n.is_finite()&&(0. ..=255.).contains(n)&&n.fract()==0.)
+                        .ok_or("E_TYPE: exact native HWC texture byte channel")? as u8;
+                    color[j]=sample;
+                }
+                if channels==1{color[1]=color[0];color[2]=color[0];}
+                rgba.extend_from_slice(&color);
+            }
+            self.charge((count as u64).checked_mul(64).ok_or("E_LIMIT: native HWC texture work")?)?;
+            (width,height,rgba,json!({"nativePixels":key,"width":width,"height":height}))
         }else{
             let rows=source.get("rgba").unwrap_or(source).as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: native texture RGBA rows")?;
             let height=u32::try_from(rows.len())?;let width=u32::try_from(rows[0].as_array().ok_or("E_SHAPE: native texture row")?.len())?;
@@ -138,8 +161,10 @@ impl<'a> Textures<'a>{
         for extension in original["extensions"].as_object().into_iter().flat_map(|v|v.keys()){
             if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
             if !original["extensions"][extension].is_object(){return Err("E_TYPE: original material extension object".into());}}
-        let pbr=&original["pbrMetallicRoughness"];let normalized=json!({"baseColor":pbr.get("baseColorFactor").cloned().unwrap_or(json!([1,1,1,1])),
-            "metallic":pbr.get("metallicFactor").cloned().unwrap_or(json!(1)),"roughness":pbr.get("roughnessFactor").cloned().unwrap_or(json!(1)),
+        let pbr=&original["pbrMetallicRoughness"];let normalized=json!({
+            "baseColor":value.get("base_color").or_else(||pbr.get("baseColorFactor")).cloned().unwrap_or(json!([1,1,1,1])),
+            "metallic":value.get("metallic").or_else(||pbr.get("metallicFactor")).cloned().unwrap_or(json!(1)),
+            "roughness":value.get("roughness").or_else(||pbr.get("roughnessFactor")).cloned().unwrap_or(json!(1)),
             "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
@@ -147,7 +172,9 @@ impl<'a> Textures<'a>{
         let strength=optional_number(&original["extensions"]["KHR_materials_emissive_strength"],"emissiveStrength",1.)?;
         if !strength.is_finite()||strength<0.{return Err("E_RANGE: original emissive strength".into());}
         for channel in &mut material.emissive{let scaled=f64::from(*channel)*strength;if scaled>f32::MAX as f64{return Err("E_RANGE: material radiance representation".into());}*channel=scaled as f32;}
-        material.base_texture=pbr.get("baseColorTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
+        material.base_texture=if let Some(texture)=value.get("texture_rgba"){
+            Some(self.texture(texture,geometry_bytes,c)?)
+        }else{pbr.get("baseColorTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?};
         material.metal_texture=pbr.get("metallicRoughnessTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
         material.emissive_texture=original.get("emissiveTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
         material.normal_texture=original.get("normalTexture").map(|v|->Result<_>{let scale=optional_number(v,"scale",1.)?;

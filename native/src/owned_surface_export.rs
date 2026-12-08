@@ -10,6 +10,100 @@ fn equal_numbers(actual:&Value,expected:&Value,tolerance:f64,b:&mut Budget,c:&At
         for(a,z)in actual.iter().zip(expected){equal_numbers(a,z,tolerance,b,c)?;}
     }else if (number(actual)?-number(expected)?).abs()>tolerance{return Err("E_EXPORT: actual decoded numeric value exceeds its declared conversion error".into());}Ok(())
 }
+fn compare_texture_bytes(texture:&Value,image:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let state=b.live_bytes;
+    let result=(||->Result<()>{
+        // This is the HWC byte contract the owned GLB encoder admits. The
+        // independent decoder compares actual PNG pixels, not codec metadata.
+        let shape=texture["shape"].as_array().filter(|v|v.len()==3).ok_or("E_EXPORT: exact native HWC texture shape")?;
+        let (height,width,channels)=(count(&shape[0])?,count(&shape[1])?,count(&shape[2])?);
+        if !matches!(channels,1|3|4)||width==0||height==0{
+            return Err("E_EXPORT: supported native material byte texture layout".into());
+        }
+        let count=width.checked_mul(height).ok_or("E_LIMIT: decoded material texture extent")?;
+        let expected=texture["values"].as_array().filter(|v|Some(v.len())==count.checked_mul(channels))
+            .ok_or("E_EXPORT: complete native texture bytes")?;
+        let known=texture.as_object().ok_or("E_TYPE: explicit material texture")?;
+        if known.keys().any(|key|!matches!(key.as_str(),"shape"|"values"|"dtype")){
+            return Err("E_EXPORT: native texture sampling metadata needs an exact conventional lowering".into());
+        }
+        if image["state"]!="materialized"||image["mime"]!="image/png"{return Err("E_EXPORT: native texture is not embedded as actual lossless pixels".into());}
+        let encoded=array(&image["bytes"]["nativeBytes"])?;
+        b.reserve(bytes(encoded.len(),1)?)?;b.charge(u64::try_from(encoded.len())?,c)?;
+        let mut raw=Vec::new();raw.try_reserve_exact(encoded.len())?;
+        for value in encoded{raw.push(u8::try_from(value.as_u64().ok_or("E_TYPE: decoded material texture byte")?)?);}
+        let rgba=crate::owned_video::decode_image(&raw,image::ImageFormat::Png,count,count,
+            Some((u32::try_from(width)?,u32::try_from(height)?)),b,c)?;
+        for (original,actual) in expected.chunks_exact(channels).zip(rgba.as_raw().chunks_exact(4)){
+            b.charge(4,c)?;
+            let mut native=[255u8;4];
+            for (index,value) in original.iter().enumerate(){
+                let n=number(value)?;if !(0. ..=255.).contains(&n)||n.fract()!=0.{return Err("E_TYPE: exact native material pixel byte".into());}
+                native[index]=n as u8;
+            }
+            if channels==1{native[1]=native[0];native[2]=native[0];}
+            if native.as_slice()!=actual{return Err("E_EXPORT: decoded material texels differ from actual native authority".into());}
+        }
+        Ok(())
+    })();
+    b.live_bytes=state;result
+}
+
+fn verify_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let materials=array(&expected["materials"])?;let actual=array(&decoded["document"]["materials"])?;
+    if materials.len()!=actual.len(){return Err("E_EXPORT: complete native material catalog changed".into());}
+    let present=|v:&Value|if v.is_array(){v.as_array().map_or(0,Vec::len)}else{0};
+    let old_textures=&expected["sourceGltf"]["document"]["textures"];
+    let old_images=&expected["sourceGltf"]["images"];
+    let document=&decoded["document"];let textures=array(&document["textures"])?;let images=array(&decoded["images"])?;
+    let inherited_textures=present(old_textures);let inherited_images=present(old_images);
+    let additional=materials.iter().filter(|v|v.get("texture_rgba").is_some()).count();
+    if textures.len()!=inherited_textures.checked_add(additional).ok_or("E_LIMIT: material texture catalog")?||
+        images.len()!=inherited_images.checked_add(additional).ok_or("E_LIMIT: material image catalog")?{
+        return Err("E_EXPORT: dropped or unexpected material image dependencies".into());
+    }
+    for (index,texture) in old_textures.as_array().into_iter().flatten().enumerate(){
+        let size=crate::native_program::value_bytes(texture,b.max_bytes,0)?;
+        b.charge(size,c)?;
+        if textures[index]!=*texture{return Err("E_EXPORT: inherited texture source or sampler binding changed".into());}
+    }
+    for (index,image) in old_images.as_array().into_iter().flatten().enumerate(){
+        b.charge(256,c)?;
+        let got=&images[index];
+        if got["index"].as_u64()!=Some(u64::try_from(index)?)||got["state"]!="materialized"||
+            got["sha256"]!=image["sha256"]||got["mime"]!=image["mime"]{
+            return Err("E_EXPORT: embedded original material bytes or MIME changed".into());
+        }
+    }
+    for key in ["samplers","extensionsUsed","extensionsRequired"]{
+        let expected=&expected["sourceGltf"]["document"][key];
+        let size=crate::native_program::value_bytes(expected,b.max_bytes,0)?;
+        b.charge(size,c)?;
+        if &document[key]!=expected{return Err("E_EXPORT: original texture sampler or appearance extension was changed".into());}
+    }
+    let mut next=0usize;
+    for (original,got) in materials.iter().zip(actual){
+        let size=crate::native_program::value_bytes(&original["gltf"],b.max_bytes,0)?;
+        let transient=size.checked_add(4096).ok_or("E_LIMIT: material comparison workspace")?;
+        b.reserve(transient)?;b.charge(size.checked_add(64).ok_or("E_LIMIT: material observation work")?,c)?;
+        let mut wanted=original.get("gltf").filter(|v|v.is_object()).cloned()
+            .unwrap_or_else(||json!({"name":original["id"],"pbrMetallicRoughness":{}}));
+        for (native,ordinary) in [("base_color","baseColorFactor"),("metallic","metallicFactor"),("roughness","roughnessFactor")]{
+            if let Some(value)=original.get(native){wanted["pbrMetallicRoughness"][ordinary]=value.clone();}
+        }
+        if let Some(native)=original.get("texture_rgba"){
+            let (texture,image)=(inherited_textures+next,inherited_images+next);next+=1;
+            wanted["pbrMetallicRoughness"]["baseColorTexture"]=json!({"index":texture});
+            if textures[texture]!=json!({"source":image}){return Err("E_EXPORT: actual native diffuse texture binding changed".into());}
+            compare_texture_bytes(native,&images[image],b,c)?;
+        }
+        if &wanted!=got{return Err("E_EXPORT: actual material factors, channels or retained property record changed".into());}
+        drop(wanted);b.release(transient);
+    }
+    Ok(json!({"materialCount":materials.len(),"originalImageByteDigests":inherited_images,"nativeTexturesDecodedAndCompared":additional,
+        "scope":"material factors, embedded source dependencies and native diffuse pixels; no scene lighting or perceptual equivalence claim"}))
+}
+
 fn skin(decoded:&Value,count_:usize,joints:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<usize>>,Vec<Vec<f64>>)> {
     let a=decoded["jointSets"].as_object().ok_or("E_TYPE: actual decoded joint sets")?;let z=decoded["weightSets"].as_object().ok_or("E_TYPE: actual decoded weight sets")?;
     if a.keys().collect::<Vec<_>>()!=z.keys().collect::<Vec<_>>(){return Err("E_EXPORT: joint and weight sets differ".into());}
@@ -204,13 +298,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
         }
         if decoded.pointer("/document/extras/asterionSurfaceCorrespondence")!=expected.pointer("/extras/asterionSurfaceCorrespondence"){
             return Err("E_EXPORT: actual native seam/source correspondences did not survive the conventional container".into());}
-        let materials=array(&expected["materials"])?;let actual_materials=array(&decoded["document"]["materials"])?;
-        if materials.len()!=actual_materials.len(){return Err("E_EXPORT: complete native material catalog changed".into());}
-        for(material,actual)in materials.iter().zip(actual_materials){
-            equal_numbers(&actual["pbrMetallicRoughness"]["baseColorFactor"],&material["base_color"],0.,b,c)?;
-            equal_numbers(&actual["pbrMetallicRoughness"]["metallicFactor"],&material["metallic"],0.,b,c)?;
-            equal_numbers(&actual["pbrMetallicRoughness"]["roughnessFactor"],&material["roughness"],0.,b,c)?;
-        }
+        let material_observation=verify_materials(expected,decoded,b,c)?;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
         let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
@@ -285,7 +373,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
         }
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
-        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,"explicitGeometryReopened":true,
+        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,"explicitGeometryReopened":true,"materialObservation":material_observation,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
 }
@@ -324,6 +412,26 @@ mod wp04_scene_source_tests{
         reopened["parts"][0]["material"]=json!(1);
         let parts=array(&reopened["parts"]).unwrap().iter().collect::<Vec<_>>();
         assert!(material_partition(component,&parts,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn native_diffuse_texels_and_surface_factors_are_observed_from_actual_glb_bytes(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let mut asset=json!({"components":[{
+            "id":"surface","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+            "uv":[[0.,0.],[1.,0.],[0.,1.]],"material":0}],"joints":[],
+            "materials":[{"id":"cloth","base_color":[0.4,0.5,0.6,1.],"metallic":0.,"roughness":0.7,
+                "texture_rgba":{"shape":[1,2,4],"values":[200,40,30,255,1,3,200,125]}}]});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":asset}),&mut b,&c).unwrap();
+        let mut reopened=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        let proof=verify_materials(&asset,&reopened,&mut b,&c).unwrap();
+        assert_eq!(proof["nativeTexturesDecodedAndCompared"],1);
+        asset["materials"][0]["texture_rgba"]["values"][5]=json!(2);
+        assert!(verify_materials(&asset,&reopened,&mut b,&c).is_err());
+        asset["materials"][0]["texture_rgba"]["values"][5]=json!(3);
+        reopened["document"]["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"]=json!(0.9);
+        assert!(verify_materials(&asset,&reopened,&mut b,&c).is_err());
     }
 
     #[test]

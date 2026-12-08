@@ -733,6 +733,16 @@ continuation. No other branch is merged or changed.
   physical editing and continuous load/truncation proof remain distinct.
   See `asterion/owned/artwork_motion_dynamics.py`; future witness not run.
 
+- E03 now observes actual reopened material property records, source
+  texture/sampler bindings and embedded original image digests. Native byte
+  textures decode from the actual conventional PNG and compare every RGBA
+  channel to their HWC authority. The native renderer honors the same HWC
+  data and E03 factor overrides while preserving original GLTF provenance.
+  Retriangulation also guards features explicitly retained in current
+  topology IDs. This is format/material binding, not a perceptual lighting
+  equivalence claim. See `native/src/owned_surface_export.rs` and
+  `native/src/scene_native.rs`; fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
