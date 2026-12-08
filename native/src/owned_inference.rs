@@ -62,6 +62,17 @@ impl Budget {
 /// descriptor digest, pinned owner/revision, shape and dtype before returning.
 pub trait ParameterSource {
     fn load(&self, name: &str, descriptor: &Value, budget: &mut Budget, cancelled: &AtomicBool) -> Result<Tensor>;
+    /// Native owners override this with authenticated bounded chunk access.
+    /// The reference-only default must admit the actual whole tensor.
+    fn visit_f32(&self,name:&str,descriptor:&Value,consume:&mut dyn FnMut(&[f32],&mut Budget,&AtomicBool)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.with_live_scope(|b|{
+            let shape=integers(&descriptor["shape"])?;
+            b.reserve((extent(&shape)?as u64).checked_mul(4).ok_or("E_LIMIT: resident parameter visit")?)?;
+            let t=self.load(name,descriptor,b,c)?;
+            if t.shape!=shape{return Err("E_INTEGRITY: parameter visitor shape".into());}
+            for block in t.values.chunks(16384){b.charge(1,c)?;consume(block,b,c)?;}Ok(())
+        })
+    }
 }
 
 pub(crate) fn integer(v: &Value, key: &str) -> Result<usize> { Ok(usize::try_from(v[key].as_u64().ok_or_else(|| format!("E_MODEL: {key}"))?)?) }

@@ -21,6 +21,8 @@ pub trait AdjointWorkspace {
     fn finish(self:Box<Self>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>;
 }
 pub trait CheckpointStorage{
+    fn import_parameter(&self,source:&dyn ParameterSource,name:&str,descriptor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn read_numeric_span(&self,record:&Value,index:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
     fn read_f32_range(&self,record:&Value,start:usize,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>;
     fn read_f64_range(&self,record:&Value,start:usize,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
     fn write_f32_blocks(&self,shape:&[usize],fill:&mut dyn FnMut(usize,usize,&mut Budget,&AtomicBool)->Result<Vec<f32>>,b:&mut Budget,c:&AtomicBool)->Result<Value>;

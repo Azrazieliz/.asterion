@@ -82,8 +82,7 @@ impl<'a> Parameters<'a>{
                 }
                 let tensor=b.with_live_scope(|b|{
                     if d["chunks"].is_array(){
-                        b.reserve(bytes(n,4)?.checked_add(2048).ok_or("E_LIMIT: inherited parameter")?)?;
-                        let t=source.load(name,d,b,c)?;if t.shape!=shape{return Err("E_INTEGRITY: acquired parameter topology".into());}store.save_f32(&t,b,c)
+                        store.import_parameter(source,name,d,b,c)
                     }else{
                         let init=Initializer::new(name,d,seed,b,c)?;
                         store.generate_f32(&shape,init.work(),&mut |i|init.value(i),b,c)

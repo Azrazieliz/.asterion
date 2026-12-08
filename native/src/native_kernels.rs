@@ -61,54 +61,63 @@ fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
 }
 struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:Cell<u64>,reads:Option<std::sync::Arc<operative::ReadMeter>>}
 impl ParameterSource for NativeParameters<'_>{
-    fn load(&self,_name:&str,descriptor:&Value,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<Tensor>{
+    fn load(&self,name:&str,descriptor:&Value,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<Tensor>{
+        let dimensions=shape(&descriptor["shape"])?;let extent=owned_inference::extent(&dimensions)?;
+        let bytes=extent.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
+        if bytes as u64>budget.max_bytes{return Err("E_RESOURCE_EXHAUSTED: parameter allocation".into());}
+        let mut values=Vec::new();values.try_reserve_exact(extent)?;
+        self.visit_f32(name,descriptor,&mut |part,_,_|{values.extend_from_slice(part);Ok(())},budget,cancelled)?;
+        Tensor::new(dimensions,values)
+    }
+    fn visit_f32(&self,_name:&str,descriptor:&Value,consume:&mut dyn FnMut(&[f32],&mut owned_inference::Budget,&AtomicBool)->Result<()>,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<()>{
         if cancelled.load(Ordering::Acquire){return Err("E_CANCELLED: parameter materialization".into());}
         if !matches!(descriptor["dtype"].as_str(),Some("float32"|"f32"|"<f4"|"f32le")){return Err("E_TYPE: parameter dtype".into());}
         let dimensions=shape(&descriptor["shape"])?;
-        let extent=dimensions.iter().try_fold(1usize,|a,n|a.checked_mul(*n).ok_or("E_LIMIT: parameter extent"))?;
-        let bytes=extent.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
-        if bytes as u64>budget.max_bytes||descriptor["bytes"].as_u64()!=Some(bytes as u64){return Err("E_RESOURCE_EXHAUSTED: parameter allocation".into());}
-        let mut values=Vec::with_capacity(extent);let mut hash=Sha256::new();let mut carry=[0u8;4];let mut carry_len=0usize;let mut total=0usize;
-        for reference in descriptor["chunks"].as_array().ok_or("E_INCOMPLETE: actual native parameter chunks")?{
-            if cancelled.load(Ordering::Acquire){return Err("E_CANCELLED: parameter read".into());}
-            let actual=self.source.reader.reference(Digest::from_str(operative::field(reference,"chunk")?)?)?;
-            if actual.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(actual.kind.0))||reference["bytes"].as_u64()!=Some(actual.raw_bytes){
-                return Err("E_INTEGRITY: parameter descriptor differs from actual bounded native chunk".into());
+        let bytes=owned_inference::extent(&dimensions)?.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
+        if dimensions.len()>16||dimensions.contains(&0)||descriptor["bytes"].as_u64()!=Some(bytes as u64){return Err("E_INTEGRITY: parameter descriptor extent".into());}
+        budget.with_live_scope(|budget|{
+            budget.reserve(128<<10)?;let mut block=Vec::with_capacity(16384);
+            let mut hash=Sha256::new();let mut carry=[0u8;4];let mut carry_len=0usize;let mut total=0usize;
+            for reference in descriptor["chunks"].as_array().ok_or("E_INCOMPLETE: actual native parameter chunks")?{
+                budget.charge(1,cancelled)?;
+                let actual=self.source.reader.reference(Digest::from_str(operative::field(reference,"chunk")?)?)?;
+                if actual.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(actual.kind.0))||reference["bytes"].as_u64()!=Some(actual.raw_bytes){
+                    return Err("E_INTEGRITY: parameter descriptor differs from actual bounded native chunk".into());
+                }
+                // The neutral reader authenticates every chunk and accounts
+                // decoder work; no whole parameter allocation is needed.
+                let scratch=actual.raw_bytes.checked_add(4).ok_or("E_LIMIT: parameter scratch")?;
+                let peak=budget.live_bytes.checked_add(scratch).filter(|n|*n<=budget.max_bytes).ok_or("E_RESOURCE_EXHAUSTED: parameter decode scratch")?;
+                let decode_memory=budget.max_bytes.saturating_sub(budget.live_bytes).saturating_sub(4);
+                let chunk={
+                    let charged=RefCell::new(&mut *budget);
+                    let debit=|work:u64,read:u64|->Result<()>{
+                        let mut budget=charged.borrow_mut();
+                        let next_work=budget.work.checked_add(work).filter(|n|*n<=budget.max_work).ok_or("E_RESOURCE_EXHAUSTED: parameter read work")?;
+                        let next_read=self.read_bytes.get().checked_add(read).filter(|n|*n<=self.read_limit.get()).ok_or("E_RESOURCE_EXHAUSTED: parameter read grant")?;
+                        if let Some(reads)=&self.reads{reads.reserve(read)?;}
+                        budget.work=next_work;self.read_bytes.set(next_read);Ok(())
+                    };
+                    self.source.reader.get_metered(actual.digest,decode_memory,cancelled,&debit)?
+                };
+                budget.peak_bytes=budget.peak_bytes.max(peak);
+                if chunk.kind!=ChunkKind::NATIVE||chunk.bytes.len()as u64!=actual.raw_bytes{return Err("E_INTEGRITY: parameter native reference".into());}
+                total=total.checked_add(chunk.bytes.len()).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: parameter overrun")?;
+                budget.with_live_scope(|budget|{
+                    budget.reserve(scratch)?;budget.charge(chunk.bytes.len()as u64,cancelled)?;hash.update(&chunk.bytes);
+                    for octet in &chunk.bytes{
+                        carry[carry_len]=*octet;carry_len+=1;
+                        if carry_len==4{
+                            let v=f32::from_le_bytes(carry);if !v.is_finite(){return Err("E_NUMERIC: parameter finite representation".into());}
+                            block.push(v);carry_len=0;
+                            if block.len()==16384{budget.charge(1,cancelled)?;consume(&block,budget,cancelled)?;block.clear();}
+                        }
+                    }Ok(())
+                })?;
             }
-            // The reader debits physical read attempts and its codec/digest
-            // tariff before their respective work, including failed reads.
-            let scratch=actual.raw_bytes.checked_add(4).ok_or("E_LIMIT: parameter scratch")?;
-            let peak=budget.live_bytes.checked_add(scratch).filter(|n|*n<=budget.max_bytes).ok_or("E_RESOURCE_EXHAUSTED: parameter decode scratch")?;
-            let decode_memory=budget.max_bytes.saturating_sub(budget.live_bytes).saturating_sub(4);
-            let charged=RefCell::new(&mut *budget);
-            let debit=|work:u64,read:u64|->Result<()>{
-                let mut budget=charged.borrow_mut();
-                let next_work=budget.work.checked_add(work).filter(|n|*n<=budget.max_work).ok_or("E_RESOURCE_EXHAUSTED: parameter read work")?;
-                let next_read=self.read_bytes.get().checked_add(read).filter(|n|*n<=self.read_limit.get()).ok_or("E_RESOURCE_EXHAUSTED: parameter read grant")?;
-                if let Some(reads)=&self.reads{reads.reserve(read)?;}
-                budget.work=next_work;self.read_bytes.set(next_read);Ok(())
-            };
-            let chunk=self.source.reader.get_metered(actual.digest,decode_memory,cancelled,&debit)?;
-            budget.peak_bytes=budget.peak_bytes.max(peak);
-            if chunk.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(chunk.kind.0))||reference["bytes"].as_u64()!=Some(chunk.bytes.len() as u64){return Err("E_INTEGRITY: parameter native reference".into());}
-            total=total.checked_add(chunk.bytes.len()).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: parameter overrun")?;
-            budget.charge(chunk.bytes.len() as u64,cancelled)?;
-            hash.update(&chunk.bytes);
-            let mut input=chunk.bytes.as_slice();
-            if carry_len>0{
-                let take=(4-carry_len).min(input.len());
-                carry[carry_len..carry_len+take].copy_from_slice(&input[..take]);carry_len+=take;
-                if carry_len<4{continue;}
-                values.push(f32::from_le_bytes(carry));input=&input[take..];
-            }
-            let mut groups=input.chunks_exact(4);
-            for value in &mut groups{values.push(f32::from_le_bytes(value.try_into()?));}
-            let tail=groups.remainder();carry[..tail.len()].copy_from_slice(tail);carry_len=tail.len();
-        }
-        if carry_len!=0||total!=bytes||format!("{:x}",hash.finalize())!=operative::field(descriptor,"sha256")?{
-            return Err("E_INTEGRITY: parameter extent/hash".into());
-        }
-        Tensor::new(dimensions,values)
+            if carry_len!=0||total!=bytes||format!("{:x}",hash.finalize())!=operative::field(descriptor,"sha256")?{return Err("E_INTEGRITY: parameter extent/hash".into());}
+            if !block.is_empty(){consume(&block,budget,cancelled)?;}Ok(())
+        })
     }
 }
 pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>,acquisition_authorized:bool,

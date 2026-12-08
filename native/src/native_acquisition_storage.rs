@@ -2,7 +2,7 @@
 //! This is an attenuated acquisition capability, not a second model repository.
 //! A file sees content references; only the host knows the authorized directory.
 use super::*;
-use crate::owned_inference::{Budget as NumericBudget,Tensor,extent,integers};
+use crate::owned_inference::{Budget as NumericBudget,Tensor,ParameterSource,extent,integers};
 use crate::owned_training::{CheckpointStorage,AdjointWorkspace};
 use std::io::{Seek,SeekFrom,Write};
 use sha2::{Digest as HashDigest,Sha256};
@@ -439,6 +439,37 @@ impl AdjointWorkspace for PrivateAdjoints<'_>{
     }
 }
 impl CheckpointStorage for Storage{
+    fn import_parameter(&self,source:&dyn ParameterSource,name:&str,descriptor:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        let shape=integers(&descriptor["shape"])?;
+        let expected=(extent(&shape)?as u64).checked_mul(4).ok_or("E_LIMIT: imported tensor extent")?;
+        b.reserve((1<<20)+(256<<10))?;
+        let mut builder=Builder::new();
+        source.visit_f32(name,descriptor,&mut |part,b,c|{
+            if part.len()>16384{return Err("E_INVARIANT: parameter visitor block exceeds contract".into());}
+            let mut raw=Vec::with_capacity(part.len()*4);
+            for v in part{if !v.is_finite(){return Err("E_NUMERIC: imported finite tensor".into());}raw.extend_from_slice(&v.to_le_bytes());}
+            builder.push(self,&raw,b,c)
+        },b,c)?;
+        let record=builder.finish(self,&shape,"f32le",b,c)?;
+        if record["bytes"].as_u64()!=Some(expected)||record["sha256"]!=descriptor["sha256"]{
+            return Err("E_INTEGRITY: imported parameter differs from owned native bytes".into());
+        }
+        Ok(record)
+    }
+    fn read_numeric_span(&self,record:&Value,index:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<f64>>{
+        let width=match record["dtype"].as_str(){Some("f32le")=>4,Some("f64le")=>8,_=>return Err("E_TYPE: paged numeric dtype".into())};
+        let span=record["nativeSpans"].as_array().and_then(|v|v.get(index)).ok_or("E_INTEGRITY: paged numeric span index")?;
+        let size=size(span)?;
+        if size>1<<20||size%width as u64!=0{return Err("E_INTEGRITY: bounded paged numeric span".into());}
+        let mut result=Vec::new();result.try_reserve_exact((size/width as u64)as usize)?;
+        self.read_span(span,b,c,|raw|{
+            for w in raw.chunks_exact(width){
+                let value=if width==4{f32::from_le_bytes(w.try_into()?)as f64}else{f64::from_le_bytes(w.try_into()?)};
+                if !value.is_finite(){return Err("E_NUMERIC: finite paged scalar".into());}result.push(value);
+            }Ok(())
+        })?;
+        if result.len()as u64!=size/width as u64{return Err("E_INTEGRITY: paged numeric span length".into());}Ok(result)
+    }
     fn read_f32_range(&self,record:&Value,start:usize,count:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<f32>>{
         let raw=self.read_range(record,4,"f32le",start,count,b,c)?;
         raw.chunks_exact(4).map(|w|{let v=f32::from_le_bytes(w.try_into()?);if !v.is_finite(){return Err("E_NUMERIC: finite ranged parameter".into());}Ok(v)}).collect()
