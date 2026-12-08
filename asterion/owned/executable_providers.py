@@ -95,6 +95,7 @@ class ExecutableNativeConstructor:
                     ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]), dependencies=[default_object])
             assembly.data["ownedDefaultTaxonomy"] = {"object": default_object, "revision": default_taxonomy["revision"], "operation": assembly.operation(default_operation)}
         entries, codecs, plans, studies = [], [], [], []
+        calibration_revision_candidates = []
         policy = item.objective["export_policy"]
         maximum_input = item.objective["maximum_input_bytes"]
         capacities = configuration["resource_profiles"]
@@ -489,9 +490,14 @@ class ExecutableNativeConstructor:
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]},
                                 {"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
                             "inputDefaults":physical_tiled_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
-                        from .radiance_inverse_native import inverse_profile,inverse_schema,radiometric_calibration
+                        from .radiance_inverse_native import inverse_profile,inverse_schema,acquired_radiometric_calibration
                         inverse=inverse_profile(physical["inverse"])
-                        calibration=radiometric_calibration(assets["radiometric_calibration"],physical["transport"],actual)
+                        calibration,calibration_promotion=acquired_radiometric_calibration(assets,physical["transport"],actual,item,budget)
+                        if calibration_promotion is not None:
+                            calibration_revision_candidates.append({**calibration_promotion,"resourceProfile":label})
+                            assembly.object("calibration/revision/"+label,"owned:radiometric-calibration-revision",
+                                {**calibration_promotion,"title":"Measured calibration revision candidate","calibration":calibration},
+                                role="executable.evolution",evidence=[calibration_promotion["candidateRoot"],*calibration["evidence"]])
                         provenance=assets["radiometric_inverse_acquisition"]
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_radiometry","Inverse scene/material/camera construction requires its actual owned acquisition evidence")
@@ -1084,6 +1090,8 @@ class ExecutableNativeConstructor:
             "improvements":[],"regressions":[],"boundaries":configuration["declared_boundaries"]},role="executable.evolution")
         assembly.data={"domain":item.derivative,"architecture":spec.record(),"resourceProfiles":capacities,
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
+        if calibration_revision_candidates:
+            assembly.data["radiometricCalibrationRevisionCandidates"]=calibration_revision_candidates
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
         if item.derivative in ("E08","E09"):
