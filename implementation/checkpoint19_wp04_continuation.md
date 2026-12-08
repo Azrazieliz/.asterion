@@ -2383,6 +2383,14 @@ continuation. No other branch is merged or changed.
   evidence stays inspectable; one original geometry is used without
   averaging or drift. Incomplete or ambiguous groups remain alternatives.
 
+- E04's native renderer now evaluates independently authored step or
+  linear spectral radiance keys per fixed-direction light. Exact reduced
+  clip times select every sample, retain the original first value and
+  leave other directional, ambient and exposure controls unchanged.
+  Conventional GLB explicitly abstains rather than flattening the new
+  timed field to its first value. Conventional timed light equivalence
+  still requires separate decoded channels.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

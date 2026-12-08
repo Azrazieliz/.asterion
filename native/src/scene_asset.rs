@@ -1364,6 +1364,7 @@ fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::own
     }
     Ok(())
 }
+#[path="scene_light_timeline.rs"]mod light_timeline;
 pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>)->Result<SceneRaster>{
     check(cancel)?;
@@ -1413,13 +1414,28 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         camera_observation=json!({"state":"exact-authored-clock-camera-transform-sampled","actualEye":eye,"keyCount":count,
             "interpolation":authored["interpolation"],"actualSampledOrientation":basis,"sampledOpticalFieldDegrees":fov,"sourceClockBound":true});
     }
+    let light_keys=light_timeline::count(&settings["lighting"])?;
+    let mut light_observation=Value::Null;
+    let mut light_bytes=0usize;
+    let light_work=u64::try_from(light_keys)?.checked_mul(128).ok_or("E_LIMIT: native timed light sampling work")?;
+    if light_keys>0{
+        let prior=camera_work.checked_add(light_work).ok_or("E_LIMIT: concurrent native camera and light sampling work")?;
+        light_bytes=view.lighting.directional.len().checked_mul(1024).ok_or("E_LIMIT: retained light observation memory")?;
+        if view.animation!=Some(0)||view.loop_animation{return Err("E_SCOPE: timed lights need actual nonlooping explicit clip playback".into());}
+        if prior>budget.fragment_work||light_bytes>budget.decoded_bytes{return Err("E_RESOURCE_EXHAUSTED: timed light observation".into());}
+        *observed=prior;
+        light_observation=light_timeline::sample(&settings["lighting"],&native["timeline"],&settings["cameraSourceTime"],
+            view.time,&mut view.lighting.directional,cancel)?;
+    }
     if collision.is_some()&&(view.animation!=Some(0)||view.loop_animation||!native["timeline"]["coordinatePath"].is_object()){
         return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());
     }
     let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768))
-        .and_then(|n|n.checked_add(camera_work)).ok_or("E_LIMIT: independent scene work extent")?;
+        .and_then(|n|n.checked_add(camera_work)).and_then(|n|n.checked_add(light_work))
+        .ok_or("E_LIMIT: independent scene work extent")?;
     let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
     let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;
+    bounded.decoded_bytes=bounded.decoded_bytes.checked_sub(light_bytes).ok_or("E_RESOURCE_EXHAUSTED: simultaneous light observation and scene storage")?;
     // Keep observer scratch outside the renderer's admitted decoded memory:
     // the posed asset and raster remain live during the comparison.
     let observe_material=!native["timeline"]["materialChannels"].is_null()&&view.animation.is_some();
@@ -1468,7 +1484,7 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let work=*observed;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
-    let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"faces":faces,
+    let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"timedDirectLightingObservation":light_observation,"faces":faces,
         "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});

@@ -42,6 +42,9 @@ fn read_plan(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Light>>{
     let mut result=Vec::new();result.try_reserve_exact(rows.len())?;
     for entry in rows{
         b.charge(96,c)?;
+        if entry.get("radianceTrack").is_some(){
+            return Err(super::mechanical_glb::Unavailable("owned timed direct radiance needs an independently reopened conventional light channel").into());
+        }
         let direction=normalize(tuple::<3>(&entry["direction"])?.map(|v|f64::from(v as f32)))?;
         let radiance=tuple::<3>(&entry["radiance"])?.map(|v|f64::from(v as f32));
         if radiance.iter().any(|v|!v.is_finite()||*v<0.||*v>1e6){return Err("E_TYPE: physical bounded native directional radiance".into());}

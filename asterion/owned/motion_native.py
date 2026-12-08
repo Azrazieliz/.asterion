@@ -67,6 +67,10 @@ def mechanical_schema(limits):
         "lighting":object_schema({"ambient":vector(3),"directional":arr(object_schema({"direction":vector(3),"radiance":vector(3)}),limits["lights"]),
             "exposure":positive,"toneMap":{"enum":["linear","aces"]}}),
         "background":arr({"type":"integer","minimum":0,"maximum":255,"maxDigits":3},4,4)})
+    light_properties=view["properties"]["lighting"]["properties"]["directional"]["items"]["properties"]
+    light_properties["radianceTrack"]=object_schema({
+        "schema":{"const":"asterion.native-directional-radiance-track/1"},"times":arr(time,4096,2),
+        "radiances":arr(vector(3),4096,2),"interpolation":{"enum":["step","linear"]}})
     camera_path_fields={"times":arr(time,4096,2),"positions":arr(vector(3),4096,2),"interpolation":{"enum":["linear","step"]}}
     view["properties"]["cameraDolly"]={"oneOf":[
         object_schema({**camera_path_fields,**path,**optics})
