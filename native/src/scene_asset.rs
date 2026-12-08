@@ -642,7 +642,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum NativeMode{Surface,Topology,Uv,CrossSection}
 #[derive(Clone,Debug)]
-pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>}
+pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>,sampled_right:Option<[f32;3]>}
 fn vector3(value:&Value)->Result<V3>{let array=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: camera/light vector extent")?;
     let mut out=[0.;3];for(k,v)in array.iter().enumerate(){out[k]=v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite camera/light vector")?as f32;}Ok(out)}
 impl NativeCamera{
@@ -651,16 +651,26 @@ impl NativeCamera{
         let orthographic_height=match projection{"perspective"=>None,"orthographic"=>Some(scalar("height")?),_=>return Err("E_CAPABILITY: camera projection".into())};
         let out=Self{position:vector3(&v["position"])?,target:vector3(&v["target"])?,up:vector3(&v["up"])?,
             vertical_fov_degrees:if orthographic_height.is_none(){scalar("verticalFovDegrees")?}else{45.},near:scalar("near")?,far:scalar("far")?,orthographic_height,
-            fixed_look_direction:v.get("fixedLookDirection").filter(|v|!v.is_null()).map(vector3).transpose()?};
+            fixed_look_direction:v.get("fixedLookDirection").filter(|v|!v.is_null()).map(vector3).transpose()?,
+            sampled_right:v.get("sampledCameraRight").filter(|v|!v.is_null()).map(vector3).transpose()?};
         if out.near<=0.||out.far<=out.near||out.orthographic_height.is_some_and(|h|h<=0.)||!(0.01..179.).contains(&out.vertical_fov_degrees){return Err("E_RANGE: explicit camera frustum".into());}
         let direction=out.fixed_look_direction.unwrap_or_else(||sub(out.target,out.position));let basis=cross(direction,out.up);
-        if direction.iter().chain(basis.iter()).any(|n|!n.is_finite())||dot(direction,direction)<=1e-20||dot(basis,basis)<=1e-20{return Err("E_RANGE: degenerate camera direction/up".into());}Ok(out)
+        if direction.iter().chain(basis.iter()).any(|n|!n.is_finite())||dot(direction,direction)<=1e-20||dot(basis,basis)<=1e-20{return Err("E_RANGE: degenerate camera direction/up".into());}
+        if let Some(right)=out.sampled_right{
+            if out.fixed_look_direction.is_none()||[right,out.up,direction].into_iter().any(|a|(dot(a,a)-1.).abs()>4e-6)
+                ||[dot(right,out.up),dot(right,direction),dot(out.up,direction)].into_iter().any(|x|x.abs()>4e-6)
+                ||dot(cross(direction,out.up),right)<1.-4e-6{
+                return Err("E_BINDING: independently replayable sampled camera requires an orthonormal right-handed basis".into());
+            }
+        }
+        Ok(out)
     }
     fn value(&self)->Value{
         let mut out=json!({"position":self.position,"target":self.target,"up":self.up,"near":self.near,"far":self.far,
             "projection":if self.orthographic_height.is_some(){"orthographic"}else{"perspective"},"height":self.orthographic_height,
             "verticalFovDegrees":self.vertical_fov_degrees});
         if let Some(direction)=self.fixed_look_direction{out["fixedLookDirection"]=json!(direction);}
+        if let Some(right)=self.sampled_right{out["sampledCameraRight"]=json!(right);}
         out
     }
     fn with_dolly_eye(&mut self,eye:[f32;3]){
@@ -669,9 +679,10 @@ impl NativeCamera{
     }
     fn with_track_sample(&mut self,eye:[f32;3],basis:Option<[[f64;3];3]>){
         self.with_dolly_eye(eye);
-        if let Some([_,up,back])=basis{
+        if let Some([right,up,forward])=basis.map(production_rotating_axes){
+            self.sampled_right=Some(right.map(|axis|axis as f32));
             self.up=up.map(|axis|axis as f32);
-            self.fixed_look_direction=Some(back.map(|axis|(-axis) as f32));
+            self.fixed_look_direction=Some(forward.map(|axis|axis as f32));
         }
     }
 }
@@ -767,7 +778,12 @@ impl Camera{
     }
     fn configured(bounds:[V3;2],width:u32,height:u32,view:&NativeView)->Result<Self>{
         if let Some(camera)=&view.camera{
-            let forward=norm(camera.fixed_look_direction.unwrap_or_else(||sub(camera.target,camera.position)));let right=norm(cross(forward,camera.up));let up=cross(right,forward);
+            let (right,up,forward)=if let Some(right)=camera.sampled_right{
+                (right,camera.up,camera.fixed_look_direction.ok_or("E_BINDING: sampled camera basis lacks forward axis")?)
+            }else{
+                let forward=norm(camera.fixed_look_direction.unwrap_or_else(||sub(camera.target,camera.position)));
+                let right=norm(cross(forward,camera.up));(right,cross(right,forward),forward)
+            };
             let scale=if let Some(height_world)=camera.orthographic_height{height as f32/height_world}else{height as f32*0.5/((camera.vertical_fov_degrees*0.5).to_radians().tan())};
             if !scale.is_finite()||scale<=0.{return Err("E_NUMERIC: camera projection scale".into());}
             return Ok(Self{eye:camera.position,right,up,forward,scale,width,height,near:camera.near,far:camera.far,orthographic:camera.orthographic_height.is_some()});
@@ -806,10 +822,8 @@ impl Camera{
         }Ok(triangles)
     }
 }
-pub(crate) fn production_rotating_axes([_,up,back]:[[f64;3];3])->[[f64;3];3]{
-    let forward=norm(back.map(|x|(-x)as f32));
-    let right=norm(cross(forward,up.map(|x|x as f32)));
-    [right,cross(right,forward),forward].map(|v|v.map(f64::from))
+pub(crate) fn production_rotating_axes([right,up,back]:[[f64;3];3])->[[f64;3];3]{
+    [right,up,back.map(|x|-x)].map(|v|v.map(|x|f64::from(x as f32)))
 }
 pub(crate) fn production_camera_basis(value:&Value)->Result<[[f32;3];3]>{
     let camera=NativeCamera::from_value(value)?;

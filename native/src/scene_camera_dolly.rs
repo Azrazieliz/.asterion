@@ -25,6 +25,18 @@ pub(crate) fn camera_basis(q:[f64;4])->[[f64;3];3]{
         [2.*(x*y-w*z),1.-2.*(x*x+z*z),2.*(y*z+w*x)],
         [2.*(x*z+w*y),2.*(y*z-w*x),1.-2.*(x*x+y*y)]]
 }
+// Only [0, pi/2] is used by the shortest arc. Terms decrease and the
+// omitted first term after twelve recurrences is below 2.4e-23.
+fn short_sine(value:f64)->f64{
+    let square=value*value;let mut term=value;let mut sum=value;
+    for k in 1..=12{term=-(term*square)/f64::from((2*k)*(2*k+1));sum+=term;}
+    sum
+}
+fn aligned(a:[f64;4],mut z:[f64;4])->([f64;4],f64){
+    let mut cosine=a.into_iter().zip(z).map(|(a,z)|a*z).sum::<f64>();
+    if cosine<0.{z=z.map(|v|-v);cosine=-cosine;}
+    (z,cosine.clamp(0.,1.))
+}
 fn compare(a:[u64;2],z:[u64;2])->std::cmp::Ordering{
     (u128::from(a[0])*u128::from(z[1])).cmp(&(u128::from(z[0])*u128::from(a[1])))
 }
@@ -112,17 +124,14 @@ impl Dolly{
             return Ok(Some(camera_basis(q)));
         }
         let z=self.keys[after];
-        let mut p=normalized(z.orientation.ok_or("E_INTEGRITY: actual camera orientation key")?)?;
-        let mut cosine=q.into_iter().zip(p).map(|(a,z)|a*z).sum::<f64>();
-        if cosine<0.{p=p.map(|v|-v);cosine=-cosine;}
+        let (p,cosine)=aligned(q,normalized(z.orientation.ok_or("E_INTEGRITY: actual camera orientation key")?)?);
         let u=((time-a.time)/(z.time-a.time)).clamp(0.,1.);
-        let cosine=cosine.clamp(0.,1.);
         let (one,two)=if cosine>=1.-8.*f64::EPSILON{(1.-u,u)}else{
-            let angle=libm::acos(cosine);let sine=libm::sin(angle);
-            (libm::sin((1.-u)*angle)/sine,libm::sin(u*angle)/sine)
+            let angle=libm::acos(cosine);let sine=short_sine(angle);
+            (short_sine((1.-u)*angle)/sine,short_sine(u*angle)/sine)
         };
         let q: [f64;4]=std::array::from_fn(|i|one*q[i]+two*p[i]);
-        let length=q.iter().fold(0f64,|sum,v|sum.hypot(*v));
+        let length=q.iter().map(|x|x*x).sum::<f64>().sqrt();
         if !length.is_finite()||length==0.{return Err("E_NUMERIC: actual interpolated camera orientation is undefined".into());}
         Ok(Some(camera_basis(q.map(|v|v/length))))
     }
@@ -172,6 +181,73 @@ impl Dolly{
             }
         }
         Ok(std::array::from_fn(|i|Range::interval(low[i],high[i])))
+    }
+    /// Enclose actual projection axes on the same recorded clock. Unlike
+    /// checking only the frame raster, this covers every intermediate phase.
+    pub(crate) fn linear_basis_range(&self,time:crate::owned_mechanics::interval::Range,
+        b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<Option<[[crate::owned_mechanics::interval::Range;3];3]>>{
+        use crate::owned_mechanics::interval::{sqrt_range,Range};
+        if !time.defined||!self.has_orientation()||self.interpolation!=Interpolation::Linear{return Ok(None);}
+        let first=time.low.clamp(self.keys[0].time,self.keys[self.keys.len()-1].time);
+        let last=time.high.clamp(self.keys[0].time,self.keys[self.keys.len()-1].time);
+        let mut low=[[f64::INFINITY;3];3];let mut high=[[f64::NEG_INFINITY;3];3];
+        let mut include=|candidate:[[Range;3];3]|->bool{
+            for i in 0..3{for j in 0..3{
+                let value=if i==2{candidate[i][j].neg()}else{candidate[i][j]};
+                if !value.defined{return false;}
+                low[i][j]=low[i][j].min(f64::from(value.low as f32));
+                high[i][j]=high[i][j].max(f64::from(value.high as f32));
+            }}
+            true
+        };
+        let scalar=Range::exact;
+        let sine_range=|value:Range|{
+            let square=value.mul(value);let mut term=value;let mut sum=value;
+            for k in 1..=12{term=term.mul(square).neg().div(scalar(f64::from((2*k)*(2*k+1))));sum=sum.add(term);}
+            sum
+        };
+        let square=|v:Range|{
+            if !v.defined{return v;}
+            let least=if v.low<=0.&&v.high>=0.{0.}else{v.low.abs().min(v.high.abs())};
+            let most=v.low.abs().max(v.high.abs());
+            Range::interval(scalar(least).mul(scalar(least)).low.max(0.),scalar(most).mul(scalar(most)).high)
+        };
+        let start=self.keys.partition_point(|key|key.time<first).saturating_sub(1);
+        for pair in self.keys[start..].windows(2){
+            b.charge(768,c)?;
+            if pair[0].time>last{break;}
+            if pair[1].time<first{continue;}
+            let q=normalized(pair[0].orientation.ok_or("E_BINDING: original rotating camera key")?)?;
+            let endpoint=normalized(pair[1].orientation.ok_or("E_BINDING: original rotating camera end key")?)?;
+            if first<=pair[0].time&&pair[0].time<=last&&!include(camera_basis(q).map(|a|a.map(scalar))){return Ok(None);}
+            if first<=pair[1].time&&pair[1].time<=last&&!include(camera_basis(endpoint).map(|a|a.map(scalar))){return Ok(None);}
+            let (z,cosine)=aligned(q,endpoint);
+            let evaluation=Range::interval(first.max(pair[0].time),last.min(pair[1].time));
+            let dt=pair[1].time-pair[0].time;
+            let fraction=evaluation.sub(scalar(pair[0].time)).div(scalar(dt));
+            if !fraction.defined{return Ok(None);}
+            let u=Range::interval(fraction.low.clamp(0.,1.),fraction.high.clamp(0.,1.));
+            let v=scalar(1.).sub(u);
+            let (a,t)=if cosine>=1.-8.*f64::EPSILON{(v,u)}else{
+                let angle=libm::acos(cosine);let d=scalar(short_sine(angle));
+                (sine_range(v.mul(scalar(angle))).div(d),sine_range(u.mul(scalar(angle))).div(d))
+            };
+            let unnormalized:[Range;4]=std::array::from_fn(|i|a.mul(scalar(q[i])).add(t.mul(scalar(z[i]))));
+            let sum=unnormalized.into_iter().fold(scalar(0.),|a,q|a.add(square(q)));
+            let norm=sqrt_range(sum,b,c)?;
+            if !norm.defined||norm.low<=0.{return Ok(None);}
+            let [x,y,z,w]=unnormalized.map(|axis|axis.div(norm));
+            let one=scalar(1.);let two=scalar(2.);
+            let xx=x.mul(x);let yy=y.mul(y);let zz=z.mul(z);
+            let basis=[
+                [one.sub(two.mul(yy.add(zz))),two.mul(x.mul(y).add(w.mul(z))),two.mul(x.mul(z).sub(w.mul(y)))],
+                [two.mul(x.mul(y).sub(w.mul(z))),one.sub(two.mul(xx.add(zz))),two.mul(y.mul(z).add(w.mul(x)))],
+                [two.mul(x.mul(z).add(w.mul(y))),two.mul(y.mul(z).sub(w.mul(x))),one.sub(two.mul(xx.add(yy)))],
+            ];
+            if !include(basis){return Ok(None);}
+        }
+        let result=std::array::from_fn(|i|std::array::from_fn(|j|Range::interval(low[i][j],high[i][j])));
+        Ok(result.iter().flatten().all(|v|v.defined).then_some(result))
     }
     pub(crate) fn value(&self)->Value{
         let mut record=json!({"schema":if self.has_orientation(){"asterion.native-camera-transform-track/1"}

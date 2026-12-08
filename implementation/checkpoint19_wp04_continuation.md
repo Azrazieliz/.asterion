@@ -2260,9 +2260,11 @@ continuation. No other branch is merged or changed.
   conventional rotation keys and
   [shortest-arc glTF interpolation](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#spherical-linear-interpolation).
   Exact STEP visibility also checks the changed optical basis together
-  with the material endpoint. Continuous rotating-camera visibility,
-  time-varying optics, third-party viewer behavior and rendered-pixel
-  equivalence remain distinct obligations.
+  with the material endpoint. Continuous rotating-camera visibility uses
+  directed interval enclosures of the Asterion projection axes, actual
+  clock intervals and adaptive geometry/occlusion cells. Failed
+  enclosures stay unresolved. Time-varying optics, third-party viewer
+  behavior and rendered-pixel equivalence remain distinct obligations.
 
 - E04 independent manifold force reactions now cover signed
   configuration/time-dependent symmetric positive kinetic metrics and

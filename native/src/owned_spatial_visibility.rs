@@ -56,9 +56,6 @@ impl<'a> Scope<'a>{
             let count=Dolly::count(&view["cameraDolly"])?;
             b.reserve(bytes(count,192)?)?;b.charge(u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: moving camera evidence admission")?,c)?;
             let track=Dolly::read(&view["cameraDolly"],c)?;
-            if track.has_orientation()&&track.interpolation==Interpolation::Linear{
-                return Err("E_CAPABILITY: continuous rotating-camera visibility needs verified rotating optical-axis intervals".into());
-            }
             if let Some(basis)=track.sample_basis(0.,Some([0,1]))?{
                 let [right,up,forward]=production_rotating_axes(basis);
                 if [right,up,forward].into_iter().flatten().zip([camera.right,camera.up,camera.forward].into_iter().flatten())
@@ -225,16 +222,22 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
                 track.linear_eye_range(clock,b,c)?
             }else{exact(scope.camera.eye)};
         if eye.iter().any(|axis|!axis.defined){return Ok(ResultCell::Unknown);}
-        let [right,up,forward]=step_view.and_then(|v|v.axes).unwrap_or([scope.camera.right,scope.camera.up,scope.camera.forward]);
+        let [right,up,forward]=if let Some(axes)=step_view.and_then(|v|v.axes){
+            axes.map(exact)
+        }else if let Some(track)=scope.dolly.as_ref().filter(|v|v.has_orientation()&&v.interpolation==Interpolation::Linear){
+            let clock=state.time.ok_or("E_CLOCK: rotating optical axes need the actual scene clock")?;
+            let Some(axes)=track.linear_basis_range(clock,b,c)?else{return Ok(ResultCell::Unknown);};
+            axes
+        }else{[scope.camera.right,scope.camera.up,scope.camera.forward].map(exact)};
         let offset=sub(p,eye);
-        let depth=dot(offset,exact(forward));
+        let depth=dot(offset,forward);
         let axis=dot(cross(sub(z,a),sub(q,a)),sub(eye,a));
         if !depth.defined||depth.low<=scope.camera.near||depth.high>=scope.camera.far||!axis.defined||axis.low<=0.{
             return Ok(ResultCell::Unknown);
         }
         let scale=Range::exact(scope.camera.scale);
-        let x=Range::exact(scope.camera.width*0.5).add(scale.mul(dot(offset,exact(right))).div(depth));
-        let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(dot(offset,exact(up))).div(depth));
+        let x=Range::exact(scope.camera.width*0.5).add(scale.mul(dot(offset,right)).div(depth));
+        let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(dot(offset,up)).div(depth));
         if !x.defined||!y.defined||x.low<=scope.margin||x.high>=scope.camera.width-scope.margin
             ||y.low<=scope.margin||y.high>=scope.camera.height-scope.margin{return Ok(ResultCell::Unknown);}
         let mut complete=true;
@@ -322,7 +325,9 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
         }
         Ok(json!({"complete":complete,"independentTriangleUniverse":scope.triangles.len(),"intervals":intervals,
             "signedViewScope":scope.identity(),"wholeFaceMaskTransitionsBound":masks.is_some(),
-            "fixedBasisDollyIntervalsBound":scope.dolly.is_some(),"rasterPixelVisibilityProved":false}))
+            "fixedBasisDollyIntervalsBound":scope.dolly.as_ref().is_some_and(|track|!track.has_orientation()),
+            "rotatingCameraBasisIntervalsBound":scope.dolly.as_ref().is_some_and(Dolly::has_orientation),
+            "rasterPixelVisibilityProved":false}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{let e=super::super::held(value,b,c)?;b.reserve(e)?;}
@@ -400,6 +405,16 @@ mod tests{
         let endpoint=observe(&rotation,&first,&times,&states,0,1,false,&program,3,0.001,16,None,&mut b,&c).unwrap();
         assert_eq!(endpoint["complete"],false);
         assert_eq!(endpoint["intervals"][0]["rightEndpointCameraStateChecked"],true);
+        moving["cameraDolly"]["interpolation"]=json!("linear");
+        moving["cameraDolly"]["orientations"][1]=json!([0.,0.015624364,0.,0.999877932]);
+        let continuous=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
+        let around=observe(&continuous,&first,&times,&states,0,1,false,&program,9,0.00001,256,None,&mut b,&c).unwrap();
+        assert_eq!(around["complete"],true);
+        assert_eq!(around["rotatingCameraBasisIntervalsBound"],true);
+        moving["cameraDolly"]["orientations"][1]=json!([0.,1.,0.,0.]);
+        let opposite=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
+        let not_visible=observe(&opposite,&first,&times,&states,0,1,false,&program,9,0.00001,256,None,&mut b,&c).unwrap();
+        assert_eq!(not_visible["complete"],false);
         let mut isolated=view;isolated["isolation"]=json!([0]);
         assert!(Scope::read(&rule,&request,&a,&a,&a,&first,&isolated,&extent,&mut b,&c).is_err());
     }
