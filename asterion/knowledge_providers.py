@@ -1578,18 +1578,18 @@ def compile_methodology_integration(methodology):
         path = channel.get("statisticPath")
         if identity == "primary" or not isinstance(path, str) or not path.startswith("/") or not all(channel.get(key) for key in ("scope", "units", "authority")):
             fail("unscoped_native_interaction_measurement", "Each additional interaction channel needs an actual native path, units, scope and authority", channel=identity)
-        effect, mixed_effect = finite(channel["minimumEffect"]), finite(channel["minimumMixedInteraction"])
-        if min(effect, mixed_effect) <= 0:
+        channel_effect, channel_mixed_effect = finite(channel["minimumEffect"]), finite(channel["minimumMixedInteraction"])
+        if min(channel_effect, channel_mixed_effect) <= 0:
             fail("invalid_native_interaction_threshold", "Native interaction thresholds must be strictly positive", channel=identity)
-        channels.append((identity, path, effect, mixed_effect, {key: channel[key] for key in ("scope", "units", "authority")}))
+        channels.append((identity, path, channel_effect, channel_mixed_effect, {key: channel[key] for key in ("scope", "units", "authority")}))
     channel_rows = []
-    for identity, path, effect, mixed_effect, authority in channels:
+    for identity, path, channel_effect, channel_mixed_effect, authority in channels:
         measurements = Map(V("rows"), T(Both(Q("eq", G(V("row"), "/state"), C("constructed")),
             Q("eq", G(V("row"), "/subsetValidation/valid", C(None)), C(True))),
             G(G(V("row"), "/native"), path, C(None)), C(None)), "row")
         channel_rows.append(Merge(R(id=C(identity), path=C(path), scope=C(authority),
-            minimumEffect=C(effect), minimumMixedInteraction=C(mixed_effect)),
-            Call(spectrum_name, I("/requiredConcepts"), measurements, C(effect), C(mixed_effect))))
+            minimumEffect=C(channel_effect), minimumMixedInteraction=C(channel_mixed_effect)),
+            Call(spectrum_name, I("/requiredConcepts"), measurements, C(channel_effect), C(channel_mixed_effect))))
     all_masks = Fold(Filter(V("spectra"), G(V("item"), "/allObserved")), C([]),
         Concat(V("acc"), G(V("item"), "/coupledMasks")))
     # Significant hyperedges from complete independently scoped channels give
