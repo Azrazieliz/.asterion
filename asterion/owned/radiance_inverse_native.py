@@ -214,8 +214,8 @@ def inverse_program(namespace,plan,operations):
             G(V("decoded"),"/sourcePixels/values"),"exact-unresampled-original-sensor-codes")),
         ("pixels",Z("mul",local_width,local_height)),
         ("metadata",R(sourceBitDepth=G(V("decoded"),"/native/sourceBitDepth"),srgbIntent=G(V("decoded"),"/native/srgbIntent"),
-            otherColorMetadata=G(V("decoded"),"/native/otherColorMetadata"),iccProfileSha256=G(V("decoded"),"/native/iccProfileSha256",C(None)))),
-        ("colorAdmission",Require(Either(Both(Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)),Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None))),Both(
+            otherColorMetadata=G(V("decoded"),"/native/otherColorMetadata"),iccProfileSha256=G(V("decoded"),"/native/iccProfileSha256",C(None)),pngColorSha256=G(V("decoded"),"/native/pngColorSha256",C(None)))),
+        ("colorAdmission",Require(Either(Both(Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)),Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None)),Q("eq",G(V("metadata"),"/pngColorSha256"),C(None))),Both(
             Q("eq",G(V("view"),"/sourceColorMetadata",C(None)),V("metadata")),
             Q("in",G(V("view"),"/colorCalibrationEvidence",C(None)),C(plan["radiometric_calibration"]["evidence"])))),
             C(True),"nontrivial-original-color-metadata-needs-explicit-acquired-calibration-binding")),
