@@ -2410,8 +2410,11 @@ continuation. No other branch is merged or changed.
   local rotations/scales and effective matrix linear blocks; then bounds
   cap area and edge ratios and independently enumerates all swept shell
   triangle pairs. It fails if any interval is unresolved. This covers
-  fixed-linear-block pose interpolation, not rotating/scaling or arbitrary
-  nonlinear cap mechanisms.
+  fixed-linear-block pose interpolation. With a separate signed profile, an
+  exact unit-partition skin, one decoded common root, and fixed local
+  descendants also prove whole-shell invariance through root rotation and
+  translation. Relative joint rotations/scales and general nonlinear cap
+  mechanisms remain open.
 
 ## Open entry points
 

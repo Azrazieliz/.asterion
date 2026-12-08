@@ -288,8 +288,8 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         if source_orientation==std::cmp::Ordering::Equal{return Err("E_EXPORT: zero oriented original decoded capped solid".into());}
         let trajectory=policy.get("continuousCapPoseChecks").filter(|v|!v.is_null());
         if let Some(trajectory)=trajectory{
-            if trajectory["schema"]!="asterion.native-decoded-cap-affine-path-proof/1"||
-                trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
+            if !matches!(trajectory["schema"].as_str(),Some("asterion.native-decoded-cap-affine-path-proof/1"|
+                "asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1"))||trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
                 return Err("E_SCOPE: signed exact affine cap path with adjacent independently measured poses".into());
             }
         }
@@ -370,11 +370,14 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                 let mut path=Value::Null;
                 if let (Some(config),Some(first))=(trajectory,&previous){
                     let local_a=array(&poses[ordinal-1]["joints"])?;let local_z=array(&pose["joints"])?;
-                    if local_a.len()!=local_z.len()||local_a.iter().zip(local_z).any(|(a,z)|a["rotation"]!=z["rotation"]||a["scale"]!=z["scale"])||
-                        !cap_path::same_linear_transform(&bank[ordinal-1],matrices,b,c)?{
-                        return Err("E_SCOPE: a changing joint rotation or scale cannot claim affine decoded-cap coverage".into());
-                    }
-                    path=cap_path::observe(first,&positions,&source_faces,&mesh.faces,&cap_faces,config,&p,b,c)?;
+                    let affine=local_a.len()==local_z.len()&&local_a.iter().zip(local_z).all(|(a,z)|a["rotation"]==z["rotation"]&&a["scale"]==z["scale"])&&
+                        cap_path::same_linear_transform(&bank[ordinal-1],matrices,b,c)?;
+                    let common=if config["schema"]=="asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1"{
+                        cap_path::common_rigid_action(rig,local_a,local_z,weights,b,c)?
+                    }else{None};
+                    path=if let Some(proved)=common{proved}
+                        else if affine{cap_path::observe(first,&positions,&source_faces,&mesh.faces,&cap_faces,config,&p,b,c)?}
+                        else{return Err("E_SCOPE: varying relative joint rotation/scale has no admitted cap trajectory proof".into());};
                     path["fromPose"]=poses[ordinal-1]["id"].clone();path["toPose"]=json!(id);
                 }
                 Ok((json!({"pose":id,"capFaces":cap_faces.len(),"wholeShellFacePairs":tested,"minimumCapAreaRatio":minimum_ratio,
@@ -391,7 +394,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         }
         Ok(json!({"state":"independently-reopened-conventional-cap-poses","poses":reports,
             "actualDecodedInverseBindAndWeightsUsed":true,"betweenPoseGuarantee":trajectory.is_some(),
-            "poseGeometryAcceptance":if trajectory.is_some(){"adjacent-heldout-pairs-on-signed-translation-only-joint-paths"}else{"recorded-source-poses-only"}}))
+            "poseGeometryAcceptance":if trajectory.is_some(){"adjacent-heldout-pairs-on-individually-proved-signed-joint-paths"}else{"recorded-source-poses-only"}}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}

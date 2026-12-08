@@ -41,6 +41,41 @@ pub(super) fn same_linear_transform(first:&[[[f64;4];4]],last:&[[[f64;4];4]],b:&
     }
     Ok(true)
 }
+/// If the actual skin weights partition exactly and the decoded rig has
+/// one common root, changing only the root's rotation/translation is a
+/// single rigid action on every skinned vertex. This is an algebraic
+/// whole-domain proof, not bounds inferred from matching endpoint meshes.
+pub(super) fn common_rigid_action(rig:&Value,first:&[Value],last:&[Value],weights:&[Value],
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let joints=super::array(&rig["joints"])?;
+    if first.len()!=joints.len()||last.len()!=joints.len()||joints.is_empty()||
+        !joints[0]["parent"].is_null()||first[0]["scale"]!=last[0]["scale"]{
+        return Ok(None);
+    }
+    for (i,joint) in joints.iter().enumerate().skip(1){
+        b.charge(48,c)?;
+        if joint["parent"].as_u64().is_none_or(|p|p>=i as u64)||
+            ["translation","rotation","scale"].into_iter().any(|axis|first[i][axis]!=last[i][axis]){
+            return Ok(None);
+        }
+    }
+    for values in weights{
+        let row=super::array(values)?;
+        if row.is_empty()||row.len()>16{return Ok(None);}
+        let mut actual=[0.;16];
+        for (out,value) in actual.iter_mut().zip(row){
+            b.charge(8,c)?;*out=super::number(value)?;
+            if *out<0.{return Ok(None);}
+        }
+        let sum=crate::native_geometry::exact_affine_enclosure(&[1.;16][..row.len()],&actual[..row.len()],-1.,b,c)?;
+        if sum!=[0.,0.]{return Ok(None);}
+    }
+    Ok(Some(json!({"state":"independently-bound-common-rigid-between-pose-cap",
+        "decodedCommonRoot":joints[0]["id"],"actualWeightsPartitionExactly":true,
+        "nativeLaw":"single-root-shortest-arc-unit-rotation-and-linear-translation",
+        "allCapAreasEdgesAndWholeShellIncidenceInvariant":true})))
+}
+
 pub(super) fn observe(first:&[Point],last:&[Point],base:&[[Point;3]],faces:&[[usize;3]],caps:&[usize],
     limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let max_cells=count(&limits["maximumIntervalCells"])?;
@@ -111,4 +146,19 @@ mod future_affine_path_fixtures{
         let collapsed=source.map(|p|[-p[0],-p[1],p[2]]);
         assert!(observe(&source,&collapsed,&base,&topology,&[0],&config,&p,&mut b,&c).is_err());
     }
+    #[test]
+    fn recognizes_a_common_rigid_root_not_arbitrary_moving_skin_weights(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<22);
+        let rig=json!({"joints":[{"id":"root","parent":null},{"id":"child","parent":0}]});
+        let shared=json!({"id":"child","translation":[0,1,0],"scale":[1,1,1],"rotation":[0,0,0,1]});
+        let original=[json!({"id":"root","translation":[0,0,0],"scale":[1,1,1],"rotation":[0,0,0,1]}),shared.clone()];
+        let mut target=[json!({"id":"root","translation":[0,2,0],"scale":[1,1,1],"rotation":[0,0,1,0]}),shared];
+        let weights=[json!([1.]),json!([0.25,0.75])];
+        assert!(common_rigid_action(&rig,&original,&target,&weights,&mut b,&c).unwrap().is_some());
+        let misnormalized=[json!([1.]),json!([0.24,0.75])];
+        assert!(common_rigid_action(&rig,&original,&target,&misnormalized,&mut b,&c).unwrap().is_none());
+        target[1]["translation"][0]=json!(0.25);
+        assert!(common_rigid_action(&rig,&original,&target,&weights,&mut b,&c).unwrap().is_none());
+    }
+
 }
