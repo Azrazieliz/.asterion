@@ -1,0 +1,247 @@
+//! Reusable search allocation inferred from independently grouped, admitted
+//! operational experiments. This is a generic observed-response analysis,
+//! not a Methodology-specific generator, artistic evaluator or canonical
+//! authority. The learned state can alter only the owner's existing search
+//! allocation; it cannot change the measured channel, range, role or score.
+use crate::{operative::{self,Budget},Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+
+const SCHEMA:&str="asterion.intervention-search-learning/1";
+fn strings(value:&Value)->Result<BTreeSet<String>>{
+    value.as_array().ok_or("E_EVIDENCE: exact operational provenance groups")?.iter()
+        .map(|v|v.as_str().filter(|v|!v.is_empty()).map(str::to_owned)
+            .ok_or_else(||"E_EVIDENCE: nonempty provenance group".into())).collect()
+}
+fn as_object<'a>(value:&'a Value,path:&str)->Result<&'a serde_json::Map<String,Value>>{
+    value.pointer(path).and_then(Value::as_object).ok_or_else(||format!("E_TYPE: actual native object at {path}").into())
+}
+fn pointer<'a>(value:&'a Value,path:&str)->Option<&'a Value>{
+    if path.is_empty(){Some(value)}else{value.pointer(path)}
+}
+fn scope(root:&Value,path:&str,b:&mut Budget<'_>)->Result<Value>{
+    let mut fields=serde_json::Map::new();
+    for key in ["units","unit","frame","coordinateFrame","semanticType","role"]{
+        let mut current=path;
+        loop{
+            b.charge(current.len()as u64+1,0)?;
+            if let Some(value)=pointer(root,current).and_then(|v|v.get(key)).filter(|v|!v.is_null()){
+                fields.insert(key.into(),value.clone());break;
+            }
+            if current.is_empty(){break;}
+            current=current.rsplit_once('/').ok_or("E_TYPE: native field pointer")?.0;
+        }
+    }
+    Ok(Value::Object(fields))
+}
+fn parameter_digest(parameter:&Value)->Result<String>{operative::digest("native-search-parameter/v1",parameter)}
+fn parameter_catalog<'a>(parameters:&'a Value,b:&mut Budget<'_>)->Result<BTreeMap<String,&'a Value>>{
+    let rows=parameters.as_array().filter(|v|!v.is_empty()&&v.len()<=4096).ok_or("E_RESOURCE: authored search parameter extent")?;
+    let mut catalog=BTreeMap::new();
+    for row in rows{
+        b.branch()?;
+        let path=operative::field(row,"path")?;
+        let role=operative::field(row,"role")?;
+        let minimum=row["minimum"].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: authored parameter minimum")?;
+        let maximum=row["maximum"].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: authored parameter maximum")?;
+        if !path.starts_with('/')||path.len()>4096||role.trim().is_empty()||minimum>=maximum||
+            !matches!(row["mode"].as_str(),Some("offset"|"resample"))||
+            catalog.insert(path.to_owned(),row).is_some(){
+            return Err("E_TYPE: unique bounded typed native search parameter".into());
+        }
+    }Ok(catalog)
+}
+fn frontier(candidate:&Value)->Option<&Value>{
+    let result=candidate.pointer("/integrationEvidence/variableDiscovery")?;
+    (result["schema"]=="asterion.native-intervention-discovery/1"&&result["complete"]==true&&
+        result["independentAcceptance"]==false&&result["canonicalMutation"]==false&&
+        result["latticeDigest"].is_string()&&candidate["native"].is_object()).then_some(result)
+}
+fn responds(row:&Value)->bool{
+    row["declaredMeasurement"]==false&&row["scopeMetadataConsistent"]==true&&
+        row["unavailableInterventions"]==0&&row["numericResponse"]["unknownCoefficients"]==0&&
+        (row["numericResponse"]["strongestMixed"]["coefficient"].as_f64().is_some_and(|x|x.is_finite()&&x!=0.0)||
+         row["contextualResponses"].as_array().is_some_and(|rows|rows.iter().any(|r|r["contextDependent"]==true&&r["unknownPairs"]==0)))
+}
+#[derive(Default)]
+struct Response{
+    positive:BTreeSet<String>,
+    negative:BTreeSet<String>,
+    lattices:BTreeSet<String>,
+    scopes:Option<Value>,
+    parameter:Option<Value>,
+    groups:BTreeSet<String>,
+}
+// All snapshots are obtained by the existing experience-learning entry,
+// which checks trusted signed file records, learning rights and the
+// development/sealed boundary. The algorithm also validates this shape so
+// ordinary operation invocation cannot be confused with accepted learning.
+pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let catalog=parameter_catalog(parameters,b)?;
+    let records=evidence.as_array().filter(|rows|rows.len()>=2&&rows.len()<=64)
+        .ok_or("E_PENDING: at least two actual operational experiment episodes")?;
+    let mut scopes=BTreeMap::<(String,String),Response>::new();
+    let mut episodes=BTreeSet::new();
+    let mut assigned_groups=BTreeSet::<String>::new();
+    let mut work_ids=BTreeSet::new();
+    let mut total=0u64;
+    let limit=b.limits.memory_bytes/4;
+    for record in records{
+        b.branch()?;
+        let root=operative::field(record,"root")?;
+        let episode=&record["native"];
+        let payload=&episode["payload"];
+        let stats=&payload["statistics"];
+        let specification=&stats["taskSpecification"];
+        let entry=&specification["entry"];
+        if episode["type"]!="evolution:experience"||episode["authority"]!=owner||
+            payload["episodeId"]!=root||record["provenance"]["kind"]!="operational-feedback"||
+            stats["learningAllowed"]!=true||stats["sealedTruth"]!=false||
+            !matches!(stats["partition"].as_str(),Some("construction"|"development"))||
+            entry["namespace"]!=owner||entry["operation"]!="methodology.produce-task"||
+            specification["context"]["learning"]["assignedBeforeExecution"]!=true||
+            !episodes.insert(root.to_owned()){
+            return Err("E_AUTHORITY: reusable learning requires actual authorized unsealed Methodology experiment memory".into());
+        }
+        let groups=strings(&stats["groups"])?;
+        if groups.is_empty(){return Err("E_EVIDENCE: experiment has no actual provenance grouping".into());}
+        // Two stages, reruns or aliases of the same original work cannot
+        // inflate cross-work evidence. Count at most one independent group.
+        let work=operative::digest("intervention-learning-work/v1",&json!({
+            "entry":entry,"request":specification["request"],"pins":specification["pins"]
+        }))?;
+        if !work_ids.insert(work.clone())||!assigned_groups.is_disjoint(&groups){continue;}
+        assigned_groups.extend(groups.iter().cloned());
+        let Some(population)=stats.pointer("/after/native_state/population").and_then(Value::as_array)else{continue;};
+        let mut local=BTreeMap::<(String,String),(bool,BTreeSet<String>,Value)>::new();
+        for candidate in population{
+            b.branch()?;
+            let Some(discovery)=frontier(candidate)else{continue;};
+            let lattice=operative::field(discovery,"latticeDigest")?;
+            for row in discovery["variables"].as_array().ok_or("E_EVIDENCE: complete discovered native variable rows")?{
+                b.branch()?;
+                let path=operative::field(row,"path")?;
+                let Some(parameter)=catalog.get(path)else{continue;};
+                if row["scopeMetadataConsistent"]!=true||row["unavailableInterventions"]!=0||
+                    pointer(&candidate["native"],path).and_then(Value::as_f64).is_none(){continue;}
+                let actual_scope=scope(&candidate["native"],path,b)?;
+                // The exact authored role/path is necessary, but it does not
+                // prove unrelated native entities have the same semantics.
+                // Repeated evidence is pooled only within equal local scope.
+                let key=(path.to_owned(),operative::digest("native-search-scope/v1",&actual_scope)?);
+                if !local.contains_key(&key){
+                    total=total.checked_add(crate::native_program::value_bytes(&actual_scope,limit,0)?+path.len()as u64+1024)
+                        .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: cross-experiment variable frontier")?;
+                }
+                let observation=local.entry(key).or_insert((false,BTreeSet::new(),actual_scope));
+                observation.0|=responds(row);
+                observation.1.insert(lattice.to_owned());
+                b.charge(1,0)?;
+                // Retain the actual declaration, not a learned replacement of
+                // its units, bounds, role, or preconditions.
+                let _=parameter_digest(parameter)?;
+            }
+        }
+        for((path,scope_key),(positive,lattices,local_scope))in local{
+            b.branch()?;
+            let parameter=catalog.get(&path).ok_or("E_INTEGRITY: authored search parameter disappeared")?;
+            let row=scopes.entry((path,scope_key)).or_default();
+            if positive{row.positive.insert(work.clone());}else{row.negative.insert(work.clone());}
+            row.lattices.extend(lattices);row.groups.extend(groups.iter().cloned());
+            row.scopes=Some(local_scope);row.parameter=Some((**parameter).clone());
+            total=total.checked_add(256+groups.iter().map(|g|g.len()as u64+64).sum::<u64>())
+                .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: cross-experiment provenance frontier")?;
+        }
+    }
+    let mut candidates=Vec::new();
+    let mut rejected=Vec::new();
+    for((path,scope_digest),row)in scopes{
+        b.branch()?;
+        let parameter=row.parameter.ok_or("E_INTEGRITY: observed search parameter")?;
+        let positive=row.positive.len();let negative=row.negative.len();
+        let witness=json!({"path":path,"role":parameter["role"],"parameterDigest":parameter_digest(&parameter)?,
+            "scope":row.scopes,"scopeDigest":scope_digest,"positiveWorks":row.positive,"negativeWorks":row.negative,
+            "lattices":row.lattices,"sourceGroups":row.groups,"observedResponseOnly":true});
+        // Conservative eligibility: repeated responses in distinct works,
+        // with no contradictory observed work in this exact scope. Keep
+        // contradictions separately; a larger search is allowed, but do not
+        // convert conflict into a favorable average or artistic quality.
+        if positive>=2&&negative==0&&witness["lattices"].as_array().is_some_and(|v|v.len()>=2){
+            candidates.push(witness);
+        }else{rejected.push(witness);}
+    }
+    if candidates.is_empty(){
+        return Ok(json!({"schema":SCHEMA,"state":"insufficient-independent-work-evidence",
+            "parameters":[],"rejected":rejected,"episodes":episodes,"independentWorkCount":work_ids.len(),
+            "canonicalMutation":false,"independentAcceptance":false}));
+    }
+    let mut result=json!({"schema":SCHEMA,"state":"candidate-search-allocation",
+        "parameters":candidates,"rejected":rejected,"episodes":episodes,"independentWorkCount":work_ids.len(),
+        "previousDigest":operative::digest("native-search-learning-prior/v1",previous)?,
+        "canonicalMutation":false,"independentAcceptance":false,
+        "meaning":"operational search-allocation hypothesis; not artistic score or causal authority"});
+    // A repeat observation is not a new competence revision.
+    if previous["parameters"]==result["parameters"]&&previous["rejected"]==result["rejected"]{
+        result["state"]=json!("unchanged");
+    }
+    crate::native_program::value_bytes(&result,limit,0)?;
+    Ok(result)
+}
+// Execute the learned policy against the new native construction. Return
+// only indexes into the owner's unchanged parameter list. A stale role,
+// changed range, missing value, different frame or mismatched scope cannot
+// borrow the previous work's priority.
+pub(super) fn eligible(native:&Value,parameters:&Value,learned:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let catalog=parameter_catalog(parameters,b)?;
+    if learned["schema"]!=SCHEMA||learned["state"]!="candidate-search-allocation"{return Ok(json!([]));}
+    let rows=learned["parameters"].as_array().ok_or("E_TYPE: learned native search allocation")?;
+    let mut selected=BTreeSet::new();
+    for row in rows{
+        b.branch()?;
+        let path=operative::field(row,"path")?;
+        let Some(parameter)=catalog.get(path)else{continue;};
+        if row["role"]!=parameter["role"]||row["parameterDigest"]!=parameter_digest(parameter)?||
+            row["observedResponseOnly"]!=true||row["positiveWorks"].as_array().is_none_or(|v|v.len()<2)||
+            row["negativeWorks"].as_array().is_none_or(|v|!v.is_empty())||
+            pointer(native,path).and_then(Value::as_f64).is_none(){continue;}
+        let actual=scope(native,path,b)?;
+        if row["scope"]!=actual||row["scopeDigest"]!=operative::digest("native-search-scope/v1",&actual)?{continue;}
+        selected.insert(path.to_owned());
+    }
+    let mut result=Vec::new();
+    for(index,row)in parameters.as_array().ok_or("E_TYPE: authored parameters")?.iter().enumerate(){
+        if selected.contains(operative::field(row,"path")?){result.push(index);}
+    }
+    Ok(json!(result))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn parameter()->Value{json!([{"path":"/joint/value","role":"joint","minimum":0.0,"maximum":2.0,"mode":"resample"}])}
+    fn episode(id:&str,group:&str,seed:u64,response:bool)->Value{
+        let candidate=json!({"native":{"joint":{"role":"joint","unit":"m","value":1.0}},"integrationEvidence":{"variableDiscovery":{
+            "schema":"asterion.native-intervention-discovery/1","complete":true,"independentAcceptance":false,"canonicalMutation":false,
+            "latticeDigest":format!("lattice-{id}"),"variables":[{"path":"/joint/value","declaredMeasurement":false,
+            "scopeMetadataConsistent":true,"unavailableInterventions":0,"numericResponse":{"unknownCoefficients":0,
+                "strongestMixed":if response{json!({"coefficient":1.0})}else{Value::Null}}}]}}});
+        json!({"root":id,"provenance":{"kind":"operational-feedback"},"native":{"type":"evolution:experience","authority":"owner",
+            "payload":{"episodeId":id,"statistics":{"learningAllowed":true,"sealedTruth":false,"partition":"development",
+                "groups":[group],"taskSpecification":{"entry":{"namespace":"owner","operation":"methodology.produce-task"},
+                    "context":{"learning":{"assignedBeforeExecution":true}},"request":{"seed":seed},"pins":[]},
+                "after":{"native_state":{"population":[candidate]}}}}}})
+    }
+    #[test]fn repeated_native_response_becomes_reusable_but_scope_and_conflict_do_not(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let params=parameter();let mut rows=json!([episode("a","source:a",1,true),episode("b","source:b",2,true)]);
+        let learned=learn(&rows,&params,"owner",&Value::Null,&mut b).unwrap();
+        assert_eq!(learned["state"],"candidate-search-allocation");
+        assert_eq!(eligible(&json!({"joint":{"role":"joint","unit":"m","value":1.5}}),&params,&learned,&mut b).unwrap(),json!([0]));
+        assert_eq!(eligible(&json!({"joint":{"role":"joint","unit":"cm","value":1.5}}),&params,&learned,&mut b).unwrap(),json!([]));
+        rows.as_array_mut().unwrap().push(episode("c","source:c",3,false));
+        assert_eq!(learn(&rows,&params,"owner",&learned,&mut b).unwrap()["state"],"insufficient-independent-work-evidence");
+        let aliases=json!([episode("a","source:a",1,true),episode("b","source:a",2,true)]);
+        assert_eq!(learn(&aliases,&params,"owner",&Value::Null,&mut b).unwrap()["state"],"insufficient-independent-work-evidence");
+    }
+}
