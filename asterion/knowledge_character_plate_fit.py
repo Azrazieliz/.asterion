@@ -93,7 +93,8 @@ def compile_plate_fit(policy):
         ("verified",Q("eq",Len(Filter(V("errors"),Q("le",G(V("item"),"/error"),P("maximumHoldoutError")))),Len(V("check")))),
     ],R(valid=V("verified"),state=T(V("verified"),C("fitted-independent-contour"),C("heldout-disagreement")),
         command=T(V("verified"),R(op=C("cubic"),control1=V("control1"),control2=V("control2"),point=G(V("segment"),"/end")),C(None)),
-        verification=V("errors"),fitEvidence=Map(V("fit"),R(evidence=G(s,"/evidence"),
+        verification=V("errors"),endpointObservation=T(V("observedRaster"),R(start=G(V("segment"),"/startObservation",C(None)),
+            end=G(V("segment"),"/endObservation",C(None))),C(None)),fitEvidence=Map(V("fit"),R(evidence=G(s,"/evidence"),
             method=G(s,"/observationMethod",C("supplied-native-observation")),parameter=G(s,"/parameter")),"s"),
         unobservedSamples=V("unobserved")))
     solve = L([("fitRows",Map(V("fit"),call("row",V("item"),V("segment")))),("matrix",matrix),
@@ -101,7 +102,7 @@ def compile_plate_fit(policy):
         T(Q("ge",V("determinant"),P("minimumNormalDeterminant")), solved,
             R(valid=C(False),state=C("unidentified-contour"),unobservedSamples=V("unobserved"))))
     reused = Filter(V("check"),Q("in",G(V("item"),"/evidence"),V("fitEvidence")))
-    define("segment",["segment","frame","policy"], L([("samples",G(V("segment"),"/samples")),("observed",observed),
+    define("segment",["segment","frame","policy","observedRaster"], L([("samples",G(V("segment"),"/samples")),("observed",observed),
         ("fit",Filter(V("observed"),Q("eq",G(V("item"),"/partition"),C("fit")))),
         ("check",Filter(V("observed"),Q("eq",G(V("item"),"/partition"),C("check")))),
         ("unobserved",Filter(V("samples"),Q("ne",G(V("item"),"/visibility"),C("visible")))),
@@ -112,8 +113,10 @@ def compile_plate_fit(policy):
         Q("in",G(V("segment"),"/startEvidence"),P("evidence")),
         Q("in",G(V("segment"),"/endEvidence"),P("evidence")),
         Q("eq",Len(reused),C(0))),
-        T(Both(Q("ge",Len(V("fit")),C(2)),Q("gt",Len(V("check")),C(0))),solve,
-            R(valid=C(False),state=C("missing-independent-contour-evidence"),unobservedSamples=V("unobserved"))),
+        T(Both(Q("ge",Len(V("fit")),C(2)),Q("gt",Len(V("check")),C(0)),
+              *[T(Q("eq",G(V("segment"),"/"+key+"Probe",C(None)),C(None)),C(True),
+                  Both(V("observedRaster"),Q("eq",G(V("segment"),"/"+key+"Observation/state",C(None)),C("observed")))) for key in ("start","end")]),
+            solve,R(valid=C(False),state=C("missing-independent-contour-evidence"),unobservedSamples=V("unobserved"))),
         "actual-independent-contour-evidence-scope")))
     connected = Map(Range(C(1),Len(V("segments"))),Q("eq",G(At(V("segments"),V("item")),"/start"),
         G(At(V("segments"),Z("sub",V("item"),C(1))),"/end")))
@@ -125,7 +128,7 @@ def compile_plate_fit(policy):
         Require(Both(Q("gt",Len(V("segments")),C(0)),Q("le",Len(V("segments")),P("maximumSegments"))),
         L([("connected",connected),
            ("closed",Q("eq",G(At(V("segments"),C(0)),"/start"),G(At(V("segments"),Z("sub",Len(V("segments")),C(1))),"/end"))),
-           ("fitted",Map(V("segments"),call("segment",V("item"),V("frame"),V("policy")))),
+           ("fitted",Map(V("segments"),call("segment",V("item"),V("frame"),V("policy"),V("observedRaster")))),
            ("geometry",Both(Q("eq",Len(Filter(V("fitted"),G(V("item"),"/valid"))),Len(V("segments"))),
                Q("eq",Len(Filter(V("connected"),Q("eq",V("item"),C(True)))),Len(V("connected"))),
                Q("eq",G(region,"/closed"),V("closed")))),

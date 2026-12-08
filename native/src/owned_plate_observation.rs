@@ -216,11 +216,22 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
             }
             if region["closed"]!=true||!region["fill"].is_null(){return Err("E_AUTHORITY: new pigment acquisition requires a blank closed region".into());}
         }
-        let segments=region["segments"].as_array().filter(|rows|rows.len()<=max_segments).ok_or("E_LIMIT: plate segments")?;
+        let segments=region["segments"].as_array_mut().filter(|rows|rows.len()<=max_segments).ok_or("E_LIMIT: plate segments")?;
         for segment in segments{
-            let samples=segment["samples"].as_array().filter(|rows|rows.len()<=max_samples).ok_or("E_LIMIT: plate samples")?;
+            let record=segment.as_object_mut().ok_or("E_TYPE: actual plate segment record")?;
+            record.remove("startObservation");record.remove("endObservation");
+            for (probe,pin) in [("startProbe","startEvidence"),("endProbe","endEvidence")]{
+                if segment.get(probe).is_some(){
+                    let root=segment[pin].as_str().ok_or("E_TYPE: actual endpoint contour evidence pin")?;
+                    if !source_rows.contains_key(root){return Err("E_EVIDENCE: endpoint contour probe raster is missing".into());}
+                    scan_count=scan_count.checked_add(1).ok_or("E_LIMIT: plate endpoint probe count")?;
+                }
+            }
+            let samples=segment["samples"].as_array_mut().filter(|rows|rows.len()<=max_samples).ok_or("E_LIMIT: plate samples")?;
             b.charge(u64::try_from(samples.len())?,c)?;
             for s in samples{
+                let sample=s.as_object_mut().ok_or("E_TYPE: actual plate observation record")?;
+                sample.remove("observationMethod");
                 if s.get("probe").is_some(){
                     let root=s["evidence"].as_str().ok_or("E_TYPE: contour probe source pin")?;
                     if !source_rows.contains_key(root){return Err("E_EVIDENCE: contour probe raster is missing".into());}
@@ -279,6 +290,21 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
                 }
             }
             for segment in region["segments"].as_array_mut().ok_or("E_TYPE: actual plate segments")?{
+                for (probe,pin,coordinate,receipt) in [("startProbe","startEvidence","start","startObservation"),
+                    ("endProbe","endEvidence","end","endObservation")]{
+                    if segment[pin].as_str()!=Some(root.as_str()){continue;}
+                    let Some(probe)=segment.get(probe) else{continue};
+                    matched=true;
+                    let measurement=observe(&image,probe,policy,b,c)?;
+                    if let Some((point,sigma))=measurement{
+                        segment[coordinate]=json!(point);
+                        segment[receipt]=json!({"state":"observed","source":root,"sigmaPixels":sigma,
+                            "frame":request["frame"],"method":"single-evidenced-alpha-crossing"});
+                    }else{
+                        segment[receipt]=json!({"state":"unresolved","source":root,"frame":request["frame"],
+                            "method":"single-evidenced-alpha-crossing"});
+                    }
+                }
                 let samples=segment["samples"].as_array_mut().ok_or("E_TYPE: actual plate samples")?;
                 b.charge(u64::try_from(samples.len())?,c)?;
                 for sample in samples{

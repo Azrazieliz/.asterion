@@ -228,7 +228,7 @@ mod future_stream_regressions{
     #[test]
     fn real_audio_blocks_are_mastered_and_encoded_through_captured_handles()->Result<()>{
         let directory=tempfile::tempdir()?;let inputs=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
-        let mut originals=Vec::new();for(index,values)in[vec![.25,-.5],vec![1.,-.75]].into_iter().enumerate(){
+        let mut originals=Vec::new();for(index,values)in[vec![0.25,-0.5],vec![1.,-0.75]].into_iter().enumerate(){
             let bytes=crate::owned_signal::blocks::float_wav(&json!({"layout":"NCT","sampleRate":48000,"bitDepth":64}),&json!({"shape":[1,1,2],"values":values}),
                 &mut crate::owned_inference::Budget::new(1<<20,100_000),&cancel)?;
             let path=inputs.path().join(format!("original-{index}"));std::fs::write(&path,&bytes)?;
@@ -240,14 +240,14 @@ mod future_stream_regressions{
         let mut blocks=Vec::new();for index in 0..2{let handle=description["artifacts"].as_array().unwrap().iter().find(|row|row["name"]==format!("block-{index}")).ok_or("retained source")?;
             blocks.push(json!({"startSample":index*2,"retained":handle}));}
         let profile=json!({"schema":"asterion.signal/1","operation":"master-blocks","numericPolicy":"strict-reference-v1","maximumBlocks":8,"maximumSamples":32,"maximumSources":4,"oversampling":4,"support":8});
-        let actual=crate::owned_signal::stream::master(&profile,&json!({"blocks":blocks,"references":[],"sampleRate":48000,"ceiling":.9}),&binding,&mut b)?;
+        let actual=crate::owned_signal::stream::master(&profile,&json!({"blocks":blocks,"references":[],"sampleRate":48000,"ceiling":0.9}),&binding,&mut b)?;
         let encoded=crate::owned_signal::stream::encode(&json!({"schema":"asterion.codec/1","layout":"audio-blocks","input":"media","format":"wav","sampleRate":48000,"bitDepth":24,"maximumBlocks":8,"maximumSamples":32}),
             &json!({"media":actual["signal"]}),&binding,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
         assert!(encoded["bytes"].get("nativeBytes").is_none());let stream=binding.produced(&encoded["bytes"],&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
         let mut bytes=Vec::new();stream.visit(&mut b,|part,_|{bytes.extend_from_slice(part);Ok(())})?;
         let mut reader=hound::WavReader::new(std::io::Cursor::new(bytes))?;assert_eq!(reader.duration(),4);assert_eq!(reader.spec().sample_rate,48000);
         let decoded=reader.samples::<i32>().collect::<std::result::Result<Vec<_>,_>>()?;let gain=actual["measurement"]["masterGain"].as_f64().unwrap();
-        let expected=[.25,-.5,1.,-.75].into_iter().map(|value|crate::owned_signal::blocks::quantize(value*gain,24)).collect::<Result<Vec<_>>>()?;assert_eq!(decoded,expected);Ok(())
+        let expected=[0.25,-0.5,1.,-0.75].into_iter().map(|value|crate::owned_signal::blocks::quantize(value*gain,24)).collect::<Result<Vec<_>>>()?;assert_eq!(decoded,expected);Ok(())
     }
     #[test]
     fn native_animation_windows_resume_without_replacing_frames_and_stream_the_complete_apng()->Result<()>{

@@ -360,6 +360,13 @@ continuation. No other branch is merged or changed.
   boundary. Actual typed metric records must be supplied at authorized
   acquisition; none were fabricated or acquired here.
 
+- Registered Character plates can now measure both ends of a native contour
+  segment using original raster evidence, not just its interior fit points.
+  Requested endpoint probes must actually resolve before a candidate can
+  fit; the acquisition path discards caller-provided observation labels and
+  retains evidence-pin and uncertainty receipts for measured edges. Ordinary
+  supplied native coordinates remain a separate source path.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
