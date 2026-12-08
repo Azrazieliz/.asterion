@@ -986,6 +986,30 @@ class ExecutableNativeConstructor:
                         "title":"Sound with Voice","description":"Compose actual musical or spoken passages and realize their precise events through the selected Voice file.",
                         "actions":production_actions,"actionLabels":{"produce":"Create sound with Voice"},"inputSlots":slots,
                         "producerRole":"asterion:sound/source-performance","parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
+        if item.derivative in ("E01","E02"):
+            for source_plan in tuple(plans):
+                if source_plan.get("continuation_protocol") or source_plan.get("kind") not in (
+                        "native-visual-flow","native-analytic-drawing","native-spectral-image","native-inverse-image"):
+                    continue
+                production_operation=source_plan["operation"]
+                study_operation="study/visual/"+production_operation.removeprefix("produce/")
+                study_contract=contract(study_operation,["instruction","seed","revision","baselineInputs","candidateInputs",
+                    "changedInputRoles","baselineSource"],["artifacts","objects","outputs","construction","state"],nullable=["baselineSource"])
+                plans.append({**source_plan,"operation":study_operation,"kind":"native-visual-study",
+                    "production_operation":production_operation,"production_contract":source_plan["contract"]["id"],
+                    "entries":{},"input_defaults":{"baselineSource":None},"contract":study_contract})
+                assembly.object("production/"+study_operation,"owned:production-interface",{
+                    "title":"Matched production study","description":"Compare actual completed PNG productions, with explicit changed controls or a pinned historical revision. Review outputs and retained constructions independently.",
+                    "actions":{"compare":{"operation":study_operation,"mode":"creative"}},
+                    "actionLabels":{"compare":"Create matched visual study"},"inputSlots":[],"parameterControls":[],
+                    "inputDefaults":{"baselineSource":None},"nativeStateRetained":True,
+                    "cooperationSlots":[{"id":"baselineSource","label":"Historical producer revision",
+                        "semanticRole":"asterion:native/construction","requiredContract":source_plan["contract"],
+                        "multiple":False,"required":False}],
+                    "contextualOperations":{"baselineInputs":{"input":"baselineInputs","contract":source_plan["contract"]},
+                        "candidateInputs":{"input":"candidateInputs","contract":source_plan["contract"]},
+                        "changedInputRoles":{"input":"changedInputRoles","choices":sorted(source_plan["contract"]["inputs"])}}
+                    },role="executable.production")
         if item.derivative=="E09":
             for plan in plans:
                 if plan.get("kind")=="native-neutral-file" and plan.get("derivative")=="K01":
