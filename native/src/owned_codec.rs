@@ -502,15 +502,38 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
                 attributes[format!("WEIGHTS_{set}")]=json!(append(&weight_bytes,5126,"VEC4",count,None,None)?);
             }
         }else if part["weights"].as_array().is_some_and(|rows|!rows.is_empty()){return Err("E_TYPE: actual skin weights have no joint identities".into());}
-        let faces=part["faces"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: nonempty editable triangle indices")?;let mut raw=Vec::new();
-        for face in faces{let triangle=face.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: triangle topology")?;let mut unique=std::collections::BTreeSet::new();
-            for value in triangle{let index=usize::try_from(value.as_u64().ok_or("E_TYPE: triangle index")?)?;if index>=count||!unique.insert(index){return Err("E_TYPE: invalid triangle vertices".into());}raw.extend_from_slice(&u32::try_from(index)?.to_le_bytes());}}
-        let indices=append(&raw,5125,"SCALAR",faces.len()*3,None,None)?;
-        let mut primitive=json!({"attributes":attributes,"indices":indices,"mode":4});if let Some(material)=part.get("material").filter(|value|!value.is_null()){
+        let faces=part["faces"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: nonempty editable triangle indices")?;
+        let catalog_len=mesh["materials"].as_array().map_or(0,Vec::len);
+        let default_material=if let Some(material)=part.get("material").filter(|value|!value.is_null()){
             let index=if let Some(name)=material.as_str(){mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().position(|row|row["name"].as_str()==Some(name)).ok_or("E_NOT_FOUND: native component material")?}
                 else{usize::try_from(material.as_u64().ok_or("E_TYPE: native material index")?)?};
-            if index>=mesh["materials"].as_array().ok_or("E_TYPE: actual materials")?.len(){return Err("E_TYPE: native material index range".into());}primitive["material"]=json!(index);
+            if index>=catalog_len{return Err("E_TYPE: native material index range".into());}Some(index)
+        }else{None};
+        let assignments=if part["faceMaterials"].is_null(){None}else{
+            Some(part["faceMaterials"].as_array().filter(|r|r.len()==faces.len()).ok_or("E_TYPE: complete native face material incidence")?)
+        };
+        let mut groups=std::collections::BTreeMap::<Option<usize>,Vec<u8>>::new();
+        // Keep one geometry/skin accessor domain per component. Only the
+        // actual oriented triangle index buffers split by material.
+        let mut scratch=0u64;
+        for (face_index,face) in faces.iter().enumerate(){
+            b.charge(16,c)?;
+            let material=if let Some(rows)=assignments{
+                let index=usize::try_from(rows[face_index].as_u64().ok_or("E_TYPE: exact face material index")?)?;
+                if index>=catalog_len{return Err("E_TYPE: native face material index range".into());}Some(index)
+            }else{default_material};
+            let triangle=face.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: triangle topology")?;
+            let mut ids=[0u32;3];
+            for (i,value) in triangle.iter().enumerate(){
+                let index=usize::try_from(value.as_u64().ok_or("E_TYPE: triangle index")?)?;
+                if index>=count{return Err("E_TYPE: invalid triangle vertices".into());}ids[i]=u32::try_from(index)?;
+            }
+            if ids[0]==ids[1]||ids[0]==ids[2]||ids[1]==ids[2]{return Err("E_TYPE: invalid triangle vertices".into());}
+            let extra=if groups.contains_key(&material){32}else{1024};
+            b.reserve(extra)?;scratch=scratch.checked_add(extra).ok_or("E_LIMIT: material partition index buffers")?;
+            groups.entry(material).or_default().extend(ids.into_iter().flat_map(u32::to_le_bytes));
         }
+        let mut primitive=json!({"attributes":attributes,"mode":4});
         if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let baseline=mesh_normals(&vertices,&part["faces"])?;let mut targets=Vec::new();
             for frame in frames{b.charge(u64::try_from(vertices.len())?,c)?;let positions=native_array(frame,3)?;
@@ -537,7 +560,19 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             }
             primitive["targets"]=json!(targets);
         }
-        let mesh_index=meshes.len();meshes.push(json!({"name":part["name"],"primitives":[primitive]}));
+        let mut primitives=Vec::new();
+        for (material,raw) in groups{
+            // The retained JSON and binary surcharges outlive the private group buffers.
+            let extent=crate::native_program::value_bytes(&primitive,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent.checked_add(u64::try_from(raw.len())?.checked_mul(2).ok_or("E_LIMIT: GLB index storage")?)
+                .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: GLB partition storage")?)?;
+            let mut actual=primitive.clone();
+            actual["indices"]=json!(append(&raw,5125,"SCALAR",raw.len()/4,None,None)?);
+            if let Some(index)=material{actual["material"]=json!(index);}
+            primitives.push(actual);
+        }
+        b.release(scratch);
+        let mesh_index=meshes.len();meshes.push(json!({"name":part["name"],"primitives":primitives}));
         let mut node=json!({"mesh":mesh_index,"name":part["name"]});if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}nodes.push(node);
     }
     let mesh_nodes=nodes.len();let mut skins=Vec::new();
@@ -815,6 +850,21 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             let parsed=gltf::Gltf::from_slice(&bytes)?;if parsed.buffers().any(|buffer|!matches!(buffer.source(),gltf::buffer::Source::Bin)){return Err("E_UNAVAILABLE: explicit external geometry buffer".into());}
             let binary=parsed.blob.as_ref().ok_or("E_TYPE: actual GLB binary")?;let mut parts=Vec::new();
             for mesh in parsed.meshes(){for primitive in mesh.primitives(){let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None});
+                // A shared accessor can be referenced by many primitives.
+                // Admit every actual retained decoded copy, not just file bytes.
+                let mut accessor_rows=0u64;
+                let mut charge_accessor=|accessor:gltf::Accessor<'_>|->Result<()>{
+                    accessor_rows=accessor_rows.checked_add(u64::try_from(accessor.count())?.checked_mul(u64::try_from(accessor.dimensions().multiplicity())?)
+                        .ok_or("E_LIMIT: decoded GLB accessor extent")?).ok_or("E_LIMIT: decoded GLB primitive extent")?;
+                    Ok(())
+                };
+                for (_,accessor) in primitive.attributes(){charge_accessor(accessor)?;}
+                if let Some(accessor)=primitive.indices(){charge_accessor(accessor)?;}
+                for target in primitive.morph_targets(){
+                    for accessor in [target.positions(),target.normals(),target.tangents()].into_iter().flatten(){charge_accessor(accessor)?;}
+                }
+                b.charge(accessor_rows.checked_add(128).ok_or("E_LIMIT: decoded GLB primitive work")?,c)?;
+                b.reserve(accessor_rows.checked_mul(144).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: decoded GLB repeated accessor copies")?)?;
                 let vertices=reader.read_positions().ok_or("E_TYPE: actual GLB positions")?.collect::<Vec<_>>();b.charge(u64::try_from(vertices.len())?,c)?;
                 let indices=reader.read_indices().map(|v|v.into_u32().collect::<Vec<_>>());let normals=reader.read_normals().map(|v|v.collect::<Vec<_>>());
                 let uv=reader.read_tex_coords(0).map(|v|v.into_f32().collect::<Vec<_>>());let joints=reader.read_joints(0).map(|v|v.into_u16().collect::<Vec<_>>());let weights=reader.read_weights(0).map(|v|v.into_f32().collect::<Vec<_>>());

@@ -82,13 +82,23 @@ fn material_edits(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let parts=rows(source,"components")?;
     let materials=rows(source,"materials")?;
     if regions.is_empty()||edits.len()!=regions.len()||edits.len()>parts.len(){
-        return Err("E_SCOPE: one material correction per selected complete component".into());
+        return Err("E_SCOPE: one scoped material correction per selected component".into());
     }
-    let mut allowance=BTreeSet::new();
+    let mut allowance=BTreeMap::new();
     for region in regions{
         b.charge(16,c)?;
-        if !region["faceLabels"].is_null()||!allowance.insert(id(region,"component")?){
-            return Err("E_SCOPE: per-component material correction cannot silently broaden a face-label cut".into());
+        let labels=if region["faceLabels"].is_null(){None}else{
+            let mut selected=BTreeSet::new();
+            for label in rows(region,"faceLabels")?{
+                let label=label.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual material face label")?;
+                b.charge(u64::try_from(label.len())?.checked_add(8).ok_or("E_LIMIT: material label work")?,c)?;
+                if !selected.insert(label){return Err("E_SCOPE: repeated material face label".into());}
+            }
+            if selected.is_empty(){return Err("E_SCOPE: empty material region".into());}
+            Some(selected)
+        };
+        if allowance.insert(id(region,"component")?,labels).is_some(){
+            return Err("E_SCOPE: duplicate selected material component".into());
         }
     }
     let mut index=BTreeMap::new();
@@ -102,29 +112,71 @@ fn material_edits(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     for edit in edits{
         b.charge(64,c)?;
         let name=id(edit,"component")?;
-        if !allowance.remove(name){return Err("E_SCOPE: unauthorized or repeated material component".into());}
-        let part=*index.get(name).ok_or("E_SCOPE: unknown actual material component")?;
-        let original=usize::try_from(parts[part]["material"].as_u64().ok_or("E_TYPE: actual original material identity")?)?;
-        let material=materials.get(original).ok_or("E_SCOPE: actual original material index")?;
-        let extent=crate::native_program::value_bytes(material,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-        b.charge(extent,c)?;b.reserve(extent.checked_mul(3).and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: local material derivative")?)?;
-        let mut copied=material.clone();let object=edit.as_object().ok_or("E_TYPE: scoped native material edit object")?;
-        for (key,value) in object{
-            let native=match key.as_str(){
-                "component"=>continue,
-                "baseColor" if value.as_array().is_some_and(|v|v.len()==4&&v.iter().all(unit))=>"base_color",
-                "metallic"|"roughness" if unit(value)=>key.as_str(),
-                _=>return Err("E_TYPE: only explicitly admitted finite base color, metallic and roughness may change".into()),
+        let labels=allowance.remove(name).ok_or("E_SCOPE: unauthorized or repeated material component")?;
+        let i=*index.get(name).ok_or("E_SCOPE: unknown actual material component")?;
+        let part=&parts[i];
+        let fallback=usize::try_from(part["material"].as_u64().ok_or("E_TYPE: actual original material identity")?)?;
+        let (mut face_materials,selected)=if labels.is_some()||!part["faceMaterials"].is_null(){
+            let count=rows(part,"triangles")?.len();
+            let face_labels=rows(part,"faceLabels")?;
+            if count==0||face_labels.len()!=count{return Err("E_INTEGRITY: exact native material face incidence".into());}
+            b.reserve(u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: private material face assignments")?)?;
+            let old=if part["faceMaterials"].is_null(){None}else{
+                Some(part["faceMaterials"].as_array().filter(|r|r.len()==count).ok_or("E_INTEGRITY: complete original material face assignments")?)
             };
-            copied[native]=value.clone();
+            let mut faces=Vec::with_capacity(count);let mut selected=Vec::new();let mut seen=BTreeSet::new();
+            for (face,value) in face_labels.iter().enumerate(){
+                let label=value.as_str().ok_or("E_TYPE: original native material face label")?;
+                b.charge(u64::try_from(label.len())?.checked_add(8).ok_or("E_LIMIT: material face work")?,c)?;
+                let material=if let Some(old)=old{usize::try_from(old[face].as_u64().ok_or("E_TYPE: original face material index")?)?}else{fallback};
+                if material>=materials.len(){return Err("E_INTEGRITY: original face material index absent".into());}
+                faces.push(material);
+                if labels.as_ref().is_none_or(|set|set.contains(label)){seen.insert(label);selected.push(face);}
+            }
+            if labels.as_ref().is_some_and(|set|set!=&seen){return Err("E_SCOPE: selected material face label absent".into());}
+            (faces,selected)
+        }else{(vec![],vec![])};
+        let edit_fields=edit.as_object().ok_or("E_TYPE: scoped native material edit object")?;
+        let mut derivatives=BTreeMap::new();
+        let wanted=if face_materials.is_empty(){BTreeSet::from([fallback])}else{selected.iter().map(|&face|face_materials[face]).collect()};
+        for original in wanted{
+            let material=materials.get(original).ok_or("E_SCOPE: actual original material index")?;
+            let extent=crate::native_program::value_bytes(material,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.charge(extent,c)?;b.reserve(extent.checked_mul(3).and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: local material derivative")?)?;
+            let mut copied=material.clone();
+            for (key,value) in edit_fields{
+                let native=match key.as_str(){
+                    "component"=>continue,
+                    "baseColor" if value.as_array().is_some_and(|v|v.len()==4&&v.iter().all(unit))=>"base_color",
+                    "metallic"|"roughness" if unit(value)=>key.as_str(),
+                    _=>return Err("E_TYPE: only explicitly admitted finite base color, metallic and roughness may change".into()),
+                };
+                copied[native]=value.clone();
+            }
+            if &copied==material{continue;}
+            let catalog=result["materials"].as_array_mut().ok_or("E_TYPE: native material catalog")?;
+            let new_index=catalog.len();catalog.push(copied);
+            derivatives.insert(original,new_index);
         }
-        if &copied==material{return Err("E_SCOPE: material correction must change a selected material field".into());}
-        // Append a private copy for this component so other users of the old
-        // index retain the exact same shared material and texture bindings.
-        let catalog=result["materials"].as_array_mut().ok_or("E_TYPE: native material catalog")?;
-        let new_index=catalog.len();catalog.push(copied);
-        result["components"][part]["material"]=json!(new_index);
-        receipts.push(json!({"component":name,"priorMaterial":original,"material":new_index}));
+        if derivatives.is_empty(){return Err("E_SCOPE: material correction must change a selected material field".into());}
+        let mut changed_faces=Vec::new();
+        if face_materials.is_empty(){
+            result["components"][i]["material"]=json!(derivatives[&fallback]);
+        }else{
+            for face in selected{
+                b.charge(1,c)?;
+                if let Some(&next)=derivatives.get(&face_materials[face]){
+                    changed_faces.push(face);face_materials[face]=next;
+                }
+            }
+            result["components"][i]["faceMaterials"]=json!(face_materials);
+        }
+        let legacy=part["faceMaterials"].is_null()&&labels.is_none();
+        let single=if legacy{derivatives.get(&fallback).copied()}else{None};
+        receipts.push(json!({"component":name,"materialRemap":derivatives.into_iter().collect::<Vec<_>>(),
+            "priorMaterial":single.map(|_|fallback),"material":single,
+            "scope":if labels.is_some(){"exact-face-labels"}else{"whole-component"},"changedFaceIndices":changed_faces}));
+
     }
     Ok(json!({"asset":result,"changedVertices":0,"materialChanges":receipts,
         "untargetedState":"exactly-retained","authority":"pinned-prior-native-surface"}))
@@ -180,6 +232,10 @@ fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
         let(mut next_geometry,mut next_uv)=(next(topology)?,next(uv_ids)?);
         let mut next_topology=topology.clone();
         let mut output_faces=Vec::<[usize;3]>::new();let mut output_labels=Vec::new();let mut lineage=Vec::new();
+        let face_materials=if part["faceMaterials"].is_null(){None}else{
+            Some(part["faceMaterials"].as_array().filter(|v|v.len()==faces.len()).ok_or("E_INTEGRITY: complete scoped refinement face materials")?)
+        };
+        let mut new_face_materials=Vec::new();
         let mut charts=Vec::new();let mut seen=BTreeSet::new();let mut expected_first=0usize;let mut edits=Vec::new();let mut retained_faces=Vec::new();
         let old_weights=rows(part,"weights")?;let old_joints=rows(part,"joint_indices")?;
         let skin=!old_weights.is_empty()||!old_joints.is_empty();
@@ -200,7 +256,9 @@ fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
                 if labels.as_ref().is_some_and(|labels|!labels.contains(label)){
                     retained_faces.push([face,output_faces.len()]);
                     output_faces.push(indices);output_labels.push(face_labels[face].clone());lineage.push(old_faces[face].clone());
-                    chart_sources.push(original_chart_faces[face-first].clone());continue;
+                    chart_sources.push(original_chart_faces[face-first].clone());
+                    if let Some(old)=face_materials{new_face_materials.push(old[face].clone());}
+                    continue;
                 }
                 seen.insert(label);
                 inserted=inserted.checked_add(1).filter(|n|*n<=maximum).ok_or("E_LIMIT: selected topology refinement exceeds actual owned extent")?;
@@ -247,6 +305,7 @@ fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
                 for _ in 0..3{
                     output_labels.push(face_labels[face].clone());lineage.push(old_faces[face].clone());
                     chart_sources.push(original_chart_faces[face-first].clone());
+                    if let Some(old)=face_materials{new_face_materials.push(old[face].clone());}
                 }
                 edits.push(json!({"sourceFace":face,"faces":[begin,begin+1,begin+2],"insertedVertex":id}));
             }
@@ -261,6 +320,7 @@ fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
         output["topologyFaces"]=json!(output_faces.iter().map(|f|(*f).map(|i|&next_topology[i])).collect::<Vec<_>>());
         output["triangles"]=json!(output_faces);output["faceLabels"]=Value::Array(output_labels);
         output["sourceFaces"]=Value::Array(lineage);output["uvCharts"]=Value::Array(charts);
+        if face_materials.is_some(){output["faceMaterials"]=Value::Array(new_face_materials);}
         receipts.push(json!({"component":name,"operation":"interior-face-star-subdivision","edits":edits,
             "retainedFaceIndicesBeforeAfter":retained_faces}));
     }

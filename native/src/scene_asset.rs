@@ -54,7 +54,10 @@ pub struct AssetCache{entries:VecDeque<(String,Arc<Asset>)>,frame:Option<(String
 struct Geometry{positions:Vec<V3>,normals:Option<Vec<V3>>,tangents:Option<Vec<[f32;4]>>,uvs:BTreeMap<u32,Vec<[f32;2]>>,
     colors:Option<Vec<[f32;4]>>,triangles:Vec<[u32;3]>,attributes:Vec<String>,deformation:dynamic::Deformation}
 #[derive(Clone)]
-struct Instance{node:usize,node_name:String,mesh:usize,primitive:usize,material:usize,geometry:Arc<Geometry>,world:M4,normal:[V3;3]}
+struct Instance{node:usize,node_name:String,mesh:usize,primitive:usize,material:usize,face_materials:Option<Vec<usize>>,geometry:Arc<Geometry>,world:M4,normal:[V3;3]}
+impl Instance{
+    fn face_material(&self,face:usize)->usize{self.face_materials.as_ref().map_or(self.material,|rows|rows[face])}
+}
 #[derive(Clone)]
 struct Level{width:u32,height:u32,rgba:Arc<Vec<u8>>}
 #[derive(Clone)]
@@ -85,7 +88,7 @@ impl RetainedScene{
         if !value.uvs.is_empty(){self.add(1024)?;}for values in value.uvs.values(){self.add(256)?;self.vec(values)?;}
         self.vec(&value.triangles)?;self.vec(&value.attributes)?;for text in &value.attributes{self.text(text)?;}self.add(value.deformation.resident_bytes()?)?;Ok(())}
     fn asset(&mut self,value:&Asset)->Result<()>{self.add(std::mem::size_of::<Asset>()as u64+64)?;self.value(&value.description)?;self.value(&value.bindings)?;
-        self.vec(&value.instances)?;for instance in &value.instances{self.text(&instance.node_name)?;self.geometry(&instance.geometry)?;}
+        self.vec(&value.instances)?;for instance in &value.instances{self.text(&instance.node_name)?;if let Some(rows)=&instance.face_materials{self.vec(rows)?;}self.geometry(&instance.geometry)?;}
         self.vec(&value.materials)?;self.vec(&value.images)?;for image in &value.images{for levels in [&image.linear,&image.srgb]{self.vec(levels)?;
             for level in levels{self.add(std::mem::size_of::<Vec<u8>>()as u64+64)?;self.vec(&level.rgba)?;}}}
         if let Some(rig)=&value.rig{self.add(64)?;self.add(rig.resident_bytes()?)?;}Ok(())}
@@ -408,7 +411,7 @@ impl Asset{
                     for (at,p) in geometry.positions.iter().enumerate(){if at%4096==0{check(c)?;}let p=position(world,*p);
                         if p.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: transformed coordinate overflow".into());}
                         for k in 0..3{bounds[0][k]=bounds[0][k].min(p[k]);bounds[1][k]=bounds[1][k].max(p[k]);}}
-                    instances.push(Instance{node:node.index(),node_name:node.name().unwrap_or("Surface").into(),mesh:mesh.index(),primitive:p.index(),material:mat,geometry,world,normal});
+                    instances.push(Instance{node:node.index(),node_name:node.name().unwrap_or("Surface").into(),mesh:mesh.index(),primitive:p.index(),material:mat,face_materials:None,geometry,world,normal});
                 }
             }
         }
@@ -493,7 +496,7 @@ fn sample(image:&TextureImage,texture:&Texture,coord:Coord,srgb:bool)->[f32;4]{
 }
 #[derive(Clone,Copy)]
 struct Screen{xy:[f32;2],inverse_depth:f32,camera_depth:f32,world:V3,normal:V3}
-struct Triangle<'a>{screen:[Screen;3],indices:[usize;3],geometry:&'a Geometry,instance:&'a Instance,
+struct Triangle<'a>{screen:[Screen;3],indices:[usize;3],geometry:&'a Geometry,instance:&'a Instance,material:usize,
     derivative_x:[f32;3],derivative_y:[f32;3],front:bool,basis:[[f32;3];3]}
 impl Triangle<'_>{
     fn uv(&self,set:u32)->[[f32;2];3]{let uvs=&self.geometry.uvs[&set];let values=self.indices.map(|i|uvs[i]);
@@ -515,7 +518,7 @@ impl Triangle<'_>{
 }
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,lighting:&NativeLighting)->Option<[u8;4]>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
-    let material=&asset.materials[triangle.instance.material];let vertex=triangle.color(original);
+    let material=&asset.materials[triangle.material];let vertex=triangle.color(original);
     let mut base=std::array::from_fn::<_,4,_>(|c|material.base[c]*vertex[c]);
     let tex=|texture:&Texture,srgb:bool|sample(&asset.images[texture.image],texture,triangle.coord(texture.texcoord,weights,lambda),srgb);
     if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
@@ -768,7 +771,8 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             let projections=if view.mode==NativeMode::Uv{vec![(source_screen,[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]])]}else{camera.clipped(source_screen)?};
             for(screen,basis)in projections{let[a,b,d]=screen;
             let area=edge(a.xy,b.xy,d.xy);if !area.is_finite()||area.abs()<1e-6{continue;}
-            let front=(area>0.)^mirror;if !front&&!asset.materials[instance.material].double_sided&&view.mode!=NativeMode::Uv&&view.mode!=NativeMode::CrossSection{continue;}
+            let material=instance.face_material(triangle_index);
+            let front=(area>0.)^mirror;if !front&&!asset.materials[material].double_sided&&view.mode!=NativeMode::Uv&&view.mode!=NativeMode::CrossSection{continue;}
             let minx=a.xy[0].min(b.xy[0]).min(d.xy[0]).floor().max(0.)as u32;let maxx=a.xy[0].max(b.xy[0]).max(d.xy[0]).ceil().min(width as f32)as u32;
             let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(0.)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(height as f32)as u32;
             if minx>=maxx||miny>=maxy{continue;}
@@ -776,7 +780,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             work.checked_add(width_work*u64::from(maxy-miny)).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
             let derivative_x=[(d.xy[1]-b.xy[1])/area,(a.xy[1]-d.xy[1])/area,(b.xy[1]-a.xy[1])/area];
             let derivative_y=[(b.xy[0]-d.xy[0])/area,(d.xy[0]-a.xy[0])/area,(a.xy[0]-b.xy[0])/area];
-            let triangle=Triangle{screen,indices,geometry,instance,derivative_x,derivative_y,front,basis};
+            let triangle=Triangle{screen,indices,geometry,instance,material,derivative_x,derivative_y,front,basis};
             for y in miny..maxy{if y%32==0{check(c)?;}for x in minx..maxx{
                 *work+=1; // prior rectangle admission bounds all visited fragments
                 let p=[x as f32+0.5,y as f32+0.5];let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
@@ -793,7 +797,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                     let wire=(0..3).any(|i|lambda[i]/derivative_x[i].hypot(derivative_y[i]).max(1e-12)<0.8);
                     if matches!(view.mode,NativeMode::Topology|NativeMode::Uv)&&wire{color=[130,221,205,255];}
                     if selected{for k in 0..3{color[k]=((u16::from(color[k])*3+u16::from([111u8,221,197][k]))/4)as u8;}}
-                    if asset.materials[instance.material].blend&&color[3]<255{
+                    if asset.materials[material].blend&&color[3]<255{
                         if transparent.len()>=transparent_limit.min(1_000_000){return Err("E_LIMIT: exact transparent fragment memory".into());}
                         if transparent.len()==transparent.capacity(){let next=transparent.capacity().saturating_add(4096).min(transparent_limit.min(1_000_000));transparent.try_reserve_exact(next-transparent.len())?;}
                         transparent.push(Transparent{pixel:at,depth:z,color,face:current});
@@ -924,6 +928,30 @@ impl NativeAsset{
             for tex in [&material.base_texture,&material.metal_texture,&material.emissive_texture].into_iter().flatten().chain(material.normal_texture.as_ref().map(|(t,_)|t)).chain(material.occlusion_texture.as_ref().map(|(t,_)|t)){
                 if !uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: native texture requires its actual UV set".into());}}
             let mat=materials.len();materials.push(material);
+            let face_materials=if part["faceMaterials"].is_null(){None}else{
+                let assignments=part["faceMaterials"].as_array().filter(|rows|rows.len()==face_count).ok_or("E_SHAPE: complete native face material incidence")?;
+                bytes=bytes.checked_add(face_count.checked_mul(96).ok_or("E_LIMIT: face material workspace")?)
+                    .filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes)).ok_or("E_LIMIT: native face material allocation")?;
+                let mut local=BTreeMap::new();let mut mapped=Vec::with_capacity(face_count);
+                if let Some(base)=part["material"].as_u64(){local.insert(usize::try_from(base)?,mat);}
+                for (face,row) in assignments.iter().enumerate(){
+                    if face%128==0{check(c)?;}
+                    let id=usize::try_from(row.as_u64().ok_or("E_TYPE: actual native face material index")?)?;
+                    let resolved=if let Some(&known)=local.get(&id){known}else{
+                        bytes=bytes.checked_add(1024).filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes))
+                            .ok_or("E_LIMIT: native face material catalog")?;
+                        let pinned=value["materials"].get(id).ok_or("E_SCOPE: native face material index")?;
+                        let material=textures.material_for(value,pinned,bytes,c)?;
+                        for tex in [&material.base_texture,&material.metal_texture,&material.emissive_texture].into_iter().flatten()
+                            .chain(material.normal_texture.as_ref().map(|(t,_)|t)).chain(material.occlusion_texture.as_ref().map(|(t,_)|t)){
+                            if !uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: native face texture requires its actual UV set".into());}
+                        }
+                        let resolved=materials.len();materials.push(material);local.insert(id,resolved);resolved
+                    };
+                    mapped.push(resolved);
+                }
+                Some(mapped)
+            };
             let world=part.get("transform").map(|v|serde_json::from_value::<M4>(v.clone())).transpose()?.map(|m|
                 if part["matrixConvention"]=="column-major"{m}else{std::array::from_fn(|column|std::array::from_fn(|row|m[row][column]))}).unwrap_or(IDENTITY);
             if world.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: explicit mesh transform".into());}
@@ -932,7 +960,7 @@ impl NativeAsset{
             let geometry=Arc::new(Geometry{positions,normals,tangents,uvs,colors,triangles:faces,attributes,deformation});
             let node=part["node"].as_u64().map(usize::try_from).transpose()?.unwrap_or(index);let primitive=part["primitive"].as_u64().map(usize::try_from).transpose()?.unwrap_or(0);
             if node>=budget.nodes||!identities.insert((node,primitive)){return Err("E_IDENTITY: native component node/primitive".into());}
-            instances.push(Instance{node,node_name:part["name"].as_str().or_else(||part["id"].as_str()).unwrap_or("Surface").into(),mesh:index,primitive,material:mat,geometry,world,normal:normal_matrix(world)?});
+            instances.push(Instance{node,node_name:part["name"].as_str().or_else(||part["id"].as_str()).unwrap_or("Surface").into(),mesh:index,primitive,material:mat,face_materials,geometry,world,normal:normal_matrix(world)?});
         }
         let mut bindings=value["semanticBindings"].as_array().cloned().unwrap_or_default();
         for binding in &mut bindings{if binding["node"].is_null(){let component=binding["component"].as_str().ok_or("E_TYPE: native semantic component")?;let index=parts.iter().position(|p|p["id"]==component).ok_or("E_SCOPE: semantic component")?;binding["node"]=json!(instances[index].node);binding["primitive"]=json!(instances[index].primitive);}
@@ -1033,7 +1061,7 @@ impl NativeAsset{
         let uv=instance.geometry.uvs.iter().map(|(set,uv)|(set.to_string(),json!(std::array::from_fn::<_,2,_>(|k|(0..3).map(|i|uv[indices[i]as usize][k]*weights[i]).sum::<f32>())))).collect::<serde_json::Map<_,_>>();
         result["selection"]=json!({"node":instance.node,"name":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,
             "triangle":triangle,"indices":indices,"positions":positions,"barycentric":weights,"point":point,"uvSets":uv,
-            "material":instance.material,"semanticBindings":bindings,"semanticState":if bindings.is_empty(){"unbound geometry"}else{"authored correspondence"}});
+            "material":instance.face_material(triangle),"semanticBindings":bindings,"semanticState":if bindings.is_empty(){"unbound geometry"}else{"authored correspondence"}});
         if frame.view.mode==NativeMode::Uv{
             // UV islands may overlap. The viewport's visible triangle remains
             // precise; no uniqueness claim is made from the UV projection.
@@ -1308,7 +1336,7 @@ fn pick(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
     let indices=instance.geometry.triangles.get(triangle).ok_or("E_INTEGRITY: rendered triangle identity")?;
     let bindings=asset.bindings.as_array().unwrap().iter().filter(|b|b["node"]==instance.node&&(b["primitive"].is_null()||b["primitive"]==instance.primitive)).cloned().collect::<Vec<_>>();
     result["selection"]=json!({"node":instance.node,"name":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,
-        "triangle":triangle,"indices":indices,"material":instance.material,"semanticBindings":bindings,
+        "triangle":triangle,"indices":indices,"material":instance.face_material(triangle),"semanticBindings":bindings,
         "authority":"authored bindings only; no inferred semantic identity"});
     Ok(result)
 }

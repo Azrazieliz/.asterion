@@ -624,6 +624,20 @@ continuation. No other branch is merged or changed.
   observed equations without counting simulations as measurements. This is
   source for identified laws, not empirical physical or creative acceptance.
 
+- E03 material correction now accepts exact retained face labels. It copies
+  each affected original material, retains unselected face bindings and leaves
+  the component's coordinate, UV, rig and source-face identities unchanged.
+  Native shading and picking consume the actual per-face indices. GLB splits
+  only oriented index buffers; a single native component retains one node and
+  shared vertex/skin accessors. The separate reopener consumes every actual
+  decoded triangle in the original face order and rejects substituted material
+  or vertex domains. Scoped face subdivision preserves the assigned material
+  in every child. Arbitrary topology replacement and full rendered appearance
+  equivalence remain open. See `native/src/owned_surface_edit.rs`,
+  `native/src/scene_asset.rs`, `native/src/owned_codec.rs` and
+  `native/src/owned_surface_export.rs`; future byte-reopen/no-reassignment
+  regression source is authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -634,7 +648,7 @@ continuation. No other branch is merged or changed.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: scoped topology replacement and face-level material splits, dynamic and long Motion-bound
+- E03/E04: arbitrary scoped topology replacement and dynamic and long Motion-bound
   planar kinematic correction, independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and

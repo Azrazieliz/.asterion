@@ -138,6 +138,54 @@ fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,b:&mut Budget,c:&A
     b.release(memory);result
 }
 
+// Reassemble the actual decoded primitive index streams in the original
+// native face order. Neither a copied face tag nor the encoder's partition
+// constitutes evidence. Every actual index and material is consumed exactly
+// once, and all partitions must address the same decoded vertex domain.
+fn material_partition<'a>(component:&Value,parts:&[&'a Value],b:&mut Budget,c:&AtomicBool)->Result<(&'a Value,Vec<Value>)>{
+    let baseline=*parts.first().ok_or("E_EXPORT: independent component has no decoded triangles")?;
+    let triangles=array(&component["triangles"])?;
+    if parts.len()>triangles.len(){return Err("E_EXPORT: excess decoded material partitions".into());}
+    let assignments=if component["faceMaterials"].is_null(){None}else{
+        Some(component["faceMaterials"].as_array().filter(|v|v.len()==triangles.len()).ok_or("E_EXPORT: incomplete expected material assignments")?)
+    };
+    let material=|value:&Value|->Result<Option<u64>>{
+        if value.is_null(){Ok(None)}else{Ok(Some(value.as_u64().ok_or("E_EXPORT: actual material index")?))}
+    };
+    let mut groups=BTreeMap::new();
+    for (number,part) in parts.iter().copied().enumerate(){
+        b.charge(1,c)?;
+        if part["primitive"].as_u64()!=Some(u64::try_from(number)?)||part["mode"]!="Triangles"{
+            return Err("E_EXPORT: exact decoded material primitive incidence".into());}
+        let indices=array(&part["indices"])?;
+        if indices.is_empty()||indices.len()%3!=0||groups.insert(material(&part["material"])?,(indices.as_slice(),0usize)).is_some(){
+            return Err("E_EXPORT: duplicate or empty decoded material primitive".into());}
+        if number>0{
+            for key in ["vertices","normals","uv","texcoords","colors","tangents","jointSets","weightSets","morphTargets"]{
+                let extent=crate::native_program::value_bytes(&part[key],b.max_bytes,0)?;
+                b.charge(extent.div_ceil(8)+1,c)?;
+                if part[key]!=baseline[key]{return Err("E_EXPORT: one material primitive changed the common vertex domain".into());}
+            }
+        }
+    }
+    let count=triangles.len().checked_mul(3).ok_or("E_LIMIT: decoded surface index extent")?;
+    b.reserve(bytes(count,std::mem::size_of::<Value>())?)?;
+    let mut reordered=Vec::new();reordered.try_reserve_exact(count)?;
+    for (face,source) in triangles.iter().enumerate(){
+        b.charge(8,c)?;
+        let wanted=material(assignments.map_or(&component["material"],|v|&v[face]))?;
+        let (indices,offset)=groups.get_mut(&wanted).ok_or("E_EXPORT: intended native face material is absent from decoded primitives")?;
+        let next=offset.checked_add(3).ok_or("E_LIMIT: actual decoded material index offset")?;
+        let row=indices.get(*offset..next).ok_or("E_EXPORT: decoded material partition lost faces")?;
+        if row!=array(source)?.as_slice(){return Err("E_EXPORT: decoded face incidence or material assignment changed".into());}
+        reordered.extend_from_slice(row);*offset=next;
+    }
+    if groups.values().any(|(indices,consumed)|*consumed!=indices.len()){
+        return Err("E_EXPORT: unused, duplicated or wrongly assigned decoded faces".into());
+    }
+    Ok((baseline,reordered))
+}
+
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
@@ -145,7 +193,15 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
     b.charge(source_bytes.checked_add(1).ok_or("E_LIMIT: actual decoded surface scan")?,c)?;
     let baseline=b.live_bytes;let mut export_workspace=p.clone();export_workspace.vertices=p.output_vertices;b.reserve(export_workspace.workspace(source_bytes)?)?;
     let result=(||->Result<Value>{let components=array(&expected["components"])?;let parts=array(&decoded["parts"])?;
-        if components.len()!=parts.len()||components.len()>p.components{return Err("E_EXPORT: every actual component must survive conventional export exactly once".into());}
+        if components.len()>p.components||parts.len()<components.len()||array(&decoded["document"]["meshes"])?.len()!=components.len(){
+            return Err("E_EXPORT: every actual component must survive as exactly one conventional mesh".into());}
+        b.reserve(bytes(parts.len(),std::mem::size_of::<&Value>())?.checked_add(bytes(components.len(),128)?)
+            .ok_or("E_LIMIT: decoded mesh partition map")?)?;
+        let mut per_mesh=vec![Vec::<&Value>::new();components.len()];
+        for part in parts{
+            b.charge(1,c)?;
+            per_mesh.get_mut(count(&part["mesh"])?).ok_or("E_EXPORT: unexpected decoded mesh partition")?.push(part);
+        }
         if decoded.pointer("/document/extras/asterionSurfaceCorrespondence")!=expected.pointer("/extras/asterionSurfaceCorrespondence"){
             return Err("E_EXPORT: actual native seam/source correspondences did not survive the conventional container".into());}
         let materials=array(&expected["materials"])?;let actual_materials=array(&decoded["document"]["materials"])?;
@@ -159,14 +215,12 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
         let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
         for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
-            let candidates=parts.iter().filter(|part|part["mesh"].as_u64()==Some(index as u64)&&part["primitive"]==0).collect::<Vec<_>>();
-            if candidates.len()!=1||decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity or primitive ownership changed".into());}
-            let part=candidates[0];if part["mode"]!="Triangles"||part["material"]!=component["material"]{return Err("E_EXPORT: actual editable topology or material binding changed".into());}
+            if decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity changed".into());}
+            let (part,indices)=material_partition(component,&per_mesh[index],b,c)?;
             let positions=array(&part["vertices"])?;if positions.len()>p.output_vertices{return Err("E_LIMIT: actual decoded output vertex extent".into());}
             equal_numbers(&part["vertices"],&component["vertices"],coordinate_error,b,c)?;equal_numbers(&part["normals"],&component["normals"],normal_error,b,c)?;
             equal_numbers(&part["uv"],&component["uv"],uv_error,b,c)?;
-            let indices=array(&part["indices"])?;let original=array(&component["triangles"])?;if indices.len()!=original.len().checked_mul(3).ok_or("E_LIMIT: actual index count")?{return Err("E_EXPORT: actual editable face count changed".into());}
-            for(row,source)in indices.chunks_exact(3).zip(original){b.charge(3,c)?;if row!=array(source)?.as_slice(){return Err("E_EXPORT: actual face incidence changed".into());}}
+            let original=array(&component["triangles"])?;
             let(si,sw)=skin(part,positions.len(),joints.len(),&p,b,c)?;
             let expected_indices=array(&component["joint_indices"])?;let expected_weights=array(&component["weights"])?;
             if expected_indices.is_empty()!=si.is_empty()||expected_weights.is_empty()!=sw.is_empty(){return Err("E_EXPORT: native skin binding disappeared or was introduced".into());}
@@ -176,7 +230,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
                 for(&id,&weight)in ids.iter().zip(weights){b.charge(2,c)?;if (weight-*expected_nonzero.get(&id).ok_or("E_EXPORT: unexpected skin joint")?).abs()>weight_error{return Err("E_EXPORT: actual decoded skin influence changed".into());}}
                 if (weights.iter().sum::<f64>()-1.).abs()>weight_error*weights.len().max(1)as f64{return Err("E_EXPORT: decoded skin partition of unity".into());}
             }
-            let source=collapsed(part,component,indices,si,sw,b,c)?;
+            let source=collapsed(part,component,&indices,si,sw,b,c)?;
             let matches=array(&requirements["components"])?.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();
             if matches.len()!=1{return Err("E_SCOPE: actual independent component topology target".into());}
             let mut wanted=(*matches[0]).clone();wanted["protectedVertices"]=json!([]);wanted["featureEdges"]=json!([]);wanted["faceLabels"]=component["faceLabels"].clone();wanted["uvMode"]=json!("preserve");
@@ -210,7 +264,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
                 if !findings.is_empty(){return Err("E_EXPORT: independently decoded UVs overlap".into());}}
             let edit=actual_edit(&mesh,&check,policy,b,c)?;
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"localEdit":edit,"allSkinInfluencesCompared":true,"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         // Skeleton hierarchy and bind matrices remain actual conventional
         // data; they are not satisfied by a native metadata copy alone.
@@ -239,6 +293,39 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
 #[cfg(test)]
 mod wp04_scene_source_tests{
     use super::*;
+    #[test]
+    fn exact_face_material_edit_survives_reopen_and_rejects_reassigned_indices(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let source=json!({"components":[{
+            "id":"cloth","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[-1.,0.,0.],[0.,-1.,0.]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
+            "uv":[[0.5,0.5],[1.,0.5],[0.5,1.],[0.,0.5],[0.5,0.]],"triangles":[[0,1,2],[0,2,3],[0,3,4]],
+            "faceLabels":["hem","panel","hem"],"material":0}],"joints":[],
+            "materials":[{"base_color":[1.,1.,1.,1.],"metallic":0.,"roughness":0.7}]});
+        let scope=json!({"schema":"asterion.surface-correction/1","mode":"material",
+            "regions":[{"component":"cloth","faceLabels":["hem"]}],
+            "materialEdits":[{"component":"cloth","baseColor":[0.2,0.4,0.6,1.]}]});
+        let edited=crate::owned_surface_edit::apply(&json!({"source":source,"scope":scope}),&mut b,&c).unwrap();
+        let asset=&edited["asset"];let component=&asset["components"][0];
+        assert_eq!(component["vertices"],source["components"][0]["vertices"]);
+        assert_eq!(component["triangles"],source["components"][0]["triangles"]);
+        assert_eq!(component["faceMaterials"],json!([1,0,1]));
+        assert_eq!(asset["materials"][0],source["materials"][0]);
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":asset}),&mut b,&c).unwrap();
+        let mut reopened=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(reopened["sourceSha256"],encoded["sha256"]);
+        let parts=array(&reopened["parts"]).unwrap().iter().collect::<Vec<_>>();
+        let (_,ordered)=material_partition(component,&parts,&mut b,&c).unwrap();
+        assert_eq!(json!(ordered),json!([0,1,2,0,2,3,0,3,4]));
+        assert_eq!(reopened["document"]["meshes"].as_array().unwrap().len(),1);
+        assert_eq!(reopened["document"]["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"],json!([1.,1.,1.,1.]));
+        assert_eq!(reopened["document"]["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"],json!([0.2,0.4,0.6,1.]));
+        reopened["parts"][0]["material"]=json!(1);
+        let parts=array(&reopened["parts"]).unwrap().iter().collect::<Vec<_>>();
+        assert!(material_partition(component,&parts,&mut b,&c).is_err());
+    }
+
     #[test]
     fn catalog_geometry_is_not_proof_of_a_correct_active_instance(){
         let c=AtomicBool::new(false);
