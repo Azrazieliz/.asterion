@@ -459,6 +459,9 @@ pub(crate) use png_conditioning::{ImageByteSource,decode_png_conditioning,decode
 #[path="owned_jpeg_conditioning.rs"]
 mod jpeg_conditioning;
 pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source};
+#[path="owned_webp_conditioning.rs"]
+mod webp_conditioning;
+pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source};
 
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;
