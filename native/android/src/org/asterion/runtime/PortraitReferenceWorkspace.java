@@ -15,6 +15,7 @@ import java.security.Signature;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -101,6 +102,9 @@ public final class PortraitReferenceWorkspace {
             "E_INTEGRITY: exact native independent review response");
         return answer;
     }
+    private static void requireActive(AtomicBoolean cancelled)throws IOException {
+        if(cancelled.get()||Thread.currentThread().isInterrupted())throw new IOException("E_CANCELLED: independent review interrupted");
+    }
     private JSONObject prepare(NativePackage file,String plan)throws Exception {
         JSONObject result=call(file,new JSONObject().put("operation","prepare").put("plan",plan));
         JSONObject presentation=result.getJSONObject("presentation");
@@ -114,7 +118,8 @@ public final class PortraitReferenceWorkspace {
             "E_EVIDENCE: current score-free independent original-pair presentation required");
         return result;
     }
-    private JSONObject publish(NativePackage file,JSONObject prepared,String decision,String rationale)throws Exception {
+    private JSONObject publish(NativePackage file,JSONObject prepared,String decision,String rationale,AtomicBoolean cancelled)throws Exception {
+        requireActive(cancelled);
         JSONObject presentation=prepared.getJSONObject("presentation");
         String plan=presentation.getString("plan"),digest=prepared.getString("presentationDigest");
         NexusCorpusClient.require(prepared.getLong("expires")>now(),"E_REVOKED: review rights expired; reopen exact plan");
@@ -133,9 +138,11 @@ public final class PortraitReferenceWorkspace {
                 NexusCorpusClient.canonical(body.getJSONObject("sourcePair")))&&
             !body.getBoolean("predictionScoresSupplied")&&!body.getBoolean("canonicalWrite"),
             "E_CONFLICT: signed native adjudication differs from the inspected pair");
+        requireActive(cancelled);
         Signature signature=Signature.getInstance("Ed25519");signature.initSign(signer);
         signature.update(expected.getBytes(StandardCharsets.US_ASCII));
         JSONObject proof=new JSONObject().put("publicKey",publicKey).put("signature",hex(signature.sign()));
+        requireActive(cancelled);
         JSONObject result=call(file,request.put("operation","capture").put("expectedDigest",expected).put("proof",proof));
         NexusCorpusClient.require(!result.getBoolean("canonicalWrite")&&
             ("unresolved".equals(decision)?"unresolved".equals(result.getString("state"))&&!result.getBoolean("labelSupplied"):
@@ -147,7 +154,8 @@ public final class PortraitReferenceWorkspace {
         receipts.retain(NexusCorpusClient.copy(result));
         return result;
     }
-    private Bitmap original(Context context,NativePackage file,JSONObject prepared,int index)throws Exception{
+    private Bitmap original(Context context,NativePackage file,JSONObject prepared,int index,AtomicBoolean cancelled)throws Exception{
+        requireActive(cancelled);
         JSONObject presentation=prepared.getJSONObject("presentation");
         String side=index==0?"left":"right";
         JSONObject binding=presentation.getJSONArray("originalBindings").getJSONObject(index);
@@ -161,11 +169,13 @@ public final class PortraitReferenceWorkspace {
         NexusCorpusClient.require(size>0&&size<=maximumPreviewBytes&&expiry>now()&&digest.equals(binding.getString("sha256")),
             "E_RESOURCE: exact independent original preview exceeds current grant");
         File spool=File.createTempFile("portrait-review-",".tmp",context.getCacheDir());
+        Bitmap image=null;
         try {
             MessageDigest hash=MessageDigest.getInstance("SHA-256");
             try(OutputStream out=new BufferedOutputStream(new FileOutputStream(spool))){
                 for(long start=0;start<size;){
-                    if(Thread.currentThread().isInterrupted()||now()>=expiry)throw new IOException("E_REVOKED: original inspection interrupted or expired");
+                    requireActive(cancelled);
+                    if(now()>=expiry)throw new IOException("E_REVOKED: original inspection expired");
                     long end=Math.min(size,start+32768);
                     JSONObject query=NexusCorpusClient.copy(handle).put("method","nativeResourceRead")
                         .put("id",handle.getString("object")).put("retention","export").put("start",start).put("end",end);
@@ -187,16 +197,20 @@ public final class PortraitReferenceWorkspace {
             BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
             BitmapFactory.decodeFile(spool.getAbsolutePath(),opts);
             NexusCorpusClient.require(opts.outWidth>0&&opts.outHeight>0,"E_TYPE: actual original not decodable");
-            opts.inSampleSize=1;while(Math.max(opts.outWidth,opts.outHeight)/(long)opts.inSampleSize>maximumDisplaySide)opts.inSampleSize*=2;
+            requireActive(cancelled);
+            opts.inSampleSize=1;while((Math.max(opts.outWidth,opts.outHeight)+(long)opts.inSampleSize-1)/opts.inSampleSize>maximumDisplaySide)opts.inSampleSize*=2;
             opts.inJustDecodeBounds=false;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
-            Bitmap image=BitmapFactory.decodeFile(spool.getAbsolutePath(),opts);
+            image=BitmapFactory.decodeFile(spool.getAbsolutePath(),opts);
             if(image==null)throw new IOException("E_UNAVAILABLE: actual original preview");
-            if(image.getWidth()>maximumDisplaySide*2L||image.getHeight()>maximumDisplaySide*2L||now()>=expiry){
-                image.recycle();throw new IOException("E_RESOURCE: original review display bound or expired rights");
+            if(image.getWidth()>maximumDisplaySide||image.getHeight()>maximumDisplaySide||now()>=expiry){
+                throw new IOException("E_RESOURCE: original review display bound or expired rights");
             }
-            return image;
-        }finally{
+            requireActive(cancelled);
             if(!spool.delete())throw new IOException("E_STORAGE: failed to remove private review spool");
+            Bitmap verified=image;image=null;return verified;
+        }finally{
+            if(image!=null)image.recycle();
+            if(spool.exists()&&!spool.delete())throw new IOException("E_STORAGE: failed to remove private review spool");
         }
     }
     private Bitmap mask(JSONObject prepared,int index)throws Exception {
@@ -225,6 +239,8 @@ public final class PortraitReferenceWorkspace {
         private final ExecutorService worker;private final Consumer<Exception> errors;
         private AlertDialog dialog;private final ArrayList<Bitmap> images=new ArrayList<>();
         private boolean closed,busy;private int generation;
+        private AtomicBoolean active;
+        private void interrupt(){generation++;if(active!=null)active.set(true);file.cancel();}
         Pane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> errors){
             this.view=view;this.file=file;this.worker=worker;this.errors=errors;
         }
@@ -250,15 +266,17 @@ public final class PortraitReferenceWorkspace {
         }
         private void load(String plan){
             if(closed||busy)return;busy=true;final int token=++generation;
+            final AtomicBoolean cancelled=new AtomicBoolean();active=cancelled;
             final Context context=view.getContext().getApplicationContext();
             dialog=new AlertDialog.Builder(view.getContext()).setTitle("Preparing exact independent originals")
                 .setMessage("Verifying both originals and the assigned native regions.")
-                .setNegativeButton("Cancel",(d,w)->{generation++;file.cancel();}).create();dialog.show();
+                .setNegativeButton("Cancel",(d,w)->interrupt()).create();dialog.setOnCancelListener(d->interrupt());dialog.show();
             worker.execute(()->{
                 ArrayList<Bitmap> ready=new ArrayList<>();
                 try{
                     JSONObject p=prepare(file,plan);
-                    for(int i=0;i<2;i++){ready.add(original(context,file,p,i));ready.add(mask(p,i));}
+                    for(int i=0;i<2;i++){requireActive(cancelled);ready.add(original(context,file,p,i,cancelled));requireActive(cancelled);ready.add(mask(p,i));}
+                    requireActive(cancelled);
                     view.post(()->{busy=false;if(closed||token!=generation){for(Bitmap b:ready)b.recycle();return;}
                         if(dialog!=null)dialog.dismiss();show(p,ready);});
                 }catch(Exception e){
@@ -308,12 +326,13 @@ public final class PortraitReferenceWorkspace {
         }
         private void submit(JSONObject prepared,String decision,String rationale){
             if(closed||busy)return;busy=true;final int token=++generation;
+            final AtomicBoolean cancelled=new AtomicBoolean();active=cancelled;
             if(dialog!=null)dialog.dismiss();
             dialog=new AlertDialog.Builder(view.getContext()).setTitle("Signing independent reference")
                 .setMessage("Rechecking original rights and exact native adjudication.")
-                .setNegativeButton("Interrupt",(d,w)->{generation++;file.cancel();}).create();dialog.show();
+                .setNegativeButton("Interrupt",(d,w)->interrupt()).create();dialog.setOnCancelListener(d->interrupt());dialog.show();
             worker.execute(()->{try{
-                JSONObject result=publish(file,prepared,decision,rationale);
+                JSONObject result=publish(file,prepared,decision,rationale,cancelled);
                 view.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();
                     new AlertDialog.Builder(view.getContext()).setTitle("Independent review retained")
                         .setMessage("unresolved".equals(result.optString("state"))?"Unresolved decision retained; no calibration label supplied.":
@@ -321,6 +340,6 @@ public final class PortraitReferenceWorkspace {
                         .setPositiveButton("Close",null).show();});
             }catch(Exception e){view.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();errors.accept(e);});}});
         }
-        @Override public void close(){closed=true;generation++;if(dialog!=null)dialog.dismiss();clear();}
+        @Override public void close(){closed=true;interrupt();if(dialog!=null)dialog.dismiss();clear();}
     }
 }
