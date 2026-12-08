@@ -87,6 +87,7 @@ def event_schema(bounds, *, with_intent=False):
     assertion["properties"]["polarity"] = {"enum":["positive","negative"]}
     effect = object_schema({"id": label, "entity": label, "property": label, "value": scalar})
     effect["properties"]["polarity"] = {"enum":["positive","negative"]}
+    effect["properties"]["at"] = {"enum":["start","completion"]}
     bounded = lambda item, count, minimum=0: {"type": "array", "items": item, "minItems": minimum, "maxItems": count}
     schema = object_schema({"id": label, "time": {"type": "number", "minimum": 0, "maxDigits": 20},
         "duration": {"type": "number", "minimum": 0, "maxDigits": 20}, "viewpoint": label,
@@ -272,11 +273,50 @@ def revise_graph(memory, plan, *, protected, budget):
     # Their presence can support a causal edge; replay cannot relabel them as
     # locally invented fiction or synthesize replacement canonical assertions.
     complete = set(events) - pending
-    while pending:
+    def settle_effects(event, selected, instant, clock):
+        identity = event["id"]
+        effects = {}
+        for index, effect in enumerate(selected):
+            budget.charge(work=len(assertions) + 1)
+            if effect.get("polarity","positive") not in ("positive","negative"):
+                raise OwnedFault("invalid_effect","An exact causal effect needs valid polarity",event=identity)
+            if effect["entity"] not in entities:
+                raise OwnedFault("unavailable_referent", "Narrative effect has no actual subject", event=identity)
+            slot = effect["entity"], effect["property"]
+            if any(claim_opposes(prior,effect) for prior in effects.get(slot,())):
+                raise OwnedFault("conflicting_effect", "One event assigns incompatible simultaneous values", event=identity, slot=slot)
+            effects.setdefault(slot,[]).append(effect)
+            for key, fact in list(assertions.items()):
+                if (fact["entity"], fact["property"]) != slot or not claim_opposes(fact,effect):
+                    continue
+                if time_value(fact.get("start", 0)) > instant or fact.get("end") is not None and time_value(fact["end"]) <= instant:
+                    continue
+                if key in protected or fact.get("authority") != LOCAL_AUTHORITY or fact.get("status") in ("accepted", "observed"):
+                    raise OwnedFault("protected_continuity", "A fictional event contradicts protected or independent canonical state", event=identity, assertion=key)
+                if time_value(fact.get("start", 0)) == instant and fact.get("source") in complete:
+                    raise OwnedFault("conflicting_effect", "Distinct events assert incompatible state at the same native instant", event=identity, assertion=key)
+                assertions[key] = {**fact, "priorEnd": fact.get("end"), "end": clock, "endSource": identity}
+            key = effect["id"]
+            emitted = {**deepcopy(effect), "status": "inferred", "source": identity, "start": clock, "end": None, "authority": LOCAL_AUTHORITY}
+            if "viewpoints" in event:
+                emitted["viewpoints"] = deepcopy(event["viewpoints"])
+            assertions[key] = emitted
+
+    completions, settled = {}, []
+    while pending or completions:
         ready = [key for key in sorted(pending) if set(events[key]["causes"]) <= complete]
-        if not ready:
+        identity = min(ready, key=lambda key: (time_value(events[key]["time"]), key)) if ready else None
+        due = min(completions,key=lambda key:(completions[key],key)) if completions else None
+        if due is not None and (identity is None or completions[due] <= time_value(events[identity]["time"])):
+            finish = completions.pop(due)
+            event = events[due]
+            effects = [effect for effect in event["effects"] if effect.get("at","start")=="completion"]
+            clock = finish.numerator if finish.denominator==1 else {"numerator":finish.numerator,"denominator":finish.denominator}
+            settle_effects(event,effects,finish,clock)
+            settled.append({"event":due,"time":clock,"assertions":[effect["id"] for effect in effects]})
+            continue
+        if identity is None:
             raise OwnedFault("conflicting_causality", "Native causes are unavailable or cyclic", pending=sorted(pending))
-        identity = min(ready, key=lambda key: (time_value(events[key]["time"]), key))
         event, instant = events[identity], time_value(events[identity]["time"])
         if any(time_value(events[cause]["time"]) > instant for cause in event["causes"]):
             raise OwnedFault("conflicting_causality", "An actual causal support lies after its consequence", event=identity)
@@ -299,32 +339,11 @@ def revise_graph(memory, plan, *, protected, budget):
                 raise OwnedFault("unresolved_continuity", "Graph revision threatens an actual event precondition", event=identity,
                     requirement=requirement, support=supporting, contradictions=conflicting)
             supports.append({"requirement": requirement, "assertions": supporting})
-        effects = {}
-        for index, effect in enumerate(event["effects"]):
-            budget.charge(work=len(assertions) + 1)
-            if effect.get("polarity","positive") not in ("positive","negative"):
-                raise OwnedFault("invalid_effect","An exact causal effect needs valid polarity",event=identity)
-            if effect["entity"] not in entities:
-                raise OwnedFault("unavailable_referent", "Narrative effect has no actual subject", event=identity)
-            slot = effect["entity"], effect["property"]
-            if any(claim_opposes(prior,effect) for prior in effects.get(slot,())):
-                raise OwnedFault("conflicting_effect", "One event assigns incompatible simultaneous values", event=identity, slot=slot)
-            effects.setdefault(slot,[]).append(effect)
-            for key, fact in list(assertions.items()):
-                if (fact["entity"], fact["property"]) != slot or not claim_opposes(fact,effect):
-                    continue
-                if time_value(fact.get("start", 0)) > instant or fact.get("end") is not None and time_value(fact["end"]) <= instant:
-                    continue
-                if key in protected or fact.get("authority") != LOCAL_AUTHORITY or fact.get("status") in ("accepted", "observed"):
-                    raise OwnedFault("protected_continuity", "A fictional event contradicts protected or independent canonical state", event=identity, assertion=key)
-                if time_value(fact.get("start", 0)) == instant and fact.get("source") in complete:
-                    raise OwnedFault("conflicting_effect", "Distinct events assert incompatible state at the same native instant", event=identity, assertion=key)
-                assertions[key] = {**fact, "priorEnd": fact.get("end"), "end": event["time"], "endSource": identity}
-            key = effect["id"]
-            emitted = {**deepcopy(effect), "status": "inferred", "source": identity, "start": event["time"], "end": None, "authority": LOCAL_AUTHORITY}
-            if "viewpoints" in event:
-                emitted["viewpoints"] = deepcopy(event["viewpoints"])
-            assertions[key] = emitted
+        if any(effect.get("at","start") not in ("start","completion") for effect in event["effects"]):
+            raise OwnedFault("invalid_effect","An effect needs an actual start or completion clock",event=identity)
+        settle_effects(event,[effect for effect in event["effects"] if effect.get("at","start")=="start"],instant,event["time"])
+        if any(effect.get("at","start")=="completion" for effect in event["effects"]):
+            completions[identity] = instant + time_value(event["duration"])
         complete.add(identity)
         pending.remove(identity)
         trace.append({"event": identity, "causes": list(event["causes"]), "supports": supports, "effects": deepcopy(event["effects"])})
@@ -349,4 +368,4 @@ def revise_graph(memory, plan, *, protected, budget):
         impact |= additional
     return {"memory": candidate, "trace": trace, "changes": changes, "impact": sorted(impact), "temporal": temporal,
             "sourceRevision": digest(old), "candidateRevision": digest(candidate), "canonicalWrite": False,
-            "effectClock": "event-start", "authority": LOCAL_AUTHORITY}
+            "effectClock": "exact-event-start-or-completion", "settledEffects": settled, "authority": LOCAL_AUTHORITY}

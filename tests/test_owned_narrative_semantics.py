@@ -89,6 +89,18 @@ def test_replayed_actions_distinguish_ongoing_from_required_completion():
     assert revise_graph(memory(),plan(begun,{**gated,"time":3}),protected=[],budget=budget())["temporal"]["feasible"]
 
 
+def test_completion_effect_is_not_visible_to_an_intervening_action():
+    begun={**event("leave",1,"home","harbor"),"duration":2}
+    begun["effects"][0]["at"]="completion"
+    too_soon=event("board",2,"harbor","ship",causes=["leave"])
+    with pytest.raises(OwnedFault) as not_arrived:
+        revise_graph(memory(),plan(begun,too_soon),protected=[],budget=budget())
+    assert not_arrived.value.code == "unresolved_continuity"
+    result=revise_graph(memory(),plan(begun,{**too_soon,"time":3}),protected=[],budget=budget())
+    assert result["settledEffects"]==[{"event":"leave","time":3,"assertions":["leave/location"]}]
+    assert result["memory"]["assertions"]["leave/location"]["start"]==3
+
+
 def clause(text, claims, *, mentions=(), commitment="asserted"):
     return {"span": {"start": 0, "end": len(text), "text": text}, "commitment": commitment, "speaker": None, "claims": claims, "mentions": list(mentions)}
 
