@@ -4229,7 +4229,8 @@ class KnowledgeProvider:
                 artist["eras"][era] = fit_native_articulations([row for row in artist["instrumentObservations"] if row["partition"] == "fit"], era, artist["eras"][era], artist["instrumentFitPolicy"], budget=budget)
         if artist.get("fingerprintObservations"):
             from .knowledge_music import acquire_score_fingerprints
-            acquired = acquire_score_fingerprints(artist["fingerprintObservations"], artist["originality"]["scorePolicies"], budget=budget)
+            acquired = acquire_score_fingerprints(artist["fingerprintObservations"], artist["originality"].get("scorePolicies", {}),
+                sample_policies=artist["originality"].get("samplePolicies"), budget=budget)
             existing = {record["id"]: record for record in artist["sourceFingerprints"]}
             for record in acquired:
                 previous = existing.get(record["id"])

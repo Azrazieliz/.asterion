@@ -13,6 +13,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_room_fdn.rs"]mod room_fdn;
 #[path="owned_audio_blocks.rs"]pub(crate) mod blocks;
 #[path="owned_audio_stream.rs"]pub(crate) mod stream;
+#[path="owned_music_fingerprint.rs"]mod music_fingerprint;
 
 fn size(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: positive signal extent")?)?)}
 fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite signal value".into())}
@@ -584,6 +585,8 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     if operation=="measure-vocal-pitch"{return vocal_pitch::measure(program,inputs,budget,cancel);}
     if operation=="graph-block"{return causal_graph::execute(program,inputs,budget,cancel);}
     if operation=="master-blocks"{return blocks::master(program,inputs,budget,cancel);}
+    if operation=="music-fingerprint-observe"{return music_fingerprint::observe(program,inputs,budget,cancel);}
+    if operation=="music-fingerprint-verify"{return music_fingerprint::verify(program,inputs,budget,cancel);}
     let rate=size(&inputs["sampleRate"])?;if rate==0{return Err("E_TYPE: positive native signal sample rate".into());}
     let mut state=Value::Null;let mut measurement=Value::Null;
     let output=if operation=="mix"{mix(inputs,budget,cancel)?}else if operation=="graph"{

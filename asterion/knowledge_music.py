@@ -1117,12 +1117,35 @@ def infer_native_motif_relation(source, target, *, budget):
     return None
 
 
-def acquire_score_fingerprints(examples, policies, *, budget):
+def acquire_score_fingerprints(examples, policies, *, budget, sample_policies=None):
     """Retain real per-work fingerprints under separately acquired calibration."""
     output = []
     for example in examples:
         if not example.get("source") or not example.get("sourceWork"):
             fail("unavailable_originality_source", "Score fingerprint acquisition requires actual work and source provenance")
+        if example.get("kind") == "sample-fingerprint":
+            role = example["role"]
+            policy = (sample_policies or {}).get(role)
+            trace = example.get("fingerprint", {})
+            source = example.get("sourceAudioSha256", "")
+            if (not isinstance(source, str) or len(source) != 64 or any(symbol not in "0123456789abcdef" for symbol in source)
+                    or not policy or not policy.get("calibration") or trace.get("schema") != "asterion.native-sample-fingerprint/1"):
+                fail("unavailable_originality_source", "Native sample comparison needs an observed original digest, source trace and calibration", role=role)
+            count = _positive_integer(policy["minimumConsecutiveWindows"], "sample.minimumConsecutiveWindows")
+            threshold = finite(policy["minimumCorrelation"])
+            if count < 2 or not 0 < threshold <= 1:
+                fail("unacquired_originality_calibration", "Sample near reuse needs a bounded positive calibrated correlation and consecutive duration", role=role)
+            tracks = trace.get("channels")
+            if not tracks or not all(isinstance(track, list) and len(track) >= count for track in tracks):
+                fail("invalid_originality_fingerprint", "Sample trace must contain each full observed channel and an admissible calibrated extent", role=role)
+            budget.charge(work=sum(len(track) for track in tracks))
+            identity = sha256(json.dumps({"source": source, "statements": example["evidence"], "role": role, "fingerprint": trace},
+                sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            output.append({**deepcopy(policy), "id": identity, "kind": "sample-fingerprint", "source": source,
+                "sourceEvidence": deepcopy(example["source"]), "sourceWork": example["sourceWork"],
+                "fingerprint": deepcopy(trace), "role": role, "era": example["era"],
+                "uncertainty": deepcopy(example["uncertainty"])})
+            continue
         roles = sorted({event["role"] for event in example["events"]})
         for role in roles:
             if role not in policies:

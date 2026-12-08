@@ -235,6 +235,9 @@ def sound_program(namespace,plan,operations):
     if plan.get("kind")=="native-long-sound-task":
         from .sound_continuation_native import sound_task_program
         return sound_task_program(namespace,plan,entries,functions)
+    if "music_fingerprint_verify" in entries:
+        from .music_originality_native import report_functions
+        functions.update(report_functions(namespace,entries["music_fingerprint_verify"],plan["sample_rate"]))
     graph_call=get(native_invocation(namespace,entries["signal_graph"],record(stems=map_(var("stems"),"stem",call("signal-graph.stem",var("stem"))),
         graph=var("signal_graph"),minimumSamples=var("output_samples"),sampleRate=const(plan["sample_rate"]))),"/result")
     if "signal_graph_block" in entries:
@@ -285,6 +288,17 @@ def sound_program(namespace,plan,operations):
         ("output_samples",get(var("mix"),"/signal/shape/2")),
         ("master",get(native_invocation(namespace,entries["master"],record(signal=get(var("mix"),"/signal"),sampleRate=const(plan["sample_rate"]),ceiling=const(plan["master_ceiling"]),
             references=map_(var("stems"),"stem",get(var("stem"),"/signal")))),"/result")),
+        ("sample_originality",bind([
+            ("fingerprints",filter_(get(var("native_score"),"/score/sourceFingerprints",[]),"fingerprint",
+                compare("ne",get(var("fingerprint"),"/kind"),const("score")))),
+            ("bound_fingerprints",require(compare("eq",var("fingerprints"),
+                get(var("native_score"),"/score/arrangement/originality/acousticFingerprints",[])),
+                var("fingerprints"),"exact-retained-Artist-acoustic-fingerprint-scope"))],
+            call("sound.sample-originality",var("bound_fingerprints"),branch(
+                compare("gt",length(filter_(var("bound_fingerprints"),"fingerprint", compare("eq",get(var("fingerprint"),"/kind"),const("sample-fingerprint")))),const(0)),
+                concat(array(record(id=const("mastered-mix"),signal=get(var("master"),"/signal"))),
+                    map_(var("stems"),"stem",record(id=get(var("stem"),"/id"),signal=get(var("stem"),"/signal")))),const([]))))
+            if "music_fingerprint_verify" in entries else record(state=const("not-enrolled"),perceptualOriginality=const("unverified"))),
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(media=get(var("master"),"/signal"))),"/result")),
         ("encoded_flac",get(native_invocation(namespace,entries["export_flac"],record(media=get(var("master"),"/signal"))),"/result")),
         ("stem_records",map_(var("stems"),"stem",bind([
@@ -296,10 +310,11 @@ def sound_program(namespace,plan,operations):
     ]
     retained=record(schema=const("asterion.retained-e05-stems/1"),score=var("score"),soundMode=var("sound_mode"),scoreTokens=get(var("selected"),"/tokens"),stems=var("stems"),mix=get(var("mix"),"/signal"),
         audio=get(var("master"),"/signal"),nativeScore=var("native_score"),voiceProvider=var("voice_provider"),nativeConditioning=get(var("construction_context"),"/retained"),mixEdit=var("mix_edit"),
-        signalGraph=var("signal_graph"),signalGraphState=get(var("mix"),"/state"),signalGraphReceipt=get(var("mix"),"/measurement"),mastering=get(var("master"),"/measurement"),seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
+        signalGraph=var("signal_graph"),signalGraphState=get(var("mix"),"/state"),signalGraphReceipt=get(var("mix"),"/measurement"),mastering=get(var("master"),"/measurement"),
+        sampleOriginality=var("sample_originality"),seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     output=native_result("E05",namespace,plan,payload=record(sampleRate=const(plan["sample_rate"]),samples=var("output_samples"),channels=get(var("master"),"/signal/shape/1"),
         channelLayout=branch(compare("eq",var("signal_graph"),const(None)),const(["FL","FR"]),get(var("signal_graph"),"/channelLayout")),
-        score=var("score"),nativeScore=var("native_score"),sameTimeOrigin=const(True),mixEdit=var("mix_edit"),
+        score=var("score"),nativeScore=var("native_score"),sameTimeOrigin=const(True),mixEdit=var("mix_edit"),sampleOriginality=var("sample_originality"),
         stems=map_(var("stem_records"),"row",record(object=get(var("row"),"/object"),id=get(var("row"),"/stem/id")))),
         construction=retained,encoded=var("encoded_output"),format_="wav",medium="media:audio",alternate_exports=(("flac",var("encoded_flac")),))
     body=bind(values,bind([("result",output)],merge(var("result"),record(

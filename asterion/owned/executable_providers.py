@@ -581,6 +581,26 @@ class ExecutableNativeConstructor:
                             ["stems","graph","samples","sampleRate","sampleOffset","state"],nullable=["state"],**causal)
                     native_entries["master"]=signal(prefix+"master","master-gain",["signal","sampleRate","ceiling","references"],
                         support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])
+                    fingerprint_settings = {
+                        "maximumSamples":profile["maximum_output_samples"],
+                        "maximumFingerprints":profile.get("maximum_fingerprints", assets["sound_structure_limits"]["maximum_events"]),
+                        "maximumFingerprintBins":profile.get("maximum_fingerprint_bins", 32),
+                        "maximumFingerprintWindows":profile.get("maximum_fingerprint_windows", profile["maximum_output_samples"]),
+                        "maximumFingerprintChannels":max(spec.input_channels, 2, profile["source_audio"]["maximumChannels"]),
+                    }
+                    for field, value in fingerprint_settings.items():
+                        if type(value) is not int or value <= 0:
+                            raise OwnedFault("invalid_resource_profile", "Sample fingerprint limits need actual positive resource extents", field=field)
+                    for purpose, inputs, outputs in (
+                        ("observe", ["signal","sampleRate","geometry","amplitudeFloor"], ["fingerprint"]),
+                        ("verify", ["signal","sampleRate","references"], ["measurement"]),
+                    ):
+                        fingerprint_operation = prefix+"sample-fingerprint-"+purpose
+                        native_entries["music_fingerprint_"+purpose] = fingerprint_operation
+                        codecs.append({"operation":fingerprint_operation, "kernel":"signal.program", "max_input_bytes":maximum_input,
+                            "program":{"schema":"asterion.signal/1","operation":"music-fingerprint-"+purpose,
+                                       "numericPolicy":"strict-reference-v1", **fingerprint_settings},
+                            "contract":contract(fingerprint_operation, inputs, outputs)})
                     native_entries["gain"]=signal(prefix+"gain","gain",["signal","sampleRate","gain"])
                     native_entries["filter"]=signal(prefix+"filter","biquad",["signal","sampleRate","coefficients","state"])
                     native_entries["convolve"]=signal(prefix+"convolve","convolve",["signal","sampleRate","impulse"],block=profile["convolution_block"])
