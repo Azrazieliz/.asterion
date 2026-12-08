@@ -332,6 +332,7 @@ impl NativeSession{
         b.output(&out)?;Ok(out)
     }
     fn research_handoff(&self,c:&Value,s:&mut Value,receipt:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let body=&receipt["body"];
         b.charge(crate::native_program::value_bytes(receipt,b.limits.memory_bytes,0)?.saturating_mul(4).saturating_add(6_400_000),0)?;
         verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-receipt",body,&receipt["proof"])?;
@@ -339,7 +340,7 @@ impl NativeSession{
         if s["receipts"].as_array().is_some_and(|v|v.iter().any(|d|d==&digest)){return Ok(());}
         let pending=s["pending"].clone();let action=&pending["body"]["action"];
         if s["phase"]!="awaiting-host"||body["requestDigest"]!=pending["digest"]||body["run"]!=s["id"]||body["scope"]!=c["networkScope"]||
-           body["producer"]!=s["owner"]||body["revision"]!=s["baseline"]||body["expires"].as_u64().is_none_or(|t|t<=self.now){
+           body["producer"]!=s["owner"]||body["revision"]!=s["baseline"]||body["expires"].as_u64().is_none_or(|t|t<=now){
             return Err("E_STALE: receipt does not answer the exact pending authorized Nexus effect".into());
         }
         validate_research_action(s,action)?;
@@ -381,7 +382,7 @@ impl NativeSession{
                 let mut query=resource.clone();query["id"]=resource["object"].clone();query["operation"]=json!("resourceInfo");
                 let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
                 if info["sha256"]!=hash||info["size"]!=bytes||info["mime"]!=mime{return Err("E_INTEGRITY: acquired original native resource pin".into());}
-                if source["notBefore"].as_u64().is_none_or(|t|t>self.now)||source["expires"].as_u64().is_none_or(|t|t<=self.now)||source["purposes"].as_array().is_none_or(|a|!a.iter().any(|p|p=="research")){return Err("E_PERMISSION: current original research rights required".into());}
+                if source["notBefore"].as_u64().is_none_or(|t|t>now)||source["expires"].as_u64().is_none_or(|t|t<=now)||source["purposes"].as_array().is_none_or(|a|!a.iter().any(|p|p=="research")){return Err("E_PERMISSION: current original research rights required".into());}
                 if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&!mime.starts_with("text/")&&mime!="application/json"&&mime!="application/xhtml+xml"){return Err("E_TYPE: original source does not match the requested modality".into());}
                 let row=json!({"locator":body["locator"],"sourceGroup":source["sourceGroup"],"goal":action["goal"],"media":action["media"],
                     "source":source,"receipt":digest});
