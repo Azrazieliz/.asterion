@@ -148,14 +148,18 @@ fn asset(s:&NativeSession,snapshot:&Value,id:&str,grant:&media::Grant<'_>,held:u
     descriptor["semanticBindings"]=json!(bindings);
     let origin=json!({"address":id,"revision":snapshot["revision"],"namespace":snapshot["namespace"],"objectHash":crate::operative::digest("native-view-object",object(snapshot,id)?)?});
     let preparation_work=grant.work_remaining()/2;let read_work=grant.work_remaining()-preparation_work;let reads=grant.work_cap(read_work)?;
-    let result=if let Some(resource)=resource{let raw=grant.all(resource,budget.resource_bytes,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
-        let mut bounded=budget.clone();bounded.decoded_bytes=bounded.decoded_bytes.min(usize::try_from(grant.memory())?);
-        bounded.fragment_work=bounded.fragment_work.min(preparation_work);
-        Arc::new(NativeAsset::load(&raw,&descriptor,origin,&bounded,c)?)
-    }else{let mut bounded=budget.clone();bounded.decoded_bytes=bounded.decoded_bytes.min(usize::try_from(grant.memory())?);
-        bounded.fragment_work=bounded.fragment_work.min(preparation_work);
-        Arc::new(NativeAsset::from_mesh_resources(&descriptor,origin,&bounded,&|id,limit,c|grant.scoped_all(id,limit,c),c)?)};
-    drop(reads);grant.charge(result.preparation_work())?;
+    let observed=std::cell::Cell::new(0);
+    let result=(||->Result<NativeAsset>{
+        if let Some(resource)=resource{let raw=grant.all(resource,budget.resource_bytes,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
+            let mut bounded=budget.clone();bounded.decoded_bytes=bounded.decoded_bytes.min(usize::try_from(grant.memory())?);
+            bounded.fragment_work=bounded.fragment_work.min(preparation_work);
+            NativeAsset::load_observed(&raw,&descriptor,origin,&bounded,c,&observed)
+        }else{let mut bounded=budget.clone();bounded.decoded_bytes=bounded.decoded_bytes.min(usize::try_from(grant.memory())?);
+            bounded.fragment_work=bounded.fragment_work.min(preparation_work);
+            NativeAsset::from_mesh_resources_observed(&descriptor,origin,&bounded,&|id,limit,c|grant.scoped_all(id,limit,c),c,&observed)}
+    })();
+    drop(reads);grant.with_budget(|budget|budget.record_observed(observed.get(),0,true))?;
+    let result=Arc::new(result?);check(c)?;
     if result.resident_bytes()?>grant.memory(){return Err("E_RESOURCE_EXHAUSTED: actual decoded native asset retention".into());}
     s.scene_cache.borrow_mut().retain(key.clone(),Arc::clone(&result));
     Ok((key,result,budget))
@@ -165,7 +169,10 @@ fn mesh_frame(s:&NativeSession,grant:&media::Grant<'_>,held:u64,key:&str,asset:&
     s.scene_cache.borrow_mut().clear_frame();let extra=available(s,held)?;let source=asset.resident_bytes()?;
     budget.decoded_bytes=budget.decoded_bytes.min(usize::try_from(extra.checked_add(source).ok_or("E_LIMIT: native frame admission")?)?);
     budget.fragment_work=budget.fragment_work.min(grant.work_remaining());
-    let rendered=s.scene_cache.borrow_mut().frame(key,asset,w,h,view,&budget,c)?;grant.charge(rendered.fragment_work())?;
+    let mut used=0;
+    let rendered=s.scene_cache.borrow_mut().frame_observed(key,asset,w,h,view,&budget,c,&mut used);
+    grant.with_budget(|budget|budget.record_observed(used,0,true))?;
+    let rendered=rendered?;
     if available(s,held).is_err(){s.scene_cache.borrow_mut().clear_frame();return Err("E_RESOURCE_EXHAUSTED: actual native frame retention".into());}Ok(rendered)
 }
 fn view(s:&NativeSession,q:&Value)->Result<NativeView>{

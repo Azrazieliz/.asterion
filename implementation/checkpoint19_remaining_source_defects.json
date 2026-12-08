@@ -322,7 +322,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "908f0a907c56f36f59e9bdd60b8324a01cfb03ff",
+    "sourceCheckpointParent": "8790eb3420150bc3756f8e09082ad7c563bc65b0",
+    "glbPoseFailureWork": "The metered viewer keeps admitted typed parser, codec, geometry and posing work on failure.",
     "acceleratorHostCache": "Optional compiled caches account for simultaneous Java, Rust, backend and replacement-file bytes.",
     "sceneFailureWork": "A stopped native scene keeps its admitted geometry and actual visited-fragment debit.",
     "illustrationFailureWork": "Illustration raster and bounded decoder work survive failure without image publication.",

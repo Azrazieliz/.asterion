@@ -141,20 +141,23 @@ fn mipmaps(base:Level,srgb:bool,c:&AtomicBool)->Result<Vec<Level>>{
         result.push(Level{width:w,height:h,rgba:Arc::new(rgba)});
     }Ok(result)
 }
-fn load_images(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,c:&AtomicBool)->Result<(Vec<TextureImage>,usize,u64)>{
+fn load_images(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>)->Result<(Vec<TextureImage>,usize,u64)>{
     let mut out=vec![];let mut total=0usize;let mut decoded_bytes=0usize;let mut work=0u64;
+    let mut charge=|amount:u64|->Result<()>{
+        let next=work.checked_add(amount).filter(|n|*n<=budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: GLB image decode and mip work")?;
+        observed.set(observed.get().checked_add(amount).ok_or("E_LIMIT: GLB observed image work")?);
+        work=next;Ok(())
+    };
     for image in doc.images(){
         check(c)?;let (view,mime)=match image.source(){gltf::image::Source::View{view,mime_type}=>(view,mime_type),_=>return Err("E_CAPABILITY: external glTF image URI".into())};
         let format=match mime{"image/png"=>image::ImageFormat::Png,"image/jpeg"=>image::ImageFormat::Jpeg,_=>return Err("E_CAPABILITY: glTF image codec".into())};
         let raw=&blob[view.offset()..view.offset()+view.length()];
+        charge((raw.len()as u64).checked_mul(4).ok_or("E_LIMIT: GLB image header work")?)?;
         let (w,h)=image::ImageReader::with_format(Cursor::new(raw),format).into_dimensions()?;
         let pixels=(w as usize).checked_mul(h as usize).filter(|n|*n>0).ok_or("E_LIMIT: texture dimensions")?;
         total=total.checked_add(pixels).filter(|n|*n<=budget.texture_pixels).ok_or("E_LIMIT: decoded texture pixels")?;
         let mut mip_pixels=0usize;let(mut mw,mut mh)=(w,h);
         while mw>1||mh>1{mw=(mw/2).max(1);mh=(mh/2).max(1);mip_pixels=mip_pixels.checked_add(mw as usize*mh as usize).ok_or("E_LIMIT: texture mip extent")?;}
-        work=work.checked_add((pixels as u64).checked_mul(256).ok_or("E_LIMIT: GLB image decode work")?)
-            .and_then(|n|n.checked_add((mip_pixels as u64).checked_mul(128)?)).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?))
-            .filter(|n|*n<=budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: GLB image decode and mip work")?;
         let output=pixels.checked_mul(4).ok_or("E_LIMIT: decoded texture conversion")?;
         let retained=output.checked_add(mip_pixels.checked_mul(8).ok_or("E_LIMIT: texture mip buffers")?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: texture retention")?;
         let decode=budget.decoded_bytes.checked_sub(decoded_bytes).and_then(|n|n.checked_sub(output)).and_then(|n|n.checked_sub(65536))
@@ -162,8 +165,10 @@ fn load_images(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,c:&AtomicBool
         let next=decoded_bytes.checked_add(retained).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: decoded asset bytes")?;
         let mut reader=image::ImageReader::with_format(Cursor::new(raw),format);let mut limits=image::Limits::default();
         limits.max_alloc=Some(decode as u64);reader.limits(limits);
+        check(c)?;charge((pixels as u64).checked_mul(256).ok_or("E_LIMIT: GLB image decode work")?)?;
         let rgba=reader.decode()?.into_rgba8();
         if rgba.width()!=w||rgba.height()!=h{return Err("E_INTEGRITY: decoded texture dimensions".into());}
+        check(c)?;charge((mip_pixels as u64).checked_mul(128).ok_or("E_LIMIT: GLB image mip work")?)?;
         let base=Level{width:w,height:h,rgba:Arc::new(rgba.into_raw())};
         out.push(TextureImage{linear:mipmaps(base.clone(),false,c)?,srgb:mipmaps(base,true,c)?});decoded_bytes=next;
     }Ok((out,decoded_bytes,work))
@@ -280,9 +285,9 @@ impl Asset{
         }
         descriptor["semanticBindings"]=json!(resolved);
         Self::from_glb(&raw,&descriptor,json!({"address":address,"revision":revision,
-            "objectHash":hash(crate::canonical(&object)?.as_bytes()),"binary":source.describe()}),budget,c,false)
+            "objectHash":hash(crate::canonical(&object)?.as_bytes()),"binary":source.describe()}),budget,c,false,&Cell::new(0))
     }
-    fn from_glb(raw:&[u8],value:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool,native_dynamic:bool)->Result<Self>{
+    fn from_glb(raw:&[u8],value:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool,native_dynamic:bool,observed:&Cell<u64>)->Result<Self>{
         check(c)?;
         if raw.len()>budget.resource_bytes{return Err("E_LIMIT: GLB source bytes".into());}
         if raw.len()<20||&raw[..4]!=b"glTF"||u32::from_le_bytes(raw[4..8].try_into()?)!=2||u32::from_le_bytes(raw[8..12].try_into()?)as usize!=raw.len(){
@@ -296,7 +301,9 @@ impl Asset{
         if &raw[16..20]!=b"JSON"||json_length%4!=0{return Err("E_ENCODING: GLB first JSON chunk".into());}
         let mut inspection=crate::operative::Limits::default();inspection.memory_bytes=budget.decoded_bytes as u64;inspection.work=budget.fragment_work;
         let mut inspection=crate::operative::Budget::new(inspection,c);
-        let json_owned=crate::operative::transactions::json_extent(&raw[20..json_end],&mut inspection)?;
+        let json_owned=crate::operative::transactions::json_extent(&raw[20..json_end],&mut inspection);
+        observed.set(observed.get().checked_add(inspection.work).ok_or("E_LIMIT: GLB observed syntax work")?);
+        let json_owned=json_owned?;
         let binding_bytes=crate::native_program::value_bytes(&value["semanticBindings"],budget.decoded_bytes as u64,0)?;
         // Generic measured object slots conservatively cover the typed glTF
         // fields and the simultaneously materialized viewer descriptions.
@@ -307,6 +314,7 @@ impl Asset{
         let mut admitted=budget.clone();admitted.decoded_bytes=usize::try_from((budget.decoded_bytes as u64).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: GLB document, binary and description memory")?)?;
         admitted.fragment_work=admitted.fragment_work.checked_sub(inspection_work).ok_or("E_RESOURCE_EXHAUSTED: GLB document inspection work")?;
         let budget=&admitted;
+        check(c)?;observed.set(observed.get().checked_add(inspection_work-inspection.work).ok_or("E_LIMIT: GLB admitted typed parser work")?);
         let gltf=gltf::Gltf::from_slice(&raw)?;let doc=&gltf.document;let blob=gltf.blob.as_deref().unwrap_or(&[]);
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
         let mut unsupported=vec![];
@@ -360,7 +368,7 @@ impl Asset{
         description["binary"]["wholeSpanDigestVerified"]=json!(true);
         description["preparationWork"]=json!(inspection_work);
         if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings),rig:None});}
-        let (images,image_bytes,image_work)=load_images(doc,blob,budget,c)?;
+        let (images,image_bytes,image_work)=load_images(doc,blob,budget,c,observed)?;
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None});
@@ -378,9 +386,11 @@ impl Asset{
                 for p in mesh.primitives(){
                     let count=p.get(&gltf::Semantic::Positions).ok_or("E_MATERIALIZATION: missing positions")?.count();
                     let indices=p.indices().map_or(count,|accessor|accessor.count());
+                    let prior=geometry_work;
                     geometry_work=geometry_work.checked_add((count as u64).checked_mul(512).ok_or("E_LIMIT: GLB vertex preparation work")?)
                         .and_then(|n|n.checked_add((indices as u64).checked_mul(1024)?)).and_then(|n|n.checked_add(2048))
                         .filter(|n|n.checked_add(image_work).is_some_and(|sum|sum<=budget.fragment_work)).ok_or("E_RESOURCE_EXHAUSTED: GLB geometry and image work")?;
+                    check(c)?;observed.set(observed.get().checked_add(geometry_work-prior).ok_or("E_LIMIT: GLB observed geometry work")?);
                     let key=(mesh.index(),p.index());
                     let geometry=if let Some(g)=cache.get(&key){Arc::clone(g)}else{
                         let g=geometry(&p,blob,budget,budget.decoded_bytes.saturating_sub(image_bytes+geometry_bytes),c)?;
@@ -829,7 +839,7 @@ impl NativeAsset{
     pub fn from_mesh_resources(value:&Value,origin:Value,budget:&RenderBudget,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool)->Result<Self>{
         Self::from_mesh_resources_observed(value,origin,budget,resolve,c,&Cell::new(0))
     }
-    fn from_mesh_resources_observed(value:&Value,origin:Value,budget:&RenderBudget,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,
+    pub(crate) fn from_mesh_resources_observed(value:&Value,origin:Value,budget:&RenderBudget,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,
         c:&AtomicBool,work:&Cell<u64>)->Result<Self>{
         check(c)?;let(native_bytes,encoded_bytes)=crate::native_program::canonical_extent(value,budget.decoded_bytes as u64,0)?;
         if native_bytes.checked_mul(2).and_then(|n|n.checked_add(encoded_bytes.checked_mul(2)?)).is_none_or(|n|n>budget.decoded_bytes as u64){return Err("E_LIMIT: native geometry identity scratch".into());}
@@ -927,11 +937,18 @@ impl NativeAsset{
         if let Some(rig)=&rig{description["animation"]=rig.describe();}
         Ok(Self{asset:Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig}),source})
     }
-    pub fn load(raw:&[u8],descriptor:&Value,mut origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
+    pub fn load(raw:&[u8],descriptor:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
+        Self::load_observed(raw,descriptor,origin,budget,c,&Cell::new(0))
+    }
+    pub(crate) fn load_observed(raw:&[u8],descriptor:&Value,mut origin:Value,budget:&RenderBudget,c:&AtomicBool,work:&Cell<u64>)->Result<Self>{
         check(c)?;
-        let source=hash(raw);
+        if raw.len()>budget.resource_bytes{return Err("E_LIMIT: GLB source bytes".into());}
+        let hash_work=(raw.len()as u64).div_ceil(16)+1;
+        let mut bounded=budget.clone();bounded.fragment_work=bounded.fragment_work.checked_sub(hash_work).ok_or("E_RESOURCE_EXHAUSTED: GLB source hash work")?;
+        work.set(hash_work);let source=hash(raw);
         origin["binary"]=json!({"byteLength":raw.len(),"sha256":source,"source":"pinned native resource bytes","wholeSpanDigestVerified":true});
-        let mut asset=Asset::from_glb(raw,descriptor,origin,budget,c,true)?;
+        let mut asset=Asset::from_glb(raw,descriptor,origin,&bounded,c,true,work)?;
+        asset.description["preparationWork"]=json!(work.get());
         asset.description["components"]=json!(asset.instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},
             "node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>());
         asset.description["viewerModes"]=json!(["surface","topology","cross-section"]);
@@ -945,16 +962,24 @@ impl NativeAsset{
     pub fn describe(&self)->&Value{&self.asset.description}
     pub fn render(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<NativeRendered>{
         let mut work=0;
-        self.render_observed(width,height,view,budget,c,&mut work)
+        self.render_observed(width,height,view,budget,c,1,&mut work)
     }
-    fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_work:&mut u64)->Result<NativeRendered>{
+    fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
         for (node,primitive) in &view.isolation{
             if !self.asset.instances.iter().any(|i|i.node==*node&&primitive.is_none_or(|p|i.primitive==p)){
                 return Err("E_SCOPE: isolated region is absent from the selected mesh".into());
             }
         }
-        let evaluated=if self.asset.rig.is_some(){Arc::new(dynamic::evaluate(&self.asset,view,budget,c)?)}else{Arc::clone(&self.asset)};
-        let rendered=render_native_observed(&evaluated,width,height,view,budget,c,fragment_work)?;
+        let pose_work=Cell::new(0);
+        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,budget,c,&pose_work).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
+        *work=pose_work.get();let evaluated=evaluated?;
+        let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(*work)
+            .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?/fragment_cost;
+        let mut fragments=0;
+        let rendered=render_native_observed(&evaluated,width,height,view,&bounded,c,&mut fragments);
+        *work=work.checked_add(fragments.checked_mul(fragment_cost).ok_or("E_LIMIT: cost per raster fragment")?)
+            .ok_or("E_LIMIT: posed and raster work")?;
+        let rendered=rendered?;check(c)?;
         Ok(NativeRendered{rendered,source:self.source.clone(),view:view.clone(),evaluated})
     }
     pub fn pick(&self,frame:&NativeRendered,x:u32,y:u32,c:&AtomicBool)->Result<Value>{
@@ -1024,11 +1049,11 @@ pub(crate) fn rasterize_native_scene_observed(native:&Value,settings:&Value,widt
     let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
     *observed=preparation.get();let asset=asset?;
     let fixed=fixed.checked_add(*observed).ok_or("E_LIMIT: scene preparation work")?;
-    bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decode and raster work")?/per_fragment;
+    bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decode and raster work")?;
     check(cancel)?;*observed=fixed;
-    let mut fragments=0;
-    let frame=asset.render_observed(width,height,&view,&bounded,cancel,&mut fragments);
-    let work=fixed.checked_add(fragments.checked_mul(per_fragment).ok_or("E_LIMIT: scene raster work")?).ok_or("E_LIMIT: scene total work")?;
+    let mut projection=0;
+    let frame=asset.render_observed(width,height,&view,&bounded,cancel,per_fragment,&mut projection);
+    let work=fixed.checked_add(projection).ok_or("E_LIMIT: scene total work")?;
     *observed=work;let frame=frame?;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
@@ -1080,10 +1105,15 @@ impl NativeAssetCache{
         let asset=Arc::new(NativeAsset::from_mesh_resources(descriptor,origin,budget,resolve,c)?);self.asset=Some((key.into(),Arc::clone(&asset)));Ok(asset)
     }
     pub fn frame(&mut self,key:&str,asset:&NativeAsset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Arc<NativeRendered>>{
+        let mut work=0;
+        self.frame_observed(key,asset,width,height,view,budget,c,&mut work)
+    }
+    pub(crate) fn frame_observed(&mut self,key:&str,asset:&NativeAsset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,
+        work:&mut u64)->Result<Arc<NativeRendered>>{
         let cache_key=format!("{key}:{width}:{height}:{}",serde_json::to_string(&view.value())?);
         if let Some((existing,frame))=&self.frame{if existing==&cache_key{return Ok(Arc::clone(frame));}}
-        self.frame=None;let frame=Arc::new(asset.render(width,height,view,budget,c)?);
-        self.frame=Some((cache_key,Arc::clone(&frame)));Ok(frame)
+        self.frame=None;let frame=Arc::new(asset.render_observed(width,height,view,budget,c,1,work)?);
+        check(c)?;self.frame=Some((cache_key,Arc::clone(&frame)));Ok(frame)
     }
     pub fn clear(&mut self){self.asset=None;self.frame=None;}
 }
@@ -1221,6 +1251,34 @@ mod tests{
         let mut work=0;
         let result=rasterize_native_scene_observed(&mesh,&explicit_fixture_view(),64,64,&budget,&|_,_,_|Err("unexpected resource".into()),&c,&mut work);
         assert!(result.err().ok_or("over-budget scene promoted a buffer")?.to_string().contains("asset raster work"));
+        assert_eq!(work,budget.fragment_work);
+        Ok(())
+    }
+    #[test]
+    fn malformed_glb_keeps_the_completed_digest_and_syntax_tariffs()->Result<()>{
+        let mut malformed=br#"{"known":[1,2],"broken":]}"#.to_vec();
+        while malformed.len()%4!=0{malformed.push(b' ');}
+        let mut raw=b"glTF".to_vec();raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(20+malformed.len())?.to_le_bytes());
+        raw.extend_from_slice(&u32::try_from(malformed.len())?.to_le_bytes());raw.extend_from_slice(b"JSON");raw.extend_from_slice(&malformed);
+        let work=Cell::new(0);let budget=RenderBudget::default();
+        assert!(NativeAsset::load_observed(&raw,&Value::Null,Value::Null,&budget,&AtomicBool::new(false),&work).is_err());
+        assert!(work.get()>(raw.len()as u64).div_ceil(16)+1);
+        Ok(())
+    }
+    #[test]
+    fn rejected_posed_component_retains_the_already_admitted_rig_setup()->Result<()>{
+        let mut mesh=explicit_fixture_mesh();
+        mesh["joints"]=json!([{"id":"fixture-root"}]);
+        mesh["inverse_bind_matrices"]=json!([IDENTITY]);
+        let cancel=AtomicBool::new(false);
+        let mut budget=RenderBudget::default();let asset=NativeAsset::from_mesh(&mesh,json!({}),&budget,&cancel)?;
+        let metadata=crate::native_program::value_bytes(&asset.asset.description,budget.decoded_bytes as u64,0)?
+            +crate::native_program::value_bytes(&asset.asset.bindings,budget.decoded_bytes as u64,0)?;
+        budget.fragment_work=2*512+metadata.div_ceil(16);
+        let mut work=0;
+        let result=asset.render_observed(64,64,&NativeView::from_value(&explicit_fixture_view())?,&budget,&cancel,1,&mut work);
+        assert!(result.err().ok_or("over-budget pose promoted a viewport")?.to_string().contains("posed scene numerical work"));
         assert_eq!(work,budget.fragment_work);
         Ok(())
     }

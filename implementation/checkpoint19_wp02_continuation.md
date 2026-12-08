@@ -155,3 +155,7 @@ The native scene kernel settles admitted geometry, texture/decoder work and actu
 ## ASRC-010: actual Android cache-transfer workspace
 
 The connected Android cache path serializes actual transfers and separately bounds Java/Rust/backend overlap, existing cache files and pending replacements. It preflights independent JNI qualification input conversion rather than allocating all three strings before admission. This is host-only disposable cache accounting, separate from vendor-private workspace and empirical acceptance. No device or fixture ran.
+
+## ASRC-010: GLB and pose work on interrupted render
+
+Existing GLB cold loads debit actual and admitted syntax/typed construction, codec and geometry work, while frame work retains admitted posing, selected animation sampling and visited fragments. Failed loading or rendering does not enter the cache. No viewing, codec execution or fault fixture was run.

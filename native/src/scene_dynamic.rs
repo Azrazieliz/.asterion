@@ -408,8 +408,20 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     Ok((0..components).map(|k|a[k]*(1.-u)+b[k]*u).collect())
 }
 
-pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Asset>{
+pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>)->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
+    let admit=|amount:u64|->Result<()>{
+        check(c)?;observed.set(observed.get().checked_add(amount).filter(|n|*n<=budget.fragment_work)
+            .ok_or("E_RESOURCE_EXHAUSTED: posed scene numerical work")?);Ok(())
+    };
+    let animation=view.animation.map(|index|rig.animations.get(index).ok_or("E_RANGE: native animation index")).transpose()?;
+    let node_work=rig.nodes.iter().try_fold(0u64,|sum,node|sum.checked_add(512)?
+        .checked_add((node.weights.len()as u64).checked_mul(16)?)).ok_or("E_LIMIT: posed rig node work")?;
+    let channel_work=animation.map(|clip|clip.channels.iter().try_fold(0u64,|sum,channel|
+        sum.checked_add(128)?.checked_add((channel.components as u64).checked_mul(64)?)?
+            .checked_add(u64::from(usize::BITS-channel.times.len().leading_zeros())*8)).ok_or("E_LIMIT: posed sample work")).transpose()?.unwrap_or(0);
+    let sample_bytes=animation.and_then(|clip|clip.coordinate.as_ref()).map(|track|track.scratch_bytes()).transpose()?.unwrap_or(0) as u64;
+    let sample_work=sample_bytes.checked_mul(32).ok_or("E_LIMIT: posed coordinate sample work")?;
     let mut coordinate_scratch=0usize;for animation in &rig.animations{if let Some(track)=&animation.coordinate{coordinate_scratch=coordinate_scratch.max(track.scratch_bytes()?);}}
     let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).and_then(|n|n.checked_add(coordinate_scratch)).ok_or("E_LIMIT: posed rig scratch")?;
     let metadata=crate::native_program::value_bytes(&asset.description,budget.decoded_bytes as u64,0)?
@@ -417,16 +429,27 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     let mut retained=RetainedScene(0);retained.asset(asset)?;
     let mut bytes=usize::try_from(retained.0)?.checked_add(scratch).and_then(|n|n.checked_add(usize::try_from(metadata.checked_mul(2)?).ok()?))
         .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed aggregate memory")?;
+    admit(node_work.checked_add(channel_work).and_then(|n|n.checked_add(sample_work))
+        .and_then(|n|n.checked_add(metadata.div_ceil(16))).ok_or("E_LIMIT: posed scene initialization work")?)?;
     let(nodes,world)=rig.pose(view,c)?;let mut result=asset.clone();result.rig=None;
-    let animation=view.animation.map(|index|rig.animations.get(index).ok_or("E_RANGE: native animation index")).transpose()?;
     let coordinate_track=animation.and_then(|clip|clip.coordinate.as_ref());
-    let coordinates=if let(Some(clip),Some(track))=(animation,coordinate_track){Some(track.sample(animation_time(clip,view),c)?)}else{None};
+    let coordinates=if let(Some(clip),Some(track))=(animation,coordinate_track){admit(sample_work)?;Some(track.sample(animation_time(clip,view),c)?)}else{None};
     let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];
     for instance in &mut result.instances{
         check(c)?;let node=&nodes[instance.node];let source=&instance.geometry;
         let surface=animation.and_then(|clip|clip.surfaces.iter().find(|track|track.node==instance.node&&track.primitive==instance.primitive).map(|track|(track,animation_time(clip,view))));
         let coordinate_surface=coordinate_track.and_then(|track|track.surface(instance.node,instance.primitive));
         let has_deformation=node.skin.is_some()||!source.deformation.morphs.is_empty();
+        let geometry_work=if surface.is_some()||coordinate_surface.is_some(){
+            (source.positions.len()as u64).checked_mul(256)
+                .and_then(|n|n.checked_add((source.triangles.len()as u64).checked_mul(512)?))
+        }else if has_deformation{
+            let per_vertex=256u64.checked_add((source.deformation.morphs.len()as u64).checked_mul(128).ok_or("E_LIMIT: morph work")?)
+                .and_then(|n|n.checked_add((source.deformation.influences.len()as u64).checked_mul(512)?)).ok_or("E_LIMIT: skin influences work")?;
+            let joints=node.skin.and_then(|index|rig.skins.get(index)).map_or(0,|skin|skin.joints.len())as u64;
+            (source.positions.len()as u64).checked_mul(per_vertex).and_then(|n|n.checked_add(joints.checked_mul(512)?))
+        }else{(source.positions.len()as u64).checked_mul(32)}.ok_or("E_LIMIT: posed component work")?;
+        admit(geometry_work.checked_add(512).ok_or("E_LIMIT: posed component work")?)?;
         if surface.is_some()||coordinate_surface.is_some(){
             // Cloth samples already contain the final world-space solution.
             // Applying the owning joint or component transform again would
