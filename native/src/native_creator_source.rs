@@ -167,7 +167,7 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
             return Err("E_INTEGRITY: constructed program names an unretained discovery checkpoint".into());
         }
         let exports=native["exports"].as_object().ok_or("E_INCOMPLETE: actual native exports")?;
-        let tasks=state["plan"]["tasks"].as_array().ok_or("E_EVALUATION: actual frozen independent tasks")?;
+        let tasks=super::verify::effective_plan(state)["tasks"].as_array().ok_or("E_EVALUATION: actual frozen independent tasks")?;
         let exercise=tasks.iter().find(|task|task["operation"].as_str().and_then(|op|exports.get(op)).is_some_and(|export|export["object"]==mechanism))
             .ok_or("E_PENDING: independently frozen task must exercise the actual induced native operation")?;
         requirements.push(json!({"mechanism":mechanism,"program":program,"observationIdentity":identity,
@@ -447,22 +447,14 @@ impl NativeSession{
             }
             if state["sourceEvidence"].is_null(){
                 let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
-                if let Some(original)=observed.as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
-                    state["originalSourceCoverage"]=super::verify::original_source_coverage(&original["native"],&state["plan"],b)?;
+                if state["plan"]["originalPreservation"]["selector"].is_null(){
+                    if let Some(original)=observed.as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
+                        state["originalSourceCoverage"]=super::verify::original_source_coverage(&original["native"],&state["plan"],b)?;
+                    }
                 }
                 state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
             }
-            if let Some(original)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
-                // Verify actual source scope against the frozen independent
-                // plan before investing in fitting or candidate production.
-                // The producer sees only the source inventory, never reviewer
-                // inputs, expected outputs or acceptance predicates.
-                let coverage=super::verify::original_source_coverage(&original["native"],&state["plan"],b)?;
-                if state["originalSourceCoverage"].is_object()&&state["originalSourceCoverage"]!=coverage{
-                    return Err("E_INTEGRITY: original fragment coverage changed after the frozen evidence phase".into());
-                }
-                state["originalSourceCoverage"]=coverage;
-            }
+            if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
             let Some(induction_checkpoints)=self.creator_discover(&profile,operation,state,b,cancel)?else{return Ok(());};
             let observed=state["sourceEvidence"].clone();let mut media=state["mediaAssets"].clone();
             let mut original_assets=BTreeSet::new();
@@ -531,7 +523,8 @@ impl NativeSession{
         state["native"]=native;Ok(())
     }
 
-    pub(in crate::native_session) fn creator_fit(&self,_configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+    pub(in crate::native_session) fn creator_fit(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
         let request=state["request"].clone();let derivative=operative::field(&request,"derivative")?;let profile=self.creator_profile(b)?;
         let enrolled=profile["payload"]["data"]["nativeReconstructionOperations"][derivative].as_array();
         let requested=request["reconstructionOperation"].as_str();
