@@ -78,6 +78,10 @@ pub struct Recovery {
     /// Actual physical metadata reads, including rejected footer candidates and
     /// historical locator traversal; media/model payloads are not scanned.
     pub metadata_read_bytes:u64,
+    /// Submitted physical metadata bytes reserved before I/O. Short and
+    /// failed reads keep their debit; successful opens may report fewer
+    /// returned bytes than they reserved.
+    pub metadata_reserved_bytes:u64,
     /// True when a requested logical revision was recovered from a retained
     /// signed manifest rather than a physical footer for that revision.
     pub retained_logical_revision:bool,
@@ -140,16 +144,17 @@ fn crc32c(bytes: &[u8]) -> u32 {
     !crc
 }
 pub type OpeningDebit<'a>=dyn Fn(u64,u64)->Result<()>+'a;
-struct OpeningRead<'a>{file:&'a mut Backing,read:u64,maximum:u64,cancel:&'a AtomicBool,charge:&'a OpeningDebit<'a>}
+struct OpeningRead<'a>{file:&'a mut Backing,read:u64,reserved:u64,maximum:u64,cancel:&'a AtomicBool,charge:&'a OpeningDebit<'a>}
 impl Read for OpeningRead<'_>{fn read(&mut self,bytes:&mut[u8])->std::io::Result<usize>{
     if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: native opening metadata"));}
     if bytes.is_empty(){return Ok(0);}
-    let remaining=self.maximum.saturating_sub(self.read);if remaining==0{return Err(std::io::Error::other("E_RESOURCE_EXHAUSTED: opening metadata read grant"));}
+    let remaining=self.maximum.saturating_sub(self.reserved);if remaining==0{return Err(std::io::Error::other("E_RESOURCE_EXHAUSTED: opening metadata read grant"));}
     let n=bytes.len().min(64<<10).min(usize::try_from(remaining).unwrap_or(usize::MAX));
     // Reserve the submitted physical read before I/O, including shared task
     // read meters. A short/failed read conservatively retains its reservation;
     // Recovery separately reports the bytes actually returned by storage.
     (self.charge)((n as u64).div_ceil(32)+1,n as u64).map_err(|error|std::io::Error::other(error.to_string()))?;
+    self.reserved+=n as u64;
     let n=self.file.read(&mut bytes[..n])?;self.read+=n as u64;Ok(n)
 }}
 impl Seek for OpeningRead<'_>{fn seek(&mut self,position:SeekFrom)->std::io::Result<u64>{self.file.seek(position)}}
@@ -190,11 +195,13 @@ fn footer(file: &mut (impl Read+Seek), offset: u64, file_length: u64, limits: Re
     let committed_end = u64::from_le_bytes(bytes[96..104].try_into()?);
     if committed_end != offset.checked_add(TRAILER_BYTES).ok_or("E_CONTAINER: commit extent")? ||
         locator_offset < HEADER_BYTES || locator_length < RECORD_BYTES ||
-        locator_length > limits.directory_bytes.checked_add(RECORD_BYTES).ok_or("E_LIMIT: directory bound")? ||
         locator_offset.checked_add(locator_length).is_none_or(|end| end > offset) ||
         (previous != u64::MAX && (previous < HEADER_BYTES || previous.checked_add(TRAILER_BYTES).is_none_or(|end| end > offset))) {
         return Err("E_CONTAINER: trailer ranges or previous pointer".into());
     }
+    // A valid framing envelope outside this caller's locator grant is not
+    // proof of a torn/corrupt revision and must not trigger older-head fallback.
+    if locator_length-RECORD_BYTES>limits.directory_bytes{return Err("E_RESOURCE_EXHAUSTED: committed locator byte grant".into());}
     Ok(Commit { trailer_offset: offset, locator_offset, locator_length,
         locator_digest: Digest(bytes[24..56].try_into()?), manifest_digest: Digest(bytes[56..88].try_into()?),
         previous_trailer: (previous != u64::MAX).then_some(previous), committed_end })
@@ -224,10 +231,11 @@ fn record_metered(file:&mut(impl Read+Seek),digest:Digest,location:Location,boun
     let raw_limit = if locator { limits.directory_bytes } else { limits.raw_record_bytes };
     let stored_limit = if locator { limits.directory_bytes } else { limits.stored_record_bytes };
     if flags != 0 || kind != location.kind || prefix_digest != digest || raw != location.raw_bytes ||
-        raw > raw_limit || stored > stored_limit || stored.checked_add(RECORD_BYTES) != Some(location.length) || codec > 1 ||
+        stored.checked_add(RECORD_BYTES) != Some(location.length) || codec > 1 ||
         (codec == 0 && raw != stored) || (locator && (kind != ChunkKind::LOCATOR || codec != 0)) {
         return Err("E_CONTAINER: record framing or unsupported codec".into());
     }
+    if raw>raw_limit||stored>stored_limit{return Err("E_RESOURCE_EXHAUSTED: native raw or stored record grant".into());}
     let working = raw.checked_add(stored).and_then(|n| n.checked_add(if codec == 1 { 1u64 << limits.zstd_window_log } else { 0 }))
         .filter(|n| *n <= limits.live_decode_bytes).ok_or("E_LIMIT: native decode working set")?;
     let _ = working;
@@ -287,7 +295,7 @@ fn locator_bytes(directory:&BTreeMap<Digest,Location>,limits:ReadLimits)->Result
     }
     if bytes.len()!=length{return Err("E_INTERNAL: locator size accounting".into());}Ok(bytes)
 }
-fn directory(file: &mut (impl Read+Seek), commit: &Commit, limits: ReadLimits,work:&dyn Fn(u64)->Result<()>) -> Result<BTreeMap<Digest, Location>> {
+fn read_directory(file: &mut (impl Read+Seek), commit: &Commit, limits: ReadLimits,work:&dyn Fn(u64)->Result<()>) -> Result<BTreeMap<Digest, Location>> {
     let length = commit.locator_length.checked_sub(RECORD_BYTES).ok_or("E_CONTAINER: locator extent")?;
     let chunk = record_metered(file, commit.locator_digest, Location { offset: commit.locator_offset, length: commit.locator_length,
         kind: ChunkKind::LOCATOR, raw_bytes: length }, commit.trailer_offset, limits, true,work)?;
@@ -302,8 +310,12 @@ fn directory(file: &mut (impl Read+Seek), commit: &Commit, limits: ReadLimits,wo
         if cursor.head(4)?!=4{return Err("E_CONTAINER: locator entry extent".into());}
         let entry = Location { offset: cursor.head(0)?, length: cursor.head(0)?, kind: ChunkKind(u16::try_from(cursor.head(0)?)?), raw_bytes: cursor.head(0)? };
         let end = entry.offset.checked_add(entry.length).ok_or("E_CONTAINER: locator arithmetic")?;
+        // Inventory validates physical locations without spending a payload
+        // read grant on every listed object. An oversized but unselected media
+        // record is not a reason to reject the signed metadata or use an older
+        // revision. Actual reads independently enforce raw/stored/decode limits.
         if entry.offset < HEADER_BYTES || entry.length < RECORD_BYTES || end > commit.locator_offset || entry.kind == ChunkKind::LOCATOR ||
-            entry.raw_bytes > limits.raw_record_bytes || entry.length - RECORD_BYTES > limits.stored_record_bytes || output.insert(digest, entry).is_some() {
+            output.insert(digest, entry).is_some() {
             return Err("E_CONTAINER: invalid or duplicate locator entry".into());
         }
         ranges.push((entry.offset, end));
@@ -320,20 +332,23 @@ fn candidate(file: &mut (impl Read+Seek), offset: u64, physical: u64, limits: Re
     authorize: &dyn Fn(&SignedManifest) -> Result<()>, required: Option<Digest>,work:&dyn Fn(u64)->Result<()>) -> Result<(Commit, BTreeMap<Digest, Location>, SignedManifest, Digest)> {
     work(8192)?;
     let commit = footer(file, offset, physical, limits)?;
-    let directory = directory(file, &commit, limits,work)?;
+    let directory = read_directory(file, &commit, limits,work)?;
     let remaining=limits.live_decode_bytes.checked_sub((directory.len()as u64).checked_mul(256).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: reader directory memory")?).ok_or("E_LIMIT: reader retained directory memory")?;
     let mut scoped=limits;scoped.live_decode_bytes=remaining;
     let location = *directory.get(&commit.manifest_digest).ok_or("E_CONTAINER: committed manifest absent")?;
     if location.kind != ChunkKind::MANIFEST { return Err("E_CONTAINER: manifest record kind".into()); }
     let chunk = record_metered(file, commit.manifest_digest, location, commit.locator_offset, scoped, false,work)?;
     let manifest = SignedManifest::from_bytes_metered(&chunk.bytes,remaining.checked_sub(chunk.bytes.capacity()as u64).ok_or("E_LIMIT: manifest retained bytes")?,work)?;drop(chunk);
+    let manifest_memory=manifest.workspace_bytes(remaining/2,work)?;
     let revision = manifest.manifest.digest_metered(work)?;
     if required.is_some_and(|required| required != revision) { return Err("E_CONFLICT: requested revision differs".into()); }
+    scoped.live_decode_bytes=remaining.checked_sub(manifest_memory).ok_or("E_LIMIT: retained manifest and genesis workspace")?;
     let genesis_location = *directory.get(&manifest.manifest.genesis).ok_or("E_UNAVAILABLE: namespace genesis bytes")?;
     if genesis_location.kind != ChunkKind::AUTHORITY||genesis_location.raw_bytes>16<<10 { return Err("E_AUTHORITY: genesis chunk kind/extent".into()); }
     let genesis_chunk = record_metered(file, manifest.manifest.genesis, genesis_location, commit.locator_offset, scoped, false,work)?;
     let genesis = Genesis::from_bytes_metered(&genesis_chunk.bytes,work)?;
     if genesis.namespace != manifest.manifest.namespace { return Err("E_AUTHORITY: genesis namespace differs".into()); }
+    drop(genesis);drop(genesis_chunk);
     authorize(&manifest)?;
     Ok((commit, directory, manifest, revision))
 }
@@ -389,9 +404,12 @@ impl Reader {
         let debit=|work,read|{if stopped.get(){return Err("E_RESOURCE_EXHAUSTED: opening grant already denied".into());}
             let result=charge(work,read);if result.is_err(){stopped.set(true);}result};
         let work=|amount|debit(amount,0);
-        let terminal=|error:&dyn std::error::Error|stopped.get()||cancel.load(Ordering::Acquire)||
-            error.to_string().starts_with("E_RESOURCE_EXHAUSTED")||error.to_string().starts_with("E_CANCELLED");
-        let mut source=OpeningRead{file:&mut file,read:0,maximum,cancel,charge:&debit};work(256)?;header(&mut source)?;
+        let terminal=|error:&(dyn std::error::Error+'static)|{
+            let detail=error.to_string();
+            stopped.get()||cancel.load(Ordering::Acquire)||error.is::<std::collections::TryReserveError>()||
+                detail.starts_with("E_RESOURCE_EXHAUSTED")||detail.starts_with("E_LIMIT")||detail.starts_with("E_CANCELLED")
+        };
+        let mut source=OpeningRead{file:&mut file,read:0,reserved:0,maximum,cancel,charge:&debit};work(256)?;header(&mut source)?;
         if physical < HEADER_BYTES + TRAILER_BYTES { return Err("E_CONTAINER: no complete commit".into()); }
         let tail = physical - TRAILER_BYTES;
         let mut rejected = 0usize; let mut scanned = 0u64; let mut selected = None;
@@ -406,63 +424,86 @@ impl Reader {
             let lower = physical.saturating_sub(limits.recovery_scan_bytes).max(HEADER_BYTES);
             let mut end = physical;
             'scan: while end > lower {
-                let start = end.saturating_sub(64 << 10).max(lower);
-                work((end-start).checked_mul(8).ok_or("E_LIMIT: footer scan work")?)?;
-                let mut bytes = vec![0; usize::try_from(end - start)?]; read_at(&mut source, start, &mut bytes)?;
-                scanned = scanned.checked_add(end - start).ok_or("E_LIMIT: recovery byte count")?;
-                if bytes.len() >= 8 {
-                    for at in (0..=bytes.len() - 8).rev() {
-                        if &bytes[at..at + 8] != TRAILER_MAGIC { continue; }
-                        let offset = start + at as u64;
-                        if offset == tail || offset.checked_add(TRAILER_BYTES).is_none_or(|n| n > physical) { continue; }
-                        if rejected >= limits.recovery_candidates { return Err("E_LIMIT: recovery footer candidates; explicit larger repair grant required".into()); }
-                        match candidate(&mut source, offset, physical, limits, head_authority, None,&work) {
-                            Ok(result) => { selected = Some(result); break 'scan; },
-                            Err(error)if terminal(error.as_ref())=>return Err(error),
-                            Err(_) => rejected += 1,
-                        }
+                let left=limits.recovery_scan_bytes.saturating_sub(scanned);
+                // Keep the 7-byte magic overlap charged and inside both scan
+                // and live memory grants while attempting a candidate.
+                let width=left.min((64u64)<<10).min(limits.live_decode_bytes/4);
+                if width<8{break;}
+                let start=end.saturating_sub(width).max(lower);
+                let extent=end-start;
+                if extent<8{break;}
+                work(extent.checked_mul(8).ok_or("E_LIMIT: footer scan work")?)?;
+                let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(extent)?)?;bytes.resize(usize::try_from(extent)?,0);
+                read_at(&mut source,start,&mut bytes)?;
+                scanned=scanned.checked_add(extent).ok_or("E_LIMIT: recovery byte count")?;
+                let mut scoped=limits;scoped.live_decode_bytes=limits.live_decode_bytes.checked_sub(bytes.capacity()as u64)
+                    .ok_or("E_LIMIT: retained recovery scan window")?;
+                for at in (0..=bytes.len()-8).rev(){
+                    if &bytes[at..at+8]!=TRAILER_MAGIC{continue;}
+                    let offset=start+at as u64;
+                    if offset==tail||offset.checked_add(TRAILER_BYTES).is_none_or(|n|n>physical){continue;}
+                    if rejected>=limits.recovery_candidates{return Err("E_LIMIT: recovery footer candidates; explicit larger repair grant required".into());}
+                    match candidate(&mut source,offset,physical,scoped,head_authority,None,&work){
+                        Ok(result)=>{selected=Some(result);break 'scan;},
+                        Err(error)if terminal(error.as_ref())=>return Err(error),
+                        Err(_)=>rejected+=1,
                     }
                 }
-                if start == lower { break; }
-                end = start + 7;
+                if start==lower{break;}
+                end=start+7;
             }
         }
-        let mut selected = selected.ok_or("E_CONTAINER: no authorized complete commit within recovery grant")?;let storage_commit=selected.0.clone();let mut retained_logical_revision=false;
+        let (mut commit,mut directory,selected_manifest,mut revision)=selected.ok_or("E_CONTAINER: no authorized complete commit within recovery grant")?;
+        let storage_commit=commit.clone();let mut retained_logical_revision=false;
+        let mut manifest=Some(selected_manifest);
         if let Some(required)=required{
-            let namespace=selected.2.manifest.namespace;let genesis=selected.2.manifest.genesis;let mut traversed=0usize;
-            while selected.3!=required{
-                if selected.0.previous_trailer.is_none()||traversed>=limits.recovery_candidates{
+            let original=manifest.as_ref().ok_or("E_INTEGRITY: selected storage manifest")?;
+            let namespace=original.manifest.namespace;let genesis=original.manifest.genesis;let mut traversed=0usize;
+            while revision!=required{
+                // No subsequent directory scan or manifest decoder may borrow
+                // the released pin's grant while typed state is still live.
+                drop(manifest.take());
+                if commit.previous_trailer.is_none()||traversed>=limits.recovery_candidates{
                     // Standalone materialization retains canonical Replay
                     // manifest chunks but need not copy source-file trailers.
                     // Search only typed manifest locators, never media bytes.
-                    if selected.0!=storage_commit{selected.1.clear();selected.1=directory(&mut source,&storage_commit,limits,&work)?;selected.0=storage_commit.clone();}
-                    let mut examined=0usize;let mut found=None;
-                    for(digest,location)in &selected.1{
+                    if commit!=storage_commit{
+                        directory.clear();directory=read_directory(&mut source,&storage_commit,limits,&work)?;
+                        commit=storage_commit.clone();
+                    }
+                    let resident=(directory.len()as u64).checked_mul(256).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained history metadata")?;
+                    let mut scoped=limits;scoped.live_decode_bytes=limits.live_decode_bytes.checked_sub(resident)
+                        .ok_or("E_LIMIT: retained history decode workspace")?;
+                    let mut examined=0usize;
+                    for(digest,location)in &directory{
                         work(1)?;
                         if location.kind!=ChunkKind::MANIFEST{continue;}
                         examined=examined.checked_add(1).filter(|n|*n<=limits.recovery_candidates).ok_or("E_LIMIT: retained logical manifest search; explicit larger history grant required")?;
-                        let chunk=record_metered(&mut source,*digest,*location,storage_commit.locator_offset,limits,false,&work)?;
-                        let resident=(selected.1.len()as u64).checked_mul(256).and_then(|n|n.checked_add(chunk.bytes.capacity()as u64+4096)).ok_or("E_LIMIT: retained history metadata")?;
-                        let manifest=SignedManifest::from_bytes_metered(&chunk.bytes,limits.live_decode_bytes.checked_sub(resident).ok_or("E_LIMIT: retained history parse memory")?,&work)?;
-                        if manifest.manifest.namespace!=namespace||manifest.manifest.genesis!=genesis{continue;}
-                        if manifest.manifest.digest_metered(&work)?==required{found=Some(manifest);break;}
+                        let chunk=record_metered(&mut source,*digest,*location,storage_commit.locator_offset,scoped,false,&work)?;
+                        let candidate_manifest=SignedManifest::from_bytes_metered(&chunk.bytes,scoped.live_decode_bytes.checked_sub(chunk.bytes.capacity()as u64)
+                            .ok_or("E_LIMIT: retained history parse memory")?,&work)?;
+                        drop(chunk);
+                        if candidate_manifest.manifest.namespace!=namespace||candidate_manifest.manifest.genesis!=genesis{continue;}
+                        candidate_manifest.workspace_bytes(scoped.live_decode_bytes/2,&work)?;
+                        if candidate_manifest.manifest.digest_metered(&work)?==required{
+                            manifest=Some(candidate_manifest);revision=required;retained_logical_revision=true;break;
+                        }
                     }
-                    match found{Some(manifest)=>{selected.2=manifest;selected.3=required;retained_logical_revision=true;break;},None=>return Err("E_UNAVAILABLE: exact revision absent from retained physical and logical history".into())}
+                    if manifest.is_none(){return Err("E_UNAVAILABLE: exact revision absent from retained physical and logical history".into());}
+                    break;
                 }
-                let offset=selected.0.previous_trailer.ok_or("E_UNAVAILABLE: pinned revision history")?;
-                // The next historical locator supersedes this one. Release it
-                // before parsing the next root instead of doubling a large
-                // collection directory during the immutable history walk.
-                selected.1.clear();
-                selected=candidate(&mut source,offset,physical,limits,&origin,None,&work)?;traversed+=1;
-                if selected.2.manifest.namespace!=namespace||selected.2.manifest.genesis!=genesis{return Err("E_IDENTITY: retained history changes namespace genesis".into());}
+                let offset=commit.previous_trailer.ok_or("E_UNAVAILABLE: pinned revision history")?;
+                directory.clear();
+                let (prior_commit,prior_directory,prior_manifest,prior_revision)=candidate(&mut source,offset,physical,limits,&origin,None,&work)?;
+                if prior_manifest.manifest.namespace!=namespace||prior_manifest.manifest.genesis!=genesis{return Err("E_IDENTITY: retained history changes namespace genesis".into());}
+                commit=prior_commit;directory=prior_directory;manifest=Some(prior_manifest);revision=prior_revision;traversed+=1;
             }
-            authorize(&selected.2)?;
+            authorize(manifest.as_ref().ok_or("E_INTEGRITY: exact historical manifest")?)?;
         }
-        let (commit, directory, manifest, revision)=selected;
-        let metadata_read_bytes=source.read;drop(source);
-        let recovery = Recovery { physical_bytes: physical, ignored_tail_bytes: physical - commit.committed_end,
-            rejected_footer_candidates: rejected, scan_bytes: scanned,metadata_read_bytes,retained_logical_revision };
+        let manifest=manifest.ok_or("E_INTEGRITY: missing selected manifest")?;
+        let metadata_read_bytes=source.read;let metadata_reserved_bytes=source.reserved;drop(source);
+        let recovery=Recovery{physical_bytes:physical,ignored_tail_bytes:physical-commit.committed_end,
+            rejected_footer_candidates:rejected,scan_bytes:scanned,metadata_read_bytes,metadata_reserved_bytes,retained_logical_revision};
         let reader=Self { file: Mutex::new(file), limits, directory, manifest, revision, commit, authority, recovery,admitted_indexes:Mutex::new(BTreeMap::new()) };
         if let Some(prefix)=reader.shared_prefix()?{reader.inherit_semantic_admission(&prefix)?;}
         Ok(reader)
@@ -589,6 +630,7 @@ pub struct Writer {
     logical_parent: Option<Digest>,
     end: u64,
     stage_start: u64,
+    opening_reserved_bytes:u64,
     publication_uncertain: bool,
     admitted_indexes:BTreeMap<String,super::merkle::Verification>,
 }
@@ -606,7 +648,7 @@ impl Writer {
         let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
         fs2::FileExt::try_lock_exclusive(&file)?;
         file.write_all(&header_bytes())?; file.sync_all()?;
-        Ok(Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false,admitted_indexes:BTreeMap::new() })
+        Ok(Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, opening_reserved_bytes:0,publication_uncertain: false,admitted_indexes:BTreeMap::new() })
     }
     pub fn append(path: impl AsRef<Path>, limits: ReadLimits, expected: Digest, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
         Ok(Self::append_granted(path,limits,expected,&authorize,None)?.0)
@@ -630,7 +672,8 @@ impl Writer {
         let end = file.len()?;
         let observed=reader.recovery.metadata_read_bytes;
         let admitted_indexes=reader.admitted_indexes.into_inner().map_err(|_|"E_INTERNAL: appended semantic admission")?;
-        Ok((Self { file: Mutex::new(file), limits, directory: reader.directory, previous: Some(reader.commit), head: Some(reader.manifest), logical_parent:None, end, stage_start: end, publication_uncertain: false,admitted_indexes },observed))
+        Ok((Self { file: Mutex::new(file), limits, directory: reader.directory, previous: Some(reader.commit), head: Some(reader.manifest), logical_parent:None, end, stage_start: end, opening_reserved_bytes:reader.recovery.metadata_reserved_bytes,
+            publication_uncertain: false,admitted_indexes },observed))
     }
     /// Validate one private child without copying unchanged media, parameters
     /// or history. Every borrowed prefix read still uses the real pinned
@@ -655,7 +698,7 @@ impl Writer {
         let directory=source.directory.clone();let previous=Some(source.commit.clone());let head=Some(source.manifest.clone());
         let admitted_indexes=source.admitted_indexes.lock().map_err(|_|"E_INTERNAL: private semantic admission")?.clone();
         let file=Backing::private(source,tail)?;
-        Ok(Self{file:Mutex::new(file),limits,directory,previous,head,logical_parent:None,end,stage_start:end,publication_uncertain:false,admitted_indexes})
+        Ok(Self{file:Mutex::new(file),limits,directory,previous,head,logical_parent:None,end,stage_start:end,opening_reserved_bytes:0,publication_uncertain:false,admitted_indexes})
     }
     /// Reopen the actual private footer/locator/manifest through exactly the
     /// same parser as a physical file. A private suffix is never delivered as
@@ -706,24 +749,43 @@ impl Writer {
         authorize:&dyn Fn(&SignedManifest)->Result<()>,grant:Option<(u64,&AtomicBool)>,charge:&OpeningDebit<'_>)->Result<(Self,u64)>{
         let(mut writer,mut observed)=Self::append_granted_metered(path,limits,expected_storage_head,authorize,grant,charge)?;
         let clone=writer.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?.fork();
-        let remaining=grant.map(|(maximum,cancel)|(maximum.saturating_sub(observed),cancel));
-        let parent=Reader::from_backing_metered(clone,limits,authorize,AuthorityState::Authorized,Some(logical_parent),remaining,charge)?;
-        observed=observed.checked_add(parent.recovery.metadata_read_bytes).ok_or("E_LIMIT: actual branch opening reads")?;
+        let remaining=grant.map(|(maximum,cancel)|
+            (maximum.saturating_sub(writer.opening_reserved_bytes),cancel));
         let storage=writer.head.as_ref().ok_or("E_CONTAINER: branch storage head absent")?;
+        let work=|units|charge(units,0);
+        let retained=writer.directory_resident_bytes()?.checked_add(storage.workspace_bytes(limits.live_decode_bytes,&work)?)
+            .ok_or("E_LIMIT: retained branch storage state")?;
+        let mut scoped=limits;scoped.live_decode_bytes=limits.live_decode_bytes.checked_sub(retained)
+            .ok_or("E_RESOURCE_EXHAUSTED: branch parent alongside retained writer state")?;
+        let parent=Reader::from_backing_metered(clone,scoped,authorize,AuthorityState::Authorized,Some(logical_parent),remaining,charge)?;
+        observed=observed.checked_add(parent.recovery.metadata_read_bytes).ok_or("E_LIMIT: actual branch opening reads")?;
+        writer.opening_reserved_bytes=writer.opening_reserved_bytes.checked_add(parent.recovery.metadata_reserved_bytes)
+            .ok_or("E_LIMIT: reserved branch opening reads")?;
         if parent.manifest.manifest.namespace!=storage.manifest.namespace||parent.manifest.manifest.genesis!=storage.manifest.genesis{
             return Err("E_IDENTITY: branch parent changes namespace genesis".into());
         }
         // An older retained locator can contain chunks omitted by a compacted
-        // later locator. Reuse those immutable ranges without dropping any of
-        // the latest locator's entries or changing their payload bytes.
-        for(digest,location)in parent.directory{
+        // later locator. Preflight map growth while both indexes are live,
+        // without collecting either into a duplicate vector.
+        let mut missing=0usize;
+        for(digest,location)in &parent.directory{
             charge(256,0)?;
-            if let Some(existing)=writer.directory.get(&digest){
+            if let Some(existing)=writer.directory.get(digest){
                 if existing.kind!=location.kind||existing.raw_bytes!=location.raw_bytes{return Err("E_INTEGRITY: retained branch chunk identity".into());}
             }else{
-                if writer.directory.len()>=limits.directory_entries{return Err("E_LIMIT: retained branch locator entries".into());}
-                writer.directory.insert(digest,location);
+                missing=missing.checked_add(1).ok_or("E_LIMIT: branch locator entry count")?;
             }
+        }
+        if writer.directory.len().checked_add(missing).is_none_or(|n|n>limits.directory_entries){
+            return Err("E_LIMIT: retained branch locator entries".into());
+        }
+        let growth=(missing as u64).checked_mul(256).ok_or("E_LIMIT: retained branch locator growth")?;
+        if parent.resident_bytes()?.checked_add(growth).is_none_or(|n|n>scoped.live_decode_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: simultaneously retained branch locators".into());
+        }
+        for(digest,location)in parent.directory{
+            charge(256,0)?;
+            writer.directory.entry(digest).or_insert(location);
         }
         writer.logical_parent=Some(logical_parent);Ok((writer,observed))
     }
@@ -904,7 +966,7 @@ impl Writer {
         // created temporary file and initializes it under the same lock.
         let mut file = staging.reopen()?; fs2::FileExt::try_lock_exclusive(&file)?;
         file.write_all(&header_bytes())?; file.sync_all()?;
-        let mut sink = Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false,admitted_indexes:BTreeMap::new() };
+        let mut sink = Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, opening_reserved_bytes:0,publication_uncertain: false,admitted_indexes:BTreeMap::new() };
         for(digest,reference)in &plan.chunks{
             if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: materialization promotion revoked".into());}
             let metadata=retained.checked_add((sink.directory.len()as u64).checked_mul(256).ok_or("E_LIMIT: materialized locator extent")?).ok_or("E_LIMIT: materialization metadata")?;

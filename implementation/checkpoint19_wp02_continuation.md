@@ -31,3 +31,7 @@ Retention now precedes the durable prepare vote. Interrupted older prepares requ
 ## ASRC-011: replay locally signed delivery after the common decision
 
 The local path retains its exact signed participant receipt before exposing a common decision. Restart revalidates the actual coordinator and full vote/transaction binding before delivering that receipt. Missing, revoked or mismatched grants do not roll forward. A remote common decision without the authentic participant receipt remains pending. Authenticated interruption and revocation fixture source was authored, not run.
+
+## ASRC-010: overlapping native history and container bounds
+
+Historical reopening no longer retains the previous manifest and locator while decoding the next. Branch append admits both simultaneously needed maps and manifests, with prospective growth and one shared opening-read reservation. Footer recovery does not mistake a valid latest footer denied for resource reasons for corruption and silently fall back. Large unselected payloads stay lazy; bounds apply when selected. The short-read, branch overlap and valid-footer refusal fixtures were authored, not run.
