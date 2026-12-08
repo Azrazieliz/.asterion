@@ -139,35 +139,44 @@ impl NativeSession{
                         b.branch()?;
                         let Some(assertion)=attribution(other,reference,target,acquired,self.now,b)?else{continue;};
                         if reference["nativeVisualObservation"]["state"]!="single-grounded-subject"{continue;}
-                        let descriptor=json!({"candidate":other["key"],"source":reference["source"],"receipt":reference["receipt"],
-                            "observation":reference["nativeVisualObservation"],"attribution":assertion});
-                        let digest=operative::digest("research-provisional-reference",&descriptor)?;
-                        if reference_rows.iter().any(|(id,_)|id==&digest){continue;}
+                        // Retain references into the bounded existing plan,
+                        // not a second copy of every high-dimensional observation.
+                        let digest=operative::digest("research-provisional-reference",&json!({
+                            "candidate":other["key"],"targetResult":observation["resultDigest"],"source":reference["source"],
+                            "receipt":reference["receipt"],"referenceResult":reference["nativeVisualObservation"]["resultDigest"],
+                            "producer":c["portraitProvider"],"attribution":assertion}))?;
+                        if reference_rows.iter().any(|(id,_,_,_)|id==&digest){continue;}
                         if reference_rows.len()>=4096{return Err("E_RESOURCE_EXHAUSTED: portrait comparison reference frontier".into());}
-                        reference_rows.push((digest,descriptor));
+                        reference_rows.push((digest,other,reference,assertion));
                     }
                 }
             }
             reference_rows.sort_by(|a,b|a.0.cmp(&b.0));
             let scope=operative::digest("research-provisional-portrait-scope",&json!({"candidate":key,"target":target,
-                "observation":observation,"references":reference_rows.iter().map(|(id,_)|id).collect::<Vec<_>>(),
+                "observationResult":observation["resultDigest"],"references":reference_rows.iter().map(|(id,_,_,_)|id).collect::<Vec<_>>(),
                 "attributionConflicts":candidate["portraitAttributionConflicts"],"identityConflicts":candidate["unresolved"]}))?;
             if portrait["nativeIdentityWitness"]["scope"]==scope&&portrait["nativeIdentityWitness"]["verificationKind"]=="provisional-independent-reference"{continue;}
             let mut comparisons=portrait["provisionalComparisons"].as_object().cloned().unwrap_or_default();
             // The currently applicable frontier is exact. Old comparison
             // receipts are not used after sources or attribution change.
-            comparisons.retain(|id,_|reference_rows.iter().any(|(reference,_)|reference==id));
-            for (id,descriptor) in &reference_rows{
+            comparisons.retain(|id,row|!row["comparisonReceipt"].is_null()&&reference_rows.iter().any(|(reference,_,_,_)|reference==id));
+            for (id,other,reference,assertion) in &reference_rows{
                 b.branch()?;
                 if comparisons.contains_key(id){continue;}
-                let actual=self.research_invoke("reason",json!({"request":{"operation":"comparePortrait","left":observation,"right":descriptor["observation"]}}),b,cancel)?;
-                let comparison=&actual["plan"];
+                let actual=self.research_invoke_full("reason",json!({"request":{"operation":"comparePortrait","left":observation,
+                    "right":reference["nativeVisualObservation"]}}),b,cancel)?;
+                let comparison=&actual["result"]["plan"];
                 if comparison["schema"]!="asterion.portrait-comparison/1"||comparison["leftSource"]!=target["sha256"]||
-                    comparison["rightSource"]!=descriptor["source"]["sha256"]||comparison["canonicalWrite"]!=false||comparison["identityVerified"]!=false{
+                    comparison["rightSource"]!=reference["source"]["sha256"]||comparison["canonicalWrite"]!=false||comparison["identityVerified"]!=false{
                     return Err("E_INTEGRITY: actual independent original comparison scope".into());
                 }
-                comparisons.insert(id.clone(),json!({"comparison":comparison,"referenceCandidate":descriptor["candidate"],
-                    "referenceSha256":descriptor["source"]["sha256"],"referenceReceipt":descriptor["receipt"],"attribution":descriptor["attribution"]}));
+                if actual["receipt"].is_null(){return Err("E_INTEGRITY: operative portrait comparison receipt missing".into());}
+                let comparison_record=json!({"comparison":comparison,"comparisonReceipt":actual["receipt"],
+                    "comparisonDigest":operative::digest("research-portrait-comparison",&actual["result"])?,
+                    "referenceCandidate":other["key"],"referenceSha256":reference["source"]["sha256"],
+                    "referenceReceipt":reference["receipt"],"attribution":assertion});
+                b.charge(crate::native_program::value_bytes(&comparison_record,b.limits.memory_bytes,0)?,0)?;
+                comparisons.insert(id.clone(),comparison_record);
                 let row=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).and_then(|v|v.iter_mut().find(|r|r["receipt"]==portrait["receipt"]&&r["source"]==*target)).ok_or("E_STALE: provisional portrait changed")?;
                 row["provisionalComparisons"]=Value::Object(comparisons);row["identityVerified"]=json!(false);
                 row["nativeIdentityWitness"]=Value::Null;
@@ -176,10 +185,10 @@ impl NativeSession{
             let mut same_count=0u64;let mut groups=BTreeSet::new();let mut lineages=BTreeSet::new();
             let mut conflicts=Vec::new();let mut unsupported=Vec::new();let mut minimum=None;let mut calibration_revision=None;
             let mut supporting=Vec::new();
-            for (id,descriptor) in &reference_rows{
+            for (id,other,reference,assertion) in &reference_rows{
                 b.branch()?;
-                let row=&comparisons[id];let compared=&row["comparison"];
-                let same_candidate=descriptor["candidate"]==key;
+                let row=comparisons.get(id).ok_or("E_INTEGRITY: required portrait comparison missing")?;let compared=&row["comparison"];
+                let same_candidate=other["key"]==key;
                 let state=compared["state"].as_str().unwrap_or("unresolved");
                 let calibrated=matches!(state,"same-under-calibrated-scope"|"distinct-under-calibrated-scope"|"ambiguous");
                 if calibrated{
@@ -189,16 +198,16 @@ impl NativeSession{
                     calibration_revision=Some(revision);minimum=Some(required);
                 }
                 if (same_candidate&&state=="distinct-under-calibrated-scope")||(!same_candidate&&state=="same-under-calibrated-scope"){
-                    conflicts.push(json!({"reference":id,"candidate":descriptor["candidate"],"state":state}));
+                    conflicts.push(json!({"reference":id,"candidate":other["key"],"state":state}));
                 }else if same_candidate&&state=="same-under-calibrated-scope"{
-                    let lineage=label(&descriptor["attribution"]["lineage"]["evidence"],"lineage",4096)?;
-                    let work=label(&descriptor["attribution"]["lineage"]["evidence"],"work",4096)?;
-                    let Some(reference_groups)=work_groups(&descriptor["source"])else{continue;};
+                    let lineage=label(&assertion["lineage"]["evidence"],"lineage",4096)?;
+                    let work=label(&assertion["lineage"]["evidence"],"work",4096)?;
+                    let Some(reference_groups)=work_groups(&reference["source"])else{continue;};
                     // Correlated works and source aliases are not multiplied.
                     if reference_groups.is_disjoint(&groups)&&!lineages.contains(&lineage)&&!groups.contains(&work){
                         groups.extend(reference_groups);groups.insert(work);lineages.insert(lineage);same_count+=1;supporting.push(id.clone());
                     }
-                }else if state!="distinct-under-calibrated-scope"{unsupported.push(json!({"reference":id,"candidate":descriptor["candidate"],"state":state}));}
+                }else if state!="distinct-under-calibrated-scope"{unsupported.push(json!({"reference":id,"candidate":other["key"],"state":state}));}
             }
             let identity_conflict=candidate["unresolved"].as_array().is_some_and(|rows|rows.iter().any(|r|matches!(r["role"].as_str(),Some("identity"|"alias"))));
             let attribution_conflict=candidate["portraitAttributionConflicts"].as_array().is_some_and(|r|!r.is_empty());
@@ -215,5 +224,19 @@ impl NativeSession{
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn original_lineage_aliases_never_count_as_independent(){
+        let a=json!({"sha256":"a","sourceGroup":"provider-a","groups":["original-work-1"]});
+        let alias=json!({"sha256":"b","sourceGroup":"provider-b","groups":["original-work-1","repost"]});
+        let independent=json!({"sha256":"c","sourceGroup":"provider-b","groups":["original-work-2"]});
+        assert!(!independent_sources(&a,&alias));
+        assert!(independent_sources(&a,&independent));
+        assert!(!independent_sources(&a,&a));
     }
 }
