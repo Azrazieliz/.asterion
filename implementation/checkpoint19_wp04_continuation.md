@@ -2142,10 +2142,12 @@ continuation. No other branch is merged or changed.
 
 - E04's independent finite thickness proof now also recognizes an exact
   signed fixed gap along an arbitrary source-normalized nonlinear
-  direction for enrolled corners. The numerator and norm-squared
-  expressions are rebound to the actual six vertex trajectories.
-  Full-cell nonzero norm and opposed support are independently checked,
-  without assuming rigid scene motion, constant angle, or a load law.
+  direction for enrolled vertex, edge or face anchors. The numerator
+  and norm-squared expressions are rebound to the actual six vertex
+  trajectories. Complete symbolic support-plane products cancel exactly
+  across admitted barycentric contributors, and full-cell nonzero norm
+  plus remaining outward support are independently checked without
+  assuming rigid scene motion, constant angle, or a load law.
   General feature-changing tangencies continue to require other proofs.
 
 ## Open entry points

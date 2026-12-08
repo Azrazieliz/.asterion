@@ -1102,7 +1102,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                         "cause":"exact-rotating-signed-material-anchor-distance","metricThresholdMetres":gap}));
                 }else if let Some(relation)=normalized_envelope.and_then(|(proof,_)|proof.metric_threshold){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
-                        "cause":"exact-normalized-source-vector-corner-distance","metricThresholdMetres":gap}));
+                        "cause":"exact-normalized-source-vector-material-anchor-distance","metricThresholdMetres":gap}));
                 }else if let Some(proof)=moving_feature_envelope.filter(|proof|proof.metric_threshold.is_some()){
                     near=Some(json!({"state":if proof.metric_threshold==Some(Ordering::Greater){"far"}else{"within-distance"},
                         "cause":"directed-time-varying-finite-feature-support-distance","metricThresholdMetres":gap,
@@ -1226,7 +1226,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
                 "scope":"exact constant offset; independently directed outward support despite relative tangential deformation; no load claim"})),
             "exactNormalizedAnchorEnvelope":normalized_envelope.map(|(p,v)|json!({
-                "signedCornerIncidence":p.anchors,"absoluteSourceGapMetres":p.gain.abs(),
+                "signedCornerIncidence":if p.weights.iter().all(|r|r.contains(&1.)){Some(p.anchors)}else{None},
+                "signedMaterialBarycentric":p.weights,"exactOutwardPlaneVertices":p.exact_outward_plane_vertices,
+                "absoluteSourceGapMetres":p.gain.abs(),
                 "actualDirectionEnclosure":v.map(|d|[d.low,d.high]),
                 "gapVersusExactThicknessSum":match p.relation{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
@@ -1761,6 +1763,41 @@ mod translated_contact_tests{
             assert_eq!(row["surfaceProximity"]["state"],"far");
         }
         sources[3]["position"][1]["args"][1]["args"][1]=json!(1.);
+        let invalid=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert!(invalid["intervals"].as_array().unwrap().iter().all(|row|row["exactNormalizedAnchorEnvelope"].is_null()));
+    }
+
+    #[test]
+    fn normalized_nonharmonic_edge_anchors_keep_their_actual_symbolic_support_planes(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[x,y,z]});
+        let q=json!({"op":"coordinate","index":0});
+        let norm=json!({"op":"sqrt","args":[{"op":"add","args":[{"op":"mul","args":[1.,1.]},
+            {"op":"mul","args":[q,q]},0.]}]});
+        let normalized=|component:Value|json!({"op":"mul","args":[0.25,{"op":"div","args":[component,norm]}]});
+        let endpoint=|s:f64|json!({"position":[
+            {"op":"add","args":[normalized(json!(1.)),{"op":"mul","args":[-s,q]}]},
+            {"op":"add","args":[normalized(q.clone()),s]},0.]});
+        let mut sources=[point([0.,0.,-0.5]),point([0.,0.,0.5]),point([-1.,-1.,0.]),
+            endpoint(-0.5),endpoint(0.5),point([1.,0.2,0.4])];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.125,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.125,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.125],current:&[0.125],current_velocity:&[0.125],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":32,"maximumDepth":6,"minimumParameterWidth":0.001});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let law=BoundaryLaw{id:"signed-normalized-nonharmonic-edge",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(proof["state"],"proved");
+        for row in proof["intervals"].as_array().unwrap(){
+            let witness=&row["exactNormalizedAnchorEnvelope"];
+            assert_eq!(witness["signedCornerIncidence"],Value::Null);
+            assert_eq!(witness["exactOutwardPlaneVertices"],json!([[true,true,false],[true,true,false]]));
+            assert_eq!(witness["admittedConstraint"],law.id);
+        }
+        // Keep both enrolled anchor centres unchanged yet alter the
+        // actual support plane of the second material edge.
+        sources[3]["position"][0]["args"][1]["args"][0]=json!(0.75);
+        sources[4]["position"][0]["args"][1]["args"][0]=json!(-0.75);
         let invalid=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert!(invalid["intervals"].as_array().unwrap().iter().all(|row|row["exactNormalizedAnchorEnvelope"].is_null()));
     }

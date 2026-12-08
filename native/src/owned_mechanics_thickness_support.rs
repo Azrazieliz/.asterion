@@ -436,13 +436,69 @@ pub(super) fn harmonic_support(proof:HarmonicAnchor,a:[Point;3],z:[Point;3],b:&m
 /// Unlike harmonic/isometric references this needs no shared rigid motion.
 #[derive(Clone,Copy)]
 pub(super) struct NormalizedAnchor<'a>{
-    pub anchors:[usize;2],pub operands:[Option<&'a Value>;3],pub gain:f64,
-    pub relation:Ordering,pub metric_threshold:Option<Ordering>,
+    pub anchors:[usize;2],pub weights:[[f64;3];2],pub operands:[Option<&'a Value>;3],pub gain:f64,
+    pub relation:Ordering,pub metric_threshold:Option<Ordering>,pub exact_outward_plane_vertices:[[bool;3];2],
+}
+/// For an enrolled edge or face the gap direction must be exactly
+/// perpendicular to every supporting point's relative displacement.
+/// Treat unchanged owning terms as symbols; products commute, but no
+/// inferred equality between different source trees is allowed.
+fn normalized_plane(operands:[Option<&Value>;3],norm:&Value,base:&Basis,basis:&[(&Value,Basis,u64)],
+    root:usize,vertex:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if root==vertex{return Ok(true);}
+    use std::collections::BTreeMap;
+    type Terms=BTreeMap<(bool,Vec<u8>,Vec<u8>),Vec<[f64;2]>>;
+    let prior=b.live_bytes;
+    let result=(||->Result<bool>{
+        let mut products=Terms::new();
+        let symbol=|value:&Value,b:&mut Budget|->Result<(f64,Vec<u8>)>{
+            if let Some(v)=super::literal(value)?{return Ok((v,Vec::new()));}
+            let extent=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent.checked_mul(4).and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: exact normal-support symbolic term")?)?;
+            b.charge(extent.checked_add(16).ok_or("E_LIMIT: exact normalized support term hash work")?,c)?;
+            Ok((1.,crate::operative::canonical(value)?))
+        };
+        let constant=serde_json::json!(1.);
+        for (axis,component) in operands.into_iter().enumerate(){
+            let Some(component)=component else{continue;};
+            let (left,x)=symbol(component,b)?;
+            for (expr,positions) in std::iter::once((&constant,base)).chain(basis.iter().map(|(e,p,_)|(*e,p))){
+                b.charge(32,c)?;
+                let a=positions[vertex][axis];let z=positions[root][axis];
+                if a==z{continue;}
+                let mut divisor=false;let mut expr=expr;
+                if expr["op"]=="div"{
+                    if let Some(values)=expr["args"].as_array().filter(|v|v.len()==2){
+                        let extent=crate::native_program::value_bytes(&values[1],b.max_bytes,0)?;
+                        b.charge(extent.checked_add(16).ok_or("E_LIMIT: exact common norm divisor check")?,c)?;
+                        if &values[1]==norm{divisor=true;expr=&values[0];}
+                    }
+                }
+                let (right,y)=symbol(expr,b)?;
+                let [lo,hi]=exact_affine_enclosure(&[left],&[right],0.,b,c)?;
+                if lo!=hi{return Ok(false);}
+                if lo==0.{continue;}
+                b.reserve(u64::try_from(x.len().checked_add(y.len()).ok_or("E_LIMIT: normalized support product key")?)?
+                    .checked_mul(2).and_then(|v|v.checked_add(256)).ok_or("E_LIMIT: exact normalized support symbolic products")?)?;
+                let key=if x<=y{(divisor,x.clone(),y)}else{(divisor,y,x.clone())};
+                products.entry(key).or_default().extend([[lo,a],[-lo,z]]);
+            }
+        }
+        for pairs in products.values(){
+            b.reserve(u64::try_from(pairs.len())?.checked_mul(16).ok_or("E_LIMIT: exact normalized tangent product sum")?)?;
+            let a=pairs.iter().map(|v|v[0]).collect::<Vec<_>>();let z=pairs.iter().map(|v|v[1]).collect::<Vec<_>>();
+            if exact_affine_enclosure(&a,&z,0.,b,c)?!=[0.,0.]{return Ok(false);}
+        }
+        Ok(true)
+    })();
+    b.live_bytes=prior;result
 }
 pub(super) fn normalized<'a>(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources:&'a[Value],maximum_depth:usize,
     threshold:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Option<NormalizedAnchor<'a>>>{
-    let one_hot=|row:[f64;3]|row.iter().position(|v|*v==1.).filter(|i|row.iter().enumerate().all(|(j,v)|i==&j||*v==0.));
-    let(Some(first),Some(second))=(one_hot(weights[0]),one_hot(weights[1]))else{return Ok(None);};
+    if weights.iter().flatten().any(|v|!v.is_finite()||*v<0.){return Ok(None);}
+    for w in weights{if exact_affine_enclosure(&[1.;3],&w,-1.,b,c)?!=[0.,0.]{return Ok(None);}}
+    let (Some(first),Some(second))=(weights[0].iter().position(|v|*v>0.),weights[1].iter().position(|v|*v>0.))
+        else{return Ok(None);};
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let mut base=[[0.;3];6];let mut basis=Vec::new();
@@ -459,7 +515,7 @@ pub(super) fn normalized<'a>(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources
             b.charge(left.checked_add(right).ok_or("E_LIMIT: exact normalized support expression binding")?,c)?;
             Ok(one==two)
         };
-        for (expr,coefficients,extent) in basis{
+        for &(expr,coefficients,extent) in &basis{
             b.charge(extent,c)?;
             let Some(vector)=anchor_difference(coefficients,weights,b,c)?else{return Ok(None);};
             if vector==[0.;3]{continue;}
@@ -485,10 +541,15 @@ pub(super) fn normalized<'a>(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources
                 if !same(first,actual,b)?||!same(second,actual,b)?{return Ok(None);}
             }else if super::literal(key)?!=Some(0.){return Ok(None);}
         }
+        let anchors=[first,second];let mut same_plane=[[false;3];2];
+        for i in 0..2{for j in 0..3{
+            same_plane[i][j]=normalized_plane(operands,norm,&base,&basis,3*i+anchors[i],3*i+j,b,c)?;
+            if weights[i][j]>0.&&!same_plane[i][j]{return Ok(None);}
+        }}
         let length=[gain.abs(),0.,0.];
         let relation=exact_radius_distance_order(length,[a.radius,z.radius],b,c)?;
         let metric_threshold=threshold.map(|v|exact_radius_distance_order(length,[v,0.],b,c)).transpose()?;
-        Ok(Some(NormalizedAnchor{anchors:[first,second],operands,gain,relation,metric_threshold}))
+        Ok(Some(NormalizedAnchor{anchors,weights,operands,gain,relation,metric_threshold,exact_outward_plane_vertices:same_plane}))
     })();
     b.live_bytes=baseline;result
 }
@@ -504,8 +565,8 @@ pub(super) fn normalized_support(model:NormalizedAnchor<'_>,a:[Point;3],z:[Point
     if !norm.defined||norm.low<=0.{return Ok(None);}
     let direction=reference.map(|v|v.mul(Range::exact(model.gain)).div(norm));
     let [i,j]=model.anchors;
-    if !supports(direction,a[i],a.into_iter().enumerate().filter(|(k,_)|*k!=i).map(|(_,x)|x),true)
-        ||!supports(direction,z[j],z.into_iter().enumerate().filter(|(k,_)|*k!=j).map(|(_,x)|x),false){
+    if !supports(direction,a[i],a.into_iter().enumerate().filter(|(k,_)|!model.exact_outward_plane_vertices[0][*k]).map(|(_,x)|x),true)
+        ||!supports(direction,z[j],z.into_iter().enumerate().filter(|(k,_)|!model.exact_outward_plane_vertices[1][*k]).map(|(_,x)|x),false){
         return Ok(None);
     }
     Ok(Some(direction))
