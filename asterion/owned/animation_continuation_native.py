@@ -1,8 +1,9 @@
-"""Standalone learned 2D animation with an authenticated global window clock."""
+"""Native 2D animation with an authenticated global window clock."""
 from __future__ import annotations
 
 import math
-from ..knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Require, T, V, Z)
+from ..knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z)
+from .artwork_motion_native import prepare_artwork
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result
 from .visual_tiling_native import _request
@@ -32,6 +33,8 @@ def window_program(namespace, plan, entries, functions):
     request=Merge(C(plan["request_defaults"]),captured)
     policy=plan["animation_windows"];factor=plan["codec_factor"]
     frames,height,width=plan["extent"]
+    channels=plan["artwork_profile"]["channels"]
+    area=width*height
     latent=plan["latent_shape"];overlap=policy["overlapFrames"]
     invoke=lambda name,values:G(native_invocation(namespace,entries[name],values),"/result")
     define=lambda name,args,body:functions.update({"planarTask."+name:{"parameters":args,"body":body}})
@@ -42,9 +45,9 @@ def window_program(namespace, plan, entries, functions):
     defer=V("captured")
     define("initialize",["captured"],L([
         ("total",Require(Both(Q("gt",G(defer,"/frameCount"),C(0)),Q("le",G(defer,"/frameCount"),C(policy["maximumFrames"])),
-            Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),Q("eq",G(defer,"/nativeAnimationCorrection",C(None)),C(None)),
+            Q("eq",G(defer,"/nativeAnimationCorrection",C(None)),C(None)),
             Q("eq",G(defer,"/outputFormat"),C("apng")),Q("in",G(defer,"/playback",C("auto")),C(["auto","once"]))),
-            G(defer,"/frameCount"),"standalone-image-native-bounded-animation-and-admitted-APNG-output")),
+            G(defer,"/frameCount"),"image-native-bounded-animation-and-admitted-one-pass-APNG-output")),
         ("delay",{"op":"rational","value":G(defer,"/duration"),"scale":R(numerator=C(1),denominator=V("total"))}),
         ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),Q("le",G(V("delay"),"/numerator"),C(65535)),
             Q("le",G(V("delay"),"/denominator"),C(65535))),V("delay"),"exact-admitted-APNG-frame-interval")),
@@ -57,17 +60,30 @@ def window_program(namespace, plan, entries, functions):
             ("local",G(invoke("edit_localization",R(image=G(V("decoded"),"/pixels"),native=G(V("encoded"),"/context"),
                 native_mask=G(V("encoded"),"/mask"))),"/outputs")),
             ("locality",Call("visual.locality",V("local"),G(defer,"/nativeProtection",C(None))))],
-            R(pixels=G(V("decoded"),"/pixels"),sha256=G(V("decoded"),"/sourceSha256"),locality=V("locality"),source=V("handle"))))),
-    ],R(schema=C("asterion.planar-window-state/1"),total=V("total"),offset=C(0),delay=V("time"),
-        encoded=V("encoded"),artwork=V("artwork"),anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]))))
+            R(pixels=G(V("decoded"),"/pixels"),sha256=G(V("decoded"),"/sourceSha256"),locality=V("locality"),source=V("handle"),
+                handle=V("handle"), sourceSha256=G(V("decoded"),"/sourceSha256"))))),
+        ("motion",T(Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),C(None),L([
+            ("source_state",Require(Q("ne",V("artwork"),C(None)),V("artwork"),"actual-source-artwork-for-long-Motion-consumption")),
+            ("original_encoded",V("encoded")),
+            ("prepared",prepare_artwork(namespace,plan,entries,defer))],
+            Require(G(V("prepared"),"/solved/converged"),V("prepared"),"actual-long-planar-Motion-solve-converged")))),
+    ],R(schema=C("asterion.planar-window-state/2"),total=V("total"),offset=C(0),delay=V("time"),
+        encoded=V("encoded"),artwork=V("artwork"),motion=V("motion"),initialCompletion=C(None),initialInspection=C(None),
+        anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]))))
+    motion=G(state,"/motion")
+    has_motion=Q("ne",motion,C(None))
+    first_completion=R(shape=C([1,channels,1,height,width]),values=Map(Range(C(0),C(channels*area)),
+        At(G(V("covered"),"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area))))))
     define("step",["state","captured","scope"],L([
         ("first",Q("eq",G(state,"/offset"),C(0))),
         ("origin",T(V("first"),C(0),Z("sub",G(state,"/offset"),C(overlap)))),
         ("condition",Call("construction.context",R(nativeConstruction=G(defer,"/nativeConstruction",C(None)),
             temporalWindow=R(origin=V("origin"),total=G(state,"/total"),window=C(frames),overlap=C(overlap),
                 delay=G(state,"/delay"),first=V("first"),source=G(state,"/artwork/sha256",C(None)),
+                motionConstruction=G(state,"/motion/nativeState",C(None)),
                 retainedAnchorDigest={"op":"digest","domain":"owned-planar-temporal-anchor/v1","value":G(state,"/anchor")})),
-                G(state,"/encoded/context"),G(state,"/encoded/mask"))),
+                T(has_motion,G(motion,"/context"),G(state,"/encoded/context")),
+                T(has_motion,G(motion,"/mask"),G(state,"/encoded/mask")))),
         ("noise",{"op":"random","seed":G(defer,"/seed"),"stream":"owned-global-planar-sequence-latent","distribution":"normal","shape":C(latent),
             "origin":List(C(0),C(0),Z("div",V("origin"),C(factor)),C(0),C(0)),
             "globalShape":C([*latent[:2],math.ceil((policy["maximumFrames"]+frames)/factor),*latent[3:]])}),
@@ -77,7 +93,9 @@ def window_program(namespace, plan, entries, functions):
             invoke("flow_source",Merge(V("flow"),R(source=G(invoke("source_codec",R(media=V("reference"))),"/outputs/latent")))))),
         ("decoded",G(invoke("codec",R(latent=G(V("result"),"/outputs/state"))),"/outputs/media")),
         ("covered",T(Q("eq",G(state,"/artwork"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),G(state,"/artwork")))),
-        ("retained",invoke("retain_animation_window",R(media=R(proposal=V("covered"),priorTail=G(state,"/nativeTail"),
+        ("rendered",T(has_motion,Call("artwork.render-window",G(motion,"/artwork"),G(motion,"/sampled"),G(motion,"/solved"),
+            G(state,"/artwork"),V("covered"),V("origin")),C(None))),
+        ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"))))),
         ("construction",Call("identity",C(namespace),G(defer,"/seed"),R(role=C("construction"),
             scope=R(operation=C(plan["operation"]),revision=G(defer,"/revision"),input=defer)))),
@@ -96,6 +114,8 @@ def window_program(namespace, plan, entries, functions):
         ("nativeArtifact",R(id=V("nativeId"),construction=V("construction"),filename=Concat(V("nativeName"),C(".json")),
             taskArtifactName=V("nativeJournalName"),bytes=G(V("native"),"/bytes"),mime=G(V("native"),"/mime"),sha256=G(V("native"),"/sha256"))),
     ],R(state=Merge(state,R(offset=G(V("retained"),"/nextIndex"),nativeTail=G(V("retained"),"/nativeTail"),
+        initialCompletion=T(Both(has_motion,V("first")),first_completion,G(state,"/initialCompletion")),
+        initialInspection=T(Both(has_motion,V("first")),G(V("rendered"),"/inspection"),G(state,"/initialInspection")),
         anchor=G(V("retained"),"/anchor"),journal=Concat(G(state,"/journal"),Map(V("outputs"),
             R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay")))),
         nativeWindows=Concat(G(state,"/nativeWindows"),List(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
@@ -112,17 +132,26 @@ def window_program(namespace, plan, entries, functions):
         native2D=C(True),complete=C(True),loop=C(False)),
         construction=R(frameJournal=G(state,"/journal"),nativeWindows=G(state,"/nativeWindows"),overlaps=G(state,"/overlaps"),
             extent=C([width,height]),delay=G(state,"/delay"),
-            originalArtwork=G(state,"/artwork/source",C(None)),acquisition=C(plan["acquisition"]),conventionalEncoding=G(V("encoded"),"/metadata"),
+            originalArtwork=G(state,"/artwork/source",C(None)),motionConstruction=motion,motionVerification=V("verified"),
+            nativeRasterInspection=V("inspection"),acquisition=C(plan["acquisition"]),conventionalEncoding=G(V("encoded"),"/metadata"),
             bounds=C(policy),temporalAcceptance=C("pending"),loopClosure=C("not-requested-or-admitted")),
         encoded=V("encoded"),format_="apng",medium="media:animation")
     define("finish",["state","captured"],L([
+        ("inspection",T(has_motion,R(start=G(state,"/initialInspection"),
+            end=Call("artwork.render-terminal",G(motion,"/artwork"),G(motion,"/sampled"),G(motion,"/solved"),
+                G(state,"/artwork"),G(state,"/initialCompletion")),endpointIsPlaybackFrame=C(False)),C(None))),
+        ("verified",T(has_motion,Call("motion.verify.artwork",motion,
+            R(inspection=V("inspection"),frameJournal=G(state,"/journal")),
+            R(namespace=C(namespace),revision=G(defer,"/revision"),operation=C(plan["operation"]))),C(None))),
+        ("motionChecks",Require(T(has_motion,Both(G(V("verified"),"/complete"),G(V("verified"),"/coherent")),C(True)),
+            C(True),"every-selected-Motion-verifies-the-actual-assembled-planar-trajectory")),
         ("encoded",invoke("export_animation_windows",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/journal"),bound,"frame"),plays=C(1))))),
         ("final",_request(result,defer)),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     stage=L([("scope",scope),("captured",request),
         ("state",T(first,call("initialize",defer),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.planar-animation-continuation/1")),
-            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/1")),
+            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/2")),
             Q("eq",G(prior,"/planar/offset"),Len(G(prior,"/planar/journal")))),G(prior,"/planar"),"actual-authenticated-planar-animation-lineage"))),
         ("done",Q("eq",G(state,"/offset"),G(state,"/total"))),
         ("step",T(first,R(state=state,artifacts=C([])),T(V("done"),R(state=state,artifacts=C([])),

@@ -296,7 +296,7 @@ def visual_program(profile, namespace, plan, operations):
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
-    if profile == "E04" and plan.get("kind") != "native-planar-animation-task":
+    if profile == "E04":
         from .artwork_motion_native import artwork_functions, prepare_artwork
         from .motion_verification_native import verification_functions
         if not {"artwork_source", "artwork_plan", "artwork_cycle", "artwork_observe"} <= entries.keys():

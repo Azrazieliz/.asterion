@@ -110,6 +110,25 @@ class NativeArtworkAlgebra(unittest.TestCase):
             self.evaluate("artwork.pigment", {"pixels": [0., 0., 0., 1.], "laws": [law, {**law, "composition": "exclusive"}]})
 
 
+    def test_motion_window_uses_global_pose_and_local_completion_clock(self):
+        points = [[0., 0.], [2., 0.], [0., 2.]]
+        shifted = [[x + 1., y] for x, y in points]
+        region = {"id": "ink", "role": "body", "pointOffset": 0, "points": [{"position": p} for p in points],
+            "faces": [[0, 1, 2]], "opacity": 1., "layer": 0}
+        completion = {"shape": [1, 4, 4, 4, 4],
+            "values": [value for _ in range(4) for value in (-.6, -.2, .6, .9) for _pixel in range(16)]}
+        result = self.evaluate("artwork.render-window", {"artwork": {"regions": [region]},
+            "sampled": {"frameCount": 4, "fields": []},
+            "solved": {"converged": True, "frames": [{"points": p} for p in [points, points, shifted, points, points]]},
+            "source": {"pixels": {"shape": [1, 4, 4, 4], "values": [.25] * 48 + [1.] * 16},
+                "locality": {"editable": [True] * 16}}, "completion": completion, "origin": 2})
+        raster = result["media"]["values"]
+        self.assertAlmostEqual(raster[0], -.6)  # Global frame 2 vacates the original pixel; use local frame 0.
+        self.assertAlmostEqual(raster[16], .25)  # Global frame 3 leaves the source pixel untouched.
+        self.assertAlmostEqual(raster[32], .6)  # Codec padding, not a purported motion observation.
+        self.assertTrue(result["inspection"]["pixels"][0]["inferred"])
+
+
 def read_apng_clock(data):
     """Independent container timing observer, not the product's encoder."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":

@@ -416,6 +416,16 @@ continuation. No other branch is merged or changed.
   fully solved path passes into the existing frame and APNG journal. Generated
   correction search and periodic shooting still use their existing whole solve.
 
+- Long native planar E04 may now bind selected Motion files with the same K06
+  sampling/verification contracts as the short path. It prepares the actual
+  original artwork and the full exact global Motion clock, retains that solve,
+  applies global poses/laws to each local completion window, preserves protected
+  raster samples, and checks all selected sources before APNG publication.
+  Terminal inspection is not an output frame; inferred endpoint pixels retain
+  their uncertainty. Added a deferred global-pose/local-completion regression.
+  Initial planar mechanics are still admitted as a single bounded solve and
+  temporal correction, authored looping and acquisition qualification remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

@@ -368,17 +368,22 @@ class ExecutableNativeConstructor:
                             long_defaults={**defaults,"frameCount":extent[0],"outputFormat":"apng"}
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
                                 ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
-                            plans.append({**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,
+                            long_plan={**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,
                                 "acquisition":evidence,"codec_factor":factor,"mode":"creative","continuation_protocol":"asterion.continuation/1",
                                 "request_contract":request_contract,"request_defaults":long_defaults,"input_defaults":{},
                                 "contract":contract(long_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
-                                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])}
+                            plans.append(long_plan)
+                            from ..knowledge_motion_samples import sample_contract
                             assembly.object("production/planar-long/"+label,"owned:production-interface",{
-                                "title":"Recoverable 2D animation","description":"Resume at the next retained image-native window.",
+                                "title":"Recoverable 2D animation","description":"Resume at the next retained image-native window, optionally with selected Motion files.",
                                 "actions":{"produce":{"operation":long_operation,"taskOperation":long_operation,"mode":"creative",
                                     "continuationProtocol":"asterion.continuation/1"}},"actionLabels":{"produce":"Construct long 2D animation"},
                                 "inputSlots":[{"id":"source","label":"Original artwork","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
                                     "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
+                                "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                                    "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
+                                    "multiple":True,"required":False}],
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
                                     "maximum":window_policy["maximumFrames"],"default":extent[0]}],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
@@ -403,6 +408,9 @@ class ExecutableNativeConstructor:
                             "contract":contract(native_entries["artwork_observe"],["previous","current","time","dt","clock","trajectory","controlReceipts"],["observations"])})
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
                             artwork_context_count=artwork_context_count)
+                        if "long_animation" in profile:
+                            long_plan.update(artwork_profile={**plan["artwork_profile"],"maximumFrames":window_policy["maximumFrames"]},
+                                artwork_context_count=artwork_context_count)
                         from .motion_native import mechanical_schema
                         spatial=profile["spatial"]
                         native_entries["spatial_scene"]=decoder(prefix+"spatial-scene",spatial_schema(spatial["surface_limits"]),"spatial_scene",

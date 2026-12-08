@@ -235,7 +235,8 @@ def prepare_artwork(namespace, plan, entries, inputs):
         ("visual", source_context), ("proposal", T(Q("eq", G(inputs, "/nativeArtwork", C(None)), C(None)), proposal, G(inputs, "/nativeArtwork"))),
         ("artwork", Call("artwork.admit", V("proposal"), V("source_state"), V("sources"))),
         ("receiver", Call("artwork.receiver", V("artwork"), V("source_state"), V("sources"))),
-        ("sampled", Call("artwork.sample", V("artwork"), V("receiver"), V("sources"), G(inputs, "/duration"))),
+        ("sampled", Call("artwork.sample-clock", V("artwork"), V("receiver"), V("sources"), G(inputs, "/duration"),
+            G(inputs, "/frameCount", C(plan["artwork_profile"]["frames"])))),
         ("solved", T(Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0))),
@@ -277,14 +278,16 @@ def _schedule_functions(functions, define, call, policy):
                 fields=Map(G(V("sampled"), "/fields"), Merge(V("field"), R(sourceIndex=V("sourceIndex"),
                     mapping=At(G(V("correspondence"), "/bindings"), G(V("field"), "/id")))), "field")),
             "actual-retargeted-Motion-samples-and-complete-artwork-clock"))
-    define("sample", ["artwork", "receiver", "sources", "requestedDuration"], L([
+    define("sample-clock", ["artwork", "receiver", "sources", "requestedDuration", "count"], L([
         ("duration", _rational(V("requestedDuration"))),
         ("clock", Require(Q("gt", V("duration"), C({"numerator": 0, "denominator": 1})), C(True), "positive-artwork-playback-duration")),
-        ("times", Map(Range(C(0), C(frames + 1)), _rational(V("duration"), scale=R(numerator=V("item"), denominator=C(frames))))),
+        ("count", Require(Both(Q("gt", V("count"), C(0)),
+            Q("le", V("count"), C(policy.get("maximumFrames", frames)))), V("count"), "admitted-global-artwork-sample-count")),
+        ("times", Map(Range(C(0), Z("add", V("count"), C(1))), _rational(V("duration"), scale=R(numerator=V("item"), denominator=V("count"))))),
         ("calls", Map(Range(C(0), Len(V("sources"))), samples, "sourceIndex"))],
         R(duration=V("duration"), times=V("times"), calls=V("calls"),
             fields=_flat(Map(V("calls"), G(V("item"), "/fields"))),
-            frameCount=C(frames), duplicatePlaybackEndpoint=C(False),
+            frameCount=V("count"), duplicatePlaybackEndpoint=C(False),
             clockAuthority=C("exact-selected-duration-and-source-admitted-cycle-counts"))))
 
 
@@ -606,7 +609,7 @@ def _raster_functions(functions, define, call, plan, policy):
                 T(Q("eq", At(V("corner"), C(1)), C(0)), V("y0"), V("y1")))), "corner")))
     define("bilinear", ["pixels", "position", "channel"], bilinear)
     generated = Map(Range(C(0), C(channels)), At(G(V("completion"), "/values"), Z("add",
-        Z("mul", Z("add", Z("mul", V("channel"), C(frames)), V("sampleIndex")), C(count)), V("pixel"))), "channel")
+        Z("mul", Z("add", Z("mul", V("channel"), At(G(V("completion"), "/shape"), C(2))), V("completionIndex")), C(count)), V("pixel"))), "channel")
     original = Map(Range(C(0), C(channels)), call("pixel", G(V("source"), "/pixels"), V("channel"), At(V("point"), C(0)), At(V("point"), C(1))), "channel")
     source_position = T(Both(Q("eq", G(V("hit"), "/cell/points"), G(V("hit"), "/cell/original")),
         Q("eq", G(V("hit"), "/cell/flow"), C([0.0, 0.0]))), V("point"),
@@ -631,7 +634,7 @@ def _raster_functions(functions, define, call, plan, policy):
             inferred=Both({"op": "not", "value": V("unchanged")}, Either({"op": "not", "value": V("known")},
                 Both(Q("lt", V("alpha"), C(1.0)), Q("ne", V("originalHit"), C(None))))),
             sourceCoordinate=V("position"), region=G(V("hit"), "/cell/region")))
-    define("sample-pixel", ["cells", "originalCells", "source", "completion", "sampleIndex", "pixel"], L([
+    define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
         ("point", xy), ("hit", call("hit", V("cells"), V("point"))), ("originalHit", call("hit", V("originalCells"), V("point"))),
         ("original", original), ("generated", generated),
         ("sample", T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
@@ -644,22 +647,53 @@ def _raster_functions(functions, define, call, plan, policy):
     frame = L([("positions", G(At(G(V("solved"), "/frames"), V("sampleIndex")), "/points")),
         ("cells", call("cells", V("artwork"), V("positions"), G(V("sampled"), "/fields"), V("sampleIndex"))),
         ("pixels", Map(Range(C(0), C(count)), call("sample-pixel", V("cells"), V("originalCells"), V("source"), V("completion"),
-            T(Q("eq",V("sampleIndex"),C(frames)),C(0),V("sampleIndex")), V("pixel")), "pixel"))],
+            V("completionIndex"), V("pixel")), "pixel"))],
         R(cells=V("cells"), pixels=V("pixels"), protectedConflicts=Len(Filter(V("pixels"), G(V("item"), "/protectedConflict"))),
             inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred")))))
+    define("render-frame", ["artwork", "sampled", "solved", "source", "completion", "originalCells", "sampleIndex", "completionIndex"], frame)
+    frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
+        V("source"), V("completion"), V("originalCells"), index, local)
+    protected = lambda rendered: Require(Q("eq", _sum(Map(rendered, G(V("item"), "/protectedConflicts"))), C(0)), C(True),
+        "actual-planar-motion-cannot-overwrite-protected-original-pixels")
+    raster_values = lambda rendered: _flat(Map(Range(C(0), C(channels)),
+        _flat(Map(rendered, Map(G(V("frame"), "/pixels"), At(G(V("item"), "/values"), V("channel"))), "frame")), "channel"))
+    supported = Require(_all(G(V("sampled"), "/fields"), Q("in", G(V("item"), "/effect"),
+        C(["displacement", "soft-trajectory", "hard-contact", "force", "opacity", "flow", "pigment"]))),
+        C(True), "every-selected-artwork-field-has-an-actual-realization")
+    padding = Map(Range(C(0), C(count)), At(G(V("completion"), "/values"), Z("add",
+        Z("mul", Z("add", Z("mul", V("channel"), C(frames)), V("local")), C(count)), V("pixel"))), "pixel")
+    real_values = Map(G(At(V("measured"), V("local")), "/pixels"), At(G(V("item"), "/values"), V("channel")))
+    window_values = _flat(Map(Range(C(0), C(channels)),
+        _flat(Map(Range(C(0), C(frames)), T(Q("lt", V("local"), V("real")), real_values, padding), "local")), "channel"))
+    define("render-window", ["artwork", "sampled", "solved", "source", "completion", "origin"], L([
+        ("real", T(Q("le", Z("add", V("origin"), C(frames)), G(V("sampled"), "/frameCount")), C(frames),
+            Z("sub", G(V("sampled"), "/frameCount"), V("origin")))),
+        ("extent", Require(Both(Q("ge", V("origin"), C(0)), Q("gt", V("real"), C(0)),
+            Q("eq", G(V("source"), "/pixels/shape"), C([1, channels, height, width])),
+            Q("eq", G(V("completion"), "/shape"), C([1, channels, frames, height, width])),
+            G(V("solved"), "/converged")), C(True), "exact-global-trajectory-and-local-completion-window")),
+        ("supported", supported),
+        ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        ("measured", Map(Range(C(0), V("real")), frame_at(Z("add", V("origin"), V("local")), V("local")), "local")),
+        ("protected", protected(V("measured"))),
+        ("values", window_values),
+    ], R(media=R(shape=C([1, channels, frames, height, width]), values=V("values")),
+        inspection=At(V("measured"), C(0)), inferredPixels=_sum(Map(V("measured"), G(V("item"), "/inferredPixels"))))))
+    define("render-terminal", ["artwork", "sampled", "solved", "source", "completion"], L([
+        ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        ("exact", Require(Q("eq", G(V("completion"), "/shape"), C([1, channels, 1, height, width])),
+            C(True), "one-retained-appearance-completion-at-the-exact-terminal-check"))],
+        frame_at(G(V("sampled"), "/frameCount"), C(0))))
     define("render", ["artwork", "sampled", "solved", "source", "completion"], L([
         ("extent", Require(Both(Q("eq", G(V("source"), "/pixels/shape"), C([1, channels, height, width])),
             Q("eq", G(V("completion"), "/shape"), C([1, channels, frames, height, width])), G(V("solved"), "/converged")), C(True),
             "actual-complete-source-and-temporal-pixel-extent-with-converged-contacts")),
-        ("supported", Require(_all(G(V("sampled"), "/fields"), Q("in", G(V("item"), "/effect"),
-            C(["displacement", "soft-trajectory", "hard-contact", "force", "opacity", "flow", "pigment"]))), C(True), "every-selected-artwork-field-has-an-actual-realization")),
+        ("supported", supported),
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
-        ("rendered", Map(Range(C(0), C(frames)), frame, "sampleIndex")),
-        ("inspectionEnd",L([("sampleIndex",C(frames))],frame)),
-        ("protected", Require(Q("eq", _sum(Map(V("rendered"), G(V("item"), "/protectedConflicts"))), C(0)), C(True),
-            "actual-planar-motion-cannot-overwrite-protected-original-pixels"))],
-        R(media=R(shape=C([1, channels, frames, height, width]), values=_flat(Map(Range(C(0), C(channels)),
-            _flat(Map(V("rendered"), Map(G(V("frame"), "/pixels"), At(G(V("item"), "/values"), V("channel"))), "frame")), "channel"))),
+        ("rendered", Map(Range(C(0), C(frames)), frame_at(V("sampleIndex"), V("sampleIndex")), "sampleIndex")),
+        ("inspectionEnd", frame_at(C(frames), C(0))),
+        ("protected", protected(V("rendered")))],
+        R(media=R(shape=C([1, channels, frames, height, width]), values=raster_values(V("rendered"))),
             frames=V("rendered"), sourceSha256=G(V("source"), "/sourceSha256"), sampling=C("inverse-planar-barycentric-bilinear"),
             inspection=R(start=At(V("rendered"),C(0)),end=V("inspectionEnd"),endpointIsPlaybackFrame=C(False),
                 inferredEndpointCompletion=C("wrapped-inference-only; unknown-as-independent-seam-evidence")),
