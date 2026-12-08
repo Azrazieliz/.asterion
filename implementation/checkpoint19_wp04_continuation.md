@@ -1730,6 +1730,15 @@ continuation. No other branch is merged or changed.
   and foreign renderer pixel checks remain open. Future source fixtures
   were not executed.
 
+- Convex clipping can now exclude a wholly disjoint authorized closed
+  shell without requiring a fake crossing or cap. Existing protected
+  features and native provenance remain enforced. The kernel enumerates
+  both old and retained oriented boundaries, and the final independently
+  reopened result checks every actual cutter plane. Deleting the entire
+  selected object, or discarding an unapproved shell, is still rejected.
+  General nonconvex Boolean differences remain open. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

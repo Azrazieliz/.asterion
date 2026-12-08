@@ -52,7 +52,6 @@ fn propose(part:&Value,cut:&Value,authorized:&BTreeSet<String>,b:&mut Budget,c:&
     }
     let mut affected=Vec::new();affected.try_reserve_exact(triangles.len())?;
     let mut affected_roles=BTreeSet::new();
-    let mut crossing=false;
     for (i,row) in triangles.iter().enumerate(){
         b.charge(12,c)?;
         let row=row.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual convex solid triangle")?;
@@ -63,10 +62,7 @@ fn propose(part:&Value,cut:&Value,authorized:&BTreeSet<String>,b:&mut Budget,c:&
         if !authorized.contains(role){return Err("E_SCOPE: exact convex cutter reaches a native face role outside the original/constructed authority".into());}
         let current=u64::try_from(role.len())?.checked_add(128).ok_or("E_LIMIT: actual retained convex cut role")?;
         if !affected_roles.contains(role){b.reserve(current)?;affected_roles.insert(role.to_owned());}
-        affected.push(i);crossing|=count!=0;
-    }
-    if !affected.is_empty()&&!crossing{
-        return Err("E_UNIDENTIFIED: the actual convex plane removes whole closed shells without an enclosed cut; implicit deletion not admitted here".into());
+        affected.push(i);
     }
     Ok((affected,affected_roles))
 }
@@ -140,7 +136,9 @@ pub(in crate::owned_surface_edit) fn apply_convex(source:&Value,scope:&Value,req
         let proposed_count=count(&outcome["insertedVertices"])?;
         inserted=inserted.checked_add(proposed_count).filter(|v|*v<=maximum_total).ok_or("E_LIMIT: retained convex trim total insertion count")?;
         let cap_row=outcome["topologyChanges"].as_array_mut().and_then(|v|v.pop()).ok_or("E_INVARIANT: actual convex plane edit receipt")?;
-        let report=json!({"planeIndex":i,"result":cap_row,"operation":"verified-source-halfspace-construction"});
+        let operation=if cap_row["wholeClosedShellExclusion"]==true{"verified-closed-shell-exclusion"}
+            else{"verified-source-halfspace-construction"};
+        let report=json!({"planeIndex":i,"result":cap_row,"operation":operation});
         outcome["topologyChanges"]=Value::Null;
         let admitted=u64::try_from(label.len())?.checked_add(128).ok_or("E_LIMIT: new allowed convex face role")?;
         // Drop the prior full state and this plane's scratch before

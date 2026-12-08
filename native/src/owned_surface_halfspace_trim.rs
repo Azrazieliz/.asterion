@@ -414,7 +414,10 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
             retained_chart["sourceFaces"]=Value::Array(chart_sources);output_charts.push(retained_chart);
         }
     }
-    if expected_first!=source_faces.len()||observed_faces!=faces_authorized||observed_roles!=authorized_roles||directed_cut.is_empty(){
+    let shell_exclusion=directed_cut.is_empty()&&!require_final_topology&&cap.is_some()&&cut_vertices.is_empty()
+        &&!removed.is_empty()&&!output_faces.is_empty()&&child_receipts.is_empty();
+    if expected_first!=source_faces.len()||observed_faces!=faces_authorized||observed_roles!=authorized_roles
+        ||(directed_cut.is_empty()&&!shell_exclusion){
         return Err("E_SCOPE: actual topology and complete closed scope do not establish an expressly selected half-space trim".into());
     }
     let mut final_topology=output_faces.iter().map(|tri|tri.map(|i|topology_ids[i])).collect::<Vec<_>>();
@@ -437,7 +440,16 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
     let mut paths=ordered_paths(&actual_cut,b,c)?;
     let mut cap_receipt=Value::Null;
     let mut cap_vertices=0;
-    let after=if let Some(cap)=&cap{
+    let after=if shell_exclusion{
+        let (actual,_)=boundary_weld::topology_numbers(&side_edges,final_topology.len(),b,c)?;
+        // Both independently enumerated oriented boundaries must be
+        // closed; no crossing triangle, seam or unsupported cap is saved.
+        if before[0]<=actual[0]||actual[0]==0||before[1]!=0||actual[1]!=0||
+            original_edges.values().chain(side_edges.values()).any(|entry|entry.len()!=2){
+            return Err("E_TOPOLOGY: strict half-space exclusion did not isolate whole closed shells".into());
+        }
+        actual
+    }else if let Some(cap)=&cap{
         if before[0]==0||before[1]!=0{
             return Err("E_SCOPE: cap requires originally closed native solids; open source surfaces remain open".into());
         }
@@ -524,7 +536,8 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
     Ok(json!({"asset":result,"surfaceRequirements":updated_requirement,"rigRequirements":revised_rig,"changedVertices":0,"insertedVertices":cut_vertices.len()+cap_vertices,
         "topologyChanges":[{"component":name,"operation":plane.operation(),"axis":cut["axis"],"keep":cut["keep"],"planeMetres":cut["planeMetres"],"nativePlane":plane.frame(),
             "ambiguousVerticesAdmitted":0,"retainedFacesBeforeAfter":retained_receipts,"retiredSourceFaces":removed,"clippedFaces":child_receipts,
-            "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":cap.is_some(),"constructedCap":cap_receipt}],
+            "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":cap.is_some()&&!shell_exclusion,
+            "wholeClosedShellExclusion":shell_exclusion,"constructedCap":cap_receipt}],
         "untargetedState":"extant render coordinates, topology/UV identities and covering source evidence preserved","authority":"pinned-prior-native-surface"}))
 }
 
@@ -759,6 +772,52 @@ mod tests{
         let proof=verify_reopened(&request["scope"]["halfspace"],mesh,&positions,&indices,&mut b,&c).unwrap();
         assert_eq!(proof["capVerification"]["connectedPlanarSections"],1);
         assert_eq!(proof["capVerification"]["sectionBoundaryLoops"],2);
+    }
+    #[test]
+    fn exact_convex_intersection_can_exclude_a_whole_disjoint_authorized_shell_without_a_cap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=rigid_closed_cube();
+        let original=request["source"]["components"][0].clone();
+        let mesh=&mut request["source"]["components"][0];
+        let faces=rows(&original,"triangles").unwrap().len();
+        let vertices=rows(&original,"vertices").unwrap().len();
+        let add=|value:&Value,offset:usize|value.as_u64().unwrap() as usize+offset;
+        let append=|key:&str,f:&dyn Fn(&Value)->Value|rows(&original,key).unwrap().iter().map(f).collect::<Vec<_>>();
+        let mut extend=|key:&str,values:Vec<Value>|mesh[key].as_array_mut().unwrap().extend(values);
+        extend("vertices",append("vertices",&|v|json!([v[0].as_f64().unwrap()+4.,v[1],v[2]])));
+        extend("normals",append("normals",&|v|v.clone()));
+        extend("uv",append("uv",&|v|json!([v[0],v[1].as_f64().unwrap()+0.25])));
+        extend("uvVertices",append("uvVertices",&|v|json!(add(v,vertices))));
+        extend("topologyVertices",append("topologyVertices",&|v|json!(add(v,8))));
+        let face=|row:&Value,offset|json!([add(&row[0],offset),add(&row[1],offset),add(&row[2],offset)]);
+        extend("topologyFaces",append("topologyFaces",&|v|face(v,8)));
+        extend("triangles",append("triangles",&|v|face(v,vertices)));
+        extend("sourceVertexWeights",append("sourceVertexWeights",&|v|json!([[add(&v[0][0],8),v[0][1]]])));
+        extend("sourceFaces",append("sourceFaces",&|v|json!([add(&v[0],faces)])));
+        extend("faceLabels",append("faceLabels",&|_|json!("disjoint")));
+        extend("uvCharts",append("uvCharts",&|v|json!({"firstFace":add(&v["firstFace"],faces),"faceCount":2,
+            "sourceFaces":[add(&v["sourceFaces"][0],faces),add(&v["sourceFaces"][1],faces)]})));
+        request["surfaceRequirements"]["components"][0]["connectedComponents"]=json!(2);
+        let mut shell=request["scope"]["halfspace"].clone();
+        shell.as_object_mut().unwrap().remove("affectedFaces");
+        shell["planeMetres"]=json!(2.);
+        let mut cap=shell.clone();cap["axis"]=json!("z");cap["planeMetres"]=json!(0.5);
+        cap["cap"]["faceLabel"]=json!("other-cut");
+        request["scope"]=json!({"schema":"asterion.surface-correction/1","mode":"trim-convex-solid","maximumInsertedVertices":72,
+            "regions":[{"component":"surface","faceLabels":["shell","disjoint"]}],"convex":{"schema":"asterion.native-convex-solid-trim/1",
+                "component":"surface","maximumPlanes":2,"planes":[shell,cap],"expectedResultTopology":
+                    {"connectedComponents":1,"boundaryLoops":0,"genusSum":0}}});
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        assert_eq!(reply["topologyChanges"][0]["planes"][0]["result"]["wholeClosedShellExclusion"],true);
+        assert_eq!(reply["topologyChanges"][0]["planes"][0]["result"]["capCreated"],false);
+        assert_eq!(reply["topologyChanges"][0]["planes"][1]["result"]["capCreated"],true);
+        let mesh=&reply["asset"]["components"][0];
+        let positions=rows(mesh,"vertices").unwrap().iter().map(|p|json!(f32d(vector::<3>(p).unwrap()))).collect::<Vec<_>>();
+        let indices=rows(mesh,"triangles").unwrap().iter().flat_map(|f|f.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let proof=verify_reopened_convex(&request["scope"]["convex"],mesh,&positions,&indices,&mut b,&c).unwrap();
+        assert_eq!(proof["planes"][0]["visibleCap"],false);
+        assert_eq!(proof["planes"][1]["visibleCap"],true);
+        request["scope"]["regions"][0]["faceLabels"]=json!(["shell"]);
+        assert!(super::super::apply(&request,&mut b,&c).is_err());
     }
     #[test]
     fn convex_solid_intersection_reopens_every_authorized_plane_and_retains_constructed_lineage(){
