@@ -243,11 +243,11 @@ def spatial_motion_program(namespace,plan,operations):
     times=map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":record(numerator=var("frame"),denominator=const(frame_count))})
     # The owned production has exactly one native timeline. An inspection
     # camera request must not silently select rest pose or another animation.
-    render_view=lambda time,loop:merge(var("view"),record(animation=const(0),
-        time={"op":"rational","value":time,"float":True},loopAnimation=loop))
+    render_view=lambda time:merge(var("view"),record(animation=const(0),
+        time={"op":"rational","value":time,"float":True},loopAnimation=const(False)))
     rendered=map_(var("times"),"time",get(native_invocation(namespace,entries["spatial_render"],record(
         scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
-        view=render_view(var("time"),get(var("motion"),"/periodic")))),"/result"))
+        view=render_view(var("time")))),"/result"))
     values=[
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
         ("base_encoded",var("encoded")),
@@ -288,7 +288,7 @@ def spatial_motion_program(namespace,plan,operations):
         ("times",times),("rendered",rendered),
         ("inspection_end",get(native_invocation(namespace,entries["spatial_render"],record(
             scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
-            view=render_view(get(var("motion"),"/duration"),const(False)))),"/result")),
+            view=render_view(get(var("motion"),"/duration")))),"/result")),
         ("motion_verification",call("motion.verify.spatial",var("scene"),var("motion"),var("solved"),var("observations"),
             record(start=get(at(var("rendered"),const(0)),"/rgba"),end=get(var("inspection_end"),"/rgba")),
             record(namespace=const(namespace),revision=get(inputs,"/revision"),operation=const(plan["operation"])))),

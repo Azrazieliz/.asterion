@@ -4639,6 +4639,7 @@
         "native/src/owned_mechanics_interval.rs",
         "native/src/owned_mechanics_metric.rs",
         "native/src/owned_mechanics_observation.rs",
+        "native/src/owned_mechanics_pose_binding.rs",
         "native/src/owned_mechanics_rotation.rs",
         "native/src/owned_mechanics_solid.rs",
         "native/src/owned_mechanics_step.rs",
@@ -4649,13 +4650,14 @@
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/src/owned_mechanics_collision.rs",
         "native/src/scene_asset.rs",
+        "native/src/owned_mechanics_pose_binding.rs",
         "native/tests/checkpoint19_mechanics.rs",
         "tests/test_artwork_motion_native.py",
         "tests/test_independent_mechanics.py",
         "tests/test_native_gif_output.py"
       ],
       "omissions": [
-        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples. Continuous coordinate agreement and independently decoded export binding are open. Direct GLB conversion rejects unhandled coordinate paths and E04 withholds that alternate until motion equivalence is implemented. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain."
+        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples, including observed world-coordinate agreement within explicit tolerances. Between-sample coordinate agreement and independently decoded export binding are open. Direct GLB conversion rejects unhandled coordinate paths and E04 withholds that alternate until motion equivalence is implemented. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain."
       ],
       "key": "E04.1@753",
       "runtime_verified": false,

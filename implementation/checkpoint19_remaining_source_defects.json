@@ -35,13 +35,14 @@
     {
       "id": "ASRC-008",
       "scope": "E03/E04/acceptance",
-      "defect": "Swept-pair cardinality and shared-vertex separation are conservative, and E04 binds all posed renderer index topology to the collision input. Independently bind evaluated positions, full continuous trajectory and decoded exports; complete geometry-derived contact, solids and joint envelope observations.",
+      "defect": "Swept-pair cardinality and shared-vertex separation are conservative, and E04 binds all posed indexed topology and observes rendered vertex positions against the mechanics trajectory at raster times. Independently bind the entire continuous trajectory and decoded exports; complete geometry-derived contact, solids and joint envelope observations.",
       "paths": [
         "native/src/native_independent_metrics.rs",
         "native/src/owned_mechanics_collision.rs",
         "native/src/owned_mechanics.rs",
         "native/src/owned_surface_export.rs",
         "native/src/scene_asset.rs",
+        "native/src/owned_mechanics_pose_binding.rs",
         "asterion/owned/motion_native.py"
       ],
       "state": "open",

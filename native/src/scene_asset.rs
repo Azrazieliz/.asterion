@@ -1108,16 +1108,20 @@ fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBo
     Ok(())
 }
 pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
-    resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<&Value>)->Result<SceneRaster>{
+    resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>)->Result<SceneRaster>{
     check(cancel)?;
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let view=NativeView::from_value(settings)?;
-    if collision.is_some()&&(view.animation!=Some(0)||!native["timeline"]["coordinatePath"].is_object()){
+    if collision.is_some()&&(view.animation!=Some(0)||view.loop_animation||!native["timeline"]["coordinatePath"].is_object()){
         return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());
     }
     let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: independent scene work extent")?;
     let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
     let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;
+    // Keep observer scratch outside the renderer's admitted decoded memory:
+    // the posed asset and raster remain live during the comparison.
+    let observer_memory=if collision.is_some(){bounded.decoded_bytes/8}else{0};
+    bounded.decoded_bytes-=observer_memory;
     let preparation=Cell::new(0);
     let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
     *observed=preparation.get();let asset=asset?;
@@ -1132,11 +1136,25 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let frame=asset.render_observed(width,height,&view,&bounded,cancel,per_fragment,&mut projection);
     let work=fixed.checked_add(projection).ok_or("E_LIMIT: scene total work")?;
     *observed=work;let frame=frame?;
-    if let Some(geometry)=collision{bind_rendered_topology(native,&frame.evaluated,geometry,cancel)?;}
+    let mut position_agreement=Value::Null;
+    if let Some((geometry,policy))=collision{
+        bind_rendered_topology(native,&frame.evaluated,geometry,cancel)?;
+        let mut points=frame.evaluated.instances.iter().flat_map(|instance|
+            instance.geometry.positions.iter().map(move |vertex|position(instance.world,*vertex)));
+        let mut meter=crate::owned_inference::Budget::new(observer_memory as u64,
+            budget.fragment_work.checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: rendered position comparison work")?);
+        let receipt=crate::owned_mechanics::pose_binding::verify(native,geometry,view.time,policy,|_|{
+            points.next().ok_or_else(||"E_BINDING: missing evaluated renderer position".into())
+        },&mut meter,cancel);
+        *observed=work.checked_add(meter.work).ok_or("E_LIMIT: mechanical comparison work")?;
+        position_agreement=receipt?;
+        if points.next().is_some(){return Err("E_BINDING: unchecked evaluated renderer position".into());}
+    }
+    let work=*observed;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height,"view":view.value(),"faces":faces,
-        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible;positions-not-certified"),"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
+        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
     check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;

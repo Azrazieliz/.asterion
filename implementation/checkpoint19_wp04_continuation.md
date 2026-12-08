@@ -33,10 +33,18 @@ continuation. No other branch is merged or changed.
   decoded motion at endpoints and interior non-key times before publishing it.
   Static exports and established explicit GLB track encodings remain separate.
 
+- E04's native raster samples now also compare all actual post-deformation
+  world coordinates, including offscreen geometry, to independent directed
+  enclosures of collision positions on the same retained exact source
+  interval. The renderer and observer use separately admitted memory/work.
+  Non-key cubic interior mismatch regression source is authored, not run.
+  This is sampled agreement with explicit tolerances, not a continuous
+  equivalence claim. See `native/src/owned_mechanics_pose_binding.rs`.
+
 ## Open entry points
 
-- ASRC-008 remains open: extend independent rendered topology binding to
-  evaluated positions, the continuous receiver trajectory and export surfaces; derive required contact and joint observations rather
+- ASRC-008 remains open: extend the independent sampled renderer binding to
+  all continuous receiver intervals and decoded export surfaces; derive required contact and joint observations rather
   than trusting a producer's declared predicate. Start at
   `native/src/scene_asset.rs`, `native/src/scene_dynamic.rs`,
   `native/src/owned_surface_export.rs` and `asterion/owned/motion_native.py`.

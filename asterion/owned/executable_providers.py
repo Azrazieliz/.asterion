@@ -381,7 +381,13 @@ class ExecutableNativeConstructor:
                                     nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix"] if operation_kind=="constrained-step" else [])})
                         native_entries["spatial_render"]=prefix+"spatial-render"
                         codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
-                            "collisionGeometryInput":"collisionGeometry","viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
+                            "collisionGeometryInput":"collisionGeometry","collisionPositionPolicy":{
+                                "maximumExpressionNodes":spatial["mechanics"]["maximumExpressionNodes"],
+                                "maximumExpressionDepth":spatial["mechanics"]["maximumExpressionDepth"],
+                                # Explicit raster-observation tolerances for f32 world projection,
+                                # not a physical clearance or swept-motion guarantee.
+                                "absoluteMetres":1e-5,"relative":4e-6},
+                            "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
                             "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
                         native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
                         for name in ("apng","gif","ugoira","mov"):
