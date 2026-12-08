@@ -14,6 +14,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_structural_correction.rs"]mod structural_correction;
 #[path="native_recognition_correction.rs"]mod recognition_correction;
 #[path="native_animation_interface.rs"]mod animation_interface;
+#[path="native_planar_animation_interface.rs"]mod planar_animation_interface;
 #[path="native_spatial_animation_interface.rs"]mod spatial_animation_interface;
 #[path="native_surface_interface.rs"]mod surface_interface;
 #[path="native_task_cache.rs"]mod task_cache;

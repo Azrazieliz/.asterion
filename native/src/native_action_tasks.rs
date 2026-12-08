@@ -261,6 +261,9 @@ impl NativeSession{
     /// task. A displayed result handle does not itself authorize a new source.
     /// No conventional frame or raster is decoded or copied here.
     pub(super) fn retained_spatial_task_inputs(&self,witness:&Value,output:&str,construction:&str,operation:&str,b:&mut Budget<'_>)->Result<Value>{
+        self.retained_animation_task_inputs(witness,output,construction,operation,false,b)
+    }
+    pub(super) fn retained_animation_task_inputs(&self,witness:&Value,output:&str,construction:&str,operation:&str,planar:bool,b:&mut Budget<'_>)->Result<Value>{
         let fields=witness.as_object().ok_or("E_TYPE: completed spatial task witness")?;
         if fields.keys().any(|key|!matches!(key.as_str(),"task"|"checkpoint"|"stage"|"recoveredActualBytes"|"newExecution")){
             return Err("E_TYPE: exact completed spatial task witness".into());
@@ -294,13 +297,21 @@ impl NativeSession{
         let rows=checkpoint.native_state["objects"].as_array().ok_or("E_INTEGRITY: actual task construction records")?;
         let saved=rows.iter().find(|row|row["id"]==construction&&row["type"]=="owned:E04-construction").ok_or("E_INTEGRITY: actual spatial construction")?;
         let visible=self.generated.get(construction).ok_or("E_UNAVAILABLE: reopen the original spatial result")?;
-        for key in ["spatialRevision","mechanicalPlan","mechanicalResult","view","playback"]{
+        let keys:&[&str]=if planar{&["animationSourceState","originalArtwork","motionConstruction","motionVerification","frameJournal","nativeWindows","playback"]}else{&["spatialRevision","mechanicalPlan","mechanicalResult","view","playback"]};
+        for &key in keys{
             let original=&saved["payload"][key];let displayed=&visible["payload"][key];
             let work=crate::native_program::value_bytes(original,b.limits.memory_bytes,0)?;
             b.charge(work.div_ceil(16)+1,0)?;
             if original!=displayed{return Err("E_INTEGRITY: selected retained spatial construction differs from its actual checkpoint".into());}
         }
         let request=&spec.request;
+        if planar{
+            let result=json!({"motionSources":request["motionSources"],"nativeInputs":request["nativeInputs"],
+                "nativeConstruction":request["nativeConstruction"],"nativeArtwork":request["nativeArtwork"],
+                "nativeProtection":request["nativeProtection"],"duration":request["duration"],
+                "playback":request["playback"],"outputFormat":request["outputFormat"],"frameCount":request["frameCount"]});
+            b.output(&result)?;return Ok(result);
+        }
         let result=json!({"motionSources":request["motionSources"],"nativeConstruction":request["nativeConstruction"],
             "sourcePose":request["sourcePose"],"playback":request["playback"],"outputFormat":request["outputFormat"],
             "frameCount":request["frameCount"]});
@@ -596,6 +607,9 @@ impl NativeSession{
             if context["selection"]["retainedSpatialCorrection"]["schema"]=="asterion.retained-spatial-animation-correction/1"{
                 context["spatialPresentation"]=self.capture_spatial_presentation(&context["selection"]["retainedSpatialCorrection"],&request,b,&cancel)?;
             }
+            if context["selection"]["retainedPlanarCorrection"]["schema"]=="asterion.retained-planar-animation-correction/1"{
+                context["planarPresentation"]=self.capture_planar_presentation(&context["selection"]["retainedPlanarCorrection"],&request,b,&cancel)?;
+            }
             context["transientInputs"]=self.capture_task_inputs(&request,b)?;
             if request["documentAction"]=="revise-selected"&&context["selection"]["textRange"].is_object(){
                 let handle=&request["documentSource"];
@@ -838,6 +852,12 @@ impl NativeSession{
             result["spatialCorrectionEvidence"]=actual["payload"]["spatialRevision"]["correction"].clone();
             result["correction"]=spec.context["selection"]["retainedSpatialCorrection"].clone();
         }
+        if spec.context["selection"]["retainedPlanarCorrection"]["schema"]=="asterion.retained-planar-animation-correction/1"{
+            let construction=operative::field(&result,"construction")?;
+            let actual=self.generated.get(construction).ok_or("E_INTEGRITY: verified corrected planar construction")?;
+            result["animationCorrectionEvidence"]=actual["payload"]["animationSourceState"]["correction"].clone();
+            result["correction"]=spec.context["selection"]["retainedPlanarCorrection"].clone();
+        }
         if !candidates.is_empty(){result["methodologyCandidates"]=json!(candidates);}
         if self.source.reader.manifest().manifest.profile==Some(Profile::Executable(8))&&spec.entry.operation.starts_with("identify/task/")&&spec.context["variationAllowed"]==true{
             result["reinspection"]=json!({"task":spec.id,"namespace":self.source.namespace(),"revision":self.source.revision(),
@@ -863,6 +883,7 @@ impl NativeSession{
         verify_retained_document_correction(spec,&checkpoint.native_state,b)?;
         super::structural_correction::verify_drawing_result(spec,&checkpoint.native_state,b)?;
         super::spatial_animation_interface::verify_spatial_task_result(spec,&checkpoint.native_state,b)?;
+        super::planar_animation_interface::verify_planar_task_result(spec,&checkpoint.native_state,b)?;
         let mut artifacts=BTreeMap::new();
         for id in &checkpoint.artifacts{let actual=journal.artifact_info(&spec.id,Some(checkpoint.stage),id,b)?;
             if artifacts.insert(actual.name.clone(),(id.clone(),actual)).is_some(){return Err("E_IDENTITY: duplicate retained task artifact name".into());}}

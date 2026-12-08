@@ -33,7 +33,7 @@ fn uniform_clock(state:&Value,frames:usize,b:&mut Budget<'_>)->Result<operative:
     let n=tick.numerator.checked_mul(i64::try_from(frames)?).ok_or("E_LIMIT: actual animation duration")?;
     operative::contracts::Rational::new(n,tick.denominator)
 }
-fn correction_rect(value:&Value,width:usize,height:usize)->Result<[usize;4]>{
+pub(super) fn correction_rect(value:&Value,width:usize,height:usize)->Result<[usize;4]>{
     let rows=value.as_array().filter(|rows|rows.len()==4).ok_or("E_TYPE: selected native half-open pixel rectangle")?;
     let mut rect=[0usize;4];
     for(i,v)in rows.iter().enumerate(){rect[i]=usize::try_from(v.as_u64().ok_or("E_TYPE: exact native pixel boundary")?)?;}
@@ -171,6 +171,10 @@ impl NativeSession{
             q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){return Err("E_PERMISSION: open the exact local Animation producer".into());}
         if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(4)){return Ok(json!({"available":false,"reason":"not-an-animation-producer"}));}
         let id=operative::field(q,"object")?;
+        if self.generated.get(id).and_then(|row|row["payload"]["construction"].as_str()).and_then(|id|self.generated.get(id))
+            .is_some_and(|row|row["payload"]["animationSourceState"]["schema"]=="asterion.native-planar-animation-source/1"){
+            return self.retained_planar_animation_correction(q,b,cancel);
+        }
         let Some(scope)=self.animation_scope(id,b,&cancel)?else{return Ok(json!({"available":false,"reason":"no-independent-retained-frame-correction-state"}));};
         let [_,_,frames,height,width]=scope.extent;
         let operation=operative::field(scope.state,"operation")?;
