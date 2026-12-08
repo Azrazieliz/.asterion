@@ -112,11 +112,13 @@ def validate(specification):
         if not isinstance(rows, list) or not 0 < len(rows) <= checks:
             fail("An exact observation needs actual bounded independent predicates")
         for row in rows:
-            if not isinstance(row, dict) or set(row) not in ({"actual", "truth", "relation"}, {"actual", "literal", "relation"}):
+            if not isinstance(row, dict) or set(row) not in ({"actual", "truth", "relation"}, {"actual", "literal", "relation"}, {"actual", "otherActual", "relation"}):
                 fail("Each exact predicate uses one independent expected source")
             pointer(row["actual"])
             if "truth" in row:
                 pointer(row["truth"])
+            if "otherActual" in row:
+                pointer(row["otherActual"])
             if row["relation"] not in {"equal", "different", "less-or-equal", "greater-or-equal", "member", "exact-set"}:
                 fail("The exact predicate has no native independent implementation")
     return spec

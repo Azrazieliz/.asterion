@@ -155,6 +155,11 @@ def flat_image_trial(action_object, *, instruction, seed, extent, limits, maximu
                "styleKnowledgeSource", "styleSelection"}
     if set(values) - allowed:
         fail("Flat creation may receive only selected Character, Theme and Style roles")
+    # The tiled generator can consume a native Style drawing as conditioning,
+    # but must not claim to be the separate direct vector realization route.
+    for slot in ("themeSelection", "styleSelection"):
+        if values.get(slot) and values[slot].get("directRealization", "conditioning") != "conditioning":
+            fail("Image-native generation requires conditioning-mode Knowledge; direct drawing has its own action")
     values.update(instruction=name(instruction), seed=seed, width=w, height=h,
                   nativeInputs={}, nativeConstruction=None, nativeEdit=None,
                   nativeReferenceMode="creative-reference")
@@ -336,11 +341,25 @@ def d06_artwork_trial(action_object, *, knowledge, instruction, seed, extent, re
         fail("D06 must bind all three actual Knowledge producers and their selections")
     if not {"left-eye-mark", "hair-shadow"} <= set(regions):
         fail("D06 requires independent mark and material region witnesses")
-    result = flat_image_trial(action_object, instruction=instruction, seed=seed, extent=extent,
-                              limits=limits, maximum_bytes=maximum_bytes, regions=regions,
-                              knowledge=knowledge, immutable=("visual", "character", "theme", "style"), identity="D06")
-    result["truth"]["worked"] = {"D06": numerical_references("D06")}
-    return result
+    # D06 is the real analytic compositing route. Its Theme construction
+    # supplies the subject and the Style operation returns native drawing.
+    values = deepcopy(knowledge)
+    if values["themeSelection"].get("directRealization", "conditioning") != "conditioning" or values["styleSelection"].get("directRealization") != "drawing":
+        fail("D06 must construct Theme state and directly realize its actual styled native drawing")
+    if values["styleSelection"].get("subject") is not None:
+        fail("D06 Style must consume the actual constructed Theme subject")
+    values.update(instruction=name(instruction), seed=seed, nativeInputs={},
+                  nativeConstruction=None, nativeDrawing=None,
+                  protectedFeatures=deepcopy(values["styleSelection"].get("protectedFeatures", [])))
+    experiment = task_steps(action_object, values, limits)
+    experiment["immutableReceivers"] = ["visual", "character", "theme", "style"]
+    return {"fixture": "D06",
+            "request": {"experiments": {"candidate": experiment},
+                        "visualImageObservations": {"candidate": {"flat": {
+                            "artifact": "produced", "reader": reader(extent, maximum_bytes),
+                            "truthKey": "D06Image"}}}},
+            "truth": {"D06Image": {"extent": list(extent), "regions": deepcopy(regions)},
+                      "worked": {"D06": numerical_references("D06")}}}
 
 
 def numerical_instruments(identity, *, selectors, tolerances, export_policy,
@@ -390,10 +409,12 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
              construct("initial-scene-b", version_b, initial_b_context),
              stage_patch("stage-local", "theme", patch(local_patch, initial_revision)),
              commit("publish-local", "theme", "stage-local"),
+             {"id": "reopen-local", "kind": "reopen", "file": "theme"},
              resolve("local-a", "theme", version_a), resolve("local-b", "theme", version_b),
              construct("local-scene-b", version_b, local_b_context),
              stage_patch("stage-shared", "theme", patch(shared_patch, ref("publish-local", "/revision"))),
              commit("publish-shared", "theme", "stage-shared"),
+             {"id": "reopen-shared", "kind": "reopen", "file": "theme"},
              resolve("shared-a", "theme", version_a), resolve("shared-b", "theme", version_b),
              step("history", "theme", "history"),
              resolve("failure-initial-a", "theme-failure", version_a),
@@ -401,8 +422,10 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
     rejected = stage_patch("reject-shared", "theme-failure", patch(failing_patch, initial_revision))
     rejected["expectedError"] = failure_code
     steps.extend([rejected, resolve("failure-final-a", "theme-failure", version_a),
-                  resolve("failure-final-b", "theme-failure", version_b)])
-    return {"fixture": "D27", "request": {"experiments": {"candidate": recipe(steps, ["theme-failure"])}},
+                  resolve("failure-final-b", "theme-failure", version_b),
+                  {"id": "reopen-old", "kind": "reopen", "file": "historical"},
+                  resolve("historic-a", "historical", version_a), resolve("historic-b", "historical", version_b)])
+    return {"fixture": "D27", "request": {"experiments": {"candidate": recipe(steps, ["theme-failure", "historical"])}},
             "truth": {"worked": {"D27": numerical_references("D27")}}}
 
 

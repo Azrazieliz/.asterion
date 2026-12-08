@@ -185,11 +185,14 @@ fn equal(left:&Value,right:&Value,extent:&mut usize,maximum:usize,depth:u32,b:&m
     }
 }
 fn assertions(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
-    let checks=list(&spec["checks"])?;if checks.len()>count(&spec["maximumChecks"])?{return Err("E_RESOURCE_EXHAUSTED: independent exact checks".into());}
+    let checks=list(&spec["checks"])?;if checks.is_empty(){return Err("E_EVIDENCE: independent exact checks cannot be empty".into());}if checks.len()>count(&spec["maximumChecks"])?{return Err("E_RESOURCE_EXHAUSTED: independent exact checks".into());}
     let mut failed=Vec::new();let mut unknown=Vec::new();
     for(index,check)in checks.iter().enumerate(){b.branch()?;
         let a=pointer(actual,&check["actual"])?;
-        let expected=if check.get("truth").is_some(){pointer(truth,&check["truth"])?}else{check.get("literal")};
+        let operands=["truth","literal","otherActual"].iter().filter(|name|check.get(**name).is_some()).count();
+        if operands!=1{return Err("E_TYPE: independent assertion needs exactly one comparison operand".into());}
+        let expected=if check.get("truth").is_some(){pointer(truth,&check["truth"])?}
+            else if check.get("otherActual").is_some(){pointer(actual,&check["otherActual"])?}else{check.get("literal")};
         let(Some(a),Some(t))=(a,expected)else{unknown.push(index);continue};
         let mut extent=0;let maximum=count(&spec["maximumElements"])?;
         let valid=match operative::field(check,"relation")?{
