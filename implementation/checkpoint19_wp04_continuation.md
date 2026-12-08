@@ -2317,8 +2317,13 @@ continuation. No other branch is merged or changed.
   The conventional GLB uses separate incoming/outgoing Hermite slots for
   direct translation, scale, and raw quaternion controls. The independent
   decoder compares each whole segment with the correct start and end
-  derivatives. Changed derived surface and nonlinear rotation tangents
-  still abstain until their separate bases are independently verified. Automatic collision-time insertion, frictional
+  derivatives. Fixed-axis and exponential/ordered-factor rotation channels
+  derive their conventional samples and interval bounds from the correct
+  one-sided source controls. Their independently decoded samples are
+  checked on both sides of the shared original clock knot. This is bounded
+  continuous orientation equivalence, not exact conventional angular
+  derivative equivalence. Changed surface tangents still abstain pending
+  separate independently observed derivative morph bases. Automatic collision-time insertion, frictional
   discontinuities and periodic impact behavior remain open.
 
 ## Open entry points

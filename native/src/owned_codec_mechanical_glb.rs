@@ -82,6 +82,27 @@ fn segment_scale(keys:&[Value],times:&[f32],index:usize)->Result<(f64,f64,f32)>{
     Ok((source,encoded,ratio))
 }
 
+// Shared admission only; verification still recovers curves from the actual
+// decoded conventional accessors and compares each original native interval.
+fn admit_one_sided_export(states:&[Value],bindings:&[Value],cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for state in states{
+        b.charge(1,c)?;
+        let Some(right)=state.get("outgoingVelocity") else {continue};
+        if !cubic{return Err(unsupported("physical one-sided tangents require the actual native cubic trajectory"));}
+        let left=row(&state["velocity"])?;let right=row(right)?;
+        if left.len()!=bindings.len()||right.len()!=bindings.len(){
+            return Err("E_SHAPE: complete source impact derivative extent".into());
+        }
+        for (coordinate,binding) in bindings.iter().enumerate(){
+            b.charge(24,c)?;
+            if number(&left[coordinate])?!=number(&right[coordinate])?&&binding["kind"]=="component"{
+                return Err(unsupported("the derived surface alternative needs independently reopened one-sided derivative bases"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let timeline=&mesh["timeline"];
     let track=&timeline["coordinatePath"];
@@ -105,22 +126,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     if states.len()!=source_times.len()||segments.len()!=states.len()-1||bindings.is_empty(){
         return Err("E_SHAPE: mechanical GLB states, clock, and coordinate bindings".into());
     }
-    for state in states{
-        b.charge(1,c)?;
-        let Some(right)=state.get("outgoingVelocity") else {continue};
-        if !cubic{return Err(unsupported("physical one-sided tangents require the actual native cubic trajectory"));}
-        let left=row(&state["velocity"])?;let right=row(right)?;
-        if left.len()!=bindings.len()||right.len()!=bindings.len(){
-            return Err("E_SHAPE: complete source impact derivative extent".into());
-        }
-        for (coordinate,binding) in bindings.iter().enumerate(){
-            b.charge(24,c)?;
-            if number(&left[coordinate])?!=number(&right[coordinate])?&&(binding["kind"]=="component"||
-                matches!(binding["path"].as_str(),Some("rotation-axis-lift"|"rotation-log"|"rotation-log-factor"))){
-                return Err(unsupported("the derived surface or nonlinear rotation alternative needs independently reopened one-sided derivative bases"));
-            }
-        }
-    }
+    admit_one_sided_export(states,bindings,cubic,b,c)?;
     b.reserve(u64::try_from(byte_extent(&[source_times.len(),32])?)?)?;
     b.charge(u64::try_from(byte_extent(&[source_times.len(),128])?)?,c)?;
     let mut times=Vec::new();times.try_reserve_exact(source_times.len())?;
@@ -416,6 +422,44 @@ mod tests{
         }
         let (_,original_log)=super::super::glb(&mesh,&mut b,&c).unwrap();
         assert_eq!(original_log["independentLocalRotationChartBounds"][0]["exactNativeClock"],true);
+    }
+
+    #[test]
+    fn decoded_axis_and_log_charts_use_the_correct_side_of_each_impact_knot(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let m=json!({"numerator":1,"denominator":1});
+        let z=json!({"numerator":2,"denominator":1});
+        for path in ["rotation-axis-lift","rotation-log","rotation-log-factor"]{
+            let mut joint=json!({"id":"wrist","translation":[0.,0.,0.]});
+            let mut binding=json!({"kind":"joint","id":"wrist","path":path,"axis":2,"frame":"local","unit":"rad"});
+            if path=="rotation-axis-lift"{
+                joint["rotationAxisLift"]=json!({"schema":"asterion.native-joint-axis-lift/1","axis":2,"maximumAbsRadians":2.5});
+                binding["maximumAbsRadians"]=json!(2.5);
+            }else{
+                binding["maximumRadiusRadians"]=json!(2.5);
+                if path=="rotation-log-factor"{
+                    joint["rotationLogFactors"]=json!([{"schema":"asterion.native-local-rotation-factor/1","factor":0,"maximumRadiusRadians":2.5},
+                        {"schema":"asterion.native-local-rotation-factor/1","factor":1,"maximumRadiusRadians":2.5}]);
+                    binding["factor"]=json!(0);
+                }
+            }
+            let mut mesh=json!({"joints":[joint],"matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+                "componentCoordinates":"bind-world","materials":[],
+                "components":[{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],
+                "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+                "timeline":{"channels":[],"cloth":[],"times":[a,m,z],"duration":z,"coordinatePath":{
+                    "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                    "states":[{"coordinates":[0.],"velocity":[0.5]},
+                              {"coordinates":[0.5],"velocity":[0.5],"outgoingVelocity":[-0.25]},
+                              {"coordinates":[0.25],"velocity":[-0.25]}],
+                    "bindings":[binding],
+                    "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":m,"units":"s"}},
+                                {"startTime":1.,"dt":1.,"sourceClock":{"start":m,"end":z,"units":"s"}}]}}});
+            let bytes=super::super::glb(&mesh,&mut b,&c).unwrap().0;
+            assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_ok(),"{path}");
+            mesh["timeline"]["coordinatePath"]["states"][1]["outgoingVelocity"][0]=json!(0.5);
+            assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err(),"{path}");
+        }
     }
 
     #[test]
@@ -1222,6 +1266,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let bindings=row(&track["bindings"])?;let states=row(&track["states"])?;
         let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
         let cubic=track["interpolation"]=="cubic-hermite";
+        admit_one_sided_export(states,bindings,cubic,b,c)?;
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
         if animations.next().is_some(){return Err("E_EXPORT: ambiguous mechanical GLB timeline".into());}

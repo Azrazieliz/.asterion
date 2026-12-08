@@ -113,7 +113,8 @@ pub(super) fn source(binding:&Value,coordinate:usize,joint:&Value,keys:&[Value],
         let mut controls=[Range::exact(a),Range::exact(a),Range::exact(z),Range::exact(z)];
         let mut affine=true;
         if cubic{
-            let v0=row(&states[i]["velocity"])?;let v1=row(&states[i+1]["velocity"])?;
+            let v0=row(states[i].get("outgoingVelocity").unwrap_or(&states[i]["velocity"]))?;
+            let v1=row(&states[i+1]["velocity"])?;
             if v0.len()!=dim||v1.len()!=dim{return Err("E_SHAPE: actual lifted GLB angular velocity width".into());}
             let v0=number(&v0[coordinate])?;let v1=number(&v1[coordinate])?;
             let dt=crate::owned_mechanics::clock_projection(&keys[i],&keys[i+1])?.1;

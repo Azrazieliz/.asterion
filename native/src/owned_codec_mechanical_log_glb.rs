@@ -182,7 +182,8 @@ pub(super) fn source(joint:&Value,indices:Binding,radii:[f64;2],keys:&[Value],st
             if v.len()!=dim{return Err("E_SHAPE: actual native mechanical state width".into());}Ok(v)
         };
         let a=fields(i,"coordinates")?;let z=fields(i+1,"coordinates")?;
-        let va=if cubic{Some(fields(i,"velocity")?)}else{None};
+        let right=if states[i].get("outgoingVelocity").is_some(){"outgoingVelocity"}else{"velocity"};
+        let va=if cubic{Some(fields(i,right)?)}else{None};
         let vz=if cubic{Some(fields(i+1,"velocity")?)}else{None};
         let mut curves=[[[e(0.);4];3];2];
         for (f,factor) in indices.iter().enumerate(){for (axis,key) in factor.iter().copied().enumerate(){
