@@ -38,6 +38,7 @@ public final class PackageView extends View implements AutoCloseable {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final AudioTransport audio;
+    private NativeResultPane resultPane;
     private final NativeTextPane textPane;
     private final NativeCollectionPane collectionPane;
     private Bitmap bitmap;
@@ -76,7 +77,7 @@ public final class PackageView extends View implements AutoCloseable {
     }
     public void refresh() { render(null); }
     private void render(String event) {
-        if (closed || getWidth() <= 0 || getHeight() <= 0) return;
+        if (closed || resultPane!=null || getWidth() <= 0 || getHeight() <= 0) return;
         removeCallbacks(advance);
         if (pending && event == null) return;
         pending = true;
@@ -159,7 +160,7 @@ public final class PackageView extends View implements AutoCloseable {
                     if(collectionWork!=null)collectionPane.show(collectionWork,true);
                     if(authoredText!=null)textPane.show(authoredText);
                     removeCallbacks(advance);
-                    if (state.optBoolean("playing")) postDelayed(advance,50);
+                    if (resultPane==null&&state.optBoolean("playing")) postDelayed(advance,50);
                 });
             } catch (Exception problem) {
                 post(() -> { if (!closed) { pending=false; setContentDescription("Asterion view: action unavailable");
@@ -456,10 +457,17 @@ public final class PackageView extends View implements AutoCloseable {
     private void showTaskOutputs(JSONObject output){
         if(closed)return;
         try{
-            NativeResultPane pane=new NativeResultPane(getContext(),file,worker,this::taskError,
-                (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);});
-            pane.open(output);
-        }catch(Exception e){taskError(e);}
+            if(resultPane!=null)resultPane.close();
+            removeCallbacks(advance);
+            worker.execute(()->{try{
+                JSONObject state=new JSONObject(file.request("{\"method\":\"viewState\"}"));
+                if(state.optBoolean("playing"))file.request("{\"method\":\"toggle\"}");
+            }catch(Exception e){post(()->taskError(e));}finally{audio.close();}});
+            resultPane=new NativeResultPane(getContext(),file,worker,this::taskError,
+                (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},
+                ()->{resultPane=null;if(!closed)refresh();});
+            resultPane.open(output);
+        }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }
     private void editForm(JSONObject descriptor){
         if(closed)return;
@@ -803,6 +811,6 @@ public final class PackageView extends View implements AutoCloseable {
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {
-        closed=true;frameObserver=null;textPane.close();collectionPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        closed=true;frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }

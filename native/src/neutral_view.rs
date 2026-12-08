@@ -906,7 +906,7 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
 pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
     let c=budget.cancellation();guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
     if let Some(value)=state_request(s,q,method,budget)?{return Ok(value);}
-    if !matches!(method,"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
+    if !matches!(method,"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
         return Err("E_OPERATION: native view method".into());
     }
     let state_bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(196608)).ok_or("E_LIMIT: native view request state")?;
@@ -936,6 +936,24 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
         "viewRecognitionEvidence"=>recognition_pages::request(s,snapshot,q,grant,held,state,c),
         "viewEditorial"=>editorial::request(s,snapshot,q,grant,held,state,c),
         "viewScore"|"mediaStem"=>music::request(s,snapshot,q,method,grant,held,state,c),
+        "resultPresentation"=>{
+            let id=q["object"].as_str().ok_or("E_TYPE: retained presentation object")?;
+            let card=card_for(snapshot,id,grant)?;let bytes=value_memory(&[&card])?;let _card=grant.hold(bytes)?;
+            let mesh=is_mesh(snapshot,&card);let image=is_image(snapshot,&card);
+            let native=&card["native"];
+            let audio=matches!(card["medium"].as_str(),Some("audio"|"audio-study"))||native["audio"].is_object()||native["mime"].as_str().is_some_and(|m|m.starts_with("audio/"));
+            let held=held.checked_add(bytes).ok_or("E_LIMIT: retained presentation descriptor")?;
+            let playable=if mesh{
+                let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
+                asset.describe()["animation"]["clips"].as_array().is_some_and(|clips|!clips.is_empty())
+            }else{image||audio};
+            let mut out=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"title":card["title"],"medium":card["medium"],"mesh":mesh,"image":image,"playable":false});
+            if playable{
+                let info=media_info(s,snapshot,id,Some(0),grant,held,c)?;
+                for key in ["playable","durationMs","animation","startSeconds","clips","medium","timeUnit"]{if let Some(value)=info.get(key){out[key]=value.clone();}}
+            }
+            Ok(out)
+        },
         "sceneDescribe"=>{let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?;
             let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;let bytes=value_memory(&[asset.describe()])?;
             let _cap=grant.cap(available(s,held)?)?;let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32))?;Ok(asset.describe().clone())},
