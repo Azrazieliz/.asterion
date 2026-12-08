@@ -433,8 +433,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     let mut cap_receipt=Value::Null;
     let mut cap_vertices=0;
     let after=if let Some(cap)=&cap{
-        if before[0]!=1||before[1]!=0{
-            return Err("E_SCOPE: cap requires one originally closed native solid; open source surfaces remain open".into());
+        if before[0]==0||before[1]!=0{
+            return Err("E_SCOPE: cap requires originally closed native solids; open source surfaces remain open".into());
         }
         let base=points.len();
         let cap=plane_cap::construct(cap,&cut["cap"],part,plane,retained_side,&paths,&points,&topology_ids,&boundary_sources,
@@ -461,7 +461,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
         output_labels.extend(cap.labels);output_lineage.extend(cap.provenance);output_charts.push(cap.chart);
         let full_edges=boundary_weld::incidence(&final_topology,b,c)?;
         let (actual,_)=boundary_weld::topology_numbers(&full_edges,final_topology.len(),b,c)?;
-        if actual[0]!=1||actual[1]!=0||full_edges.values().any(|entry|entry.len()!=2){
+        if actual[0]==0||actual[1]!=0||full_edges.values().any(|entry|entry.len()!=2){
             return Err("E_TOPOLOGY: independently enumerated oriented solid boundary did not close the declared cap".into());
         }
         for path in &mut paths{path["capCreated"]=json!(true);}
@@ -588,13 +588,13 @@ pub(super) fn verify_reopened(cut:&Value,component:&Value,positions:&[Value],ind
         let mut paths=ordered_paths(&ordered,b,c)?;
         let mut cap_observation=Value::Null;
         if cap.is_some(){
-            if cap_faces.is_empty()||paths.len()!=1||paths[0]["closed"]!=true{
-                return Err("E_EXPORT: actual reopened solid needs one cap with one closed seam".into());
+            if cap_faces.is_empty()||paths.is_empty()||paths.iter().any(|path|path["closed"]!=true){
+                return Err("E_EXPORT: actual reopened solid needs an outward planar section with complete closed seams".into());
             }
             let cap_edges=boundary_weld::incidence(&cap_faces,b,c)?;
             let (topology,_)=boundary_weld::topology_numbers(&cap_edges,cap_faces.len(),b,c)?;
-            if topology!=[1,1,0]{
-                return Err("E_EXPORT: actual reopened cap is not one oriented connected disk".into());
+            if topology[0]==0||topology[1]!=paths.len()||topology[2]!=0{
+                return Err("E_EXPORT: actual reopened cap is not an oriented planar section with the exact seam topology".into());
             }
             let mut seam_count=0usize;
             for (&ids,uses) in &cap_edges{
@@ -610,8 +610,10 @@ pub(super) fn verify_reopened(cut:&Value,component:&Value,positions:&[Value],ind
                 }
             }
             if seam_count!=edges.len(){return Err("E_EXPORT: actual decoded cap omits part of the closed side seam".into());}
-            paths[0]["capCreated"]=json!(true);
-            cap_observation=json!({"state":"observed-outward-disk-closing-exact-side-seam","faces":cap_faces.len(),"boundaryEdges":seam_count});
+            for path in &mut paths{path["capCreated"]=json!(true);}
+            cap_observation=json!({"state":if topology==[1,1,0]{"observed-outward-disk-closing-exact-side-seam"}
+                else{"observed-outward-planar-section-closing-exact-side-seams"},
+                "faces":cap_faces.len(),"boundaryEdges":seam_count,"connectedPlanarSections":topology[0],"sectionBoundaryLoops":topology[1]});
         }
         Ok(json!({"state":"observed-exact-retained-plane-boundary","nativePlane":plane.frame(),"observedCutVertices":on_plane,
             "sideBoundaryEdges":edges.len(),"exposedEdges":if cap.is_some(){0}else{edges.len()},
@@ -712,6 +714,46 @@ mod tests{
         assert_eq!(check["exposedEdges"],0);
         let last=indices.len();indices.swap(last-1,last-2);
         assert!(verify_reopened(cut,mesh,&decoded,&indices,&mut b,&c).is_err());
+    }
+    #[test]
+    fn hollow_commensurate_solid_intersection_closes_both_seams_without_filling_the_void(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=rigid_closed_cube();
+        let original=request["source"]["components"][0].clone();
+        let mesh=&mut request["source"]["components"][0];
+        let count_faces=rows(&original,"triangles").unwrap().len();
+        let count_vertices=rows(&original,"vertices").unwrap().len();
+        let inner_slots=|key:&str,f:&dyn Fn(&Value)->Value|rows(&original,key).unwrap().iter().map(f).collect::<Vec<_>>();
+        let add=|value:&Value,offset:usize|value.as_u64().unwrap() as usize+offset;
+        let reversed=|value:&Value,offset:usize|json!([add(&value[0],offset),add(&value[2],offset),add(&value[1],offset)]);
+        let mut append=|key:&str,mut values:Vec<Value>|mesh[key].as_array_mut().unwrap().append(&mut values);
+        append("vertices",inner_slots("vertices",&|v|json!(vector::<3>(v).unwrap().map(|x|x*0.5))));
+        append("normals",inner_slots("normals",&|v|json!(vector::<3>(v).unwrap().map(|x|-x))));
+        append("uv",inner_slots("uv",&|v|json!([v[0],v[1].as_f64().unwrap()+0.25])));
+        append("uvVertices",inner_slots("uvVertices",&|v|json!(add(v,count_vertices))));
+        append("topologyVertices",inner_slots("topologyVertices",&|v|json!(add(v,8))));
+        append("topologyFaces",inner_slots("topologyFaces",&|v|reversed(v,8)));
+        append("triangles",inner_slots("triangles",&|v|reversed(v,count_vertices)));
+        append("sourceVertexWeights",inner_slots("sourceVertexWeights",&|v|json!([[add(&v[0][0],8),v[0][1]]])));
+        append("sourceFaces",inner_slots("sourceFaces",&|v|json!([add(&v[0],count_faces)])));
+        append("faceLabels",inner_slots("faceLabels",&|v|v.clone()));
+        append("uvCharts",inner_slots("uvCharts",&|v|json!({"firstFace":add(&v["firstFace"],count_faces),"faceCount":2,
+            "sourceFaces":[add(&v["sourceFaces"][0],count_faces),add(&v["sourceFaces"][1],count_faces)]})));
+        request["surfaceRequirements"]["components"][0]["connectedComponents"]=json!(2);
+        request["scope"]["maximumInsertedVertices"]=json!(64);
+        let cut=&mut request["scope"]["halfspace"];
+        let fi=rows(cut,"affectedFaces").unwrap().iter().map(|v|json!(add(v,count_faces))).collect::<Vec<_>>();
+        cut["affectedFaces"].as_array_mut().unwrap().extend(fi);
+        cut["cap"]["maximumBoundaryVertices"]=json!(32);
+        cut["cap"]["maximumArrangementChords"]=json!(256);
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        assert_eq!(reply["topologyChanges"][0]["cutPaths"].as_array().unwrap().len(),2);
+        assert_eq!(reply["topologyChanges"][0]["revisedTopology"],json!([1,0,0]));
+        let mesh=&reply["asset"]["components"][0];
+        let positions=rows(mesh,"vertices").unwrap().iter().map(|p|json!(f32d(vector::<3>(p).unwrap()))).collect::<Vec<_>>();
+        let indices=rows(mesh,"triangles").unwrap().iter().flat_map(|f|f.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let proof=verify_reopened(&request["scope"]["halfspace"],mesh,&positions,&indices,&mut b,&c).unwrap();
+        assert_eq!(proof["capVerification"]["connectedPlanarSections"],1);
+        assert_eq!(proof["capVerification"]["sectionBoundaryLoops"],2);
     }
     #[test]
     fn exact_oblique_cut_survives_binary32_reopening_and_rejects_moved_seam(){

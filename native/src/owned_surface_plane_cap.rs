@@ -5,9 +5,10 @@ use crate::{native_geometry::orientation_2d,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Flat=[f64;2];
+#[path="owned_surface_cap_arrangement.rs"]mod arrangement;
 
 pub(super) struct Scope<'a>{
-    label:&'a str,material:usize,maximum_vertices:usize,minimum:Flat,maximum:Flat,
+    label:&'a str,material:usize,maximum_vertices:usize,maximum_chords:Option<usize>,minimum:Flat,maximum:Flat,
 }
 impl<'a> Scope<'a>{
     pub(super) fn parse(scope:&'a Value,catalog:&Value)->Result<Self>{
@@ -25,7 +26,9 @@ impl<'a> Scope<'a>{
         if extent<3||(0..2).any(|axis|minimum[axis]>=maximum[axis]){
             return Err("E_SCOPE: positive cap vertex and atlas scope".into());
         }
-        Ok(Self{label,material,maximum_vertices:extent,minimum,maximum})
+        let maximum_chords=scope.get("maximumArrangementChords").filter(|v|!v.is_null()).map(count).transpose()?;
+        if maximum_chords==Some(0){return Err("E_TYPE: positive independent cap arrangement chord grant".into());}
+        Ok(Self{label,material,maximum_vertices:extent,maximum_chords,minimum,maximum})
     }
 }
 
@@ -101,21 +104,31 @@ pub(super) struct Constructed{
 }
 pub(super) fn construct(scope:&Scope<'_>,cap:&Value,part:&Value,plane:Plane,side:Ordering,paths:&[Value],points:&[Point],topology:&[u64],
     boundary_source:&BTreeMap<u64,BTreeSet<u64>>,first_face:usize,next_uv:u64,cap_vertex_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Constructed>{
-    if paths.len()!=1||paths[0]["closed"]!=true{
-        return Err("E_CAPABILITY: current solid intersection needs exactly one closed simple cut loop; holes and disconnected cut loops remain unresolved".into());
+    if paths.is_empty()||paths.iter().any(|v|v["closed"]!=true){
+        return Err("E_TOPOLOGY: solid intersection needs actual closed, disjoint section contours".into());
     }
-    let raw=rows(&paths[0],"topologyVerticesInOrder")?;
-    let count=raw.len().checked_sub(1).filter(|n|*n>=3&&*n<=scope.maximum_vertices&&*n<=cap_vertex_limit)
-        .ok_or("E_LIMIT: admitted cap boundary/render vertex count")?;
-    if raw.first()!=raw.last(){return Err("E_INTEGRITY: exact measured closed cap loop".into());}
+    let count=paths.iter().try_fold(0usize,|sum,path|->Result<usize>{
+        b.charge(6,c)?;
+        let points=rows(path,"topologyVerticesInOrder")?;
+        let n=points.len().checked_sub(1).filter(|n|*n>=3).ok_or("E_TOPOLOGY: complete closed cut loop")?;
+        if points.first()!=points.last(){return Err("E_INTEGRITY: exact measured closed cap loop".into());}
+        sum.checked_add(n).ok_or_else(||"E_LIMIT: combined actual cap boundary extent".into())
+    })?;
+    if count>scope.maximum_vertices||count>cap_vertex_limit{return Err("E_LIMIT: admitted cap boundary/render vertex count".into());}
     let policy_bytes=crate::native_program::value_bytes(cap,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let per_vertex=policy_bytes.checked_add(8192).ok_or("E_LIMIT: actual cap workspace and face-role metadata")?;
     let amount=u64::try_from(count)?.checked_mul(per_vertex).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: actual cap workspaces")?;
     b.reserve(amount)?;
     let mut ids=Vec::new();ids.try_reserve_exact(count)?;
-    // The clipping side boundary uses its incident face's orientation.
-    // Reversal is mandatory, not a way to silently fix inverted solids.
-    for id in raw[..count].iter().rev(){b.charge(6,c)?;ids.push(uid(id)?);}
+    let mut rings=Vec::new();rings.try_reserve_exact(paths.len())?;
+    for path in paths{
+        let raw=rows(path,"topologyVerticesInOrder")?;
+        let start=ids.len();
+        // Reverse the true clipped-side winding so every new face joins
+        // its corresponding material side with opposite incidence.
+        for id in raw[..raw.len()-1].iter().rev(){b.charge(6,c)?;ids.push(uid(id)?);}
+        rings.push((start,ids.len()));
+    }
     let unique=ids.iter().copied().collect::<BTreeSet<_>>();
     if unique.len()!=count{return Err("E_TOPOLOGY: repeated exact topological cap vertex".into());}
     let mut render=BTreeMap::new();
@@ -131,7 +144,9 @@ pub(super) fn construct(scope:&Scope<'_>,cap:&Value,part:&Value,plane:Plane,side
         let p=project(points[*render.get(id).ok_or("E_BINDING: actual cut loop point")?],axis,sign);
         for k in 0..2{lower[k]=lower[k].min(p[k]);upper[k]=upper[k].max(p[k]);}xy.push(p);
     }
-    let faces=triangulate(&xy,b,c)?;
+    let faces=if rings.len()==1{triangulate(&xy,b,c)?}
+        else{arrangement::triangulate(&xy,&rings,scope.maximum_chords.ok_or(
+            "E_SCOPE: multiple closed trim loops require a signed planar chord budget")?,b,c)?};
     let rectangle=|p:Flat|->Result<Flat>{
         let out=std::array::from_fn(|k|scope.minimum[k]+(scope.maximum[k]-scope.minimum[k])*(p[k]-lower[k])/(upper[k]-lower[k]));
         if out.iter().any(|v|!v.is_finite()||v.abs()>f32::MAX as f64){return Err("E_NUMERIC: representable constructed cap atlas coordinates".into());}
@@ -181,7 +196,8 @@ pub(super) fn construct(scope:&Scope<'_>,cap:&Value,part:&Value,plane:Plane,side
     let chart=json!({"firstFace":first_face,"faceCount":faces.len(),"sourceFaces":provenance,"constructedFromCutBoundary":true,
         "parameterization":"orthogonal-coordinate-projection-to-authorized-atlas-rectangle","uvRectangle":cap["uvRectangle"]});
     let receipt=json!({"state":"constructed-not-observed","material":scope.material,"faceLabel":scope.label,
-        "firstFace":first_face,"faces":faces.len(),"nativeAtlasVertices":count,"normal":normal,
+         "firstFace":first_face,"faces":faces.len(),"nativeAtlasVertices":count,"normal":normal,"sectionLoops":rings.len(),
+        "nativePlanarArrangement":rings.len()>1,
         "boundarySourcesAreObservedCapEvidence":false,"freshFacesArePlanarConstruction":true});
     Ok(Constructed{vertices,faces,labels,material:json!(scope.material),chart,provenance,ownership,receipt})
 }

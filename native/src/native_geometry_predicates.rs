@@ -130,6 +130,43 @@ pub(crate) fn exact_affine_enclosure(coefficients:&[f64],state:&[f64],offset:f64
     b.release(EXACT_SCRATCH);result
 }
 
+/// Exact even/odd planar domain membership at the midpoint of the
+/// proposed chord, without requiring that midpoint be representable as
+/// binary64. A boundary hit stays separate from interior/exterior.
+pub(crate) fn planar_midpoint_domain(points:&[[f64;2]],boundary:&[[usize;2]],chord:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Option<bool>>{
+    if chord.into_iter().any(|i|i>=points.len())||points.iter().flatten().any(|v|!v.is_finite()){
+        return Err("E_TYPE: finite planar domain and exact chord incidence".into());
+    }
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<_>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let e=exponent(points.iter().flatten().copied());
+        let [first,last]=chord.map(|i|points[i]);
+        let px0=a.scaled(first[0],e)?;let px1=a.scaled(last[0],e)?;
+        let py0=a.scaled(first[1],e)?;let py1=a.scaled(last[1],e)?;
+        let px=a.add(&px0,&px1)?;let py=a.add(&py0,&py1)?;
+        let mut inside=false;
+        for &[start,end] in boundary{
+            a.work(1)?;
+            let one=points.get(start).ok_or("E_BINDING: exact planar boundary start")?;
+            let two=points.get(end).ok_or("E_BINDING: exact planar boundary end")?;
+            let x0=a.scaled(one[0],e)?;let y0=a.scaled(one[1],e)?;
+            let x1=a.scaled(two[0],e)?;let y1=a.scaled(two[1],e)?;
+            let x0=a.shift(&x0,1)?;let y0=a.shift(&y0,1)?;
+            let x1=a.shift(&x1,1)?;let y1=a.shift(&y1,1)?;
+            let dx=a.sub(&x1,&x0)?;let dy=a.sub(&y1,&y0)?;
+            let qx=a.sub(&px,&x0)?;let qy=a.sub(&py,&y0)?;
+            let p=a.mul(&dx,&qy)?;let q=a.mul(&dy,&qx)?;let side=a.sub(&p,&q)?;
+            let x_min=if x0<=x1{&x0}else{&x1};let x_max=if x0<=x1{&x1}else{&x0};
+            let y_min=if y0<=y1{&y0}else{&y1};let y_max=if y0<=y1{&y1}else{&y0};
+            if side.sign()==Sign::NoSign && &px>=x_min && &px<=x_max && &py>=y_min && &py<=y_max{return Ok(None);}
+            if (y0>py)!=(y1>py)&&side.sign()==dy.sign(){inside=!inside;}
+        }
+        Ok(Some(inside))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 fn plane_fields(normal:Point,offset:f64,points:&[Point],band:f64,a:&mut Arithmetic<'_>)->Result<([BigInt;3],BigInt,i32)>{
     if normal.iter().all(|v|*v==0.)||normal.iter().chain([&offset,&band]).chain(points.iter().flatten()).any(|v|!v.is_finite())||band<0.{
         return Err("E_TYPE: finite nonzero metric plane and nonnegative distance band".into());

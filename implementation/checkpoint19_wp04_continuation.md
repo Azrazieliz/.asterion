@@ -1444,6 +1444,14 @@ continuation. No other branch is merged or changed.
   anchors and same-side regions and does not infer a load or exempt a
   thick envelope. Future source fixtures were not executed.
 
+- E03 closed-solid trim now also constructs multiple planar sections and
+  preserves holes. Exact chord membership and directed arrangement
+  incidence derive editable triangles from the actual oriented cut loops;
+  the decoded observer checks all opposite side/section seam edges and
+  planar topology. Unsupported deformation, arbitrary nonplanar cutters,
+  and unresolved coincident or nonmanifold sections remain outside admission.
+  Future hollow-solid and disconnected-section source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
