@@ -918,6 +918,14 @@ continuation. No other branch is merged or changed.
   now requires an actual packet-timed video container and matching track,
   with bounded decoder memory cleanup on failure. No tests were run.
 
+- K01 independently authored 2D studies now have a scoped correction
+  operation, separate from canonical-profile propagation. It reads the
+  exact signed study, admits enrolled typed local anchors, solves the real
+  curvature-constrained refit with untouched controls locked, and checks
+  orientation/constraints/stationarity separately. Paint and palette remain
+  unchanged; optional held-out raster membership checks both versions.
+  Result is a private candidate, not canon or publication. Fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -19,6 +19,8 @@ from .knowledge_providers import (
     Merge, Concat, Both, Either, Require, Range, Entries, Obj, Program,
     finite, fail, keyed, ordinary_contract, pointer_segment, digest,
 )
+from .owned.production_native import scoped_request
+from .owned.resolver_native import const, get
 
 
 def _read(value, path):
@@ -305,6 +307,54 @@ def prepare_model(model, native, character, feature_ids, allowed_evidence, budge
         appearances.append({**deepcopy(appearance), "id": identity})
     result = {**deepcopy(model), "geometry": geometry, "hessian": hessian,
         "boundAnchors": anchors, "boundHard": hard, "boundOrientation": cells, "boundAppearance": appearances}
+    if model.get("localCorrection") is not None:
+        local = model["localCorrection"]
+        if not isinstance(local, dict) or local.get("schema") != "asterion.character-study-local-edit-policy/1":
+            fail("invalid_study_local_edit", "A direct study correction requires its own acquired native policy")
+        offered = local.get("anchors")
+        anchored = {row["id"] for row in anchors}
+        if (not isinstance(offered, list) or not offered or
+                any(not isinstance(ident, str) or not ident or ident not in anchored for ident in offered) or
+                len(set(offered)) != len(offered)):
+            fail("invalid_study_local_edit", "Only actual enrolled independent study anchors may receive a direct correction")
+        maximum = local.get("maximumTargets")
+        if type(maximum) is not int or not 0 < maximum <= len(offered):
+            fail("invalid_study_local_edit", "A direct study edit needs the actual bounded selection domain")
+        displacement = finite(local.get("maximumDisplacement"))
+        if not 0 < displacement <= policy["maximumDisplacement"]:
+            fail("invalid_study_local_edit", "A local study gesture cannot extend beyond the acquired geometric validity limit")
+        if not cells:
+            fail("invalid_study_local_edit", "Direct native study correction needs acquired local orientation constraints")
+        interior = local.get("protectedInterior", [])
+        if not isinstance(interior, list):
+            fail("invalid_study_local_edit", "Protected interior membership must use acquired bounded native path witnesses")
+        if interior and (any(type(native.get(axis)) is not int or native[axis] <= 0 for axis in ("width","height"))):
+            fail("invalid_study_local_edit", "Raster membership protection needs the actual native study canvas")
+        fit_evidence = {root for anchor in anchors for root in anchor["evidence"]}
+        protected_interior = []
+        seen_paths = set()
+        for row in interior:
+            if not isinstance(row, dict):
+                fail("invalid_study_local_edit", "Actual protected raster membership needs a typed author-owned declaration")
+            evidence(row)
+            path = _read(native, row["path"])
+            if not isinstance(path,dict) or not path.get("id") or row["path"] in seen_paths or set(row["evidence"]) & fit_evidence:
+                fail("invalid_study_local_edit", "Each protected independent path must retain distinct held-out membership support")
+            seen_paths.add(row["path"])
+            witnesses = row.get("witnesses")
+            if not isinstance(witnesses,list) or not witnesses:
+                fail("invalid_study_local_edit", "A protected path must name actual held-out raster membership locations")
+            for sample in witnesses:
+                pixel=sample.get("pixel") if isinstance(sample,dict) else None
+                radius=sample.get("radius") if isinstance(sample,dict) else None
+                if (not isinstance(pixel,list) or len(pixel)!=2 or type(radius) is not int or radius<0 or
+                    any(type(v) is not int or v-radius<0 or v+radius>=native[axis]
+                        for v,axis in zip(pixel,("width","height")))):
+                    fail("invalid_study_local_edit", "Held-out raster evidence must fit the exact enrolled independent canvas")
+            budget.charge(work=len(witnesses),reserve=384*len(witnesses)+512)
+            protected_interior.append({**deepcopy(row),"id":path["id"]})
+        result["localCorrection"] = {**deepcopy(local), "maximumTargets":maximum, "maximumDisplacement":displacement,
+            "protectedInterior":protected_interior}
     result["triggerPaths"] = sorted({item["target"][field] for item in anchors for field in ("sourcePath", "sourceFramePath", "sourceUnitsPath")}|
         {item[field] for item in appearances for field in ("sourcePath", "colorSpacePath")})
     return result
@@ -428,11 +478,10 @@ def _verification_functions(functions, model, prefix):
             Q("ge", A("abs", V("newArea")), A("mul", A("abs", V("oldArea")), G(V("cell"), "/minimumAreaRatio")))))), "cell")
     appearance = Both(*[Q("eq", G(V("changed"), site["pointer"]), G(V("appearance"), site["pointer"])) for item in model["boundAppearance"] for site in item["sites"]])
     valid_rows = lambda rows: Q("eq", Len(Filter(rows, {"op":"not", "value":G(V("item"), "/valid")})), C(0))
-    define("verify", ["source", "changed", "before", "after", "certificate"], L([
+    define("verify-rows", ["source", "changed", "rows", "certificate", "appearance"], L([
         ("original", call("points", V("source"))), ("points", call("points", V("changed"))), ("delta", delta),
-        ("rows", call("rows", V("before"), V("after"))), ("objective", call("objective", G(V("rows"), "/soft"))),
-        ("multipliers", multipliers), ("constraints", constraints), ("observations", observations), ("stationarity", stationarity), ("orientation", orientations),
-        ("appearance", call("appearance", V("source"), V("before"), V("after")))], R(valid=Both(
+        ("objective", call("objective", G(V("rows"), "/soft"))),
+        ("multipliers", multipliers), ("constraints", constraints), ("observations", observations), ("stationarity", stationarity), ("orientation", orientations)], R(valid=Both(
             call("scope", V("source")), call("scope", V("changed")),
             Q("eq", call("unchanged", V("source")), call("unchanged", V("changed"))),
             Q("eq", Len(V("certificate")), Len({"op":"unique", "value":Map(V("certificate"), G(V("item"), "/id"))})),
@@ -441,6 +490,10 @@ def _verification_functions(functions, model, prefix):
             Q("eq", Len(Filter(V("delta"), Q("gt", norm(V("item")), C(model["policy"]["maximumDisplacement"])))), C(0)), appearance),
         constraints=V("constraints"), observations=V("observations"), stationarity=V("stationarity"), orientation=V("orientation"),
         preservedIndependentNativeState=C(True), scope=C("acquired-native-study-equations-and-preservation"), empiricalIdentityAccepted=C(False))))
+    define("verify", ["source", "changed", "before", "after", "certificate"],
+        call("verify-rows", V("source"), V("changed"), call("rows", V("before"), V("after")), V("certificate"),
+            call("appearance", V("source"), V("before"), V("after"))))
+
 
 
 def _changed(model, before, after):
@@ -513,6 +566,110 @@ def compile_study_verification(namespace, specification):
         "current-native-study-verification-law"), functions)
 
 
+def compile_study_local_correction(namespace, specification):
+    """Offer one exact pinned 2D refit as a private candidate, not canon."""
+    active = {name:model for name,model in specification["models"].items() if model.get("localCorrection")}
+    functions = {}
+    dispatch = C(None)
+    request, handle, targets = V("request"), V("handle"), V("targets")
+    anchor_id = G(V("target"),"/anchor")
+    displacement = G(V("target"),"/displacement")
+    real = lambda item: G({"op":"match","value":item,"pattern":{"$var":"value","$type":"number"}},"/matched")
+    norm = lambda value: A("sqrt",A("add",*[A("mul",At(value,C(k)),At(value,C(k))) for k in (0,1)]))
+    zero = C([0.0,0.0])
+    source = V("source")
+    for name,model in sorted(active.items(), reverse=True):
+        prefix = "character.study.local."+name
+        functions.update(_functions(model,prefix))
+        call = lambda suffix,*args: Call(prefix+"."+suffix,*args)
+        local = model["localCorrection"]
+        scope = Both(Q("eq",G(handle,"/namespace"),C(namespace)),Q("ne",G(handle,"/revision"),C("self")),
+            Q("eq",Len(G(handle,"/revision")),C(64)),Q("eq",G(handle,"/object"),C(model["representation"])),
+            Q("eq",G(request,"/frame"),C(model["frame"])),Q("eq",G(request,"/units"),C(model["units"])))
+        valid = Both(Q("in",anchor_id,C(local["anchors"])),Q("eq",Len(displacement),C(2)),
+            Q("eq",Len(Filter(displacement,real(V("item")))),C(2)),
+            Q("le",norm(displacement),C(local["maximumDisplacement"])))
+        anchor_rows = C(model["boundAnchors"])
+        selected = Filter(anchor_rows,Q("in",G(V("item"),"/id"),V("targetIds")))
+        count = len(model["geometry"]["sites"])
+        indices = C(list(range(count)))
+        measured = G(V("anchor"),"/id")
+        active = Q("in",measured,V("targetIds"))
+        admitted = Filter(indices,Q("gt",Len(Filter(V("selected"),Q("ne",
+            At(G(V("item"),"/coefficients"),V("control")),C(0.0)))),C(0)),"control")
+        unselected_anchor = R(id=measured,coefficients=G(V("anchor"),"/coefficients"),
+            displacement=zero,tolerance=G(V("anchor"),"/tolerance"),scope=C("unselected-independent-anchor-protected"))
+        selected_anchor = Merge(unselected_anchor,R(
+            displacement=G(At(Filter(targets,Q("eq",G(V("item"),"/anchor"),measured)),C(0)),"/displacement"),
+            scope=G(V("anchor"),"/scope")))
+        anchor_equations = Map(anchor_rows,T(active,selected_anchor,unselected_anchor),"anchor")
+        baseline_equations = [Merge(C(row),R(displacement=zero)) for row in model["boundHard"]]
+        frozen = Filter(indices,Q("eq",Q("in",V("item"),V("editable")),C(False)))
+        protected_equations = Map(frozen,R(id=At(C([f"unchanged-control:{index}" for index in range(count)]),V("control")),
+            coefficients=Map(indices,T(Q("eq",V("item"),V("control")),C(1.0),C(0.0))),displacement=zero,
+            tolerance=C(model["policy"]["constraintTolerance"]),scope=C("unselected-actual-native-control-frozen")),"control")
+        changes = [{"path":path,"expected":G(V("native"),path),
+            "replacement":T(Q("in",C(index),V("editable")),
+                Map(C([0,1]),A("add",At(G(V("native"),path),V("axis")),
+                    At(At(G(V("solution"),"/delta"),C(index)),V("axis"))),"axis"),
+                G(V("native"),path))}
+            for index,path in enumerate(model["geometry"]["sites"])]
+        unchanged_controls = Both(*[T(Q("in",C(index),V("editable")),C(True),
+            Q("eq",G(V("native"),path),G(V("changed"),path))) for index,path in enumerate(model["geometry"]["sites"])])
+        def independent_fill(declaration):
+            def observe(stage):
+                return {"op":"media.verify-plate-coverage","request":R(path=G(stage,declaration["path"]),
+                    width=G(V("native"),"/width"),height=G(V("native"),"/height"),witnesses=C(declaration["witnesses"]))}
+            scope_check = Both(*[Q("eq",G(G(V(stage),declaration["path"]),"/id"),C(declaration["id"]))
+                for stage in ("native","changed")],
+                *[Q("eq",G(V("native"),path),G(V("changed"),path)) for path in ("/width","/height")])
+            return L([("bound",Require(scope_check,C(True),"actual-protected-independent-plate-canvas-and-path")),
+                ("beforeMembership",observe(V("native"))),("afterMembership",observe(V("changed")))],R(path=C(declaration["path"]),
+                    scope=C(declaration["scope"]),evidence=C(declaration["evidence"]),
+                    valid=Both(G(V("beforeMembership"),"/complete"),G(V("afterMembership"),"/complete")),
+                    original=V("beforeMembership"),changed=V("afterMembership")))
+        protected_fill = List(*[independent_fill(row) for row in local.get("protectedInterior",[])])
+        body = L([
+            ("authority",Require(scope,C(True),"actual-independent-study-local-source-revision-and-frame")),
+            ("targets",Require(Both(Q("gt",Len(targets),C(0)),Q("le",Len(targets),C(local["maximumTargets"])),
+                Q("eq",Len(Filter(targets,valid,"target")),Len(targets)),
+                Q("gt",Len(Filter(targets,Q("gt",norm(G(V("item"),"/displacement")),C(0.0)))),C(0))),
+                targets,"bounded-typed-independent-study-gesture")),
+            ("targetIds",Map(targets,G(V("item"),"/anchor"))),
+            ("unique",Require(Q("eq",Len({"op":"unique","value":V("targetIds")}),Len(V("targetIds"))),C(True),"one-local-target-per-enrolled-anchor")),
+            ("selected",selected),
+            ("page",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+                id=get(handle,"/object"),limit=const(1))}),
+            ("source",Require(Both(G(V("page"),"/complete"),Q("eq",Len(G(V("page"),"/records")),C(1))),
+                At(G(V("page"),"/records"),C(0)),"actual-complete-signed-independent-study")),
+            ("native",Require(Both(Q("eq",G(source,"/authority"),C(namespace)),Q("eq",G(source,"/id"),C(model["representation"])),
+                call("scope",G(source,"/payload"))),G(source,"/payload"),"exact-independent-authorship-and-native-control-identities")),
+            ("editable",admitted),
+            ("rows",R(hard=Concat(anchor_equations,List(*baseline_equations),protected_equations),soft=C([]))),
+            ("solution",call("solve",V("rows"))),
+            ("changed",{"op":"patch","value":V("native"),"changes":changes}),
+            ("equations",call("verify-rows",V("native"),V("changed"),V("rows"),G(V("solution"),"/multipliers"),V("native"))),
+            ("heldoutInterior",Require(Both(G(V("equations"),"/valid"),unchanged_controls),
+                protected_fill,"local-study-gesture-may-not-alter-protected-content-or-acquired-orientation")),
+            ("checks",Merge(V("equations"),R(heldoutInterior=V("heldoutInterior")))),
+        ],Require(Both(Q("eq",Len(Filter(V("heldoutInterior"),Q("eq",G(V("item"),"/valid"),C(False)))),C(0)),
+            Q("ne",V("changed"),V("native"))),
+            R(state=C("checked-private-independent-study-candidate"),source=handle,
+                candidate=Merge(source,R(payload=Merge(V("changed"),R(studyLocalCorrection=R(
+                    model=C(name),source=handle,targets=targets,verified=V("checks"),
+                    canonicalFeatureChanged=C(False),published=C(False)))))),
+                checks=V("checks"),canonicalMutation=C(False),
+                scope=C("exact local retained study refit with independently checked constraints; empirical visual acceptance deferred")),
+            "local-study-gesture-may-not-alter-protected-content-or-acquired-orientation"))
+        local_name=prefix+".apply"
+        functions[local_name]={"parameters":["request","handle","targets"],"body":body}
+        dispatch=T(Q("eq",G(request,"/model"),C(name)),
+            Call(local_name,request,handle,G(request,"/targets")),dispatch)
+    return Program(L([("request",I("/request")),("handle",G(request,"/source"))],
+        Require(Both(Q("eq",G(request,"/schema"),C("asterion.character-study-local-correction/1")),
+            Q("in",G(request,"/model"),C(sorted(active)))),dispatch,"actual-enrolled-independent-study-correction")),functions)
+
+
 def install_studies(assembly, character, representations, feature_ids, allowed_evidence):
     specification = character.get("nativeStudies")
     if specification is None:
@@ -558,6 +715,11 @@ def install_studies(assembly, character, representations, feature_ids, allowed_e
     assembly.program("character.studies.verify", compile_study_verification(assembly.namespace, specification),
         ordinary_contract("character", "study-verify", ["before", "candidate", "knowledge", "affected", "witnesses"],
             ["complete", "valid", "checks", "scope", "empiricalIdentityAccepted"]), dependencies=[specification["profileObject"], *[row["id"] for row in reads]])
+    if any(model.get("localCorrection") for model in prepared.values()):
+        assembly.program("character.studies.correct", compile_study_local_correction(assembly.namespace, specification),
+            ordinary_contract("character", "study-correct", ["request"],
+                ["state", "source", "candidate", "checks", "canonicalMutation", "scope"]),
+            dependencies=[row["id"] for row in reads])
     reconciliation = character.get("nativeReconciliation")
     if not reconciliation or not reconciliation.get("validator"):
         fail("unacquired_reconciliation", "Study correction does not replace the independently owned whole-Character validator")
