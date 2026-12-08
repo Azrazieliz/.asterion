@@ -148,6 +148,12 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
     b.reserve(bytes(variables,8)?)?;let mut initial=Vec::new();initial.try_reserve_exact(variables)?;
     for key in ["coordinates","velocity"]{let source=inputs["initial"][key].as_array().filter(|rows|rows.len()==n).ok_or("E_TYPE: actual periodic phase-space extent")?;for item in source{initial.push(real(item)?);}}
     let steps=inputs["steps"].as_array().filter(|steps|!steps.is_empty()).ok_or("E_TYPE: actual complete cycle schedule")?;
+    for step in steps{
+        b.charge(4,c)?;
+        if super::optional(step,"initialContactImpact").is_some(){
+            return Err("E_SCOPE: one-shot normal impulses cannot enter repeating native shooting".into());
+        }
+    }
     let settings=&program["shooting"];let tolerance=real(&settings["residualTolerance"])?;let difference=real(&settings["differenceStep"])?;
     let pivot=real(&settings["pivotTolerance"])?;let iterations=size(&settings["maximumIterations"])?;let searches=size(&settings["maximumLineSearch"])?;
     if tolerance<=0.||difference<=0.||pivot<=0.||pivot>=1.||iterations==0||searches==0{return Err("E_TYPE: explicit periodic solve policy".into());}

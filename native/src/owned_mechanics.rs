@@ -19,6 +19,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_joints.rs"]mod joints;
 #[path="owned_spatial_events.rs"]mod spatial_events;
 #[path="owned_mechanics_force_window.rs"]mod force_window;
+#[path="owned_mechanics_initial_impact.rs"]mod initial_impact;
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;
     if value.as_i64().is_some_and(|i|number as i128!=i as i128)||value.as_u64().is_some_and(|i|number as i128!=i as i128){return Err("E_NUMERIC: mechanical integer is not exactly representable in binary64".into());}Ok(number)}

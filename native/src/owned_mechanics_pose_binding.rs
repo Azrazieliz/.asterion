@@ -212,6 +212,16 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
         }
         Ok(true)
     };
+    let impact=&timeline["initialContactImpact"];
+    let recorded=&certified[0]["integration"]["initialContactImpact"];
+    if impact!=recorded{return Err("E_BINDING: the rendered trajectory must preserve the actual solved initial impact witness".into());}
+    if !impact.is_null(){
+        if timeline["periodic"]==true||impact["state"]!="independently-observed-native-initial-normal-impulse"
+            ||!same_rational(&impact["originalClock"],&times[0])?
+            ||!match_vectors(&impact["actualPostImpactVelocity"],&states[0]["velocity"],b)?{
+            return Err("E_BINDING: initial optical/geometry timeline does not start on the actual observed post-impact state".into());
+        }
+    }
     for index in intervals.clone(){
         b.charge(geometry_size.checked_add(256).ok_or("E_LIMIT: mechanical surface binding verification work")?,c)?;
         let segment=&segments[index];let proof=&certified[index]["continuousVerification"];

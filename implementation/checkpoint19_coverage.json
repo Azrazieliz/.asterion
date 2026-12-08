@@ -21396,7 +21396,8 @@
       "native/src/owned_skin_cap_measurements.rs",
       "native/src/owned_surface_cap_fit.rs",
       "native/src/owned_character_bare_partial.rs",
-      "native/src/owned_codec_view_camera_path.rs"
+      "native/src/owned_codec_view_camera_path.rs",
+      "native/src/owned_mechanics_initial_impact.rs"
     ],
     "remaining_source": [
       "K01: non-exact, incomplete planar overlay and multiway partial overlap, occluded semantic topology, and material/extraction inference not justified by the measured source views",

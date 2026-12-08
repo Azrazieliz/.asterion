@@ -185,7 +185,11 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     b.charge(1,c)?;let rows=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual mechanical coordinate state")?;let n=rows.len();
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
-    let previous=vector(&inputs["state"]["coordinates"],n,b)?;let old_velocity=vector(&inputs["state"]["velocity"],n,b)?;
+    let previous=vector(&inputs["state"]["coordinates"],n,b)?;let original_velocity=vector(&inputs["state"]["velocity"],n,b)?;
+    let (old_velocity,initial_impact)=if let Some((after,witness))=super::initial_impact::apply(inputs,program,&previous,&original_velocity,b,c)?{
+        let released=bytes(original_velocity.capacity(),8)?;drop(original_velocity);b.release(released);
+        (after,witness)
+    }else{(original_velocity,Value::Null)};
     let units=inputs["coordinateUnits"].as_array().filter(|v|v.len()==n&&v.iter().all(|u|u.as_str().is_some_and(|s|!s.is_empty()))).ok_or("E_TYPE: actual generalized coordinate units")?;
     let dt=real(&inputs["dt"])?;let damping=real(&inputs["damping"])?;if dt<=0.||damping<0.||!(dt*dt).is_finite()||dt*dt==0.||!(damping*dt).is_finite(){return Err("E_TYPE: representable actual mechanical time/damping policy".into());}
     let damping_factor=libm::exp(-damping*dt);let start_time=inputs.get("time").map(real).transpose()?;let time=start_time.map(|t|t+dt);if time.is_some_and(|t|!t.is_finite()){return Err("E_CLOCK: mechanical end time overflow".into());}
@@ -299,7 +303,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
             "trace":force_trace.iter().map(|(iteration,force,state)|json!({"iteration":iteration,"maximumScaledForceResidual":force,"maximumScaledStateChange":state})).collect::<Vec<_>>(),"time":time,"residualScale":force_scale,"integrationTruncationErrorBounded":false},
         "continuousVerification":continuous,
         "integration":{"method":"same-state-force-and-sparse-compliant-position-projection","dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
-            "observations":observations,
+            "observations":observations,"initialContactImpact":initial_impact,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
     if staged.is_some(){b.reserve(4096)?;Ok(json!({"state":"completed","frontier":null,"solution":result}))}else{Ok(result)}
 }

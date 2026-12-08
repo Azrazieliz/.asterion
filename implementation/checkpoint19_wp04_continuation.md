@@ -2299,6 +2299,18 @@ continuation. No other branch is merged or changed.
   preserving UV set, transforms, wrapping and filters under admission.
   Unlit or missing-target maps cannot stand in for these effects.
 
+- E04 one-shot native frictionless impacts are now bound to the exact
+  initial clock and signed, independently recovered finite triangle
+  contact. The actual solver uses post-impact velocity from its bounded
+  restitution update after independent normal speed and momentum
+  observation. The rendered path rebinds that source witness, uses the
+  post-impact velocity from zero and never smears an initial jump over
+  the first segment. Positive-envelope contacts can independently prove
+  exact initial support and strictly separating finite geometry over
+  the following interval. Mid-clip, frictional and simultaneous
+  discontinuities remain open; the one-shot operation is not enrolled as
+  a repeating periodic solver step.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
