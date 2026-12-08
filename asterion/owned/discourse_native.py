@@ -21,10 +21,12 @@ def discourse_program(namespace,plan,operations):
     from .semantic_native import semantic_functions
     from .discourse_search_native import discourse_search_functions
     from .writing_language_native import writing_language_functions
+    from .writing_factual_context_native import factual_writing_functions
     functions={**uuid_functions(),**value_functions(),**narrative_functions(plan["discourse_limits"]),**revision_functions(namespace,entries,plan["revision_limits"])}
     functions.update(semantic_functions(namespace,entries,plan))
     functions.update(discourse_search_functions(namespace,entries,plan))
     functions.update(writing_language_functions(namespace,plan))
+    functions.update(factual_writing_functions(namespace,plan,operations))
     language_role=var("writing_language")
     locale=get(language_role,"/locale")
     language_profile=get(language_role,"/profile")
@@ -38,20 +40,23 @@ def discourse_program(namespace,plan,operations):
                 id=get(var("handle"),"/object"),pointer=get(var("inputs"),"/memoryPointer"))}),
         ],get(require({"op":"and","items":[get(var("selected"),"/complete"),compare("eq",length(get(var("selected"),"/records")),const(1))]},
             at(get(var("selected"),"/records"),const(0)),"actual-pinned-narrative-memory"),"/value")))))
-    functions["discourse.capture"]=function(["inputs","memory","source_document","perspective","language"],
+    functions["discourse.capture"]=function(["inputs","memory","source_document","perspective","language","facts"],
         record(instruction=get(var("inputs"),"/instruction"),nativeMemory=var("memory"),
             sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),
             protected=get(var("inputs"),"/protectedAssertions",[]),protectedSpans=get(var("inputs"),"/protectedSpans",[]),
             revisionSelection=get(var("inputs"),"/revisionEditSpans",[]),
-            documentContext=get(var("inputs"),"/documentContext",None),narrativePerspective=var("perspective"),writingLanguage=var("language")))
+            documentContext=get(var("inputs"),"/documentContext",None),narrativePerspective=var("perspective"),writingLanguage=var("language"),
+            factualContext=var("facts")))
     inputs={"op":"input","path":""}
+    factual_context=call("writing.factual-context",get(inputs,"/factualSources",None))
     if plan.get("plans_only"):
         body=bind([
             ("source_document",call("revision.source",inputs)),
             ("memory",call("discourse.memory",inputs)),
             ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
             ("writing_language",call("writing.locale",get(inputs,"/writingLocale",None))),
-            ("captured",call("discourse.capture",inputs,var("memory"),var("source_document"),var("perspective"),language_trace)),
+            ("facts",factual_context),
+            ("captured",call("discourse.capture",inputs,var("memory"),var("source_document"),var("perspective"),language_trace,var("facts"))),
             ("frontier",call("discourse.frontier",var("memory"),var("captured"),get(inputs,"/protectedAssertions",[]),const(True))),
             ("options",call("writing.distinct-plan-options",get(var("frontier"),"/options"))),
         ],record(
@@ -70,7 +75,8 @@ def discourse_program(namespace,plan,operations):
             ("memory",call("discourse.memory",inputs)),
             ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
             ("writing_language",call("writing.locale",get(inputs,"/writingLocale",None))),
-            ("scope",merge(var("memory"),record(narrativePerspective=var("perspective"),writingLanguage=language_trace))),
+            ("facts",factual_context),
+            ("scope",merge(var("memory"),record(narrativePerspective=var("perspective"),writingLanguage=language_trace,factualContext=var("facts")))),
             ("parse",call("semantic.parse",var("literal"),var("scope"),get(inputs,"/interpretationFocus",""),
                 get(inputs,"/permittedAmbiguities",[]))),
         ],record(
@@ -135,7 +141,8 @@ def discourse_program(namespace,plan,operations):
 
         ("memory",call("discourse.memory",inputs)),
         ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
-        ("captured",call("discourse.capture",inputs,var("memory"),var("source_document"),var("perspective"),language_trace)),
+        ("facts",factual_context),
+        ("captured",call("discourse.capture",inputs,var("memory"),var("source_document"),var("perspective"),language_trace,var("facts"))),
         ("planning",call("discourse.search",var("memory"),var("captured"),get(inputs,"/protectedAssertions",[]),
             get(inputs,"/seed"),get(inputs,"/deterministic",False),get(inputs,"/writingPlanChoice",None))),
         ("encoded",get(var("planning"),"/encoded")),
@@ -144,7 +151,7 @@ def discourse_program(namespace,plan,operations):
         ("causal",get(var("selected"),"/causal")),
         ("tokens",call("padded_tokens",get(var("selected"),"/tokens"),const(plan["plan_capacity"]))),
         ("condition",get(native_invocation(namespace,entries["plan_context"],record(tokens=var("tokens"),native=get(var("encoded"),"/context"),native_mask=get(var("encoded"),"/mask"))),"/result/outputs")),
-        ("semantic_memory",merge(get(var("causal"),"/memory"),record(narrativePerspective=var("perspective"),writingLanguage=language_trace))),
+        ("semantic_memory",merge(get(var("causal"),"/memory"),record(narrativePerspective=var("perspective"),writingLanguage=language_trace,factualContext=var("facts")))),
         ("revision",branch(compare("eq",var("source_document"),const(None)),const(None),call("revision.realize",get(var("source_document"),"/text"),var("semantic_memory"),var("plan"),
             get(inputs,"/protectedSpans",[]),var("revision_scope"),get(inputs,"/instruction"),get(inputs,"/seed"),get(inputs,"/deterministic",False)))),
         ("document",branch(compare("eq",var("revision"),const(None)),original_document,record(value=record(text=get(var("revision"),"/text")),tokens=get(var("revision"),"/tokens")))),
@@ -165,7 +172,7 @@ def discourse_program(namespace,plan,operations):
     ]
     retained=record(text=var("text"),plan=var("plan"),planTokens=get(var("selected"),"/tokens"),tokens=get(var("document"),"/tokens"),
         narrativeMemory=get(var("causal"),"/memory"),sourceMemory=var("memory"),causalTrace=var("causal"),semanticWitnesses=var("witnesses"),
-        narrativePerspective=var("perspective"),writingLanguage=language_trace,
+        narrativePerspective=var("perspective"),writingLanguage=language_trace,factualContext=var("facts"),
         revision=var("revision"),sourceDocument=var("source_document"),
         duplexSemantics=var("corrected"),grammarRealization=get(var("document"),"/grammar",None),semanticTree=get(var("document"),"/semanticTree",None),
         grammarSurfacePreserved=branch(grammar_mode,compare("eq",var("text"),get(var("document"),"/value/text")),const(None)),

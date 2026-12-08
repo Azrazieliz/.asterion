@@ -231,9 +231,9 @@ def document_functions(bounds):
                     compare("eq", get(witness, "/status"), const("supported")), compare("in", get(ref, "/id"), get(witness, "/support")),
                     branch(compare("eq", get(ref, "/table"), const("assertions")), compare("eq", get(witness, "/claim/kind"), const("state")),
                         compare("in", get(witness, "/claim/kind"), const(["event", "causal"])))))) ,const(0)))))))
-    f["document.recheck"] = function(["passage", "memory"], bind([
+    f["document.recheck"] = function(["passage", "memory","facts"], bind([
         ("perspective",call("perspective.scope",var("memory"),get(var("passage"),"/narrativePerspective",None))),
-        ("semantic_memory",merge(var("memory"),record(narrativePerspective=var("perspective"),
+        ("semantic_memory",merge(var("memory"),record(narrativePerspective=var("perspective"),factualContext=var("facts"),
             writingLanguage=get(var("passage"),"/writingLanguage",None)))),
         ("readings", map_(get(var("passage"), "/semantic/readings"), "reading", bind([
             ("checked", call("semantic.check", get(var("passage"), "/text"), get(var("reading"), "/reading"), var("semantic_memory"), get(var("passage"), "/permissions", []))),
@@ -265,16 +265,19 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
     from .document_structural_native import structural_functions
     functions.update(structural_functions(namespace,plan,entries))
 
-    def replace_inputs(value, replacement):
+    def replace_inputs(value, replacement, factual=None):
         if isinstance(value, list):
-            return [replace_inputs(child, replacement) for child in value]
+            return [replace_inputs(child, replacement, factual) for child in value]
         if not isinstance(value, dict) or value.get("op") == "const":
             return value
         if value.get("op") == "input":
             return get(replacement, value["path"]) if value.get("path") else replacement
-        return {key: replace_inputs(child, replacement) for key, child in value.items()}
+        if factual is not None and value.get("op")=="call" and value.get("name")=="writing.factual-context":
+            return factual
+        return {key: replace_inputs(child, replacement, factual) for key, child in value.items()}
 
-    functions["document.realize-passage"] = function(["passage_request"], replace_inputs(passage_body, var("passage_request")))
+    functions["document.realize-passage"] = function(["passage_request","captured_factual"], replace_inputs(
+        passage_body,var("passage_request"),var("captured_factual")))
     raw = {"op": "input", "path": ""}
     captured = get(raw, "/request")
     defaults = plan["request_defaults"]
@@ -287,6 +290,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("selection",require(compare("eq",length(get(var("request"),"/revisionEditSpans",[])),const(0)),const(True),
             "long-existing-text-selection-requires-its-retained-document-source")),
         ("writing_locale",call("writing.locale",get(var("request"),"/writingLocale",None))),
+        ("factual",call("writing.factual-context",get(var("request"),"/factualSources",None))),
         ("request", require(both(compare("eq", get(var("request"), "/originalText", None), const(None)),
             compare("eq", length(get(var("request"), "/nativeInputs/source", [])), const(0))), var("request"), "long-document-creation-has-no-unresolved-source-revision")),
         ("handle", get(var("request"), "/memoryHandle", None)),
@@ -298,7 +302,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("source", _hash("owned-long-document-source-memory/v1", var("memory"))),
         ("outline", branch(compare("eq", get(var("request"), "/documentPlan", None), const(None)), bind([
             ("decoded", get(native_invocation(namespace, entries["document_outline"], record(captured_context=record(instruction=get(var("request"), "/instruction"),writingLocale=get(var("writing_locale"),"/locale"),
-                nativeCatalog=call("document.catalog", var("memory")), protected=get(var("request"), "/protectedAssertions", [])))), "/result")),
+                nativeCatalog=call("document.catalog", var("memory")),factualContext=var("factual"),
+                protected=get(var("request"), "/protectedAssertions", [])))), "/result")),
         ], get(call("choose", var("decoded"), get(var("request"), "/seed"), get(var("request"), "/deterministic", False)), "/value")), get(var("request"), "/documentPlan"))),
         ("outline", call("document.validate-outline", var("outline"), var("memory"))),
         ("scope_ids",require(all_(keys(get(var("request"),"/narrativePerspectives",{})),"id",
@@ -306,7 +311,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
             "authored-perspective-scopes-bind-actual-document-units")),
         ("temporal", get(var("memory"), "/temporal", [])),
         ("temporal_valid", call("narrative.temporal", get(var("memory"), "/events"), var("temporal"))),
-    ], record(schema=const("asterion.document-state/1"), outline=var("outline"), sourceMemory=var("source"), memory=var("memory"),
+    ], record(schema=const("asterion.document-state/1"), outline=var("outline"), sourceMemory=var("source"), memory=var("memory"),factualContext=var("factual"),
         passages=const([]), text=const(""), cursor=const(0), pending=const([]), fulfilled=const([]), temporal=var("temporal"))))
 
     state = var("document_state")
@@ -333,7 +338,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
                     kind=get(var("outline_unit"), "/kind"), title=get(var("outline_unit"), "/title"))),
                 previous=map_(var("previous"), "passage", record(id=get(var("passage"), "/id"), text=get(var("passage"), "/text"))),
                 dependencySlice=get(var("cut"), "/references"), temporal=get(var("cut"), "/temporal"), sourceMemory=get(state, "/sourceMemory"))))),
-        ("generated", call("document.realize-passage", var("passage_request"))),
+        ("generated", call("document.realize-passage", var("passage_request"),get(state,"/factualContext",{}))),
         ("passage_text", get(var("generated"), "/text")),
         ("passage_bound", require(compare("le", _bytes(var("passage_text")), const(limits["maximum_passage_bytes"])), const(True), "actual-long-document-passage-byte-extent")),
         ("temporal", call("document.temporal", get(state, "/temporal"), get(var("generated"), "/plan/temporal", []))),
@@ -350,7 +355,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
                 impact=get(var("global"), "/impact"), temporal=get(var("global"), "/temporal"), sourceRevision=get(var("global"), "/sourceRevision"), candidateRevision=get(var("global"), "/candidateRevision")),
             references=get(var("cut"), "/references"),
             contextDigest=get(var("cut"), "/digest"), created=var("created"), seed=var("passage_seed"))),
-        ("passages", map_(concat(get(state, "/passages"), array(var("passage"))), "passage", call("document.recheck", var("passage"), get(var("global"), "/memory")))),
+        ("passages", map_(concat(get(state, "/passages"), array(var("passage"))), "passage", call("document.recheck",
+            var("passage"),get(var("global"),"/memory"),get(state,"/factualContext",{})))),
         ("passage", at(var("passages"), get(state, "/cursor"))),
         ("evidence", require(all_(get(unit, "/requiredEvidence"), "reference", call("document.supported", var("passage"), var("reference"))), const(True), "required-passage-claims-have-literal-independent-parser-support")),
         ("fulfilled", filter_(var("pending"), "obligation", all_(get(var("obligation"), "/requiredEvidence"), "reference",
@@ -372,6 +378,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
     prior = get(context, "/continuation")
     complete = compare("eq", get(var("next"), "/cursor"), length(get(var("next"), "/outline/units")))
     retained = record(text=get(var("next"), "/text"), narrativeMemory=get(var("next"), "/memory"), sourceMemory=get(var("next"), "/sourceMemory"),
+        factualContext=get(var("next"),"/factualContext",{}),
         documentPlan=get(var("next"), "/outline"), passages=get(var("next"), "/passages"), temporal=get(var("next"), "/temporal"), pendingObligations=get(var("next"), "/pending"),
         fulfilledObligations=get(var("next"), "/fulfilled"), complete=complete, coordinateSystem=const("unicode-scalar"),
         structuralRevision=branch(compare("eq",get(var("next"),"/mode",None),const("structural-revision")),

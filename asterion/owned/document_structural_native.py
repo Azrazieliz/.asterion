@@ -81,13 +81,14 @@ def structural_functions(namespace,plan,entries):
             "guard",merge(guard,record(guardId=var("index"))))),
         ("memory",get(source,"/narrativeMemory")),
         ("writing_locale",call("writing.locale",get(request,"/writingLocale",None))),
+        ("factual",call("writing.factual-context",get(request,"/factualSources",None))),
         ("outline",branch(var("scoped"),require(both(compare("gt",length(var("editable_passages")),const(0)),
             any_(compare("eq",get(request,"/documentPlan",None),const(None)),compare("eq",get(request,"/documentPlan"),get(source,"/documentPlan")))),
             get(source,"/documentPlan"),"selected-text-edit-cannot-change-document-structure-or-separator"),
             branch(compare("eq",get(request,"/documentPlan",None),const(None)),bind([
             ("decoded",get(native_invocation(namespace,entries["document_outline"],record(captured_context=record(instruction=get(request,"/instruction"),
                 writingLocale=get(var("writing_locale"),"/locale"),
-                nativeCatalog=call("document.catalog",var("memory")),sourceOutline=get(source,"/documentPlan"),
+                nativeCatalog=call("document.catalog",var("memory")),sourceOutline=get(source,"/documentPlan"),factualContext=var("factual"),
                 sourceUnits=map_(get(source,"/passages"),"passage",record(id=get(passage,"/id"),characters=length(get(passage,"/text")),references=get(passage,"/references"))),
                 protected=get(request,"/protectedAssertions",[]),revisionUnits=get(request,"/documentRevisionUnits",[]),
                 semantics=const("retain-existing-unit-identities; change-unit-instruction-for-local-revision; new-id-inserts; omitted-id-removes")))),"/result"))],
@@ -111,14 +112,14 @@ def structural_functions(namespace,plan,entries):
             merge(passage,record(originSpan=array(get(passage,"/start"),get(passage,"/end")),sourceGuards=call("structure.local-guards",source,passage,var("guards")),
                 editableSpans=call("structure.local-selection",source,passage,get(var("edit_scope"),"/selected")),revisionHistory=const([]))))),
     ],record(schema=const("asterion.document-state/1"),mode=const("structural-revision"),outline=var("outline"),sourceDocument=source,
-        sourceMemory=_hash("owned-long-document-source-memory/v1",var("memory")),memory=var("memory"),temporal=get(source,"/temporal"),
+        sourceMemory=_hash("owned-long-document-source-memory/v1",var("memory")),memory=var("memory"),temporal=get(source,"/temporal"),factualContext=var("factual"),
         passages=var("passages"),dirty=var("dirty"),guards=var("guards"),scoped=var("scoped"),editablePassages=var("editable_passages"),
         history=const([]),round=const(0),cursor=const(0),pending=const([]),fulfilled=const([]),text=const(""))))
 
     # Recheck literal semantic readings after every actual graph mutation.
     # This is deliberately separate from the writer and its scoring model.
-    f["structure.recheck"]=function(["passage","memory","unit"],bind([
-        ("attempt",{"op":"attempt","value":call("document.recheck",passage,var("memory"))})],
+    f["structure.recheck"]=function(["passage","memory","unit","facts"],bind([
+        ("attempt",{"op":"attempt","value":call("document.recheck",passage,var("memory"),var("facts"))})],
         branch(get(var("attempt"),"/accepted"),bind([("checked",get(var("attempt"),"/value"))],record(
             valid=all_(get(unit,"/requiredEvidence"),"reference",call("document.supported",var("checked"),var("reference"))),passage=var("checked"))),
             record(valid=const(False),passage=passage,counterexample=var("attempt")))))
@@ -153,7 +154,7 @@ def structural_functions(namespace,plan,entries):
                 previous=map_(var("previous"),"passage",record(id=get(passage,"/id"),text=get(passage,"/text"))),
                 navigation=map_(get(state,"/outline/units"),"unit",record(id=get(unit,"/id"),title=get(unit,"/title"),parent=get(unit,"/parent"))),
                 pending=get(state,"/outline/obligations"),dependencySlice=get(var("cut"),"/references"),temporal=get(var("cut"),"/temporal"))))),
-        ("generated",call("document.realize-passage",var("local_request"))),
+        ("generated",call("document.realize-passage",var("local_request"),get(state,"/factualContext",{}))),
         ("extent",require(compare("le",_bytes(get(var("generated"),"/text")),const(limits["maximum_passage_bytes"])),const(True),"actual-revised-passage-resource-extent")),
         ("temporal",call("document.temporal",get(state,"/temporal"),get(var("generated"),"/plan/temporal",[]))),
         ("global",call("narrative.apply",get(state,"/memory"),merge(get(var("generated"),"/plan"),record(temporal=var("temporal"))),get(request,"/protectedAssertions",[]))),
@@ -169,7 +170,7 @@ def structural_functions(namespace,plan,entries):
                 semanticRepairs=get(var("generated"),"/duplexSemantics/repairs"),sourceText=get(var("old"),"/text",None),targetText=get(var("generated"),"/text")))))),
         ("passages",concat(filter_(get(state,"/passages"),"passage",compare("ne",get(passage,"/id"),var("identity"))),array(var("replacement")))),
         ("checks",map_(var("passages"),"passage",call("structure.recheck",passage,get(var("global"),"/memory"),
-            at(get(state,"/outline/units"),call("document.position",get(state,"/outline/units"),get(passage,"/id")))))),
+            at(get(state,"/outline/units"),call("document.position",get(state,"/outline/units"),get(passage,"/id"))),get(state,"/factualContext",{})))),
         ("invalid",map_(filter_(var("checks"),"check",negate(get(var("check"),"/valid"))),"check",get(var("check"),"/passage/id"))),
         ("dependent",branch(compare("eq",get(var("old"),"/text",None),get(var("replacement"),"/text")),const([]),map_(filter_(get(state,"/outline/units"),"unit",
             compare("in",var("identity"),get(unit,"/dependsOn"))),"unit",get(unit,"/id")))),
@@ -224,7 +225,7 @@ def structural_functions(namespace,plan,entries):
         ("packed",call("structure.pack",state)),
         ("protected",call("structure.protected",state,var("packed"))),
         ("extent",require(compare("le",_bytes(get(var("packed"),"/text")),const(limits["maximum_document_bytes"])),const(True),"complete-revised-document-byte-profile")),
-        ("passages",map_(get(var("packed"),"/passages"),"passage",call("document.recheck",passage,get(state,"/memory")))),
+        ("passages",map_(get(var("packed"),"/passages"),"passage",call("document.recheck",passage,get(state,"/memory"),get(state,"/factualContext",{})))),
         ("required",require(all_(get(state,"/outline/units"),"unit",all_(get(unit,"/requiredEvidence"),"reference",call("document.supported",
             at(var("passages"),call("document.position",get(state,"/outline/units"),get(unit,"/id"))),var("reference")))),const(True),"all-target-document-evidence-obligations")),
         ("obligations",require(all_(get(state,"/outline/obligations"),"obligation",all_(get(var("obligation"),"/requiredEvidence"),"reference",compare("gt",length(filter_(var("passages"),"passage",both(

@@ -218,7 +218,7 @@ class ExecutableNativeConstructor:
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],revisionEditSpans=[],
                                 permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None,
-                                narrativePerspective=None,narrativePerspectives={},writingLocale=None,writingPlanChoice=None,
+                                narrativePerspective=None,narrativePerspectives={},writingLocale=None,writingPlanChoice=None,factualSources=None,
                                 documentSource=None,documentSourcePointer="/payload",documentRevisionUnits=[],documentAction="create",outputFormat="txt")
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
@@ -1047,6 +1047,7 @@ class ExecutableNativeConstructor:
                         plans.append({**plan,"operation":operation_id,"kind":"native-factual-reconciliation","mode":"deterministic",
                             "factual_reconciliation":reconciliation,"factual_operation":factual_operation,
                             "input_defaults":{"correspondences":[],"proofHandles":[]},"contract":reconciliation_contract})
+                        plan["factual_context_operation"]=operation_id
                 elif "factual_reconciliation" in profile:
                     raise OwnedFault("invalid_profile","Factual reconciliation requires the exact source observation profile")
                 native_entries["claim_tokens"]=prefix+"claim-tokens"
@@ -1064,18 +1065,18 @@ class ExecutableNativeConstructor:
                     maximumOutputBytes=document_text_bound*64+continuation["maximum_units"]*512+16384)
                 reading_operation="interpret/retained-reading/"+label
                 reading_defaults={key:defaults[key] for key in ("nativeInputs","originalText","nativeMemory","memoryHandle","memoryPointer",
-                    "narrativePerspective","permittedAmbiguities","writingLocale")}
+                    "narrativePerspective","permittedAmbiguities","writingLocale","factualSources")}
                 reading_defaults["interpretationFocus"]=""
                 reading_contract=contract(reading_operation,list(reading_defaults),
                     ["status","interpretation","perspective","writingLanguage","literalIdentity","literalSha256","source","nativeMemoryRevision","canonicalWrite","executedRequestedOperation"],
-                    nullable=("originalText","memoryHandle","narrativePerspective","interpretationFocus","writingLocale"))
+                    nullable=("originalText","memoryHandle","narrativePerspective","interpretationFocus","writingLocale","factualSources"))
                 reading_contract["outputs"]["interpretation"].update(semantic_id="asterion:linguistics/contextual-reading-alternatives",
                     native_type="asterion:grounded-duplex-interpretation")
                 plans.append({**plan,"operation":reading_operation,"mode":"deterministic","reading_only":True,
                     "input_defaults":reading_defaults,"contract":reading_contract})
                 options_operation="study/writing-plans/"+label
                 option_defaults={key:defaults[key] for key in ("nativeInputs","originalText","nativeMemory","memoryHandle","memoryPointer",
-                    "narrativePerspective","writingLocale","protectedAssertions","protectedSpans","revisionEditSpans","documentContext")}
+                    "narrativePerspective","writingLocale","protectedAssertions","protectedSpans","revisionEditSpans","documentContext","factualSources")}
                 option_defaults["instruction"]=""
                 options_contract=contract(options_operation,list(option_defaults),
                     ["state","alternatives","trace","literalProductionPerformed","canonicalWrite"],nullable=tuple(option_defaults))

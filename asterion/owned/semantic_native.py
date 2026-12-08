@@ -41,7 +41,9 @@ def semantic_functions(namespace, entries, plan):
     calibration = parser_calibration(plan["semantic_parser_calibration"])
     f = semantic_source_functions(calibration)
     from .semantic_ambiguity_native import ambiguity_functions
+    from .writing_factual_context_native import factual_claim_functions
     f.update(ambiguity_functions())
+    f.update(factual_claim_functions())
     label = const({"type": "string", "minLength": 1, "maxLength": limits["maximum_label_bytes"]})
     scalar = record(oneOf=array(label, const({"type": "number", "maxDigits": 20}), const({"type": "boolean"}), const({"type": "null"})))
     position = record(type=const("integer"), minimum=const(0), maximum=length(var("text")), maxDigits=const(20))
@@ -57,8 +59,18 @@ def semantic_functions(namespace, entries, plan):
         schema_object({"kind": const({"const": "causal"}), "cause": optional_enum(events), "effect": optional_enum(events), "polarity": polarity}))
     belief_claim = schema_object({"kind":const({"const":"belief"}),"observer":optional_enum(entities),
         "entity":optional_enum(entities),"property":label,"value":scalar,"time":time,"polarity":polarity})
-    claim = record(oneOf=branch(compare("eq",get(var("memory"),"/narrativePerspective",None),const(None)),
-        legacy_claims,concat(legacy_claims,array(belief_claim))))
+    source_claims=get(var("memory"),"/factualContext/assertions",{})
+    conditional_claims=get(var("memory"),"/factualContext/conclusions",{})
+    source_ref=var("source_ref")
+    decl=lambda table:at(table,source_ref)
+    source_schema=map_(keys(source_claims),"source_ref",schema_object({"kind":const({"const":"source-assertion"}),
+        "reference":record(const=source_ref),"predicate":record(const=get(decl(source_claims),"/predicate/property")),
+        "polarity":polarity,"subject":record(const=get(decl(source_claims),"/subject")),"object":record(const=get(decl(source_claims),"/object"))}))
+    conclusion_schema=map_(keys(conditional_claims),"source_ref",schema_object({"kind":const({"const":"conditional-source"}),
+        "reference":record(const=source_ref),"predicate":record(const=get(decl(conditional_claims),"/property")),
+        "subject":record(const=get(decl(conditional_claims),"/subject")),"object":record(const=get(decl(conditional_claims),"/object"))}))
+    claim = record(oneOf=concat(legacy_claims,branch(compare("eq",get(var("memory"),"/narrativePerspective",None),const(None)),
+        const([]),array(belief_claim)),source_schema,conclusion_schema))
     mention = schema_object({"span": span, "alternatives": bounded_array(optional_enum(entities), const(limits["maximum_references"])), "selected": optional_enum(entities)})
     clause = schema_object({"span": span, "commitment": const({"enum": ["asserted", "hypothetical", "questioned", "quoted", "nonpropositional"]}),
         "speaker": optional_enum(entities), "claims": bounded_array(claim, const(limits["maximum_claims"])), "mentions": bounded_array(mention, const(limits["maximum_references"]))})
@@ -107,14 +119,18 @@ def semantic_functions(namespace, entries, plan):
     ], record(status=branch(var("valid"), const("supported"), const("unearned-native-causal-link")),
         support=branch(var("valid"), array(get(var("claim"), "/cause"), get(var("claim"), "/effect")), const([])))), const({"status": "unearned-native-causal-link", "support": []})))
     f["semantic.claim"] = function(["claim", "clause", "memory"], bind([
-        ("checked", branch(compare("ne", get(var("clause"), "/commitment"), const("asserted")), const({"status": "nonasserted", "support": []}),
+        ("checked", branch(compare("eq",get(var("claim"),"/kind"),const("source-assertion")),
+            call("semantic.check-source-assertion",var("claim"),var("clause"),var("memory")),
+          branch(compare("eq",get(var("claim"),"/kind"),const("conditional-source")),
+            call("semantic.check-conditional-source",var("claim"),var("clause"),var("memory")),
+          branch(compare("ne", get(var("clause"), "/commitment"), const("asserted")), const({"status": "nonasserted", "support": []}),
             branch(compare("eq", get(var("claim"), "/kind"), const("state")), call("semantic.state", var("claim"), var("memory")),
                 branch(compare("eq", get(var("claim"), "/kind"), const("event")), call("semantic.event", var("claim"), var("memory")),
                     branch(compare("eq",get(var("claim"),"/kind"),const("belief")),
                         branch(call("perspective.can-report-belief",get(var("memory"),"/narrativePerspective",None),var("claim")),
                             call("perspective.belief-check",var("memory"),var("claim")),
                             const({"status":"unavailable-focalized-belief","support":[]})),
-                        call("semantic.causal", var("claim"), var("memory"))))))),
+                        call("semantic.causal", var("claim"), var("memory"))))))))),
     ], merge(var("checked"), record(span=get(var("clause"), "/span"), claim=var("claim"), canonicalAcceptance=const(False)))))
     f["semantic.clause"] = function(["state", "clause", "text", "memory", "permissions"], bind([
         ("span", get(var("clause"), "/span")),
@@ -126,7 +142,9 @@ def semantic_functions(namespace, entries, plan):
         ("errors", concat(var("mentions"), when(negate(call("semantic.blank", get(var("gap"), "/text"))), failure("unparsed-source-content", var("gap"))),
             when(both(compare("eq", get(var("clause"), "/commitment"), const("quoted")), negate(compare("in", get(var("clause"), "/speaker"), keys(get(var("memory"), "/entities"))))), failure("unavailable-quotation-speaker", var("span"))),
             when(both(compare("eq", get(var("clause"), "/commitment"), const("nonpropositional")), compare("gt", length(get(var("clause"), "/claims")), const(0))), failure("nonpropositional-claim-conflict", var("span"))),
-            map_(filter_(var("witnesses"), "witness", negate(compare("in", get(var("witness"), "/status"), const(["supported", "nonasserted", "supported-attributed-belief"])))), "witness", record(code=get(var("witness"), "/status"), span=var("span"), claim=get(var("witness"), "/claim"))))),
+            map_(filter_(var("witnesses"), "witness", negate(compare("in", get(var("witness"), "/status"),
+                const(["supported","nonasserted","supported-attributed-belief","supported-attributed-source","supported-conditional-source"])))),
+                "witness",record(code=get(var("witness"),"/status"),span=var("span"),claim=get(var("witness"),"/claim"))))),
     ], record(cursor=get(var("span"), "/end"), errors=concat(get(var("state"), "/errors"), var("errors")), witnesses=concat(get(var("state"), "/witnesses"), var("witnesses")))))
     f["semantic.check"] = function(["text", "reading", "memory", "permissions"], bind([
         ("state", {"op": "fold", "value": get(var("reading"), "/clauses"), "itemName": "clause", "initial": const({"cursor": 0, "errors": [], "witnesses": []}),

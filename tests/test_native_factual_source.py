@@ -14,6 +14,7 @@ from asterion.owned.factual_reconciliation_native import reconciliation_function
 from asterion.owned.factual_source_native import extraction_functions
 from asterion.owned.resolver_native import call, const, get
 from asterion.owned.semantic_native import semantic_source_functions
+from asterion.owned.writing_factual_context_native import factual_claim_functions
 
 
 class FactualSourceNative(unittest.TestCase):
@@ -36,7 +37,7 @@ class FactualSourceNative(unittest.TestCase):
         rules={"relationSemantics":{},"inferenceRules":[{"id":"contained-in-transitivity","leftProperty":"inside",
             "rightProperty":"inside","conclusionProperty":"inside","distinctEndpoints":True}],"maximumConclusions":4}
         functions={**semantic_source_functions({"length_normalized_log_probability_coefficients":[0.,1.]}),
-            **extraction_functions(profile,limits),**reconciliation_functions(rules)}
+            **extraction_functions(profile,limits),**reconciliation_functions(rules),**factual_claim_functions()}
         parameters={"op":"input","path":""}
         assembly.program("fixture.observe",Program(call("factual.verify",get(parameters,"/literal"),get(parameters,"/reading"),const("fr")),functions),
             ordinary_contract("fixture","literal-grounding",["literal","reading"],["mentions","relations","unresolved","locale"]))
@@ -46,6 +47,9 @@ class FactualSourceNative(unittest.TestCase):
         assembly.program("fixture.infer",Program({"op":"record","fields":{"result":call("factual.derive-grounded",
             get(parameters,"/claims"),get(parameters,"/comparisons"))}},functions),
             ordinary_contract("fixture","conditional-relation-inference",["claims","comparisons"],["result"]))
+        assembly.program("fixture.attribution",Program(call("semantic.check-source-assertion",
+            get(parameters,"/claim"),get(parameters,"/clause"),get(parameters,"/memory")),functions),
+            ordinary_contract("fixture","source-is-not-canon",["claim","clause","memory"],["status","support"]))
         packed=assembly.finish()
         self.path=self.root/"fixture.asterion"
         self.library.construct({"construct":True,"edit":True,"path":str(self.path),"namespace":self.namespace,"profile":"E07",
@@ -118,3 +122,19 @@ class FactualSourceNative(unittest.TestCase):
         self.assertFalse(established[0]["externalTruthAsserted"])
         self.assertEqual(self.invoke("fixture.infer",{"claims":[first,second],
             "comparisons":[{"kind":"potential-source-contradiction","left":first,"right":{**first,"anchor":{"sha256":"third"}}}]})["result"],[])
+
+    def test_writer_cannot_swap_the_subject_or_promote_an_attributed_source_to_world_fact(self):
+        subject={"kind":"pinned-correspondence","namespace":"fixture","id":"original-subject"}
+        object_={"kind":"exact-literal","value":"won"}
+        evidence={"subject":subject,"object":object_,"predicate":{"property":"winner"},
+            "assertion":{"polarity":"positive"},"anchor":{"sha256":"original","startScalar":0,"endScalar":8}}
+        claim={"kind":"source-assertion","reference":"named-source","subject":subject,"object":object_,
+            "predicate":"winner","polarity":"positive"}
+        args={"claim":claim,"clause":{"commitment":"asserted"},
+            "memory":{"factualContext":{"assertions":{"named-source":evidence}}}}
+        result=self.invoke("fixture.attribution",args)
+        self.assertEqual(result["status"],"supported-attributed-source")
+        self.assertEqual(result["support"],[])
+        self.assertFalse(result["worldFactEstablished"])
+        args["claim"]={**claim,"subject":{**subject,"id":"substituted-subject"}}
+        self.assertEqual(self.invoke("fixture.attribution",args)["status"],"changed-attributed-source-assertion")

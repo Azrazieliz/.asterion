@@ -15,7 +15,7 @@ def ambiguity_functions():
         compare("eq",get(var("permission"),"/start"),get(span,"/start")),
         compare("eq",get(var("permission"),"/end"),get(span,"/end")),
         compare("eq",{"op":"sort","value":get(var("permission"),"/entities")},choices)))
-    normalized_claim=merge(without(claim,const(["reference"])),
+    normalized_claim=merge(branch(compare("in",get(claim,"/kind"),const(["source-assertion","conditional-source"])),claim,without(claim,const(["reference"]))),
         branch(compare("in",const("participants"),keys(claim)),record(participants={"op":"sort","value":get(claim,"/participants")}),const({})),
         branch(compare("in",const("time"),keys(claim)),record(time=rational(get(claim,"/time"))),const({})))
     literal_meanings=fold(get(reading,"/clauses"),"clause",const([]),concat(var("acc"),
