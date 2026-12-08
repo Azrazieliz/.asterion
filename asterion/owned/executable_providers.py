@@ -269,13 +269,14 @@ class ExecutableNativeConstructor:
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_high_resolution","Global overview, absolute-position detail and seam fidelity require actual owned multiscale acquisition evidence")
                         native_entries["tile_retain"]=codec(prefix+"retained-native-image-tile","asterion-image-tile",layout="native-image-tile",maximumTilePixels=math.prod(extent))
+                        native_entries["edit_tile_retain"]=codec(prefix+"retained-exact-source-and-correction-tile","asterion-image-tile",layout="native-image-tile",sampleFormat="exact-source-and-candidate-rgba16",maximumTilePixels=math.prod(extent))
                         native_entries["tiles_export"]=codec(prefix+"complete-stream-image","png",layout="image-tiles",maximumTilePixels=math.prod(extent),**high)
                         native_entries["hires_source_decode"]=codec(prefix+"source-image-overview","image",kernel="media.decode",
                             conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=high["maximumPixels"])
                         image_task="produce/high-resolution-task/"+label
-                        image_defaults={**defaults,"width":extent[1],"height":extent[0]}
+                        image_defaults={**defaults,"width":extent[1],"height":extent[0],"nativeEdit":None}
                         image_request=contract(image_task+"/request",["instruction","seed","revision",*image_defaults],
-                            ["artifacts","objects","outputs","construction","state"],nullable=defaults)
+                            ["artifacts","objects","outputs","construction","state"],nullable=(*defaults,"nativeEdit"))
                         plans.append({**plan,"operation":image_task,"kind":"native-tiled-image-task","high_resolution":high,"codec_factor":factor,"acquisition":provenance,
                             "maximum_source_bytes":profile["maximum_source_bytes"],"source_conditioning_channels":spec.input_channels,
                             "mode":"creative","continuation_protocol":"asterion.continuation/1","request_contract":image_request,"request_defaults":image_defaults,"input_defaults":{},
@@ -289,7 +290,11 @@ class ExecutableNativeConstructor:
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]}],
-                            "inputDefaults":image_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":image_defaults,"nativeStateRetained":True,
+                             "contextualOperations":{"nativeEdit":{"input":"nativeEdit","schema":"asterion.image-region-correction/1",
+                                 "coordinateFrame":"EXIF-oriented-original-pixels","regions":"half-open rectangles [x,y,width,height]",
+                                 "protected":"half-open rectangles [x,y,width,height]","featherPixels":"nonnegative integer, inward only",
+                                 "sourceRole":"source","requiresOriginalExtent":True,"promptRequired":False}}},role="executable.production")
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema
                         from .illustration_continuation_native import continuation_policy
