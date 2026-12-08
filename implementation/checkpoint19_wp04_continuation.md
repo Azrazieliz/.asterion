@@ -1563,6 +1563,15 @@ continuation. No other branch is merged or changed.
   repeat is not a continuous semantic or kinematic claim. Future source
   fixtures were not executed.
 
+- Long E04 spatial production now can reopen an actual nonlinear
+  force solve between coupled iterations inside one mechanical
+  substep. The stage authenticates the unchanged full step/policy
+  and restores the exact binary64 iterate and actual residual history.
+  No frame or time cursor advances until an actual final solution and
+  independent substep checks are ready. Each XPBD projection within
+  an outer iteration and final verification is still atomic.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

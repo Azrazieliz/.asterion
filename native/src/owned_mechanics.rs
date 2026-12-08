@@ -46,6 +46,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     let baseline=budget.live_bytes;
     let result=(||->Result<Value>{match program["operation"].as_str(){
         Some("constrained-step")=>integration::step(program,inputs,budget,cancel),
+        Some("constrained-step-stage")=>integration::stage(program,inputs,budget,cancel),
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),

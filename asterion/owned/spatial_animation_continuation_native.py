@@ -174,6 +174,16 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     ],T(V("completed"),Merge(state,R(frontier=C(None),solved=V("solution"),
         failed=T(G(V("solution"),"/converged"),C(None),R(state=C("unclosed-periodic-spatial-shooting"),result=V("solution"))))),
         Merge(state,R(frontier=G(V("trial"),"/frontier"))))))
+    coupled_staging="mechanical_step_stage" in entries
+    current_inputs=Merge(V("definition"),R(state=G(state,"/current")))
+    ordinary=invoke("mechanical_step",current_inputs)
+    actual_step=invoke("mechanical_step_stage",Merge(current_inputs,R(frontier=G(state,"/forceFrontier",C(None))))) if coupled_staging else ordinary
+    completed=Q("eq",G(V("nativeStep"),"/state"),C("completed")) if coupled_staging else C(True)
+    computed=G(V("nativeStep"),"/solution") if coupled_staging else V("nativeStep")
+    finalize_fields=dict(frames=Concat(G(state,"/frames"),List(V("computed"))),
+        definitions=Concat(G(state,"/definitions"),List(Merge(V("definition"),R(collisionGeometry=C(None))))),clock=G(V("step"),"/time"),
+        current=G(V("computed"),"/state"),failed=T(G(V("computed"),"/converged"),C(None),R(index=V("index"),result=V("computed"))))
+    if coupled_staging:finalize_fields["forceFrontier"]=C(None)
     define("advance-solve",["state"],L([
         ("index",Len(G(state,"/frames"))),
         ("motion",G(state,"/planned/motion")),
@@ -181,10 +191,11 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("definition",Call("motion.step-definition",V("motion"),V("step"),G(state,"/clock"),
             G(state,"/setup/observations"),G(state,"/planned/receiverState"))),
         ("receiptsReady",Call("motion.controls-ready",V("definition"))),
-        ("computed",T(V("receiptsReady"),invoke("mechanical_step",Merge(V("definition"),R(state=G(state,"/current")))),C(None)))],
-        T(V("receiptsReady"),Merge(state,R(frames=Concat(G(state,"/frames"),List(V("computed"))),
-            definitions=Concat(G(state,"/definitions"),List(Merge(V("definition"),R(collisionGeometry=C(None))))),clock=G(V("step"),"/time"),
-            current=G(V("computed"),"/state"),failed=T(G(V("computed"),"/converged"),C(None),R(index=V("index"),result=V("computed"))))),
+        ("nativeStep",T(V("receiptsReady"),actual_step,C(None)))],
+        T(V("receiptsReady"),T(completed,L([("computed",computed)],Merge(state,R(**finalize_fields))),
+            Merge(state,R(forceFrontier=Require(Both(Q("eq",G(V("nativeStep"),"/state"),C("yielded")),
+                Q("eq",G(V("nativeStep"),"/frontier/schema"),C("asterion.native-force-solve-frontier/1"))),
+                G(V("nativeStep"),"/frontier"),"authenticated-intermediate-actual-coupled-force-step")))),
             Merge(state,R(failed=R(index=V("index"),state=C("selected-native-Motion-field-unresolved"),
                 controlReceipts=G(V("definition"),"/controlReceipts")))))))
     define("prepared-spatial",["state","captured","solved"],L([

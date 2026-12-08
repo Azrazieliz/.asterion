@@ -726,6 +726,20 @@ class ExecutableNativeConstructor:
                                 "operation":"periodic-cycle-stage","warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries["mechanical_cycle_stage"],["initial","stateScale","fixed","steps","frontier"],
                                     ["state","frontier","solution"],nullable=["frontier","solution"])})
+                            force_grant=spatial["mechanics"].get("forceSolve",{}).get("maximumForceIterationsPerStage")
+                            if force_grant is not None:
+                                if type(force_grant) is not int or force_grant<=0:
+                                    raise OwnedFault("invalid_resource_profile", "Long spatial force stages need a positive owned iteration grant")
+                                native_entries["mechanical_step_stage"]=prefix+"journal-coupled-force-iteration"
+                                step_inputs=["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
+                                    "inverseMass","massMatrix","stateScale","forceScale","forceUnits","constraints","controlReceipts",
+                                    "trajectory","collisionGeometry","clock","frontier"]
+                                codecs.append({"operation":native_entries["mechanical_step_stage"],"program":{
+                                    **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                    "operation":"constrained-step-stage","warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                    "contract":contract(native_entries["mechanical_step_stage"],step_inputs,
+                                        ["state","frontier","solution"],nullable=["forceExpressions","potentialExpression","inverseMass",
+                                            "massMatrix","forceUnits","frontier","solution"])})
                             native_entries["spatial_frame_png"]=codec(prefix+"journal-spatial-frame","png",layout="RGBA8")
                             native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
                                 maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],

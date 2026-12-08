@@ -5,7 +5,7 @@ use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 use crate::operative::contracts::Rational;
 
-fn exact_float(value:&Value)->Result<f64>{
+pub(super) fn exact_float(value:&Value)->Result<f64>{
     let bits=value.as_str().filter(|v|v.len()==16&&v.bytes().all(|v|v.is_ascii_hexdigit()&&!v.is_ascii_uppercase()))
         .ok_or("E_TYPE: actual exact periodic binary64 checkpoint value")?;
     let value=f64::from_bits(u64::from_str_radix(bits,16)?);
