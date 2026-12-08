@@ -54,7 +54,22 @@ impl NativeSession{
             body["taxonomy"]["namespace"]!=configuration["taxonomy"]["namespace"]||body["taxonomy"]["revision"]!=configuration["taxonomy"]["revision"]{
             return Err("E_PERMISSION: original source grant must bind the exact approved roster queue".into());
         }
-        let source=body["originalSources"].get(root).cloned();
+        let source=if let Some(renewal)=configuration.get("researchConstructionRenewal").filter(|v|!v.is_null()){
+            let renewed=verify(renewal,self.source.namespace(),"native-research-construction-renewal",&self.trust,b)?;
+            let digest=operative::digest("native-research-construction-queue",&body)?;
+            if renewed["protocol"]!="asterion.research-construction-renewal/1"||renewed["queueDigest"]!=digest||
+                renewed["ownerAuthorized"]!=true||["submission","producer","revision","run","taxonomy","identities"].iter().any(|k|renewed[*k]!=body[*k]){
+                return Err("E_PERMISSION: renewed source grants must bind exactly the immutable owner-approved queue".into());
+            }
+            renewed["originalSources"].get(root).cloned()
+        }else{body["originalSources"].get(root).cloned()};
+        if let Some(source)=source.as_ref(){
+            let binding=body["sourceBindings"].get(root).ok_or("E_AUTHORITY: original source has no frozen selection binding")?;
+            if binding.is_null()||["sha256","bytes","mime","modality","groups","researchReceipt"].iter().any(|k|binding[*k]!=source[*k])||
+                ["namespace","revision","object"].iter().any(|k|binding[*k]!=source["resource"][*k]){
+                return Err("E_INTEGRITY: renewed source differs from exact reviewed original".into());
+            }
+        }
         if source.as_ref().is_some_and(|s|s["kind"]!="original-media"||s["sha256"]!=root){return Err("E_INTEGRITY: research source root does not match the retained original".into());}
         Ok(source)
     }
