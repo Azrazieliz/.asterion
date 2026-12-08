@@ -572,10 +572,29 @@ def voice_program(namespace, plan, operations):
         ("encoded_output", get(native_invocation(namespace, entries["export"], record(media=get(var("realized"), "/signal"))), "/result")),
         ("encoded_flac", get(native_invocation(namespace, entries["export_flac"], record(media=get(var("realized"), "/signal"))), "/result")),
     ])
+    pitch_observation = const({"state":"unavailable-no-calibrated-native-pitch-instrument"})
+    if "pitch_observation" in entries:
+        typed = var("typed_performance")
+        observed = bind([
+            ("observed_wav", get(native_invocation(namespace, entries["source_decode"],
+                record(bytes=get(var("encoded_output"), "/bytes"),track=const(None))), "/result")),
+            ("exact_export", require(and_(compare("eq",get(var("observed_wav"),"/sampleRate"),get(typed,"/sampleRate")),
+                compare("eq",get(var("observed_wav"),"/audio/shape/2"),get(typed,"/sampleCount")),
+                compare("eq",get(var("observed_wav"),"/sourceSha256"),get(var("encoded_output"),"/sha256"))),
+                const(True),"independent-voice-observation-requires-the-actual-export-and-complete-sample-clock")),
+            ("pitch_measurement", get(native_invocation(namespace, entries["pitch_observation"], record(
+                audio=get(var("observed_wav"),"/audio"),sampleRate=get(var("observed_wav"),"/sampleRate"),pitch=get(typed,"/pitch"),
+                voicing=get(typed,"/voicing"),units=get(typed,"/units"))), "/result/measurement")),
+        ], merge(var("pitch_measurement"),record(decodedWaveformSha256=get(var("observed_wav"),"/sourceSha256"),
+            evidenceScope=const("independently-observed-WAV-not-owner-or-identity-acceptance"))))
+        pitch_observation = branch(or_(const(plan.get("measure_all_vocal_pitch",False)),controlled_request),observed,
+            const({"state":"calibrated-instrument-available-not-requested"}))
+    values.append(("pitchVerification",pitch_observation))
     retained = record(transcript=var("text"), pronunciation=var("pronunciation"), deliveryMode=var("deliveryMode"), score=var("score"), timeline=var("timeline"),
         performance=var("typed_performance"), acousticPerformance=var("performance"), realization=var("realized"), source=var("source"),
-        seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
+        pitchVerification=var("pitchVerification"),seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     body = bind(values, native_result("E06", namespace, plan, payload=record(sampleRate=const(plan["sample_rate"]), samples=get(var("timeline"), "/samples"),
-        transcript=var("text"), pronunciation=var("pronunciation"), score=var("score"), performance=var("typed_performance"), identity=var("identity_binding")),
+        transcript=var("text"), pronunciation=var("pronunciation"), score=var("score"), performance=var("typed_performance"), identity=var("identity_binding"),
+        pitchVerification=var("pitchVerification")),
         construction=retained, encoded=var("encoded_output"), format_="wav", medium="media:audio", alternate_exports=(("flac", var("encoded_flac")),)))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}

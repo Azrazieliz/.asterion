@@ -699,6 +699,19 @@ class ExecutableNativeConstructor:
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
+                    if "voice_pitch_verification" in profile:
+                        verification=deepcopy(profile["voice_pitch_verification"])
+                        calibration=verification.get("calibration",{})
+                        if calibration.get("independent") is not True or not calibration.get("revision") or not calibration.get("evidence") or not set(calibration["evidence"])<=actual.keys():
+                            raise OwnedFault("unavailable_pitch_calibration","Voice pitch observation needs an independent pinned calibration in actual admitted evidence")
+                        plan["measure_all_vocal_pitch"]=verification.pop("measureAllPerformances",False)
+                        if type(plan["measure_all_vocal_pitch"]) is not bool:
+                            raise OwnedFault("invalid_profile","Voice pitch observation mode must be an explicit boolean")
+                        name=prefix+"observe-vocal-pitch"
+                        codecs.append({"operation":name,"program":{**verification,"schema":"asterion.signal/1","numericPolicy":"strict-reference-v1",
+                            "operation":"measure-vocal-pitch"},"kernel":"signal.program","max_input_bytes":maximum_input,
+                            "contract":contract(name,["sampleRate","audio","pitch","voicing","units"],["measurement"])})
+                        native_entries["pitch_observation"]=name
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema

@@ -575,9 +575,13 @@ mod future_vocal_passivity{
     }
 }
 
+#[path="owned_vocal_pitch.rs"]
+mod vocal_pitch;
+
 pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.signal/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: owned numerical signal program".into());}
     let operation=program["operation"].as_str().ok_or("E_TYPE: actual signal operator")?;
+    if operation=="measure-vocal-pitch"{return vocal_pitch::measure(program,inputs,budget,cancel);}
     if operation=="graph-block"{return causal_graph::execute(program,inputs,budget,cancel);}
     if operation=="master-blocks"{return blocks::master(program,inputs,budget,cancel);}
     let rate=size(&inputs["sampleRate"])?;if rate==0{return Err("E_TYPE: positive native signal sample rate".into());}
