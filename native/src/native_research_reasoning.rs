@@ -302,7 +302,8 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         }
     }
     let series_matches=catalog.get("series").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
-    let placement=json!({"names":names,"canonicalMatches":series_matches,"relations":related.into_values().collect::<Vec<_>>(),
+    let related_matches=catalog.get("relatedSeries").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
+    let placement=json!({"names":names,"canonicalMatches":series_matches,"relatedCanonicalMatches":related_matches,"relations":related.into_values().collect::<Vec<_>>(),
         "state":"proposed-not-canonical","requiresOwnerResolution":true});
     let result=json!({"schema":"asterion.native-research-plan/1","placement":placement,"candidates":candidates,"goals":goals,"next":next,
         "sourceAssertions":series.into_values().collect::<Vec<_>>(),"unresolved":unresolved,
