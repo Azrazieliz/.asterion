@@ -11,6 +11,8 @@ use sha2::{Digest as HashDigest,Sha256};
 mod streamed;
 #[path="owned_training_paged.rs"]
 mod paged;
+#[path="owned_training_paged_objective.rs"]
+mod paged_objective;
 
 /// A host capability bound to one private acquisition checkpoint directory.
 /// Implementations must meter actual streaming I/O, verify complete immutable

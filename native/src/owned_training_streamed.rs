@@ -3,7 +3,7 @@
 //! deterministic layout recomputation verified against the original bytes.
 //! The existing host grant, content digests and evidence authority remain in force.
 use super::*;
-use super::paged;
+use super::{paged,paged_objective};
 type Rows=serde_json::Map<String,Value>;
 type Records=BTreeMap<String,Value>;
 type Parse<'a>=dyn Fn(&Value,&Value)->Result<Tensor>+'a;
@@ -250,18 +250,36 @@ impl<'a> Parameters<'a>{
             let mut loss=0.0;
             for spec in stage["objectives"].as_array().ok_or("E_MODEL: stage objectives")?{
                 let edge=graph["outputs"][field(spec,"output")?].as_str().ok_or("E_MODEL: objective output edge")?;
-                let (v,record)=b.with_live_scope(|b|{
+                let shape=self.edge_shape(edge,&values,locals)?;
+                let target=sample["fields"].pointer(field(spec,"target")?).ok_or("E_EVIDENCE: actual objective target absent")?;
+                let conversion=if spec["kind"]=="cross_entropy"&&!matches!(target["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
+                let mask=spec["validity"].as_str().map(|p|sample["fields"].pointer(p).ok_or("E_EVIDENCE: validity evidence absent")).transpose()?;
+                let use_paged=bytes(extent(&shape)?,48)?.checked_add(2<<20).is_none_or(|v|v>b.max_bytes.saturating_sub(b.live_bytes)/2);
+                let (v,record)=if use_paged{
+                    self.prepare_paged(&[edge],&mut values,locals,catalog,source,b,c)?;
+                    b.with_live_scope(|b|{
+                        let prediction=self.paged_record(edge,&values,locals)?;
+                        let target_shape=integers(&target["shape"])?;
+                        let target_record=b.with_live_scope(|b|evidence_record(self.store,target,&conversion,&target_shape,parse,b,c))?;
+                        b.reserve(meta(&target_record,b)?)?;
+                        let validity=if let Some(mask)=mask{
+                            let mask_shape=integers(&mask["shape"])?;
+                            let v=b.with_live_scope(|b|evidence_record(self.store,mask,&Value::Null,&mask_shape,parse,b,c))?;
+                            b.reserve(meta(&v,b)?)?;Some(v)
+                        }else{None};
+                        let result=paged_objective::run(self.store,prediction,&target_record,validity.as_ref(),gradients.get(edge),spec,b,c)?;
+                        b.acceleration.record_paged(field(spec,"kind")?,"objective");Ok(result)
+                    })?
+                }else{b.with_live_scope(|b|{
                     let prediction=self.value(edge,&values,locals,catalog,source,b,c)?;
-                    let target=sample["fields"].pointer(field(spec,"target")?).ok_or("E_EVIDENCE: actual objective target absent")?;
                     b.reserve(bytes(prediction.values.len(),8)?.checked_add(4096).ok_or("E_LIMIT: targets and validity residency")?)?;
-                    let conversion=if spec["kind"]=="cross_entropy"&&!matches!(target["dtype"].as_str(),None|Some("float32"|"f32"|"<f4"|"f32le")){json!({"conversion":{"to":"f32","from":["int8","int16","int32","int64","uint8","uint16","uint32","uint64"],"rounding":"exact","purpose":"lossless-integer-index"}})}else{Value::Null};
                     let target=parse(target,&conversion)?;
-                    let validity=spec["validity"].as_str().map(|p|sample["fields"].pointer(p).ok_or("E_EVIDENCE: validity evidence absent").and_then(|v|parse(v,&Value::Null).map_err(|_|"E_TYPE: actual validity tensor"))).transpose()?;
+                    let validity=mask.map(|v|parse(v,&Value::Null)).transpose()?;
                     let(v,mut g)=objective(&prediction,&target,validity.as_ref(),spec,b,c)?;
                     if let Some(prior)=gradients.get(edge){let mut old=load64(self.store,prior,b,c)?;if old.len()!=g.len(){return Err("E_INTEGRITY: objective adjoint shape".into());}
                         for(a,z)in old.iter_mut().zip(g){*a+=z;}g=old;}
                     Ok((v,self.store.save_f64(&g,&prediction.shape,b,c)?))
-                })?;
+                })?};
                 loss+=v;put(&mut gradients,edge.to_owned(),record,b)?;
             }
             if !loss.is_finite(){return Err("E_NUMERIC: combined acquisition loss".into());}
