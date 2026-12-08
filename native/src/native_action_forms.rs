@@ -959,12 +959,41 @@ impl NativeSession{
             return Err("E_TYPE: retained audio take has no compatible operative construction".into());
         }
         self.retained_output_right(id,native,"local")?;self.check_output_retention(&native["consumption"],"local",cancel)?;
-        let samples=native["performance"]["sampleCount"].as_u64().or_else(||native["samples"].as_u64())
-            .filter(|n|*n>0).ok_or("E_TYPE: actual retained audio sample extent")?;
+        // Isolated exported stem rows do not carry the full mix sample
+        // count. Resolve the exact pre-master signal and its compatibility
+        // scope from the retained native Sound construction instead.
+        let (samples,compatibility)=if role=="mixSource"{
+            let body=&source["payload"];
+            let stems=body["stems"].as_array().ok_or("E_TYPE: actual retained pre-master stems")?;
+            let mut matching=None;
+            for stem in stems{b.charge(1,0)?;if stem["id"]==native["sourceRole"]{
+                if matching.replace(stem).is_some(){return Err("E_INTEGRITY: duplicate actual retained stem role".into());}
+            }}
+            let stem=matching.ok_or("E_INCOMPLETE: actual retained stem construction")?;
+            let shape=stem["signal"]["shape"].as_array().filter(|shape|shape.len()==3&&shape[0]==1&&shape[1].as_u64().is_some_and(|v|v>0)).ok_or("E_TYPE: actual pre-master sample shape")?;
+            let samples=shape[2].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual retained stem sample extent")?;
+            let mut events=Vec::new();
+            for event in body["score"]["events"].as_array().ok_or("E_TYPE: actual retained source events")?{
+                b.charge(1,0)?;if event["source"]==native["sourceRole"]{events.push(event);}
+            }
+            // These are the owning splice mechanism's compatibility
+            // conditions, not claims about its independent result witness.
+            let scope=json!({"sections":body["score"]["sections"],"source":stem["source"],"effects":stem["effects"],
+                "sourceBinding":stem["nativeSource"]["sourceBinding"],"physicalConstruction":stem["nativeSource"]["physicalConstruction"],
+                "events":events,"channels":shape[1]});
+            (samples,operative::digest("retained-sound-region-compatibility",&scope)?)
+        }else{
+            let samples=native["performance"]["sampleCount"].as_u64().or_else(||native["samples"].as_u64())
+                .filter(|n|*n>0).ok_or("E_TYPE: actual retained audio sample extent")?;
+            let identity=&native["identity"];
+            let scope=if identity.is_null(){json!({"namespace":self.source.namespace(),"revision":self.source.revision()})}
+                else{json!({"namespace":identity["namespace"],"revision":identity["revision"],"operation":identity["operation"]})};
+            (samples,operative::digest("retained-vocal-region-identity",&scope)?)
+        };
         let rate=native["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual retained audio sample rate")?;
         let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
         let value=json!({"handle":handle,"construction":construction,"sourceRole":native["sourceRole"],"samples":samples,"rate":rate,
-            "identity":native["identity"],"title":native["title"],"resource":native["resource"],"mime":native["mime"]});
+            "compatibility":compatibility,"title":native["title"],"resource":native["resource"],"mime":native["mime"]});
         b.output(&value)?;Ok(value)
     }
 
@@ -978,7 +1007,7 @@ impl NativeSession{
                 if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_CANCELLED"){return Err(error);}
                 continue;
             }};
-            if alternate["samples"]!=base["samples"]||alternate["identity"]!=base["identity"]{continue;}
+            if alternate["samples"]!=base["samples"]||alternate["compatibility"]!=base["compatibility"]{continue;}
             if choices.len()>=64{return Err("E_RESOURCE_EXHAUSTED: exact retained audio candidate choices".into());}
             let label=alternate["title"].as_str().filter(|title|!title.is_empty()).unwrap_or("Retained alternate take");
             let short=id.chars().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<String>();
