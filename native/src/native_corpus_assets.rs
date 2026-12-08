@@ -350,6 +350,59 @@ impl NativeSession{
         }Ok((Value::Object(assets),Value::Object(graphs)))
     }
 
+    /// Materialize bytes returned by an actually invoked pure specialist before
+    /// its transient production context disappears. Reuse the acquisition
+    /// candidate-span store; never depend on an invented persistent handle.
+    pub(in crate::native_session) fn stage_specialist_artifact(&self,work:&Work,artifact:&Value,maximum:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
+        let mime=operative::field(artifact,"mime")?;
+        let octets=artifact["bytes"].get("nativeBytes").unwrap_or(&artifact["bytes"]).as_array().ok_or("E_TYPE: actual specialist artifact bytes")?;
+        let size=u64::try_from(octets.len())?;
+        if size==0||size>maximum{return Err("E_RESOURCE_EXHAUSTED: granted specialist artifact extent".into());}
+        let span_limit=(b.limits.memory_bytes/64).min(1<<20);
+        if span_limit==0||size.div_ceil(span_limit)>65536{return Err("E_RESOURCE_EXHAUSTED: bounded specialist artifact spans".into());}
+        let _buffer=self.reserve_external(span_limit.checked_mul(3).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: specialist artifact workspace")?)?;
+        let mut complete=Sha256::new();let mut refs=Vec::new();let mut spans=BTreeMap::new();
+        for row in octets.chunks(usize::try_from(span_limit)?){
+            b.check()?;if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: specialist artifact transfer".into());}
+            let extent=u64::try_from(row.len())?;b.charge(extent.checked_mul(4).ok_or("E_LIMIT: specialist octet verification")?,0)?;
+            let mut bytes=Vec::new();bytes.try_reserve_exact(row.len())?;
+            for octet in row{bytes.push(u8::try_from(octet.as_u64().ok_or("E_TYPE: actual specialist octet")?)?);}
+            complete.update(&bytes);let sha=format!("{:x}",Sha256::digest(&bytes));let pin=Digest::chunk(ChunkKind::NATIVE,&bytes).to_string();
+            let reference=json!({"sha256":sha,"nativeDigest":pin,"bytes":extent});
+            let path=work.root.join(format!("candidate-span-{pin}"));
+            if path.exists(){if actual_span(&path,&reference,b)?!=bytes{return Err("E_INTEGRITY: retained specialist artifact span changed".into());}}
+            else{work.admit_growth(extent.checked_mul(2).ok_or("E_LIMIT: specialist artifact storage")?,b)?;input_store::retain_output(b,extent)?;operative::durable::create_immutable(&path,&bytes)?;}
+            refs.push(json!({"chunk":pin,"kind":ChunkKind::NATIVE.0,"bytes":extent}));
+            spans.insert(pin,json!({"kind":ChunkKind::NATIVE.0,"acquisitionCandidateSpan":reference}));
+        }
+        let sha=format!("{:x}",complete.finalize());
+        if artifact.get("sha256").is_some_and(|v|v!=&sha)||artifact.get("size").is_some_and(|v|v!=size){return Err("E_INTEGRITY: actual specialist artifact digest or extent differs".into());}
+        Ok((json!({"mime":mime,"size":size,"bytes":size,"sha256":sha,"chunks":refs}),json!(spans.into_values().collect::<Vec<_>>())))
+    }
+
+    /// Reopen the exact bytes from the authenticated work checkpoint rather
+    /// than silently replaying an expired transient specialist output.
+    pub(in crate::native_session) fn verify_specialist_artifact(&self,work:&Work,descriptor:&Value,spans:&Value,b:&mut Budget<'_>)->Result<()>{
+        let chunks=descriptor["chunks"].as_array().filter(|v|!v.is_empty()&&v.len()<=65536).ok_or("E_INTEGRITY: actual specialist chunks")?;
+        let mut index=BTreeMap::new();
+        for span in spans.as_array().ok_or("E_INTEGRITY: retained specialist spans")?{
+            b.charge(1,0)?;let reference=&span["acquisitionCandidateSpan"];let pin=operative::field(reference,"nativeDigest")?;
+            if span["kind"]!=ChunkKind::NATIVE.0||index.insert(pin,reference).is_some(){return Err("E_INTEGRITY: duplicate or invalid retained specialist span".into());}
+        }
+        let mut complete=Sha256::new();let mut size=0u64;
+        for chunk in chunks{
+            b.branch()?;let pin=operative::field(chunk,"chunk")?;Digest::from_str(pin)?;
+            let reference=index.get(pin).ok_or("E_INTEGRITY: missing retained specialist span")?;
+            let extent=chunk["bytes"].as_u64().ok_or("E_TYPE: specialist chunk extent")?;
+            if chunk["kind"]!=ChunkKind::NATIVE.0||reference["bytes"]!=extent{return Err("E_INTEGRITY: retained specialist chunk extent".into());}
+            let _buffer=self.reserve_external(extent.checked_mul(2).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: specialist verification workspace")?)?;
+            let bytes=actual_span(&work.root.join(format!("candidate-span-{pin}")),reference,b)?;
+            b.charge(extent,0)?;complete.update(&bytes);size=size.checked_add(extent).ok_or("E_LIMIT: complete specialist artifact extent")?;
+        }
+        if descriptor["size"]!=size||descriptor["bytes"]!=size||descriptor["sha256"]!=format!("{:x}",complete.finalize()){return Err("E_INTEGRITY: retained specialist resource no longer matches actual production".into());}
+        Ok(())
+    }
+
     pub(in crate::native_session) fn copy_corpus_assets(&self,work:&Work,native:&mut Value,admitted:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
         let mut chunks=Vec::new();let mut copied=BTreeSet::new();let transfers=native["assetTransfers"].as_array().ok_or("E_TYPE: actual full-file asset transfers")?;
         for asset in transfers{
