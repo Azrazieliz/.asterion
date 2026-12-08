@@ -1,0 +1,295 @@
+//! E03 semantic-cut retriangulation without changing the continuous surface.
+//! The edit exchanges an interior diagonal; exact predicates reject a fold,
+//! concavity, seam crossing, appearance interpolation change or altered rig.
+use super::{id,rows,vertex,Budget,Result};
+use crate::native_geometry::{orientation_2d,orientation_3d};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+fn exact_ids(entries:&Value,n:usize)->Result<[usize;2]>{
+    let edge=entries.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual diagonal endpoints")?;
+    let ids=[vertex(&edge[0],n)?,vertex(&edge[1],n)?];
+    if ids[0]==ids[1]{return Err("E_TYPE: actual diagonal has two different endpoints".into());}
+    Ok(ids)
+}
+fn face(value:&Value,n:usize)->Result<[usize;3]>{
+    let row=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual local triangle")?;
+    Ok([vertex(&row[0],n)?,vertex(&row[1],n)?,vertex(&row[2],n)?])
+}
+fn finite(row:&Value,column:usize)->Result<f64>{
+    row.get(column).and_then(Value::as_f64).filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: complete finite native vertex projection".into())
+}
+fn triangle_fields(part:&Value,quad:[usize;4],plane:[[f64;2];4],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let fields=|values:&Value,width:usize,b:&mut Budget|->Result<()>{
+        if values.is_null(){return Ok(());}
+        let values=values.as_array().filter(|v|v.len()==part["vertices"].as_array().map_or(0,Vec::len))
+            .ok_or("E_TYPE: complete retained attribute domain before retriangulation")?;
+        for channel in 0..width{
+            let lifted=[[plane[0][0],plane[0][1],finite(&values[quad[0]],channel)?],
+                [plane[1][0],plane[1][1],finite(&values[quad[1]],channel)?],
+                [plane[2][0],plane[2][1],finite(&values[quad[2]],channel)?],
+                [plane[3][0],plane[3][1],finite(&values[quad[3]],channel)?]];
+            if orientation_3d(lifted,b,c)?!=Ordering::Equal{
+                return Err("E_SCOPE: the new diagonal would change actual surface attribute interpolation".into());
+            }
+        }
+        Ok(())
+    };
+    fields(&part["uv"],2,b)?;fields(&part["normals"],3,b)?;fields(&part["tangents"],4,b)?;
+    if part["texcoords"].is_object()&&part["uvSets"].is_object()&&part["texcoords"]!=part["uvSets"]{
+        return Err("E_CONFLICT: explicit topology patch has disagreeing native UV aliases".into());
+    }
+    for (name,width) in [("texcoords",2),("uvSets",2),("colors",4)]{
+        if !part[name].is_null(){
+            let sets=part[name].as_object().ok_or("E_TYPE: named native surface attribute sets")?;
+            for value in sets.values(){fields(value,width,b)?;}
+        }
+    }
+    if part["morphTargets"].as_array().is_some_and(|v|!v.is_empty())||
+       part["morph_targets"].as_array().is_some_and(|v|!v.is_empty()){
+        return Err("E_CAPABILITY: exact owned morph equivalence for a diagonal replacement is unsupported".into());
+    }
+    let skin=rows(part,"weights")?;let joint=rows(part,"joint_indices")?;
+    if !skin.is_empty()||!joint.is_empty(){
+        if quad.iter().any(|&i|skin.get(i).is_none()||joint.get(i).is_none()||skin[i]!=skin[quad[0]]||joint[i]!=joint[quad[0]]){
+            return Err("E_SCOPE: nonuniform skinned patch needs independent posed equivalence before retriangulation".into());
+        }
+    }
+    Ok(())
+}
+fn points(part:&Value,quad:[usize;4])->Result<[[f64;3];4]>{
+    let vertices=rows(part,"vertices")?;
+    let mut result=[[0.;3];4];
+    for (i,&id) in quad.iter().enumerate(){for axis in 0..3{result[i][axis]=finite(&vertices[id],axis)?;}}
+    Ok(result)
+}
+fn chart(part:&Value,face_a:usize,face_z:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,usize)>{
+    let mut found=None;
+    for (i,row) in rows(part,"uvCharts")?.iter().enumerate(){
+        b.charge(8,c)?;
+        let start=usize::try_from(row["firstFace"].as_u64().ok_or("E_TYPE: exact original UV chart offset")?)?;
+        let count=usize::try_from(row["faceCount"].as_u64().ok_or("E_TYPE: actual UV chart extent")?)?;
+        let end=start.checked_add(count).ok_or("E_LIMIT: original UV chart extent")?;
+        if (start..end).contains(&face_a)&&(start..end).contains(&face_z){
+            if found.replace((i,start)).is_some()||rows(row,"sourceFaces")?.len()!=count{
+                return Err("E_INTEGRITY: ambiguous native atlas incidence".into());
+            }
+        }
+    }
+    found.ok_or_else(||"E_SCOPE: cannot replace a diagonal that crosses an actual UV chart cut".into())
+}
+fn lineage(first:&Value,second:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut sources=BTreeSet::<u64>::new();
+    for row in [first,second]{
+        if let Some(array)=row.as_array(){
+            for value in array{b.charge(1,c)?;b.reserve(64)?;
+                sources.insert(value.as_u64().ok_or("E_TYPE: exact prior native source-face identities")?);}
+        }else{sources.insert(row.as_u64().ok_or("E_TYPE: exact prior native source-face identity")?);}
+    }
+    if sources.is_empty(){return Err("E_INTEGRITY: changed triangles must preserve their actual source-face lineage".into());}
+    Ok(json!(sources))
+}
+fn protect_feature_edge(part:&Value,name:&str,a:usize,z:usize,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let mut matched=None;
+    for row in rows(requirements,"components")?{
+        b.charge(1,c)?;
+        if row["component"]==name&&matched.replace(row).is_some(){
+            return Err("E_INTEGRITY: ambiguous pinned component feature protection".into());
+        }
+    }
+    let protected=rows(matched.ok_or("E_SCOPE: signed prior surface feature protection is required")?,"featureEdges")?;
+    let weights=rows(part,"sourceVertexWeights")?;
+    let extent=weights.len();
+    let from=|vertex:usize,b:&mut Budget|->Result<BTreeSet<u64>>{
+        let row=weights.get(vertex).and_then(Value::as_array).filter(|v|!v.is_empty()).ok_or("E_SCOPE: signed prior vertex feature ancestry unavailable")?;
+        let mut origins=BTreeSet::new();
+        for entry in row{
+            b.charge(8,c)?;b.reserve(64)?;
+            let entry=entry.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual source feature vertex weight")?;
+            let id=entry[0].as_u64().ok_or("E_TYPE: original feature ancestry")?;
+            let weight=entry[1].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_TYPE: nonnegative actual source feature weight")?;
+            if weight>0.{origins.insert(id);}
+        }
+        if origins.is_empty(){return Err("E_SCOPE: one selected endpoint has no actual feature ancestry".into());}
+        Ok(origins)
+    };
+    if extent!=rows(part,"vertices")?.len(){return Err("E_SCOPE: actual retained feature ancestry is incomplete".into());}
+    let first=from(a,b)?;let second=from(z,b)?;
+    for edge in protected{
+        b.charge(16,c)?;
+        let ids=rows(edge,"vertices")?;
+        if ids.len()!=2{return Err("E_TYPE: protected source feature incidence".into());}
+        let [u,v]=[ids[0].as_u64().ok_or("E_TYPE: original feature endpoint")?,ids[1].as_u64().ok_or("E_TYPE: original feature endpoint")?];
+        if first.contains(&u)&&second.contains(&v)||first.contains(&v)&&second.contains(&u){
+            return Err("E_SCOPE: selected diagonal carries a protected original native feature".into());
+        }
+    }
+    Ok(())
+}
+pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut selected=BTreeMap::new();
+    for row in rows(scope,"regions")?{
+        let mut labels=BTreeSet::new();
+        for entry in rows(row,"faceLabels")?{
+            b.charge(1,c)?;
+            if !labels.insert(entry.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: exact selected face role")?){
+                return Err("E_SCOPE: duplicate selected diagonal face role".into());
+            }
+        }
+        if labels.is_empty()||selected.insert(id(row,"component")?,labels).is_some(){
+            return Err("E_SCOPE: unique explicit semantic face roles are required for retriangulation".into());
+        }
+    }
+    let edits=rows(scope,"edgeFlips")?;
+    if edits.is_empty()||selected.is_empty(){return Err("E_SCOPE: no actual native diagonals selected".into());}
+    let mut usage=BTreeSet::new();let mut result=source.clone();let mut receipts=Vec::new();
+    let parts=rows(source,"components")?;
+    for edit in edits{
+        b.charge(u64::try_from(parts.len())?,c)?;
+        let name=id(edit,"component")?;
+        let labels=selected.get(name).ok_or("E_SCOPE: diagonal not in an authorized component")?;
+        let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==name);
+        let (part_index,_)=matching.next().ok_or("E_SCOPE: actual diagonal component unavailable")?;
+        if matching.next().is_some(){return Err("E_INTEGRITY: actual diagonal component is ambiguous".into());}
+        let part=&mut result["components"][part_index];
+        let count=rows(part,"vertices")?.len();let [start,end]=exact_ids(&edit["edge"],count)?;
+        protect_feature_edge(part,name,start,end,requirements,b,c)?;
+        let topology=rows(part,"topologyVertices")?;
+        if topology.len()!=count{return Err("E_INTEGRITY: complete native topology identity".into());}
+        let original=[topology[start].as_u64().ok_or("E_TYPE: topological vertex ID")?,topology[end].as_u64().ok_or("E_TYPE: topological vertex ID")?];
+        let faces=rows(part,"triangles")?;
+        let face_labels=rows(part,"faceLabels")?;
+        let all_lineage=rows(part,"sourceFaces")?;
+        if faces.len()!=face_labels.len()||faces.len()!=all_lineage.len()||faces.len()!=rows(part,"topologyFaces")?.len(){
+            return Err("E_INTEGRITY: complete original face and provenance incidence".into());
+        }
+        let mut forward=None;let mut reverse=None;
+        for (i,stored) in faces.iter().enumerate(){
+            b.charge(24,c)?;
+            let corners=face(stored,count)?;
+            let found=original.map(|id|corners.iter().any(|&j|topology[j].as_u64()==Some(id)));
+            if !found.into_iter().all(|v|v){continue;}
+            if !corners.contains(&start)||!corners.contains(&end){
+                return Err("E_SCOPE: cannot replace a diagonal shared through different seam vertices".into());
+            }
+            let at=corners.iter().position(|v|*v==start).ok_or("E_INVARIANT: actual selected diagonal")?;
+            let entry=if corners[(at+1)%3]==end{&mut forward}else{&mut reverse};
+            if entry.replace((i,*corners.iter().find(|&&id|id!=start&&id!=end).ok_or("E_TYPE: nondegenerate original triangle")?)).is_some(){
+                return Err("E_TOPOLOGY: diagonal does not have exactly two opposed incident faces".into());
+            }
+        }
+        let (f,one)=forward.ok_or("E_SCOPE: diagonal must be an interior native edge")?;
+        let (g,two)=reverse.ok_or("E_SCOPE: diagonal must be an interior native edge")?;
+        let role=face_labels[f].as_str().ok_or("E_TYPE: actual original face label")?;
+        if !labels.contains(role)||face_labels[g]!=role{
+            return Err("E_SCOPE: selected diagonal crosses a protected semantic boundary".into());
+        }
+        if !part["faceMaterials"].is_null(){
+            let materials=part["faceMaterials"].as_array().filter(|v|v.len()==faces.len()).ok_or("E_INTEGRITY: native face material incidence")?;
+            if !materials[f].is_u64()||materials[f]!=materials[g]{
+                return Err("E_SCOPE: selected diagonal crosses a protected material boundary".into());
+            }
+        }
+        let role=role.to_owned();
+        let (chart_index,chart_start)=chart(part,f,g,b,c)?;
+        let distinct=[start,end,one,two].map(|i|topology[i].as_u64().ok_or("E_TYPE: exact topological vertex ID")).into_iter()
+            .collect::<std::result::Result<BTreeSet<_>,_>>()?;
+        if distinct.len()!=4{return Err("E_TOPOLOGY: native quadrilateral has four independent topological vertices".into());}
+        let opposite=[topology[one].as_u64(),topology[two].as_u64()];
+        for stored in faces{
+            b.charge(16,c)?;
+            let corners=face(stored,count)?;
+            if opposite.into_iter().all(|id|corners.iter().any(|&j|topology[j].as_u64()==id)){
+                return Err("E_TOPOLOGY: replacement diagonal already exists in actual native topology".into());
+            }
+        }
+        // The original boundary in positive winding is a -> two -> b -> one.
+        let quad=[start,two,end,one];let geometry=points(part,quad)?;
+        if orientation_3d(geometry,b,c)?!=Ordering::Equal{
+            return Err("E_GEOMETRY: independent diagonal changes a nonplanar native surface".into());
+        }
+        let mut planar=None;
+        for omitted in 0..3{
+            let projected=geometry.map(|p|[p[(omitted+1)%3],p[(omitted+2)%3]]);
+            let sign=orientation_2d([projected[0],projected[1],projected[2]],b,c)?;
+            if sign!=Ordering::Equal{
+                for i in 1..4{
+                    let triplet=[projected[i],projected[(i+1)%4],projected[(i+2)%4]];
+                    if orientation_2d(triplet,b,c)?!=sign{
+                        return Err("E_GEOMETRY: replacement diagonal needs a strictly convex native quadrilateral".into());
+                    }
+                }
+                planar=Some(projected);break;
+            }
+        }
+        let planar=planar.ok_or("E_GEOMETRY: actual quadrilateral is degenerate")?;
+        triangle_fields(part,quad,planar,b,c)?;
+        let a=[one,start,two];let z=[two,end,one];
+        let ta=a.map(|j|topology[j].clone());let tz=z.map(|j|topology[j].clone());
+        let parents=lineage(&all_lineage[f],&all_lineage[g],b,c)?;
+        let chart_parents=lineage(&part["uvCharts"][chart_index]["sourceFaces"][f-chart_start],
+            &part["uvCharts"][chart_index]["sourceFaces"][g-chart_start],b,c)?;
+        part["triangles"][f]=json!(a);part["triangles"][g]=json!(z);
+        part["topologyFaces"][f]=json!(ta);part["topologyFaces"][g]=json!(tz);
+        part["sourceFaces"][f]=parents.clone();part["sourceFaces"][g]=parents.clone();
+        part["uvCharts"][chart_index]["sourceFaces"][f-chart_start]=chart_parents.clone();
+        part["uvCharts"][chart_index]["sourceFaces"][g-chart_start]=chart_parents;
+        b.reserve(1024)?;usage.insert((name,role));
+        receipts.push(json!({"component":name,"operation":"replace-exact-interior-diagonal",
+            "previous":[start,end],"replacement":[one,two],"orientedFaceSlots":[f,g],"sourceFaces":parents,
+            "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral"}));
+    }
+    for (component,labels) in selected{
+        for label in labels{
+            b.charge(1,c)?;
+            b.charge(u64::try_from(usage.len())?,c)?;
+            if !usage.iter().any(|(i,j)|*i==component&&j.as_str()==label){
+                return Err("E_SCOPE: a declared semantic edit region was not actually retriangulated".into());
+            }
+        }
+    }
+    let updated=rows(&result,"components")?.iter().map(|component|json!({"id":component["id"],
+        "topologyVertices":component["topologyVertices"],"uvVertices":component["uvVertices"],
+        "sourceVertexWeights":component["sourceVertexWeights"],"sourceFaces":component["sourceFaces"],"charts":component["uvCharts"]})).collect::<Vec<_>>();
+    result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":updated});
+    Ok(json!({"asset":result,"changedVertices":0,"topologyChanges":receipts,"insertedVertices":0,
+        "untargetedState":"exactly-retained","authority":"pinned-prior-native-surface"}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_diagonal_replacement_preserves_native_patch_coordinates_and_source_lineage(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let source=json!({"components":[{
+            "id":"surface","vertices":[[0.,0.,0.],[1.,1.,0.],[0.,1.,0.],[1.,0.,0.],[3.,0.,0.],[4.,0.,0.],[3.,1.,0.]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
+            "uv":[[0.,0.],[1.,1.],[0.,1.],[1.,0.],[3.,0.],[4.,0.],[3.,1.]],
+            "weights":[],"joint_indices":[],"triangles":[[0,1,2],[1,0,3],[4,5,6]],
+            "topologyVertices":[10,11,12,13,14,15,16],"topologyFaces":[[10,11,12],[11,10,13],[14,15,16]],
+            "uvVertices":[0,1,2,3,4,5,6],"sourceVertexWeights":[[[0,1]],[[1,1]],[[2,1]],[[3,1]],[[4,1]],[[5,1]],[[6,1]]],
+            "uvCharts":[{"firstFace":0,"faceCount":2,"sourceFaces":[1,2]},{"firstFace":2,"faceCount":1,"sourceFaces":[3]}],
+            "sourceFaces":[[1],[2],[3]],"faceLabels":["panel","panel","other"],"faceMaterials":[1,1,3]
+        }],"extras":{}});
+        let scope=json!({"schema":"asterion.surface-correction/1","mode":"retriangulate",
+            "regions":[{"component":"surface","faceLabels":["panel"]}],"edgeFlips":[{"component":"surface","edge":[0,1]}]});
+        let requirements=json!({"components":[{"component":"surface","featureEdges":[]}]});
+        let protected=json!({"components":[{"component":"surface","featureEdges":[{"vertices":[1,0],"kind":"hard-edge"}]}]});
+        assert!(flip(&source,&scope,&protected,&mut b,&c).is_err());
+        let output=flip(&source,&scope,&requirements,&mut b,&c).unwrap();
+        let part=&output["asset"]["components"][0];
+        assert_eq!(part["triangles"],json!([[2,0,3],[3,1,2],[4,5,6]]));
+        assert_eq!(part["topologyFaces"],json!([[12,10,13],[13,11,12],[14,15,16]]));
+        assert_eq!(part["sourceFaces"],json!([[1,2],[1,2],[3]]));
+        for key in ["vertices","uv","normals","faceLabels","faceMaterials","sourceVertexWeights"]{
+            assert_eq!(part[key],source["components"][0][key]);
+        }
+        let mut bad=source;
+        bad["components"][0]["uv"][3][0]=json!(0.875);
+        assert!(flip(&bad,&scope,&requirements,&mut b,&c).is_err());
+        bad["components"][0]["uv"][3][0]=json!(1.);
+        bad["components"][0]["faceMaterials"][0]=json!(2);
+        assert!(flip(&bad,&scope,&requirements,&mut b,&c).is_err());
+    }
+}

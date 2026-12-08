@@ -3,6 +3,7 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_surface_topology_edit.rs"]mod topology_edit;
 
 fn rows<'a>(v:&'a Value,k:&str)->Result<&'a[Value]>{
     Ok(v[k].as_array().ok_or("E_TYPE: actual scoped surface array")?)
@@ -345,6 +346,10 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if scope["mode"]=="material"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: localized material revision does not import a geometry proposal".into());}
         return material_edits(source,scope,b,c);
+    }
+    if scope["mode"]=="retriangulate"{
+        if !request["proposal"].is_null(){return Err("E_SCOPE: local diagonal replacement cannot import replacement geometry".into());}
+        return topology_edit::flip(source,scope,&request["surfaceRequirements"],b,c);
     }
     if scope["mode"]=="refine"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local subdivision cannot import replacement geometry".into());}

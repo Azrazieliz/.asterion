@@ -706,6 +706,16 @@ continuation. No other branch is merged or changed.
   `native/src/owned_character_semantic_regions.rs`. Autonomous raw-pixel
   semantics, hidden regions, and canonical adoption remain distinct.
 
+- E03 now performs actual scoped interior-edge replacement, not just
+  refinement. A typed diagonal request changes two oriented native faces
+  only after exact coplanarity/convexity, signed feature ancestry, common UV
+  chart and material, and affine equality of retained per-vertex fields.
+  Protected features, cuts, changed interpolation and unsupported morph or
+  nonuniform skin patches refuse. New face lineage retains both source faces;
+  native and GLB structural checks remain on the existing path. See
+  `native/src/owned_surface_topology_edit.rs`. General nonplanar remeshing
+  and independent posed equivalence remain open. Source fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
