@@ -725,6 +725,84 @@ fn shape_matches(a:&Value,b:&Value,path:&str,laws:&BTreeMap<String,Value>,budget
 /// Actual source rows, already retrieved under the Creator's evidence grant.
 /// Recompute signed record digests; a decoder cannot invent samples or relax
 /// the exact operation contract, measured types, tolerances or split.
+// An observed controlled contrast is different from substituting a feature
+// in the discovered model. Only exact source-declared pairs with measured
+// outcomes and an unchanged remainder of the complete contract input enter
+// this witness. It remains source-scoped, not proof of an unrestricted causal
+// graph or an independent release evaluation.
+fn controlled_input_paths(baseline:&Value,intervention:&Value,paths:&[Value],ins:&[Field<'_>],budget:&mut Budget<'_>)->Result<Vec<String>>{
+    if paths.is_empty()||paths.len()>MAX_FIELDS{return Err("E_EVIDENCE: bounded controlled intervention paths".into());}
+    let mut patched=baseline.clone();let mut changed=BTreeSet::<String>::new();
+    for p in paths{
+        budget.branch()?;
+        let path=p.as_str().ok_or("E_EVIDENCE: controlled input path")?;
+        let field=ins.iter().find(|f|f.path==path).ok_or("E_EVIDENCE: intervention outside measured input fields")?;
+        if changed.iter().any(|old|old==path||path.starts_with(&format!("{old}/"))||old.starts_with(&format!("{path}/"))){
+            return Err("E_EVIDENCE: overlapping controlled intervention paths".into());
+        }
+        let a=typed(baseline,field)?;let z=typed(intervention,field)?;
+        if a==z{return Err("E_EVIDENCE: declared intervention did not change measured input".into());}
+        *patched.pointer_mut(path).ok_or("E_PATH: controlled intervention binding")?=z.clone();
+        changed.insert(path.into());
+    }
+    if &patched!=intervention{return Err("E_EVIDENCE: uncontrolled input difference outside declared intervention".into());}
+    Ok(changed.into_iter().collect())
+}
+fn controlled_contrasts(declarations:&[(&str,&Value)],sample_works:&BTreeMap<&str,&str>,samples:&[Sample<'_>],
+    ins:&[Field<'_>],outs:&[Field<'_>],program:&Value,replay_limit:u64,budget:&mut Budget<'_>)->Result<Vec<Value>>{
+    let mut witnesses=Vec::new();let mut seen=BTreeSet::new();
+    for (root,d) in declarations{
+        budget.branch()?;
+        let id=operative::field(d,"id")?;let baseline=operative::field(d,"baseline")?;let intervention=operative::field(d,"intervention")?;
+        let work=operative::field(d,"sourceWork")?;let measurement_receipt=operative::field(d,"measurementReceipt")?;
+        if id.is_empty()||work.is_empty()||measurement_receipt.is_empty()||baseline==intervention||!seen.insert((*root,id)){
+            return Err("E_EVIDENCE: unique source-scoped measured intervention".into());
+        }
+        let a=samples.iter().find(|s|s.id==baseline&&s.root==*root).ok_or("E_EVIDENCE: exact intervention baseline observation")?;
+        let z=samples.iter().find(|s|s.id==intervention&&s.root==*root).ok_or("E_EVIDENCE: exact intervention outcome observation")?;
+        if a.selection!=z.selection||sample_works.get(a.id).copied()!=Some(work)||sample_works.get(z.id).copied()!=Some(work){
+            return Err("E_EVIDENCE: controlled pair crosses a work or fit/selection partition".into());
+        }
+        let paths=d["changedInputs"].as_array().ok_or("E_EVIDENCE: measured controlled input roles")?;
+        let changed=controlled_input_paths(a.input,z.input,paths,ins,budget)?;
+        let replay=|sample:&Sample<'_>,budget:&mut Budget<'_>|budget.with_memory_cap(replay_limit,|b|
+            super::execute(program,sample.input,b,&mut |_,_,_,_|Err("E_EFFECT: induced program cannot call a host".into())));
+        let prediction_a=replay(a,budget)?;let prediction_z=replay(z,budget)?;
+        let mut outcomes=Vec::new();let mut supports=true;
+        for out in outs{
+            budget.branch()?;
+            let measured_a=typed(a.output,out)?;let measured_z=typed(z.output,out)?;
+            let predicted_a=typed(&prediction_a,out)?;let predicted_z=typed(&prediction_z,out)?;
+            let compatible=measured_match(out,measured_a,predicted_a,1.0,budget)?&&measured_match(out,measured_z,predicted_z,1.0,budget)?;
+            supports&=compatible;
+            if out.kind=="number"{
+                let observed_delta=numeric(measured_z)?-numeric(measured_a)?;
+                let predicted_delta=numeric(predicted_z)?-numeric(predicted_a)?;
+                if !observed_delta.is_finite()||!predicted_delta.is_finite(){return Err("E_NUMERIC: non-finite observed controlled effect".into());}
+                let delta_error=(observed_delta-predicted_delta).abs();
+                let within=delta_error.is_finite()&&delta_error<=2.0*out.tolerance;
+                supports&=within;
+                outcomes.push(json!({"path":out.path,"unit":out.unit,"observedDelta":observed_delta,
+                    "predictedDelta":predicted_delta,"maximumContrastError":2.0*out.tolerance,
+                    "contrastError":delta_error,"supported":compatible&&within}));
+            }else{
+                let observed_changed=!measured_match(out,measured_a,measured_z,2.0,budget)?;
+                let predicted_changed=!measured_match(out,predicted_a,predicted_z,2.0,budget)?;
+                outcomes.push(json!({"path":out.path,"observedChangedBeyondTolerance":observed_changed,
+                    "predictedChangedBeyondTolerance":predicted_changed,"supported":compatible,
+                    "observedBaseline":operative::digest("mechanism-observed-contrast",measured_a)?,
+                    "observedIntervention":operative::digest("mechanism-observed-contrast",measured_z)?,
+                    "predictedBaseline":operative::digest("mechanism-predicted-contrast",predicted_a)?,
+                    "predictedIntervention":operative::digest("mechanism-predicted-contrast",predicted_z)?}));
+            }
+        }
+        witnesses.push(json!({"id":id,"root":root,"sourceWork":work,"measurementReceipt":measurement_receipt,
+            "partition":if a.selection{"selection"}else{"fit"},"baseline":baseline,"intervention":intervention,
+            "changedInputs":changed,"allOtherInputsExactlyMatched":true,"outcomes":outcomes,"supported":supports,
+            "status":"source-attested-observed-controlled-contrast","causalIdentification":false,"independentReleaseVerification":false}));
+    }
+    Ok(witnesses)
+}
 pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,budget:&mut Budget<'_>)->Result<Value>{
     if contract["effects"]!=json!([])||contract["owner_revision"]!="self"||contract["numeric_policy"]!="strict-reference-v1"{
         return Err("E_PERMISSION: mechanism induction requires a pure self-owned native contract".into());
@@ -732,6 +810,7 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     let typed_contract:Contract=serde_json::from_value(contract.clone())?;
     let sources=evidence.as_array().filter(|s|s.len()<=MAX_SAMPLES).ok_or("E_LIMIT: induction evidence frontier")?;
     let mut samples=Vec::new();let mut declaration:Option<(&Value,&Value)>=None;
+    let mut sample_works=BTreeMap::new();let mut controlled_declarations=Vec::new();
     let mut ids=BTreeSet::new();let mut inputs_seen=BTreeMap::new();let mut group_split=BTreeMap::new();let mut roots=BTreeSet::new();
     // Bound the simultaneously live source copies, expression beam, prediction
     // vectors and retained witnesses before allocating. The enclosing Machine
@@ -774,7 +853,15 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
             let output=row.get("output").filter(|v|v.is_object()).ok_or("E_TYPE: observed mechanism output")?;
             let key=operative::digest("mechanism-observed-input",input)?;
             if inputs_seen.insert(key,selection).is_some(){return Err("E_EVIDENCE: duplicated mechanism input is not independent evidence".into());}
+            sample_works.insert(name,work);
             samples.push(Sample{input,output,selection,id:name,root});
+        }
+        if let Some(declared)=package.get("controlledInterventions"){
+            let declarations=declared.as_array().ok_or("E_EVIDENCE: declared controlled measurements")?;
+            if controlled_declarations.len().saturating_add(declarations.len())>MAX_SAMPLES{
+                return Err("E_RESOURCE_EXHAUSTED: controlled intervention frontier".into());
+            }
+            controlled_declarations.extend(declarations.iter().map(|d|(root,d)));
         }
     }
     if samples.iter().filter(|s|!s.selection).count()<3||samples.iter().filter(|s|s.selection).count()<2||
@@ -888,9 +975,13 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
             Err(error)=>return Err(error),
         }
     }
+    let controlled=controlled_contrasts(&controlled_declarations,&sample_works,&samples,&ins,&outs,&result,replay_limit,budget)?;
+    // A real source-attested contrast that refutes this hypothesis must
+    // prevent admission, not be relegated to a descriptive warning.
+    if controlled.iter().any(|w|w["supported"]!=true){return Err("E_FALSIFIED: measured controlled contrast refutes the induced mechanism".into());}
     result["induction"]=json!({"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
         "sourceRoots":roots,"sourceWorkPartitions":group_split,"measurements":witnesses,"constructionReplays":replays,
-        "counterfactuals":interventions,"independentlyAccepted":false,"canonicalWrite":false,
+        "counterfactuals":interventions,"observedControlledContrasts":controlled,"independentlyAccepted":false,"canonicalWrite":false,
         "unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]});
     value_bytes(&result,budget.limits.memory_bytes,0)?;Ok(result)
 }
@@ -932,6 +1023,20 @@ mod discovery_fixtures{
         let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
         let actual=super::super::execute(&program,&inputs[3],&mut budget,&mut |_,_,_,_|Err("unexpected host call".into()))?;
         assert_eq!(actual,outputs[3]["relations"]);
+        Ok(())
+    }
+    #[test]
+    fn controlled_pair_rejects_an_unmeasured_context_change()->Result<()>{
+        let declaration=json!([{"path":"/force","kind":"number","semanticType":"force","unit":"N"}]);
+        let ins=fields(&declaration,false)?;
+        let a=json!({"force":1,"context":"same"});
+        let b=json!({"force":2,"context":"same"});
+        let confounded=json!({"force":2,"context":"different"});
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let paths=vec![json!("/force")];
+        assert_eq!(controlled_input_paths(&a,&b,&paths,&ins,&mut budget)?,vec!["/force".to_owned()]);
+        assert!(controlled_input_paths(&a,&confounded,&paths,&ins,&mut budget).is_err());
         Ok(())
     }
     #[test]
