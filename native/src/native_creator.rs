@@ -71,7 +71,11 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
             }
             for requirement in requirements{
                 if state["observations"].as_array().is_none_or(|observations|!observations.iter().any(|o|
-                    o["task"]==requirement["task"]&&o["completed"]==true&&o["actualCandidateRevision"]==candidate["revision"])){
+                    o["task"]==requirement["task"]&&o["completed"]==true&&o["actualCandidateRevision"]==candidate["revision"]&&
+                    o["independentMeasurement"]["schema"]=="asterion.independent-mechanism-comparison/1"&&
+                    o["independentMeasurement"]["reference"]==requirement["independentMeasurement"]&&
+                    o["independentMeasurement"]["recordDigest"]==requirement["independentMeasurement"]["digest"]&&
+                    o["independentMeasurement"]["matched"]==true)){
                     return Err("E_INCOMPLETE: an actual induced native operation was not exercised on this candidate revision".into());
                 }
             }
