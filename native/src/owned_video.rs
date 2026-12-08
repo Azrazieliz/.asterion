@@ -458,7 +458,7 @@ mod png_conditioning;
 pub(crate) use png_conditioning::{ImageByteSource,decode_png_conditioning,decode_png_conditioning_source,decode_png_exact_tile};
 #[path="owned_jpeg_conditioning.rs"]
 mod jpeg_conditioning;
-pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source};
+pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source,decode_jpeg_exact_tile};
 #[path="owned_webp_conditioning.rs"]
 mod webp_conditioning;
 pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source,decode_webp_exact_tile};
