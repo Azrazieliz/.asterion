@@ -254,6 +254,7 @@ impl NativeSession{
         let latest=self.collection_association_attempt(&work,&spec,configuration,&issuer,b)?.ok_or("E_INTEGRITY: missing association outbox")?;
         let old_envelope=&checkpoint.native_state["externalAssociation"];
         let operation=operative::field(q,"operation")?;
+        let restore=operation=="restoreApprovedAssociation";
         let (body,index,already_retained)=if latest.envelope!=*old_envelope{
             // Crash after retaining the signed successor but before activating
             // the scheduler: recover exactly the same owner decision.
@@ -265,6 +266,7 @@ impl NativeSession{
             }
             (latest.body,latest.index,true)
         }else{
+            if restore{return Ok(json!({"restored":false,"ownerApprovalRequired":true}));}
             if item["taskStatus"]!="paused"||item["attempt"].as_u64().unwrap_or(u64::MAX)>=integer(configuration,"maximumRetries")?{
                 return Err("E_RESOURCE: stopped association has no remaining authorized retries".into());
             }
@@ -298,7 +300,7 @@ impl NativeSession{
                 "target":body["target"],"requiresOwnerApproval":true,"canonicalWrite":false,"populationComplete":false});
             b.output(&result)?;return Ok(result);
         }
-        if operation!="externalAssociationRebase"||q["expected"]!=expected||q["task"]!=task{
+        if !(restore&&already_retained)&&(operation!="externalAssociationRebase"||q["expected"]!=expected||q["task"]!=task){
             return Err("E_PERMISSION: explicit approval of exact current association successor digest required".into());
         }
         b.check()?;
@@ -310,7 +312,7 @@ impl NativeSession{
         };
         let resumed=journal.collection_resume_association(id,identity,task,&checkpoint_digest,&envelope,integer(configuration,"maximumRetries")?,b)?;
         let result=json!({"protocol":"asterion.native-collection/1","run":id,"identity":identity,"task":task,
-            "status":resumed["status"],"associationAttempt":index,"ownerAuthorized":true,"canonicalWrite":false,
+            "status":resumed["status"],"associationAttempt":index,"ownerAuthorized":true,"restored":restore,"canonicalWrite":false,
             "publishedCharacterRetained":true,"populationComplete":false});
         b.output(&result)?;Ok(result)
     }
@@ -373,6 +375,23 @@ mod tests{
             let mut changed=current.clone();changed["sourceRecord"]["payload"][field]=value;
             assert!(association_source_rebase(&frozen,&changed).is_err());
         }
+    }
+    #[test]fn successor_requires_exact_refused_transaction_and_unchanged_target(){
+        let body=json!({"identity":"CH000001","target":{"revision":"one"},"sourceFacts":{"name":"original"},
+            "externalRequest":{"contract":"K07","mutation":{"expectedRevision":"old","idempotencyKey":"first","canonicalAuthority":"owner","authorityEpoch":1,"ownerContext":"run"}}});
+        let envelope=json!({"body":body});let receipt=json!({"body":{"receipt":{"state":"conflict"}}});
+        let old=AssociationAttempt{index:0,envelope:envelope.clone(),body:body.clone(),receipt:Some(receipt.clone())};
+        let mut next=body.clone();
+        next["attempt"]=json!(1);next["previousIntent"]=json!(operative::digest("collection-association-intent-envelope/1",&envelope).unwrap());
+        next["previousReceipt"]=json!(operative::digest("collection-association-receipt-envelope/1",&receipt).unwrap());
+        next["rebaseCheckpoint"]=json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        next["externalRequest"]["mutation"]["expectedRevision"]=json!("new");next["externalRequest"]["mutation"]["idempotencyKey"]=json!("second");
+        assert!(validate_successor(&old,&next,1).is_ok());
+        let mut changed=next.clone();changed["target"]["revision"]=json!("different");assert!(validate_successor(&old,&changed,1).is_err());
+        let mut changed=next.clone();changed["externalRequest"]["mutation"]["expectedRevision"]=json!("old");assert!(validate_successor(&old,&changed,1).is_err());
+        let mut changed=next.clone();changed["previousReceipt"]=json!("different");assert!(validate_successor(&old,&changed,1).is_err());
+        let rejected=AssociationAttempt{index:0,envelope,body,receipt:Some(json!({"body":{"receipt":{"state":"rejected"}}}))};
+        assert!(validate_successor(&rejected,&next,1).is_err());
     }
     #[test]fn association_receipt_cannot_allocate_another_identity(){
         let intent=json!({"identity":"CH000001","externalRequest":{"mutation":{"idempotencyKey":"same","expectedRevision":"old"}}});
