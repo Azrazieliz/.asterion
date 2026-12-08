@@ -45,4 +45,20 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
         try{NexusCorpusStore.validateObservedQuery(observed,pin,weakened);fail("Unverified snapshot admitted");}
         catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_SCOPE:"));}
     }
+    public void testOwnerRatingZeroIsNotAnUnverifiedOrSubstitutedRating()throws Exception{
+        String digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        JSONObject asset=new JSONObject().put("assetId","asset").put("sourceRevision","source-a")
+            .put("originalSha256",digest).put("ratingStatus","owner-rated").put("effectiveOwnerRating",0)
+            .put("ratings",new org.json.JSONArray().put(new JSONObject().put("score",0).put("kind","owner")));
+        asset.put("metadataRevision",NexusCorpusClient.sha256(asset));
+        NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-a",false);
+        try{NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-b",false);fail("Metadata retargeted");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_STALE:"));}
+        asset.put("effectiveOwnerRating",1);
+        try{NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-a",false);fail("Metadata revision did not bind rating");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_INTEGRITY:"));}
+        asset.remove("metadataRevision");asset.put("metadataRevision",NexusCorpusClient.sha256(asset));
+        try{NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-a",false);fail("Unwitnessed rating accepted");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_EVIDENCE:"));}
+    }
 }

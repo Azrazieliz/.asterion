@@ -173,7 +173,8 @@ public final class NexusCorpusClient implements Closeable {
         try{requireEmbedded();require(assetToken!=null&&!assetToken.isEmpty(),"E_SCHEMA: exact Library asset locator");
             JSONObject asset=call("libraryMetadata",request().put("assetToken",assetToken).put("resolveContentRating",resolveContentRating),replyBytes).getJSONObject("asset");
             // Preserve exact metadata and rating epistemic states; never coerce null to zero.
-            nonempty(asset,"assetId");if(!asset.isNull("originalSha256"))digest(asset.getString("originalSha256"));return asset;
+            validateOwnerMetadata(asset,null,null,resolveContentRating);
+            return asset;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: Library metadata",e);}
     }
     /** Exact live original, before any digest registration. This is a read
@@ -306,10 +307,45 @@ public final class NexusCorpusClient implements Closeable {
     public synchronized JSONObject inventoryMetadata(String inventoryId,String assetId,String sourceRevision,boolean resolveContentRating)throws IOException {
         try{requireEmbedded();JSONObject asset=call("inventoryMetadata",observedRequest(inventoryId,assetId,sourceRevision)
                 .put("resolveContentRating",resolveContentRating)).getJSONObject("asset");
-            require(assetId.equals(asset.getString("assetId")),"E_STALE: observed metadata changed identity");
+            validateOwnerMetadata(asset,assetId,sourceRevision,resolveContentRating);
             return asset;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: observed metadata",e);}
     }
+    /** Nexus derives the metadata revision by hashing this exact shape without
+     * the revision field. An effective rating is never fabricated from a
+     * status, interpreted from a different revision, or confused with zero. */
+    static void validateOwnerMetadata(JSONObject asset,String expectedAsset,String expectedSource,boolean permitContentResolution)throws Exception{
+        String id=nonempty(asset,"assetId");
+        require((expectedAsset==null||expectedAsset.equals(id))&&
+            (expectedSource==null||expectedSource.equals(nonempty(asset,"sourceRevision"))),
+            "E_STALE: metadata retargeted to another original identity or source revision");
+        if(!asset.isNull("originalSha256"))digest(asset.getString("originalSha256"));
+        String revision=nonempty(asset,"metadataRevision");digest(revision);
+        JSONObject observed=copy(asset);observed.remove("metadataRevision");
+        require(revision.equals(sha256(observed)),"E_INTEGRITY: owner metadata revision does not bind this payload");
+        require(permitContentResolution||!"content-identity-resolved".equals(asset.optString("verificationStatus")),
+            "E_SCOPE: ordinary metadata must not resolve content by hashing the original");
+        JSONArray ratings=asset.getJSONArray("ratings");
+        String status=nonempty(asset,"ratingStatus");
+        boolean rated="owner-rated".equals(status),resolved=!asset.isNull("originalSha256");
+        require(asset.has("effectiveOwnerRating")&&rated!=asset.isNull("effectiveOwnerRating")&&
+            (!rated||resolved)&&(!"content-identity-unresolved".equals(status)||!resolved),
+            "E_INTEGRITY: inconsistent owner-rating evidence state");
+        if(rated){
+            Object score=asset.get("effectiveOwnerRating");
+            require(score instanceof Number&&((Number)score).doubleValue()==((Number)score).intValue()&&
+                ((Number)score).intValue()>=0&&((Number)score).intValue()<=100,"E_SCHEMA: exact owner rating");
+            boolean witnessed=false;
+            for(int i=0;i<ratings.length();i++){
+                JSONObject rating=ratings.getJSONObject(i);
+                Object raw=rating.get("score");
+                if("owner".equals(rating.optString("kind"))&&raw instanceof Number&&
+                    ((Number)raw).doubleValue()==((Number)score).doubleValue())witnessed=true;
+            }
+            require(witnessed,"E_EVIDENCE: effective owner rating not present on its exact content");
+        }
+    }
+
     public synchronized NexusLibraryOriginal inventoryOriginal(String inventoryId,String assetId,String sourceRevision,CancellationSignal cancelled)throws IOException {
         try{requireEmbedded();JSONObject original=call("inventoryOriginal",observedRequest(inventoryId,assetId,sourceRevision)).getJSONObject("original");
             require(assetId.equals(original.getString("assetId"))&&sourceRevision.equals(original.getString("sourceRevision"))&&original.isNull("originalSha256"),

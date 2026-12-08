@@ -153,3 +153,7 @@ The current Nexus pin carries a canonical query digest, but no collection ID. Th
 ### Explicit Character roster lineage
 
 CH evidence must now name its exact owner-pinned source revision and stable roster lineage with `identity-only` scope. The native page rejects a same-CH collision across different workbook lineages instead of using date, name similarity or bare IDs to reconcile it. A same-lineage correction can advance its exact source revision; the staged row retains that pin and the raw record locators. A previously confirmed lineage cannot silently be replaced. The parser also requires a witnessed roster name, including the plain `name` field used by some source projections. Actual owner-reconciled roster rows and corrections remain data inputs; no candidate workbook, alternate lineage, or manual attribute is treated as authority. Future fixtures were authored, not run.
+
+### Exact owner metadata and ratings
+
+The existing live Library and observed metadata clients now verify Nexus's canonical metadata digest, and the observed route independently binds both asset and source revision. An owner rating, including an actual zero, must have an exact content digest and matching owner evidence; the saved-content rating cannot stand in for the artwork's explicit rating. Unknown content identity remains unresolved, and ordinary metadata cannot implicitly request original hashing. This uses the current read-only Nexus source contract; no provider code or media was changed. A future source fixture covers zero, retargeting and inconsistent owner evidence.
