@@ -659,6 +659,41 @@ mod future_tests{
         assert_eq!(b.live_bytes,48);
     }
     #[test]
+    fn exact_color_metadata_admits_redundant_srgb_and_rejects_conflicting_gamma(){
+        let chromaticities=[31270u32,32900,64000,33000,30000,60000,15000,6000]
+            .iter().flat_map(|v|v.to_be_bytes()).collect::<Vec<_>>();
+        let gamma=45455u32.to_be_bytes();
+        let other_gamma=100000u32.to_be_bytes();
+        let c=AtomicBool::new(false);
+        for(value,unsupported)in [(&gamma,false),(&other_gamma,true)]{
+            let raw=png(1,1,8,6,0,&[(b"sRGB",&[1]),(b"gAMA",value),(b"cHRM",&chromaticities)],&[0,12,34,56,255]);
+            let mut b=Budget::new(1<<20,1<<30);
+            let tile=decode_png_exact_tile(&mut SliceSource(&raw),100,[0,0],[1,1],&mut b,&c).unwrap();
+            assert_eq!(tile.srgb_intent,Some(1));
+            assert_eq!(tile.other_color_metadata,unsupported);
+            assert_eq!(tile.pixels,vec![[3084,8738,14392,65535]]);
+        }
+    }
+    #[test]
+    fn actual_exif_subdirectory_distinguishes_srgb_from_uncalibrated_color(){
+        let c=AtomicBool::new(false);
+        for(space,expected)in [(1u16,(6,Some(0),false)),(65535,(6,None,true))]{
+            let mut exif=b"II".to_vec();exif.extend_from_slice(&42u16.to_le_bytes());exif.extend_from_slice(&8u32.to_le_bytes());
+            exif.extend_from_slice(&2u16.to_le_bytes());
+            for(tag,kind,value)in [(0x112u16,3u16,6u32),(0x8769,4,38)]{
+                exif.extend_from_slice(&tag.to_le_bytes());exif.extend_from_slice(&kind.to_le_bytes());
+                exif.extend_from_slice(&1u32.to_le_bytes());exif.extend_from_slice(&value.to_le_bytes());
+            }
+            exif.extend_from_slice(&0u32.to_le_bytes());
+            exif.extend_from_slice(&1u16.to_le_bytes());exif.extend_from_slice(&0xa001u16.to_le_bytes());
+            exif.extend_from_slice(&3u16.to_le_bytes());exif.extend_from_slice(&1u32.to_le_bytes());
+            exif.extend_from_slice(&space.to_le_bytes());exif.extend_from_slice(&0u16.to_le_bytes());
+            exif.extend_from_slice(&0u32.to_le_bytes());
+            let mut b=Budget::new(1<<20,1<<30);
+            assert_eq!(exif_presentation(&mut SliceSource(&exif),0,exif.len(),&mut b,&c).unwrap(),expected);
+        }
+    }
+    #[test]
     fn conditioning_rejects_excess_expansion_and_preserves_failed_work(){
         let raw=png(1,1,8,6,0,&[],&[0,1,2,3,4,5]);
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<30);
