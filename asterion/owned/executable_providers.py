@@ -999,6 +999,20 @@ class ExecutableNativeConstructor:
                         native_type="asterion:factual-readings")
                     plans.append({**plan,"operation":factual_operation,"kind":"native-factual-source","mode":"deterministic",
                         "factual_source_observation":factual,"input_defaults":{"linguisticContext":{}},"contract":factual_contract})
+                    if "factual_reconciliation" in profile:
+                        from .factual_reconciliation_native import reconciliation_policy
+                        reconciliation=reconciliation_policy(profile["factual_reconciliation"],factual)
+                        operation_id="reconcile/factual-sources/"+label
+                        reconciliation_contract=contract(operation_id,["sources","correspondences"],
+                            ["schema","observed","assertions","compared","authorityChanged","inferredConclusions",
+                             "correspondencesOwnerConfirmed","externalTruthAsserted"],nullable=("correspondences",))
+                        reconciliation_contract["outputs"]["compared"].update(semantic_id="asterion:linguistics/source-assertion-comparison",
+                            native_type="asterion:factual-assertion-comparisons")
+                        plans.append({**plan,"operation":operation_id,"kind":"native-factual-reconciliation","mode":"deterministic",
+                            "factual_reconciliation":reconciliation,"factual_operation":factual_operation,
+                            "input_defaults":{"correspondences":[]},"contract":reconciliation_contract})
+                elif "factual_reconciliation" in profile:
+                    raise OwnedFault("invalid_profile","Factual reconciliation requires the exact source observation profile")
                 native_entries["claim_tokens"]=prefix+"claim-tokens"
                 entries.append({"operation":native_entries["claim_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
                     "token_capacity":profile["entailment_token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
@@ -1356,6 +1370,7 @@ class ExecutableNativeConstructor:
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
         if item.derivative=="E07":
             assembly.data["factualSourceInterpretationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-source"]
+            assembly.data["factualReconciliationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-reconciliation"]
         if item.derivative in ("E08","E09"):
             assembly.data["recognitionCalibrationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-recognition-calibration"]
         if item.derivative in ("E06","E09"):

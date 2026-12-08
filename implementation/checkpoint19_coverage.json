@@ -21259,7 +21259,7 @@
     },
     "runtime_verified": false,
     "tests_executed": false,
-    "wp06_started": false,
+    "wp06_started": true,
     "ASRC-009": "bounded-source-defect-addressed-unexecuted",
     "latest_verified_parent_for_this_batch": "3668a5d8fed8ee83740280921852980119acdf51",
     "source_complete": true,
@@ -21268,6 +21268,20 @@
       "WP09 independent end-to-end fixture execution",
       "authorized source-disjoint empirical and Samsung qualification"
     ],
-    "ASRC-012": "WP05 scope source-addressed; global defect open"
+    "ASRC-012": "WP05 scope source-addressed; global defect open",
+    "post_closure_observability_fix": "4de33cdd18d2b3c3c612574be45d60397504aa1a"
+  },
+  "wp06": {
+    "state": "source-in-progress",
+    "entry_checkpoint": "27d9e14663490ee17689a5740d7ca29a70771905",
+    "continuation": "implementation/checkpoint19_wp06_continuation.md",
+    "runtime_verified": false,
+    "tests_executed": false,
+    "source_witnesses": [
+      "asterion/owned/factual_source_native.py",
+      "asterion/owned/factual_reconciliation_native.py",
+      "asterion/owned/semantic_native.py",
+      "tests/test_native_factual_source.py"
+    ]
   }
 }

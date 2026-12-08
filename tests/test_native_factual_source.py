@@ -1,0 +1,79 @@
+"""Future exact semantic/authority probes, not empirical parser qualification."""
+from copy import deepcopy
+from pathlib import Path
+import os
+import tempfile
+import unittest
+import uuid
+
+from asterion.knowledge_providers import Assembly, Program, ordinary_contract
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import Budget
+from asterion.owned.creator import WorkItem
+from asterion.owned.factual_reconciliation_native import reconciliation_functions
+from asterion.owned.factual_source_native import extraction_functions
+from asterion.owned.resolver_native import call, const, get
+from asterion.owned.semantic_native import semantic_source_functions
+
+
+class FactualSourceNative(unittest.TestCase):
+    def setUp(self):
+        self.assertIn("ASTERION_NATIVE_LIBRARY", os.environ,
+            "Run only in an explicitly authorized native validation phase.")
+        self.library=NativeLibrary(os.environ["ASTERION_NATIVE_LIBRARY"])
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        self.namespace=str(uuid.uuid4())
+        self.key=self.root/"authored-public-test-vector"
+        self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+        self.trust={self.namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
+        item=WorkItem("authored-factual-check","E07","original",None,(),self.namespace,"fixture",("source-fixture",),
+            {"export_policy":{},"maximum_input_bytes":1<<20},1)
+        assembly=Assembly(item,Budget(32<<20,2_000_000,8<<20),self.namespace)
+        profile={"maximumWindowBytes":1024,"maximumMentions":8,"maximumRelations":8}
+        limits={"maximum_label_bytes":128,"maximum_references":8,"maximum_clauses":8}
+        functions={**semantic_source_functions({"length_normalized_log_probability_coefficients":[0.,1.]}),
+            **extraction_functions(profile,limits),**reconciliation_functions({"relationSemantics":{}})}
+        parameters={"op":"input","path":""}
+        assembly.program("fixture.observe",Program(call("factual.verify",get(parameters,"/literal"),get(parameters,"/reading"),const("fr")),functions),
+            ordinary_contract("fixture","literal-grounding",["literal","reading"],["mentions","relations","unresolved","locale"]))
+        assembly.program("fixture.compare",Program({"op":"record","fields":{"result":call("factual.reconcile-pair",
+            get(parameters,"/left"),get(parameters,"/right"))}},functions),
+            ordinary_contract("fixture","factual-comparison",["left","right"],["result"]))
+        packed=assembly.finish()
+        self.path=self.root/"fixture.asterion"
+        self.library.construct({"construct":True,"edit":True,"path":str(self.path),"namespace":self.namespace,"profile":"E07",
+            "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":packed["records"],"chunks":packed["chunks"],
+            "exports":packed["exports"],"ownedRoots":packed["ownedRoots"],"evidenceRoots":[],"validationReceipts":[]})
+
+    def invoke(self,operation,inputs):
+        with self.library.open(self.path,trustedKeys=self.trust,compute=True) as session:
+            return session.request({"method":"nativeInvoke","operation":operation,"inputs":inputs})["result"]
+
+    def test_literal_unicode_span_and_missing_suffix(self):
+        literal="Zoë won. ?"
+        reading={"clauses":[{"span":{"start":0,"end":8,"text":"Zoë won."},"classification":"propositional",
+            "mentions":[{"id":"local","kind":"entity","span":{"start":0,"end":3,"text":"Zoë"}}],
+            "relations":[{"subject":"local","predicate":"result","object":{"literal":{"start":4,"end":7,"text":"won"}},
+                "evidence":{"start":0,"end":8,"text":"Zoë won."},"commitment":"asserted","polarity":"positive",
+                "speaker":None,"temporalEvidence":None,"references":[]}]}]}
+        result=self.invoke("fixture.observe",{"literal":literal,"reading":reading})
+        self.assertEqual(result["mentions"][0]["span"]["text"],"Zoë")
+        self.assertEqual(result["relations"][0]["object"]["literal"]["text"],"won")
+        self.assertEqual(result["unresolved"],[{"start":8,"end":10,"text":" ?"}])
+
+    def test_opposite_assertions_remain_potential_and_quotations_do_not_enter_support(self):
+        left={"eligible":True,"subject":{"kind":"proposed-correspondence","id":"same-provisional"},
+            "predicate":{"property":"winner","cardinality":"single"},"object":{"kind":"exact-literal","value":"won"},
+            "assertion":{"polarity":"positive","commitment":"asserted"},
+            "source":{"original":{"sha256":"first"}},"position":{"start":0,"end":8}}
+        right=deepcopy(left)
+        right["source"]["original"]["sha256"]="second"
+        right["assertion"]["polarity"]="negative"
+        result=self.invoke("fixture.compare",{"left":left,"right":right})["result"]
+        self.assertEqual(result["kind"],"potential-source-contradiction")
+        self.assertFalse(result["temporalOverlapEstablished"])
+        right["eligible"]=False
+        right["assertion"]["commitment"]="attributed"
+        self.assertIsNone(self.invoke("fixture.compare",{"left":left,"right":right})["result"])

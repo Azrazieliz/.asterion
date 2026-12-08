@@ -1,0 +1,122 @@
+"""Reconcile attributed source candidates without asserting canonical truth."""
+from __future__ import annotations
+
+from .construction_native import and_, fold
+from .contracts import OwnedFault
+from .identification_native import filter_, keys
+from .narrative_native import any_
+from .production_native import length, native_invocation
+from .resolver_native import array, at, bind, branch, call, compare, concat, const, function, get, map_, record, require, var
+
+
+def reconciliation_policy(value, observer):
+    fields={"maximumSources","maximumClaims","maximumBindings","relationSemantics"}
+    if (not isinstance(value,dict) or set(value)!=fields or
+            any(type(value[f]) is not int or value[f]<=0 for f in fields-{"relationSemantics"})
+            or not isinstance(value["relationSemantics"],dict) or not value["relationSemantics"]
+            or set(value["relationSemantics"])-set(observer["locales"])):
+        raise OwnedFault("invalid_profile","Native factual reconciliation needs explicit bounded grammatical predicate scopes")
+    for locale,table in value["relationSemantics"].items():
+        if not isinstance(table,dict) or not table:
+            raise OwnedFault("invalid_profile","An admitted locale needs mappings with actual predicate semantics",locale=locale)
+        for relation in table.values():
+            if (not isinstance(relation,dict) or set(relation)!={"property","cardinality"}
+                    or not isinstance(relation["property"],str) or not relation["property"]
+                    or relation["cardinality"] not in ("single","multiple")):
+                raise OwnedFault("invalid_profile","Invalid predicate semantics",locale=locale)
+    cardinalities={}
+    for table in value["relationSemantics"].values():
+        for relation in table.values():
+            if cardinalities.setdefault(relation["property"],relation["cardinality"])!=relation["cardinality"]:
+                raise OwnedFault("invalid_profile","The same semantic property must have a consistent cardinality")
+    return value
+
+
+def reconciliation_functions(policy):
+    source=var("source")
+    binding=var("binding")
+    rel=var("relation")
+    reading=var("reading")
+    mention=var("mention")
+    scope=record(sha256=get(source,"/sourceSha256"),startScalar=get(source,"/literalWindow/startScalar"),
+        endScalar=get(source,"/literalWindow/endScalar"))
+    literal_passages = record(locale=get(source,"/locale"),source=get(source,"/source"),original=scope)
+    identity=bind([
+        ("rows",filter_(get(reading,"/mentions"),"mention",compare("eq",get(mention,"/id"),var("id")))),
+        ("mention",at(require(compare("eq",length(var("rows")),const(1)),var("rows"),"exact-local-source-mention"),const(0))),
+        ("literal_key",record(sha256=get(source,"/sourceSha256"),
+            startScalar={"op":"integer","operator":"add","args":[get(scope,"/startScalar"),get(mention,"/span/start")]},
+            endScalar={"op":"integer","operator":"add","args":[get(scope,"/startScalar"),get(mention,"/span/end")]},
+            literal=get(mention,"/span/text"))),
+        ("bindings",filter_(var("bindings"),"binding",compare("eq",get(binding,"/mention"),var("literal_key")))),
+        ("entity_ids",{"op":"unique","value":map_(var("bindings"),"binding",get(binding,"/entity"))}),
+    ],branch(compare("eq",length(var("entity_ids")),const(1)),record(kind=const("proposed-correspondence"),id=at(var("entity_ids"),const(0))),
+        record(kind=branch(compare("eq",length(var("entity_ids")),const(0)),const("local-source-mention"),const("ambiguous-correspondence")),
+            anchor=var("literal_key"),alternatives=var("entity_ids"))))
+    semantics=const(policy["relationSemantics"])
+    relation=bind([
+        ("vocabulary",branch(compare("in",get(source,"/locale"),keys(semantics)),at(semantics,get(source,"/locale")),const({}))),
+        ("role",get(rel,"/predicate")),
+        ("semantic",branch(compare("in",var("role"),keys(var("vocabulary"))),at(var("vocabulary"),var("role")),const(None))),
+        ("subject",call("factual.mention-key",source,reading,get(rel,"/subject"),var("bindings"))),
+        ("object",branch(compare("eq",get(rel,"/object/literal",None),const(None)),
+            call("factual.mention-key",source,reading,get(rel,"/object/mention"),var("bindings")),
+            record(kind=const("exact-literal"),value=get(rel,"/object/literal/text")))),
+    ],record(source=literal_passages,subject=var("subject"),object=var("object"),predicate=var("semantic"),assertion=rel,
+        position=get(rel,"/evidence"),origin=const("parser-observation-not-world-fact"),
+        eligible=and_(compare("ne",var("semantic"),const(None)),
+            compare("eq",get(rel,"/commitment"),const("asserted")),
+            compare("ne",get(var("subject"),"/kind"),const("ambiguous-correspondence")),
+            compare("ne",get(var("object"),"/kind"),const("ambiguous-correspondence")))))
+    left,right=var("left"),var("right")
+    same_object=compare("eq",get(left,"/object"),get(right,"/object"))
+    same_polarity=compare("eq",get(left,"/assertion/polarity"),get(right,"/assertion/polarity"))
+    positive_pair=and_(compare("eq",get(left,"/assertion/polarity"),const("positive")),same_polarity)
+    # Literal time expressions are not normalized intervals. Their lexical
+    # similarity is retained as evidence, never assumed temporal equivalence.
+    pair=branch(and_(get(left,"/eligible"),get(right,"/eligible"),
+        compare("ne",record(source=get(left,"/source/original"),span=get(left,"/position")),
+            record(source=get(right,"/source/original"),span=get(right,"/position"))),
+        compare("eq",get(left,"/subject"),get(right,"/subject")),compare("eq",get(left,"/predicate"),get(right,"/predicate"))),
+        branch(any_(and_(same_object,{"op":"not","value":same_polarity}),
+            and_({"op":"not","value":same_object},positive_pair,compare("eq",get(left,"/predicate/cardinality"),const("single")))),
+            record(kind=const("potential-source-contradiction"),left=left,right=right,
+                attribution=const("original-source-assertions"),temporalOverlapEstablished=const(False),requiresConfirmation=const(True)),
+            branch(and_(same_object,same_polarity),record(kind=const("parallel-source-assertions"),left=left,right=right,
+                distinctOriginals=compare("ne",get(left,"/source/original/sha256"),get(right,"/source/original/sha256")),
+                evidenceIndependenceEstablished=const(False),temporalOverlapEstablished=const(False)),const(None))),const(None))
+    return {
+        "factual.mention-key":function(["source","reading","id","bindings"],identity),
+        "factual.reconcile-relation":function(["source","reading","relation","bindings"],relation),
+        "factual.reconcile-pair":function(["left","right"],pair),
+        "factual.source-assertions":function(["source","bindings"],branch(
+            compare("eq",get(source,"/resolution"),const("one-supported-source-reading")),bind([
+                ("readings",filter_(get(source,"/alternatives"),"reading",get(reading,"/supported"))),
+                ("reading",get(at(var("readings"),const(0)),"/reading")),
+            ],map_(get(reading,"/relations"),"relation",call("factual.reconcile-relation",source,reading,rel,var("bindings")))),const([]))),
+    }
+
+
+def factual_reconciliation_program(namespace,plan,operations):
+    policy=plan["factual_reconciliation"]
+    operation=operations[plan["factual_operation"]]
+    inputs={"op":"input","path":""}
+    request=get(inputs,"/sources")
+    bindings=get(inputs,"/correspondences",[])
+    invoked=map_(request,"request",get(native_invocation(namespace,operation,var("request")),"/result"))
+    all_pairs=fold({"op":"range","start":const(0),"end":length(var("assertions"))},"i",const([]),
+        concat(var("acc"),filter_(map_({"op":"range","start":{"op":"integer","operator":"add","args":[var("i"),const(1)]},
+            "end":length(var("assertions"))},"j",call("factual.reconcile-pair",at(var("assertions"),var("i")),at(var("assertions"),var("j")))),
+            "pair",compare("ne",var("pair"),const(None)))))
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":reconciliation_functions(policy),
+        "body":bind([
+            ("limits",require(and_(compare("gt",length(request),const(0)),compare("le",length(request),const(policy["maximumSources"])),
+                compare("le",length(bindings),const(policy["maximumBindings"]))),const(True),"bounded-factual-reconciliation-frontier")),
+            ("observed",invoked),
+            ("assertions",fold(var("observed"),"source",const([]),
+                bind([("next",concat(var("acc"),call("factual.source-assertions",var("source"),bindings)))],
+                    require(compare("le",length(var("next")),const(policy["maximumClaims"])),var("next"),"bounded-actual-source-assertion-population")))),
+            ("pairs",all_pairs),
+        ],record(schema=const("asterion.factual-reconciliation/1"),observed=var("observed"),assertions=var("assertions"),
+            compared=var("pairs"),authorityChanged=const(False),inferredConclusions=const([]),
+            correspondencesOwnerConfirmed=const(False),externalTruthAsserted=const(False)))}
