@@ -168,19 +168,22 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 matrix.push(sum);
             }
         }
-        let impulses=complementarity::solve(&matrix,&target,speed_tolerance,b,c)?;
-        if !impulses.iter().any(|v|*v>0.){
-            return Err("E_EVIDENCE: actual initial contact does not require a compressive impulse".into());
-        }
         let mut after=velocity.to_vec();
-        for (contact,&lambda) in verified.iter().zip(&impulses){
-            for &(i,v) in &contact.direction{b.charge(16,c)?;after[i]+=lambda*v;}
-        }
-        let tangential=if coulomb{
+        let (impulses,tangential)=if coulomb{
             let normal=&verified[0];
-            Some(super::impact_friction::apply(normal.constraint,&normal.gradient,&normal.direction,
-                [impulses[0],normal.inverse_mass],original,&mut after,&metric,program,b,c)?)
-        }else{None};
+            let (load,tangent)=super::impact_friction::apply(normal.constraint,&normal.gradient,&normal.direction,
+                [target[0],normal.inverse_mass],original,&mut after,&metric,program,b,c)?;
+            (vec![load],Some(tangent))
+        }else{
+            let impulses=complementarity::solve(&matrix,&target,speed_tolerance,b,c)?;
+            if !impulses.iter().any(|v|*v>0.){
+                return Err("E_EVIDENCE: actual initial contact does not require a compressive impulse".into());
+            }
+            for (contact,&lambda) in verified.iter().zip(&impulses){
+                for &(i,v) in &contact.direction{b.charge(16,c)?;after[i]+=lambda*v;}
+            }
+            (impulses,None)
+        };
         if after.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual velocity after impact is not finite".into());}
         let position_at=|i|position.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual independent impact coordinates".into());
         let before_at=|i|velocity.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual pre-impact speed".into());
@@ -370,6 +373,15 @@ mod fixtures{
         assert_eq!(after[0],1.);
         assert_eq!(proof["coulombTangentialImpulse"]["tangentInverseMassPackedSymmetric"],json!([0.5,0.,0.75]));
         assert!(after[1]>0.&&after[2]>0.&&after[1]!=after[2]);
+        let mut coupled=inputs.clone();
+        coupled["inverseMass"]=json!({"matrix":[[0.5,0.1,0.],[0.1,0.5,0.],[0.,0.,0.75]]});
+        let (after,receipt)=apply(&coupled,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).unwrap().unwrap();
+        assert!((after[0]-1.).abs()<1e-8);
+        assert!(receipt["impulseNewtonSeconds"].as_f64().unwrap()>6.);
+        assert!(receipt["coulombTangentialImpulse"]["monotoneNormalResidualSlopeLowerBound"].as_f64().unwrap()>0.);
+        coupled["inverseMass"]["matrix"][0][1]=json!(0.49);coupled["inverseMass"]["matrix"][1][0]=json!(0.49);
+        coupled["constraints"][0]["friction"]["coefficient"]=json!(1.5);
+        assert!(apply(&coupled,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
         inputs["constraints"][0]["friction"]["basisVectors"][0][0]["value"]=json!(0.5);
         assert!(apply(&inputs,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
     }

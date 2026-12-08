@@ -2356,13 +2356,14 @@ continuation. No other branch is merged or changed.
   Non-affine, forced and simultaneous event discovery, frictional jumps,
   exact terminal knots and periodic impacts remain separate source limits.
 
-- E04 also admits a separately signed single Coulomb impulse at an
-  authored exact boundary when actual normal and tangent inertia decouple
-  including positive-definite anisotropy in the tangent plane. It solves stick or slip from
-  the retained material velocity, applies its own momentum jump, then
-  independently verifies the two material rates, cone, stationarity,
-  restitution, total momentum and dissipated work. Coupled normal/tangent
-  and simultaneous frictional impulses remain unadmitted.
+- E04 admits a separately signed single Coulomb impulse at an authored
+  exact boundary. The tangent solve uses the actual positive-definite
+  anisotropic effective metric. For normal/tangent coupling, a bounded
+  solve encloses a strictly increasing restitution residual under a
+  conservative spectral sensitivity condition, then independently
+  verifies actual material speeds, cone, stationarity, total momentum and
+  dissipated work. Strong coupling without that proof and simultaneous
+  frictional jumps remain unadmitted.
 
 ## Open entry points
 
