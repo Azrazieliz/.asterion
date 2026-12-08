@@ -66,6 +66,57 @@ fn motion_period_options(driver:&Value,b:&mut Budget<'_>)->Result<Value>{
     let result=json!(values);b.output(&result)?;Ok(result)
 }
 
+// The producer, not the viewer, defines the selectable reference modes.
+// A selective edit is presented only by the retained-result correction
+// workflow, where the actual selected source and protected area are bound.
+pub(super) fn contextual_parameter_controls(payload:&Value,contract:&operative::contracts::Contract,
+        defaults:&serde_json::Map<String,Value>,fixed:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut controls=payload["parameterControls"].as_array().cloned().unwrap_or_default();
+    if let Some(declaration)=payload.pointer("/contextualOperations/nativeReferenceMode"){
+        let role=operative::field(declaration,"input")?;
+        if role!="nativeReferenceMode"||!contract.inputs.contains_key(role){
+            return Err("E_TYPE: reference mode is not a declared producer input".into());
+        }
+        let mut options=Vec::new();let mut seen=BTreeSet::new();
+        for row in declaration["choices"].as_array().ok_or("E_TYPE: actual reference choices")?{
+            b.charge(1,0)?;
+            let id=operative::field(row,"id")?;let label=operative::field(row,"label")?;
+            if !seen.insert(id)||!matches!(id,"reconstruction"|"creative-reference"|"selective-correction")||label.is_empty(){
+                return Err("E_TYPE: invalid or repeated native reference choice".into());
+            }
+            if id!="selective-correction"{options.push(json!({"value":id,"label":label}));}
+        }
+        if fixed.get(role).is_none(){
+            let default=defaults.get(role).unwrap_or(&declaration["default"]);
+            if !options.iter().any(|row|row["value"]==*default){
+                return Err("E_SCOPE: ordinary production default is not an admitted reference mode".into());
+            }
+            if controls.iter().any(|row|row["id"]==role){
+                return Err("E_TYPE: repeated reference mode parameter declaration".into());
+            }
+            controls.push(json!({"id":role,"label":"Reference use","type":"choice","options":options,"default":default}));
+        }
+    }
+    Ok(json!(controls))
+}
+pub(super) fn validate_contextual_parameter_choices(payload:&Value,inputs:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<()>{
+    if let Some(declaration)=payload.pointer("/contextualOperations/nativeReferenceMode"){
+        let role=operative::field(declaration,"input")?;
+        if role!="nativeReferenceMode"{return Err("E_TYPE: actual native reference input".into());}
+        let value=inputs.get(role).unwrap_or(&declaration["default"]);
+        let mut admitted=false;
+        for row in declaration["choices"].as_array().ok_or("E_TYPE: actual reference choices")?{
+            b.charge(1,0)?;if &row["id"]==value{admitted=true;}
+        }
+        if !admitted{return Err("E_SCOPE: reference use is not admitted by this producer".into());}
+        if value=="selective-correction"&&
+            (inputs.get("nativeProtection").is_none_or(Value::is_null)&&inputs.get("nativeEdit").is_none_or(Value::is_null)){
+            return Err("E_SCOPE: selective correction requires its actual protected source selection".into());
+        }
+    }
+    Ok(())
+}
+
 impl NativeSession{
     // A clip's bound operation does not authorize unrelated profile reads.
     // Read the precise K06 root through the already admitted query capability.
@@ -634,7 +685,7 @@ impl NativeSession{
             let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
             let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,"fixedInputs":action["inputs"],
-                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
+                "parameterControls":contextual_parameter_controls(payload,&contract,&supplied,&action["inputs"],b)?,"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
         }
@@ -647,6 +698,7 @@ impl NativeSession{
             if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
             supplied.insert(name.clone(),value.clone());
         }}
+        validate_contextual_parameter_choices(payload,&supplied,b)?;
         self.validate_action_cooperation(payload,&supplied,&contract,b,&cancel)?;
         let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
         let context=json!({"schema":"asterion.action-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
