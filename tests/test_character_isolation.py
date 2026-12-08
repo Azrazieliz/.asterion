@@ -33,6 +33,24 @@ class IndependentElementIncidence(unittest.TestCase):
         self.assertEqual(character["nativeShape"]["models"]["coat"]["modes"]["size"]["deltas"],[[3,0,0],[4,0,0],[5,0,0]])
         self.assertEqual(character["nativeShape"]["models"]["coat"]["baseNative"]["faces"],[[0,1,2]])
 
+    def test_material_appearance_and_persistent_indices_keep_face_and_vertex_incidence(self):
+        source=self.source()
+        native=source["native"]
+        native.update(faceLabels=["body","hem"],faceMaterials=["body-material","cloth-material"],
+                      topologyVertices=[20,21,22,10,11,12],
+                      texcoords={"1":[[i,0] for i in range(6)]},
+                      colors={"0":[[i/6,0,0,1] for i in range(6)]})
+        result,_=isolate_descriptor(source,"coat","coat",self.budget())
+        actual=result["native"]
+        self.assertEqual(actual["faceLabels"],["hem"])
+        self.assertEqual(actual["faceMaterials"],["cloth-material"])
+        self.assertEqual(actual["topologyVertices"],[10,11,12])
+        self.assertEqual(actual["texcoords"]["1"],[[3,0],[4,0],[5,0]])
+        self.assertEqual(actual["colors"]["0"],native["colors"]["0"][3:])
+        native["faceMaterials"].pop()
+        with self.assertRaises(OwnedFault):
+            isolate_descriptor(source,"coat","coat",self.budget())
+
     def test_shared_body_primitive_and_removed_intrinsic_reference_are_unresolved(self):
         source=self.source();source["native"]["faceOwnership"][1]=["body","coat"]
         with self.assertRaises(OwnedFault):isolate_descriptor(source,"coat","coat",self.budget())

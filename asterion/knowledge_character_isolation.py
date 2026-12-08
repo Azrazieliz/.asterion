@@ -40,19 +40,31 @@ def _mesh(native,owner,label,budget):
     selected=_owners(native.get("faceOwnership"),len(faces),owner,label)
     if not selected:fail("empty_element","The actual source contains no owned element surface",representation=label)
     used=sorted({vertex for index in selected for vertex in faces[index]});mapping={old:new for new,old in enumerate(used)}
-    keep=("frame","units","material","materials","skeleton","morphWeights","name","skin","skinConvention","matrixConvention")
+    keep=("frame","units","material","materials","skeleton","morphWeights","name","skin","skinConvention","matrixConvention","transform","space","deformation")
     result={name:deepcopy(native[name]) for name in keep if name in native}
     result.update(vertices=[deepcopy(vertices[i]) for i in used],faces=[[mapping[i] for i in faces[j]] for j in selected],faceOwnership=[[owner] for _ in selected])
-    for name in ("normals","tangents","uv","joints","weights"):
+    def subset(rows, indices, source_count, attribute, *, empty=False):
+        if not isinstance(rows,list) or (len(rows)!=source_count and not (empty and not rows)):
+            fail("invalid_element_attribute","Every retained attribute must have its actual source incidence",attribute=attribute)
+        budget.charge(work=len(indices)+1)
+        return [deepcopy(rows[i]) for i in indices] if rows else []
+
+    for name in ("normals","tangents","uv","joints","weights","topologyVertices","uvVertices"):
         if name in native:
-            if not isinstance(native[name],list) or len(native[name]) not in (0,len(vertices)):
-                fail("invalid_element_attribute","Every native attribute must have its actual vertex incidence",attribute=name)
-            result[name]=[deepcopy(native[name][i]) for i in used] if native[name] else []
-    for name in ("uvSets",):
+            result[name]=subset(native[name],used,len(vertices),name,empty=True)
+    for name in ("faceLabels","faceMaterials"):
         if name in native:
-            if not isinstance(native[name],dict) or any(not isinstance(values,list) or len(values)!=len(vertices) for values in native[name].values()):
-                fail("invalid_element_attribute","Every named texture coordinate set must retain actual source vertex incidence")
-            result[name]={key:[deepcopy(values[i]) for i in used] for key,values in native[name].items()}
+            result[name]=subset(native[name],selected,len(faces),name)
+    for name in ("uvSets","texcoords","colors"):
+        if name not in native:
+            continue
+        data=native[name]
+        if name=="colors" and isinstance(data,list):
+            result[name]=subset(data,used,len(vertices),name)
+        elif isinstance(data,dict):
+            result[name]={key:subset(rows,used,len(vertices),f"{name}/{key}") for key,rows in data.items()}
+        else:
+            fail("invalid_element_attribute","Every named vertex attribute needs its actual source incidence",attribute=name)
     if native.get("morphTargets") is not None:
         result["morphTargets"]=[]
         for target in native["morphTargets"]:

@@ -68,6 +68,12 @@ continuation. No other branch is merged or changed.
   suppressing native or raster animation. Unsupported formats are distinct
   from malformed input, budget failures and cancellation.
 
+- K01's producer and direct consumer now retain actual per-face region/material
+  bindings, named texture coordinates and vertex colors, and persistent
+  topology/UV identities when extracting independent elements. Incidence
+  mismatches no longer become silently untextured or unlabeled output.
+  This preserves acquired appearance; it does not reconstruct occlusion.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

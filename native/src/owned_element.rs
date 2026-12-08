@@ -18,13 +18,26 @@ fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Val
     let selected=annotations(&native["faceOwnership"],faces.len(),owner,b,c)?;if selected.is_empty(){return Err("E_EMPTY: no actually owned element surface".into());}
     let mut active=BTreeSet::new();for &face in &selected{for i in rows(&faces[face])?{active.insert(index(i,vertices.len())?);}}
     let source=active.into_iter().collect::<Vec<_>>();let mapping=source.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
-    let mut result=attributes(native,&["frame","units","material","materials","skeleton","morphWeights","name","skin","skinConvention","matrixConvention"]);
+    let mut result=attributes(native,&["frame","units","material","materials","skeleton","morphWeights","name","skin","skinConvention","matrixConvention","transform","space","deformation"]);
     result["vertices"]=json!(source.iter().map(|i|&vertices[*i]).collect::<Vec<_>>());
     result["faces"]=json!(selected.iter().map(|i|rows(&faces[*i]).and_then(|row|row.iter().map(|v|Ok(mapping[&index(v,vertices.len())?])).collect::<Result<Vec<_>>>())).collect::<Result<Vec<_>>>()?);
     result["faceOwnership"]=json!(vec![vec![owner];selected.len()]);
-    for name in ["normals","tangents","uv","joints","weights"]{if let Some(value)=native.get(name){let values=rows(value)?;if !values.is_empty()&&values.len()!=vertices.len(){return Err("E_TYPE: complete isolated native attribute incidence".into());}
+    for name in ["normals","tangents","uv","joints","weights","topologyVertices","uvVertices"]{if let Some(value)=native.get(name){let values=rows(value)?;if !values.is_empty()&&values.len()!=vertices.len(){return Err("E_TYPE: complete isolated native attribute incidence".into());}
         result[name]=if values.is_empty(){json!([])}else{json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>())};}}
-    if let Some(sets)=native.get("uvSets"){let mut out=serde_json::Map::new();for(name,value)in sets.as_object().ok_or("E_TYPE: actual named UV incidence")?{let values=rows(value)?;if values.len()!=vertices.len(){return Err("E_TYPE: complete named source UV set".into());}out.insert(name.clone(),json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>()));}result["uvSets"]=Value::Object(out);}
+    for name in ["faceLabels","faceMaterials"]{if let Some(value)=native.get(name){
+        let values=rows(value)?;if values.len()!=faces.len(){return Err("E_TYPE: complete isolated face attribute incidence".into());}
+        b.charge(selected.len()as u64,c)?;result[name]=json!(selected.iter().map(|i|&values[*i]).collect::<Vec<_>>());
+    }}
+    let attribute=|value:&Value,b:&mut Budget|->Result<Value>{
+        let values=rows(value)?;if values.len()!=vertices.len(){return Err("E_TYPE: complete named source vertex attribute set".into());}
+        b.charge(source.len()as u64,c)?;Ok(json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>()))
+    };
+    for name in ["uvSets","texcoords","colors"]{if let Some(sets)=native.get(name){
+        if name=="colors"&&sets.is_array(){result[name]=attribute(sets,b)?;continue;}
+        let mut out=serde_json::Map::new();for(key,value)in sets.as_object().ok_or("E_TYPE: actual named vertex attribute incidence")?{
+            out.insert(key.clone(),attribute(value,b)?);
+        }result[name]=Value::Object(out);
+    }}
     if let Some(targets)=native.get("morphTargets"){let mut out=Vec::new();for target in rows(targets)?{let mut row=target.clone();for name in ["positions","normals","tangents"]{if let Some(values)=target.get(name){let values=rows(values)?;if values.len()!=vertices.len(){return Err("E_TYPE: actual isolated morph incidence".into());}row[name]=json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>());}}out.push(row);}result["morphTargets"]=json!(out);}
     // The complete retained armature is independent coordinate scaffolding.
     // No original scene/mesh/document or byte-resource reference is copied.
