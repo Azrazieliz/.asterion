@@ -1,0 +1,291 @@
+//! Generic evidence-directed graph exploration and bounded preference update.
+//! The calling E09 file owns semantic relation mappings, goal vocabulary and
+//! search strategy. This primitive does not parse source language, access the
+//! network, choose canonical IDs or confer owner authority.
+use crate::{operative::{self,Budget},Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use unicode_normalization::UnicodeNormalization;
+
+const ROLES:[&str;14]=["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster","affiliation","classification","transformation","identity"];
+fn label(v:&Value)->Option<&str>{v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=2048&&!s.chars().any(char::is_control))}
+fn normalize(s:&str)->String{s.nfc().collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")}
+fn bounded(v:&Value,key:&str,max:u64)->Result<usize>{Ok(usize::try_from(v[key].as_u64().filter(|n|*n>0&&*n<=max).ok_or("E_RESOURCE: research policy extent")?)?)}
+fn rows<'a>(v:&'a Value,max:usize)->Result<&'a [Value]>{
+    v.as_array().filter(|r|r.len()<=max).map(Vec::as_slice).ok_or_else(||"E_RESOURCE: bounded research population".into())
+}
+fn digest(domain:&str,v:&Value,b:&mut Budget<'_>)->Result<String>{
+    b.charge(super::value_bytes(v,b.limits.memory_bytes,0)?.div_ceil(8)+1,0)?;operative::digest(domain,v)
+}
+fn endpoint(v:&Value)->Option<&str>{
+    match v["kind"].as_str()?{
+        "pinned-correspondence"|"proposed-correspondence"=>label(&v["id"]),
+        "local-source-mention"=>label(&v["anchor"]["literal"]),
+        "exact-literal"|"pinned-typed-value"=>label(&v["value"]),
+        _=>None,
+    }
+}
+fn source_hash(a:&Value)->Option<&str>{
+    a["source"]["original"]["sha256"].as_str().filter(|h|h.len()==64&&h.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))
+}
+fn identity(v:&Value)->Option<String>{
+    if v["kind"]=="pinned-correspondence"{
+        Some(format!("{}:{}",label(&v["namespace"])?,label(&v["id"])?))
+    }else{None}
+}
+fn same(a:&Value,c:&Value)->bool{
+    if let (Some(a),Some(c))=(identity(a),identity(c)){return a==c;}
+    // A name match is only a provisional exploration anchor. It never
+    // establishes co-reference or canonical admission.
+    matches!((endpoint(a),endpoint(c)),(Some(a),Some(c)) if normalize(a)==normalize(c))
+}
+fn known_class(policy:&Value,v:&Value)->Option<String>{
+    let s=normalize(endpoint(v)?);policy["classValues"].as_object()?.iter()
+        .find(|(k,_)|normalize(k)==s).and_then(|(_,v)|v.as_str()).filter(|v|matches!(*v,"Major"|"Supporting"|"Minor")).map(str::to_owned)
+}
+
+#[derive(Clone)]
+struct Edge<'a>{role:&'a str,left:&'a Value,right:&'a Value,claim:&'a Value,source:&'a str,contested:bool}
+fn edge_scope<'a>(policy:&'a Value,claims:&'a [Value],comparisons:&[Value],b:&mut Budget<'_>)->Result<Vec<Edge<'a>>>{
+    let properties=policy["relations"].as_object().ok_or("E_TYPE: owned research relation vocabulary")?;
+    let mut contested=BTreeSet::new();
+    for pair in comparisons{
+        b.charge(1,0)?;
+        if matches!(pair["kind"].as_str(),Some("potential-source-contradiction"|"contradictory-source-assertions")){
+            for side in ["left","right"]{contested.insert(digest("research-claim-anchor",&pair[side]["anchor"],b)?);}
+        }
+    }
+    let mut out=Vec::new();
+    for claim in claims{
+        b.branch()?;
+        if claim["origin"]!="parser-observation-not-world-fact"||claim["eligible"]!=true||
+            claim["assertion"]["commitment"]!="asserted"{continue;}
+        let Some(p)=claim["predicate"]["property"].as_str()else{continue;};
+        let Some(rule)=properties.get(p)else{continue;};
+        let role=operative::field(rule,"role")?;
+        if !ROLES.contains(&role){return Err("E_TYPE: unknown owned research semantic role".into());}
+        let (left,right)=match rule["direction"].as_str(){Some("forward")=>(&claim["subject"],&claim["object"]),Some("reverse")=>(&claim["object"],&claim["subject"]),_=>return Err("E_TYPE: owned relation orientation".into())};
+        let Some(source)=source_hash(claim)else{return Err("E_EVIDENCE: attributed assertion has no exact original source pin".into());};
+        if endpoint(left).is_none()||endpoint(right).is_none(){continue;}
+        let anchor=digest("research-claim-anchor",&claim["anchor"],b)?;
+        let conflict=contested.contains(&anchor)||claim["assertion"]["polarity"]!="positive";
+        out.push(Edge{role,left,right,claim,source,contested:conflict});
+    }
+    Ok(out)
+}
+fn graph_evidence(edge:&Edge<'_>)->Value{
+    json!({"role":edge.role,"sourceSha256":edge.source,"anchor":edge.claim["anchor"],"subject":edge.left,"object":edge.right,
+        "contested":edge.contested,"sourceAssertion":edge.claim["assertion"],"lineage":edge.claim["lineageEvidence"]})
+}
+fn add_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,role:&str,kind:&str,policy:&Value,b:&mut Budget<'_>)->Result<()>{
+    let phrases=policy["queryPhrases"].as_object().ok_or("E_TYPE: owned research query vocabulary")?;
+    let phrase=label(phrases.get(role).ok_or("E_INCOMPLETE: no owned search strategy for required relation")?).ok_or("E_TYPE: owned search phrase")?;
+    let key=digest("research-goal",&json!({"subject":normalize(subject),"role":role,"kind":kind}),b)?;
+    if seen.insert(key.clone()){goals.push(json!({"key":key,"subject":subject,"role":role,"kind":kind,"query":format!("{subject} {phrase}")}));}
+    Ok(())
+}
+fn features(candidate:&Value)->Vec<String>{
+    let mut keys=BTreeSet::from(["global".to_owned()]);
+    for (field,role) in [("classification","classification"),("continuity","continuity"),("affiliations","affiliation"),("franchise","franchise")]{
+        if let Some(s)=label(&candidate[field]){keys.insert(format!("{role}:{}",normalize(s)));}
+        if let Some(values)=candidate[field].as_array(){for s in values.iter().filter_map(label){keys.insert(format!("{role}:{}",normalize(s)));}}
+    }
+    keys.into_iter().collect()
+}
+fn preference(candidate:&Value,model:&Value)->Value{
+    let mut positive=0.0;let mut negative=0.0;let mut total=0u64;let mut used=Vec::new();
+    for f in features(candidate){
+        if let Some(row)=model["counts"].get(&f){
+            let p=row["include"].as_u64().unwrap_or(0);let n=row["exclude"].as_u64().unwrap_or(0);
+            let weight=if f=="global"{0.25}else{1.0};
+            positive+=weight*p as f64;negative+=weight*n as f64;total=total.saturating_add(p.saturating_add(n));used.push(f);
+        }
+    }
+    let score=(1.0+positive)/(2.0+positive+negative);
+    json!({"probability":score,"support":total,"features":used,"suggestion":if total<4{"undecided"}else if score>=0.7{"include"}else if score<=0.3{"exclude"}else{"undecided"},
+        "ownerAuthorized":false,"model":"smoothed-observed-owner-decisions"})
+}
+fn learn(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let max=bounded(policy,"maximumPreferenceFeatures",65536)?;
+    let previous=input["preferences"]["counts"].as_object().ok_or("E_TYPE: actual prior preference counts")?;
+    if previous.len()>max{return Err("E_RESOURCE: preference feature capacity".into());}
+    let mut counts=previous.clone();
+    let submission=&input["submission"];
+    let rows=rows(&submission["decisions"],bounded(policy,"maximumCandidates",4096)?)?;
+    let mut seen=BTreeSet::new();
+    for row in rows{
+        b.branch()?;
+        let key=operative::field(row,"key")?;
+        if !seen.insert(key){return Err("E_EVIDENCE: duplicate decision in owner submission".into());}
+        let decision=match row["decision"].as_str(){Some("include")=>"include",Some("exclude")=>"exclude",Some("undecided")=>continue,_=>return Err("E_TYPE: owner selection state".into())};
+        for feature in features(&row["candidate"]){
+            b.charge(1,0)?;
+            if counts.len()>=max&&!counts.contains_key(&feature){continue;} // existing features keep their historical counts
+            let counter=counts.entry(feature).or_insert_with(||json!({"include":0,"exclude":0}));
+            let n=counter[decision].as_u64().ok_or("E_INTEGRITY: preference count")?;
+            counter[decision]=json!(n.checked_add(1).ok_or("E_LIMIT: owner preference count")?);
+        }
+    }
+    Ok(json!({"schema":"asterion.research-preferences/1","counts":counts,
+        "submission":submission["digest"],"ownerAuthorityChanged":false,"canonicalWrite":false}))
+}
+
+pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let maximum_claims=bounded(policy,"maximumClaims",32768)?;
+    let maximum_candidates=bounded(policy,"maximumCandidates",4096)?;
+    let maximum_goals=bounded(policy,"maximumGoals",32768)?;
+    let maximum_hits=bounded(policy,"maximumHits",4096)?;
+    let live=super::value_bytes(input,b.limits.memory_bytes,0)?.checked_add(super::value_bytes(policy,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: research evidence extent")?;
+    // The result may retain several role-specific views of each claim; a
+    // conservative working-set admission prevents unbounded graph projection.
+    let workspace=live.checked_mul(12).and_then(|n|n.checked_add((maximum_candidates as u64)*16384)).and_then(|n|n.checked_add(2<<20)).ok_or("E_LIMIT: research workspace")?;
+    if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: bounded research graph and evidence views".into());}
+    b.charge(live.div_ceil(8)+1,0)?;
+    if input["operation"]=="learn"{return learn(policy,input,b);}
+    if input["operation"]!="plan"{return Err("E_TYPE: research reasoning operation".into());}
+    let objective=&input["objective"];
+    let reference=label(&objective["reference"]).ok_or("E_TYPE: exact series research reference")?;
+    let evidence=&input["reconciliation"];
+    let empty=Vec::new();
+    let (claims,comparisons)=if evidence.is_null(){(empty.as_slice(),empty.as_slice())}else{
+        if evidence["schema"]!="asterion.factual-reconciliation/1"||evidence["authorityChanged"]!=false||evidence["externalTruthAsserted"]!=false{
+            return Err("E_EVIDENCE: only attributed native WP06 source reconciliation is admissible".into());
+        }
+        (rows(&evidence["assertions"],maximum_claims)?,rows(&evidence["compared"],maximum_claims.saturating_mul(16))?)
+    };
+    let edges=edge_scope(policy,claims,comparisons,b)?;
+    let mut roots=Vec::new();
+    for e in &edges{
+        b.charge(1,0)?;
+        if !e.contested&&matches!(e.role,"title"|"alias")&&endpoint(e.right).is_some_and(|s|normalize(s)==normalize(reference)){roots.push(e.left);}
+        if !e.contested&&e.role=="roster"&&endpoint(e.left).is_some_and(|s|normalize(s)==normalize(reference)){roots.push(e.left);}
+    }
+    // A pinned canonical selector is an identity constraint, not a title
+    // resemblance. An explicit source assertion can propose a match only.
+    let matches_root=|v:&Value|endpoint(v).is_some_and(|s|normalize(s)==normalize(reference))||roots.iter().any(|r|same(r,v));
+    let mut series=BTreeMap::<String,Value>::new();let mut names=BTreeSet::from([reference.to_owned()]);
+    let mut related=BTreeMap::<String,Value>::new();let mut roster=BTreeMap::<String,Vec<&Edge<'_>>>::new();
+    let mut unresolved=Vec::new();
+    for e in &edges{
+        b.branch()?;
+        if matches_root(e.left){
+            if e.contested{unresolved.push(graph_evidence(e));continue;}
+            if matches!(e.role,"title"|"alias"){if let Some(s)=endpoint(e.right){names.insert(s.to_owned());}}
+            if e.role=="roster"{
+                let name=endpoint(e.right).ok_or("E_EVIDENCE: roster member name")?;
+                let key=identity(e.right).unwrap_or_else(||format!("provisional:{}",normalize(name)));
+                roster.entry(key).or_default().push(e);
+            }else if matches!(e.role,"franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"continuity"){
+                let item=graph_evidence(e);let key=digest("research-series-relation",&item,b)?;related.insert(key,item);
+            }
+            let item=graph_evidence(e);series.insert(digest("research-series-assertion",&item,b)?,item);
+        }else if matches_root(e.right)&&matches!(e.role,"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"franchise"){
+            // Preserve explicit reverse relationships without assuming that
+            // all entries with similar titles are the same series.
+            let item=graph_evidence(e);
+            if e.contested{unresolved.push(item);}else{related.insert(digest("research-series-relation",&item,b)?,item);}
+        }
+    }
+    if roster.len()>maximum_candidates{return Err("E_RESOURCE_EXHAUSTED: roster candidate population exceeds admitted batch".into());}
+    let mut candidates=Vec::new();let mut goals=Vec::new();let mut seen_goals=BTreeSet::new();
+    for role in ["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster"]{
+        if !series.values().any(|e|e["role"]==role)||unresolved.iter().any(|e|e["role"]==role){
+            add_goal(&mut goals,&mut seen_goals,reference,role,"text",policy,b)?;
+        }
+    }
+    let preferences=&input["preferences"];
+    let catalog=&input["canonicalMatches"];
+    let exclusions=&input["priorExclusions"];
+    for (group,members) in roster{
+        b.branch()?;
+        let name=endpoint(members[0].right).ok_or("E_EVIDENCE: actual roster member")?;
+        let key=digest("research-provisional-character",&json!({"series":objective["seriesScope"],"member":group}),b)?;
+        let mut aliases=BTreeSet::new();let mut affiliations=BTreeSet::new();let mut continuities=BTreeSet::new();let mut classes=BTreeSet::new();
+        let mut evidence=members.iter().map(|e|graph_evidence(e)).collect::<Vec<_>>();
+        let mut source_pins=members.iter().map(|e|e.source.to_owned()).collect::<BTreeSet<_>>();
+        let mut lineages=BTreeSet::new();let mut pinned_ids=BTreeSet::new();let mut conflicts=Vec::new();let mut transforms=Vec::new();
+        for m in &members{
+            if let Some(id)=identity(m.right){pinned_ids.insert(id);}
+            if m.claim["lineageEvidence"]["status"]=="pinned"{
+                if let Some(lineage)=label(&m.claim["lineageEvidence"]["evidence"]["lineage"]){lineages.insert(lineage.to_owned());}
+            }
+        }
+        for e in &edges{
+            b.charge(1,0)?;
+            if !members.iter().any(|m|same(m.right,e.left)){continue;}
+            if !matches!(e.role,"alias"|"affiliation"|"classification"|"continuity"|"transformation"|"identity"){continue;}
+            if e.contested{conflicts.push(graph_evidence(e));continue;}
+            if let Some(value)=endpoint(e.right){match e.role{
+                "alias"=>{aliases.insert(value.to_owned());},"affiliation"=>{affiliations.insert(value.to_owned());},"continuity"=>{continuities.insert(value.to_owned());},
+                "classification"=>{if let Some(class)=known_class(policy,e.right){classes.insert(class);}},
+                "transformation"|"identity"=>transforms.push(graph_evidence(e)),_=>{}
+            }}
+            source_pins.insert(e.source.to_owned());evidence.push(graph_evidence(e));
+        }
+        for (role,missing) in [("alias",aliases.is_empty()),("affiliation",affiliations.is_empty()),("classification",classes.len()!=1),
+            ("continuity",continuities.is_empty()),("transformation",transforms.is_empty()),("identity",pinned_ids.len()!=1)]{
+            if missing||conflicts.iter().any(|r|r["role"]==role){add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),role,"text",policy,b)?;}
+        }
+        add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portrait","image",policy,b)?;
+        let existing=catalog.get(&key).cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
+        let identity_confidence=if pinned_ids.len()==1&&conflicts.is_empty()&&lineages.len()>=2{"supported-independent-pins"}else if source_pins.len()>1&&conflicts.is_empty(){"provisional-cross-source"}else{"unresolved"};
+        let portraits=input["portraits"].get(&key).cloned().unwrap_or(json!([]));
+        // Host adds only native observation receipts; visual confidence never
+        // follows from successful transport or a claimed search result label.
+        let visual=if portraits.as_array().is_some_and(|p|p.iter().any(|r|r["identityVerified"]==true&&r["nativeIdentityWitness"].is_object())){"identity-verified-native-observation"}else{"unverified"};
+        let previously_excluded=exclusions.as_array().is_some_and(|r|r.iter().any(|v|v==&key));
+        let mut candidate=json!({"key":key,"name":name,"aliases":aliases,"affiliations":affiliations,"classification":if classes.len()==1{json!(classes.first())}else{Value::Null},
+            "classificationAlternatives":classes,"continuity":continuities,"franchise":objective["seriesScope"],"transformations":transforms,"identityConfidence":identity_confidence,
+            "identityAlternatives":pinned_ids,"visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
+            "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"previouslyExcluded":previously_excluded,
+            "decision":"undecided","ownerAuthorized":false});
+        candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else{preference(&candidate,preferences)};
+        candidates.push(candidate);
+    }
+    candidates.sort_by(|a,b|{
+        let p=|v:&Value|v["recommendation"]["probability"].as_f64().unwrap_or(0.0);
+        p(b).total_cmp(&p(a)).then(a["key"].as_str().cmp(&b["key"].as_str()))
+    });
+    if goals.len()>maximum_goals{return Err("E_RESOURCE_EXHAUSTED: unresolved research goals exceed admitted frontier".into());}
+    let history=rows(&input["history"],maximum_goals.saturating_mul(4))?;
+    let discoveries=rows(&input["discoveries"],maximum_goals)?;
+    let acquired=rows(&input["acquired"],maximum_hits)?;
+    let mut next=Value::Null;
+    // Search the unresolved frontier with deterministic preference for the
+    // least investigated goal; then select an actual not-yet-consumed hit.
+    // Search metadata only guides retrieval, never contributes a source claim.
+    goals.sort_by_key(|goal|history.iter().filter(|h|h["goal"]==goal["key"]).count());
+    'goals:for goal in &goals{
+        b.branch()?;
+        if let Some(result)=discoveries.iter().find(|row|row["goal"]==goal["key"]){
+            let hits=rows(&result["hits"],maximum_hits)?;
+            let mut ranked=Vec::new();
+            for hit in hits{
+                b.charge(1,0)?;
+                let Some(locator)=label(&hit["locator"])else{continue;};
+                if acquired.iter().any(|v|v["locator"]==locator)||history.iter().any(|v|v["kind"]=="acquire"&&v["locator"]==locator){continue;}
+                let subject=normalize(goal["subject"].as_str().unwrap_or(""));
+                let metadata=normalize(&format!("{} {}",hit["title"].as_str().unwrap_or(""),hit["snippet"].as_str().unwrap_or("")));
+                let relevance=subject.split_whitespace().filter(|token|metadata.contains(token)).count();
+                let domain=hit["sourceGroup"].as_str().unwrap_or("");
+                let reuse=acquired.iter().filter(|v|v["sourceGroup"]==domain).count();
+                ranked.push((relevance,std::cmp::Reverse(reuse),std::cmp::Reverse(locator),hit));
+            }
+            ranked.sort_by(|a,b|(b.0,b.1,b.2).cmp(&(a.0,a.1,a.2)));
+            if let Some((_,_,_,hit))=ranked.first(){
+                next=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":result["pin"],"hit":hit["id"]});
+                break 'goals;
+            }
+        }else if !history.iter().any(|h|h["kind"]=="discover"&&h["goal"]==goal["key"]){
+            next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"]});
+            break 'goals;
+        }
+    }
+    let series_matches=catalog.get("series").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
+    let placement=json!({"names":names,"canonicalMatches":series_matches,"relations":related.into_values().collect::<Vec<_>>(),
+        "state":"proposed-not-canonical","requiresOwnerResolution":true});
+    let result=json!({"schema":"asterion.native-research-plan/1","placement":placement,"candidates":candidates,"goals":goals,"next":next,
+        "sourceAssertions":series.into_values().collect::<Vec<_>>(),"unresolved":unresolved,
+        "inferredConclusions":evidence["inferredConclusions"],"canonicalWrite":false,"ownerAuthorized":false});
+    super::value_bytes(&result,b.limits.memory_bytes,0)?;Ok(result)
+}
