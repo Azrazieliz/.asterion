@@ -179,6 +179,7 @@ impl NativeSession{
             // Read the actual pinned provider's exported contract; a catalog
             // string cannot substitute a real specialist or grant mutation.
             let snapshot=PackageSnapshot::new(self.source_at(operative::field(provider,"namespace")?,operative::field(provider,"revision")?)?);
+            if snapshot.reader.authority()!=AuthorityState::Authorized{return Err("E_AUTHORITY: specialist provider must have actual authorized signed source".into());}
             let export=snapshot.reader.manifest().manifest.exports.get(operative::field(provider,"operation")?)
                 .ok_or("E_UNAVAILABLE: pinned specialist operation is not exported")?;
             let mechanism=snapshot.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: pinned specialist mechanism")?;
@@ -238,9 +239,10 @@ impl NativeSession{
     }
 
     fn specialist_resource_info(&self,handle:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
-        if handle.as_object().is_none_or(|m|m.keys().any(|k|!matches!(k.as_str(),"namespace"|"revision"|"object"|"lease"|"lease_epoch"|"generation"|"selector"))){
+        if handle.as_object().is_none_or(|m|m.keys().any(|k|!matches!(k.as_str(),"namespace"|"revision"|"object"|"lease"|"lease_epoch"|"generation"|"selector"|"native_type"))){
             return Err("E_TYPE: exact specialist resource handle required".into());
         }
+        if handle.get("selector").is_some_and(|s|s.as_str()!=Some("")){return Err("E_SCOPE: portable resource transfer requires the entire actual resource".into());}
         let namespace=operative::field(handle,"namespace")?;
         NamespaceId::from_str(namespace)?;
         Digest::from_str(operative::field(handle,"revision")?)?;
