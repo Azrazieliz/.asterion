@@ -51,3 +51,7 @@ Signed journal mutation checks retained Value and encoding workspace, charges ph
 ## ASRC-010: simultaneous manifests and publication codecs
 
 The neutral writer meters guarded closure reads and the codec/hash work for verifying staged or deduplicated manifests, including retry. The explicit scratch API treats the writer locator as separately reserved and avoids retaining signed bytes through locator assembly. Future interruption and pre-admission fault fixtures were not run.
+
+## ASRC-010: raw range and frame response lifetimes
+
+Raw C frames, object bytes and ranges stay charged until their matching ABI free. JNI counts both sides of frame/range transfer and copies in bounded blocks. Failed or cancelled Java frame copying cannot promote stale or partial accessibility interaction state. The deferred copy-failure fixture was authored only.

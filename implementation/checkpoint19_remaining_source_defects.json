@@ -317,7 +317,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "c07c5d854f411afcbcc583e56f76a5ed31b23d50",
+    "sourceCheckpointParent": "9d9a44632d4624487eefab9a1c7faa9a70a4f834",
+    "ffiNonJsonLifetime": "C and JNI now meter raw response copies and commit frame interaction state afterward.",
     "footerScratch": "Old and new manifests, closure decoding and locator growth share publication workspace.",
     "boundedJournalMutation": "Meter exact attempted journal writes and immutable replay under one grant.",
     "rollbackLineage": "Revalidate live owner authority before the first durable decision; rollback needs a new signed child.",

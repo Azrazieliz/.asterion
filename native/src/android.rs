@@ -113,8 +113,8 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_range0(
 ) -> jbyteArray {
     boundary(env, |e| {
         let name=bounded_string(e,&name,64<<10)?;
-        let data = host::range(id as u64, &name, start.try_into()?, end.try_into()?)?;
-        Ok(e.byte_array_from_slice(&data)?.into_raw())
+        host::range_transfer(id as u64,&name,start.try_into()?,end.try_into()?,|bytes|
+            Ok(e.byte_array_from_slice(bytes)?.into_raw()))
     })
 }
 #[no_mangle]
@@ -126,14 +126,25 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_frame0(
     h: jint,
 ) -> jintArray {
     boundary(env, |e| {
-        let bytes = host::frame(id as u64, w.try_into()?, h.try_into()?)?;
-        let pixels: Vec<i32> = bytes
-            .chunks_exact(4)
-            .map(|p| i32::from_be_bytes([p[3], p[0], p[1], p[2]]))
-            .collect();
-        let out = e.new_int_array(pixels.len().try_into()?)?;
-        e.set_int_array_region(&out, 0, &pixels)?;
-        Ok(out.into_raw())
+        host::frame_transfer(id as u64,w.try_into()?,h.try_into()?,|bytes,cancel|{
+            let length=i32::try_from(bytes.len()/4)?;
+            let out=e.new_int_array(length)?;
+            // A fixed stack block replaces the previous second full frame
+            // allocation. The raw pixels and Java array coexist under one
+            // admitted transfer reservation, including all partial copies.
+            let mut pixels=[0i32;4096];let mut offset=0i32;
+            for block in bytes.chunks(pixels.len()*4){
+                if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("E_CANCELLED: JNI viewport copy".into());}
+                let count=block.len()/4;
+                for (pixel,p) in pixels.iter_mut().zip(block.chunks_exact(4)){
+                    *pixel=i32::from_be_bytes([p[3],p[0],p[1],p[2]]);
+                }
+                e.set_int_array_region(&out,offset,&pixels[..count])?;
+                offset=offset.checked_add(i32::try_from(count)?).ok_or("E_LIMIT: JNI viewport copy offset")?;
+            }
+            if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("E_CANCELLED: JNI viewport copy".into());}
+            Ok(out.into_raw())
+        })
     })
 }
 #[no_mangle]

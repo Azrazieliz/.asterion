@@ -144,12 +144,16 @@ fn request_locked(host:&Host,state:&mut State,q:&Value,wire_work:u64,projection_
 }
 
 fn interaction_bytes(state:&State,maximum:u64)->Result<u64>{
-    let mut total=(state.hits.capacity()as u64).checked_mul(std::mem::size_of::<Hit>()as u64)
-        .and_then(|n|n.checked_add((state.semantics.capacity()as u64).checked_mul(std::mem::size_of::<AccessibleNode>()as u64)?))
+    interaction_extent(&state.hits,&state.semantics,maximum)
+}
+fn interaction_extent(hits:&Vec<Hit>,nodes:&Vec<AccessibleNode>,maximum:u64)->Result<u64>{
+    let mut total=(hits.capacity()as u64).checked_mul(std::mem::size_of::<Hit>()as u64)
+        .and_then(|n|n.checked_add((nodes.capacity()as u64).checked_mul(std::mem::size_of::<AccessibleNode>()as u64)?))
         .and_then(|n|n.checked_add(std::mem::size_of::<State>()as u64+256)).ok_or("E_LIMIT: retained host interactions")?;
     let mut add=|bytes:u64|->Result<()>{total=total.checked_add(bytes).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: retained host interaction memory")?;Ok(())};
-    for hit in &state.hits{add(crate::native_program::value_bytes(&hit.action,maximum,0)?)?;}
-    for node in &state.semantics{add(node.label.capacity()as u64+64)?;if let Some(action)=&node.action{add(crate::native_program::value_bytes(action,maximum,0)?)?;}}
+    for hit in hits{add(crate::native_program::value_bytes(&hit.action,maximum,0)?)?;}
+    for node in nodes{add(node.label.capacity()as u64+64)?;if let Some(action)=&node.action{add(crate::native_program::value_bytes(action,maximum,0)?)?;}}
+    if total>maximum{return Err("E_RESOURCE_EXHAUSTED: retained host interaction memory".into());}
     Ok(total)
 }
 fn parse_limits(state:&State)->Result<crate::operative::Limits>{
@@ -301,47 +305,132 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
     };
     Ok(EncodedReply{bytes:encoded.bytes,held})
 }
-pub fn frame(id: u64, w: u32, h: u32) -> Result<Vec<u8>> {
-    let host = get(id)?;
-    let mut state = host.state.lock().map_err(|_| "E_INTERNAL")?;
-    host.cancel.store(false, Ordering::Relaxed);
+fn frame_extent(w:u32,h:u32)->Result<u64>{
+    u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).ok_or_else(||"E_LIMIT: FFI viewport extent".into())
+}
+fn frame_owned_locked<T>(host:&Host,state:&mut State,w:u32,h:u32,foreign_scratch:u64,
+    consume:impl FnOnce(EncodedReply,&AtomicBool)->Result<T>)->Result<T>{
+    let extent=frame_extent(w,h)?;
+    let available=parse_limits(state)?.memory_bytes;
+    if extent.checked_add(foreign_scratch).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: pixels and FFI output transfer".into());}
+    let old_interactions=match &state.session{
+        HostSession::Native(session)=>interaction_bytes(state,session.available_memory()?)?,
+        HostSession::Legacy(_)=>interaction_bytes(state,crate::operative::Limits::default().memory_bytes)?,
+    };
+    let transfer=match &state.session{
+        HostSession::Native(session)=>Some(session.reserve_external(old_interactions.checked_add(foreign_scratch).ok_or("E_LIMIT: FFI viewport transfer")?)?),
+        HostSession::Legacy(_)=>None,
+    };
     let result=match &state.session{
         HostSession::Legacy(session)=>render(session,w,h,&host.cancel)?,
         HostSession::Native(session)=>crate::neutral_view::render(session,w,h,&host.cancel)?,
     };
-    state.hits = result.hits;
+    let bytes=result.pixels.take();
+    if bytes.len()as u64!=extent{return Err("E_INTEGRITY: rendered FFI frame extent".into());}
+    let pixels=(bytes.capacity()as u64).checked_add(256).ok_or("E_LIMIT: resident FFI pixels")?;
+    let replacement=interaction_extent(&result.hits,&result.semantics,available)?;
+    let peak=pixels.checked_add(replacement).ok_or("E_LIMIT: new viewport and FFI response")?;
+    let (pixels_held,replacement_held)=match &state.session{
+        HostSession::Native(session)=>{
+            if peak>session.available_memory()?{return Err("E_RESOURCE_EXHAUSTED: new viewport and FFI response".into());}
+            (Some(session.reserve_external(pixels)?),Some(session.reserve_external(replacement)?))
+        },
+        HostSession::Legacy(_)=> (None,None),
+    };
+    if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: viewport promotion".into());}
+    // Keep old interactions and their charge until the actual transfer
+    // succeeds. No failed JNI copy promotes a new accessibility frame.
+    let returned=consume(EncodedReply{bytes,held:pixels_held.map(|token|Box::new(token) as Box<dyn Send>)},&host.cancel)?;
+    if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: viewport promotion".into());}
+    state.hits=result.hits;
     state.semantics=result.semantics;
     state.frame_id=state.frame_id.wrapping_add(1);
     state.viewport=[w,h];
-    Ok(result.pixels.take())
+    drop(replacement_held);drop(transfer);
+    Ok(returned)
 }
-pub fn range(id: u64, name: &str, start: u64, end: u64) -> Result<Vec<u8>> {
-    let host = get(id)?;
-    let state = host.state.lock().map_err(|_| "E_INTERNAL")?;
-    host.cancel.store(false, Ordering::Relaxed);
-    match &state.session{
-        HostSession::Legacy(session)=>session.resource(name,start,end),
+fn frame_owned(id:u64,w:u32,h:u32)->Result<EncodedReply>{
+    let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;
+    host.cancel.store(false,Ordering::Relaxed);
+    frame_owned_locked(&host,&mut state,w,h,0,|output,_|Ok(output))
+}
+pub fn frame(id:u64,w:u32,h:u32)->Result<Vec<u8>>{Ok(frame_owned(id,w,h)?.bytes)}
+#[cfg(target_os="android")]
+pub(crate) fn frame_transfer<T>(id:u64,w:u32,h:u32,transfer:impl FnOnce(&[u8],&AtomicBool)->Result<T>)->Result<T>{
+    let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;
+    host.cancel.store(false,Ordering::Relaxed);
+    let extent=frame_extent(w,h)?;
+    let _=i32::try_from(extent/4)?;
+    let additional=extent.checked_add(32768).ok_or("E_LIMIT: JNI ARGB buffer and transfer block")?;
+    frame_owned_locked(&host,&mut state,w,h,additional,|output,cancel|transfer(&output.bytes,cancel))
+}
+fn range_owned_locked(host:&Host,state:&State,name:&str,start:u64,end:u64,foreign_scratch:u64)->Result<EncodedReply>{
+    let size=end.checked_sub(start).ok_or("E_RANGE: reversed resource interval")?;
+    let available=parse_limits(state)?.memory_bytes;
+    if size.checked_add(foreign_scratch).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: resource range and FFI output transfer".into());}
+    let transfer=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(foreign_scratch)?),HostSession::Legacy(_)=>None};
+    let bytes=match &state.session{
+        HostSession::Legacy(session)=>session.resource(name,start,end)?,
         HostSession::Native(session)=>{
-            let mut limits=session.host_limits.clone();limits.memory_bytes=parse_limits(&state)?.memory_bytes;
+            let mut limits=session.host_limits.clone();limits.memory_bytes=parse_limits(state)?.memory_bytes;
             let mut budget=crate::operative::Budget::new(limits,&host.cancel);
-            session.resource_bounded(name,start,end,&mut budget)
+            budget.charge(foreign_scratch.div_ceil(16),0)?;
+            session.resource_bounded(name,start,end,&mut budget)?
         },
-    }
+    };
+    if bytes.len()as u64!=size{return Err("E_INTEGRITY: resource FFI range extent".into());}
+    let retained=(bytes.capacity()as u64).checked_add(256).ok_or("E_LIMIT: resident FFI range")?;
+    if retained>parse_limits(state)?.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual FFI range extent".into());}
+    let held=match &state.session{
+        HostSession::Native(session)=>Some(Box::new((session.reserve_external(retained)?,transfer)) as Box<dyn Send>),
+        HostSession::Legacy(_)=>None,
+    };
+    if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: resource range transfer".into());}
+    Ok(EncodedReply{bytes,held})
+}
+fn range_owned(id:u64,name:&str,start:u64,end:u64)->Result<EncodedReply>{
+    let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
+    host.cancel.store(false,Ordering::Relaxed);range_owned_locked(&host,&state,name,start,end,0)
+}
+pub fn range(id:u64,name:&str,start:u64,end:u64)->Result<Vec<u8>>{Ok(range_owned(id,name,start,end)?.bytes)}
+#[cfg(target_os="android")]
+pub(crate) fn range_transfer<T>(id:u64,name:&str,start:u64,end:u64,transfer:impl FnOnce(&[u8])->Result<T>)->Result<T>{
+    let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
+    host.cancel.store(false,Ordering::Relaxed);
+    let size=end.checked_sub(start).ok_or("E_RANGE: reversed JNI resource interval")?;
+    let _=i32::try_from(size)?;
+    let additional=size.checked_add(name.len()as u64+4096).ok_or("E_LIMIT: JNI resource array and name")?;
+    let output=range_owned_locked(&host,&state,name,start,end,additional)?;
+    transfer(&output.bytes)
+}
+fn object_frame_owned_locked(host:&Host,state:&State,q:&Value,wire_bytes:u64,w:u32,h:u32)->Result<EncodedReply>{
+    let extent=frame_extent(w,h)?;
+    let available=parse_limits(state)?.memory_bytes;
+    let input=crate::native_program::value_bytes(q,available,0)?.checked_add(wire_bytes).ok_or("E_LIMIT: FFI object viewport input")?;
+    if extent.checked_add(input).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: object viewport input and pixels".into());}
+    let HostSession::Native(session)=&state.session else{return Err("E_UNSUPPORTED: native object viewport requires a neutral file".into());};
+    let held=interaction_bytes(state,session.available_memory()?)?.checked_add(input).ok_or("E_LIMIT: FFI object viewport and interactions")?;
+    let _input=session.reserve_external(held)?;
+    let crate::scene::Frame{pixels:surface,hits,semantics,diagnostic}=session.render_object(q,w,h,&host.cancel)?;
+    let bytes=surface.take();
+    if bytes.len()as u64!=extent{return Err("E_INTEGRITY: rendered object FFI frame extent".into());}
+    drop((hits,semantics,diagnostic));
+    let pixels=(bytes.capacity()as u64).checked_add(256).ok_or("E_LIMIT: resident FFI object pixels")?;
+    let reply=session.reserve_external(pixels)?;
+    if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: object viewport transfer".into());}
+    Ok(EncodedReply{bytes,held:Some(Box::new(reply))})
 }
 pub fn object_frame(id:u64,q:&Value,w:u32,h:u32)->Result<Vec<u8>>{
     let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
     host.cancel.store(false,Ordering::Relaxed);
-    match &state.session{
-        HostSession::Native(session)=>Ok(session.render_object(q,w,h,&host.cancel)?.pixels.take()),
-        HostSession::Legacy(_)=>Err("E_UNSUPPORTED: native object viewport requires a neutral file".into()),
-    }
+    Ok(object_frame_owned_locked(&host,&state,q,0,w,h)?.bytes)
 }
-fn object_frame_json(id:u64,bytes:&[u8],w:u32,h:u32)->Result<Vec<u8>>{
+fn object_frame_json(id:u64,bytes:&[u8],w:u32,h:u32)->Result<EncodedReply>{
     if bytes.len()>4<<20{return Err("E_LIMIT: native viewport envelope".into());}
-    let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
+    let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
+    host.cancel.store(false,Ordering::Relaxed);
     let q=parse_json(bytes,parse_limits(&state)?,&host.cancel)?;
-    match &state.session{HostSession::Native(session)=>Ok(session.render_object(&q,w,h,&host.cancel)?.pixels.take()),
-        HostSession::Legacy(_)=>Err("E_UNSUPPORTED: native object viewport requires a neutral file".into())}
+    object_frame_owned_locked(&host,&state,&q,bytes.len()as u64,w,h)
 }
 pub fn close(id: u64) {
     if let Ok(mut r) = handles().lock() {
@@ -373,6 +462,13 @@ fn buffer_reply(mut reply:EncodedReply,status:i32)->AstBuffer{
     }
 }
 fn buffer(bytes:Vec<u8>,status:i32)->AstBuffer{buffer_reply(EncodedReply{bytes,held:None},status)}
+fn guard_reply(f:impl FnOnce()->Result<EncodedReply>)->AstBuffer{
+    match catch_unwind(AssertUnwindSafe(f)){
+        Ok(Ok(reply))=>buffer_reply(reply,0),
+        Ok(Err(error))=>buffer(error.to_string().into_bytes(),1),
+        Err(_)=>buffer(b"E_INTERNAL: panic".to_vec(),1),
+    }
+}
 fn guard(f:impl FnOnce()->Result<Vec<u8>>)->AstBuffer {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(b)) => buffer(b, 0),
@@ -401,15 +497,10 @@ pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> AstBuffer {
-    let run=||{
+    guard_reply(||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: host request envelope".into());}
         request_encoded(id,std::slice::from_raw_parts(data,len),1)
-    };
-    match catch_unwind(AssertUnwindSafe(run)){
-        Ok(Ok(reply))=>buffer_reply(reply,0),
-        Ok(Err(error))=>buffer(error.to_string().into_bytes(),1),
-        Err(_)=>buffer(b"E_INTERNAL: panic".to_vec(),1),
-    }
+    })
 }
 /// File construction is deliberately a host entry point, never a mechanism
 /// import or an operation available through a foreign native clip.
@@ -448,7 +539,7 @@ pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
-    guard(||object_frame_json(id,input(data,len)?.as_bytes(),w,h))
+    guard_reply(||object_frame_json(id,input(data,len)?.as_bytes(),w,h))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
@@ -470,7 +561,7 @@ pub unsafe extern "C" fn ast_task(data:*const u8,len:usize)->AstBuffer{
 }
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {
-    guard(|| frame(id, w, h))
+    guard_reply(||frame_owned(id,w,h))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_range(
@@ -480,7 +571,7 @@ pub unsafe extern "C" fn ast_range(
     start: u64,
     end: u64,
 ) -> AstBuffer {
-    guard(|| range(id, input(name, len)?, start, end))
+    guard_reply(||range_owned(id,input(name,len)?,start,end))
 }
 #[no_mangle]
 pub extern "C" fn ast_cancel(id: u64) {
@@ -536,6 +627,25 @@ mod deferred_control_admission_tests{
         assert_eq!(out.len,2);assert!(!out.data.is_null());assert_eq!(released.load(Ordering::Relaxed),0);
         unsafe{ast_free(out.data.cast(),out.len+1)};assert_eq!(released.load(Ordering::Relaxed),0);
         unsafe{ast_free(out.data.cast(),out.len)};assert_eq!(released.load(Ordering::Relaxed),1);
+    }
+
+    #[test]
+    fn failed_foreign_frame_copy_does_not_promote_accessibility_state()->Result<()>{
+        let directory=tempfile::tempdir()?;
+        let path=directory.path().join("Transfer.asterion");
+        let id=open(path.to_str().ok_or("fixture UTF-8 path")?,
+            &json!({"create":{"id":"TransferFixture"},"edit":true,"presentation":false}))?;
+        let host=get(id)?;let mut state=host.state.lock().map_err(|_|"fixture host lock")?;
+        assert_eq!(frame_extent(300,250)?,300_000);
+        assert!(frame_extent(u32::MAX,u32::MAX).is_err());
+        let before=state.frame_id;
+        let failure=frame_owned_locked::<()>(&host,&mut state,300,250,frame_extent(300,250)?+32768,
+            |output,_|{assert_eq!(output.bytes.len(),300_000);Err("injected JNI partial copy failure".into())});
+        assert!(failure.is_err());
+        assert_eq!(state.frame_id,before);
+        let receipt=frame_owned_locked(&host,&mut state,300,250,0,|output,_|Ok(output.bytes.len()))?;
+        assert_eq!(receipt,300_000);assert_eq!(state.frame_id,before+1);
+        drop(state);close(id);Ok(())
     }
 
 }
