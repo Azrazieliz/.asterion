@@ -350,7 +350,7 @@ fn contains_exact_fragment(value:&Value,fragment:&Value,b:&mut Budget<'_>,depth:
         _=>Ok(false)
     }
 }
-fn check_original_exercise_inputs(plan:&Value,native:&Value,b:&mut Budget<'_>)->Result<()>{
+pub(super) fn check_original_exercise_inputs(plan:&Value,native:&Value,b:&mut Budget<'_>)->Result<()>{
     let tasks=plan["tasks"].as_array().ok_or("E_EVALUATION: actual original preservation tasks")?;
     for row in plan["originalPreservation"]["bindings"].as_array().ok_or("E_EVALUATION: original preservation bindings")?{
         b.branch()?;let original=native.pointer(operative::field(row,"sourcePointer")?).ok_or("E_EVIDENCE: selected original fragment is absent")?;
