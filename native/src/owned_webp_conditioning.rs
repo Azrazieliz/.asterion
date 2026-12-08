@@ -3,7 +3,7 @@
 //! https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
 //! VP8L uses bounded entropy history and transform maps; VP8 uses rolling
 //! macroblock rows, bounded arithmetic partitions and synchronized alpha.
-use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_orientation}};
+use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -34,12 +34,12 @@ fn read(source:&mut impl ImageByteSource,at:usize,out:&mut[u8],b:&mut Budget,c:&
     b.charge((out.len()as u64).div_ceil(16)+1,c)?;source.read_at(at,out)
 }
 fn le24(v:&[u8])->usize{usize::from(v[0])|(usize::from(v[1])<<8)|(usize::from(v[2])<<16)}
-struct Layout{width:usize,height:usize,orientation:u16,body:usize,end:usize,lossless:bool,alpha:Option<(usize,usize)>,other_color_metadata:bool}
+struct Layout{width:usize,height:usize,orientation:u16,body:usize,end:usize,lossless:bool,alpha:Option<(usize,usize)>,srgb_intent:Option<u8>,other_color_metadata:bool}
 fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Layout>{
     let mut riff=[0u8;12];read(source,0,&mut riff,b,c)?;
     if &riff[..4]!=b"RIFF"||&riff[8..]!=b"WEBP"||add(u32::from_le_bytes(riff[4..8].try_into()?)as usize,8)?!=source.len(){
         return Err("E_TYPE: complete WebP RIFF extent".into());}
-    let mut at=12usize;let mut image=None;let mut extended=None;let mut exif=None;let mut other_color_metadata=false;
+    let mut at=12usize;let mut image=None;let mut extended=None;let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;
     let mut alpha=None;
     while at<source.len(){
         let mut chunk=[0u8;8];read(source,at,&mut chunk,b,c)?;
@@ -76,10 +76,8 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
             b"ALPH"=>{if alpha.is_some()||image.is_some()||size==0{return Err("E_TYPE: unique WebP alpha before lossy image".into());}alpha=Some((start,end));}
             b"EXIF"=>{
                 if exif.is_some(){return Err("E_CONFLICT: WebP orientation sources".into());}
-                exif=Some(exif_orientation(source,start,size,b,c)?);
-                // The exact exporter does not claim color preservation for
-                // uninspected EXIF color-space/profile authority.
-                other_color_metadata=true;
+                let(orientation,intent,unsupported)=exif_presentation(source,start,size,b,c)?;
+                exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;
             }
             b"ICCP"=>{other_color_metadata=true;}
             b"ANIM"|b"ANMF"=>return Err("E_CAPABILITY: independent still WebP cannot conceal animation".into()),
@@ -90,7 +88,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
     let(width,height,body,end,lossless)=image.ok_or("E_TYPE: actual WebP picture chunk")?;
     if width==0||height==0||amount(width,height)?>maximum{return Err("E_BUDGET: actual original WebP extent".into());}
     if extended.is_some_and(|v|v!=(width,height)){return Err("E_CONFLICT: WebP canvas/coded extent".into());}
-    Ok(Layout{width,height,orientation:exif.unwrap_or(1),body,end,lossless,alpha,other_color_metadata})
+    Ok(Layout{width,height,orientation:exif.unwrap_or(1),body,end,lossless,alpha,srgb_intent,other_color_metadata})
 }
 struct Bits<'a,S:ImageByteSource>{source:&'a mut S,at:usize,end:usize,start:usize,len:usize,buffer:[u8;8192],value:u64,count:u8}
 impl<'a,S:ImageByteSource> Bits<'a,S>{
@@ -556,7 +554,7 @@ pub(crate) fn decode_webp_exact_tile(source:&mut impl ImageByteSource,maximum:us
             tile[ty*w+tx]=tile[ty.min(valid_h-1)*w+tx.min(valid_w-1)];
         }}}
         Ok(super::png_conditioning::ExactPngTile{pixels:tile,extent:[u32::try_from(dw)?,u32::try_from(dh)?],depth:8,
-            digest:hash,srgb_intent:None,other_color_metadata:layout.other_color_metadata})
+            digest:hash,srgb_intent:layout.srgb_intent,other_color_metadata:layout.other_color_metadata})
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: exact WebP output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: exact WebP tile accounting")?);
