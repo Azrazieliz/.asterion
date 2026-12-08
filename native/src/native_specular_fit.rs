@@ -4,6 +4,7 @@ use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
+#[path="native_room_broadband_fit.rs"]mod broadband;
 
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact reflection calibration count")?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite reflection calibration number".into())}
@@ -78,6 +79,9 @@ fn fit_scoped(config:&Value, obs:&[Value], rate:usize, channels:usize, policy:&V
     let sizes=rows(&room["facets"])?.len();
     if sizes==0||sizes>max_faces{return Err("E_SCOPE: admitted measured specular facet set".into());}
     let paths=crate::owned_signal::room_mesh::calibration_paths(room,rate,max_faces,max_order,max_paths,b,c)?;
+    if !config["spectralCalibrationDegree"].is_null(){
+        return broadband::fit(config,obs,&paths,policy,b,c);
+    }
     let work_matrix=sizes.checked_mul(obs.len()).ok_or("E_LIMIT: room coefficient observations")?;
     let scratch=[bytes(sizes,128)?,bytes(work_matrix,16)?,bytes(sizes.checked_mul(channels).ok_or("E_LIMIT: receiver fit frontier")?,16)?,
         bytes(obs.len(),16)?,bytes(channels,256)?].into_iter().try_fold(0u64,|sum,n|sum.checked_add(n).ok_or("E_LIMIT: acoustic inverse scratch"))?;
@@ -199,6 +203,42 @@ mod future_acceptance{
         assert_eq!(measured["facets"][0]["separateScatteringAbsorptionIdentified"],false);
         let mismatch=fit(&cfg,&[sample(-0.31,"fit"),sample(0.52,"selection")],1000,1,&policy,&mut b,&c)?;
         assert_eq!(mismatch["facets"][0]["state"],"selection-unresolved");
+        Ok(())
+    }
+    #[test]
+    fn broadband_fit_predicts_independent_excitation_without_reusing_its_original_samples()->Result<()>{
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1_000_000_000,1_000_000_000);
+        let policy=json!({"maximumSamples":96,"minimumFitWorks":1,"minimumSelectionWorks":1,"specularCalibration":{
+            "maximumFacets":10,"maximumReflectionOrder":2,"maximumPaths":64,"maximumCaptureSupport":4,
+            "maximumResidualFraction":0.001,"maximumHeldOutAbsolutePressureError":0.05,"minimumDirectPressure":1e-6,
+            "maximumSpectralDegree":4,"maximumSpectralDelaySamples":8,"minimumSpectralRelativePivot":1e-9,
+            "maximumHeldOutWaveformResidual":0.001}});
+        let cfg=json!({"captureSupport":4,"captureLatencySamples":0,"spectralCalibrationDegree":1,
+            "room":{"schema":"asterion.acoustic-room-facets/1","soundSpeed":1000.,"airAbsorption":0.,
+                "source":[20.,0.,0.],"receivers":[[40.,0.,0.]],"reflectionOrder":2,"geometricToleranceM":1e-8,
+                "facets":[{"vertices":[[0.,-50.,-50.],[0.,50.,-50.],[0.,0.,50.]],"pressureReflection":0.2,"scatteringEnergy":0.3}]}});
+        let capture=|wave:[f64;3], transfer:[f64;3], role:&str|{
+            let mut values=[0.;96];
+            // Analytic direct/reflected lengths 20 and 60. These samples
+            // use hand-computed FIR taps, not the production basis helper.
+            for (i,s) in wave.into_iter().enumerate(){
+                values[19+i]=s/(4.*PI*20.);
+                for (j,h) in transfer.into_iter().enumerate(){values[58+i+j]+=h*s/(4.*PI*60.);}
+            }
+            json!({"signal":{"shape":[1,1,96],"values":values.as_slice()},"partition":role})
+        };
+        let first=capture([0.6,1.,-0.2],[0.25,0.3,0.25],"fit");
+        let heldout=capture([0.2,-0.5,0.3],[0.25,0.3,0.25],"selection");
+        let approved=fit(&cfg,&[first.clone(),heldout],1000,1,&policy,&mut b,&c)?;
+        assert_eq!(approved["facets"][0]["state"],"fitted");
+        let coefficients=&approved["facets"][0]["spectralSpecularPressure"];
+        assert!((finite(&coefficients[0])?-0.8).abs()<1e-9);
+        assert!((finite(&coefficients[1])?+0.2).abs()<1e-9);
+        let changed=capture([0.2,-0.5,0.3],[0.,0.3,0.],"selection");
+        let rejected=fit(&cfg,&[first,changed],1000,1,&policy,&mut b,&c)?;
+        assert_eq!(rejected["facets"][0]["state"],"unresolved");
+        assert!(rejected["facets"][0]["spectralSpecularPressure"].is_null());
         Ok(())
     }
 }

@@ -21,7 +21,7 @@ pub(super) struct Spectrum {
 fn width(degree:usize)->Result<usize>{degree.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or_else(||"E_LIMIT: spectral acoustic impulse extent".into())}
 fn sum_bytes(parts:&[u64])->Result<u64>{parts.iter().try_fold(0u64,|sum,n|sum.checked_add(*n).ok_or_else(||"E_LIMIT: spectral room live workspace".into()))}
 
-fn primary_basis(degree:usize,k:usize,a:&mut[f64],b:&mut[f64],budget:&mut Budget,c:&AtomicBool)->Result<()> {
+pub(crate) fn primary_basis(degree:usize,k:usize,a:&mut[f64],b:&mut[f64],budget:&mut Budget,c:&AtomicBool)->Result<()> {
     a.fill(0.);
     a[0]=1.;
     let mut weight=1u64;

@@ -28,13 +28,23 @@ def room_decay_policy(value,physical,rate):
         reflection=result["specularCalibration"]
         counts=("maximumCaptureSupport",)
         numbers=("maximumResidualFraction","maximumHeldOutAbsolutePressureError","minimumDirectPressure")
-        if (not isinstance(reflection,dict) or set(reflection)!=set(counts)|set(numbers)
+        base=set(counts)|set(numbers)
+        spectral={"minimumSpectralRelativePivot","maximumHeldOutWaveformResidual"}
+        if (not isinstance(reflection,dict) or set(reflection) not in (base,base|spectral)
             or type(reflection["maximumCaptureSupport"]) is not int or not 1<=reflection["maximumCaptureSupport"]<=physical["fractionalSupport"]
             or any(type(reflection[k]) not in (int,float) or not isfinite(reflection[k]) or reflection[k]<=0 for k in numbers)
             or any(reflection[k]>1 for k in numbers[:2])):
             raise OwnedFault("invalid_room_decay_policy","Fitting measured early reflection needs bounded clock, pressure and residual policy")
         reflection.update(maximumFacets=physical["generalRoom"]["maximumFacets"],maximumReflectionOrder=physical["maximumReflectionOrder"],
             maximumPaths=physical["maximumPaths"])
+        if spectral<=reflection.keys():
+            mesh=physical["generalRoom"]
+            if ("maximumSpectralDegree" not in mesh
+                or any(type(reflection[k]) not in (int,float) or not isfinite(reflection[k]) for k in spectral)
+                or not 1e-12<=reflection["minimumSpectralRelativePivot"]<=1e-2
+                or not 0<reflection["maximumHeldOutWaveformResidual"]<=1):
+                raise OwnedFault("invalid_room_decay_policy","Broadband material identification needs a ranked bounded production-compatible calibration")
+            reflection.update(maximumSpectralDegree=mesh["maximumSpectralDegree"],maximumSpectralDelaySamples=mesh["maximumSpectralDelaySamples"])
     return result
 
 
@@ -54,6 +64,8 @@ def compile_room_decay(namespace,plan,operations):
             Q("eq",G(V("measurement"),"/roomRevision"),G(calibration,"/roomRevision")),
             Q("eq",G(V("measurement"),"/receiverLayout"),G(calibration,"/receiverLayout")),
             Q("eq",G(V("measurement"),"/excitationRevision"),G(calibration,"/excitationRevision")),
+            T(Q("eq",G(specular,"/spectralCalibrationDegree",C(None)),C(None)),C(True),
+                Q("eq",G(V("measurement"),"/excitationReference",C(None)),C("isolated-direct-window-same-original"))),
             Q("in",G(V("measurement"),"/sourceWork"),G(source,"/groups",G(source,"/provenance/groups",C([])))),
             Q("eq",G(V("descriptor"),"/sha256"),G(source,"/sha256")),
             Q("eq",G(V("measurement"),"/sourceSha256"),G(source,"/sha256")),
