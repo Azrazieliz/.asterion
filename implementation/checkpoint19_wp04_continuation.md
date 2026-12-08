@@ -2394,6 +2394,16 @@ continuation. No other branch is merged or changed.
   The bound covers direct spectral radiance, not tone-map or pixel parity.
   Source: [Khronos glTF Object Model, punctual lights](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/ObjectModel.adoc#52-khr_lights_punctual).
 
+- K01 also supports a proper non-identical overlap between two measured
+  charts when the original reciprocal fit captures independently observe
+  every substituted face, the measured extension seam is exact, and the
+  entire retained open shell is manifold and intersection-free. It keeps
+  the representative overlap and the original extension without any near
+  weld, averaging or invented faces. The body composer checks original
+  identities, corner orientation, bounded coordinates and untouched seams.
+  Nonmatching seams, unequal uncovered parts and complex non-nested or
+  multiply ambiguous overlaps still abstain.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

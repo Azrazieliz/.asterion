@@ -740,8 +740,27 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                 .ok_or("E_LIMIT: exact partial chart support and geometry pair allowance")?;
             let admitted=(maximum_triangles-triangles).min(possible.max(1));
             if admitted==0{break;}
-            let proof=if input.len()==2{partial_support::stitch(input[0].0,input[1].0,input[0].1,input[1].1,admitted,b,c)?}
-                else{partial_support::stitch_multi(&input,admitted,b,c)?};
+            let mut proof=None;
+            let mut checked_near_topology=false;
+            if input.len()==2&&!near_exhausted{
+                if let Some(context)=cross{
+                    if near_patch_checks<context.limits.patch_pairs{
+                        near_patch_checks+=1;
+                        match near_support::partial(input[0].0,input[0].1,input[1].0,input[1].1,context,&mut near_vertex_checks,b,c)?{
+                            near_support::Proof::Unsupported=>{},
+                            near_support::Proof::Exhausted=>near_exhausted=true,
+                            near_support::Proof::Verified(witness)=>{
+                                checked_near_topology=true;
+                                proof=partial_support::stitch_near(input[0].0,input[1].0,input[0].1,input[1].1,&witness,admitted,b,c)?;
+                            }
+                        }
+                    }
+                }
+            }
+            if !checked_near_topology{
+                proof=if input.len()==2{partial_support::stitch(input[0].0,input[1].0,input[0].1,input[1].1,admitted,b,c)?}
+                    else{partial_support::stitch_multi(&input,admitted,b,c)?};
+            }
             let charged=proof.as_ref().and_then(|v|v["actualCombinedProofPairWork"].as_u64())
                 .and_then(|n|usize::try_from(n).ok()).unwrap_or(admitted);
             triangles=triangles.checked_add(charged).filter(|n|*n<=maximum_triangles)
@@ -920,6 +939,41 @@ mod tests{
         assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),5);
         assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["relation"],
             "exact-oriented-partition-of-original");
+    }
+    #[test]
+    fn reciprocal_near_interior_keeps_exact_measured_extension_seam(){
+        let mut first=verified_patch(0.,2,"primary",'a',false);
+        first["actualFaceEvidence"][0]["sourceCandidateFace"]=json!(7);
+        let mut alt=verified_patch(0.,2,"second",'b',false);
+        alt["geometry"]["vertices"]=json!([[0.0001,0.,1.],[0.5,0.,1.],[0.,1.,1.],[0.5,1.,1.]]);
+        alt["geometry"]["triangles"]=json!([[0,1,2],[1,3,2]]);
+        alt["actualSourceVertexRays"].as_array_mut().unwrap().push(json!({"worldCoordinateL1UncertaintyMetres":0.001}));
+        alt["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":9},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
+        let witnesses=json!({"pairs":[{"primaryFace":0,"alternateFace":0,"primaryCornerRotation":0}],
+            "maximumAdmittedVertexDifferenceMetres":0.001,"everyMatchedFaceVerifiedInBothOriginals":true,
+            "reciprocalOriginalViews":[{"root":"second","sourceBareSha256":"b".repeat(64),"requiredFourFaceSubcells":true},
+                {"root":"primary","sourceBareSha256":"a".repeat(64),"requiredFourFaceSubcells":true}]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let a=exact_patch(&first,&mut b,&c).unwrap().unwrap();let z=exact_patch(&alt,&mut b,&c).unwrap().unwrap();
+        let proof=partial_support::stitch_near(&a,&z,&first,&alt,&witnesses,64,&mut b,&c).unwrap().unwrap();
+        let receipt=json!({"primary":{"primaryPatch":0,"sourceFitPair":"primary","sourceFitBareSha256":"a".repeat(64)},
+            "extension":{"chart":0,"patch":0,"sourceFitPair":"second","sourceFitBareSha256":"b".repeat(64)},
+            "evidence":proof});
+        let input=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":[first],
+            "alternateFitCharts":[{"patches":[alt]}],"multiViewSupplement":{"partialExactSupportMerges":[receipt]}});
+        let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":16});
+        let actual=super::super::super::independent_body::compose(&json!([]),&input,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
+        assert_eq!(actual["nativeBody"]["components"][0]["vertices"][0],json!([0.,0.,1.]));
+        assert_eq!(actual["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][0][1]["relation"],
+            "reciprocal-registered-original-triangle");
+        let mut changed=alt.clone();
+        changed["geometry"]["vertices"][1][2]=json!(1.0001);
+        let changed_patch=exact_patch(&changed,&mut b,&c).unwrap().unwrap();
+        assert!(partial_support::stitch_near(&a,&changed_patch,&first,&changed,&witnesses,64,&mut b,&c).unwrap().is_none());
     }
     #[test]
     fn exact_renumbering_keeps_one_body_patch_and_retains_independent_geometry_correspondence(){

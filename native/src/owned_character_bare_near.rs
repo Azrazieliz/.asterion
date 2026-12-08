@@ -151,6 +151,84 @@ pub(super) fn compare(representative:&ExactPatch<'_>,representative_value:&Value
     Ok(result)
 }
 
+/// Scoped near support for a proper subdomain. Compare complete original
+/// candidate surfaces in the opposite captures (including any native
+/// occluding faces). Only faces with four distributed support cells in
+/// both directions may stand in for another observed overlap face.
+pub(super) fn partial(rep:&ExactPatch<'_>,rep_value:&Value,alt:&ExactPatch<'_>,alt_value:&Value,
+    context:&Context<'_,'_>,checks:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Proof>{
+    let answer=b.with_live_scope(|b|->Result<Proof>{
+        if rep.frame!=alt.frame||rep.region!=alt.region||rep.root==alt.root||rep.media==alt.media{
+            return Ok(Proof::Unsupported);
+        }
+        let find=|p:&ExactPatch<'_>|context.pairs.iter().position(|r|!r.heldout&&r.root==p.root&&r.record["bare"]["nativeDepth"]["sha256"]==p.media);
+        let (Some(a),Some(z))=(find(rep),find(alt))else{return Ok(Proof::Unsupported)};
+        let Some(first)=mesh(rep,rep_value,&context.pairs[a],&context.clouds[a],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported)};
+        let Some(second)=mesh(alt,alt_value,&context.pairs[z],&context.clouds[z],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported)};
+        b.reserve(u64::try_from(first.vertices.len()+second.vertices.len())?.checked_mul(128).ok_or("E_LIMIT: reciprocal partial measured incidence")?)?;
+        let mut match_vertex=Vec::new();let mut used=BTreeSet::new();
+        for source in &second.vertices{
+            let mut related=None;
+            for (target,chosen) in first.vertices.iter().enumerate(){
+                if *checks==context.limits.vertex_pairs{return Ok(Proof::Exhausted);}
+                *checks+=1;b.charge(48,c)?;
+                let bound=Interval::exact(source.uncertainty).add(Interval::exact(chosen.uncertainty));
+                let distance=l1(source.xyz,chosen.xyz);
+                if distance.lo>bound.hi.min(context.limits.max){continue;}
+                if related.is_some()||distance.hi>bound.lo.min(context.limits.max){return Ok(Proof::Unsupported);}
+                related=Some(target);
+            }
+            if related.is_some_and(|p|!used.insert(p)){return Ok(Proof::Unsupported);}
+            match_vertex.push(related);
+        }
+        let canonical=|v:[usize;3]|{
+            let i=if v[0]<=v[1]&&v[0]<=v[2]{0}else if v[1]<=v[2]{1}else{2};
+            [v[i],v[(i+1)%3],v[(i+2)%3]]
+        };
+        let mut lookup=BTreeMap::new();
+        for (i,face) in first.faces.iter().enumerate(){b.charge(32,c)?;b.reserve(128)?;lookup.insert(canonical(face.vertices),i);}
+        let mut shared=Vec::new();
+        let mut near=false;
+        for (source,face) in second.faces.iter().enumerate(){
+            b.charge(32,c)?;
+            let [Some(x),Some(y),Some(z)]=face.vertices.map(|v|match_vertex[v])else{continue};
+            let indices=[x,y,z];
+            let Some(&target)=lookup.get(&canonical(indices))else{
+                if lookup.contains_key(&canonical([x,z,y])){return Ok(Proof::Unsupported);}
+                continue;
+            };
+            let desired=first.faces[target].vertices;
+            let rotation=(0..3).find(|&i|indices==[desired[i],desired[(i+1)%3],desired[(i+2)%3]])
+                .ok_or("E_INTEGRITY: actual oriented partial near face")?;
+            near|=(0..3).any(|k|second.vertices[face.vertices[k]].xyz!=first.vertices[indices[k]].xyz);
+            b.reserve(512)?;
+            shared.push((target,source,rotation));
+        }
+        if !near||shared.is_empty()||shared.len()==second.faces.len(){return Ok(Proof::Unsupported);}
+        let mut scenes=Vec::new();
+        for (reconstructed,view,side) in [(&first,z,0),(&second,a,1)]{
+            b.reserve(u64::try_from(reconstructed.faces.len())?.checked_mul(128).ok_or("E_LIMIT: partial cross-view ray coverage")?)?;
+            let incidence=reconstructed.faces.iter().map(|f|f.vertices).collect::<Vec<_>>();
+            let mut counts=(0..reconstructed.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
+            let evidence=observe(reconstructed,&incidence,&context.pairs[view],&context.clouds[view],context.regions,&mut counts,
+                context.settings,context.near,context.band,true,b,c)?;
+            if shared.iter().any(|&(p,q,_)|{
+                let count=&counts[if side==0{p}else{q}];
+                count.contradicted||count.fit_count<context.settings.min_fit_pixels
+            }){return Ok(Proof::Unsupported);}
+            scenes.push(evidence);
+        }
+        let faces=shared.iter().map(|(a,z,r)|json!({"primaryFace":a,"alternateFace":z,"primaryCornerRotation":r})).collect::<Vec<_>>();
+        Ok(Proof::Verified(json!({"pairs":faces,"sourceAlternateVertexToPrimaryVertex":match_vertex,
+            "maximumAdmittedVertexDifferenceMetres":context.limits.max,"reciprocalOriginalViews":scenes,
+            "everyMatchedFaceVerifiedInBothOriginals":true})))
+    })?;
+    if let Proof::Verified(value)=&answer{
+        b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    }
+    Ok(answer)
+}
+
 /// Independently compare actual accepted correspondence maps in a clique.
 /// Chaining individually close alternatives without this check could shift
 /// a material point through a succession of ambiguous joins.

@@ -100,6 +100,30 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
     let mut ids=Vec::new();let mut result=Vec::new();let mut seen=BTreeSet::new();
     let mut complete_partitions=BTreeMap::<(usize,usize),Vec<[Point;3]>>::new();
     let mut links=[0u8;5];
+    let reciprocal=&evidence["reciprocalPartialMatch"];
+    let mut observed_near=BTreeMap::new();
+    let mut admitted=0.;
+    if !reciprocal.is_null(){
+        if stages.len()!=2||reciprocal["everyMatchedFaceVerifiedInBothOriginals"]!=true||
+            reciprocal["reciprocalOriginalViews"].as_array().is_none_or(|v|v.len()!=2||
+                v[0]["root"]!=stages[1]["sourceFitPair"]||v[1]["root"]!=stages[0]["sourceFitPair"]||
+                v[0]["sourceBareSha256"]!=stages[1]["sourceFitBareSha256"]||v[1]["sourceBareSha256"]!=stages[0]["sourceFitBareSha256"]||
+                v.iter().any(|r|r["requiredFourFaceSubcells"]!=true)){
+            return Err("E_BINDING: exact reciprocal original views for near surface support".into());
+        }
+        admitted=reciprocal["maximumAdmittedVertexDifferenceMetres"].as_f64().filter(|v|0.<*v&&*v<=0.01)
+            .ok_or("E_BINDING: physical bound on reciprocal source differences")?;
+        let pairs=reciprocal["pairs"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact reciprocal face mapping")?;
+        for pair in pairs{
+            b.charge(32,c)?;b.reserve(128)?;
+            if observed_near.insert(count(&pair["alternateFace"])?,
+                [count(&pair["primaryFace"])?,count(&pair["primaryCornerRotation"])?]).is_some(){
+                return Err("E_BINDING: repeated near original face pairing".into());
+            }
+        }
+    }
+    let mut alternate_retained=BTreeSet::new();let mut alternate_changed=BTreeSet::new();
+    let key=|p:Point|p.map(|v|if v==0.{0}else{v.to_bits()});
     for (refs,merged) in maps.iter().zip(triangles){
         b.charge(96,c)?;
         let refs=refs.as_array().filter(|r|(1..=stages.len()).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
@@ -122,10 +146,49 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
             }
             match row["relation"].as_str(){
                 Some("exact-original-triangle")=>{
+                    if side==1&&!reciprocal.is_null(){for point in expected{b.reserve(96)?;alternate_retained.insert(key(point));}}
                     if complete_partitions.contains_key(&(side,old))||!seen.insert((side,old))
                         ||!(0..3).any(|i|actual==[expected[i],expected[(i+1)%3],expected[(i+2)%3]]){
                         return Err("E_BINDING: partial body chart face did not carry its exact original oriented verified observations".into());
                     }
+                },
+                Some("reciprocal-registered-original-triangle") if side==1&&!reciprocal.is_null()=>{
+                    let [primary_face,rotation]=observed_near.remove(&old)
+                        .ok_or("E_BINDING: reciprocal match does not own this original alternate face")?;
+                    let original=refs.iter().find(|r|r["inputChart"]==0&&r["relation"]=="exact-original-triangle")
+                        .ok_or("E_BINDING: reciprocal support needs unchanged actual representative geometry")?;
+                    if rotation>=3||count(&row["actualPrimaryCornerRotation"])?!=rotation||
+                        count(&original["actualPatchFace"])?!=primary_face||!seen.insert((side,old)){
+                        return Err("E_BINDING: reciprocal face orientation or incidence changed".into());
+                    }
+                    let row=stages[0]["geometry"]["triangles"].as_array().and_then(|v|v.get(primary_face))
+                        .ok_or("E_BINDING: direct source representative face")?;
+                    let p=triangle(&stages[0]["geometry"],row)?;
+                    let aligned=std::array::from_fn::<_,3,_>(|i|p[(i+rotation)%3]);
+                    if !(0..3).any(|i|actual==[aligned[i],aligned[(i+1)%3],aligned[(i+2)%3]]){
+                        return Err("E_BINDING: near evidence does not own the retained oriented geometry".into());
+                    }
+                    use crate::owned_mechanics::interval::Range;
+                    for (a,z) in aligned.into_iter().zip(expected){
+                        let mut distance=Range::exact(0.);
+                        for k in 0..3{
+                            let diff=Range::exact(a[k]).sub(Range::exact(z[k]));
+                            distance=distance.add(Range::exact(diff.low.abs().max(diff.high.abs())));
+                        }
+                        if !distance.defined||distance.high>admitted{return Err("E_BINDING: near source vertex exceeds its signed localization".into());}
+                        if a!=z{b.reserve(96)?;alternate_changed.insert(key(z));}
+                    }
+                    let mut aligned_normals=false;
+                    for axis in 0..3{
+                        let project=|p:Point|[p[(axis+1)%3],p[(axis+2)%3]];
+                        let a=crate::native_geometry::orientation_2d(aligned.map(project),b,c)?;
+                        let z=crate::native_geometry::orientation_2d(expected.map(project),b,c)?;
+                        if a!=std::cmp::Ordering::Equal&&z!=std::cmp::Ordering::Equal{
+                            if a!=z{return Err("E_BINDING: reciprocal surface orientation reversed".into());}
+                            aligned_normals=true;
+                        }
+                    }
+                    if !aligned_normals{return Err("E_BINDING: unresolved oriented near source geometry".into());}
                 },
                 Some("exact-oriented-partition-of-original")=>{
                     if seen.contains(&(side,old)){return Err("E_BINDING: an original chart cannot carry both a complete face and its subdivided copies".into());}
@@ -161,6 +224,9 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
         for (side,&neighbors) in links.iter().enumerate(){
             if connected&(1<<side)!=0{connected|=neighbors;}
         }
+    }
+    if !observed_near.is_empty()||alternate_retained.iter().any(|key|alternate_changed.contains(key)){
+        return Err("E_BINDING: reciprocal partial joining changed an exact extension seam or dropped a near witness".into());
     }
     if seen.len()!=total||connected!=(1u8<<stages.len())-1{
         return Err("E_BINDING: joined chart lost original faces or lacks a connected independent overlap proof".into());

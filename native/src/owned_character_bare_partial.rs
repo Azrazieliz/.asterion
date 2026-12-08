@@ -313,3 +313,79 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
     if let Some(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
     Ok(result)
 }
+
+/// Preserve one real surface on reciprocally witnessed overlapping faces.
+/// Never weld a merely close vertex: an extension must meet its retained
+/// neighbor at the exact common measured seam. Full manifold and crossing
+/// checks cover the actual final shape, not the source projections.
+pub(super) fn stitch_near(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,witness:&Value,
+    threshold:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if threshold==0||witness["everyMatchedFaceVerifiedInBothOriginals"]!=true{return Ok(None);}
+    let result=b.with_live_scope(|b|->Result<Option<Value>>{
+        let length=first.oriented.len().checked_add(second.oriented.len()).filter(|n|*n<=65536)
+            .ok_or("E_LIMIT: actual partial measured surfaces")?;
+        b.reserve(u64::try_from(length)?.checked_mul(3072).ok_or("E_LIMIT: near partial mesh bookkeeping")?)?;
+        let pairs=witness["pairs"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual near measured source face incidence")?;
+        let mut representative=BTreeMap::new();let mut consumed=BTreeSet::new();
+        let mut substituted=BTreeSet::new();
+        for pair in pairs{
+            b.charge(64,c)?;
+            let a=super::count(&pair["primaryFace"])?;let z=super::count(&pair["alternateFace"])?;
+            let k=super::count(&pair["primaryCornerRotation"])?;
+            if k>=3||a>=first.oriented.len()||z>=second.oriented.len()||
+                representative.insert(a,(z,k)).is_some()||!consumed.insert(z){return Ok(None);}
+            for i in 0..3{
+                if second.oriented[z][i]!=first.oriented[a][(i+k)%3]{substituted.insert(second.oriented[z][i]);}
+            }
+        }
+        let occupied=second.oriented.iter().enumerate().filter(|(i,_)|!consumed.contains(i)).collect::<Vec<_>>();
+        if occupied.is_empty(){return Ok(None);}
+        for (_,tri) in &occupied{
+            b.charge(32,c)?;
+            if tri.iter().any(|v|substituted.contains(v)){return Ok(None);}
+        }
+        let mut indices=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();
+        for tri in first.oriented.iter().chain(occupied.iter().map(|(_,p)|*p)){
+            let mut face=[0;3];
+            for (i,key) in tri.iter().enumerate(){
+                b.charge(32,c)?;
+                face[i]=*indices.entry(*key).or_insert_with(||{let i=vertices.len();vertices.push(exact_point(*key));i});
+            }
+            faces.push(face);
+        }
+        let Some(boundary)=shell(&faces,vertices.len(),b,c)?else{return Ok(None)};
+        let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
+        let (tested,hits)=match tree.surface_intersections(&faces,threshold,1,b,c){
+            Ok(v)=>v,
+            Err(e) if e.to_string().starts_with("E_LIMIT: complete surface intersection proof exceeds its admitted pair bound")=>return Ok(None),
+            Err(e)=>return Err(e),
+        };
+        if !hits.is_empty(){return Ok(None);}
+        let mut map=Vec::new();
+        let origin=|side:usize,face:usize,relation:&str,rotation:Option<usize>,b:&mut Budget|->Result<Value>{
+            b.charge(64,c)?;
+            let input=[p,q][side];let evidence=&input["actualFaceEvidence"][face];
+            let size=crate::native_program::value_bytes(evidence,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(size.checked_add(1024).ok_or("E_LIMIT: original reciprocal near support")?)?;
+            Ok(json!({"inputChart":side,"actualPatchFace":face,"sourceFitPair":input["sourceFitPair"],"sourceFitBareSha256":input["sourceFitBareSha256"],
+                "actualFaceEvidence":evidence,"relation":relation,"actualPrimaryCornerRotation":rotation}))
+        };
+        for a in 0..first.oriented.len(){
+            let mut rows=vec![origin(0,a,"exact-original-triangle",None,b)?];
+            if let Some(&(z,k))=representative.get(&a){
+                rows.push(origin(1,z,"reciprocal-registered-original-triangle",Some(k),b)?);
+            }
+            map.push(rows);
+        }
+        for (face,_) in &occupied{map.push(vec![origin(1,*face,"exact-original-triangle",None,b)?]);}
+        b.reserve(crate::native_program::value_bytes(witness,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface",
+            "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
+            "originalRegionSeed":first.region,"actualIndependentFaceSources":map,
+            "independentlyNearSupportedReplacementFaces":representative.len(),"actualUniqueExtensionFaces":occupied.len(),
+            "reciprocalPartialMatch":witness,"boundaryEdges":boundary,"actualSurfacePairsInspected":tested,
+            "actualCombinedProofPairWork":tested,"averagedCount":0,"inventedFaces":0,"retainsBothOriginalCharts":true})))
+    })?;
+    if let Some(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    Ok(result)
+}
