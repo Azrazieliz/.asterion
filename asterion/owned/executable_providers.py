@@ -631,6 +631,10 @@ class ExecutableNativeConstructor:
                         source_feature_factor=4**len(spec.codec_widths),maximum_transcript_characters=profile["maximum_transcript_characters"])
                     inventory=inventory_record(assets["phone_inventory"],spec.vocabulary)
                     plan["inventory"]={str(key):value for key,value in inventory.items()}
+                    if "pronunciation_lattice" in assets:
+                        from .phonology import lexicon_profile
+                        plan["pronunciation_lattice"]=lexicon_profile(assets["pronunciation_lattice"],inventory,actual,
+                            maximum_scalars=plan["maximum_transcript_characters"])
                     from .gesture_native import gesture_policy,gesture_model
                     plan["gesture_policy"]=gesture_policy(assets["gesture_acquisition"])
                     plan["gesture_model"]=gesture_model(assets["gesture_model"],actual)

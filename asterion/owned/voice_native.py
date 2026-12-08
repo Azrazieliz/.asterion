@@ -371,7 +371,7 @@ def voice_program(namespace, plan, operations):
     chars = {"op": "text.chars", "value": var("text")}
     covered = all_(range_(length(chars)), "position", branch(
         compare("eq", {"op": "normalize", "value": at(chars, var("position")), "trim": True}, const("")), const(True),
-        compare("gt", length(filter_(units, "unit", and_(compare("le", get(var("unit"), "/start"), var("position")),
+        compare("gt", length(filter_(concat(units,get(var("pronunciation"), "/skipped", [])), "unit", and_(compare("le", get(var("unit"), "/start"), var("position")),
             compare("gt", get(var("unit"), "/end"), var("position"))))), const(0))))
     monotone = fold(units, "unit", const(0), require(and_(compare("ge", get(var("unit"), "/start"), var("acc")),
         compare("le", get(var("unit"), "/start"), get(var("unit"), "/end")), compare("le", get(var("unit"), "/end"), length(chars))),
@@ -413,6 +413,18 @@ def voice_program(namespace, plan, operations):
         integer("sub", get(var("segment"), "/end_sample"), get(var("segment"), "/start_sample")), const(hop))), capacity, 1.0)
     start = vector(map_(get(var("timeline"), "/segments"), "segment", arithmetic("div", get(var("segment"), "/start_sample"), const(hop))), capacity)
     end = vector(map_(get(var("timeline"), "/segments"), "segment", arithmetic("div", get(var("segment"), "/end_sample"), const(hop))), capacity)
+    lattice = plan.get("pronunciation_lattice")
+    learned_pronunciation = get(native_invocation(namespace, entries["phonology"], record(
+        context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")
+    pronunciation_decode = learned_pronunciation
+    if lattice:
+        selected_locale = get(inputs, "/locale", lattice["model"]["locale"])
+        lexical_decode = {"op": "text.resolve-pronunciation", "model": const(lattice["model"]), "policy": const(lattice["policy"]),
+            "request": record(text=var("text"), locale=selected_locale, context=get(inputs, "/pronunciationContext", []))}
+        pronunciation_decode = branch(compare("eq", selected_locale, const(lattice["model"]["locale"])), bind([
+            ("lexicalCandidates", lexical_decode)],
+            branch(and_(get(var("lexicalCandidates"), "/complete"), compare("eq", length(get(var("lexicalCandidates"), "/values")), const(0))),
+                learned_pronunciation, var("lexicalCandidates"))), learned_pronunciation)
     values = [
         ("deliveryMode", get(inputs, "/deliveryMode", "auto")),
         ("deliveryMode", require(compare("in", var("deliveryMode"), const(["auto", "speech", "singing"])),
@@ -424,7 +436,7 @@ def voice_program(namespace, plan, operations):
             branch(compare("eq", var("source_transcription"), const(None)), get(inputs, "/instruction"), get(var("source_transcription"), "/text")), get(inputs, "/transcript"))),
         ("text", require(and_(compare("gt", length(var("text")), const(0)), compare("le", length(var("text")), const(plan["maximum_transcript_characters"]))), var("text"), "complete-vocal-transcript-resource-profile")),
         ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=record(transcript=var("text"), instruction=get(inputs, "/instruction"), sourceScore=get(inputs, "/score", None)))), "/result")),
-        ("decoded", get(native_invocation(namespace, entries["phonology"], record(context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")),
+        ("decoded", pronunciation_decode),
         ("pronunciation", get(call("choose", var("decoded"), get(inputs, "/seed"), const(True)), "/value")),
         ("phonology_order", monotone),
         ("coverage", require(covered, const(True), "complete-literal-pronunciation-coverage")),

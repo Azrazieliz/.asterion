@@ -39,6 +39,24 @@ def frontend_schema(inventory, text, maximum_units):
                           "language": {"enum": sorted({row["language"] for row in inventory.values()})}})
 
 
+def lexicon_profile(value, inventory, evidence, *, maximum_scalars):
+    """Bind acquired pronunciation rules to this file's actual phone inventory and evidence."""
+    model, policy = value.get("model", {}), value.get("policy", {})
+    if model.get("schema") != "asterion.pronunciation-lattice/1" or not model.get("revision") or not model.get("locale"):
+        raise OwnedFault("unacquired", "Weighted pronunciation requires actual versioned language knowledge")
+    if not model.get("phones") or any(type(phone) is not int or phone not in inventory for phone in model["phones"]):
+        raise OwnedFault("incompatible_inventory", "Weighted pronunciation has an unrelated phone inventory")
+    rows = model.get("rows", ())
+    if not rows or any(not row.get("evidence") or not set(row["evidence"]) <= set(evidence) for row in rows):
+        raise OwnedFault("unacquired", "Weighted pronunciation edges need actual retained evidence")
+    for name in ("maximumAlternatives", "maximumTransitions", "maximumScalars", "maximumEdges", "ambiguityCost"):
+        if type(policy.get(name)) is not int or not (0 if name == "ambiguityCost" else 1) <= policy[name] <= (1 << 64)-1:
+            raise OwnedFault("invalid_profile", "Weighted pronunciation requires its exact resource and ambiguity policy", field=name)
+    if policy["maximumScalars"] > maximum_scalars or policy["maximumEdges"] < len(rows):
+        raise OwnedFault("invalid_profile", "Weighted pronunciation domain does not match the admitted executable profile")
+    return {"model": model, "policy": policy}
+
+
 def score_schema(*, maximum_notes, maximum_text, label_bytes):
     integer = {"type": "integer", "minimum": 0, "maxDigits": 20}
     clock = object_schema({"numerator": integer, "denominator": {**integer, "minimum": 1}})
