@@ -320,6 +320,9 @@ def visual_program(profile, namespace, plan, operations):
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
+    if profile in ("E01","E02"):
+        from .visual_knowledge_native import visual_knowledge_functions
+        functions.update(visual_knowledge_functions())
     if profile == "E04":
         from .artwork_motion_native import artwork_functions, prepare_artwork
         from .motion_verification_native import verification_functions
@@ -365,7 +368,18 @@ def visual_program(profile, namespace, plan, operations):
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
         *([("original_encoded", var("encoded"))] if profile == "E04" else []),
-        *condition_bindings(inputs),
+        *condition_bindings(inputs,visual=profile in ("E01","E02")),
+        *([("direct_admission",require({"op":"and","items":[compare("eq",get(var("visual_knowledge"),"/drawing"),const(None)),
+            compare("eq",get(var("visual_knowledge"),"/physical"),const(None))]},const(True),
+            "direct-native-drawing-or-physical-realization-requires-its-actual-dedicated-operation"))] if profile in ("E01","E02") else []),
+        ("reference_mode",get(inputs,"/nativeReferenceMode","reconstruction" if profile in ("E01","E02") else "selective-correction")),
+        ("reference_admission",require(compare("in",var("reference_mode"),const(["reconstruction","creative-reference","selective-correction"])),
+            const(True),"actual-native-visual-reference-mode")),
+        ("selective",{"op":"or","items":[compare("eq",var("reference_mode"),const("selective-correction")),
+            compare("ne",get(inputs,"/nativeProtection",None),const(None))]}),
+        ("protection_admission",require({"op":"or","items":[{"op":"not","value":var("selective")},
+            {"op":"and","items":[compare("gt",length(var("source")),const(0)),
+                compare("ne",var("reference_mode"),const("creative-reference"))]}]},const(True),"native-protection-requires-an-actual-reference-correction")),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
         ("initial", initial),
@@ -375,8 +389,8 @@ def visual_program(profile, namespace, plan, operations):
                 ("resource", call("read_resource", var("selected"))),
                 ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
             ])),
-            ("localization",get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
-            ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
+            ("localization",branch(var("selective"),get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs"),const(None))),
+            ("locality",branch(var("selective"),call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None)),const(None))),
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
         ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native"))), const(None))),
         *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
@@ -389,7 +403,7 @@ def visual_program(profile, namespace, plan, operations):
             get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
             get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"), record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))),
         ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
-        ("media",branch(compare("eq",var("source_state"),const(None)),var("media"),call("visual.preserve",var("media"),var("source_state")))),
+        ("media",branch(var("selective"),call("visual.preserve",var("media"),var("source_state")),var("media"))),
         *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
                     get(var("artwork_motion"), "/solved"), var("source_state"), var("media")))),
@@ -420,8 +434,10 @@ def visual_program(profile, namespace, plan, operations):
     ])
     metadata = record(profile=const(profile), revision=get(inputs, "/revision"), seed=var("seed"), latent=var("latent"),
         instruction=get(inputs, "/instruction"), source=var("source_state"), context=var("context"), contextMask=var("mask"),
-        nativeConstruction=get(var("construction_context"), "/retained"),
+        nativeConstruction=get(var("construction_context"), "/retained"),referenceMode=var("reference_mode"),
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
+    if profile in ("E01","E02"):
+        metadata=merge(metadata,record(knowledgeCooperation=get(var("visual_knowledge"),"/retained")))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
