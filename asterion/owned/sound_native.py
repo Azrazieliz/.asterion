@@ -303,9 +303,12 @@ def sound_program(namespace,plan,operations):
         ("mix_edit",const(None)),
     ]
     if plan.get("native_stem_correction"):
-        from .sound_remix_native import bindings,event_bindings,functions as remix_functions
+        from .sound_remix_native import bindings,event_bindings,region_bindings,functions as remix_functions
         functions.update(remix_functions(namespace,plan))
-        onset=event_bindings(inputs) if plan["native_stem_correction"]=="event" else bindings(inputs)
+        edit_kind=plan["native_stem_correction"]
+        if edit_kind=="region":onset=region_bindings(namespace,plan,inputs,entries["splice_sound_region"])
+        elif edit_kind=="event":onset=event_bindings(inputs)
+        else:onset=bindings(inputs)
     values=onset+[
         ("output_samples",{"op":"fold","value":var("stems"),"itemName":"stem","initial":call("score_samples",var("score")),
             "body":branch(compare("gt",get(var("stem"),"/signal/shape/2"),var("acc")),get(var("stem"),"/signal/shape/2"),var("acc"))}),

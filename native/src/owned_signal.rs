@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_music_harmonic_match.rs"]mod music_harmonic_match;
 #[path="owned_vocal_correction.rs"]mod vocal_correction;
 #[path="owned_vocal_splice.rs"]mod vocal_splice;
+#[path="owned_sound_splice.rs"]mod sound_splice;
 #[path="owned_music_observation.rs"]mod music_observation;
 #[path="owned_music_mix_fit.rs"]mod music_mix_fit;
 #[path="owned_music_decompose.rs"]mod music_decompose;
@@ -673,6 +674,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     if operation=="measure-vocal-pitch"{return vocal_pitch::measure(program,inputs,budget,cancel);}
     if operation=="correct-vocal-pitch"{return vocal_correction::pitch(program,inputs,budget,cancel);}
     if operation=="splice-vocal-correction"{return vocal_splice::splice(program,inputs,budget,cancel);}
+    if operation=="splice-sound-region"{return sound_splice::splice(program,inputs,budget,cancel);}
     if operation=="decompose-original-sound"{return music_decompose::separate(program,inputs,budget,cancel);}
     if matches!(operation,"sound-reference-window"|"sound-reference-pad"){
         let source=Signal::read(&inputs["signal"],budget,cancel)?;

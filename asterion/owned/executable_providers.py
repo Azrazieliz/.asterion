@@ -590,6 +590,10 @@ class ExecutableNativeConstructor:
                             ["stems","graph","samples","sampleRate","sampleOffset","state"],nullable=["state"],**causal)
                     native_entries["master"]=signal(prefix+"master","master-gain",["signal","sampleRate","ceiling","references"],
                         support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])
+                    native_entries["splice_sound_region"]=signal(prefix+"splice-sound-region","splice-sound-region",
+                        ["signal","candidate","sampleRate","startSample","endSample","fadeSamples"],
+                        sampleRate=spec.sample_rate,maximumSamples=profile["maximum_output_samples"],
+                        maximumFadeSamples=min(spec.sample_rate,profile["maximum_output_samples"]))
                     fingerprint_settings = {
                         "maximumSamples":profile["maximum_output_samples"],
                         "maximumFingerprints":profile.get("maximum_fingerprints", assets["sound_structure_limits"]["maximum_events"]),
@@ -1174,6 +1178,14 @@ class ExecutableNativeConstructor:
                         "actionLabels":{"produce":"Adjust selected score event"},"inputSlots":[],"nativeStateRetained":True,
                         "parameterControls":[{"id":"eventLevel","label":"Event level multiplier","type":"number","minimum":0.0,"maximum":4.0,"default":1.0}],
                         "inputDefaults":{**event_defaults,"instruction":"Score event correction"}},role="executable.production")
+                    region_operation="correct/sound-region/"+label
+                    region_defaults={"mixSource":None,"revisionCandidate":None,"startSample":0,"endSample":None,"fadeSamples":min(64,spec.sample_rate)}
+                    region_contract=contract(region_operation,["instruction","revision","seed",*region_defaults],
+                        ["artifacts","objects","outputs","construction","state"],nullable=("mixSource","revisionCandidate","endSample"))
+                    for role in ("mixSource","revisionCandidate"):
+                        region_contract["inputs"][role].update(semantic_id="asterion:sound/retained-stem",native_type="asterion:native-object-handle")
+                    plans.append({**plan,"operation":region_operation,"native_stem_correction":"region","mode":"deterministic",
+                        "input_defaults":region_defaults,"contract":region_contract})
                 if item.derivative=="E06":
                     from .sound_voice_native import limits as sound_source_limits
                     source_operation="realize/sound/"+label
@@ -1324,6 +1336,8 @@ class ExecutableNativeConstructor:
                 plan["operation"] for plan in plans if plan.get("kind")=="native-original-sample-bank-observation"]
             assembly.data["musicMixObservationOperations"]=[
                 plan["operation"] for plan in plans if plan.get("kind")=="native-original-mix-level-observation"]
+            assembly.data["soundRegionCorrectionOperations"]=[
+                plan["operation"] for plan in plans if plan.get("native_stem_correction")=="region"]
             assembly.data["musicAlignmentOperations"]=audio_alignment_operations
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]

@@ -4,8 +4,8 @@ The selected stem identifies both the source construction and the one
 editable source role. No proposed score, portable clip, or old mixed
 waveform can stand in for the retained independent source states.
 """
-from .resolver_native import const,var,record,get,at,bind,branch,call,compare,map_,merge,require,function
-from .production_native import arithmetic,length,scoped_request
+from .resolver_native import array,concat,const,var,record,get,at,bind,branch,call,compare,map_,merge,require,function
+from .production_native import arithmetic,length,native_invocation,scoped_request
 from .identification_native import filter_
 
 
@@ -111,8 +111,60 @@ def event_bindings(inputs):
         ("stems",get(original,"/stems")),
         ("unique_role",require(compare("eq",length(filter_(var("stems"),"stem",compare("eq",get(stem,"/id"),target))),
             const(1)),const(True),"exactly-one-affected-E05-source-role")),
+        ("retained_locality",require(compare("eq",length(filter_(var("stems"),"stem",both(compare("eq",get(stem,"/id"),target),
+            compare("gt",length(get(stem,"/localRepairs",[])),const(0))))),const(0)),const(True),
+            "event-regeneration-cannot-erase-an-existing-local-stem-repair")),
         ("stems",map_(var("stems"),"stem",branch(compare("eq",get(stem,"/id"),target),synth,stem))),
         ("mix_edit",record(source=get(inputs,"/mixSource"),originalConstruction=get(var("prior"),"/construction"),event=selector,
             sourceRole=target,originalAmplitude=get(old,"/amplitude"),correctedAmplitude=get(var("event_repair"),"/correctedAmplitude"),
             independentlyRetainedOtherSources=const(True),mode=const("one-score-event-amplitude"))),
+    ]
+
+
+def region_bindings(namespace, plan, inputs, splice):
+    """Keep the original score and all nonselected pre-master samples.
+
+    The candidate is a real alternate realization of the same role, not
+    unchecked PCM or a new score. Re-run the authored mix and master, whose
+    downstream tails and ceiling may legitimately change.
+    """
+    def exact_stem(take):
+        stems=filter_(get(take,"/body/stems"),"stem",compare("eq",get(var("stem"),"/id"),get(take,"/sourceRole")))
+        return at(require(compare("eq",length(stems),const(1)),stems,"one-actual-aligned-pre-master-stem"),const(0))
+
+    base=var("base");candidate=var("candidate");role=get(var("prior"),"/sourceRole")
+    old_handle=get(inputs,"/mixSource");new_handle=get(inputs,"/revisionCandidate")
+    original=get(var("prior"),"/body");revised=get(var("alternate"),"/body")
+    ratio=get(inputs,"/fadeSamples")
+    affected=filter_(get(original,"/score/events"),"event",compare("eq",get(var("event"),"/source"),role))
+    comparable=filter_(get(revised,"/score/events"),"event",compare("eq",get(var("event"),"/source"),role))
+    return [
+        ("prior",call("sound.remix-source",old_handle,get(inputs,"/revision"),const(False))),
+        ("alternate",call("sound.remix-source",new_handle,get(inputs,"/revision"),const(False))),
+        ("sound_mode",call("sound.mode",get(original,"/soundMode",None))),
+        ("voice_provider",get(original,"/voiceProvider",None)),
+        ("native_score",get(original,"/nativeScore",None)),
+        ("score",call("score_clock",get(original,"/score"))),
+        ("selected",record(tokens=get(original,"/scoreTokens",None))),
+        ("construction_context",record(retained=get(original,"/nativeConditioning",None))),
+        ("render_scope",get(original,"/renderScope",None)),
+        ("base",exact_stem(var("prior"))),
+        ("candidate",exact_stem(var("alternate"))),
+        ("compatible",require(both(compare("ne",get(var("prior"),"/construction"),get(var("alternate"),"/construction")),
+            compare("eq",role,get(var("alternate"),"/sourceRole")),
+            compare("eq",get(original,"/score/sections"),get(revised,"/score/sections")),
+            compare("eq",get(base,"/source"),get(candidate,"/source")),
+            compare("eq",get(base,"/effects"),get(candidate,"/effects")),
+            compare("eq",get(base,"/nativeSource/sourceBinding",None),get(candidate,"/nativeSource/sourceBinding",None)),
+            compare("eq",get(base,"/nativeSource/physicalConstruction",None),get(candidate,"/nativeSource/physicalConstruction",None)),
+            compare("eq",affected,comparable)),const(True),
+            "actual-alternate-render-of-the-same-source-events-authority-and-clock")),
+        ("splice",get(native_invocation(namespace,splice,record(signal=get(base,"/signal"),candidate=get(candidate,"/signal"),
+            sampleRate=const(plan["sample_rate"]),startSample=get(inputs,"/startSample"),endSample=get(inputs,"/endSample"),fadeSamples=ratio)),"/result")),
+        ("stems",map_(get(original,"/stems"),"stem",branch(compare("eq",get(var("stem"),"/id"),role),
+            merge(var("stem"),record(signal=get(var("splice"),"/signal"),localRepairs=concat(get(var("stem"),"/localRepairs",[]),
+                array(record(original=old_handle,candidate=new_handle,measurement=get(var("splice"),"/measurement")))))),var("stem")))),
+        ("mix_edit",record(source=old_handle,candidate=new_handle,originalConstruction=get(var("prior"),"/construction"),
+            alternateConstruction=get(var("alternate"),"/construction"),sourceRole=role,
+            measurement=get(var("splice"),"/measurement"),mode=const("one-aligned-pre-master-stem-region"))),
     ]
