@@ -85,9 +85,13 @@ fn applicable(route:&Value,inventory:&Value,b:&mut Budget<'_>)->Result<bool>{
     }
     Ok(true)
 }
-fn select_input(binding:&Value,original:&Value,steps:&Value)->Result<Value>{
-    let path=operative::field(binding,"pointer")?;
+fn select_input(binding:&Value,original:&Value,steps:&Value,media:&Value)->Result<Value>{
     if binding.as_object().is_none_or(|m|m.len()!=2){return Err("E_SCOPE: exact source or prior specialist result binding".into());}
+    if binding["source"]=="original-resource"{
+        let artifact=operative::field(binding,"artifact")?;
+        return media.get(artifact).cloned().ok_or_else(||"E_EVIDENCE: specialist original artifact outside exact provider grant".into());
+    }
+    let path=operative::field(binding,"pointer")?;
     if binding["source"]=="original"{
         if !native_fragment(path){return Err("E_SCOPE: specialist must receive actual native original fragments".into());}
         return Ok(pointer(&original["native"],path)?.clone());
@@ -98,11 +102,119 @@ fn select_input(binding:&Value,original:&Value,steps:&Value)->Result<Value>{
 }
 
 impl NativeSession{
+    /// The private transport package is signed by the opening owner, but
+    /// that does not make all of its contents visible to any specialist.
+    /// Create a separate root query lease for each exact authorized provider
+    /// revision, selecting only the named immutable source artifacts.
+    pub(super) fn creator_specialist_media(&self,configuration:&Value,state:&Value,media:&Value,b:&mut Budget<'_>)->Result<Value>{
+        use ed25519_dalek::Signer;
+        let Some(original)=actual_original(state)?else{return Ok(json!({}));};
+        if configuration["originalSpecialistGrant"]!=true||state["request"]["derivative"]!="K01"||state["request"]["mode"]!="original"{
+            return Err("E_PERMISSION: specialist original media requires exact owner-granted Character construction".into());
+        }
+        let root=operative::field(original,"root")?;
+        let grant=configuration["evidence"].as_object().ok_or("E_SCOPE: original source grant")?.values()
+            .find(|v|v["kind"]=="retained-methodology-candidate"&&v["digest"]==root)
+            .ok_or("E_PERMISSION: exact original media grant absent")?;
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let not_before=grant["notBefore"].as_u64().filter(|n|*n<=now).ok_or("E_PERMISSION: original media grant not current")?;
+        let expires=grant["expires"].as_u64().filter(|n|*n>now).ok_or("E_PERMISSION: original media grant expired")?;
+        if grant["purposes"].as_array().is_none_or(|a|!a.iter().any(|v|v=="construct_owned_file")){
+            return Err("E_PERMISSION: original media cannot be used for construction".into());
+        }
+        let routes=configuration["originalSpecialists"].as_array().filter(|a|!a.is_empty()&&a.len()<=256).ok_or("E_RESOURCE: original specialist routes")?;
+        let inventory=super::verify::original_inventory(&original["native"],b)?;
+        let mut grants:BTreeMap<(String,String,String,String),BTreeMap<String,Value>>=BTreeMap::new();
+        let mut route_keys:BTreeMap<String,((String,String,String,String),BTreeSet<String>)>=BTreeMap::new();
+        for route in routes{
+            b.branch()?;
+            if !applicable(route,&inventory,b)?{continue;}
+            let provider=&route["provider"];let recipient=operative::field(provider,"namespace")?.to_owned();
+            let revision=operative::field(provider,"revision")?.to_owned();
+            let reader=self.source_at(&recipient,&revision)?;
+            if reader.authority()!=AuthorityState::Authorized||!reader.manifest().manifest.exports.contains_key(operative::field(provider,"operation")?){
+                return Err("E_AUTHORITY: specialist original media provider must be a pinned authorized export".into());
+            }
+            let mut selected=BTreeSet::new();let mut scope=None;
+            for binding in route["bindings"].as_object().ok_or("E_TYPE: specialist input bindings")?.values(){
+                if binding["source"]!="original-resource"{continue;}
+                let artifact=operative::field(binding,"artifact")?;
+                let asset=media.get(format!("retained-methodology:{root}/{artifact}")).ok_or("E_EVIDENCE: actual selected original artifact absent")?;
+                if asset["evidence"]!=json!([root])||asset["lineage"]["sourceArtifact"]!=artifact||asset["claimsCanonicalTruth"]!=false{
+                    return Err("E_SCOPE: specialist media cannot substitute another source".into());
+                }
+                let handle=&asset["resource"];
+                let owner=operative::field(handle,"namespace")?.to_owned();
+                let input_revision=operative::field(handle,"revision")?.to_owned();
+                let index=(recipient.clone(),revision.clone(),owner,input_revision);
+                if scope.as_ref().is_some_and(|p|p!=&index){return Err("E_SCOPE: route crosses retained source packages".into());}
+                scope=Some(index.clone());
+                selected.insert(artifact.to_owned());grants.entry(index).or_default().insert(artifact.to_owned(),handle.clone());
+            }
+            if let Some(scope)=scope{
+                if route_keys.insert(local_id(route,"id")?,(scope,selected)).is_some(){return Err("E_SCOPE: duplicate original specialist route".into());}
+            }
+        }
+        let key=self.signing.as_ref().ok_or("E_AUTHORITY: selected original private media signer")?;
+        let mut handles=BTreeMap::new();let mut policies=Vec::new();
+        for(index,artifacts)in grants{
+            b.branch()?;
+            let(recipient,revision,owner,input_revision)=&index;
+            if recipient==self.source.namespace()&&revision==self.source.revision(){
+                handles.insert(index,artifacts);continue;
+            }
+            let private=self.source_at(owner,input_revision)?;
+            let metadata=projection(&private.manifest().manifest.discovery)?;
+            if private.authority()!=AuthorityState::Authorized||metadata["retainedMethodologyInput"]["sourceRoot"]!=root||
+                metadata["retainedMethodologyInput"]["creator"]!=self.source.namespace(){
+                return Err("E_AUTHORITY: specialist original media must be the authenticated private retained package".into());
+            }
+            let selectors=artifacts.values().map(|handle|Ok(operative::leases::Selector{
+                object:operative::field(handle,"object")?.to_owned(),path:String::new()})).collect::<Result<Vec<_>>>()?;
+            let lease_id=operative::digest("native-original-specialist-resource-lease",&json!({"source":root,"request":state["requestDigest"],
+                "recipient":recipient,"revision":revision,"owner":owner,"inputRevision":input_revision,"artifacts":artifacts.keys().collect::<Vec<_>>(),
+                "notBefore":not_before,"expires":expires}))?;
+            let lease=operative::leases::Lease{id:format!("original-specialist-{lease_id}"),namespace:owner.clone(),revision:input_revision.clone(),
+                caller:recipient.clone(),purpose:"exact selected original artifact for owner-granted Character specialist construction".into(),
+                operations:BTreeSet::from(["query".into()]),selectors,effects:BTreeSet::new(),not_before,expires,cost:u64::MAX,
+                retention:BTreeSet::from(["local".into(),"export".into()]),delegate:false,epoch:0,parent:None,issuer:owner.clone()};
+            let fingerprint=operative::digest("lease-authority",&lease.body()?)?;
+            let proof=json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(fingerprint.as_bytes()).to_bytes())});
+            let generation={let mut book=self.leases.lock().map_err(|_|"E_INTERNAL: original specialist lease book")?;
+                b.charge(6_400_000,0)?;
+                book.admit(lease.clone(),&proof,|body,proof|verify_statement(&self.trust,owner,"lease-authority",body,proof))?;
+                book.authorize(&lease.id,recipient,"query",now)?;book.generation()};
+            let scoped=artifacts.into_iter().map(|(artifact,mut handle)|{
+                handle["lease"]=json!(lease.id);handle["lease_epoch"]=json!(lease.epoch);handle["generation"]=json!(generation);(artifact,handle)
+            }).collect::<BTreeMap<_,_>>();
+            let policy=json!({"title":"Exact selected original specialist media","purpose":lease.purpose,"activeLease":lease.id,
+                "leases":[{"lease":lease,"proof":proof}],"bindings":{}});
+            policies.push((index.clone(),policy));handles.insert(index,scoped);
+        }
+        let mut catalog=serde_json::Map::new();
+        for(id,(scope,selected))in route_keys{
+            let scoped=handles.get(&scope).ok_or("E_INVARIANT: specialist media scope missing")?;
+            let mut assets=serde_json::Map::new();
+            for artifact in selected{assets.insert(artifact.clone(),scoped.get(&artifact).ok_or("E_INVARIANT: specialist artifact missing")?.clone());}
+            catalog.insert(id,Value::Object(assets));
+        }
+        // Meter the entire installed policy and capability set; a large
+        // route catalog must not create unbounded resident session state.
+        let result=Value::Object(catalog);
+        let mut extent=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;
+        for(_,policy)in &policies{extent=extent.checked_add(crate::native_program::value_bytes(policy,b.limits.memory_bytes,0)?)
+            .ok_or("E_LIMIT: specialist media capability extent")?;}
+        if extent>b.limits.memory_bytes/8||extent>self.available_memory()?{return Err("E_RESOURCE_EXHAUSTED: exact specialist media authority table".into());}
+        let mut clips=self.clips.lock().map_err(|_|"E_INTERNAL: original specialist clips")?;
+        for(index,policy)in policies{clips.insert(index,policy);}
+        Ok(result)
+    }
+
     /// One applicable provider activation per durable step. Reopening checks
     /// the identical owner catalog, source root, ordered frontier and actual
     /// retention grants. Explicit typed input/output maps belong to the
     /// opening owner; no heuristic conversions are invented by the host.
-    pub(super) fn creator_original_specialists(&self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
+    pub(super) fn creator_original_specialists(&self,work:&Work,configuration:&Value,state:&mut Value,media:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
         let Some(original)=actual_original(state)?else{return Ok(true);};
         let Some(catalog)=configuration.get("originalSpecialists")else{return Ok(true);};
         if configuration["originalSpecialistGrant"]!=true||state["request"]["derivative"]!="K01"||state["request"]["mode"]!="original"{
@@ -173,7 +285,7 @@ impl NativeSession{
             for(role,binding)in route["bindings"].as_object().unwrap(){
                 b.branch()?;
                 if inputs.get(role).is_some(){return Err("E_SCOPE: specialist input cannot have both literal and native source binding".into());}
-                inputs[role]=select_input(binding,original,&progress["steps"])?;
+                inputs[role]=select_input(binding,original,&progress["steps"],&media[&id])?;
             }
             let provider=&route["provider"];
             // Read the actual pinned provider's exported contract; a catalog
