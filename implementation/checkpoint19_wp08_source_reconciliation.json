@@ -7,7 +7,7 @@
   },
   "branch": "implementation/wp08-native-completion",
   "recoveredCheckpoint": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
-  "sourceCheckpoint": "913b5761a56e297551d4faf1dbeda8be2a9374d6",
+  "sourceCheckpoint": "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b",
   "sourceComplete": true,
   "disposition": "assigned WP08 interface and acceptance-design source closure against inspected producer contracts; unexecuted and not product-qualified",
   "readOnlyDependencies": {
@@ -19,12 +19,12 @@
   "preservedHistoricalImplementation": "WP08-01 through WP08-27 in checkpoint19_wp08_continuation.md; no replacement or loss of preceding commits",
   "sourceDelta": {
     "baseline": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
-    "head": "913b5761a56e297551d4faf1dbeda8be2a9374d6",
-    "commits": 44,
-    "files": 22,
-    "additions": 5027,
+    "head": "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b",
+    "commits": 47,
+    "files": 25,
+    "additions": 5213,
     "deletions": 35,
-    "excludesReconciliationCommit": true
+    "includesEarlierReconciliation": true
   },
   "implemented": [
     {
@@ -202,6 +202,16 @@
         "913b5761a56e297551d4faf1dbeda8be2a9374d6"
       ],
       "limits": "Source-side registry and fail-closed binder; actual populated signed fixtures, independent truth/evaluator ownership and signed actual-device review required."
+    },
+    {
+      "id": "WP08-44",
+      "scope": "Actual full-product G17 enforcement, independently frozen signed owner-review policy and target scope, distinct registered media artifact observations for the worked D29 independent PNG comparison",
+      "state": "implemented-unexecuted",
+      "commits": [
+        "f5a055580b698d186174467c656ea28d37de1bcf",
+        "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b"
+      ],
+      "limits": "The release plan rejects missing profile-specific Annex coverage; device review consumes real independently allocated policy, signed native presentation and judgment; target fields must match the signed actual device observation. Distinct registered output roles cannot alias a single resource. No empirical approval, device attestation, native execution or successful decode is claimed by this source."
     }
   ],
   "openSourceObligations": [],
@@ -210,7 +220,8 @@
     "Actual signed-source runtime invocation, Android/browser device interaction on target phone",
     "Independent conventional decode/playback/edit/roundtrip observations and actual physical package output verification",
     "Real populated signed fixtures, actual independently enrolled instruments, signed native-device and owner UX reviews",
-    "Complete D29/G17 empirical qualification against actual populated derivatives"
+    "Complete D29/G17 empirical qualification against actual populated derivatives",
+    "Actual independently frozen owner-review policies, signed device-scope presentation and judgment, and independently decoded distinct registered media outputs must be supplied and exercised in the authorized qualification phase."
   ],
   "regressionSource": [
     "tests/test_wp08_interface_trials.py",
@@ -238,17 +249,17 @@
   "otherAgentBranchesModified": false,
   "continuationDelta": {
     "baseline": "37ec6820e8c3019cd1314824a93f2ff10ba59c36",
-    "head": "913b5761a56e297551d4faf1dbeda8be2a9374d6",
-    "commits": 14,
-    "files": 17,
-    "additions": 1577,
-    "deletions": 153,
-    "excludesReconciliationCommit": true
+    "head": "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b",
+    "commits": 17,
+    "files": 22,
+    "additions": 1822,
+    "deletions": 212,
+    "includesEarlierReconciliation": true
   },
   "sourceClosureScope": {
     "basis": "Controlling Checkpoint 19, Annex A sections 2–7, D29, G17; preserved interface implementation and actual inspected producer contracts",
     "qualificationClaim": false,
-    "meaning": "Previously identified WP08-owned interface, observation and allocation source obligations have implementation paths. Source closure is not proof of compilation, runtime behavior, full native population, device quality or empirical acceptance."
+    "meaning": "All identified assigned WP08 interface, observation and allocation source obligations have implementation paths against the inspected actual producer contracts. Final review also closes the full-product G17 allocation bypass, missing frozen review truth binding, target matching and aliased media output observation. Source closure is not proof of compilation, runtime behavior, full native population, device quality or empirical acceptance."
   },
   "resolvedPriorSourceObligations": [
     {
