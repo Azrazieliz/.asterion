@@ -1,4 +1,5 @@
-//! Scoped automatic event clock for a constant-velocity Cartesian segment.
+//! Scoped automatic event clock for constant-velocity and signed exact
+//! constant-force Cartesian segments.
 //! The exact normal equation proposes a clock, not a contact witness. Both
 //! finite geometry cells and the impulse are checked by the ordinary native
 //! verifier before a split can become an actual visible timeline.
@@ -23,82 +24,84 @@ fn exact_div(numerator:BigInt,denominator:&BigInt)->Result<BigInt>{
 fn exact_root(value:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
     if value.sign()!=Sign::Plus{return Err("E_SCOPE: positive exact constant normal length required".into());}
     let target=value<<1074usize;
-    let mut x=BigInt::from(1)<<usize::try_from((target.bits()+1)/2)?;
-    loop{
-        b.charge(2048,c)?;
-        let next=(&x+&target/&x)>>1usize;
-        if next>=x{
-            if &x*&x!=target{return Err("E_SCOPE: rotating or irrational exact contact normal is not admitted by this event kernel".into());}
-            return Ok(x);
-        }
-        x=next;
-    }
+    let root=exact_nonnegative_sqrt(&target,b,c)?;
+    if &root*&root!=target{return Err("E_SCOPE: irrational normal length in admitted contact clock".into());}
+    Ok(root)
 }
-fn along(expr:&Value,state:&Value,n:usize,limits:[usize;2],depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<(BigInt,BigInt)>{
-    // Affine coefficients are held in units of 2^-1074; the actual authored
-    // normal/displacement expression is analyzed without replacing its
-    // authority, numerical evaluation, or whole-interval geometry proof.
+type Quadratic=[BigInt;3];
+fn constant_polynomial(p:&Quadratic)->bool{p[1].sign()==Sign::NoSign&&p[2].sign()==Sign::NoSign}
+fn along(expr:&Value,state:&Value,half_acceleration:&[f64],limits:[usize;2],depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Quadratic>{
+    // Exact dyadic coefficient arithmetic on the real owned gap expression.
+    // Nonlinear configuration laws are not replaced by guessed derivatives.
     *visited=visited.checked_add(1).ok_or("E_LIMIT: automatic impact expression nodes")?;
-    if depth>limits[0]||*visited>limits[1]{return Err("E_LIMIT: exact affine impact expression grant".into());}
-    b.charge(320,c)?;
-    b.reserve(4096)?;
+    if depth>limits[0]||*visited>limits[1]{return Err("E_LIMIT: exact contact gap polynomial grant".into());}
+    b.charge(320,c)?;b.reserve(6144)?;
     let zero=||BigInt::from(0);
     let one=BigInt::from(1)<<1074usize;
     let value=|input:&Value|->Result<BigInt>{Ok(dyadic_scaled(real(input)?))};
     if expr.is_number()||expr["op"]=="constant"{
-        return Ok((value(if expr.is_number(){expr}else{&expr["value"]})?,zero()));
+        return Ok([value(if expr.is_number(){expr}else{&expr["value"]})?,zero(),zero()]);
     }
     if expr["op"]=="coordinate"{
         let i=size(&expr["index"])?;
-        if i>=n{return Err("E_BINDING: sourced impact equation coordinate extent".into());}
-        return Ok((value(&state["coordinates"][i])?,value(&state["velocity"][i])?));
+        if i>=half_acceleration.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
+        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i])]);
     }
     let op=expr["op"].as_str().ok_or("E_TYPE: actual affine contact equation")?;
-    let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact affine contact operands")?;
-    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,n,limits,depth+1,visited,b,c);
-    let (a,u)=recurse(&args[0],b)?;
-    let result=match op{
-        "neg" if args.len()==1=>(-a,-u),
-        "sqrt" if args.len()==1&&u.sign()==Sign::NoSign=>(exact_root(a,b,c)?,zero()),
-        "sub" if args.len()==2=>{let (z,v)=recurse(&args[1],b)?;(a-z,u-v)},
+    let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact contact operands")?;
+    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,limits,depth+1,visited,b,c);
+    let mut a=recurse(&args[0],b)?;
+    match op{
+        "neg" if args.len()==1=>a=a.map(|v|-v),
+        "sqrt" if args.len()==1&&constant_polynomial(&a)=>{
+            let [constant,_,_]=a;a=[exact_root(constant,b,c)?,zero(),zero()];
+        },
+        "sub" if args.len()==2=>{
+            for (lead,v) in a.iter_mut().zip(recurse(&args[1],b)?){*lead-=v;}
+        },
         "div" if args.len()==2=>{
-            let (z,v)=recurse(&args[1],b)?;
-            if v.sign()!=Sign::NoSign{return Err("E_SCOPE: changing normal divisor in automatic affine impact".into());}
-            (exact_div(a*&one,&z)?,exact_div(u*&one,&z)?)
+            let z=recurse(&args[1],b)?;
+            if !constant_polynomial(&z){return Err("E_SCOPE: changing normal divisor in automatic contact discovery".into());}
+            for lead in &mut a{*lead=exact_div(&*lead*&one,&z[0])?;}
         },
         "add"|"mul"=>{
-            let (mut a,mut u)=(a,u);
             for arg in &args[1..]{
-                let (z,v)=recurse(arg,b)?;
-                if op=="add"{a+=z;u+=v;}else{
-                    if u.sign()!=Sign::NoSign&&v.sign()!=Sign::NoSign{
-                        return Err("E_SCOPE: nonlinear contact equation in automatic affine impact".into());
-                    }
-                    let slope=&a*v+u*&z;
-                    a=exact_div(a*z,&one)?;u=exact_div(slope,&one)?;
-                }
-                if a.bits()>2304||u.bits()>2304{return Err("E_LIMIT: exact affine contact coefficient extent".into());}
+                let z=recurse(arg,b)?;
+                if op=="add"{for (lead,v) in a.iter_mut().zip(z){*lead+=v;}}
+                else if constant_polynomial(&z){for lead in &mut a{*lead=exact_div(&*lead*&z[0],&one)?;}}
+                else if constant_polynomial(&a){
+                    let scalar=a[0].clone();a=z;
+                    for lead in &mut a{*lead=exact_div(&*lead*&scalar,&one)?;}
+                }else{return Err("E_SCOPE: nonlinear material gap beyond the admitted ballistic law".into());}
+                if a.iter().any(|v|v.bits()>2304){return Err("E_LIMIT: exact contact polynomial coefficient extent".into());}
             }
-            (a,u)
         },
-        _=>return Err("E_SCOPE: unsupported operation in an automatic affine contact cell".into()),
-    };
-    if result.0.bits()>2304||result.1.bits()>2304{return Err("E_LIMIT: exact affine contact coefficient extent".into());}
-    Ok(result)
-}
-fn exact_interior_clock(start:&Value,end:&Value,gap:BigInt,rate:BigInt,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    let start=cycle::rational(start)?;let end=cycle::rational(end)?;
-    if gap.sign()==Sign::Minus{return Err("E_EVIDENCE: automatic contact search begins penetrated".into());}
-    if rate.sign()!=Sign::Minus{return Ok(None);}
-    if gap.sign()==Sign::NoSign{return Err("E_EVIDENCE: already-closing boundary contact needs its ordinary signed boundary impulse".into());}
-    let speed=-rate;
-    let mut z=BigInt::from(start.denominator)*&speed;
-    let mut a=BigInt::from(start.numerator)*speed+gap*BigInt::from(start.denominator);
-    use std::cmp::Ordering::*;
-    match (&a*BigInt::from(end.denominator)).cmp(&(BigInt::from(end.numerator)*&z)){
-        Less|Equal=>{},
-        Greater=>return Ok(None),
+        _=>return Err("E_SCOPE: unsupported operation in an automatic contact cell".into()),
     }
+    if a.iter().any(|v|v.bits()>2304){return Err("E_LIMIT: exact contact polynomial coefficient extent".into());}
+    Ok(a)
+}
+fn exact_nonnegative_sqrt(target:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
+    if target.sign()==Sign::Minus{return Err("E_NUMERIC: negative exact square root".into());}
+    if target.sign()==Sign::NoSign{return Ok(BigInt::from(0));}
+    let mut x=BigInt::from(1)<<usize::try_from((target.bits()+1)/2)?;
+    loop{
+        b.charge(2048,c)?;
+        let next=(&x+target/&x)>>1usize;
+        if next>=x{return Ok(x);}
+        x=next;
+    }
+}
+fn exact_clock_from_offset(start:crate::operative::contracts::Rational,end:crate::operative::contracts::Rational,
+    time:BigInt,divisor:BigInt,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let (time,divisor)=if divisor.sign()==Sign::Minus{(-time,-divisor)}else{(time,divisor)};
+    if time.sign()==Sign::Minus{return Ok(None);}
+    if time.sign()==Sign::NoSign||divisor.sign()!=Sign::Plus{
+        return Err("E_EVIDENCE: incoming actual contact already lies on the boundary".into());
+    }
+    let mut z=BigInt::from(start.denominator)*&divisor;
+    let mut a=BigInt::from(start.numerator)*divisor+time*BigInt::from(start.denominator);
+    if &a*BigInt::from(end.denominator)>BigInt::from(end.numerator)*&z{return Ok(None);}
     let mut left=a.clone();let mut right=z.clone();
     while right.sign()!=Sign::NoSign{
         b.charge(512,c)?;
@@ -110,6 +113,40 @@ fn exact_interior_clock(start:&Value,end:&Value,gap:BigInt,rate:BigInt,b:&mut Bu
     let value=json!({"numerator":numerator,"denominator":denominator});
     cycle::rational(&value)?;
     Ok(Some(value))
+}
+fn quadratic_clock(start:&Value,end:&Value,coeff:Quadratic,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let [gap,rate,acceleration]=coeff;
+    if acceleration.sign()==Sign::NoSign{return exact_interior_clock(start,end,gap,rate,b,c);}
+    if gap.sign()==Sign::Minus{return Err("E_EVIDENCE: automatic ballistic contact begins penetrated".into());}
+    if acceleration.sign()==Sign::Plus&&rate.sign()!=Sign::Minus{return Ok(None);}
+    if gap.sign()==Sign::NoSign&&rate.sign()!=Sign::Plus{
+        return Err("E_EVIDENCE: incoming or accelerated contact at a current boundary needs a separately supported law".into());
+    }
+    let start=cycle::rational(start)?;let end=cycle::rational(end)?;
+    let width_num=BigInt::from(end.numerator)*BigInt::from(start.denominator)
+        -BigInt::from(start.numerator)*BigInt::from(end.denominator);
+    let width_den=BigInt::from(end.denominator)*BigInt::from(start.denominator);
+    let discriminant=&rate*&rate-((&acceleration*&gap)<<2usize);
+    if discriminant.sign()!=Sign::Plus{return Ok(None);}
+    // Prove absence before attempting exact root representation. In an
+    // upward parabola that passes its minimum, a positive discriminant and
+    // approaching start already place an inward zero inside this window.
+    let at_end=&gap*&width_den*&width_den+&rate*&width_num*&width_den+&acceleration*&width_num*&width_num;
+    let derivative_at_end=&rate*&width_den+((&acceleration*&width_num)<<1usize);
+    if at_end.sign()==Sign::Plus&&(acceleration.sign()==Sign::Minus||derivative_at_end.sign()!=Sign::Plus){return Ok(None);}
+    if gap.sign()==Sign::NoSign&&rate.sign()==Sign::Plus&&at_end.sign()==Sign::Plus{return Ok(None);}
+    let root=exact_nonnegative_sqrt(&discriminant,b,c)?;
+    if &root*&root!=discriminant{
+        return Err("E_UNIDENTIFIED: genuine ballistic impact clock is not exactly rational in this source profile".into());
+    }
+    // The minus derivative branch has p'(t)=-sqrt(discriminant)
+    // regardless of whether the path curves upward or downward.
+    exact_clock_from_offset(start,end,-rate-root,acceleration<<1usize,b,c)
+}
+fn exact_interior_clock(start:&Value,end:&Value,gap:BigInt,rate:BigInt,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if gap.sign()==Sign::Minus{return Err("E_EVIDENCE: automatic contact search begins penetrated".into());}
+    if rate.sign()!=Sign::Minus{return Ok(None);}
+    exact_clock_from_offset(cycle::rational(start)?,cycle::rational(end)?,gap,-rate,b,c)
 }
 fn first_clock<'a,'b>(candidates:&'a [(Value,&'b Value)],b:&mut Budget,c:&AtomicBool)->Result<Option<(&'a Value,Vec<&'b Value>)>>{
     let mut selection:Option<(&Value,crate::operative::contracts::Rational)>=None;
@@ -154,7 +191,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
         inputs["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())||real(&inputs["damping"])?!=0.||
         inputs["trajectory"]["interpolation"]!="cubic-hermite"||program["warmStart"]==true||
         program["continuous"].is_null()||program["collision"]["allowBoundSurfaceContact"]!=true{
-        return Err("E_SCOPE: automatic affine impact needs an unforced nonrepeating unstaged cubic free-flight segment with no other control sources".into());
+        return Err("E_SCOPE: automatic impact needs an enrolled nonrepeating cubic flight segment with no other dynamic control sources".into());
     }
     cycle::validate_step_clock(inputs)?;
     let clock=&inputs["clock"];
@@ -192,7 +229,31 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let n=state["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: affine impact start coordinate extent")?.len();
     let _=state["velocity"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact velocity extent")?;
     let forces=inputs["forces"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact source force extent")?;
-    for value in forces{b.charge(4,c)?;if real(value)?!=0.{return Err("E_SCOPE: automatic affine impact has nonzero applied force".into());}}
+    let mut ballistic=false;
+    for value in forces{b.charge(4,c)?;ballistic|=real(value)?!=0.;}
+    if ballistic&&(program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||
+        ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
+            inputs[*key].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|value|value!=unit)))){
+        return Err("E_SCOPE: exact ballistic impact needs signed constant Newton force and Cartesian metre coordinates".into());
+    }
+    let acceleration=if ballistic{
+        b.with_live_scope(|b|->Result<_>{
+            let coordinates=super::vector(&state["coordinates"],n,b)?;
+            let velocity=super::vector(&state["velocity"],n,b)?;
+            let context=super::expression::State{coordinates:&coordinates,velocity:&velocity,time:Some(real(&inputs["time"])? )};
+            let metric=super::metric::Metric::parse(inputs,context,program,b,c)?;
+            let force=super::metric::forces(inputs,context,program,b,c)?;
+            metric.inverse(&force,b,c)
+        })?
+    }else{vec![0.;n]};
+    b.reserve(bytes(n,16)?)?;
+    let mut half_acceleration=Vec::new();half_acceleration.try_reserve_exact(n)?;
+    for &value in &acceleration{
+        b.charge(8,c)?;
+        let half=value*0.5;
+        if !value.is_finite()||half*2.!=value{return Err("E_NUMERIC: exact ballistic quadratic coefficient".into());}
+        half_acceleration.push(half);
+    }
     let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
     let admitted_events=size(&program["continuous"]["maximumIntervals"])?;
     if admitted_events==0{return Err("E_LIMIT: admitted exact impact discovery event extent".into());}
@@ -215,6 +276,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             interval["state"]=copy(&state,b,c)?;
             interval["time"]=json!(time);interval["dt"]=json!(remaining);
             interval["clock"]["start"]=cursor.clone();
+            if ballistic{interval["signedBallisticFlight"]=json!(true);}
             let current_velocity=b.with_live_scope(|b|->Result<_>{
                 let q=super::vector(&state["coordinates"],n,b)?;
                 let v=super::vector(&state["velocity"],n,b)?;
@@ -240,8 +302,8 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 let boundary=b.with_live_scope(|b|->Result<_>{
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
-                    let (gap,rate)=along(equation,&preview,n,limits,0,&mut visited,b,c)?;
-                    exact_interior_clock(&cursor,&clock["end"],gap,rate,b,c)
+                    let polynomial=along(equation,&preview,&half_acceleration,limits,0,&mut visited,b,c)?;
+                    quadratic_clock(&cursor,&clock["end"],polynomial,b,c)
                 })?;
                 if let Some(boundary)=boundary{b.reserve(512)?;candidates.push((boundary,request));}
             }
@@ -262,14 +324,16 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             }
             let mut result=integration::step(program,&interval,b,c)?;
             let observed=&result["integration"]["initialContactImpact"];
+            let dt=real(&interval["dt"])?;
             if result["converged"]!=true||
                 (!pending.is_null()&&observed["actualPostImpactVelocity"]!=preview["velocity"])||
                 result["state"]["velocity"].as_array().is_none_or(|v|v.len()!=n||
-                    v.iter().zip(&current_velocity).any(|(j,x)|j.as_f64()!=Some(*x)))||
+                    v.iter().zip(&current_velocity).zip(&acceleration).any(|((j,x),a)|j.as_f64()!=Some(*x+dt * *a)))||
                 result["constraintGeneralizedImpulse"].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|j|j.as_f64()!=Some(0.))){
                 return Err("E_EVIDENCE: no independently admitted impulse-free affine flight cell after the actual signed jump".into());
             }
             result["integration"]["affineDiscoveryOriginalWindow"]=copy(clock,b,c)?;
+            result["integration"]["constantForceBallisticDiscovery"]=json!(ballistic);
             if !pending.is_null(){result["integration"]["discoveredImpactClock"]=copy(&cursor,b,c)?;}
             if next_law.is_null(){return Ok((result,None));}
             let boundary=copy(&interval["clock"]["end"],b,c)?;
@@ -327,6 +391,18 @@ mod source_fixtures{
         let ceiling_after=exact_interior_clock(&floor,&limit,dyadic_scaled(1.5),dyadic_scaled(-1.5),&mut b,&c).unwrap().unwrap();
         assert_eq!(ceiling_after,json!({"numerator":3,"denominator":2}));
         assert!(exact_interior_clock(&floor,&limit,dyadic_scaled(0.),dyadic_scaled(1.5),&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn actual_ballistic_quadratic_uses_the_descending_root_and_never_rounds_irrational_contact(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        let start=json!({"numerator":0,"denominator":1});
+        let end=json!({"numerator":1,"denominator":1});
+        let root=json!({"numerator":1,"denominator":2});
+        assert_eq!(quadratic_clock(&start,&end,[0.25,0.,-1.].map(dyadic_scaled),&mut b,&c).unwrap(),Some(root.clone()));
+        assert_eq!(quadratic_clock(&start,&end,[0.75,-2.,1.].map(dyadic_scaled),&mut b,&c).unwrap(),Some(root));
+        assert!(quadratic_clock(&start,&end,[0.5,0.,-1.].map(dyadic_scaled),&mut b,&c).is_err());
+        assert!(quadratic_clock(&start,&end,[2.,0.,-1.].map(dyadic_scaled),&mut b,&c).unwrap().is_none());
     }
 
 }

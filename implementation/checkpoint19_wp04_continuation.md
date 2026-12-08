@@ -2361,7 +2361,10 @@ continuation. No other branch is merged or changed.
   post-impact velocities, allowing successive exact events in the original
   authored interval. Retained source bounds, paired one-sided tangents and
   each independently verified flight cell are rebound by the renderer.
-  Non-affine, forced, exact terminal ties and periodic impacts remain open.
+  A separate signed constant-force flight mode now constructs the exact
+  quadratic gap and retains true ballistic drift and velocity across
+  each independently verified segment. Nonlinear gap laws, variable forces,
+  irrational event roots, exact terminal ties and periodic impacts remain open.
 
 - E04 admits a separately signed single Coulomb impulse at an authored
   exact boundary. The tangent solve uses the actual positive-definite

@@ -20,16 +20,19 @@ fn restore_numeric(source:&Value,target:&mut[f64],b:&mut Budget,c:&AtomicBool)->
     Ok(())
 }
 fn encode_bits(values:&[f64])->Vec<String>{values.iter().copied().map(checkpoint_bits).collect()}
-fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&[f64],predicted:&[f64],metric:&metric::Metric,
+fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&[f64],predicted:&[f64],ballistic:Option<&[f64]>,metric:&metric::Metric,
     time:Option<f64>,dt:f64,mut journal:Option<ProjectionJournal<'_>>,b:&mut Budget,c:&AtomicBool)->Result<ProjectionOutcome>{
     let n=previous.len();let iterations=size(&program["maximumIterations"])?;let tolerance=real(&program["residualTolerance"])?;
     if iterations==0||tolerance<=0.{return Err("E_TYPE: actual constraint convergence policy".into());}
     b.reserve(bytes(n,32)?.checked_add(bytes(constraints.len(),24+std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(iterations,8).ok()?)).ok_or("E_LIMIT: physical projection admission")?)?;
-    let mut coordinates=previous.iter().zip(predicted).map(|(q,v)|q+dt*v).collect::<Vec<_>>();let mut velocity=predicted.to_vec();let mut multipliers=vec![0.;constraints.len()];let mut friction=vec![[0.;2];constraints.len()];let mut impulses=vec![0.;n];
+    let mut coordinates=if let Some(exact)=ballistic{exact.to_vec()}else{previous.iter().zip(predicted).map(|(q,v)|q+dt*v).collect::<Vec<_>>()};
+    let mut velocity=predicted.to_vec();let mut multipliers=vec![0.;constraints.len()];let mut friction=vec![[0.;2];constraints.len()];let mut impulses=vec![0.;n];
     let mut residuals=Vec::new();residuals.try_reserve_exact(constraints.len())?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
     if coordinates.iter().any(|q|!q.is_finite()){return Err("E_NUMERIC: actual unconstrained coordinate prediction".into());}
     let update=|coordinates:&mut[f64],velocity:&mut[f64],impulses:&mut[f64],gradient:&[(usize,f64)],direction:&[(usize,f64)],delta:f64,b:&mut Budget|->Result<()>{
-        for(index,value)in direction{b.charge(4,c)?;coordinates[*index]+=value*delta;velocity[*index]=(coordinates[*index]-previous[*index])/dt;
+        for(index,value)in direction{b.charge(4,c)?;coordinates[*index]+=value*delta;
+            velocity[*index]=if let Some(exact)=ballistic{predicted[*index]+(coordinates[*index]-exact[*index])/dt}
+                else{(coordinates[*index]-previous[*index])/dt};
             if !coordinates[*index].is_finite()||!velocity[*index].is_finite(){return Err("E_NUMERIC: actual constrained state update".into());}}
         for(index,value)in gradient{b.charge(2,c)?;impulses[*index]+=value*delta/dt;if !impulses[*index].is_finite(){return Err("E_NUMERIC: actual constraint impulse accumulation".into());}}Ok(())
     };
@@ -201,6 +204,11 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral});
     }
     let dependent=super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||super::optional(inputs,"massMatrix").is_some();
+    let ballistic=inputs["signedBallisticFlight"]==true;
+    if ballistic&&(dependent||damping!=0.||staged.is_some()||program["warmStart"]==true||
+        program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||inputs["trajectory"]["interpolation"]!="cubic-hermite"){
+        return Err("E_SCOPE: exact ballistic phase must match signed constant force, mass and cubic playback authority".into());
+    }
     let policy=&program["forceSolve"];let iterations=if dependent{size(&policy["maximumIterations"])?}else{1};let tolerance=if dependent{real(&policy["residualTolerance"])?}else{real(&program["residualTolerance"])?};
     let relaxation=if dependent{real(&policy["relaxation"])?}else{1.};if iterations==0||tolerance<=0.||relaxation<=0.||relaxation>1.{return Err("E_TYPE: actual coupled force convergence policy".into());}
     let state_scale=if let Some(source)=inputs.get("stateScale"){vector(source,n.checked_mul(2).ok_or("E_LIMIT: phase-space scale extent")?,b)?}else{if dependent{return Err("E_TYPE: state-dependent dynamics requires actual phase-space scales".into());}b.reserve(bytes(n,16)?)?;vec![1.;n*2]};
@@ -251,7 +259,11 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
             let predicted=old_velocity.iter().zip(&acceleration).map(|(v,a)|damping_factor*v+dt*a).collect::<Vec<_>>();
             if predicted.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual coupled velocity prediction".into());}
             let journal=projection_budget.as_mut().map(|remaining|ProjectionJournal{remaining,received:received_projection});
-            let projection=match project(inputs,program,&constraints,&previous,&predicted,&kinetic,time,dt,journal,b,c)?{
+            let exact=if ballistic{
+                b.reserve(bytes(n,8)?)?;
+                Some((0..n).map(|i|previous[i]+dt*old_velocity[i]+(0.5*dt*dt)*acceleration[i]).collect::<Vec<_>>())
+            }else{None};
+            let projection=match project(inputs,program,&constraints,&previous,&predicted,exact.as_deref(),&kinetic,time,dt,journal,b,c)?{
                 ProjectionOutcome::Complete(value)=>value,
                 ProjectionOutcome::Yielded(value)=>return Ok(ForceWork::Yielded(value)),
             };
@@ -302,7 +314,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         "forceVerification":{"state":if force_converged{"converged"}else{"unresolved"},"evaluatedForces":evaluated_forces,"discreteBalanceResidual":force_residual,"maximumScaledResidual":force_maximum,"maximumScaledStateChange":state_maximum,
             "trace":force_trace.iter().map(|(iteration,force,state)|json!({"iteration":iteration,"maximumScaledForceResidual":force,"maximumScaledStateChange":state})).collect::<Vec<_>>(),"time":time,"residualScale":force_scale,"integrationTruncationErrorBounded":false},
         "continuousVerification":continuous,
-        "integration":{"method":"same-state-force-and-sparse-compliant-position-projection","dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
+        "integration":{"method":if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
             "observations":observations,"initialContactImpact":initial_impact,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
     if staged.is_some(){b.reserve(4096)?;Ok(json!({"state":"completed","frontier":null,"solution":result}))}else{Ok(result)}
