@@ -202,16 +202,20 @@ def realization_functions(namespace,plan,entries):
         converged=and_(get(var("acc"),"/converged"),get(var("updated"),"/converged")))))
     periodic=get(native_invocation(namespace,entries["mechanical_cycle"],record(initial=initial,stateScale=get(motion,"/stateScale"),
         fixed=get(motion,"/fixed"),steps=var("definitions"))),"/result")
-    functions["motion.prepare-solve"] = function(["scene","motion","sources"],bind([
+    functions["motion.prepare-receiver"] = function(["scene","motion","sources"],bind([
         ("geometry",call("surface.geometry",var("scene"),motion)),("motion",merge(motion,record(collisionGeometry=var("geometry")))),
         ("receiver",branch(compare("eq",length(var("sources")),const(0)),const(None),call("motion.receiver-state",var("scene"),motion,
             record(producer=record(namespace=const(namespace),revision={"op":"input","path":"/revision"},operation=const(plan["operation"])),
                 sourcePins=map_(var("sources"),"source",get(var("source"),"/pin"))),var("geometry")))),
+    ],record(motion=motion,initial=initial,collisionGeometry=var("geometry"),receiverState=var("receiver"))))
+    functions["motion.controls-ready"] = function(["definition"],all_(get(var("definition"),"/controlReceipts"),"control",
+        compare("eq",get(var("control"),"/result/state"),const("native-continuous-fields"))))
+    functions["motion.prepare-solve"] = function(["scene","motion","sources"],bind([
+        ("receiverPlan",call("motion.prepare-receiver",var("scene"),motion,var("sources"))),
+        ("motion",get(var("receiverPlan"),"/motion")),("receiver",get(var("receiverPlan"),"/receiverState")),
         ("schedule",schedule),("definitions",get(var("schedule"),"/steps")),
-        ("control_ready",all_(var("definitions"),"definition",all_(get(var("definition"),"/controlReceipts"),"control",
-            compare("eq",get(var("control"),"/result/state"),const("native-continuous-fields"))))),
-    ],record(motion=motion,initial=initial,definitions=var("definitions"),controlReady=var("control_ready"),
-        collisionGeometry=var("geometry"),receiverState=var("receiver"))))
+        ("control_ready",all_(var("definitions"),"definition",call("motion.controls-ready",var("definition")))),
+    ],merge(var("receiverPlan"),record(definitions=var("definitions"),controlReady=var("control_ready")))))
     functions["motion.solve"] = function(["scene","motion","sources"],bind([
         ("prepared",call("motion.prepare-solve",var("scene"),motion,var("sources"))),
         ("motion",get(var("prepared"),"/motion")),

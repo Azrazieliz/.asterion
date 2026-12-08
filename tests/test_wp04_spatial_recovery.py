@@ -60,9 +60,12 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
                 assert state["completedFrames"] == 0
                 mechanics.append(state["completedMechanicalSteps"])
                 native = checkpoint["continuation"]["spatial"]
-                assert native["schema"] == "asterion.spatial-solve-state/1"
-                assert len(native["frames"]) == mechanics[-1]
+                assert native["schema"] == "asterion.spatial-solve-state/2"
+                assert len(native["frames"]) == mechanics[-1] == len(native["definitions"])
+                assert native["clock"] == (native["definitions"][-1]["clock"]["end"] if native["definitions"] else
+                    {"numerator": 0, "denominator": 1})
                 if native["frames"]:
+                    assert native["definitions"][-1]["collisionGeometry"] is None
                     assert native["current"] == native["frames"][-1]["state"]
                     assert native["frames"][-1]["continuousVerification"] is not None
                 if mechanics[-1] == 1 and not paused:
@@ -83,6 +86,8 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
             assert reopened["checkpoint"] == old
         construction = next(row["payload"] for row in state["objects"] if row["id"] == state["construction"])
         assert construction["mechanicalResult"]["frames"] == historical[expected_steps][1]["continuation"]["spatial"]["frames"]
+        assert all(definition["collisionGeometry"] == construction["mechanicalResult"]["collisionGeometry"]
+                   for definition in construction["mechanicalResult"]["definitions"])
         exported = next(row for row in state["artifacts"] if row["filename"].endswith(".apng"))
         artifact = exported["taskArtifactName"] if "taskArtifactName" in exported else (
             spec["entry"]["namespace"] + "@" + spec["entry"]["revision"] + "/" + exported["id"])

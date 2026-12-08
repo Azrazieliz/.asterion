@@ -411,7 +411,10 @@ continuation. No other branch is merged or changed.
 
 - Long E04 spatial tasks with authored nonperiodic dynamics commit one actual
   checked mechanical interval per stage, carrying the exact receiver state,
-  independent interval proof and authenticated source bindings. A nonconvergent
+  independent interval proof and authenticated source bindings. Interval
+  definitions and source controls are prepared only when needed. The stage
+  stores one shared collision geometry and rebinds it for the ordinary
+  verification/export contract. A nonconvergent
   interval terminates with explicit evidence and publishes no animation. Only a
   fully solved path passes into the existing frame and APNG journal. Generated
   correction search and periodic shooting still use their existing whole solve.

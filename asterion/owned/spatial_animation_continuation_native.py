@@ -72,22 +72,30 @@ def spatial_continuation(namespace, plan, entries, functions, prepare, setup):
             call("render-state",V("captured"),call("prepare",V("captured"))),
             L([("setup",call("native-setup",V("captured"))),
                ("admitted",Call("motion.validate",G(base,"/scene"),G(base,"/motion"))),
-               ("planned",Call("motion.prepare-solve",G(base,"/scene"),V("admitted"),G(base,"/observations"))),
-               ("ready",Require(G(V("planned"),"/controlReady"),V("planned"),
-                   "actual-staged-motion-needs-all-selected-physical-source-controls"))],
-              R(schema=C("asterion.spatial-solve-state/1"),setup=base,planned=V("ready"),frames=C([]),
-                current=G(V("ready"),"/initial"),failed=C(None))))))
+               ("ready",Call("motion.prepare-receiver",G(base,"/scene"),V("admitted"),G(base,"/observations")))],
+              R(schema=C("asterion.spatial-solve-state/2"),
+                setup=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit")),
+                planned=V("ready"),frames=C([]),
+                definitions=C([]),clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),failed=C(None))))))
     define("advance-solve",["state"],L([
         ("index",Len(G(state,"/frames"))),
-        ("definition",At(G(state,"/planned/definitions"),V("index"))),
-        ("computed",invoke("mechanical_step",Merge(V("definition"),R(state=G(state,"/current")))))],
-        Merge(state,R(frames=Concat(G(state,"/frames"),List(V("computed"))),current=G(V("computed"),"/state"),
-            failed=T(G(V("computed"),"/converged"),C(None),R(index=V("index"),result=V("computed")))))))
+        ("motion",G(state,"/planned/motion")),
+        ("step",At(G(V("motion"),"/steps"),V("index"))),
+        ("definition",Call("motion.step-definition",V("motion"),V("step"),G(state,"/clock"),
+            G(state,"/setup/observations"),G(state,"/planned/receiverState"))),
+        ("receiptsReady",Call("motion.controls-ready",V("definition"))),
+        ("computed",T(V("receiptsReady"),invoke("mechanical_step",Merge(V("definition"),R(state=G(state,"/current")))),C(None)))],
+        T(V("receiptsReady"),Merge(state,R(frames=Concat(G(state,"/frames"),List(V("computed"))),
+            definitions=Concat(G(state,"/definitions"),List(Merge(V("definition"),R(collisionGeometry=C(None))))),clock=G(V("step"),"/time"),
+            current=G(V("computed"),"/state"),failed=T(G(V("computed"),"/converged"),C(None),R(index=V("index"),result=V("computed"))))),
+            Merge(state,R(failed=R(index=V("index"),state=C("selected-native-Motion-field-unresolved"),
+                controlReceipts=G(V("definition"),"/controlReceipts")))))))
     define("prepared-after-solve",["state","captured"],L([
         ("setup",G(state,"/setup")),("motion",G(state,"/planned/motion")),
         ("view",T(Q("ne",G(V("captured"),"/view",C(None)),C(None)),G(V("captured"),"/view"),
             T(Q("ne",G(V("setup"),"/prior"),C(None)),G(V("setup"),"/prior/view"),G(V("motion"),"/view")))),
-        ("solved",R(initial=G(state,"/planned/initial"),frames=G(state,"/frames"),definitions=G(state,"/planned/definitions"),
+        ("solved",R(initial=G(state,"/planned/initial"),frames=G(state,"/frames"),
+            definitions=Map(G(state,"/definitions"),Merge(V("item"),R(collisionGeometry=G(state,"/planned/collisionGeometry")))),
             collisionGeometry=G(state,"/planned/collisionGeometry"),receiverState=G(state,"/planned/receiverState"),timeUnit=C("s"),
             solution=R(state=G(state,"/current"),converged=C(True),scope=C("individually-journaled-native-nonperiodic-steps")),converged=C(True))),
         ("edit",T(Q("eq",G(V("setup"),"/prior"),C(None)),C(None),
@@ -146,15 +154,16 @@ def spatial_continuation(namespace, plan, entries, functions, prepare, setup):
             frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1)))))),
         ("final",_request(final,V("captured"))),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
-    staged=Q("eq",G(state,"/schema"),C("asterion.spatial-solve-state/1"))
-    staged_done=Q("eq",Len(G(state,"/frames")),Len(G(state,"/planned/definitions")))
+    staged=Q("eq",G(state,"/schema"),C("asterion.spatial-solve-state/2"))
+    staged_done=Q("eq",Len(G(state,"/frames")),Len(G(state,"/planned/motion/steps")))
     stage=L([
         ("scope",scope),
         ("captured",request),
         ("state",T(first,call("initialize",V("captured")),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.spatial-render-continuation/1")),
-            Q("eq",G(prior,"/scope"),V("scope")),Q("in",G(prior,"/spatial/schema"),C(["asterion.spatial-render-state/1","asterion.spatial-solve-state/1"])),
-            T(Q("eq",G(prior,"/spatial/schema"),C("asterion.spatial-solve-state/1")),
-                Q("le",Len(G(prior,"/spatial/frames")),Len(G(prior,"/spatial/planned/definitions"))),
+            Q("eq",G(prior,"/scope"),V("scope")),Q("in",G(prior,"/spatial/schema"),C(["asterion.spatial-render-state/1","asterion.spatial-solve-state/2"])),
+            T(Q("eq",G(prior,"/spatial/schema"),C("asterion.spatial-solve-state/2")),
+                Both(Q("eq",Len(G(prior,"/spatial/frames")),Len(G(prior,"/spatial/definitions"))),
+                    Q("le",Len(G(prior,"/spatial/frames")),Len(G(prior,"/spatial/planned/motion/steps")))),
                 Q("le",Len(G(prior,"/spatial/frames")),G(prior,"/spatial/frameCount")))),G(prior,"/spatial"),
             "authenticated-exact-spatial-trajectory-and-frame-coverage"))),
         ("complete",Both(Q("ne",prior,C(None)),T(staged,C(False),Q("eq",Len(G(state,"/frames")),G(state,"/frameCount"))))),
@@ -163,7 +172,7 @@ def spatial_continuation(namespace, plan, entries, functions, prepare, setup):
                 call("advance-solve",state)),artifact=C(None)),
                 call("step",state,V("scope"),V("captured")))))),
         ("failure",G(V("step"),"/state/failed",C(None))),
-        ("next_solver",Q("eq",G(V("step"),"/state/schema"),C("asterion.spatial-solve-state/1"))),
+        ("next_solver",Q("eq",G(V("step"),"/state/schema"),C("asterion.spatial-solve-state/2"))),
         ("result",T(V("complete"),call("finish",state,V("captured")),
             R(state=T(Q("eq",V("failure"),C(None)),C("spatial-animation-in-progress"),C("mechanical-frontier-unresolved")),
                 mechanicalFailure=V("failure"),objects=C([]),outputs=C([]),
