@@ -638,11 +638,22 @@ continuation. No other branch is merged or changed.
   `native/src/owned_surface_export.rs`; future byte-reopen/no-reassignment
   regression source is authored, not run.
 
+- E04's independent pair/primitive observer now recognizes the actual
+  shared affine transform expression emitted by native surface lowering. It
+  checks identical matrix/offset terms across every vertex and a nonzero
+  interval determinant before using exact reference geometry. This detects
+  co-rotating and co-deforming zero-thickness contact/separation, including
+  opposed admitted area contact, and separates reference orientation from
+  world axes and metrics. It does not apply the affine shortcut to thick
+  pairs or nonzero distance, authorize load transfer, or prove independently
+  moving frames. See `native/src/owned_mechanics_collision.rs`. Co-rotation,
+  unrelated offset and singular-transform fixture source is authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
-  and independent decoded surfaces beyond checked key/raster samples. General
-  moving oblique/grazing contact, load-bearing manifolds and remaining joint
+  and independent decoded surfaces beyond checked key/raster samples. Relative
+  rotating/deforming grazing contact, thick and load-bearing manifolds and remaining joint
   profiles are still open. Enter at `native/src/owned_mechanics_collision.rs`,
   `native/src/scene_dynamic.rs` and `native/src/owned_surface_export.rs`.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material

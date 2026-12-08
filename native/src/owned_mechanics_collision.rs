@@ -138,6 +138,66 @@ fn independently_common_plane(ids:[usize;6],sources:&[Value],b:&mut Budget,c:&At
     crate::native_geometry::affine_common_plane(baseline,coefficient,b,c)
 }
 
+// Recognize the actual surface.transform lowering, including a common
+// skin palette, from the world expressions themselves. A declaration that two
+// triangles move together, or agreement at sampled times, is insufficient.
+struct CommonAffine<'a,const N:usize>{matrix:[[&'a Value;3];3],local:[Point;N]}
+fn transform_args<'a>(expr:&'a Value,op:&str,n:usize)->Option<&'a [Value]>{
+    (expr["op"]==op).then(||expr["args"].as_array()).flatten().filter(|v|v.len()==n).map(Vec::as_slice)
+}
+fn exact_local_atom(mut term:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    // The usual no-morph term is add([constant]). Nontrivial morph
+    // intercepts are not approximated by a rounded point for an exact proof.
+    for _ in 0..8{
+        b.charge(1,c)?;
+        if let Some(value)=literal(term)?{return Ok(Some(value));}
+        let Some(row)=transform_args(term,"add",1)else{return Ok(None);};
+        term=&row[0];
+    }
+    Ok(None)
+}
+fn common_affine<'a,const N:usize>(ids:[usize;N],sources:&'a [Value],b:&mut Budget,c:&AtomicBool)->Result<Option<CommonAffine<'a,N>>>{
+    static ABSENT:Value=Value::Null;
+    let mut matrix=[[&ABSENT;3];3];let mut offsets=[&ABSENT;3];
+    let mut local=[[Range::exact(0.);3];N];
+    for (i,id) in ids.into_iter().enumerate(){for axis in 0..3{
+        let term=&sources[id]["position"][axis];
+        b.charge(8,c)?;
+        let Some(args)=transform_args(term,"add",4)else{return Ok(None);};
+        if i==0{offsets[axis]=&args[3];}else{
+            let extent=crate::native_program::value_bytes(&args[3],b.max_bytes,0)?;
+            b.charge(extent,c)?;
+            if offsets[axis]!=&args[3]{return Ok(None);}
+        }
+        for coord in 0..3{
+            let Some(mul)=transform_args(&args[coord],"mul",2)else{return Ok(None);};
+            let Some(point)=exact_local_atom(&mul[1],b,c)?else{return Ok(None);};
+            if i==0{matrix[axis][coord]=&mul[0];}else{
+                let extent=crate::native_program::value_bytes(&mul[0],b.max_bytes,0)?;
+                b.charge(extent,c)?;
+                if matrix[axis][coord]!=&mul[0]{return Ok(None);}
+            }
+            if axis==0{local[i][coord]=Range::exact(point);}
+            else if local[i][coord].low!=point{return Ok(None);}
+        }
+    }}
+    Ok(Some(CommonAffine{matrix,local}))
+}
+fn nonsingular<const N:usize>(frame:&CommonAffine<'_,N>,path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    let coordinates=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
+    let state=interval::State{coordinate:&coordinates,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+    let mut rows=[[Range::exact(0.);3];3];
+    for (i,row) in frame.matrix.iter().enumerate(){for (j,term) in row.iter().enumerate(){
+        rows[i][j]=interval::evaluate(term,&state,program,b,c)?;
+    }}
+    let determinant=dot(rows[0],cross(rows[1],rows[2]));
+    Ok((determinant.defined&&(determinant.low>0.||determinant.high<0.)).then_some(determinant))
+}
+fn local_plane(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    let [a0,a1,a2]=a;let [z0,z1,z2]=z;
+    crate::native_geometry::affine_common_plane([a0,a1,a2,z0,z1,z2].map(|p|p.map(|v|v.low)),[[0.;3];6],b,c)
+}
+
 fn all_defined(points:&[Point])->bool{points.iter().flatten().all(|coordinate|coordinate.defined)}
 fn midpoint(points:[Point;3])->Option<[[f64;3];3]>{
     if points.iter().flatten().any(|v|!v.defined){return None;}Some(std::array::from_fn(|vertex|std::array::from_fn(|axis|points[vertex][axis].low*0.5+points[vertex][axis].high*0.5)))
@@ -371,13 +431,31 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: actual primitive partition extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: primitive proof admission")?)?;
     let local=translated_local(triangle.vertices,sources,b,c)?;
+    let affine=if local.is_none(){common_affine(triangle.vertices,sources,b,c)?}else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut visited=0;let mut valid=true;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let bound=if visited<limit{visited+=1;let positions=vertices(triangle,sources,path,time,Range::interval(segment.low,segment.high),program,b,c)?;
-            let positions=if all_defined(&positions){local.unwrap_or(positions)}else{positions};
-            let normal=cross(subtract(positions[1],positions[0]),subtract(positions[2],positions[0]));dot(normal,normal)}else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
-        let proved=bound.defined&&bound.low>0.;if !proved&&visited<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
+    let area=|positions:[Point;3]|{
+        let normal=cross(subtract(positions[1],positions[0]),subtract(positions[2],positions[0]));dot(normal,normal)
+    };
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut frame_bound=None;let mut reference_area=None;
+        let bound=if visited<limit{visited+=1;let u=Range::interval(segment.low,segment.high);
+            let world=vertices(triangle,sources,path,time,u,program,b,c)?;
+            let bound=area(if all_defined(&world){local.unwrap_or(world)}else{world});
+            if (!bound.defined||bound.low<=0.)&&all_defined(&world){
+                if let Some(frame)=&affine{
+                    let reference=area(frame.local);
+                    if reference.defined&&reference.low>0.{
+                        frame_bound=nonsingular(frame,path,time,u,program,b,c)?;
+                        if frame_bound.is_some(){reference_area=Some([reference.low,reference.high]);}
+                    }
+                }
+            }
+            bound
+        }else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
+        let proved=(bound.defined&&bound.low>0.)||frame_bound.is_some();
+        if !proved&&visited<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         valid&=proved;records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,"squaredDoubleAreaBound":if bound.defined{Some([bound.low,bound.high])}else{None},
+            "commonAffineDeterminantBound":frame_bound.map(|v|[v.low,v.high]),"referenceSquaredDoubleAreaBound":reference_area,
             "classification":if proved{"proved-nondegenerate"}else if bound.defined&&bound.high==0.{"proved-degenerate"}else{"unresolved"}}));
     }
     b.reserve(4096)?;Ok(json!({"triangle":index,"state":if valid{"proved"}else{"unresolved"},"coverageComplete":true,"intervals":records}))
@@ -405,16 +483,28 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
     let [a0,a1,a2]=triangles[first].vertices;let[z0,z1,z2]=triangles[second].vertices;
     let local=translated_local([a0,a1,a2,z0,z1,z2],sources,b,c)?;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;
+    let affine=if local.is_none()&&triangles[first].radius==0.&&triangles[second].radius==0.{
+        common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
+    }else{None};
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
-            let (a,z)=match local{Some([a0,a1,a2,z0,z1,z2])if all_defined(&a)&&all_defined(&z)=>{
-                common_translation=true;([a0,a1,a2],[z0,z1,z2])
-            },_=>(a,z)};
+            let (world_a,world_z)=(a,z);
+            let (a,z)=if all_defined(&a)&&all_defined(&z){
+                if let Some([a0,a1,a2,z0,z1,z2])=local{
+                    common_translation=true;([a0,a1,a2],[z0,z1,z2])
+                }else if let Some(frame)=&affine{
+                    common_frame=nonsingular(frame,path,time,u,program,b,c)?;
+                    if common_frame.is_some(){
+                        let [a0,a1,a2,z0,z1,z2]=frame.local;
+                        ([a0,a1,a2],[z0,z1,z2])
+                    }else{(a,z)}
+                }else{(a,z)}
+            }else{(a,z)};
             topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
             if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
-                let am=if common_translation{midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
-                let zm=if common_translation{midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
+                let am=if common_translation||common_frame.is_some(){midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
+                let zm=if common_translation||common_frame.is_some(){midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
                 if let(Some(am),Some(zm))=(am,zm){let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius)).high;if !padding.is_finite(){return Err("E_NUMERIC: actual collision thickness sum".into());}
                     let mut shared=None;let mut count=0;for ai in 0..3{for zi in 0..3{if triangles[first].vertices[ai]==triangles[second].vertices[zi]{shared=Some((ai,zi));count+=1;}}}if count!=1{shared=None;}
                     if let Some((direction,vertex_only))=separating_axis(a,z,am,zm,padding,shared,b,c)?{
@@ -425,11 +515,16 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             if axis.is_none()&&topological.is_none(){
                 crossing=transverse_crossing(a,z,b,c)?;
                 if crossing.is_none(){
-                    let common=match common_plane{
+                    let common=if common_frame.is_some(){[false;3]}else{match common_plane{
                         Some(value)=>value,
                         None=>{let value=shared_plane_expression(&triangles[first],&triangles[second],sources,b,c)?;common_plane=Some(value);value}
-                    };
-                    let oblique=if all_defined(&a)&&all_defined(&z){
+                    }};
+                    let oblique=if common_frame.is_some(){
+                        match frame_plane{
+                            Some(value)=>value,
+                            None=>{let value=local_plane(a,z,b,c)?;frame_plane=Some(value);value}
+                        }
+                    }else if all_defined(&a)&&all_defined(&z){
                         match affine_plane{Some(value)=>value,None=>{
                             let value=independently_common_plane([a0,a1,a2,z0,z1,z2],sources,b,c)?;
                             affine_plane=Some(value);value
@@ -458,7 +553,11 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     near=Some(json!({"state":"within-distance","cause":"proved-coplanar-area-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if fixed_contact.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"exact-singleton-boundary-contact","distanceUpperSquaredSquareMetres":0.}));
-                }else{near=proximity(a,z,gap,b,c)?;}
+                }else{
+                    // General invertible affine maps do not preserve a
+                    // metric. Only exact zero-distance witnesses transfer.
+                    near=if common_frame.is_some(){proximity(world_a,world_z,gap,b,c)?}else{proximity(a,z,gap,b,c)?};
+                }
             }
         }
         if ((crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
@@ -473,6 +572,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "barycentricCornerOrder":[1,2,0]}));
         let contact_patch=planar_contact.map(|(axis,kind,a,z)|json!({"planeAxis":axis,"predicate":kind,
             "localWitness":[a,z],"exactCommonAffinePlane":exact_affine_plane,
+            "planeAxisFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
             "authorization":if admitted_patch{"exact-authored-boundary-law"}else{"unresolved"},
             "admittedConstraint":if admitted_patch{admitted_constraint}else{None},"penetrationInferred":false,
             "continuousLoadTransferProved":false}));
@@ -480,11 +580,15 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
                 else if admitted_patch{"proved-admitted-opposed-zero-thickness-contact"}
                 else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){
-                    if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
+                    if common_frame.is_some(){"proved-common-affine-boundary-contact"}
+                    else if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
                 }else{"unresolved-overlap"},
-            "commonTranslationCancelled":common_translation,"axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
+            "commonTranslationCancelled":common_translation,
+            "commonAffineDeterminantBound":common_frame.map(|v|[v.low,v.high]),
+            "axisFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},"axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
             "exactFixedContact":fixed_contact.map(|predicate|json!({"predicate":predicate,
-                "scope":if common_translation{"exact-relative-coordinates-throughout-common-translation"}else{"exact-coordinates-throughout-cell"},
+                "scope":if common_frame.is_some(){"exact-reference-incidence-throughout-common-invertible-affine-motion"}
+                    else if common_translation{"exact-relative-coordinates-throughout-common-translation"}else{"exact-coordinates-throughout-cell"},
                 "authorization":"unresolved","penetrationInferred":false})),
             "surfaceProximity":near.or_else(||contact.map(|_|json!({"state":"unresolved"}))),"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
     }
@@ -666,6 +770,44 @@ mod translated_contact_tests{
         assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
         sources[3]["position"][0]["args"][1]["index"]=json!(1);
         assert!(translated_local([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn common_co_rotating_surfaces_are_checked_in_a_proved_invertible_reference(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let phase=json!({"op":"coordinate","index":0});
+        let cosine=json!({"op":"cos","args":[phase]});let sine=json!({"op":"sin","args":[phase]});
+        let matrix=[[cosine.clone(),json!({"op":"neg","args":[sine]}),json!(0.)],
+            [sine,cosine,json!(0.)],[json!(0.),json!(0.),json!(1.)]];
+        let emit=|point:[f64;3],matrix:&[[Value;3];3]|{
+            let world=matrix.iter().map(|row|{
+                let mut args=row.iter().zip(point).map(|(entry,coord)|
+                    json!({"op":"mul","args":[entry,{"op":"add","args":[{"op":"constant","value":coord}]}]})).collect::<Vec<_>>();
+                args.push(json!({"op":"time"}));json!({"op":"add","args":args})
+            }).collect::<Vec<_>>();json!({"position":world})
+        };
+        let local=[[0.,0.,0.],[2.,0.,2.],[0.,2.,2.],[0.25,0.25,0.5],[0.25,0.75,1.],[0.75,0.25,1.]];
+        let mut sources=local.map(|v|emit(v,&matrix));
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.35],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("existing-normal-law"),&mut b,&c).unwrap();
+        assert_eq!(result["state"],"proved");
+        let proof=&result["intervals"][0];
+        assert_eq!(proof["parameter"],json!([0.,1.]));
+        assert_eq!(proof["classification"],"proved-admitted-opposed-zero-thickness-contact");
+        assert_eq!(proof["coplanarContactWitness"]["planeAxisFrame"],"proved-common-affine-reference");
+        assert_eq!(proof["coplanarContactWitness"]["continuousLoadTransferProved"],false);
+        assert!(proof["commonAffineDeterminantBound"][0].as_f64().unwrap()>0.);
+        sources[3]["position"][0]["args"][3]=json!(0.);
+        assert!(common_affine([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().is_none());
+        let mut singular=matrix;
+        singular[2][2]=json!(0.);
+        let sources=local.map(|v|emit(v,&singular));
+        let frame=common_affine([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().unwrap();
+        assert!(nonsingular(&frame,&path,0.,Range::interval(0.,1.),&program,&mut b,&c).unwrap().is_none());
     }
 
     #[test]
