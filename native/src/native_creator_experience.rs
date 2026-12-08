@@ -149,12 +149,17 @@ fn snapshot(state:&Value,phase:&str,details:bool,b:&mut Budget<'_>)->Result<Valu
     let mut value=json!({"phase":state["phase"],"candidate":public_candidate(state),"sourceEvidenceDigest":digest("creator-experience-sources",&state["sourceEvidence"],b)?,
         "fittingDigest":digest("creator-experience-fit",&state["fitting"],b)?,"nativeCandidateDigest":digest("creator-experience-native-output",&state["native"],b)?,
         "fittingReceiptDigest":digest("creator-experience-fitting-receipt",&state["fittingReceipt"],b)?,
-        "productionReceiptDigest":digest("creator-experience-production-receipt",&state["productionReceipt"],b)?});
+        "productionReceiptDigest":digest("creator-experience-production-receipt",&state["productionReceipt"],b)?,
+        "discoveryReceiptDigest":digest("creator-experience-discovery-receipt",&state["discoveryReceipt"],b)?});
     if phase=="assignment"{value["sourceAssignmentOrigin"]=state["experienceOrigin"].clone();value["sourceObservationPerformed"]=json!(false);}
     if learnable_phase(phase)&&details{
         if matches!(phase,"construction"|"retained"){value["sources"]=observed_sources(state,b)?;}
         if phase=="fitting"{value["fitting"]=state["fitting"].clone();value["fittingReceipt"]=state["fittingReceipt"].clone();}
-        if matches!(phase,"assembly"|"construction"){value["productionReceipt"]=state["productionReceipt"].clone();}
+        if matches!(phase,"assembly"|"construction"){
+            value["productionReceipt"]=state["productionReceipt"].clone();
+            value["mechanismDiscovery"]=json!({"state":state["mechanismSearch"]["state"],"mechanismCount":state["mechanismSearch"]["mechanismCount"],
+                "receipt":state["discoveryReceipt"],"operation":state["discoveryOperation"]});
+        }
         value["fittingOperation"]=state["fittingOperation"].clone();value["productionOperation"]=state["productionOperation"].clone();
         // Raw generated chunks and library originals remain referenced by
         // immutable identities; operational memory does not duplicate them.
@@ -351,7 +356,7 @@ impl NativeSession{
         let observation=snapshot(state,phase,true,b)?;let counters=counters(&before["resources"],resource)?;
         let mut observed_operations=BTreeSet::new();
         if learnable_phase(phase){
-            for(field,receipt)in [("fittingOperation","fittingReceipt"),("productionOperation","productionReceipt")]{
+            for(field,receipt)in [("fittingOperation","fittingReceipt"),("productionOperation","productionReceipt"),("discoveryOperation","discoveryReceipt")]{
                 let key=format!("{receipt}Digest");
                 if state[receipt].is_object()&&observation[&key]!=before["observed"][&key]{
                     if let Some(operation)=state[field].as_str(){observed_operations.insert(operation.to_owned());}
