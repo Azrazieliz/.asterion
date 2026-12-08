@@ -465,6 +465,10 @@ public class DocumentWorkspaceActivity extends Activity {
         LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);layout.addView(bar);
         toolbarButton(bar,"Open document",this::pickDocument);
         toolbarButton(bar,technical?"Package objects":"Inspect package",this::leaveView);
+        // A separately opened reviewer may expose only the technical view.
+        // Its adjudication action must not depend on a public presentation.
+        if(technical&&file.hasPortraitReferenceWorkspace())
+            toolbarButton(bar,"Independent portrait reference",()->{if(view!=null)view.openPortraitReference();});
         if(!technical){
             if(workingFile!=null){
                 toolbarButton(bar,"Edit",()->{releaseViews();work(this::showEditor);});
