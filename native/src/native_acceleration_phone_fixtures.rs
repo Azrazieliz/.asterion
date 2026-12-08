@@ -104,8 +104,8 @@ pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
     let mut b=Budget::new(maximum,work);let cancelled=AtomicBool::new(false);let c=&cancelled;
     let result=match mode{
         "gpu-aligned"=>matrix("linear",&[vec![64,64],vec![128,64]],&["vulkan"],&mut b,c),
-        "gpu-tails-bias"=>matrix("linear",&[vec![67,11],vec![71,11],vec![71]],&["vulkan"],&mut b,c),
-        "gpu-batched"=>matrix("batch_matmul",&[vec![2,67,11],vec![2,11,71]],&["vulkan"],&mut b,c),
+        "gpu-tails-bias"=>matrix("linear",&[vec![121,15],vec![119,15],vec![119]],&["vulkan"],&mut b,c),
+        "gpu-batched"=>matrix("batch_matmul",&[vec![2,121,15],vec![2,15,119]],&["vulkan"],&mut b,c),
         "htp-linear"=>matrix("linear",&[vec![64,64],vec![128,64]],&["qnn-htp"],&mut b,c),
         "htp-batched"=>matrix("batch_matmul",&[vec![2,64,64],vec![2,64,64]],&["qnn-htp"],&mut b,c),
         "heterogeneous"=>matrix("linear",&[vec![256,128],vec![192,128]],&["qnn-htp","vulkan"],&mut b,c),

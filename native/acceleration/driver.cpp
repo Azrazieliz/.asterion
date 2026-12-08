@@ -45,7 +45,12 @@ struct ThermalMonitor {
     AThermalStatus(*read)(AThermalManager*)=nullptr;
     ThermalMonitor(){library=dlopen("libandroid.so",RTLD_NOW|RTLD_LOCAL);if(library){acquire=reinterpret_cast<decltype(acquire)>(dlsym(library,"AThermal_acquireManager"));release=reinterpret_cast<decltype(release)>(dlsym(library,"AThermal_releaseManager"));read=reinterpret_cast<decltype(read)>(dlsym(library,"AThermal_getCurrentThermalStatus"));if(acquire&&release&&read)manager=acquire();}}
     ~ThermalMonitor(){if(manager)release(manager);if(library)dlclose(library);}
-    uint32_t poll(){if(manager){int status=int(read(manager));if(status>=0&&status<=6)thermal.store(uint32_t(status));}return thermal.load();}
+    std::mutex gate;uint32_t last_observed=UINT32_MAX;
+    uint32_t poll(){std::lock_guard<std::mutex> lock(gate);
+        if(manager){int status=int(read(manager));if(status>=0&&status<=6)last_observed=uint32_t(status);}
+        const auto host=thermal.load();
+        return host==UINT32_MAX?last_observed:last_observed==UINT32_MAX?host:std::max(host,last_observed);
+    }
 };
 static ThermalMonitor thermal_monitor;
 uint32_t thermal_status(){return thermal_monitor.poll();}
@@ -223,14 +228,15 @@ class Vulkan {
         }
 #endif
         dc.enabledExtensionCount=enabled_count;dc.ppEnabledExtensionNames=enabled.data();
-        auto created=vkCreateDevice(physical,&dc,&host_allocator,&device);
+        VkDevice candidate=VK_NULL_HANDLE;
+        auto created=vkCreateDevice(physical,&dc,&host_allocator,&candidate);
         if(created!=VK_SUCCESS&&cooperative&&created!=VK_ERROR_DEVICE_LOST&&created!=VK_ERROR_OUT_OF_HOST_MEMORY&&created!=VK_ERROR_OUT_OF_DEVICE_MEMORY){
-            // A feature/driver refusal must not disable the ordinary path.
-            if(device){vkDestroyDevice(device,&host_allocator);device=VK_NULL_HANDLE;}
+            // Failed creation does not produce an owned Vulkan handle.
+            candidate=VK_NULL_HANDLE;
             cooperative=false;dc.pNext=nullptr;dc.enabledExtensionCount=--enabled_count;
-            created=vkCreateDevice(physical,&dc,&host_allocator,&device);
+            created=vkCreateDevice(physical,&dc,&host_allocator,&candidate);
         }
-        vkcheck(created,"vkCreateDevice");vkGetDeviceQueue(device,family,0,&queue);
+        vkcheck(created,"vkCreateDevice");device=candidate;vkGetDeviceQueue(device,family,0,&queue);
         std::array<VkDescriptorSetLayoutBinding,8> bindings{};for(uint32_t i=0;i<8;++i){bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;bindings[i].descriptorCount=1;bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;}
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=8;dl.pBindings=bindings.data();vkcheck(vkCreateDescriptorSetLayout(device,&dl,&host_allocator,&layout),"vkCreateDescriptorSetLayout");
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,8};VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&layout;pl.pushConstantRangeCount=1;pl.pPushConstantRanges=&range;
