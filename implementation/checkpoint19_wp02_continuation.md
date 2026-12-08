@@ -27,3 +27,7 @@ The real private edit validator reserves the cloned before/candidate input befor
 ## ASRC-011: retained prepares and exact historical vectors
 
 Retention now precedes the durable prepare vote. Interrupted older prepares require authorized revalidation before voting. Current-pointer replacement uses fresh temporary intents so roll-forward preserves disjoint advances; exact transaction identity, not equal revision text, establishes an already-visible commit. Record the exact historical vector before a later transaction can replace it. Source-only crash fixtures cover missing retention, stale intent and missing completion markers; none were run.
+
+## ASRC-011: replay locally signed delivery after the common decision
+
+The local path retains its exact signed participant receipt before exposing a common decision. Restart revalidates the actual coordinator and full vote/transaction binding before delivering that receipt. Missing, revoked or mismatched grants do not roll forward. A remote common decision without the authentic participant receipt remains pending. Authenticated interruption and revocation fixture source was authored, not run.

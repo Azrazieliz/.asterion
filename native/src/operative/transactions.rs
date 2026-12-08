@@ -45,6 +45,12 @@ pub trait Admission {
     fn verify_closure(&self,namespace:&str,revision:&str,roots:&BTreeSet<String>,budget:&mut Budget<'_>)->Result<()>;
     fn witness_state(&self,proposal:&Proposal,budget:&mut Budget<'_>)->Result<Value>;
     fn verify_decision(&self,receipt:&DecisionReceipt,budget:&mut Budget<'_>)->Result<()>;
+    /// Verify that a locally retained delivery is licensed by the actual
+    /// signed common decision before creating a participant decision record.
+    fn verify_common_delivery(&self,_common:&Value,_receipt:&DecisionReceipt,_budget:&mut Budget<'_>)->Result<()>{
+        Err("E_PERMISSION: no authenticated common-decision recovery capability".into())
+    }
+
 }
 fn identifier(id:&str)->Result<()> {
     if id.is_empty()||id.len()>160||!id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')) {
@@ -372,15 +378,33 @@ impl Journal {
                 let raw=read_json_bounded(&path,64<<20,b)?;
                 if raw["id"]!=id{return Err("E_INTEGRITY: retained prepare transaction ID".into());}
                 let decision=self.root.join(format!("decision-{id}.json"));
-                if !decision.try_exists()?{
+                let retained_delivery=self.root.join(format!("delivery-{id}.json"));
+                let common=self.root.join(format!("coordinator-{id}.json"));
+                let r:DecisionReceipt=if decision.try_exists()?{
+                    let receipt=serde_json::from_value(read_json_bounded(&decision,64<<20,b)?)?;
+                    a.verify_decision(&receipt,b)?;
+                    Self::require_decision_matches(&raw,id,&receipt)?;
+                    if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
+                    receipt
+                }else if common.try_exists()?&&retained_delivery.try_exists()?{
+                    let raw_receipt=read_json_bounded(&retained_delivery,64<<20,b)?;
+                    let receipt=serde_json::from_value(raw_receipt.clone())?;
+                    Self::require_decision_matches(&raw,id,&receipt)?;
+                    if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
+                    let recorded=read_json_bounded(&common,64<<20,b)?;
+                    a.verify_common_delivery(&recorded,&receipt,b)?;
+                    b.check()?;
+                    durable_new(&decision,&raw_receipt)?;
+                    receipt
+                }else{
                     let retained=self.root.join(format!("retain-{id}.json")).try_exists()?;
                     if retained{self.require_retention(&raw,id,b)?;}
-                    let value=json!({"transaction":id,"status":if retained{"prepared_pending_decision"}else{"prepare_retention_pending"},"historical":raw["parent"]});
+                    let state=if !retained{"prepare_retention_pending"}else if common.try_exists()?{
+                        "coordinator_decision_awaiting_participant_delivery"
+                    }else{"prepared_pending_decision"};
+                    let value=json!({"transaction":id,"status":state,"historical":raw["parent"]});
                     b.output(&value)?;result.push(value);continue;
-                }
-                let r:DecisionReceipt=serde_json::from_value(read_json_bounded(&decision,64<<20,b)?)?;a.verify_decision(&r,b)?;
-                Self::require_decision_matches(&raw,id,&r)?;
-                if r.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
+                };
                 let p:Proposal=serde_json::from_value(raw)?;
                 let vector=self.finish_unlocked(&p,&r,b)?;let value=json!({"transaction":id,"decision":r.decision,"vector":vector});b.output(&value)?;result.push(value);
             }Ok(result)
@@ -388,6 +412,22 @@ impl Journal {
     }
     /// The coordinator's signed common decision precedes every delivery. A
     /// retry may replay these exact bytes but cannot change a COMMIT to ABORT.
+    pub(crate) fn record_coordinator_delivery(&self,id:&str,decision:&Value,receipt:&DecisionReceipt,
+        a:&dyn Admission,b:&mut Budget<'_>)->Result<()>{
+        identifier(id)?;
+        self.exclusive(||{
+            let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
+            Self::require_decision_matches(&raw,id,receipt)?;
+            if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
+            a.verify_common_delivery(decision,receipt,b)?;
+            b.check()?;
+            // Retain the already signed local receipt first. If interrupted
+            // here, recovery cannot apply it until the common record exists.
+            durable_new(&self.root.join(format!("delivery-{id}.json")),&serde_json::to_value(receipt)?)?;
+            b.check()?;
+            durable_new(&self.root.join(format!("coordinator-{id}.json")),decision)
+        })
+    }
     pub fn record_coordinator(&self,id:&str,decision:&Value)->Result<()> {
         identifier(id)?;
         self.exclusive(||durable_new(&self.root.join(format!("coordinator-{id}.json")),decision))

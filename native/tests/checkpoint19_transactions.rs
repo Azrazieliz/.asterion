@@ -265,3 +265,36 @@ fn completion_history_survives_another_commit_after_pointer_replacement()->Resul
     assert_eq!(reopened.decide(&receipt_a,&authority)?,latest);
     assert_eq!(reopened.current()?,latest);Ok(())
 }
+
+#[test]
+fn signed_local_delivery_rolls_forward_only_after_its_exact_common_decision()->Result<()>{
+    let root=tempfile::tempdir()?;let file=fixture(&root.path().join("local.asterion"),106)?;
+    let path=root.path().join("journal");let journal=Journal::open(&path)?;let mut authority=admission(&[&file],&file);
+    journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;let p=proposal("local-common-cut",parent.clone(),&file,&[&file],&file)?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let digest=journal.prepare(&p,&authority,&mut b)?;
+    let r=decision(&p,&digest,&file,Decision::Commit)?;
+    // Cut after durable local delivery, before the coordinator writes COMMIT.
+    std::fs::write(path.join("delivery-local-common-cut.json"),operative::canonical(&serde_json::to_value(&r)?)?)?;
+    assert_eq!(journal.recover(&authority)?[0]["status"],"prepared_pending_decision");
+    assert_eq!(journal.current()?,parent);
+    let common=json!({"transaction":p.id,"decision":"commit","proposals":r.participants,"votes":r.participants});
+    journal.record_coordinator(&p.id,&json!({"coordinator":file.namespace.to_string(),"body":common,
+        "proof":proof(&file.key,"coordinator-decision",&common)?}))?;
+    drop(journal);
+    let mut revoked=authority.trust.clone();revoked.revoked.insert(file.key.verifying_key().to_bytes());
+    std::mem::swap(&mut revoked,&mut authority.trust);
+    let recovery=Journal::open(&path)?;
+    // Common/receipt verification rechecks current trust before a new effect.
+    assert!(recovery.recover(&authority).is_err());
+    assert_eq!(recovery.current()?,parent);
+    assert!(!path.join("decision-local-common-cut.json").exists());
+    authority.trust=revoked;
+    let report=recovery.recover(&authority)?;
+    assert_eq!(report[0]["decision"],"commit");
+    assert_eq!(recovery.current()?.heads[&file.namespace.to_string()],file.new.to_string());
+    assert!(recovery.finished_bounded(&r,&mut b)?);
+    assert!(recovery.recover(&authority)?.is_empty());
+    Ok(())
+}

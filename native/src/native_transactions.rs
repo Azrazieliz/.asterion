@@ -93,11 +93,12 @@ pub fn publish_local_witnessed_bounded(journal:&Journal,participant:&str,parent:
     let proposal_digest=journal.prepare(&proposal,&admission,budget)?;
     let votes=BTreeMap::from([(participant.to_owned(),proposal_digest.clone())]);
     let common=json!({"transaction":id,"decision":"commit","proposals":votes,"votes":votes});
-    journal.record_coordinator(&id,&json!({"coordinator":namespace,"body":common,"proof":sign("coordinator-decision",&common)?}))?;
-    let mut receipt=DecisionReceipt{transaction:id,proposal_digest:proposal_digest.clone(),coordinator:namespace.into(),
+    let common_record=json!({"coordinator":namespace,"body":common,"proof":sign("coordinator-decision",&common)?});
+    let mut receipt=DecisionReceipt{transaction:id.clone(),proposal_digest:proposal_digest.clone(),coordinator:namespace.into(),
         decision:crate::operative::transactions::Decision::Commit,participants:BTreeMap::from([(participant.into(),proposal_digest)]),signature:Value::Null};
     let mut body=serde_json::to_value(&receipt)?;body.as_object_mut().ok_or("E_TYPE: decision")?.remove("signature");
     receipt.signature=sign("transaction-decision",&body)?;
+    journal.record_coordinator_delivery(&id,&common_record,&receipt,&admission,budget)?;
     journal.decide_bounded(&receipt,&admission,budget)
 }
 impl PackageAdmission{
@@ -246,6 +247,26 @@ impl Admission for PackageAdmission{
         let mut body=serde_json::to_value(receipt)?;body.as_object_mut().ok_or("E_TYPE: decision")?.remove("signature");
         verify_statement(&self.trust,&receipt.coordinator,"transaction-decision",&body,&receipt.signature)?;Ok(())
     }
+    fn verify_common_delivery(&self,common:&Value,receipt:&DecisionReceipt,b:&mut Budget<'_>)->Result<()>{
+        b.charge(1,0)?;
+        self.verify_decision(receipt,b)?;
+        let coordinator=operative::field(common,"coordinator")?;
+        let body=&common["body"];
+        if coordinator!=receipt.coordinator||body["transaction"]!=receipt.transaction||
+            body["decision"]!=serde_json::to_value(&receipt.decision)?{
+            return Err("E_INTEGRITY: retained delivery differs from exact common decision".into());
+        }
+        let proposed:BTreeMap<String,String>=serde_json::from_value(body["proposals"].clone())?;
+        let votes:BTreeMap<String,String>=serde_json::from_value(body["votes"].clone())?;
+        if proposed.is_empty()||votes!=receipt.participants||
+            votes.iter().any(|(id,vote)|proposed.get(id)!=Some(vote))||
+            (receipt.decision==operative::transactions::Decision::Commit&&proposed!=votes){
+            return Err("E_INTEGRITY: retained delivery lacks its exact common prepare vote set".into());
+        }
+        verify_statement(&self.trust,coordinator,"coordinator-decision",body,&common["proof"])?;
+        Ok(())
+    }
+
 }
 fn admission(q:&Value)->Result<PackageAdmission>{
     let files=q["files"].as_object().ok_or("E_TYPE: host participant files")?.iter()
