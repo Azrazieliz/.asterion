@@ -64,6 +64,16 @@ fn inventory_row(value:&Value,path:&str,role:&str,context:bool,out:&mut Vec<Valu
         "digest":operative::digest("original-character-source-fragment",value)?,"nativeBytes":bytes}));
     Ok(())
 }
+fn has_typed_field(value:&Value,b:&mut Budget<'_>,depth:u32)->Result<bool>{
+    b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original context inspection depth".into());}
+    match value{
+        Value::Object(fields)=>{for(name,child)in fields{
+            if (field_role(name).is_some()&&meaningful(child))||has_typed_field(child,b,depth+1)?{return Ok(true);}
+        }Ok(false)},
+        Value::Array(values)=>{for child in values{if has_typed_field(child,b,depth+1)?{return Ok(true);}}Ok(false)},
+        _=>Ok(false)
+    }
+}
 fn inventory_walk(value:&Value,path:&str,inherited:&str,context:bool,out:&mut Vec<Value>,b:&mut Budget<'_>,depth:u32)->Result<()>{
     b.branch()?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original source inventory depth".into());}
     if !meaningful(value){return Ok(());}
@@ -77,11 +87,16 @@ fn inventory_walk(value:&Value,path:&str,inherited:&str,context:bool,out:&mut Ve
             if let Some(role)=role{
                 inventory_row(child,&path,role,false,out,b)?;
             }else if contextual_field(name){
-                inventory_row(child,&path,inherited,true,out,b)?;
-            }else if child.is_object()&&inherited=="construction"{
+                if has_typed_field(child,b,depth+1)?{inventory_walk(child,&path,inherited,true,out,b,depth+1)?;}
+                else{inventory_row(child,&path,inherited,true,out,b)?;}
+            }else if (child.is_object()&&inherited=="construction")||(child.is_array()&&has_typed_field(child,b,depth+1)?){
                 inventory_walk(child,&path,inherited,context,out,b,depth+1)?;
             }else{inventory_row(child,&path,inherited,context,out,b)?;}
         }
+    }else if let Some(items)=value.as_array(){
+        if has_typed_field(value,b,depth+1)?{
+            for(index,child)in items.iter().enumerate(){inventory_walk(child,&format!("{path}/{index}"),inherited,context,out,b,depth+1)?;}
+        }else{inventory_row(value,path,inherited,context,out,b)?;}
     }else{inventory_row(value,path,inherited,context,out,b)?;}
     Ok(())
 }
@@ -117,8 +132,12 @@ pub(super) fn original_inventory(native:&Value,b:&mut Budget<'_>)->Result<Value>
 fn covered(value:&Value,path:&str,role:&str,bindings:&[(String,String)],b:&mut Budget<'_>,depth:u32)->Result<bool>{
     b.branch()?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original fragment coverage depth".into());}
     if !meaningful(value){return Ok(true);}
-    if bindings.iter().any(|(pointer,r)|r==role&&below(path,pointer)){return Ok(true);}
-    if !bindings.iter().any(|(pointer,r)|r==role&&below(pointer,path)){return Ok(false);}
+    // An unfamiliar source field may be assigned any genuine preservation
+    // role by the independent reviewer; do not make a new taxonomy out of
+    // these schema hints. Strongly typed fields require their matching role.
+    let compatible=|r:&str|role=="construction"||r==role;
+    if bindings.iter().any(|(pointer,r)|compatible(r)&&below(path,pointer)){return Ok(true);}
+    if !bindings.iter().any(|(pointer,r)|compatible(r)&&below(pointer,path)){return Ok(false);}
     match value{
         Value::Object(fields)=>{for(name,child)in fields{
             if !covered(child,&format!("{path}/{}",escaped(name)),role,bindings,b,depth+1)?{return Ok(false);}
@@ -159,7 +178,7 @@ pub(super) fn original_source_coverage(native:&Value,plan:&Value,b:&mut Budget<'
             }
             "retained-context"
         }else{return Err(format!("E_PENDING: original source fragment lacks complete independent operative coverage: {path} ({role})").into());};
-        if disposition=="operative-comparison"&&policy["unavailable"].get(role).is_some(){
+        if disposition=="operative-comparison"&&role!="construction"&&policy["unavailable"].get(role).is_some(){
             return Err("E_EVALUATION: actual original source role cannot be declared unavailable".into());
         }
         let mut witness=row.clone();witness["disposition"]=json!(disposition);
@@ -168,6 +187,8 @@ pub(super) fn original_source_coverage(native:&Value,plan:&Value,b:&mut Budget<'
     }
     if !contexts.is_empty(){return Err("E_EVALUATION: context disposition refers to a nonexistent original fragment".into());}
     Ok(json!({"schema":"asterion.original-character-source-coverage/1","complete":true,"fragments":witnesses,
+        "sourceRoot":operative::digest("native-retained-methodology-candidate",native)?,
+        "planDigest":operative::digest("owned-construction-plan",plan)?,
         "sourceInventoryDigest":operative::digest("original-character-source-inventory",&inventory)?,
         "independentOperativeComparisonRequired":true}))
 }
@@ -341,6 +362,8 @@ impl NativeSession{
         let Some(source)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction")else{return Ok(true);};
         let selector=&state["plan"]["originalPreservation"]["selector"];
         if selector.is_null(){
+            if state["originalSourceCoverage"]["complete"]==true&&state["originalSourceCoverage"]["sourceRoot"]==source["root"]&&
+                state["originalSourceCoverage"]["planDigest"]==state["planDigest"]{return Ok(true);}
             let coverage=original_source_coverage(&source["native"],&state["plan"],b)?;
             if state["originalSourceCoverage"].is_object()&&state["originalSourceCoverage"]!=coverage{return Err("E_INTEGRITY: original preservation scope changed".into());}
             state["originalSourceCoverage"]=coverage;return Ok(true);
@@ -374,9 +397,10 @@ impl NativeSession{
         let resolved=selected_original_plan(&state["plan"],selection,&source["root"],configuration,&state["request"],b)?;
         let coverage=original_source_coverage(&source["native"],&resolved,b)?;
         let digest=operative::digest("original-character-resolved-review-plan",&resolved)?;
-        state["originalResolvedPlanDigest"]=json!(digest);state["originalResolvedPlan"]=resolved;
-        state["originalPlanSelection"]=json!({"sourceRoot":source["root"],"templateDigest":state["planDigest"],"selector":selector,
+        let selection_record=json!({"sourceRoot":source["root"],"templateDigest":state["planDigest"],"selector":selector,
             "reviewer":evaluator["revision"],"receipt":result["receipt"],"selectionDigest":operative::digest("original-character-review-selection",selection)?});
+        state["originalResolvedPlanDigest"]=json!(digest);state["originalResolvedPlan"]=resolved;
+        state["originalPlanSelection"]=selection_record;
         state["originalSourceCoverage"]=coverage;
         // The signed work journal commits the actual selection before any
         // fitting or production invocation. A resumed job reuses it exactly.
