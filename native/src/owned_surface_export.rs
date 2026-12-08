@@ -374,6 +374,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         }
         let mut trim_pending=!trim.is_null();
         if trim_pending&&expected["lengthUnit"]!="m"{return Err("E_BINDING: final trim verification needs a metric native asset".into());}
+        if trim["schema"]=="asterion.native-contained-solid-difference/1"&&
+            (decoded.pointer("/document/extras/asterionSolidDifference")!=Some(trim)||
+             expected.pointer("/extras/asterionSolidDifference")!=Some(trim)){
+            return Err("E_EXPORT: conventional solid difference lost its exact source witness".into());
+        }
         let material_observation=verify_materials(expected,decoded,b,c)?;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;

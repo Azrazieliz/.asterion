@@ -1788,6 +1788,17 @@ continuation. No other branch is merged or changed.
   directional materials remain separate. Future source fixtures
   were not executed.
 
+- E03 now performs a signed solid difference for a strictly
+  contained, separately retained rigid cutter. It preserves the
+  original outer geometry and protected features, retains both prior
+  source digests, and installs the negative-winding inner boundary
+  with independently scoped material/atlas. Exact signed volume,
+  self/intersection, manifold vertex links, strict shell nesting
+  and an actual empty-cavity query are rechecked on reopened geometry.
+  This does not yet construct intersecting nonconvex boundaries or
+  authorize removing a protected cutter. Future real-GLB fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

@@ -27,6 +27,24 @@ pub fn orientation_3d(points:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<Orde
     if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite exact spatial coordinates".into());}
     b.reserve(EXACT_SCRATCH)?;let result=orient3(points,&mut Arithmetic{budget:b,cancel:c}).map(|v|sign_order(v.sign()));b.release(EXACT_SCRATCH);result
 }
+/// Sign of the exact signed volume sum from actual oriented triangles.
+pub(crate) fn shell_orientation(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+    if triangles.is_empty()||triangles.iter().flatten().flatten().any(|v|!v.is_finite()){
+        return Err("E_TYPE: actual exact shell orientation domain".into());
+    }
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Ordering>{
+        let power=exponent(triangles.iter().flatten().flatten().copied());
+        let mut a=Arithmetic{budget:b,cancel:c};let mut sum=BigInt::from(0u8);
+        for triangle in triangles{
+            let p=a.vector(triangle[0],power)?;let z=a.vector(triangle[1],power)?;let q=a.vector(triangle[2],power)?;
+            let cross=a.cross(&z,&q)?;let volume=a.dot(&p,&cross)?;
+            sum=a.add(&sum,&volume)?;
+        }
+        Ok(sign_order(sum.sign()))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
 /// The oriented base plane and each affine time coefficient are finite dyadic
 /// data. All points stay coplanar modulo one common normal translation.
 pub(crate) fn affine_common_plane(base:[Point;6],slope:[Point;6],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{

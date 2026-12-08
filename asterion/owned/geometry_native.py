@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from .contracts import OwnedFault
-from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
+from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,filter_,concat,merge,require,function
 from .production_native import arithmetic,integer,length,native_invocation,native_result,uuid_functions,value_functions,resource_functions
 from .construction_native import native_functions,range_,flat,and_
 
@@ -47,12 +47,12 @@ def surface_program(namespace,plan,operations):
     edited=compare("ne",prior,const(None))
     scope=var("edit_scope")
     scope_operation=lambda proposal, point_support=None: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
-        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid"])),get(prior,"/surfaceRequirements",None),const(None)),
-        rigRequirements=branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid"])),get(prior,"/rigRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
+        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid","subtract-contained-solid"])),get(prior,"/surfaceRequirements",None),const(None)),
+        rigRequirements=branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid","subtract-contained-solid"])),get(prior,"/rigRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
     values=[
         ("edit_scope",get(inputs,"/nativeSurfaceCorrection",None)),
         ("prior_surface",branch(compare("eq",scope,const(None)),const(None),call("surface.edit.source",scope))),
-        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid"])))),
+        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid","subtract-contained-solid"])))),
         ("geometric_edit",and_(edited,compare("eq",var("non_position_edit"),const(False)))),
         ("non_position_source_scope",require(branch(var("non_position_edit"),
             and_(compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),compare("eq",get(inputs,"/surfaceFit",None),const(None)),
@@ -129,7 +129,7 @@ def surface_program(namespace,plan,operations):
         ("fitted_asset",branch(edited,get(var("native_edit"),"/asset"),
             branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset")))),
         ("rig_requirements",branch(edited,
-            branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid"])),get(var("native_edit"),"/rigRequirements"),get(prior,"/rigRequirements")),
+            branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid","subtract-contained-solid"])),get(var("native_edit"),"/rigRequirements"),get(prior,"/rigRequirements")),
             branch(compare("eq",length(get(var("fitted_asset"),"/joints")),const(0)),const({"components":[],"jointAnchors":[],"poses":[]}),
             branch(compare("ne",get(inputs,"/rigAcquisition",None),const(None)),
                 require(compare("eq",get(inputs,"/rigAcquisition/assetDigest"),{"op":"digest","value":var("fitted_asset")}),get(inputs,"/rigAcquisition"),"explicit-skin-support-must-bind-the-actual-fitted-surface"),bind([
@@ -140,7 +140,7 @@ def surface_program(namespace,plan,operations):
             {"op":"geometry.fit-skin","asset":var("fitted_asset"),"requirements":var("rig_requirements"),"policy":const(rig_policy)})),
         ("rigged_asset",get(var("rig_acquisition"),"/asset")),
         ("surface_requirements",branch(edited,
-            branch(compare("in",get(scope,"/mode",None),const(["weld-boundaries","trim-halfspace","trim-convex-solid"])),get(var("native_edit"),"/surfaceRequirements"),get(prior,"/surfaceRequirements")),
+            branch(compare("in",get(scope,"/mode",None),const(["weld-boundaries","trim-halfspace","trim-convex-solid","subtract-contained-solid"])),get(var("native_edit"),"/surfaceRequirements"),get(prior,"/surfaceRequirements")),
             call("skin.protect",call("surface.requirements",var("rigged_asset"),get(inputs,"/surfaceConstruction",None),var("fit_request")),var("rig_requirements")))),
         ("surface_preparation",branch(edited,record(state=const("scoped-surface-with-retained-topology"),asset=var("rigged_asset")),
             {"op":"geometry.prepare-surface","asset":var("rigged_asset"),"requirements":var("surface_requirements"),"policy":const(preparation)})),
@@ -163,7 +163,9 @@ def surface_program(namespace,plan,operations):
         ("output_binding",require(compare("eq",get(var("decoded_output"),"/sourceSha256"),get(var("encoded_output"),"/sha256")),const(True),"actual-conventional-byte-digest-required")),
         ("export_verification",{"op":"geometry.verify-export","asset":var("asset"),"decoded":var("decoded_output"),"requirements":var("surface_requirements"),"policy":const(preparation),"openDepthEvidence":var("open_depth_evidence"),
             "trimPlane":branch(compare("eq",get(scope,"/mode",None),const("trim-halfspace")),get(scope,"/halfspace"),
-                branch(compare("eq",get(scope,"/mode",None),const("trim-convex-solid")),get(scope,"/convex"),const(None)))}),
+                branch(compare("eq",get(scope,"/mode",None),const("trim-convex-solid")),get(scope,"/convex"),
+                    branch(compare("eq",get(scope,"/mode",None),const("subtract-contained-solid")),
+                        get(var("native_edit"),"/solidDifferenceWitness"),const(None))))}),
         ("actual_export",require(compare("eq",get(var("export_verification"),"/state"),const("verified-structure")),const(True),"actual-conventional-geometry-reimport-and-local-edit-required")),
     ]
     # Prior observations remain tied to their originating immutable surface.

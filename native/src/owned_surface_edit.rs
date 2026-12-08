@@ -8,6 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_edge_split.rs"]mod edge_split;
 #[path="owned_surface_boundary_weld.rs"]mod boundary_weld;
 #[path="owned_surface_halfspace_trim.rs"]mod halfspace_trim;
+#[path="owned_surface_contained_void.rs"]mod contained_void;
 
 fn rows<'a>(v:&'a Value,k:&str)->Result<&'a[Value]>{
     Ok(v[k].as_array().ok_or("E_TYPE: actual scoped surface array")?)
@@ -340,7 +341,9 @@ fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
 }
 
 pub(crate) fn verify_reopened_trim(cut:&Value,component:&Value,positions:&[Value],indices:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if cut["schema"]=="asterion.native-convex-solid-trim/1"{
+    if cut["schema"]=="asterion.native-contained-solid-difference/1"{
+        contained_void::verify_reopened(cut,component,positions,indices,b,c)
+    }else if cut["schema"]=="asterion.native-convex-solid-trim/1"{
         halfspace_trim::verify_reopened_convex(cut,component,positions,indices,b,c)
     }else{halfspace_trim::verify_reopened(cut,component,positions,indices,b,c)}
 }
@@ -359,6 +362,10 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if scope["mode"]=="simplify-patch"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local geometric simplification cannot import replacement geometry".into());}
         return local_collapse::simplify(source,scope,&request["surfaceRequirements"],b,c);
+    }
+    if scope["mode"]=="subtract-contained-solid"{
+        if !request["proposal"].is_null(){return Err("E_SCOPE: contained solid difference cannot import replacement geometry".into());}
+        return contained_void::apply(source,scope,&request["surfaceRequirements"],&request["rigRequirements"],b,c);
     }
     if scope["mode"]=="trim-convex-solid"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: convex solid trim cannot import replacement geometry".into());}
