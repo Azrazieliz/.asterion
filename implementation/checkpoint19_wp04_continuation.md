@@ -1383,6 +1383,14 @@ continuation. No other branch is merged or changed.
   mechanical step are still atomic. Future ordinary-versus-journaled and
   malformed-clock fixtures were authored, not executed.
 
+- K01 observed editable contours can optionally use bounded anchored cubic
+  fitting. Independent native raster/topology checks compare the result
+  against the measured original lattice path at native and renderer
+  precision and reject new coverage on unknown cells. Original open
+  endpoints and unsupported measured paths are preserved. Held-back
+  positions are from the same original, not independent camera evidence.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

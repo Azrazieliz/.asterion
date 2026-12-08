@@ -514,12 +514,17 @@ mod tests{
 
 /// Check pigment observations against the actual editable cubic contour,
 /// not just against the alpha of some nearby region in the source raster.
+#[path="owned_character_curve_refit.rs"]mod observed_curve_refit;
 pub fn verify_coverage(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let width=u32::try_from(count(request,"width")?)?;let height=u32::try_from(count(request,"height")?)?;
     if let Some(exterior)=request.get("exteriorProtection").filter(|v|!v.is_null()){
         if request.get("witnesses").is_some(){return Err("E_TYPE: separate sparse membership and whole native study exterior proofs".into());}
         return plate_preservation::observe(exterior,width,height,b,c);
+    }
+    if let Some(refit)=request.get("observedBoundaryRefit").filter(|v|!v.is_null()){
+        if request.get("witnesses").is_some(){return Err("E_TYPE: separate observed-curve and pigment membership proofs".into());}
+        return observed_curve_refit::verify(refit,width,height,b,c);
     }
     let witnesses=request["witnesses"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual pigment membership witnesses")?;
     let tree=crate::native_program::value_bytes(&request["path"],b.max_bytes.saturating_sub(b.live_bytes),0)?;

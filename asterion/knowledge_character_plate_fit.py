@@ -199,6 +199,23 @@ def _observed_contour_policy(spec, plate_policy):
     if not 0<contrast<=3**0.5:
         fail("invalid_character_plate_contour","A visible internal contour needs a positive calibrated adjacent-pixel contrast")
     bound["minimumAdjacentLinearRgbContrast"]=contrast
+    refinement=spec.get("curveRefit")
+    if refinement is not None:
+        if not isinstance(refinement,dict) or refinement.get("schema")!="asterion.character-observed-contour-refit-policy/1":
+            fail("invalid_character_plate_contour","Curve refinement needs its signed measured-contour-only verification profile")
+        fitted={"schema":refinement["schema"]}
+        for key,minimum,maximum in (("edgesPerCurve",5,64),("maximumCurvedCommands",1,1024),
+                ("maximumRasterPixels",1,plate_policy["maximumRasterPixels"]),("maximumRasterDisplacementPixels",0,3),
+                ("maximumGeometryPairs",1,1024*1024)):
+            value=refinement.get(key)
+            if type(value) is not int or not minimum<=value<=maximum:
+                fail("invalid_character_plate_contour","Curve refinement and independent verification need bounded discrete work",field=key)
+            fitted[key]=value
+        holdout=finite(refinement.get("maximumHeldbackSampleErrorPixels"))
+        if not 0<holdout<=1:
+            fail("invalid_character_plate_contour","Actual lattice resampling may not claim arbitrary or exact subpixel accuracy")
+        fitted["maximumHeldbackSampleErrorPixels"]=holdout
+        bound["curveRefit"]=fitted
     return bound
 
 
@@ -345,6 +362,11 @@ def compile_plate_fit(policy, matching=None):
         ("determinant",A("sub",A("mul",At(At(V("matrix"),C(0)),C(0)),At(At(V("matrix"),C(1)),C(1))),sq(At(At(V("matrix"),C(0)),C(1)))))],
         T(Q("ge",V("determinant"),P("minimumNormalDeterminant")), solved,
             R(valid=C(False),state=C("unidentified-contour"),unobservedSamples=V("unobserved"))))
+    # Reuse the identical anchored least-squares solve. Lattice handling
+    # supplies disjoint sample positions from one actual original; unlike
+    # the normal Segment entry, it never labels these independent captures.
+    define("fit-observed-lattice-cubic",["segment","fit","check","policy"],
+        L([("unobserved",C([])),("observedRaster",C(False))],solve))
     reused = Filter(V("check"),Q("in",G(V("item"),"/evidence"),V("fitEvidence")))
     define("segment",["segment","frame","policy","observedRaster"], L([("samples",G(V("segment"),"/samples")),("observed",observed),
         ("fit",Filter(V("observed"),Q("eq",G(V("item"),"/partition"),C("fit")))),
@@ -433,6 +455,73 @@ def compile_plate_fit(policy, matching=None):
         Obj(Map(V("chosenCatalog"),L([
             ("registered",T(Q("eq",G(enrolled,"/calibrationHandle",C(None)),C(None)),enrolled,calibrated)),
         ],List(At(item,C(0)),T(Q("eq",G(current,"/foregroundHandle",C(None)),C(None)),current,occulted))))))
+    point_index=V("pointIndex")
+    source_path=V("sourcePath")
+    curve=V("curve")
+    plate_policy=V("platePolicy")
+    old_points=G(source_path,"/points")
+    define("lattice-point",["sourcePath","pointIndex"],
+        At(old_points,T(Both(Q("eq",G(source_path,"/closed"),C(True)),Q("eq",point_index,Len(old_points))),C(0),point_index)))
+    sample_ids=Range(Z("add",V("start"),C(1)),V("end"))
+    consecutive_sample=lambda index:R(point=call("lattice-point",source_path,index),
+        parameter=A("div",A("sub",index,V("start")),A("sub",V("end"),V("start"))),
+        sigma=C(1.),evidence=V("original"),observationMethod=C("exact-original-native-raster-lattice-interface"))
+    separate=lambda parity: Map(Filter(sample_ids,Q("eq",Z("rem",Z("sub",V("item"),V("start")),C(2)),C(parity))),
+        consecutive_sample(V("item")))
+    lines=Map(Range(Z("add",V("start"),C(1)),V("end")),
+        R(op=C("line"),point=call("lattice-point",source_path,V("item"))))
+    unchanged_chunk=Concat(lines,List(R(op=C("line"),point=V("last"))))
+    define("refit-lattice-chunk",["sourcePath","curve","platePolicy","original","edgeCount","chunk"],L([
+        ("start",Z("mul",V("chunk"),G(curve,"/edgesPerCurve"))),
+        ("proposedEnd",Z("add",V("start"),G(curve,"/edgesPerCurve"))),
+        ("end",T(Q("lt",V("proposedEnd"),V("edgeCount")),V("proposedEnd"),V("edgeCount"))),
+        ("first",call("lattice-point",source_path,V("start"))),("last",call("lattice-point",source_path,V("end"))),
+        ("fitSamples",separate(0)),("checkSamples",separate(1)),
+        ("proposal",T(Both(Q("ne",V("first"),V("last")),Q("ge",Len(V("fitSamples")),C(2)),Q("ge",Len(V("checkSamples")),C(1))),
+            call("fit-observed-lattice-cubic",R(start=V("first"),end=V("last")),V("fitSamples"),V("checkSamples"),
+                Merge(plate_policy,R(maximumHoldoutError=G(curve,"/maximumHeldbackSampleErrorPixels")))),
+            R(valid=C(False)))),
+    ],T(Q("eq",G(V("proposal"),"/valid"),C(True)),List(G(V("proposal"),"/command")),unchanged_chunk)))
+
+    define("refit-visible-path",["sourcePath","curve","platePolicy","original","extent"],L([
+        ("count",Len(old_points)),("edgeCount",T(Q("eq",G(source_path,"/closed"),C(True)),V("count"),Z("sub",V("count"),C(1)))),
+        ("chunks",Z("div",Z("add",V("edgeCount"),Z("sub",G(curve,"/edgesPerCurve"),C(1))),G(curve,"/edgesPerCurve"))),
+    ],T(Both(Q("ge",V("edgeCount"),C(5)),Q("le",V("edgeCount"),G(curve,"/maximumCurvedCommands")),
+        Q("le",Z("mul",G(V("extent"),"/width"),G(V("extent"),"/height")),G(curve,"/maximumRasterPixels"))),
+        L([("commands",Fold(Range(C(0),V("chunks")),List(R(op=C("move"),point=At(old_points,C(0)))),
+                Concat(V("acc"),call("refit-lattice-chunk",source_path,curve,plate_policy,V("original"),V("edgeCount"),V("item"))))),
+            ("candidate",R(id=G(source_path,"/id"),closed=G(source_path,"/closed"),stroke=G(source_path,"/stroke"),
+                strokeWidth=G(source_path,"/strokeWidth"),commands=V("commands"))),
+            ("hasCurve",Q("gt",Len(Filter(V("commands"),Q("eq",G(V("item"),"/op"),C("cubic")))),C(0))),
+            ("gate",T(V("hasCurve"),{"op":"media.verify-plate-coverage","request":R(width=G(V("extent"),"/width"),
+                height=G(V("extent"),"/height"),observedBoundaryRefit=R(baseline=source_path,candidate=V("candidate"),
+                    policy=curve,actualSourceSha256=V("original")))},R(complete=C(False),state=C("no-supported-cubic-proposal")))),
+        ],T(G(V("gate"),"/complete"),Merge(V("candidate"),R(curveRefit=Merge(V("gate"),R(
+            verifiedObservedFallback=source_path,sameOriginalSpatialHoldout=C(True),newIndependentCapture=C(False),
+            hiddenOrAdditionalContour=C(None))))),Merge(source_path,R(curveRefit=V("gate"))))),
+        source_path)))
+
+    geometry=V("geometry")
+    measured_extent=R(width=G(geometry,"/width"),height=G(geometry,"/height"))
+    measured_paths=Map(G(geometry,"/paths"),call("refit-visible-path",V("item"),curve,plate_policy,
+        G(V("candidate"),"/actualSourceSha256"),measured_extent))
+    refitted_candidate=Merge(V("candidate"),R(representation=Merge(geometry,R(paths=measured_paths))))
+    define("refit-observed-candidate",["candidate","curve","platePolicy"],
+        L([("geometry",G(V("candidate"),"/representation",C(None)))],
+            T(Q("eq",geometry,C(None)),V("candidate"),refitted_candidate)))
+    source_row=V("sourceRow")
+    matching_curves=C({key:row.get("observedContourConstruction",{}).get("curveRefit") for key,row in (matching or {}).items()})
+    matching_scope=Filter(Entries(matching_curves),Q("eq",At(V("item"),C(0)),G(source_row,"/source",C(None))))
+    original_candidate=G(V("item"),"/observedContourCandidate",C(None))
+    updated=Merge(V("item"),R(observedContourCandidate=call("refit-observed-candidate",original_candidate,V("scope"),plate_policy)))
+    updated_assignments=Map(G(V("correspondence"),"/assignments"),
+        T(Q("eq",original_candidate,C(None)),V("item"),updated))
+    refitted_source=Merge(source_row,R(featureCorrespondence=Merge(V("correspondence"),R(assignments=updated_assignments))))
+    define("refit-observed-source",["sourceRow","platePolicy"],L([
+        ("matchingScope",matching_scope),
+        ("scope",T(Q("eq",Len(V("matchingScope")),C(1)),At(At(V("matchingScope"),C(0)),C(1)),C(None))),
+        ("correspondence",G(source_row,"/featureCorrespondence",C(None))),
+    ],T(Both(Q("ne",V("scope"),C(None)),Q("ne",V("correspondence"),C(None))),refitted_source,source_row)))
     output=L([("admission",Require(policy_guard,C(True),"actual-native-plate-construction-policy")),
         ("observedRaster",Q("ne",G(request,"/rasterEvidence",C(None)),C(None))),
         ("vectorPolicy",Require(T(Q("eq",G(request,"/traceObservedRegions",C(False)),C(True)),
@@ -441,7 +530,7 @@ def compile_plate_fit(policy, matching=None):
         ("source",T(V("observedRaster"),{"op":"media.observe-plate-contours",
             "request":Merge(request,R(featureMatchCatalog=match_catalog)),"policy":V("policy")},request)),
         ("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
-        ("regionObservations",G(V("source"),"/regionObservations",C([]))),
+        ("regionObservations",Map(G(V("source"),"/regionObservations",C([])),call("refit-observed-source",V("item"),V("policy")))),
         ("fitted",T(Both(Q("eq",Len(V("regions")),C(0)),Q("gt",Len(V("regionObservations")),C(0))),C([]),
             Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),P("maximumRegions")),
              Q("gt",Len(V("frame")),C(0)),Q("gt",Len(G(V("source"),"/units")),C(0)),
