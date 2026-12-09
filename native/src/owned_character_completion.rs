@@ -283,6 +283,9 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     }
     let occlusion_scope=policy.get("occludedViewVerification").filter(|v|!v.is_null());
     let attach=request["attachToIndependentBody"]==true;
+    if request.get("attachedBodySamples").is_some_and(|samples|!attach||!samples.is_array()){
+        return Err("E_SCOPE: source correspondence queries require an actual enrolled attached body".into());
+    }
     let attachment=policy.get("bodyAttachment").filter(|v|!v.is_null());
     if attach&&(attachment.is_none()||occlusion_scope.is_none()||request["retainedBodyAttachment"].is_null())||
         !attach&&!request["retainedBodyAttachment"].is_null(){

@@ -12,6 +12,19 @@ fn ordered<T:Ord+Copy>(a:T,z:T)->[T;2]{if a<z{[a,z]}else{[z,a]}}
 #[derive(Clone,Copy)]
 struct Boundary {piece:usize,face:usize,local:[usize;2],positions:[Position;2]}
 
+/// Portable affine locator into the original oriented source face. For
+/// unmodified incidence, use exact corner identity even when the displayed
+/// coordinates are only a projection of retained rational originals. A cut
+/// is admitted by partition_face only on binary64 source charts, so an
+/// inserted corner can be located with the independent exact predicate.
+pub(super) fn source_corner_weights(original:Point,source:[Point;3],b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<[[f64;2];3]>>{
+    b.charge(16,c)?;
+    if let Some(i)=source.iter().position(|v|*v==original){
+        let mut weights=[[0.,0.];3];weights[i]=[1.,1.];return Ok(Some(weights));
+    }
+    crate::native_geometry::exact_triangle_weights(original,source,b,c)
+}
 fn unresolved(state:&str)->Value{
     json!({"state":state,"nativeBody":null,"sourceObservationsRetained":true,"canonicalMutation":false})
 }
@@ -506,8 +519,30 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                     let n=local_points.len();local_points.push(vertices[v]);local_origins.push(std::mem::take(&mut origins[v]));
                     local_authority.push(rational_sources[v]);n
                 })));
-                let mut receipt=source_receipt(pieces,face_refs[face]);
+                let reference=face_refs[face];
+                let mut receipt=source_receipt(pieces,reference);
                 if face_refined[face]{receipt["originalFaceExactlySubdivided"]=json!(true);}
+                if inferred{
+                    let piece=&pieces[reference.domain];
+                    let source_indices=piece.faces[reference.face];
+                    let source=source_indices.map(|v|piece.vertices[v]);
+                    let mut weights=[[[0.,0.];3];3];
+                    for (i,&id) in triangles[face].iter().enumerate(){
+                        let located=source_corner_weights(vertices[id],source,b,c)?
+                            .ok_or("E_INTEGRITY: independently reopened attached corner left its original oriented face")?;
+                        if !face_refined[face]&&located[i]!=[1.,1.]{
+                            return Err("E_INVARIANT: attached unsplit source corner order changed".into());
+                        }
+                        if piece.rational_refinement.is_some()&&face_refined[face]{
+                            return Err("E_INVARIANT: rational source face subdivision lacks a retained exact affine proof".into());
+                        }
+                        weights[i]=located;
+                    }
+                    b.reserve(2304)?;
+                    receipt["originalFaceCornerCorrespondence"]=json!({"sourceVertexIndices":source_indices,
+                        "cornerBarycentricBounds":weights,
+                        "state":if face_refined[face]{"exact-planar-child"}else{"exact-original-corner-order"}});
+                }
                 sources.push(receipt);
             }
             let empty=Vec::new();

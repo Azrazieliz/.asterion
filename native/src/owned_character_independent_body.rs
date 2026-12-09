@@ -1154,6 +1154,122 @@ pub(super) fn verify_attachment_topology(triangles:&[[usize;3]],vertices:&[Point
     exact_seam::verify_topology(triangles,vertices,b,c)
 }
 
+fn weighted_source<const N:usize>(weights:[Range;3],corners:[[Range;N];3])->Result<[[f64;2];N]>{
+    let mut out=[[0.;2];N];
+    for axis in 0..N{
+        let value=(0..3).fold(Range::exact(0.),|a,k|a.add(weights[k].mul(corners[k][axis])));
+        if !value.defined{return Err("E_NUMERIC: attached source interpolation escaped its directed enclosure".into());}
+        out[axis]=[value.low,value.high];
+    }
+    Ok(out)
+}
+
+fn attached_body_samples(assembled:&Value,pieces:&[Piece],patch:&Value,samples:&Value,maximum:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let rows=samples.as_array().filter(|r|r.len()<=maximum)
+        .ok_or("E_LIMIT: admitted attached Character source locator count")?;
+    if rows.is_empty(){return Ok(json!([]));}
+    let components=assembled["nativeBody"]["components"].as_array().ok_or("E_INTEGRITY: actual attached component catalog")?;
+    let maps=assembled["sourceMaps"].as_array().filter(|m|m.len()==components.len())
+        .ok_or("E_INTEGRITY: attached source maps parallel the actual emitted components")?;
+    let mut index=BTreeMap::new();
+    for (i,(part,map)) in components.iter().zip(maps).enumerate(){
+        b.charge(32,c)?;b.reserve(128)?;
+        let name=part["id"].as_str().ok_or("E_INTEGRITY: actual emitted attachment component identity")?;
+        if map["component"]!=name||index.insert(name,i).is_some(){
+            return Err("E_INTEGRITY: distinct native components with exact parallel source maps".into());
+        }
+    }
+    b.reserve(u64::try_from(rows.len())?.checked_mul(64).ok_or("E_LIMIT: attached locator row storage")?)?;
+    let mut result=Vec::new();
+    result.try_reserve_exact(rows.len())?;
+    for row in rows{
+        b.charge(448,c)?;b.reserve(4096)?;
+        let name=row["component"].as_str().ok_or("E_TYPE: actual attached body component locator")?;
+        let i=*index.get(name).ok_or("E_BINDING: attached locator does not identify a retained native component")?;
+        let face=count(&row["face"])?;
+        let (part,map)=(&components[i],&maps[i]);
+        let actual=part["triangles"].as_array().and_then(|v|v.get(face))
+            .ok_or("E_BINDING: attached locator must identify an actual retained face")?;
+        let receipt=map["faceSources"].as_array().and_then(|v|v.get(face))
+            .ok_or("E_INTEGRITY: attached locator cannot omit its actual source face")?;
+        let src=count(&receipt["sourcePatchIndex"])?;
+        let piece=pieces.get(src).ok_or("E_INTEGRITY: actual attached source chart index")?;
+        let orig=count(&receipt["sourceFace"])?;
+        let source_indices=*piece.faces.get(orig).ok_or("E_INTEGRITY: actual attached oriented source face index")?;
+        if receipt["sourceKind"]!=piece.family||piece.face_source[orig]!=orig||
+            receipt["originalFaceCornerCorrespondence"]["sourceVertexIndices"]!=json!(source_indices){
+            return Err("E_INTEGRITY: attached locator original oriented face authority changed".into());
+        }
+        let coordinate=tuple::<3>(&row["barycentric"])?;
+        if coordinate.iter().any(|v|!(0. ..=1.).contains(v)){
+            return Err("E_TYPE: nonnegative attached locator barycentric coordinates".into());
+        }
+        let child=coordinate.map(Range::exact);
+        let sum=child[0].add(child[1]).add(child[2]);
+        if !sum.defined||sum.low<=0.||sum.low>1.+1e-12||sum.high<1.-1e-12{
+            return Err("E_BINDING: attached locator barycentric partition of unity".into());
+        }
+        let child=child.map(|v|v.div(sum));
+        let positions=part["vertices"].as_array().ok_or("E_INTEGRITY: actual attached output positions")?;
+        let triangle=actual.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: exact attached triangular incidence")?;
+        let source=source_indices.map(|k|piece.vertices[k]);
+        let mut corners=[[[0.,0.];3];3];
+        let mut displayed=[[Range::exact(0.);3];3];
+        for (k,v) in triangle.iter().enumerate(){
+            let point=tuple::<3>(positions.get(count(v)?).ok_or("E_INTEGRITY: actual attached corner index")?)?;
+            corners[k]=exact_seam::source_corner_weights(point,source,b,c)?
+                .ok_or("E_INTEGRITY: attached locator does not reopen onto its actual original chart")?;
+            displayed[k]=point.map(Range::exact);
+        }
+        if receipt["originalFaceCornerCorrespondence"]["cornerBarycentricBounds"]!=json!(corners){
+            return Err("E_INTEGRITY: attached source transition disagrees with independently reopened corner geometry".into());
+        }
+        let mut source_weights=[Range::exact(0.);3];
+        for j in 0..3{for k in 0..3{
+            let [low,high]=corners[k][j];
+            source_weights[j]=source_weights[j].add(child[k].mul(Range::interval(low,high)));
+        }}
+        let actual_position=weighted_source(child,displayed)?;
+        let original_positions=source_indices.map(|k|piece.rational_refinement.as_ref()
+            .map_or_else(||piece.vertices[k].map(Range::exact),|authority|authority.bounds[k]));
+        let original_position=weighted_source(source_weights,original_positions)?;
+        if piece.rational_refinement.is_none()&&actual_position.iter().zip(original_position)
+            .any(|(actual,original)|actual[0]>original[1]||original[0]>actual[1]){
+            return Err("E_INTEGRITY: independently evaluated attached and original positions disagree".into());
+        }
+        let is_inferred=piece.family=="inferred-hidden-patch";
+        let mut sample=json!({"component":name,"face":face,"sourceKind":piece.family,"sourcePatchIndex":src,
+            "originalFace":orig,"originalFaceBarycentricBounds":source_weights.map(|v|[v.low,v.high]),
+            "nativeWorldPositionBoundsMetres":actual_position,"originalWorldPositionBoundsMetres":original_position,
+            "epistemic":if is_inferred{"inferred-supported-candidate"}else{"retained-measured-original"},
+            "uvBounds":null,"linearDiffuseBounds":null,"canonicalMutation":false});
+        if is_inferred{
+            if let Some(chart)=patch.get("uv").filter(|v|!v.is_null()){
+                let coordinates=chart.as_array().filter(|v|v.len()==piece.vertices.len())
+                    .ok_or("E_INTEGRITY: actual independent inferred chart coordinate extent")?;
+                let [a,z,q]=source_indices;
+                let uv=[tuple::<2>(&coordinates[a])?,tuple::<2>(&coordinates[z])?,tuple::<2>(&coordinates[q])?];
+                sample["uvBounds"]=json!(weighted_source(source_weights,uv.map(|v|v.map(Range::exact)))?);
+            }
+            if let Some(appearance)=patch.get("appearance").filter(|v|!v.is_null()){
+                if appearance["schema"]!="asterion.character-surface-appearance/1"||appearance["kind"]!="vertex-diffuse-albedo"||
+                    appearance["colorSpace"]!="linear-srgb"||appearance["interpolation"]!="barycentric"||
+                    appearance["inferredVerticesNeverObserved"]!=true{
+                    return Err("E_INTEGRITY: attached appearance must retain its admitted independent inference semantics".into());
+                }
+                let colors=appearance["valuePerVertex"].as_array().filter(|v|v.len()==piece.vertices.len())
+                    .ok_or("E_INTEGRITY: actual independent inferred albedo extent")?;
+                let [a,z,q]=source_indices;
+                let rgb=[tuple::<3>(&colors[a])?,tuple::<3>(&colors[z])?,tuple::<3>(&colors[q])?];
+                sample["linearDiffuseBounds"]=json!(weighted_source(source_weights,rgb.map(|v|v.map(Range::exact)))?);
+            }
+        }
+        result.push(sample);
+    }
+    Ok(Value::Array(result))
+}
+
 /// Compose only the actual completed, independently checked native patch
 /// and a previously retained measured-body candidate. Reuse the exact
 /// common-refinement assembler, but never its measured output authority.
@@ -1226,6 +1342,7 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             }
             pieces.push(piece);
         }
+        let sampled=request.get("attachedBodySamples");
         let n=patch["faces"].as_array().ok_or("E_BINDING: actual inferred patch incidence")?.len();
         let hidden=Piece::read("inferred-hidden-patch",components.len(),components.len(),patch,None,(0..n).collect(),
             &request["frame"],&mut remaining_vertices,&mut remaining_faces,b,c)?;
@@ -1249,9 +1366,19 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
         for (i,part) in components.iter().enumerate(){b.charge(16,c)?;b.reserve(384)?;pins.push(json!({"sourcePatchIndex":i,"component":part["id"]}));}
         assembled["retainedMeasuredBodySource"]=json!({"evidenceRoot":grant["evidenceRoot"],"candidateDigest":grant["candidateDigest"],
             "bodySurface":grant["bodySurface"],"sourceComponents":pins,"sourceFaceAndVertexIndicesAddressOriginalCandidate":true});
+        let patch_digest=super::body_rig::digest("K01-retained-inferred-source-chart/v1",patch,b,c)?;
         assembled["inferredPatchSource"]=json!({"sourcePatchIndex":components.len(),"representation":"independent-completion-result",
             "faceIndicesAddressOriginalPatch":true,"heldoutUsedForFitting":false,"patchMaterialAndUvRemainOnOriginalChart":true,
-            "epistemic":"inferred-supported-candidate","registeredTargetStateSha256":grant["registeredTargetStateSha256"]});
+            "sourceChartDigest":patch_digest,"epistemic":"inferred-supported-candidate","registeredTargetStateSha256":grant["registeredTargetStateSha256"]});
+        assembled["sourceCorrespondence"]=json!({"schema":"asterion.character-attached-body-source-correspondence/1",
+            "locator":"actual output component and oriented face, nonnegative barycentric coordinates",
+            "availableInferredChartAndDiffuseUseOriginalChart":true,"measuredFacesDoNotAcquireInferredAppearance":true,
+            "canonicalMutation":false});
+        if let Some(requested)=sampled{
+            let maximum=size(&limits["maximumSourceFaces"])?;
+            let found=attached_body_samples(&assembled,&pieces,patch,requested,maximum,b,c)?;
+            assembled["attachedBodySamples"]=found;
+        }
         assembled["combinedMaterialAndRigVerified"]=json!(false);
         assembled["measuredIdentityAuthorityUnchanged"]=json!(true);
         Ok(assembled)
@@ -1400,7 +1527,11 @@ mod tests{
         let mut completed=json!({"state":"inferred-supported-candidate","canonicalMutation":false,
             "targetOcclusionVerification":{"state":"independently-observed-target-foreground-over-supported-patch-interior"},
             "representation":{"frame":"world","units":"m","vertices":[[1.,0.,0.],[0.5,0.5,0.],[0.,1.,0.],[0.,0.,1.]],
-                "faces":[[0,1,3],[1,2,3]],"observedBoundary":[true,true,true,true],"directlyMeasuredOrAnchored":[true,true,true,true]}});
+                "faces":[[0,1,3],[1,2,3]],"observedBoundary":[true,true,true,true],"directlyMeasuredOrAnchored":[true,true,true,true],
+                "uv":[[0.,0.],[0.5,0.],[1.,0.],[0.,1.]],
+                "appearance":{"schema":"asterion.character-surface-appearance/1","kind":"vertex-diffuse-albedo",
+                    "colorSpace":"linear-srgb","interpolation":"barycentric","inferredVerticesNeverObserved":true,
+                    "valuePerVertex":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[0.5,0.5,1.]]}}});
         let actual=attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap();
         assert_eq!(actual["state"],"independently-checked-inferred-patch-attached-to-retained-body");
         assert_eq!(actual["nativeBody"]["schema"],"asterion.character-inferred-composite-body-mesh/1");
@@ -1411,6 +1542,25 @@ mod tests{
         let sources=actual["sourceMaps"][0]["faceSources"].as_array().unwrap();
         assert_eq!(sources.iter().filter(|v|v["sourceKind"]=="inferred-hidden-patch").count(),2);
         assert_eq!(sources.iter().filter(|v|v["sourceKind"]=="retained-measured-body").count(),4);
+        let measured_child=sources.iter().position(|v|v["sourceKind"]=="retained-measured-body"&&
+            v["originalFaceExactlySubdivided"]==true).unwrap();
+        assert!(sources[measured_child]["originalFaceCornerCorrespondence"]["cornerBarycentricBounds"]
+            .as_array().unwrap().iter().any(|v|v==&json!([[0.,0.],[0.5,0.5],[0.5,0.5]])));
+        let inferred=sources.iter().position(|v|v["sourceKind"]=="inferred-hidden-patch"&&v["sourceFace"]==0).unwrap();
+        let name=actual["nativeBody"]["components"][0]["id"].as_str().unwrap();
+        let mut sample_request=request.clone();
+        sample_request["attachedBodySamples"]=json!([{"component":name,"face":inferred,"barycentric":[0.25,0.25,0.5]},
+            {"component":name,"face":measured_child,"barycentric":[0.25,0.25,0.5]}]);
+        let sampled=attach_hidden_completion(&completed,&sample_request,&grant,&mut b,&c).unwrap();
+        let found=&sampled["attachedBodySamples"][0];
+        let covers=|value:&Value,target:f64|value[0].as_f64().unwrap()<=target&&target<=value[1].as_f64().unwrap();
+        assert!(covers(&found["uvBounds"][0],0.125)&&covers(&found["uvBounds"][1],0.5));
+        assert!(found["linearDiffuseBounds"].as_array().unwrap().iter().all(|v|covers(v,0.5)));
+        assert_eq!(found["epistemic"],"inferred-supported-candidate");
+        assert_eq!(sampled["attachedBodySamples"][1]["epistemic"],"retained-measured-original");
+        assert!(sampled["attachedBodySamples"][1]["linearDiffuseBounds"].is_null());
+        sample_request["attachedBodySamples"][0]["face"]=json!(4096);
+        assert!(attach_hidden_completion(&completed,&sample_request,&grant,&mut b,&c).is_err());
         completed["representation"]["vertices"][1]=json!([0.5,0.5,0.01]);
         let unresolved=attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap();
         assert!(unresolved["nativeBody"].is_null());
