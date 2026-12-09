@@ -504,7 +504,7 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             Some(segment)=>match timed_disagreement{
                 Some(reason)=>unresolved(reason),
                 None=>if let Some(body)=&articulated{
-                    segment.finish_projected(all.len(),&all_faces,&output,0,max_pairs,timed_worst,timed_seams,endpoint_error,
+                    segment.finish_projected(all.len(),&all_faces,&output,0,usize::MAX,timed_worst,timed_seams,endpoint_error,
                         |u,b|body.project(u,b,c),b,c)?
                 }else{segment.finish(&starts,&all,&all_faces,&output,timed_worst,timed_seams,endpoint_error,b,c)?},
             },
