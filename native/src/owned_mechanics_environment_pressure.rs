@@ -6,17 +6,21 @@
 use super::{bytes,cycle,interval::{self,Range},real,size,Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_mechanics_environment_impedance.rs"]mod impedance;
 pub(super) const SCHEMA:&str="asterion.native-small-signal-environment-pressure/1";
 const FRONTIER:&str="asterion.native-liquid-window-frontier/2";
 fn e(x:f64)->Range{Range::exact(x)}
 fn abs(x:Range)->f64{if x.defined{x.low.abs().max(x.high.abs())}else{f64::INFINITY}}
 fn inside(r:Range,x:f64)->bool{r.defined&&r.low>= -x&&r.high<=x}
 fn row(r:Range)->[f64;2]{[r.low,r.high]}
+fn nonnegative_enclosure(r:Range)->Range{
+    if r.defined{Range::interval(r.low.max(0.),r.high)}else{r}
+}
 fn array(v:&Value)->Result<&[Value]>{super::array(v)}
 fn vec3(v:&Value)->Result<[f64;3]>{let r=array(v)?;if r.len()!=3{return Err("E_BINDING: actual pressure raster XYZ extent".into());}Ok([real(&r[0])?,real(&r[1])?,real(&r[2])?])}
 fn positive(v:&Value)->Result<f64>{let x=real(v)?;if x<=0.{return Err("E_SCOPE: actual positive pressure-field coefficient".into());}Ok(x)}
 #[derive(Clone,Copy)]struct Cell{rho:f64,bulk:f64,c:f64}
-#[derive(Clone,Copy)]struct Face{a:usize,z:usize,area:f64,length:f64,rho:f64}
+#[derive(Clone,Copy)]struct Face{a:usize,z:usize,axis:usize,area:f64,length:f64,rho:f64,screen:Option<usize>}
 struct Boundary{cell:usize,area:f64}
 struct Port{cell:usize,flow:Vec<f64>}
 struct Panel<'a>{
@@ -26,7 +30,7 @@ struct Panel<'a>{
 struct Limits{max_steps:usize,step:f64,fraction:f64,mach:f64,residual:f64,cumulative:f64,law_error:f64}
 struct Plan<'a>{
     cells:Vec<Cell>,faces:Vec<Face>,outlets:Vec<Boundary>,panels:Vec<Panel<'a>>,sources:Vec<Port>,
-    volume:f64,limits:Limits,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
+    screens:Vec<impedance::Screen<'a>>,volume:f64,limits:Limits,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
 }
 struct State{press:Vec<f64>,speed:Vec<f64>,panels:Vec<[f64;2]>}
 impl State{
@@ -47,10 +51,14 @@ impl State{
         Ok(s)
     }
 }
-#[derive(Clone,Copy)]struct Ledger{source:Range,loss:Range,route:f64,count:usize,absolute:Range}
+#[derive(Clone,Copy)]struct Ledger{source:Range,loss:Range,screen_loss:Range,route:f64,count:usize,absolute:Range}
 impl Ledger{
-    fn empty()->Self{Self{source:e(0.),loss:e(0.),absolute:e(0.),route:0.,count:0}}
+    fn empty()->Self{Self{source:e(0.),loss:e(0.),screen_loss:e(0.),absolute:e(0.),route:0.,count:0}}
     fn observed(&mut self,delta:Range,source:Range,loss:Range,limits:&Limits)->Result<()>{
+        // Each caller supplies only a passive coefficient times squared
+        // measured velocity/pressure. Directed multiplication around zero
+        // may otherwise put -minSubnormal in a recoverably nonnegative loss.
+        let loss=nonnegative_enclosure(loss);
         let error=delta.sub(source).add(loss);
         self.route=self.route.max(abs(error));self.absolute=self.absolute.add(e(abs(error)));
         self.source=self.source.add(source);self.loss=self.loss.add(loss);
@@ -59,22 +67,30 @@ impl Ledger{
         }
         Ok(())
     }
-    fn wire(self,p:&Plan<'_>)->Value{json!({"schema":"asterion.independent-environment-pressure-energy/1",
+    fn wire(self,p:&Plan<'_>)->Value{let mut out=json!({"schema":"asterion.independent-environment-pressure-energy/1",
         "observedSubsteps":self.count,"signedVolumeFlowSourceWorkJoules":row(self.source),"passiveAbsorptionAndPanelDampingLossJoules":row(self.loss),
         "absoluteEnergyResidualJoules":row(self.absolute),"maximumObservedLocalResidualJoules":self.route,
         "maximumAllowedLocalResidualJoules":p.limits.residual,"maximumAllowedCumulativeResidualJoules":p.limits.cumulative,
-        "nonlinearGasOrVelocityFieldClaimed":false})}
+        "nonlinearGasOrVelocityFieldClaimed":false});
+        if !p.screens.is_empty(){out["includedAcousticScreenLossJoules"]=json!(row(self.screen_loss));}
+        out
+    }
     fn read(v:&Value,p:&Plan<'_>)->Result<Self>{
         let interval=|k:&str|->Result<Range>{let a=array(&v[k])?;
             if a.len()!=2{return Err("E_BINDING: actual retained compact environmental work interval".into());}
             let r=Range::interval(real(&a[0])?,real(&a[1])?);
             if !r.defined{return Err("E_EVIDENCE: retained pressure work interval invalid".into());}Ok(r)};
-        let s=Self{source:interval("signedVolumeFlowSourceWorkJoules")?,loss:interval("passiveAbsorptionAndPanelDampingLossJoules")?,
+        let screen_loss=if p.screens.is_empty(){
+            if !v["includedAcousticScreenLossJoules"].is_null(){return Err("E_BINDING: acoustic material loss without an original admitted screen".into());}
+            e(0.)
+        }else{interval("includedAcousticScreenLossJoules")?};
+        let s=Self{source:interval("signedVolumeFlowSourceWorkJoules")?,loss:interval("passiveAbsorptionAndPanelDampingLossJoules")?,screen_loss,
             absolute:interval("absoluteEnergyResidualJoules")?,route:real(&v["maximumObservedLocalResidualJoules"])?,
             count:size(&v["observedSubsteps"])?};
         if v["schema"]!="asterion.independent-environment-pressure-energy/1"||v["nonlinearGasOrVelocityFieldClaimed"]!=false||
             real(&v["maximumAllowedLocalResidualJoules"])?!=p.limits.residual||
             real(&v["maximumAllowedCumulativeResidualJoules"])?!=p.limits.cumulative||s.loss.low<0.||s.absolute.low<0.||
+            s.screen_loss.low<0.||s.screen_loss.high>s.loss.high||
             s.absolute.high>p.limits.cumulative||s.route<0.||s.route>p.limits.residual||s.count>p.limits.max_steps{
             return Err("E_BINDING: original environmental pressure numerical authority changed at recovery".into());
         }
@@ -105,7 +121,8 @@ impl<'a> Plan<'a>{
         if source.get("environmentPressureContinuation").is_some(){
             return Err("E_PERMISSION: authored source cannot substitute pressure recovery state".into());
         }
-        if value["schema"]!=SCHEMA||auth["schema"]!=SCHEMA||value.as_object().is_none_or(|r|r.len()!=14)||
+        if value["schema"]!=SCHEMA||auth["schema"]!=SCHEMA||
+            value.as_object().is_none_or(|r|r.len()!=14+r.contains_key("passiveInteriorScreens") as usize)||
             source["periodic"]!=false||source["trajectory"]["interpolation"]!="linear"||
             source["collidingNativeSurface"]!=true||program["continuous"].is_null()||program["collision"].is_null()||
             (!clipped.is_null()&&!clipped.as_array().is_some_and(Vec::is_empty)){
@@ -157,7 +174,7 @@ impl<'a> Plan<'a>{
         // conservative physical resolution clock rather than accepting
         // arbitrarily large steps that hide acoustic propagation.
         let maximum_clock=spacing.into_iter().fold(f64::INFINITY,f64::min)/(4.*fastest);
-        let limits=Limits{max_steps,step:step.min(maximum_clock),fraction,mach,residual,cumulative,law_error};
+        let mut limits=Limits{max_steps,step:step.min(maximum_clock),fraction,mach,residual,cumulative,law_error};
         let mut blocks=BTreeSet::new();
         for wall in array(&value["blockedInteriorFaces"])?{
             b.charge(72,c)?;b.reserve(96)?;
@@ -229,17 +246,53 @@ impl<'a> Plan<'a>{
             panels.push(Panel{component,cell,peer,axis,orientation:if upper{1.}else{-1.},area:area[axis],mass,spring,loss,travel,coords:indices});
         }
         if panels.is_empty(){return Err("E_BINDING: visual E04 pressure requires at least one actual original responsive diaphragm".into());}
+        let mut screens=Vec::new();let mut by_face=BTreeMap::new();
+        if let Some(material)=value.get("passiveInteriorScreens"){
+            let rows=array(material)?;let permission=&auth["interiorScreenPolicy"];
+            let maximum=size(&permission["maximumScreens"])?;
+            if rows.is_empty()||rows.len()>maximum||rows.len()>n.saturating_mul(3){
+                return Err("E_LIMIT: actual pressure material interface population".into());
+            }
+            let pins=impedance::grant_pins(permission,maximum,b,c)?;
+            b.reserve(bytes(rows.len(),256)?)?;
+            screens.try_reserve_exact(rows.len())?;
+            for entry in rows{
+                b.charge(190,c)?;
+                let cell=size(&entry["lowerCell"])?;let axis=size(&entry["axis"])?;
+                interior_peer(dim,n,cell,axis)?;
+                if blocks.contains(&(cell,axis))||by_face.insert((cell,axis),screens.len()).is_some(){
+                    return Err("E_BINDING: acoustic material cannot double-count a rigid wall, moving diaphragm or another face law".into());
+                }
+                let material=impedance::read(entry,permission,&pins,b,c)?;
+                if !names.insert(material.component){
+                    return Err("E_BINDING: original acoustic material must bind an exclusive static component".into());
+                }
+                b.with_live_scope(|b|panel_geometry(material.component,cell,axis,true,&areas,bindings,&rest,collision,b,c).map(|_|()))?;
+                screens.push(material);
+            }
+        }
         let mut faces=Vec::new();
         for a in 0..n{for axis in 0..3{
             b.charge(82,c)?;
             let mut x=coords(dim,a);
             if x[axis]+1>=dim[axis]||blocks.contains(&(a,axis)){continue;}
             x[axis]+=1;let z=index(dim,x);
-            faces.push(Face{a,z,area:area[axis],length:spacing[axis],rho:0.5*cells[a].rho+0.5*cells[z].rho});
+            let face=Face{a,z,axis,area:area[axis],length:spacing[axis],rho:0.5*cells[a].rho+0.5*cells[z].rho,
+                screen:by_face.get(&(a,axis)).copied()};
+            if let Some(i)=face.screen{
+                let screen=&screens[i];
+                let areal_mass=face.rho*face.length+screen.inertia;
+                let relaxation=0.25*(areal_mass/screen.resistance);
+                if !areal_mass.is_finite()||!relaxation.is_finite()||relaxation<=0.{
+                    return Err("E_CLOCK: finite calibrated acoustic material relaxation scale".into());
+                }
+                limits.step=limits.step.min(relaxation);
+            }
+            faces.push(face);
         }}
         let source_speed=super::super::vector(&value["initialInteriorFaceVelocityMetresPerSecond"],faces.len(),b)?;
         let initial=State{press,speed:source_speed,panels:vec![[0.;2];panels.len()]};
-        let plan=Self{cells,faces,outlets,panels,sources,volume,limits,times,collision,rest,initial};
+        let plan=Self{cells,faces,outlets,panels,sources,screens,volume,limits,times,collision,rest,initial};
         plan.check(&plan.initial,b,c)?;Ok(plan)
     }
     fn check(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -272,7 +325,14 @@ impl<'a> Plan<'a>{
         Ok(Range::interval(exact.low.max(0.),exact.high))
     }
     fn potential(&self,p:f64,c:Cell)->Range{e(0.5).mul(e(self.volume)).mul(e(p).square()).div(e(c.bulk))}
-    fn velocity_energy(&self,v:f64,f:Face)->Range{e(0.5).mul(e(f.area)).mul(e(f.rho)).mul(e(f.length)).mul(e(v).square())}
+    fn areal_mass(&self,f:Face)->Range{
+        e(f.rho).mul(e(f.length)).add(f.screen.map_or(e(0.),|i|e(self.screens[i].inertia)))
+    }
+    fn velocity_energy(&self,v:f64,f:Face)->Range{
+        let scale=e(0.5).mul(e(f.area));
+        if f.screen.is_some(){scale.mul(self.areal_mass(f)).mul(e(v).square())}
+        else{scale.mul(e(f.rho)).mul(e(f.length)).mul(e(v).square())}
+    }
     fn panel_energy(&self,[x,v]:[f64;2],p:&Panel<'_>)->Range{
         e(0.5).mul(e(p.mass).mul(e(v).square()).add(e(p.spring).mul(e(x).square())))
     }
@@ -294,27 +354,67 @@ impl<'a> Plan<'a>{
         }
         Ok(if rows.is_empty(){Value::Null}else{Value::Array(rows)})
     }
+    fn screen_topology(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        if self.screens.is_empty(){return Ok(Value::Null);}
+        b.reserve(bytes(self.screens.len(),32)?)?;
+        let mut rows=Vec::new();rows.try_reserve_exact(self.screens.len())?;
+        for (i,&f) in self.faces.iter().enumerate(){
+            b.charge(38,c)?;
+            if let Some(j)=f.screen{
+                let s=&self.screens[j];
+                b.reserve(bytes(s.component.len(),1)?.checked_add(1024).ok_or("E_LIMIT: acoustic screen observation")?)?;
+                rows.push(json!({"schema":impedance::SCHEMA,"component":s.component,"axis":f.axis,"lowerCell":f.a,"upperCell":f.z,
+                    "normalVelocityStateIndex":i,"faceAreaSquareMetres":f.area,"specificResistancePascalSecondsPerMetre":s.resistance,
+                    "addedMassKgPerSquareMetre":s.inertia,"calibrationEvidenceSha256":s.evidence,"observationRosterSha256":s.roster,
+                    "observedPressureDropResidualPascals":s.error,"observations":s.samples}));
+            }
+        }
+        Ok(Value::Array(rows))
+    }
     fn face(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(520,c)?;
         let f=self.faces[i];let a=self.cells[f.a];let z=self.cells[f.z];
+        let screen=f.screen.map(|i|&self.screens[i]);
         let [p0,q0,v0]=[s.press[f.a],s.press[f.z],s.speed[i]];
         let rate=f.area/self.volume;
-        let inv=1./(f.rho*f.length);
-        let mid=(v0+0.5*dt*inv*(p0-q0))/(1.+0.25*dt*dt*(a.bulk+z.bulk)*rate*inv);
+        let resistance=screen.map_or(0.,|s|s.resistance);
+        let inv=1./(f.rho*f.length+screen.map_or(0.,|s|s.inertia));
+        let mid=(v0+0.5*dt*inv*(p0-q0))/(1.+0.25*dt*dt*(a.bulk+z.bulk)*rate*inv+0.5*dt*resistance*inv);
         let [p,q,v]=[p0-dt*a.bulk*rate*mid,q0+dt*z.bulk*rate*mid,2.*mid-v0];
         let before=self.potential(p0,a).add(self.potential(q0,z)).add(self.velocity_energy(v0,f));
         let after=self.potential(p,a).add(self.potential(q,z)).add(self.velocity_energy(v,f));
-        let flux=e(dt).mul(e(f.area)).div(e(self.volume)).mul(e(v0).add(e(v)).mul(e(0.5)));
+        let midpoint=e(v0).add(e(v)).mul(e(0.5));
+        let transport=e(dt).mul(e(f.area)).mul(midpoint);
+        let flux=e(dt).mul(e(f.area)).div(e(self.volume)).mul(midpoint);
         let p_residual=e(p).sub(e(p0)).div(e(a.bulk)).add(flux);
         let q_residual=e(q).sub(e(q0)).div(e(z.bulk)).sub(flux);
-        let force=e(p0).add(e(p)).sub(e(q0).add(e(q))).mul(e(0.5)).mul(e(dt)).div(e(f.rho).mul(e(f.length)));
+        let lower_mid=e(p0).add(e(p)).mul(e(0.5));let upper_mid=e(q0).add(e(q)).mul(e(0.5));
+        let pressure_drop=lower_mid.sub(upper_mid);
+        let force=if screen.is_some(){pressure_drop.sub(e(resistance).mul(midpoint)).mul(e(dt)).div(self.areal_mass(f))}
+            else{e(p0).add(e(p)).sub(e(q0).add(e(q))).mul(e(0.5)).mul(e(dt)).div(self.areal_mass(f))};
         let velocity=e(v).sub(e(v0)).sub(force).div(e(a.c.min(z.c)));
         if !inside(p_residual,self.limits.law_error)||!inside(q_residual,self.limits.law_error)||
             !inside(velocity,self.limits.law_error)||!inside(e(p).div(e(a.bulk)),self.limits.fraction)||
             !inside(e(q).div(e(z.bulk)),self.limits.fraction)||!inside(e(v).div(e(a.c.min(z.c))),self.limits.mach){
             return Err("E_EVIDENCE: actual signed volume flux and independently verified pressure-difference forcing disagree".into());
         }
-        ledger.observed(after.sub(before),e(0.),e(0.),&self.limits)?;
+        let mut loss=e(0.);
+        if screen.is_some(){
+            b.charge(415,c)?;
+            loss=nonnegative_enclosure(e(dt).mul(e(f.area)).mul(e(resistance)).mul(midpoint.square()));
+            // Independent partition of the pressure work; matching the global
+            // sum alone would not certify reflection/transmission loading.
+            let left=self.potential(p,a).sub(self.potential(p0,a));
+            let right=self.potential(q,z).sub(self.potential(q0,z));
+            let inertia=self.velocity_energy(v,f).sub(self.velocity_energy(v0,f));
+            if !inside(left.add(lower_mid.mul(transport)),self.limits.residual)||
+                !inside(right.sub(upper_mid.mul(transport)),self.limits.residual)||
+                !inside(inertia.add(loss).sub(pressure_drop.mul(transport)),self.limits.residual){
+                return Err("E_EVIDENCE: original acoustic screen signed transmitted volume, inertial work or measured passive material loss disagrees".into());
+            }
+            ledger.screen_loss=ledger.screen_loss.add(loss);
+        }
+        ledger.observed(after.sub(before),e(0.),loss,&self.limits)?;
         s.press[f.a]=p;s.press[f.z]=q;s.speed[i]=v;Ok(())
     }
     fn drive(&self,s:&mut State,port:&Port,step:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -556,6 +656,8 @@ fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,frames:Vec<Value>,b:&mut Budge
         "scope":"linear heterogeneous compressible pressure exchange; verified perturbation work, not nonlinear flow or pressure-wave visual raster equivalence"});
     let topology=p.interior_topology(b,c)?;
     if !topology.is_null(){observation["reciprocalInteriorDiaphragms"]=topology;}
+    let screens=p.screen_topology(b,c)?;
+    if !screens.is_null(){observation["passiveInteriorScreenTopology"]=screens;}
     Ok(observation)
 }
 pub(super) fn animate(program:&Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -587,6 +689,7 @@ pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Re
         if !(1..p.times.len()-1).contains(&i)||prior["schema"]!=FRONTIER||prior["planDigest"]!=identity||
             retained["environmentPressureSchema"]!=SCHEMA||prior["clock"]!=p.times[i]||
             retained["reciprocalInteriorDiaphragms"]!=p.interior_topology(b,c)?||
+            retained["passiveInteriorScreenTopology"]!=p.screen_topology(b,c)?||
             retained["exactSourceClock"].as_array().is_none_or(|r|r.as_slice()!=&p.times[..=i])||
             frames.len()!=i||frames[i-1]["time"]!=p.times[i]||frames[i-1]["mechanicalState"]!=prior["state"]||
             frames[i-1]["pressureState"]!=prior["pressureState"]{
@@ -730,5 +833,66 @@ mod authored_fixtures{
         let mut no_face=source.clone();
         no_face["channel"]["diaphragms"][0]["cell"]=json!(1);
         assert!(super::super::animate(&program,&no_face,&mut b,&c).is_err());
+    }
+    #[test]
+    fn original_static_screen_transmits_pressure_and_dissipates_material_work_across_recovery(){
+        use sha2::{Digest,Sha256};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let mut source=source();let mut program=grant();
+        for vertex in 0usize..4{
+            for axis in 0usize..3{
+                source["bindings"].as_array_mut().unwrap().push(json!({
+                    "kind":"component","id":"screen","vertex":vertex,"axis":axis,"unit":"m","frame":"world"}));
+            }
+            let original=source["initial"]["coordinates"].as_array().unwrap()[3*vertex..3*vertex+3].to_vec();
+            source["initial"]["coordinates"].as_array_mut().unwrap().extend([json!(1.),original[1].clone(),original[2].clone()]);
+            source["initial"]["velocity"].as_array_mut().unwrap().extend([json!(0.),json!(0.),json!(0.)]);
+            source["collisionGeometry"]["vertices"].as_array_mut().unwrap().push(json!({
+                "id":{"component":"screen","vertex":vertex},"source":{"component":"screen","vertex":vertex},
+                "position":(0..3).map(|a|json!({"op":"coordinate","index":12+3*vertex+a})).collect::<Vec<_>>() }));
+        }
+        for (i,v) in [[4,5,6],[4,6,7]].into_iter().enumerate(){
+            source["collisionGeometry"]["triangles"].as_array_mut().unwrap().push(json!({
+                "id":{"component":"screen","triangle":i},"source":{"component":"screen","triangle":i},"vertices":v,"thickness":0.}));
+        }
+        source["collisionGeometry"]["surfacePhysics"]["screen"]=json!({"domain":"surface"});
+        let bindings=source["bindings"].clone();
+        source["collisionGeometry"]["sourceBindings"]=bindings;
+        source["coordinates"]=json!(24);
+        let open=super::super::animate(&program,&source,&mut b,&c).unwrap();
+        let evidence="a".repeat(64);
+        let mut digest=Sha256::new();
+        digest.update(b"asterion.native-calibrated-acoustic-screen-observation-roster/1\0");digest.update(evidence.as_bytes());
+        let inputs:[[f64;3];3]=[[0.0625,0.,0.125],[0.,0.125,0.0625],[-0.03125,0.0625,-0.03125]];
+        let observations=inputs.into_iter().enumerate().map(|(i,[v,a,p])|{
+            let id=format!("{:064x}",i+1);digest.update(id.as_bytes());digest.update([u8::from(i==2)]);
+            for x in [v,a,p]{digest.update(x.to_le_bytes());}
+            json!({"sourceSha256":id,"partition":if i==2{"held-out"}else{"construction"},
+                "normalVelocityMetresPerSecond":v,"normalAccelerationMetresPerSecondSquared":a,"pressureDropPascals":p})
+        }).collect::<Vec<_>>();
+        let roster=format!("{:x}",digest.finalize());
+        source["channel"]["passiveInteriorScreens"]=json!([{"schema":impedance::SCHEMA,"lowerCell":0,"axis":0,
+            "component":"screen","resistancePascalSecondsPerMetre":2.,"addedMassKgPerSquareMetre":0.5,
+            "calibrationEvidenceSha256":evidence,"observationRosterSha256":roster,"observations":observations}]);
+        assert!(super::super::animate(&program,&source,&mut b,&c).is_err());
+        program["fluid"]["environmentPressurePolicy"]["interiorScreenPolicy"]=json!({"schema":impedance::SCHEMA,"maximumScreens":1,
+            "maximumPressureErrorPascals":1e-10,"maximumResistancePascalSecondsPerMetre":4.,"maximumAddedMassKgPerSquareMetre":3.,
+            "maximumCalibrationObservations":4,"authorizedEvidence":[{"calibrationEvidenceSha256":evidence,"observationRosterSha256":roster}]});
+        let screened=super::super::animate(&program,&source,&mut b,&c).unwrap();
+        let peer_pressure=|output:&Value|real(&output["conservation"]["frames"][0]["pressureState"]["cellPressurePascals"][1]).unwrap();
+        assert!(peer_pressure(&screened)>0.&&peer_pressure(&screened)<peer_pressure(&open));
+        assert!(real(&screened["conservation"]["mechanicalEnergy"]["includedAcousticScreenLossJoules"][0]).unwrap()>0.);
+        let pose=&screened["frames"][1]["state"]["coordinates"];
+        assert!(real(&pose[0]).unwrap()>2.);
+        for i in [12,15,18,21]{assert_eq!(pose[i],1.);}
+        let first=super::super::stage(&program,&json!({"source":source,"frontier":null}),&mut b,&c).unwrap();
+        let second=super::super::stage(&program,&json!({"source":source,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(second["frame"],screened["frames"][1]);assert_eq!(second["conservation"],screened["conservation"]);
+        let mut mutated=source.clone();
+        mutated["channel"]["passiveInteriorScreens"][0]["observations"][2]["pressureDropPascals"]=json!(0.2);
+        assert!(super::super::animate(&program,&mutated,&mut b,&c).is_err());
+        let mut stale=first["frontier"].clone();
+        stale["conservation"]["passiveInteriorScreenTopology"][0]["normalVelocityStateIndex"]=json!(1);
+        assert!(super::super::stage(&program,&json!({"source":source,"frontier":stale}),&mut b,&c).is_err());
     }
 }

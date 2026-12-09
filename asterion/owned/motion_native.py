@@ -416,6 +416,17 @@ def mechanical_schema(limits):
         "maximumSubstepSeconds":positive,"maximumLocalEnergyResidualJoules":positive,
         "maximumCumulativeEnergyResidualJoules":positive,"maximumLocalDimensionlessLawResidual":positive,
     })
+    material_digest={"type":"string","minLength":64,"maxLength":64}
+    env_pressure["properties"]["passiveInteriorScreens"]=arr(object_schema({
+        "schema":{"const":"asterion.native-calibrated-acoustic-screen/1"},
+        "component":label,"lowerCell":integer_,"axis":{**integer_,"maximum":2},
+        "resistancePascalSecondsPerMetre":positive,"addedMassKgPerSquareMetre":positive,
+        "calibrationEvidenceSha256":material_digest,"observationRosterSha256":material_digest,
+        "observations":arr(object_schema({"sourceSha256":material_digest,
+            "partition":{"enum":["construction","held-out"]},
+            "normalVelocityMetresPerSecond":number,"normalAccelerationMetresPerSecondSquared":number,
+            "pressureDropPascals":number}),limits["evidence"],3),
+    }),limits.get("surface_components",limits["coordinates"]),1)
     schema["properties"]["liquidChannel"]={"oneOf":[schema["properties"]["liquidChannel"],env_pressure]}
     impact_contact={"constraint":label,"restitution":{**nonnegative,"maximum":1}}
     impact_admission={"maximumMomentumResidualNewtonSeconds":positive,"maximumNormalSpeedResidualMetresPerSecond":positive}
