@@ -3,6 +3,7 @@
 //! first-hit, free-space and mesh checks run on the resulting world surface.
 use super::*;
 use crate::native_geometry::{Bvh,Interval,Ray as GeometricRay};
+use crate::owned_mechanics::interval::Range;
 
 fn camera_center(source:&Value,p:&Policy)->Result<Point>{
     let rows=array(&source["value"]["projection"])?;
@@ -14,13 +15,35 @@ fn camera_center(source:&Value,p:&Policy)->Result<Point>{
 fn edge(a:usize,z:usize)->[usize;2]{if a<z{[a,z]}else{[z,a]}}
 
 struct FitView<'a>{projection:[[f64;4];3],width:usize,height:usize,by_pixel:BTreeMap<usize,&'a Sample>}
-struct FitPolicy {maximum_pixels:f64,maximum_disagreement:f64,minimum_views:usize}
+struct FitPolicy {maximum_pixels:f64,maximum_disagreement:f64,minimum_views:usize,shared_sigma:f64}
 impl FitPolicy{
     fn read(value:&Value)->Result<Self>{
         let minimum_views=count(&value["minimumAdditionalFittingViews"])?;
         if minimum_views==0{return Err("E_TYPE: actual positive independent fitting view count".into());}
+        let shared_sigma=match value.get("sharedCalibrationSigmaMetres"){
+            Some(value)=>value.as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_TYPE: actual nonnegative shared depth calibration uncertainty")?,
+            None=>0.,
+        };
         Ok(Self{maximum_pixels:positive(&value["maximumReprojectionPixels"])?,
-            maximum_disagreement:positive(&value["maximumDisagreementSigma"])?,minimum_views})
+            maximum_disagreement:positive(&value["maximumDisagreementSigma"])?,minimum_views,shared_sigma})
+    }
+}
+struct RayConsensus{common:[f64;2],moment:f64,weight:f64}
+impl RayConsensus{
+    fn new()->Self{Self{common:[0.,f64::INFINITY],moment:0.,weight:0.}}
+    fn observe(&mut self,ray:f64,sigma:f64,weight:f64,margin:f64)->Result<bool>{
+        let outer=Range::exact(margin).mul(Range::exact(sigma));
+        let plausible=Range::exact(ray).add(Range::interval(-outer.high,outer.high));
+        if !outer.defined||!plausible.defined{return Ok(false);}
+        self.common=[self.common[0].max(plausible.low),self.common[1].min(plausible.high)];
+        if self.common[0]>self.common[1]||self.common[1]<=0.{return Ok(false);}
+        self.moment=finite(self.moment+weight*ray)?;
+        self.weight=finite(self.weight+weight)?;
+        Ok(true)
+    }
+    fn estimate(&self)->Result<f64>{
+        let ray=finite(self.moment/self.weight)?.clamp(self.common[0],self.common[1]);
+        finite(ray)
     }
 }
 fn project(matrix:[[f64;4];3],point:Point)->Option<[f64;2]>{
@@ -36,7 +59,8 @@ fn fitting_depth(original:Point,primary:&Sample,origin:Point,views:&[FitView<'_>
     let sigma0=primary.sigma*domain.size/extent;
     let weight0=primary.weight/(sigma0*sigma0);
     if !weight0.is_finite()||weight0<=0.{return Ok(None);}
-    let (mut moment,mut weight,mut enrolled)=(weight0,weight0,0usize);
+    let mut consensus=RayConsensus::new();let mut enrolled=0usize;
+    if !consensus.observe(1.,sigma0,weight0,policy.maximum_disagreement)?{return Ok(None);}
     for camera in views{
         b.charge(96,c)?;
         let Some(pixel)=project(camera.projection,original)else{continue;};
@@ -74,15 +98,20 @@ fn fitting_depth(original:Point,primary:&Sample,origin:Point,views:&[FitView<'_>
             }else{best=Some((score,t,sigma,significance));}
         }}
         if ambiguous{continue;}
-        if let Some((_,t,_,significance))=best{
-            moment=finite(moment+significance*t)?;weight=finite(weight+significance)?;enrolled+=1;
+        if let Some((_,t,sigma,significance))=best{
+            // Joint visible evidence must have one common primary-ray
+            // support interval; agreement with a noisy primary view alone
+            // cannot reconcile mutually contradictory secondary originals.
+            if !consensus.observe(t,sigma,significance,policy.maximum_disagreement)?{return Ok(None);}
+            enrolled+=1;
         }
     }
     if enrolled<policy.minimum_views{return Ok(None);}
-    let t=finite(moment/weight)?;
+    let t=consensus.estimate()?;
     let result=add(origin,scale(direction,t));
     if result.iter().any(|v|!v.is_finite()){return Ok(None);}
-    Ok(Some((result,enrolled,finite(extent/weight.sqrt())?)))
+    let sigma=(extent/consensus.weight.sqrt()).hypot(policy.shared_sigma);
+    Ok(Some((result,enrolled,finite(sigma)?)))
 }
 
 pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
@@ -111,7 +140,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     let fusion=request.get("fitViewFusion").filter(|v|!v.is_null()).map(FitPolicy::read).transpose()?;
     let mut fused=BTreeMap::new();
     if let Some(fusion)=fusion.as_ref(){
-        let mut views=Vec::new();
+        let scratch=b.live_bytes;
+        let mut views=Vec::new();let mut view_index=BTreeMap::new();
         let primary_group=selected["sourceGroup"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact primary fitting view capture group")?;
         let mut used_groups=BTreeSet::from([primary_group]);
         for row in evidence.reports.iter().filter(|v|v["partition"]=="fit"&&v["state"]=="source-asserted-measured"){
@@ -122,19 +152,32 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             let raw=array(&row["camera"])?;
             if raw.len()!=3{return Err("E_CAMERA: actual secondary fitting camera".into());}
             let projection=[vector(&raw[0])?,vector(&raw[1])?,vector(&raw[2])?];
-            let by_pixel=evidence.samples.iter().filter(|v|!v.heldout&&v.source==source).map(|v|(v.pixel,v)).collect();
-            views.push(FitView{projection,width:count(&row["width"])?,height:count(&row["height"])?,by_pixel});
+            b.reserve(384)?;
+            view_index.insert(source,views.len());
+            views.push(FitView{projection,width:count(&row["width"])?,height:count(&row["height"])?,by_pixel:BTreeMap::new()});
         }
         if views.len()<fusion.minimum_views{
             return Err("E_EVIDENCE: insufficient distinct measured fitting views for requested open-patch fusion".into());
+        }
+        for sample in &evidence.samples{
+            b.charge(16,c)?;
+            if sample.heldout{continue;}
+            if let Some(&index)=view_index.get(&sample.source){
+                b.reserve(96)?;
+                if views[index].by_pixel.insert(sample.pixel,sample).is_some(){
+                    return Err("E_BINDING: duplicate actual original secondary fitting pixel".into());
+                }
+            }
         }
         let origin=camera_center(sources.get(primary).ok_or("E_EVIDENCE: exact primary fitting view")?,p)?;
         for (&pixel,sample) in &by_pixel{
             b.charge(32,c)?;
             if let Some(point)=fitting_depth(domain.world(sample.point)?,sample,origin,&views,domain,fusion,p.min_normal,b,c)?{
-                fused.insert(pixel,point);
+                b.reserve(128)?;fused.insert(pixel,point);
             }
         }
+        drop((views,view_index,used_groups));b.live_bytes=scratch;
+        b.reserve(u64::try_from(fused.len())?.checked_mul(128).ok_or("E_LIMIT: retained fused original depth rays")?)?;
     }
     let mut mapped=BTreeMap::<usize,usize>::new();
     let mut vertices=Vec::<Point>::new();let mut fit_pixels=Vec::new();let mut multi_view_support=Vec::new();let mut normals=Vec::<Point>::new();
@@ -275,7 +318,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 "resourcePin":report["resourcePin"]})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"boundaryEdges":boundary_edges,
         "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,
-        "multiViewFitRequested":fusion.is_some(),"supportedFittingVerticesBeforeMeshing":if fusion.is_some(){Some(fused.len())}else{None},"boundaryOnlyHoldoutRays":boundary_only,
+        "multiViewFitRequested":fusion.is_some(),"multiViewFitJointRaySupport":fusion.is_some(),
+        "sharedOriginalCalibrationSigmaMetres":fusion.as_ref().map(|v|v.shared_sigma),"supportedFittingVerticesBeforeMeshing":if fusion.is_some(){Some(fused.len())}else{None},"boundaryOnlyHoldoutRays":boundary_only,
         "eachTriangleIndependentlyObserved":true,"freeSpaceRayChecks":evidence.rays.len(),
         "maximumHeldoutRayErrorSigma":max_error,"independentAcceptance":"pending"}}))
 }
@@ -409,5 +453,23 @@ mod tests{
         assert!(surface(&shared_edge_only,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
         evidence.samples[4].point[2]=0.58;
         assert!(surface(&evidence,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod future_ray_consensus_fixtures{
+    use super::*;
+    #[test]
+    fn noisy_primary_cannot_turn_two_conflicting_original_depths_into_one_supported_prediction(){
+        let mut agreed=RayConsensus::new();
+        assert!(agreed.observe(1.,0.2,25.,1.).unwrap());
+        assert!(agreed.observe(0.9,0.01,10000.,1.).unwrap());
+        assert!(!agreed.observe(1.1,0.01,10000.,1.).unwrap());
+        let mut consistent=RayConsensus::new();
+        assert!(consistent.observe(1.,0.2,25.,1.).unwrap());
+        assert!(consistent.observe(0.9,0.03,100.,1.).unwrap());
+        assert!(consistent.observe(0.925,0.02,100.,1.).unwrap());
+        assert!((0.905..=0.93).contains(&consistent.estimate().unwrap()));
     }
 }

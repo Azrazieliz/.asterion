@@ -56,6 +56,7 @@ def solid_schema(base,policy):
     open_patch["properties"]["fitViewFusion"]=object_schema({
         "maximumReprojectionPixels":positive,"maximumDisagreementSigma":positive,
         "minimumAdditionalFittingViews":{**count,"minimum":1}})
+    open_patch["properties"]["fitViewFusion"]["properties"]["sharedCalibrationSigmaMetres"]={**scalar,"minimum":0}
     out=deepcopy(base)
     out["properties"]["solidReconstruction"]={"oneOf":[{"type":"null"},object_schema({"components":array({"oneOf":[closed,open_patch]},p["maximumComponents"],1)})]}
     out["required"]=sorted([*out["required"],"solidReconstruction"])

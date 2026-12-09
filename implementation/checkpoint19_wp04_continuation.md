@@ -3879,3 +3879,14 @@ encloses fit and disjoint held-out position errors, and transforms
 only the prior. Observed target anchors remain exact through local
 differential completion. A future original fixture rejects a
 contradictory held-out capture without altering the prior.
+
+### Joint measured support for E03 depth fusion
+
+Native open-depth reconstruction now requires a common same-ray
+support interval across the primary and enrolled secondary captures.
+A broad primary error cannot average away mutually contradictory
+secondary originals. A signed shared calibration uncertainty remains
+after fusion rather than shrinking as independent sample noise.
+The native source index is built once across all enrolled views and
+released before geometry construction; held-out first-hit and
+free-space checks are unchanged.
