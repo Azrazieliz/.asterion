@@ -119,6 +119,34 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
 
 
 
+def test_future_d09_clearance_checks_actual_active_mesh_placement_not_safe_local_vertices():
+    import struct
+    from wp04_d09_hinge_readback import GLB_BIN, _rewrite, verify_world_radial_clearance
+
+    wall = (.014,-.002,0., .014,.002,0., .014,0.,.03)
+    pin = (-.010,0.,0., .010,0.,0., 0.,.010,.02)
+    payload = struct.pack("<18f",*wall,*pin)
+    doc = {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+           "nodes":[{"name":"eyelet","mesh":0},{"name":"pin","mesh":1},{"name":"eyelet","mesh":0}],
+           "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":1}}]}],
+           "buffers":[{"byteLength":len(payload)}],
+           "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36}],
+           "accessors":[{"bufferView":i,"componentType":5126,"count":3,"type":"VEC3"} for i in range(2)]}
+    truth = {"innerComponent":"pin","outerComponent":"eyelet","axisDirection":[0,0,1],
+             "axisOriginMetres":[0,0,0],"minimumRadialClearanceMetres":.003}
+    chunks = [(0,b""),(GLB_BIN,payload)]
+    assert verify_world_radial_clearance(_rewrite(chunks,doc), truth) > .003
+    # The geometry arrays still show the same nominal safe .004 m
+    # clearance, but the active eyelet placement actually reduces it.
+    doc["nodes"][0]["translation"] = [-.002,0,0]
+    with pytest.raises(AssertionError):
+        verify_world_radial_clearance(_rewrite(chunks,doc), truth)
+    doc["nodes"][0].pop("translation")
+    doc["scenes"][0]["nodes"].append(2)
+    with pytest.raises(AssertionError):
+        verify_world_radial_clearance(_rewrite(chunks,doc), truth)
+
+
 def _independently_verify_nested_material(topology,truth):
     """Separate conventional reader, connectivity and ray/volume instrument."""
     import numpy as np
