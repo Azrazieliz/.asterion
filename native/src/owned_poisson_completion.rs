@@ -13,8 +13,9 @@ pub(super) const SHELL_RAYS:[Point;6]=[[1.,0.4375,0.3125],[0.25,1.,-0.1875],[-0.
 #[path="owned_poisson_completion_topology.rs"]mod topology;
 #[path="owned_poisson_completion_harmonic.rs"]mod harmonic;
 
-pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],h:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    topology::observe_reopened_laminar(spec,triangles,h,b,c)
+pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],h:&Bvh,witness:&Value,
+    rays:&BTreeMap<(usize,usize),extract::ReopenedDepthHit>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    topology::observe_reopened_laminar(spec,triangles,h,witness,rays,b,c)
 }
 
 pub(super) fn check_reopened_free_space_geometry(triangles:&[[Point;3]],h:&Bvh,pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{

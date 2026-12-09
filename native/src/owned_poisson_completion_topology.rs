@@ -246,7 +246,8 @@ pub(super) fn check_reopened_free_space_geometry(triangles:&[[Point;3]],decoded:
     })
 }
 
-pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],decoded:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],decoded:&Bvh,witness:&Value,
+    rays:&BTreeMap<(usize,usize),extract::ReopenedDepthHit>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if spec["schema"]!="asterion.k01-original-laminar-topology/1"||spec.as_object().is_none_or(|v|v.len()!=6){
         return Err("E_EVIDENCE: exact retained K01 laminar topology scope".into());
     }
@@ -266,12 +267,84 @@ pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],decode
         }
         let (tested,hits)=decoded.surface_intersections(&faces,pairs,1,b,c)?;
         if !hits.is_empty(){return Err("E_UNACCEPTED: actual decoded laminar boundaries touch or intersect".into());}
-        let (shells,_)=connected_shells(&positions,&faces,domain,shell_count,usize::MAX,minimum,b,c)?
+        let (shells,face_shells)=connected_shells(&positions,&faces,domain,shell_count,usize::MAX,minimum,b,c)?
             .ok_or("E_UNACCEPTED: actual decoded laminar containment or alternating winding changed")?;
         let actual=forest_signature(&shells,&faces,b,c)?;
         if actual!=expected{return Err("E_UNACCEPTED: actual decoded shell genus or canonical containment forest changed".into());}
-        Ok(json!({"laminarTopologyDigest":actual,"verifiedShells":shells.len(),"decodedFacePairChecks":tested}))
+        let (cavities,islands)=observe_decoded_nested(witness,rays,&shells,&face_shells,&positions,&faces,decoded,b,c)?;
+        Ok(json!({"laminarTopologyDigest":actual,"verifiedShells":shells.len(),"decodedFacePairChecks":tested,
+            "verifiedCavityFirstHits":cavities,"verifiedIslandFirstHits":islands}))
     })
+}
+
+fn observe_decoded_nested(witness:&Value,rays:&BTreeMap<(usize,usize),extract::ReopenedDepthHit>,
+    shells:&[Shell],face_shells:&[usize],points:&[Point],faces:&[[usize;3]],decoded:&Bvh,b:&mut Budget,c:&AtomicBool)
+    ->Result<(usize,usize)>{
+    b.reserve(u64::try_from(shells.len())?.checked_mul(384).ok_or("E_LIMIT: decoded shell identity bijection")?)?;
+    let mut matched=BTreeSet::new();
+    let mut source_to_actual=BTreeMap::new();let mut actual_to_source=BTreeMap::new();
+    let mut cavities=0usize;let mut islands=0usize;
+    for (negative,key,hit_key,parent_key,verified) in [
+        (true,"originalCavityInteriorWitnesses","independentOriginalInteriorFirstHits","parentExteriorShellIndex",&mut cavities),
+        (false,"originalNestedIslandExteriorWitnesses","independentOriginalAdjacentVoidFirstHits","parentCavityShellIndex",&mut islands),
+    ]{
+        let Some(rows)=witness.get(key) else{continue};
+        for row in array(rows)?{
+            b.charge(32,c)?;
+            let source=count(&row["shellIndex"])?;
+            let source_parent=count(&row[parent_key])?;
+            let sources=array(&row[hit_key])?;
+            if sources.len()!=2||source==source_parent||sources[0]["source"]==sources[1]["source"]
+                ||sources[0]["cameraMetres"]==sources[1]["cameraMetres"]{
+                return Err("E_EVIDENCE: each nested boundary needs two distinct matching retained camera rays".into());
+            }
+            let map_ray=|r:&Value|->Result<&extract::ReopenedDepthHit>{
+                let key=(count(&r["source"])?,count(&r["originalPixel"])?);
+                let actual=rays.get(&key).ok_or("E_EVIDENCE: actual retained nested camera ray")?;
+                if vector(&r["cameraMetres"])?!=actual.origin||actual.hit.barycentric_bounds.iter().any(|a|a[0]<=0.){
+                    return Err("E_UNACCEPTED: actual decoded nested boundary first hit is not bound to a unique interior face".into());
+                }
+                Ok(actual)
+            };
+            let first=map_ray(&sources[0])?;
+            let second=map_ray(&sources[1])?;
+            let id=face_shells[first.hit.index];
+            let shell=&shells[id];
+            let parent=shell.parent.ok_or("E_UNACCEPTED: actual nested first hit lands on an exterior shell")?;
+            if face_shells[second.hit.index]!=id||!matched.insert(id)||(shell.depth%2==1)!=negative
+                ||count(&row["shellDepth"])?!=shell.depth{
+                return Err("E_UNACCEPTED: actual first hits do not establish the same original nested shell and winding depth".into());
+            }
+            for (recorded,actual) in [(source,id),(source_parent,parent)]{
+                if source_to_actual.insert(recorded,actual).is_some_and(|prior|prior!=actual)
+                    ||actual_to_source.insert(actual,recorded).is_some_and(|prior|prior!=recorded){
+                    return Err("E_UNACCEPTED: actual decoded nested camera hits change the original shell-to-parent correspondence".into());
+                }
+            }
+            let void=&shells[if negative{id}else{parent}];
+            b.with_live_scope(|b|{
+                let void_bvh=Bvh::build(void.faces.len(),8,|f|Ok(faces[void.faces[f]].map(|i|points[i])),b,c)?;
+                let island=if negative{None}else{Some(Bvh::build(shell.faces.len(),8,|f|Ok(faces[shell.faces[f]].map(|i|points[i])),b,c)?)};
+                for ray in [first,second]{
+                    if void_bvh.strict_shell_location(ray.origin,&SHELL_RAYS,b,c)?.0!=ShellLocation::Inside||
+                        decoded.strict_oriented_shell_location(ray.origin,&SHELL_RAYS,true,b,c)?.0!=ShellLocation::Outside{
+                        return Err("E_UNACCEPTED: actual decoded nested camera is not inside that wall's material-free adjacent void".into());
+                    }
+                    if let Some(island)=&island{
+                        if island.strict_shell_location(ray.origin,&SHELL_RAYS,b,c)?.0!=ShellLocation::Outside{
+                            return Err("E_UNACCEPTED: actual decoded island camera is not outside the original island boundary".into());
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            *verified+=2;
+        }
+    }
+    if matched.len()!=shells.iter().filter(|s|s.parent.is_some()).count(){
+        return Err("E_EVIDENCE: actual decoded nested shells do not all retain independent camera first hits".into());
+    }
+    Ok((cavities,islands))
 }
 
 fn shell_capture_sources(h:&Bvh,mesh:&Mesh,base:&Evidence,domain:Domain,limit:f64,b:&mut Budget,c:&AtomicBool)
@@ -344,10 +417,10 @@ fn nested_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,li
             let Some(witnesses)=pair else{return Ok(None);};
             b.reserve(2048)?;
             if negative{
-                cavities.push(json!({"shellIndex":i,"parentExteriorShellIndex":parent,
+                cavities.push(json!({"shellIndex":i,"parentExteriorShellIndex":parent,"shellDepth":shell.depth,
                     "independentOriginalInteriorFirstHits":witnesses}));
             }else{
-                islands.push(json!({"shellIndex":i,"parentCavityShellIndex":parent,
+                islands.push(json!({"shellIndex":i,"parentCavityShellIndex":parent,"shellDepth":shell.depth,
                     "independentOriginalAdjacentVoidFirstHits":witnesses}));
             }
         }
@@ -454,7 +527,7 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
     let Some((shells,face_shells))=connected_shells(&compact,&incidence,domain,topology[0],max_depth,p.minimum_component_volume,b,c)? else{return Ok(None);};
     let volume=finite(shells.iter().map(|s|s.normalized_volume).sum::<f64>())?;
     if volume<p.minimum_component_volume{return Ok(None);}
-    let forest_digest=if max_depth>1{forest_signature(&shells,&incidence,b,c)?}else{String::new()};
+    let forest_digest=if max_depth>0{forest_signature(&shells,&incidence,b,c)?}else{String::new()};
     b.reserve(u64::try_from(forest_digest.len())?.checked_add(128).ok_or("E_LIMIT: actual shell topology digest retention")?)?;
     Ok(Some(Mesh{vertices:compact,faces:incidence,face_sources:origin,normals,topology,pairs,shells,face_shells,forest_digest,
         volume:finite(volume*domain.size*domain.size*domain.size)?,normalized_volume:volume}))
@@ -881,6 +954,18 @@ mod future_distinct_topology_fixtures{
         assert_eq!(reopened["verifiedLaminarTopology"]["laminarTopologyDigest"],assembly["laminarTopologyDigest"]);
         let mut reordered=decoded.clone();reordered.reverse();
         assert_eq!(extract::observe_reopened_depth(witness,&reordered,&mut b,&c)?["verifiedLaminarTopology"]["verifiedShells"],3);
+        // The replacement observer still has original depth and occupies
+        // material-free space, but it looks at the negative wall, not the
+        // same positive decoded island as its purported companion.
+        let mut wrong_wall=witness.clone();
+        wrong_wall["originalNestedIslandExteriorWitnesses"][0]["independentOriginalAdjacentVoidFirstHits"][0]=
+            witness["originalCavityInteriorWitnesses"][0]["independentOriginalInteriorFirstHits"][0].clone();
+        assert!(extract::observe_reopened_depth(&wrong_wall,&decoded,&mut b,&c)
+            .unwrap_err().to_string().contains("same original nested shell"));
+        let mut wrong_parent=witness.clone();
+        wrong_parent["originalNestedIslandExteriorWitnesses"][0]["parentCavityShellIndex"]=json!(0);
+        assert!(extract::observe_reopened_depth(&wrong_parent,&decoded,&mut b,&c)
+            .unwrap_err().to_string().contains("shell-to-parent correspondence"));
         let mut open=decoded.clone();
         open.remove(28); // lateral island face, not either original axial hit
         assert!(extract::observe_reopened_depth(witness,&open,&mut b,&c).is_err());

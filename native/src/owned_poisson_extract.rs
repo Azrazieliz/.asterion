@@ -44,14 +44,24 @@ pub(super) fn checked_depth_hit(h:&crate::native_geometry::Bvh,origin:Point,poin
     Ok(DepthHit::Exact{hit,error:finite(error*distance/sigma)?})
 }
 
-fn depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
-    b:&mut Budget,c:&AtomicBool)->Result<f64>{
+fn required_depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<(crate::native_geometry::Hit,f64)>{
     match checked_depth_hit(h,origin,point,sigma,limit,b,c)?{
         DepthHit::Miss=>Err("E_UNACCEPTED: extracted surface misses an observed held-out depth pixel".into()),
         DepthHit::Outside=>Err("E_UNACCEPTED: actual first-hit depth or orientation disagrees with a held-out original".into()),
         DepthHit::Unresolved=>Err("E_UNRESOLVED: original first-hit tolerance or orientation not provable".into()),
-        DepthHit::Exact{error,..}=>Ok(error),
+        DepthHit::Exact{hit,error}=>Ok((hit,error)),
     }
+}
+
+fn depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    required_depth_hit(h,origin,point,sigma,limit,b,c).map(|(_,e)|e)
+}
+
+pub(super) struct ReopenedDepthHit{
+    pub origin:Point,
+    pub hit:crate::native_geometry::Hit,
 }
 
 // Cell proximity is not face evidence. Retain a fitted original only on
@@ -126,54 +136,31 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
     if rays.is_empty()||triangles.is_empty(){return Err("E_EVIDENCE: original held-out rays and actual reopened triangles required".into());}
     b.with_live_scope(|b|{
         let all=rays.len().checked_add(free.len()).ok_or("E_LIMIT: reopened original depth and free-space witnesses")?;
-        b.reserve(u64::try_from(all)?.checked_mul(128).ok_or("E_LIMIT: decoded depth observation uniqueness")?)?;
+        b.reserve(u64::try_from(all)?.checked_mul(320).ok_or("E_LIMIT: decoded depth observation and exact first-hit identities")?)?;
         let h=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
-        let decoded_laminar=if let Some(spec)=witness.get("originalLaminarTopology"){
-            let checked=completion::observe_reopened_laminar(spec,triangles,&h,b,c)?;
-            b.reserve(crate::native_program::value_bytes(&checked,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
-            checked
-        }else{Value::Null};
         let mut retained=BTreeMap::new();
         let mut worst=0f64;
         for ray in rays{
             b.charge(32,c)?;
             let origin=vector(&ray["cameraMetres"])?;
-            if retained.insert((count(&ray["originalSourceIndex"])?,count(&ray["originalPixel"])?),origin).is_some(){
+            let key=(count(&ray["originalSourceIndex"])?,count(&ray["originalPixel"])?);
+            let (hit,error)=required_depth_hit(&h,origin,vector(&ray["pointMetres"])?,
+                positive(&ray["coordinateSigmaMetres"])?,limit,b,c)?;
+            if retained.insert(key,ReopenedDepthHit{origin,hit}).is_some(){
                 return Err("E_EVIDENCE: duplicate retained original first-hit ray".into());
             }
-            let error=depth_hit(&h,origin,vector(&ray["pointMetres"])?,
-                positive(&ray["coordinateSigmaMetres"])?,limit,b,c)?;
             worst=worst.max(error);
         }
-        let mut cavity_origins=0usize;let mut island_origins=0usize;
-        let mut shell_ids=BTreeSet::new();
-        for (key,hit_key,verified) in [
-            ("originalCavityInteriorWitnesses","independentOriginalInteriorFirstHits",&mut cavity_origins),
-            ("originalNestedIslandExteriorWitnesses","independentOriginalAdjacentVoidFirstHits",&mut island_origins),
-        ]{
-            use crate::native_geometry::ShellLocation;
-            let Some(shells)=witness.get(key) else{continue};
-            for shell in array(shells)?{
-                b.charge(32,c)?;
-                let id=count(&shell["shellIndex"])?;
-                let cameras=array(&shell[hit_key])?;
-                if cameras.len()!=2||shell_ids.contains(&id)||cameras[0]["source"]==cameras[1]["source"]||
-                    cameras[0]["cameraMetres"]==cameras[1]["cameraMetres"]{
-                    return Err("E_EVIDENCE: each nested boundary needs distinct retained adjacent-void first-hit originals".into());
-                }
-                b.reserve(112)?;shell_ids.insert(id);
-                for camera in cameras{
-                    let key=(count(&camera["source"])?,count(&camera["originalPixel"])?);
-                    let origin=vector(&camera["cameraMetres"])?;
-                    if retained.get(&key)!=Some(&origin)||
-                        h.strict_oriented_shell_location(origin,&completion::SHELL_RAYS,true,b,c)?.0!=ShellLocation::Outside{
-                        return Err("E_UNACCEPTED: actual reopened winding does not preserve the original nested-boundary camera's material-free location".into());
-                    }
-                    *verified+=1;
-                }
+        let decoded_laminar=if let Some(spec)=witness.get("originalLaminarTopology"){
+            let checked=completion::observe_reopened_laminar(spec,triangles,&h,witness,&retained,b,c)?;
+            b.reserve(crate::native_program::value_bytes(&checked,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            checked
+        }else{
+            if witness.get("originalCavityInteriorWitnesses").is_some()||witness.get("originalNestedIslandExteriorWitnesses").is_some(){
+                return Err("E_EVIDENCE: original nested first hits require their exact signed shell forest replay scope".into());
             }
-            if *verified==0{return Err("E_EVIDENCE: a retained nested-boundary proof needs original camera witnesses".into());}
-        }
+            Value::Null
+        };
         let free_space_closed_pairs=if !free.is_empty()&&decoded_laminar.is_null(){
             let maximum=if let Some(spec)=witness.get("maximumFreeSpaceReadbackPairChecks"){count(spec)?}
                 else{triangles.len().checked_mul(triangles.len().saturating_sub(1)).ok_or("E_LIMIT: possible decoded solid pair count")?/2};
@@ -193,7 +180,8 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
             }
         }
         Ok(json!({"verifiedHits":rays.len(),"maximumErrorSigma":worst,"allowedErrorSigma":limit,"verifiedFreeSpaceRays":free.len(),
-            "verifiedOriginalCavityCameraLocations":cavity_origins,"verifiedOriginalIslandCameraLocations":island_origins,
+            "verifiedOriginalCavityCameraLocations":decoded_laminar["verifiedCavityFirstHits"].as_u64().unwrap_or(0),
+            "verifiedOriginalIslandCameraLocations":decoded_laminar["verifiedIslandFirstHits"].as_u64().unwrap_or(0),
             "verifiedLaminarTopology":decoded_laminar,"freeSpaceIndependentClosedPairChecks":free_space_closed_pairs,
             "scope":"actual reopened oriented solid and surfaces compared to original held-out observations"}))
     })
