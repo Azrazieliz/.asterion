@@ -1214,6 +1214,10 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         motion_probes = _d24_observe_motion_probes(edited, apng, motion, motion_reference, budget)
         motion_probes["actualInferredProvenance"] = _d24_observe_native_reveal(
             native_state, apng, motion_probes["reveal"], motion_reference["nativeWindowsPointer"], budget)
+        from .wp04_flat_motion_execution_observation import observe_flat_motion_execution
+        motion_probes["actualNativeExecution"] = observe_flat_motion_execution(
+            native_state, records["edited-plate"].get("sha256"), motion_reference,
+            (truth or {}).get("wp04FlatMotionExecution"), budget)
     return {"plate_extent_pixels": list(extent), "protected_pixel_rgba": protected,
             "period_frame_count": [6, 120], "frame_milliseconds": [50]*len(apng),
             "localEdit": edit_check, "actualFramesDifferingFromAcceptedPlate": differing,
