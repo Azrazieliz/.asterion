@@ -395,23 +395,32 @@ fn admit_partition(weights:&BTreeMap<usize,f64>,b:&mut Budget,c:&AtomicBool)->Re
     })
 }
 
-fn exact_interior_partition(row:&BTreeMap<usize,f64>,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    // Mixing normalized vertex palettes requires a provably common
-    // denominator in original and decoded coordinates, not rounded totals.
-    b.with_live_scope(|b|{
-        b.reserve(u64::try_from(row.len())?.checked_mul(24).ok_or("E_LIMIT: exact moving-interior partition")?)?;
-        let values=row.values().copied().collect::<Vec<_>>();
-        if exact_affine_enclosure(&vec![1.;values.len()],&values,-1.,b,c)?!=[0.,0.]{
-            return Err("E_UNIDENTIFIED: grouped or common-linear interior weights need an exact native and wire partition".into());
-        }
-        Ok(())
-    })
+fn common_interior_partition(palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    // Each vertex normalizes by its sum. A common raw sum can be
+    // unrepresentable in binary64 even though the partition error is small.
+    // Prove equality of the exact sums by a single signed accumulation.
+    let first=&palette[0];
+    admit_partition(first,b,c)?;
+    for row in &palette[1..]{
+        admit_partition(row,b,c)?;
+        b.with_live_scope(|b|{
+            let n=first.len().checked_add(row.len()).ok_or("E_LIMIT: exact moving-interior partition extent")?;
+            b.reserve(u64::try_from(n)?.checked_mul(24).ok_or("E_LIMIT: exact moving-interior partition")?)?;
+            let values=first.values().chain(row.values()).copied().collect::<Vec<_>>();
+            let mut signs=vec![-1.;n];signs[..first.len()].fill(1.);
+            if !exact(&signs,&values,b,c)?{
+                return Err("E_UNIDENTIFIED: grouped or common-linear interior weights need one exact shared native and wire denominator".into());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 fn certify_support_law(rig:Rig<'_>,palette:&Palette,allow_relative_translation:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let mut support=BTreeSet::new();
+    if allow_relative_translation{common_interior_partition(palette,b,c)?;}
     for row in palette{
-        admit_partition(row,b,c)?;
-        if allow_relative_translation{exact_interior_partition(row,b,c)?;}
+        if !allow_relative_translation{admit_partition(row,b,c)?;}
         b.reserve(u64::try_from(row.len())?.checked_mul(64).ok_or("E_LIMIT: exact protected skin support set")?)?;
         support.extend(row.keys().copied());
     }
@@ -480,8 +489,8 @@ fn same_direction_group(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->
 }
 fn certify_interior_grouped(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     let mut support=BTreeSet::new();
+    common_interior_partition(palette,b,c)?;
     for row in palette{
-        exact_interior_partition(row,b,c)?;
         b.reserve(u64::try_from(row.len())?.checked_mul(128).ok_or("E_LIMIT: grouped articulated interior support")?)?;
         support.extend(row.keys().copied());
     }
@@ -682,6 +691,21 @@ mod fixtures{
         asset["timeline"]["channels"][1]["samples"][1][0]=json!(0.);
         assert!(native(&asset,&part,quad,&mut b,&c).is_err());
     }
+    #[test]
+    fn exact_common_interior_normalization_uses_equal_raw_sums_not_rounded_unity(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=f64::from(0.1f32);
+        let z=f64::from(0.9f32);
+        assert_ne!(a+z,1.);
+        let first=BTreeMap::from([(1usize,a),(2,z)]);
+        let second=BTreeMap::from([(1usize,z),(2,a)]);
+        let third=BTreeMap::from([(0usize,a),(2,z)]);
+        let mut palette=[first.clone(),second,third,first];
+        assert!(common_interior_partition(&palette,&mut b,&c).is_ok());
+        palette[3].insert(1,f64::from(f32::from_bits(0.1f32.to_bits()+1)));
+        assert!(common_interior_partition(&palette,&mut b,&c).is_err());
+    }
+
     #[test]
     fn protected_joint_checks_do_not_certify_an_invertible_but_substituted_static_rig(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
