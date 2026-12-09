@@ -152,7 +152,7 @@ def phase_capture_functions(namespace, plan, operations, *, allowed_partitions=t
         ("resource",Call("read_bounded_animation_original",V("original"),C(policy["maximumSourceBytes"]))),
         ("bytes",Require(Both(Q("eq",{"op":"bytes.length","bytes":G(V("resource"),"/bytes")},V("sampleBytes")),
             Q("eq",G(V("resource"),"/resourcePin/sha256"),sha),
-            Q("eq",{"op":"bytes.sha256","value":G(V("resource"),"/bytes")},sha)),
+            Q("eq",{"op":"bytes.sha256","bytes":G(V("resource"),"/bytes")},sha)),
             G(V("resource"),"/bytes"),"actual-original-capture-byte-identity")),
         ("window",invoke("phase_decode",bytes=V("bytes"),track=G(descriptor,"/track",C(None)),schedule=C(None),
             alignment=R(mime=G(V("resourceInfo"),"/mime"),startFrame=G(alignment,"/startFrame"),

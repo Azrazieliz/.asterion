@@ -356,7 +356,7 @@ def membership_program_functions(policy, specs):
             Q("eq", G(info, "/size"), G(pin, "/encodedBytes"))), C(True), "exact-controlled-pair-depth-size-before-read")),
         ("membershipRead", Call("read_animation_original", pin)),
     ], Require(Both(Q("eq", G(read, "/resourcePin/sha256"), G(pin, "/sha256")),
-        Q("eq", {"op": "bytes.sha256", "value": G(read, "/bytes")}, G(pin, "/sha256")),
+        Q("eq", {"op": "bytes.sha256", "bytes": G(read, "/bytes")}, G(pin, "/sha256")),
         Q("eq", G(read, "/metadata/size"), G(pin, "/encodedBytes"))), G(read, "/bytes"), "actual-paired-depth-original-byte-pin"))
 
     spec, req, pair = map(V, ("membershipSpec", "membershipRequest", "membershipRecord"))

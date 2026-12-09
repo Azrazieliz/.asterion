@@ -154,7 +154,7 @@ def acquisition_program(namespace,plan,operations):
             generation=G(pin,"/generation",C(None)),selector=G(pin,"/selector",C(None)),binding=G(pin,"/binding",C(None)))),
         ("resource",Call("read_resource",V("readScope"))),
         ("bytes",Require(Both(Q("eq",{"op":"bytes.length","bytes":G(V("resource"),"/bytes")},V("size")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("resource"),"/bytes")},clip_sha)),
+            Q("eq",{"op":"bytes.sha256","bytes":G(V("resource"),"/bytes")},clip_sha)),
             G(V("resource"),"/bytes"),"reopened-exact-original-capture-bytes")),
         ("observation",G(native_invocation(namespace,read_operation,R(bytes=V("bytes"),track=G(descriptor,"/track",C(None)),
             schedule=C(None),loopWitness=R(schema=C("asterion.planar-loop-boundary-observation/1"),

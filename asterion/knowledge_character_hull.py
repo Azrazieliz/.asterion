@@ -95,7 +95,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             "admitted-encoded-mask-size-before-read")),
         ("read",Call("read_resource",V("pin"))),
         ("verified",Require(Both(Q("eq",G(V("read"),"/metadata/size"),V("size")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("pin"),"/sha256"))),
+            Q("eq",{"op":"bytes.sha256","bytes":G(V("read"),"/bytes")},G(V("pin"),"/sha256"))),
             G(V("read"),"/bytes"),"authorized-original-Character-mask-byte-pin")),
     ],Merge(G(pinned,"/view"),R(nativeMaskInput=V("verified")))))}
     depth=G(view,"/nativeDepth",C(None))
@@ -117,7 +117,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             "admitted-encoded-depth-size-before-read")),
         ("read",Call("read_resource",V("pin"))),
         ("verified",Require(Both(Q("eq",G(V("read"),"/metadata/size"),V("size")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("pin"),"/sha256"))),
+            Q("eq",{"op":"bytes.sha256","bytes":G(V("read"),"/bytes")},G(V("pin"),"/sha256"))),
             G(V("read"),"/bytes"),"authorized-original-Character-depth-pin")),
     ],Merge(view,R(nativeDepthInput=V("verified")))))}
     signed_inputs=[

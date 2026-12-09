@@ -163,7 +163,7 @@ def hidden_texture_functions(policy, capture_specs, *, capture_schema="asterion.
                 C(True), "exact-calibrated-original-hidden-patch-resource-before-read")),
             ("textureRead", Call("read_animation_original", pin)),
         ], Require(Both(Q("eq", G(read, "/resourcePin/sha256"), G(pin, "/sha256")),
-            Q("eq", {"op": "bytes.sha256", "value": G(read, "/bytes")}, G(pin, "/sha256")),
+            Q("eq", {"op": "bytes.sha256", "bytes": G(read, "/bytes")}, G(pin, "/sha256")),
             Q("eq", G(read, "/metadata/size"), G(pin, "/encodedBytes"))), G(read, "/bytes"),
             "actual-original-hidden-patch-raster-byte-pin")),
     }

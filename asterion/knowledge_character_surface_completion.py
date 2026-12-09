@@ -95,7 +95,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             ("media",Call("read_animation_original",pinned)),
             ("verifiedDepth",Require(Both(Q("eq",G(V("media"),"/resourcePin/sha256"),expected_sha),
                 Q("eq",G(V("media"),"/metadata/size"),expected),
-                Q("eq",{"op":"bytes.sha256","value":G(V("media"),"/bytes")},expected_sha)),
+                Q("eq",{"op":"bytes.sha256","bytes":G(V("media"),"/bytes")},expected_sha)),
                 G(V("media"),"/bytes"),"authorized-signed-target-occluder-original-bytes")),
         ],Merge(target,R(nativeDepthInput=V("verifiedDepth"))))
     texture_request = Q("eq",G(request,"/transferTexture",C(False)),C(True))

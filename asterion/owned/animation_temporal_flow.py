@@ -142,7 +142,7 @@ def observation_expression(namespace,entry,bounded,expected,source,track):
             "exact-independent-temporal-capture-owner-revision-and-declared-resource")),
         ("temporalCaptureResource",Call("read_bounded_animation_original",V("temporalCaptureAuthority"),C(bounded))),
         ("temporalCaptureBytes",Require(Both(Q("eq",G(pin,"/sha256"),sha),
-            Q("eq",{"op":"bytes.sha256","value":G(resource,"/bytes")},sha),
+            Q("eq",{"op":"bytes.sha256","bytes":G(resource,"/bytes")},sha),
             Q("in",mime,C(["video/quicktime","video/mp4","video/webm","video/x-ivf"]))),
             G(resource,"/bytes"),"actual-reopened-original-video-digest-and-packet-timed-mime")),
         ("temporalCaptureObservation",G(native_invocation(namespace,entry,
