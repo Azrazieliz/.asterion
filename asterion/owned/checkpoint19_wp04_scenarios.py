@@ -1164,8 +1164,13 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             clocks,states,bindings = _d10_timeline(timeline,budget,(6,))
             dynamics["actualContinuousMaterialContact"] = observe_spatial_contact(
                 exact_pointer(actual,contact["geometry"]),clocks,states,bindings,contact["policy"],budget)
-        return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
-                "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics}
+        result = {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
+                  "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics}
+        agreement = (truth or {}).get("wp04DecodedPlaybackAgreement")
+        if agreement is not None:
+            from .wp04_d10_playback_agreement import observe_decoded_playback
+            result["actualDecodedPlaybackAgreement"] = observe_decoded_playback(records, agreement, budget)
+        return result
     if fixture == "D15":
         from .wp04_motion_fit_observation import observe_motion_acquisition
         return observe_motion_acquisition(native_state,(truth or {}).get("wp04MotionAcquisition"),budget)
