@@ -411,6 +411,69 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
             "shape":state.shape,"nativeLatentRetained":true,"byteRange":latent_range}))}))
 }
 
+fn checked_frame_delay(clock:&Value)->Result<crate::owned_mechanics::interval::Range>{
+    use crate::{operative::contracts::Rational,owned_mechanics::interval::rational_clock_key};
+    let n=clock["numerator"].as_i64().ok_or("E_CLOCK: signed exact committed animation frame delay")?;
+    let d=clock["denominator"].as_u64().ok_or("E_CLOCK: actual exact committed animation frame divider")?;
+    let exact=Rational::new(n,d)?;
+    if exact.numerator!=n||exact.denominator!=d||n<=0{return Err("E_CLOCK: positive reduced exact animation frame delay".into());}
+    let duration=rational_clock_key(exact);
+    if !duration.defined||duration.low<=0.{return Err("E_CLOCK: independently enclosed positive native frame delay".into());}
+    Ok(duration)
+}
+
+// Separate boundary check: overlapping predictions can match perfectly
+// while the first published new frame jumps. Compare the original
+// committed two samples and the real new sample, not regenerated history.
+fn observe_committed_join(proposal:&[Value],prior:&[Value],shape:[usize;4],offset:usize,
+    clock:&Value,limits:[f64;2],b:&mut Budget<'_>)->Result<Value>{
+    use crate::owned_mechanics::interval::Range;
+    let [channels,frames,overlap,plane]=shape;
+    if offset<2||overlap<2||overlap>=frames||channels==0||plane==0||
+        proposal.len()!=product(&[channels,frames,plane])?||prior.len()!=product(&[channels,overlap,plane])?
+        ||limits.iter().any(|v|!v.is_finite()||*v<=0.){
+        return Err("E_SCOPE: full calibrated exact native animation join domain".into());
+    }
+    let duration=checked_frame_delay(clock)?;
+    let mut sum=Range::exact(0.);let mut absolute=0f64;
+    for ch in 0..channels{
+        let new=(ch*frames+overlap)*plane;
+        let previous=(ch*overlap+overlap-1)*plane;
+        for i in 0..plane{
+            if i%1024==0{
+                b.charge(u64::try_from((plane-i).min(1024))?.checked_mul(104).ok_or("E_LIMIT: actual committed raster rate comparison")?,0)?;
+            }
+            let old=Range::exact(finite(&prior[previous+i-plane])?);
+            let last=Range::exact(finite(&prior[previous+i])?);
+            let next=Range::exact(finite(&proposal[new+i])?);
+            let change=next.sub(last).sub(last.sub(old)).div(duration);
+            if !change.defined{return Err("E_EVIDENCE: finite independently bounded actual native join interval".into());}
+            absolute=absolute.max(change.low.abs().max(change.high.abs()));
+            sum=sum.add(change.square());
+        }
+    }
+    let mean=sum.div(Range::exact(product(&[channels,plane])? as f64));
+    if !mean.defined||!mean.high.is_finite()||absolute>limits[1]{
+        return Err("E_UNACCEPTED: first new native animation frame exceeds its signed committed rate-change bound".into());
+    }
+    let target=mean.high.max(0.);
+    let mut rms=libm::sqrt(target);
+    if rms!=0.{
+        // Upward, independently enclosed square root of the retained
+        // per-sample sum, without treating a rounded RMS as evidence.
+        let mut proved=false;
+        for _ in 0..8{
+            if Range::exact(rms).square().low>=target{proved=true;break;}
+            rms=f64::from_bits(rms.to_bits()+1);
+        }
+        if !proved{return Err("E_NUMERIC: independently enclosed native join RMS".into());}
+    }
+    if rms>limits[0]{return Err("E_UNACCEPTED: actual committed native animation join rate change exceeds calibrated RMS".into());}
+    Ok(json!({"schema":"asterion.native-committed-raster-join-observation/1","globalFrames":[offset-2,offset-1,offset],
+        "exactFrameDelay":clock,"maximumRateChangeRmsUpper":rms,"maximumAbsoluteRateChangeUpper":absolute,
+        "units":"signed-raster-units-per-second","signedBounds":limits,"usesPreviouslyCommittedRasterSamples":true}))
+}
+
 const RETAINED_RASTER_TAIL:&str="asterion.planar-exact-retained-raster-tail/1";
 
 fn copy_actual_tail(proposal:&[Value],prior:Option<&[Value]>,channels:usize,frames:usize,overlap:usize,plane:usize,
@@ -462,6 +525,16 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         },
         _=>return Err("E_SCOPE: enroll both overlap transition limits and actual adjacent shared frames".into()),
     };
+    let join_limits=match (program.get("maximumCommittedJoinRateChangeRmsPerSecond"),program.get("maximumCommittedJoinRateChangeAbsolutePerSecond")){
+        (None,None)=>None,
+        (Some(rms),Some(maximum)) if overlap>=2=>{
+            let result=[finite(rms)?,finite(maximum)?];
+            if result.iter().any(|v|*v<=0.){return Err("E_RANGE: signed positive actual committed animation join bounds".into());}
+            Some(result)
+        },
+        _=>return Err("E_SCOPE: both calibrated committed animation join bounds are required".into()),
+    };
+    if join_limits.is_some(){checked_frame_delay(&input["frameDelay"])?;}
     if total==0||total>count(&program["maximumFrames"])?||offset>=total||!phase&&offset!=0&&offset<overlap
         ||phase&&!input["correction"].is_null(){
         return Err("E_SCOPE: actual global animation window extent".into());
@@ -484,7 +557,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         if previous["schema"]!=RETAINED_RASTER_TAIL||previous["globalFrameStart"].as_i64()!=Some(origin)
             ||previous["committedAt"].as_u64()!=Some(u64::try_from(offset)?)
             ||previous["phasePreRollFrames"].as_u64()!=Some(u64::try_from(lead)?)
-            ||!phase&&lead!=0{
+            ||previous["frameDelay"]!=input["frameDelay"]||!phase&&lead!=0{
             return Err("E_BINDING: restore exactly the originally committed native raster tail and its signed global frame interval".into());
         }
         Some(previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane)
@@ -530,8 +603,11 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         let transitions=if let Some(limits)=transition_limits{
             observe_overlap_transitions(proposal,prior,channels,frames,overlap,plane,origin,limits,b)?
         }else{Value::Null};
+        let join=if let Some(limits)=join_limits.filter(|_|offset>=2){
+            observe_committed_join(proposal,prior,[channels,frames,overlap,plane],offset,&input["frameDelay"],limits,b)?
+        }else{Value::Null};
         json!({"rms":rms,"maximum":max,"samples":prior.len(),"transitionObservation":transitions,
-            "policy":"compare-against-original-committed-overlap; never-replace-or-blend-earlier-samples"})
+            "committedJoinObservation":join,"policy":"compare-against-original-committed-overlap; never-replace-or-blend-earlier-samples"})
     }else{Value::Null};
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     // Keep editable native samples independently of playable quantized PNG.
@@ -564,7 +640,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         let preroll=usize::try_from(start.saturating_neg().max(0))?;
         if !phase&&preroll!=0{return Err("E_BINDING: only signed cyclic context may precede the actual first frame".into());}
         let mut record=json!({"schema":RETAINED_RASTER_TAIL,"shape":[1,channels,overlap,height,width],"values":null,
-            "globalFrameStart":start,"committedAt":next,"phasePreRollFrames":preroll});
+            "globalFrameStart":start,"committedAt":next,"phasePreRollFrames":preroll,"frameDelay":input["frameDelay"]});
         record["values"]=Value::Array(values);record
     };
     let anchor=if anchor_count==0{Value::Null}else{
@@ -999,6 +1075,22 @@ mod tests{
         let phase=copy_actual_tail(&actual,None,1,4,3,1,3,4,&mut b).unwrap();
         assert_eq!(phase,first);
         assert_eq!(copy_actual_tail(&successive,Some(&phase),1,4,3,1,3,4,&mut b).unwrap(),next);
+    }
+
+    #[test]
+    fn perfectly_matching_history_does_not_authorize_a_discontinuous_first_new_animation_frame(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let prior=[json!(0.125),json!(0.25)];
+        let correct=[json!(0.125),json!(0.25),json!(0.375)];
+        let jump=[json!(0.125),json!(0.25),json!(0.9)];
+        let clock=json!({"numerator":1,"denominator":24});
+        assert_eq!(validate_overlap(&jump,&prior,1,3,2,1,&mut b).unwrap(),(0.,0.));
+        assert!(observe_committed_join(&jump,&prior,[1,3,2,1],12,&clock,[0.00001,0.00001],&mut b).is_err());
+        let observation=observe_committed_join(&correct,&prior,[1,3,2,1],12,&clock,[0.00001,0.00001],&mut b).unwrap();
+        assert_eq!(observation["globalFrames"],json!([10,11,12]));
+        assert_eq!(observation["exactFrameDelay"],clock);
     }
 
     #[test]

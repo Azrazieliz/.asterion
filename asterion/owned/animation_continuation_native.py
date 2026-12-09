@@ -13,8 +13,11 @@ def animation_window_policy(value, extent, factor):
     sizes = ("maximumFrames","overlapFrames","maximumEncodedFrameBytes")
     errors = ("maximumOverlapRms","maximumOverlapAbsolute")
     transitions=("maximumOverlapTransitionRms","maximumOverlapTransitionAbsolute")
+    join=("maximumCommittedJoinRateChangeRmsPerSecond","maximumCommittedJoinRateChangeAbsolutePerSecond")
     required=set(sizes+errors)
-    if (not isinstance(value,dict) or set(value) not in (required,required|set(transitions))
+    optional=set(transitions+join)
+    if (not isinstance(value,dict) or not required<=set(value) or not set(value)<=(required|optional)
+            or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join))
             or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
         raise OwnedFault("invalid_resource_profile","Long planar animation needs actual window, overlap and output limits")
     if (value["maximumFrames"]<extent[0] or value["maximumFrames"]>=2**32-1
@@ -25,6 +28,9 @@ def animation_window_policy(value, extent, factor):
     if transitions[0] in value and (value["overlapFrames"]<2 or
             any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or not 0<=value[k]<=4 for k in transitions)):
         raise OwnedFault("invalid_resource_profile","Actual adjacent shared frames need both calibrated motion consistency bounds")
+    if join[0] in value and (value["overlapFrames"]<2 or
+            any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in join)):
+        raise OwnedFault("invalid_resource_profile","A committed animation join needs two shared frames and both calibrated per-second rate-change bounds")
     return dict(value)
 
 
@@ -551,7 +557,8 @@ def window_program(namespace, plan, entries, functions):
             windowFirstFrame=G(V("parentWindow"),"/firstFrame"),windowFrameCount=G(V("parentWindow"),"/frameCount"),
             priorSampleDigest=G(V("parentWindow"),"/sampleDigest")),C(None))),
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
-            offset=G(state,"/offset"),totalFrames=G(state,"/total"),latent=V("latent"),correction=V("correction"),
+            offset=G(state,"/offset"),totalFrames=G(state,"/total"),frameDelay=G(state,"/delay"),
+            latent=V("latent"),correction=V("correction"),
             deferFrameProjection=progressive)))),
         ("phaseExit",T(Both(C(phased),Q("eq",G(V("retained"),"/nextIndex"),G(state,"/total"))),
             Require(Q("ge",G(V("retained"),"/nativeWindow/frameCount"),C(factor)),

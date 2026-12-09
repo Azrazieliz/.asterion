@@ -4455,3 +4455,10 @@ retained raster too. Versioned tails bind the actual global start,
 committed endpoint and signed phase pre-roll; older frontiers that
 cannot prove those samples are not silently resumed. Future source
 covers rolling ordinary and phase windows.
+
+A separately signed rate-change gate now compares the first newly
+published sample against the last two actual committed samples. Even
+perfect overlapping predictions cannot hide a new-frame jump.
+The exact rational delay is bound across resumed tails and used to
+enclose both per-sample and RMS rate differences. Phase pre-roll is
+not silently counted as already published history.

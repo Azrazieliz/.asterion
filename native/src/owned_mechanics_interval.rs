@@ -35,7 +35,7 @@ fn integer_enclosure(value:i128)->Range{
         std::cmp::Ordering::Less=>Range::interval(shown,up(shown)),
     }
 }
-pub(super) fn rational_clock_key(clock:crate::operative::contracts::Rational)->Range{
+pub(crate) fn rational_clock_key(clock:crate::operative::contracts::Rational)->Range{
     let numerator=integer_enclosure(i128::from(clock.numerator));
     let denominator=integer_enclosure(i128::from(clock.denominator));
     if clock.numerator==0||clock.denominator==1{return numerator;}
