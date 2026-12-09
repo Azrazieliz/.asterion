@@ -22413,10 +22413,19 @@
     "deferred_integration": [
       "WP09 combined acceptance fixtures and gates",
       "Runtime, creative and Samsung qualification"
-    ]
+    ],
+    "latest_assigned_source_checkpoint": "051d408b7d7b3ac1b68ffa4712e7489fec2dd99d",
+    "latest_remaining_source": [
+      "K01: independently observed retained hierarchical articulation and mounted equipment sweeps now have a general directed local TRS path in the admitted finite source domain. Independent full-body/equipment acquisition, multiple inferred regions, uncertain/noncoincident semantic correspondence, pose-dependent material and broader reusable representation binding still require source closure.",
+      "E03: general protected articulated retessellation, nonlinear constitutive geometry and independently reopened material/geometry equivalence beyond existing admitted paths remain source-open.",
+      "K06/E04: state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, required moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain source-open.",
+      "E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open. Exact observed layered reuse is not proof of unseen content.",
+      "ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work."
+    ],
+    "deferred_integration_scope": "WP09 exclusively owned by parallel conversation; await independently justified WP04 source closure."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "0a1e59761c5e902e602ef3b009158bafed1537fd",
+    "preservedSourceCheckpoint": "051d408b7d7b3ac1b68ffa4712e7489fec2dd99d",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -22735,12 +22744,102 @@
         "sha": "0a1e59761c5e902e602ef3b009158bafed1537fd",
         "scope": "Liquid journal independently requires actual enrolled subarea-energy observations and rejects a substituted flat-cell energy receipt.",
         "entry": "native/src/owned_mechanics_fluid_stage.rs"
+      },
+      {
+        "sha": "68ae4ed9ad020645f9cca288d217226333ba40a5",
+        "scope": "E04 nine-commit batch since ebf543703b278c3939c66333cc975267a9240da1: actual ordered multilayer raster composition, exact unchanged rays, alpha-bearing source-material isolation and independent conventional readback fixtures.",
+        "entry": "asterion/owned/artwork_motion_native.py"
+      },
+      {
+        "sha": "29c7f829a913cacadd12fd94061ca4497d499910",
+        "scope": "Reusable directed retained joint hierarchy using actual local shortest-arc rotation, positive scale, translation and inverse-bind composition; separately replay both endpoints.",
+        "entry": "native/src/owned_skin_cap_direct.rs"
+      },
+      {
+        "sha": "b1ad5499909f5bfef953308f31c401a6885cb661",
+        "scope": "Native retained skin path integration.",
+        "entry": "native/src/owned_skin.rs"
+      },
+      {
+        "sha": "0a862bd5dbea998fea6b3a51bc1c428146833546",
+        "scope": "K01 actual articulated local TRS sweep observes signed timed samples and checks directed full shell over admitted subdivisions.",
+        "entry": "native/src/owned_character_attached_rig_sweep.rs"
+      },
+      {
+        "sha": "765ef505ce5003ce05a650286f88e94290a5ca75",
+        "scope": "Combined body independently binds actual changing joint axes, mixed influence rows, rational rest enclosures, measured timed vertices and each seam side.",
+        "entry": "native/src/owned_character_attached_rig.rs"
+      },
+      {
+        "sha": "cb6ef65501cac53409a148aa40fcd4c6cabacd21",
+        "scope": "Structural fixed similarity-chain proof for independently admitted rigid equipment mounting.",
+        "entry": "native/src/owned_skin_cap_direct.rs"
+      },
+      {
+        "sha": "3c616472ca0e2920c72ed733efd8549cc1a024b9",
+        "scope": "Independently enrolled carried equipment uses the same actual articulated path and mount law, with complete body/equipment shell observation.",
+        "entry": "native/src/owned_character_carried_equipment.rs"
+      },
+      {
+        "sha": "d5a30af109833cc7e1fef33102c39bfc51fa9b89",
+        "scope": "Rigid mount Gram tolerance remains invariant under changing rotation axes.",
+        "entry": "native/src/owned_character_carried_equipment.rs"
+      },
+      {
+        "sha": "80a251035d0d5e8a269607d928b7b509eda90a6b",
+        "scope": "Future independent changing-axis mixed skin and conflict readback fixture authored.",
+        "entry": "native/src/owned_character_attached_rig.rs"
+      },
+      {
+        "sha": "2805c9651f0ad2b47ca5be94432d73b6a19d135c",
+        "scope": "Use separate signed continuous sweep pair budget.",
+        "entry": "native/src/owned_character_attached_rig.rs"
+      },
+      {
+        "sha": "663475cd97dcb2ce6a998723e4864d0fd36e9d4f",
+        "scope": "Future independent timed moving-joint mounted equipment readback and adverse disagreement fixture authored.",
+        "entry": "native/src/owned_character_carried_equipment.rs"
+      },
+      {
+        "sha": "ee17d9f6516a862698098d4bf57a6de5e3030f81",
+        "scope": "D08 visible and occluded study verification reopens actual signed original independently of staged before art; scoped anatomical side and orientation participate in the trigger and native target checks.",
+        "entry": "asterion/knowledge_character_studies.py"
+      },
+      {
+        "sha": "a358d1a0807bbb3a5b4defd91f1dbe4005e10e32",
+        "scope": "Future adverse regression rejects identical forged artwork in both staged snapshots and mirrored native visible anchor.",
+        "entry": "tests/test_character_native_studies.py"
+      },
+      {
+        "sha": "0b7a9b3849b0bdfd6b8c5dd8ceeb2418d191e274",
+        "scope": "E04 exact unchanged frame shortcut now checks actual ambiguous-depth rays once where necessary, instead of skipping geometry authority; static and conflicting cases authored.",
+        "entry": "native/src/owned_artwork_raster.rs"
+      },
+      {
+        "sha": "86f2be1ee7eb2de6c67226969069fc91fcc570b6",
+        "scope": "Use actual unittest assertion API in future D08 fixture.",
+        "entry": "tests/test_character_native_studies.py"
+      },
+      {
+        "sha": "051d408b7d7b3ac1b68ffa4712e7489fec2dd99d",
+        "scope": "Preserve enrolled anatomical side vocabularies instead of introducing additional fixed side categories.",
+        "entry": "asterion/knowledge_character_studies.py"
       }
     ],
     "openDefects": [
       "ASRC-008",
       "ASRC-012",
       "ASRC-013"
-    ]
+    ],
+    "currentRemaining": [
+      "K01: independently observed retained hierarchical articulation and mounted equipment sweeps now have a general directed local TRS path in the admitted finite source domain. Independent full-body/equipment acquisition, multiple inferred regions, uncertain/noncoincident semantic correspondence, pose-dependent material and broader reusable representation binding still require source closure.",
+      "E03: general protected articulated retessellation, nonlinear constitutive geometry and independently reopened material/geometry equivalence beyond existing admitted paths remain source-open.",
+      "K06/E04: state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, required moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain source-open.",
+      "E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open. Exact observed layered reuse is not proof of unseen content.",
+      "ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work."
+    ],
+    "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
+    "latestBatchBase": "68ae4ed9ad020645f9cca288d217226333ba40a5",
+    "latestBatchSourceCommits": 15
   }
 }
