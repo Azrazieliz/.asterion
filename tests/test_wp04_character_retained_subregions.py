@@ -153,17 +153,23 @@ def test_editable_character_read_reopens_same_record_for_native_choice_and_adjus
     assert "nativeExactBodyChanged" in export_contract["outputs"]
     assert "not-substituted-by-editable-frozen-body" in list(nodes(spatial))
     from asterion.knowledge_character_edit_publication import (
-        ADJUSTED_ATTACHMENT_DOMAIN,ADJUSTED_GEOMETRY_DOMAIN,ADJUSTMENT_DOMAIN,READ,RECONCILE,SLOT_POINTER,SPATIAL_SCHEMA,STAGE,
+        ADJUSTED_ATTACHMENT_DOMAIN,ADJUSTED_GEOMETRY_DOMAIN,ADJUSTMENT_DOMAIN,PORTABLE_EXPORT,READ,RECONCILE,SLOT_POINTER,SPATIAL_SCHEMA,STAGE,
     )
     stage,_=operations.operations[STAGE]
     reconcile,_=operations.operations[RECONCILE]
     reopen,reopen_contract=operations.operations[READ]
-    for executable in (stage,reconcile,reopen):
+    current_export,current_export_contract=operations.operations[PORTABLE_EXPORT]
+    for executable in (stage,reconcile,reopen,current_export):
         _validate_program(executable,set())
     assert operations.data["mandatoryReconciliation"]==[RECONCILE]
     slot=operations.data["retainedInferredReconstructionAdjustment"]["record"]
     assert operations.objects[slot]["evidence"]==("original-attached-result",)
     assert reopen_contract==contract
+    current_terms=list(nodes(current_export))
+    assert current_terms.count(SLOT_POINTER)==1 and EDITABLE_BODY_POINTER not in current_terms
+    assert "asterion.character-export-adjusted-reconstruction/1" in current_terms
+    assert "/request/candidateDigest" in current_terms
+    assert "nativeExactBodyChanged" in current_export_contract["outputs"]
     assert "owner-adjustment-request" in list(nodes(stage))
     assert "no-caller-body-buffer-or-side-effect-in-inferred-edit" in list(nodes(reconcile))
     assert "geometry.complete-character-surface" in list(nodes(reconcile))

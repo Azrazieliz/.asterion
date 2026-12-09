@@ -447,6 +447,70 @@ mod future_portable_view_fixtures{
     }
 
     #[test]
+    fn owner_adjusted_native_rational_shape_and_high_order_face_color_reopen_under_sealed_view()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let mut source=candidate();
+        let component=&mut source["asset"]["components"][0];
+        let points=[[0.,0.,1.],[1.,0.,1.],[1.,1.,1.],[0.,1.,1.],[0.5,0.5,1.]];
+        component["vertices"]=json!(points);
+        component["triangles"]=json!([[0,1,4],[1,2,4],[2,3,4],[3,0,4]]);
+        component["faceLabels"]=json!(["editable","editable","editable","editable"]);
+        component["faceMaterials"]=json!([1,1,1,1]);
+        component["normals"]=json!(vec![[0.,0.,1.];5]);
+        let exact=points.iter().map(|p|RationalVertex::from_binary64(*p,&mut b,&c)?.wire(&mut b,&c))
+            .collect::<Result<Vec<_>>>()?;
+        component["sourceAuthority"]=json!({"rationalRefinement":{"schema":"asterion.character-exact-rational-chart-refinement/1",
+            "exactVertices":exact,"completeDirectedShellProof":true,"maximumPortableProjectionErrorMetres":0.}});
+        source["asset"]["surfaceConstruction"]=json!({"components":[{"protectedVertices":[0,1,2,3]}]});
+        source["inferredEditRegions"]=json!([{"component":"native-body","faceLabels":["editable"]}]);
+        source["editGrant"]=json!({"maximumEditDisplacementMetres":0.25,"maximumEditPairChecks":32768});
+        source["faceEvidence"][0]["faces"]=json!((0..4).map(|i|json!({"face":i,"anatomyAuthority":"inferred-supported-anatomy",
+            "diffuseAuthority":"independently-observed-original-hidden-chart","unknownSurfaceColorIsNotAClaim":false})).collect::<Vec<_>>());
+        let digest=super::super::super::super::body_rig::digest;
+        let original=digest("K01-retained-editable-reconstructed-body/v1",&source,&mut b,&c)?;
+        let edited=super::super::edit(&json!({"schema":"asterion.character-edit-inferred-reconstruction/1",
+            "candidate":source,"component":"native-body","region":"editable","displacementMetres":[0.,0.,0.125],
+            "fadeDistanceMetres":0.25}),&json!({"candidateDigest":original}),&mut b,&c)?;
+        let revised=&edited["asset"]["components"][0]["sourceAuthority"]["rationalRefinement"]["exactVertices"];
+        assert_eq!(edited["changedNativeVertices"],1);
+        assert_eq!(edited["independentGeometryChecks"]["directedRationalCoordinateBoundsUsed"],true);
+        assert_eq!(&revised.as_array().unwrap()[..4],&exact[..4]);
+        assert_ne!(revised[4],exact[4]);
+        assert_eq!(RationalVertex::read(&revised[4],&mut b,&c)?.presentation(&mut b,&c)?.0,[0.5,0.5,1.125]);
+        let signed_body=json!({"adjustment":edited,"original":{"candidateDigest":original,
+            "editableDigest":source["editableDigest"],"bindingGeometryDigest":source["bindingGeometryDigest"],
+            "attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"],"faceEvidence":source["faceEvidence"]},
+            "originalRigUnchanged":true,"editedShapeIsNotNewObservation":true});
+        let pin=digest("K01-retained-inferred-character-adjustment/v1",&signed_body,&mut b,&c)?;
+        let request=json!({"schema":"asterion.character-export-adjusted-reconstruction/1","publishedAdjustment":{
+            "schema":"asterion.character-retained-inferred-adjustment/1","state":"retained-owner-adjusted-inferred-body",
+            "digest":pin,"body":signed_body}});
+        let mut policy=json!({"originalCandidateDigest":original,"adjustmentDigest":pin,"view":{
+            "schema":"asterion.character-conventional-diffuse-view-policy/1","maximumSubdivisions":16,
+            "maximumVertices":1024,"maximumTriangles":1024,"maximumEncodedBytes":1<<20,"maximumReopenedIntersectionPairs":32768,
+            "maximumLinearChannelError":0.1,"maximumCoordinateErrorMetres":1e-6}});
+        let view=export(&request,&policy,&mut b,&c)?;
+        assert_eq!(view["state"],"conventional-diffuse-view-independently-reopened");
+        assert_eq!(view["source"]["adjustmentDigest"],pin);
+        assert_eq!(view["source"]["originalObservationsReverified"],false);
+        assert_eq!(view["verification"]["originalSourceFaceCoverage"].as_array().unwrap().len(),4);
+        assert!(view["verification"]["subdivisionsPerOriginalEdge"].as_u64().unwrap()>1);
+        let wire=owned_codec::decode(&const_glb_codec(),&view["artifact"],&mut b,&c)?;
+        assert!(wire["parts"][0]["vertices"].as_array().unwrap().iter().any(|p|*p==json!([0.5,0.5,1.125])));
+        let stale=&mut request.clone();
+        stale["publishedAdjustment"]["body"]["adjustment"]["asset"]["components"][0]["sourceAuthority"]["rationalRefinement"]
+            ["exactVertices"][4]=exact[4].clone();
+        assert!(export(stale,&policy,&mut b,&c).is_err());
+        // Even a correctly re-sealed candidate cannot pass if its exact
+        // retained coordinates describe a different shape than what was encoded.
+        let forged=digest("K01-retained-inferred-character-adjustment/v1",&stale["publishedAdjustment"]["body"],&mut b,&c)?;
+        stale["publishedAdjustment"]["digest"]=json!(forged);
+        policy["adjustmentDigest"]=json!(forged);
+        assert!(export(stale,&policy,&mut b,&c).err().unwrap().to_string().contains("rational formal coordinates"));
+        Ok(())
+    }
+
+    #[test]
     fn actual_glb_reopens_nonuniform_color_whole_chart_bound_and_distinct_unknown_appearance()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
         let source=candidate();
