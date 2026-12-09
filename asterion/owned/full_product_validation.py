@@ -15,7 +15,7 @@ import os
 import stat
 
 from .contracts import OwnedFault, digest
-from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
+from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved, validate_observation_binding
 from .conventional_observation import observe_outputs
 from .visual_observation import observe_visual_edits, observe_visual_images, observe_visual_sets
 from .radiometric_observation import observe_radiometry
@@ -62,6 +62,38 @@ def replay_content(result, decoded, visual=None):
         "outputs": {identity: {"mediaType": artifact.media_type, "namespace": artifact.namespace, "revision": artifact.revision,
             "sha256": artifact.sha256, "size": artifact.size} for identity, artifact in result.outputs.items()},
         "conventional": decoded.records, "independentVisual": visual or {}}
+
+
+def require_observation_binding(observation, frozen, binding):
+    reason = validate_observation_binding(observation, frozen, binding)
+    if reason is not None:
+        fail("invalid_verifier", "Independent observation differs from its frozen allocation", reason=reason)
+
+
+def validate_recovered_trial(row, frozen, experiments):
+    """Reject incomplete or substituted resume records before reusing evidence."""
+    if not isinstance(row, dict) or row.get("task") != frozen["identity"]:
+        fail("stale_receipt", "Resume row changed its frozen trial identity")
+    if any(row.get(key) != frozen[key] for key in ("gate", "profile", "stratum", "evidence", "independent_group")):
+        fail("stale_receipt", "Resume row changed the independent trial scope")
+    instruments = frozen["instruments"]
+    for field, allocated in (("observations", instruments), ("actualOutputs", experiments), ("executionEvidence", experiments)):
+        if not isinstance(row.get(field), dict) or not set(row[field]) <= set(allocated):
+            fail("stale_receipt", "Resume row contains unallocated or malformed evidence", field=field)
+    if type(row.get("complete")) is not bool or type(row.get("finalFailure")) is not bool:
+        fail("stale_receipt", "Resume state is not an exact terminal or nonterminal state")
+    if not set(row["actualOutputs"]) <= set(row["executionEvidence"]):
+        fail("stale_receipt", "Decoded output has no retained execution evidence")
+    if row["observations"] and set(row["actualOutputs"]) != set(experiments):
+        fail("unavailable_observation", "Independent results precede complete conventional observation")
+    for observable, observation in row["observations"].items():
+        require_observation_binding(observation, frozen, instruments[observable])
+    if row["complete"]:
+        if row["finalFailure"] or row.get("failure") is not None or any(
+                set(row[field]) != set(allocated) for field, allocated in
+                (("observations", instruments), ("actualOutputs", experiments), ("executionEvidence", experiments))):
+            fail("unavailable_observation", "Completed trial lacks its full retained independent evidence")
+    return row["complete"]
 
 
 class FullProductValidation:
@@ -171,7 +203,8 @@ class FullProductValidation:
                     save_evaluation_record(self.journal, state, budget)
                 if row.get("taskDigest") != full_digest:
                     fail("stale_receipt", "A resumed task cannot change truth, instructions or exact source bindings")
-                if row.get("complete") or row.get("finalFailure"):
+                completed = validate_recovered_trial(row, frozen, experiments)
+                if row["finalFailure"]:
                     continue
                 try:
                     with ExitStack() as lifetime:
@@ -235,27 +268,28 @@ class FullProductValidation:
                             retained.claim(visual)
                             fingerprint = observed_fingerprint(replay_content(result, decoded, visual), budget)
                             previous = row["actualOutputs"].get(side)
-                            if previous is not None and previous != fingerprint:
+                            if (completed or side in row["actualOutputs"]) and previous != fingerprint:
                                 fail("replay_changed", "Independent decoding of retained trial evidence changed")
                             row["actualOutputs"][side] = fingerprint
                             outputs[side] = ObservedProduct(result.profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
-                            retained.claim(state)
-                            save_evaluation_record(self.journal, state, budget)
+                            if not completed:
+                                retained.claim(state)
+                                save_evaluation_record(self.journal, state, budget)
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
                                 continue
                             instrument = self.instruments[binding["identity"]]
                             observation = instrument.measure(task, outputs.get("baseline"), outputs["candidate"], budget)
-                            if observation.get("kind") != binding["kind"]:
-                                fail("invalid_verifier", "Independent instrument returned a different exact/empirical observation kind")
-                            if binding["kind"] == "empirical" and observation.get("stratum") != frozen["stratum"]:
-                                fail("invalid_verifier", "Independent empirical result changed its preregistered stratum")
+                            require_observation_binding(observation, frozen, binding)
                             row["observations"][observable] = observation
                             retained.claim(state)
                             save_evaluation_record(self.journal, state, budget)
                         row["complete"] = True
                         row.pop("failure", None)
                 except Exception as error:
+                    if completed:
+                        # Never silently downgrade or reexecute accepted mutating work.
+                        raise
                     code = getattr(error, "code", "unclassified_execution_failure")
                     row["failure"] = {"code": code, "message": str(error)}
                     row["finalFailure"] = code not in {"cancelled", "E_CANCELLED", "resource_exhausted", "E_RESOURCE_EXHAUSTED", "resumable_pause", "review_pending"}
