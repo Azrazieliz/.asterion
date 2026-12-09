@@ -9,6 +9,7 @@ const TRANSPORT:&str="reopen-actual-support-material-point";
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,reference_axis:Option<usize>}
 impl Chart{
+    pub fn direction(self)->[f64;3]{self.direction.unwrap_or_else(||std::array::from_fn(|i|if i==self.axis{self.sign}else{0.}))}
     fn tangent(self)->[usize;2]{[(self.axis+1)%3,(self.axis+2)%3]}
     fn scale(self,row:usize)->f64{if row==0{1.}else{self.sign}}
 }
@@ -41,6 +42,101 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
 pub(super) fn uses(source:&Value)->bool{
     matches!(source["frame"]["schema"].as_str(),Some(SCHEMA|OBLIQUE_SCHEMA))
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(super) enum Transition{Approach,Entry,Release}
+pub(super) fn transition(program:&Value,inputs:&Value,id:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Transition>>{
+    let policy=&program["continuous"]["forceBalance"];
+    if policy["requireFiniteLoadSupportWindows"]!=true||policy["allowSignedFixedNormalContactTransitions"]!=true{return Ok(None);}
+    let clocks=program["collision"]["contactLawWindows"].as_array().ok_or("E_SCOPE: signed contact transition clock roster")?;
+    let mut authored=None;
+    for row in clocks{
+        b.charge(16,c)?;
+        if row["constraint"]==id&&authored.replace(row).is_some(){
+            return Err("E_BINDING: duplicate actual contact transition clock".into());
+        }
+    }
+    let Some(authored)=authored else{return Ok(None);};
+    let clock=&inputs["clock"];
+    let parse=super::cycle::rational;
+    let [start,end,seat_start,seat_finish]=[parse(&clock["start"])?,parse(&clock["end"])?,parse(&authored["startClock"])?,parse(&authored["endClock"])?];
+    let phase=if end==seat_start{Some(Transition::Approach)}
+        else if start==seat_start{Some(Transition::Entry)}
+        else if start==seat_finish{Some(Transition::Release)}else{None};
+    if phase.is_some(){
+        super::cycle::validate_step_clock(inputs)?;
+        let [a,z]=[start,end].map(interval::rational_clock_key);
+        let dt=real(&inputs["dt"])?;
+        if !a.defined||!z.defined||a.low!=a.high||z.low!=z.high||a.low+dt!=z.low||
+            crate::native_geometry::exact_affine_enclosure(&[-1.,1.],&[a.low,z.low],0.,b,c)?!=[dt,dt]{
+            return Err("E_CLOCK: seating transition needs original exact source phase endpoints and duration".into());
+        }
+    }
+    Ok(phase)
+}
+
+/// Only the already enrolled zero-restitution impulse may start a seated
+/// finite ring. Existing impact verification reopens the exact current
+/// authored anchor and the true approach/momentum/work.
+pub(super) fn admits_seating_impulse(program:&Value,inputs:&Value,timed:&BTreeMap<&str,bool>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(law)=super::optional(inputs,"initialContactImpact")else{return Ok(false);};
+    if program["continuous"]["forceBalance"]["allowSignedFixedNormalContactTransitions"]!=true{return Ok(false);}
+    let requests=match law["schema"].as_str(){
+        Some("asterion.native-initial-coulomb-contact-impact/1")=>std::slice::from_ref(law),
+        Some("asterion.native-initial-coulomb-impact-manifold/1")=>law["contacts"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+        _=>return Ok(false),
+    };
+    if requests.is_empty(){return Ok(false);}
+    let rows=inputs["constraints"].as_array().ok_or("E_BINDING: signed seating actual contact roster")?;
+    for request in requests{
+        b.charge(16,c)?;
+        let id=request["constraint"].as_str().ok_or("E_BINDING: signed seating impulse constraint")?;
+        let mut source=None;
+        for row in rows{
+            b.charge(8,c)?;
+            if row["id"]==id&&source.replace(row).is_some(){return Ok(false);}
+        }
+        if real(&request["restitution"])?!=0.||timed.get(id)!=Some(&true)||!source.is_some_and(|row|uses(&row["friction"]))||
+            transition(program,inputs,id,b,c)?!=Some(Transition::Entry){
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Rebind every required detached boundary to the freshly verified
+/// original collision receipt. A phase that missed a signed event and
+/// happened to remain disjoint is not a successful seating transition.
+pub(super) fn detached_endpoints(program:&Value,inputs:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<Vec<Value>>>{
+    let mut actual=Vec::new();
+    if program["continuous"]["forceBalance"]["allowSignedFixedNormalContactTransitions"]!=true{return Ok(Some(actual));}
+    let pairs=geometry["pairs"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    for row in inputs["constraints"].as_array().into_iter().flatten(){
+        b.charge(8,c)?;
+        if !uses(&row["friction"]){continue;}
+        let key=row["id"].as_str().ok_or("E_BINDING: signed transition source identity")?;
+        let begins=match transition(program,inputs,key,b,c)?{
+            Some(Transition::Approach)=>false,Some(Transition::Release)=>true,_=>continue,
+        };
+        if geometry["state"]!="proved"||geometry["coverageComplete"]!=true{return Ok(None);}
+        let mut found=None;
+        for pair in pairs{
+            b.charge(8,c)?;
+            for cell in pair["intervals"].as_array().into_iter().flatten(){
+                b.charge(8,c)?;
+                let witness=&cell["exactSignedFixedNormalSeatingEndpoint"];
+                if witness["constraint"]==key&&witness["atInitialBoundary"]==begins{
+                    if found.replace(witness).is_some(){return Err("E_INVARIANT: multiple finite endpoint witnesses for one signed transition".into());}
+                }
+            }
+        }
+        let Some(witness)=found else{return Ok(None);};
+        b.reserve(128)?;
+        actual.push(super::copy(witness,b,c)?);
+    }
+    Ok(Some(actual))
+}
+
 fn components(value:&Value)->Result<&[Value]>{
     Ok(value.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual moving-face source expression")?)
 }
@@ -89,6 +185,35 @@ pub(super) struct FixedNormalGap<'a>{
 }
 impl FixedNormalGap<'_>{
     pub fn held(&self)->Result<u64>{bytes(self.terms.capacity(),std::mem::size_of::<(&Value,f64)>())}
+    /// Exact affine normal-coordinate endpoints and independently
+    /// differentiated clock slopes of the *original* reduced gap. The
+    /// positive normalization can be omitted when proving gap signs.
+    pub fn affine_endpoint(&self,coordinates:&[f64],velocity:&[f64],time:f64,b:&mut Budget,c:&AtomicBool)
+        ->Result<Option<[Range;2]>>{
+        use crate::native_geometry::exact_affine_enclosure;
+        b.with_live_scope(|b|{
+            let n=self.terms.len();
+            b.reserve(bytes(n,24)?)?;
+            let (mut coefficients,mut values,mut slopes)=(Vec::new(),Vec::new(),Vec::new());
+            coefficients.try_reserve_exact(n)?;values.try_reserve_exact(n)?;slopes.try_reserve_exact(n)?;
+            for &(term,k) in &self.terms{
+                b.charge(12,c)?;
+                let (value,rate)=match term["op"].as_str(){
+                    Some("coordinate")=>{
+                        let i=size(&term["index"])?;
+                        (*coordinates.get(i).ok_or("E_BINDING: original seating focal coordinate")?,
+                            *velocity.get(i).ok_or("E_BINDING: original seating focal velocity")?)
+                    },
+                    Some("time")=>(time,1.),
+                    _=>return Ok(None),
+                };
+                coefficients.push(k);values.push(value);slopes.push(rate);
+            }
+            let [lo,hi]=exact_affine_enclosure(&coefficients,&values,self.base,b,c)?;
+            let [dl,dh]=exact_affine_enclosure(&coefficients,&slopes,0.,b,c)?;
+            Ok(Some([Range::interval(lo,hi),Range::interval(dl,dh)]))
+        })
+    }
     pub fn evaluate(&self,state:expression::State<'_>,rate_scale:f64,with_gradient:bool,
         program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Vec<(usize,f64)>)>{
         let result=b.with_live_scope(|b|{
@@ -575,6 +700,82 @@ mod future_sustained_friction{
         let mut wrong=inputs;
         wrong["constraints"][0]["friction"]["frame"]["worldNormalDirection"]=json!([4.,0.,3.125]);
         assert!(!matches!(certify(&wrong,&mut b),Ok(v) if v["state"]=="proved"));
+        Ok(())
+    }
+
+    #[test]
+    fn signed_approach_inelastic_seat_continuation_and_smooth_release_are_one_physical_workflow()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<29,1<<32);
+        let (mut program,mut input)=scene(false,false);
+        program["continuous"]["forceBalance"]["allowSignedFixedNormalContactTransitions"]=json!(true);
+        let clock=|n,d|json!({"numerator":n,"denominator":d});
+        let set_step=|input:&mut Value,t:f64,dt:f64,start:Value,end:Value|{
+            input["time"]=json!(t);input["dt"]=json!(dt);input["clock"]=json!({"start":start,"end":end,"units":"s"});
+        };
+        let records=program["collision"]["contactLawWindows"].as_array_mut().unwrap();
+        for row in records{
+            row["startClock"]=clock(1,4);row["endClock"]=clock(1,2);
+        }
+        input["trajectory"]["interpolation"]=json!("cubic-hermite");
+        // At t=1/4 both focal vertices hit the exact signed finite
+        // seed anchors of independently deforming supports. Neither
+        // outside phase inherits the source's positive-duration forces.
+        input["state"]=json!({"coordinates":[0.4140625,0.125,4.6484375,0.125],"velocity":[0.5,-0.5,-0.5,-0.5]});
+        input["forces"]=json!([0.,0.,0.,0.]);
+        let flight=super::super::execute(&program,&input,&mut budget,&cancel)?;
+        assert_eq!(flight["converged"],true);
+        assert_eq!(flight["state"]["coordinates"],json!([0.5390625,0.,4.5234375,0.]));
+        let approach=&flight["integration"]["signedFixedNormalSeatTransition"];
+        assert_eq!(approach["independentlyBound"],true);
+        assert_eq!(approach["detachedFiniteBoundaries"].as_array().unwrap().len(),2);
+        assert_eq!(approach["oneSeatingImpulseAtAuthorizedStart"],false);
+        input["state"]=flight["state"].clone();
+        set_step(&mut input,0.25,0.125,clock(1,4),clock(3,8));
+        input["contactImpactBoundary"]=clock(1,4);
+        input["initialContactImpact"]=json!({"schema":"asterion.native-initial-coulomb-impact-manifold/1",
+            "contacts":[{"constraint":"left","restitution":0.},{"constraint":"right","restitution":0.}],
+            "maximumMomentumResidualNewtonSeconds":1e-7,"maximumNormalSpeedResidualMetresPerSecond":1e-7});
+        input["forces"]=json!([1.,-2.,-1.5,-3.]);
+        let first=super::super::execute(&program,&input,&mut budget,&cancel)?;
+        assert_eq!(first["converged"],true);
+        assert_eq!(first["integration"]["signedFixedNormalSeatTransition"]["oneSeatingImpulseAtAuthorizedStart"],true);
+        let impact=&first["integration"]["initialContactImpact"];
+        assert_eq!(impact["originalVelocity"],flight["state"]["velocity"]);
+        assert_eq!(impact["actualPostImpactVelocity"][1],json!(0.));
+        assert_eq!(impact["actualPostImpactVelocity"][3],json!(0.));
+        assert_eq!(first["continuousVerification"]["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],true);
+        program["operation"]=json!("constrained-step-stage");
+        let staged=super::super::execute(&program,&input,&mut budget,&cancel)?;
+        assert_eq!(staged["state"],"completed");
+        assert_eq!(staged["solution"]["integration"]["initialContactImpact"],*impact);
+        assert_eq!(staged["solution"]["state"],first["state"]);
+
+        program["operation"]=json!("constrained-step");
+        input["state"]=first["state"].clone();
+        set_step(&mut input,0.375,0.125,clock(3,8),clock(1,2));
+        assert!(super::super::execute(&program,&input,&mut budget,&cancel).is_err());
+        input["initialContactImpact"]=Value::Null;input["contactImpactBoundary"]=Value::Null;
+        let continued=super::super::execute(&program,&input,&mut budget,&cancel)?;
+        assert_eq!(continued["converged"],true);
+        assert!(continued["integration"]["initialContactImpact"].is_null());
+
+        input["state"]=continued["state"].clone();
+        set_step(&mut input,0.5,0.25,clock(1,2),clock(3,4));
+        input["forces"]=json!([0.,2.,0.,3.]);
+        let released=super::super::execute(&program,&input,&mut budget,&cancel)?;
+        assert_eq!(released["converged"],true);
+        assert_eq!(released["state"]["coordinates"][1],json!(0.0625));
+        assert_eq!(released["state"]["coordinates"][3],json!(0.09375));
+        assert!(released["integration"]["initialContactImpact"].is_null());
+        let departure=&released["integration"]["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"];
+        assert_eq!(departure.as_array().unwrap().len(),2);
+        for endpoint in departure.as_array().unwrap(){
+            assert_eq!(endpoint["atInitialBoundary"],true);
+            assert_eq!(endpoint["originalNormalGapBernsteinBounds"][0],json!([0.,0.]));
+            assert_ne!(endpoint["actualEndpointMaterialWeights"],json!([[0.5,0.5],[0.25,0.25],[0.25,0.25]]));
+        }
+        input["forces"]=json!([0.,-2.,0.,-3.]);
+        assert!(!matches!(super::super::execute(&program,&input,&mut budget,&cancel),Ok(v) if v["converged"]==true));
         Ok(())
     }
 

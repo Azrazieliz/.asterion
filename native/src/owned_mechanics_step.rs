@@ -8,7 +8,8 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 use super::deformable_surface::terminal_friction;
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool,
-    material_normal_gap:Option<super::cartesian_face_slide::FixedNormalGap<'a>>}
+    material_normal_gap:Option<super::cartesian_face_slide::FixedNormalGap<'a>>,
+    finite_transition:Option<super::cartesian_face_slide::Transition>}
 impl Constraint<'_>{
     fn actual_gap(&self,state:expression::State<'_>,velocity_scale:f64,gradient:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
         ->Result<(f64,Vec<(usize,f64)>)>{
@@ -317,9 +318,15 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
     let timed=timed_projection::roster(program,inputs,b,c)?;
-    if timed.is_some()&&(event_terminal.is_some()||inputs["signedBallisticFlight"]==true||
-        super::optional(inputs,"initialContactImpact").is_some()){
-        return Err("E_SCOPE: use separate admitted flight/impact steps before a sustained finite-contact projection".into());
+    let mut seating_impulse=false;
+    if let Some(rows)=timed.as_ref(){
+        if super::optional(inputs,"initialContactImpact").is_some(){
+            seating_impulse=super::cartesian_face_slide::admits_seating_impulse(program,inputs,rows,b,c)?;
+            if !seating_impulse{return Err("E_SCOPE: only independently enrolled inelastic seating at this exact signed start may enter finite projection".into());}
+        }
+        if event_terminal.is_some()||inputs["signedBallisticFlight"]==true{
+            return Err("E_SCOPE: arbitrary ballistic event overrides cannot enter sustained finite-contact projection".into());
+        }
     }
     let previous=vector(&inputs["state"]["coordinates"],n,b)?;let original_velocity=vector(&inputs["state"]["velocity"],n,b)?;
     let viscous=super::viscous::Viscous::read(inputs,program,n,b,c)?;
@@ -356,9 +363,14 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         let scale=real(&constraint["residualScale"])?;let alpha=compliance/(dt*dt);
         if compliance<0.||scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual compliance and residual units".into());}
         let mut material_normal_gap=None;
+        let mut finite_transition=None;
         if let Some(law)=super::optional(constraint,"friction"){
             super::friction::admit_incremental_transport(constraint,law,&inputs["collisionGeometry"],program,b,c)?;
             if let Some(feature)=super::cartesian_face_slide::Feature::read(law)?{
+                if finite.is_some(){finite_transition=super::cartesian_face_slide::transition(program,inputs,id,b,c)?;}
+                if finite_transition.is_some()&&(!verify_continuous||inputs["trajectory"]["interpolation"]!="cubic-hermite"){
+                    return Err("E_SCOPE: a fixed-normal contact transition requires an independently verified cubic retained phase".into());
+                }
                 if feature.fixed_normal_direction().is_some(){
                     if !verify_continuous||finite.is_none()||declared!=0.||compliance!=0.{
                         return Err("E_SCOPE: moving fixed-normal face law needs a hard signed original continuously verified window".into());
@@ -372,7 +384,7 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
             }
         }
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral,
-            projection_active:finite.unwrap_or(true),material_normal_gap,finite_window:finite.is_some()});
+            projection_active:finite.unwrap_or(true),material_normal_gap,finite_window:finite.is_some(),finite_transition});
     }
     if timed.as_ref().is_some_and(|windows|windows.keys().any(|id|!identities.contains(id))){
         return Err("E_SCOPE: timed XPBD clock references no actual source constraint".into());
@@ -383,11 +395,16 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let affine_time=if viscous.is_some(){None}else{super::affine_time::ForceLaw::read(inputs,program,n,damping,b,c)?};
     let coupled=dependent&&affine_time.is_none();
     let requires_state_iteration=coupled&&super::optional(inputs,"massMatrix").is_some();
-    let ballistic=inputs["signedBallisticFlight"]==true;
-    if ballistic&&(dependent||damping!=0.||staged.is_some()||program["warmStart"]==true||
+    let caller_ballistic=inputs["signedBallisticFlight"]==true;
+    if caller_ballistic&&(dependent||damping!=0.||staged.is_some()||program["warmStart"]==true||
         program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||inputs["trajectory"]["interpolation"]!="cubic-hermite"){
         return Err("E_SCOPE: exact ballistic phase must match signed constant force, mass and cubic playback authority".into());
     }
+    use super::cartesian_face_slide::Transition;
+    let detached_flight=constraints.iter().any(|row|matches!(row.finite_transition,Some(Transition::Approach|Transition::Release)));
+    let exact_detached_drift=detached_flight&&!dependent&&damping==0.&&
+        constraints.iter().all(|row|row.finite_window&&!row.projection_active);
+    let ballistic=caller_ballistic||exact_detached_drift;
     if let Some(q)=event_terminal{
         let independently_admitted_affine=affine_time.is_some()&&timed.is_none()&&
             inputs["inverseMass"]["diagonal"].as_array().is_some_and(|row|row.len()==n)&&
@@ -528,10 +545,14 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     for unit in units{b.charge(1,c)?;b.reserve(u64::try_from(unit.as_str().ok_or("E_TYPE: actual coordinate unit")?.len())?.checked_mul(2).ok_or("E_LIMIT: coordinate unit projection")?)?;}
     let continuous=if verify_continuous{super::continuous::verify(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}
         else{b.reserve(2048)?;json!({"schema":"asterion.mechanical-continuous-verification/1","state":"trial-not-certified","scope":"numerical-shooting-trial-only"})};
+    let transition_evidence=if detached_flight&&verify_continuous{
+        super::cartesian_face_slide::detached_endpoints(program,inputs,&continuous["geometry"],b,c)?
+    }else if detached_flight{None}else{Some(Vec::new())};
+    let transition_closed=transition_evidence.is_some();
     let mut timed_projection_bound=true;
     if verify_continuous&&timed.is_some(){
         let proof=&continuous["continuousManifoldForceBalance"];
-        timed_projection_bound=proof["finiteSupportClockConstrained"]==true;
+        timed_projection_bound=proof["finiteSupportClockConstrained"]==true&&transition_closed;
         let cells=proof["intervals"].as_array();
         for (i,constraint) in constraints.iter().enumerate(){
             if !constraint.finite_window||selected.multipliers[i]==0.&&selected.friction[i]==[0.;2]{continue;}
@@ -587,6 +608,15 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
          "integration":{"method":if viscous.is_some(){"mixed-inertial-and-overdamped-implicit-step-with-directed-balance"}else if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
              "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
+    if detached_flight||seating_impulse{
+        b.reserve(2048)?;
+        result["integration"]["signedFixedNormalSeatTransition"]=json!({
+            "detachedFiniteBoundaries":transition_evidence,"independentlyBound":continuous_converged,
+            "exactConstantForceDetachedDrift":exact_detached_drift,
+            "oneSeatingImpulseAtAuthorizedStart":seating_impulse,
+            "detachedRowsApplyNoLoad":detached_flight,
+            "scope":"signed original finite face approach, inelastic seating or release; no new impact authorization"});
+    }
     if let Some((post,receipt))=measured_terminal{
         b.reserve(bytes(post.len(),64)?)?;
         result["state"]["velocity"]=json!(post);

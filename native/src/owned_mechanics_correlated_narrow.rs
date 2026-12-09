@@ -473,6 +473,13 @@ impl Cell{
         Ok(Some(([0.,bound.high],minimum)))
     }
 
+    pub(super) fn fixed_face_orientation_positive(&self,side:usize,axis:usize,sign:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        b.charge(24,c)?;
+        let p=(1-side)*3;
+        let area=cross(self.delta[p][p+1],self.delta[p][p+2])[axis].mul(Range::exact(sign));
+        Ok(area.defined&&area.low>0.)
+    }
+
     pub(super) fn sliding_fixed_normal_barycentric(&self,side:usize,vertex:usize,axis:usize,sign:f64,b:&mut Budget,c:&AtomicBool)
         ->Result<Option<[Range;3]>>{
         b.charge(96,c)?;

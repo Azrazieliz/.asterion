@@ -59,7 +59,8 @@ fn native_clock(first:Rational,second:Rational,b:&mut Budget,c:&AtomicBool)->Res
     Ok((start,dt,clock))
 }
 
-struct Plan{first:Rational,last:Rational,keys:Vec<Rational>,clocks:Vec<(f64,f64,Value)>,constraints:usize}
+struct Plan{first:Rational,last:Rational,keys:Vec<Rational>,clocks:Vec<(f64,f64,Value)>,constraints:usize,
+    seating_at_first_child:bool}
 
 fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Plan>>{
     let policy=&program["continuous"]["forceBalance"];
@@ -110,10 +111,17 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     if inputs["signedBallisticFlight"]==true{
         return Err("E_SCOPE: finite subdivision cannot reuse an independently admitted ballistic step".into());
     }
-    for field in ["discoverContactImpact","initialContactImpact","contactImpactBoundary"]{
-        if super::super::optional(inputs,field).is_some(){
-            return Err("E_SCOPE: finite subdivision does not replay an existing frontier or combine with an impact/ballistic step".into());
+    if super::super::optional(inputs,"discoverContactImpact").is_some(){
+        return Err("E_SCOPE: finite subdivision cannot reuse an independently discovered impact path".into());
+    }
+    let seating_at_first_child=super::super::optional(inputs,"initialContactImpact").is_some();
+    if seating_at_first_child{
+        if policy["allowSignedFixedNormalContactTransitions"]!=true||
+            !super::super::optional(inputs,"contactImpactBoundary").is_none_or(|key|key==&clock["start"]){
+            return Err("E_SCOPE: a subdivided initial impact must be authorized at the exact first seated phase".into());
         }
+    }else if super::super::optional(inputs,"contactImpactBoundary").is_some(){
+        return Err("E_SCOPE: a detached impact boundary does not authorize a duplicated impulse".into());
     }
     // Validate every exact numerical child key before doing this operation's
     // first physical projection. Approximate/indistinct child clocks fail.
@@ -122,7 +130,7 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     clocks.try_reserve_exact(keys.len()-1)?;
     for pair in keys.windows(2){clocks.push(native_clock(pair[0],pair[1],b,c)?);}
     let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: finite subdivision actual constraint roster")?.len();
-    Ok(Some(Plan{first,last,keys,clocks,constraints}))
+    Ok(Some(Plan{first,last,keys,clocks,constraints,seating_at_first_child}))
 }
 fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,frontier:Option<&Value>,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -131,7 +139,8 @@ fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,fron
     b.reserve(super::super::bytes(fields.len(),192)?)?;
     let mut child=serde_json::Map::new();
     for (name,value) in fields{
-        if name=="frontier"||name=="state"||name=="time"||name=="dt"||name=="clock"{continue;}
+        if name=="frontier"||name=="state"||name=="time"||name=="dt"||name=="clock"||
+            index!=0&&matches!(name.as_str(),"initialContactImpact"|"contactImpactBoundary"){continue;}
         b.reserve(u64::try_from(name.len())?)?;child.insert(name.clone(),super::super::copy(value,b,c)?);
     }
     let mut state=super::super::copy(previous.map_or(&inputs["state"],|v|&v["state"]),b,c)?;
@@ -162,7 +171,8 @@ fn finish(plan:&Plan,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Valu
     terminal["integration"]["finiteContactSubdivision"]=json!({"state":"proved","sourceClock":{
         "start":plan.first,"end":plan.last,"units":"s"},"exactKeys":plan.keys,"segmentCount":frames.len(),
         "terminalFieldsScope":"last independently verified child; complete path and per-child impulses are in segmentFrames",
-        "warmMultipliersResetPerChild":true,"coverageComplete":true});
+        "warmMultipliersResetPerChild":true,"seatingImpulseScopedToFirstChild":plan.seating_at_first_child,
+        "coverageComplete":true});
     terminal["segmentFrames"]=Value::Array(frames);
     Ok(terminal)
 }
@@ -205,16 +215,20 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
     let start=previous.map_or(&inputs["state"],|item|&item["state"]);
     let end=&frame["state"];let result=&frame["continuousVerification"];
     let path=&result["path"];let integration=&frame["integration"];
+    let first_impulse=index==0&&plan.seating_at_first_child;
+    let receipt=&integration["initialContactImpact"];
+    let start_phase_velocity=if first_impulse{&receipt["actualPostImpactVelocity"]}else{&start["velocity"]};
     let n=inputs["state"]["coordinates"].as_array().ok_or("E_TYPE: actual finite resume phase")?.len();
     b.charge(128,c)?;
     if integration["sourceClock"]!=*clock||path["sourceClock"]!=*clock||
         super::super::real(&integration["startTime"])?!=*time||super::super::real(&integration["dt"])?!=*dt||
         super::super::real(&integration["endTime"])?!=*time+*dt||
         path["parameter"]!=json!([0.,1.])||result["coverageComplete"]!=true||
-        !integration["initialContactImpact"].is_null()||!integration["terminalContactImpact"].is_null()||
+        receipt.is_null()==first_impulse||!integration["terminalContactImpact"].is_null()||
+        first_impulse&&!actual_vector_eq(&receipt["originalVelocity"],&start["velocity"],n,b,c)?||
         frame["forceVerification"]["state"]!="converged"||frame["coordinateUnits"]!=inputs["coordinateUnits"]||
         !actual_vector_eq(&start["coordinates"],&path["startCoordinates"],n,b,c)?||
-        !actual_vector_eq(&start["velocity"],&path["startVelocity"],n,b,c)?||
+        !actual_vector_eq(start_phase_velocity,&path["startVelocity"],n,b,c)?||
         !actual_vector_eq(&end["coordinates"],&path["endCoordinates"],n,b,c)?||
         !actual_vector_eq(&end["velocity"],&path["endVelocity"],n,b,c)?{
         return Err("E_BINDING: restored finite contact child does not match the exact clock and adjacent phases".into());
@@ -223,13 +237,30 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
         b.with_live_scope(|b|{
             let child=child_input(inputs,plan,index,previous,None,b,c)?;
             let previous=super::super::vector(&start["coordinates"],n,b)?;
-            let previous_velocity=super::super::vector(&start["velocity"],n,b)?;
+            let original=super::super::vector(&start["velocity"],n,b)?;
+            let previous_velocity=if first_impulse{
+                let actual=roster(program,&child,b,c)?.ok_or("E_BINDING: restored signed seated phase clock roster")?;
+                if !super::super::cartesian_face_slide::admits_seating_impulse(program,&child,&actual,b,c)?{
+                    return Err("E_BINDING: restored impulse is not authorized at this exact seated start".into());
+                }
+                let (post,independent)=super::super::initial_impact::apply(&child,program,&previous,&original,b,c)?
+                    .ok_or("E_BINDING: restored first seated child lacks its signed original impact")?;
+                if independent!=*receipt{
+                    return Err("E_BINDING: restored first seated child does not reproduce the original instantaneous momentum law".into());
+                }
+                post
+            }else{original};
             let current=super::super::vector(&end["coordinates"],n,b)?;
             let velocity=super::super::vector(&end["velocity"],n,b)?;
             // Do not trust a serialized producer success flag: reproduce the
             // real directed path, finite geometry, Coulomb loads and actual
             // spatial observations independently of retained XPBD diagnostics.
             let observed=super::super::continuous::verify(program,&child,&previous,&previous_velocity,&current,&velocity,b,c)?;
+            let endpoints=super::super::cartesian_face_slide::detached_endpoints(program,&child,&observed["geometry"],b,c)?
+                .ok_or("E_BINDING: restored signed approach/release did not reach its original physical endpoint")?;
+            if !endpoints.is_empty()&&integration["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"]!=Value::Array(endpoints){
+                return Err("E_BINDING: restored finite approach/release evidence differs from original collision observation".into());
+            }
             let observations=super::super::observation::step(program,&child,&previous,&previous_velocity,&current,&velocity,b,c)?;
             let observed_work=super::super::held(&observed,b,c)?;
             b.charge(observed_work,c)?;
