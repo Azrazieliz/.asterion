@@ -1297,7 +1297,7 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             return Err("E_SCOPE: actual independently supported inferred patch and enrolled body attachment".into());
         }
         let retained=&request["retainedBodyAttachment"];let candidate=&retained["candidate"];
-        let mesh=&candidate["nativeBody"];
+        let mesh=&candidate["nativeBody"];let patch=&completed["representation"];
         let stitched=grant["bodySurface"]=="exact-measured-seam";
         let expected_schema=if stitched{"asterion.character-measured-exact-body-seam-assembly/1"}else{"asterion.character-independent-observed-body-composition/1"};
         let expected_state=if stitched{"independently-checked-exact-from-measured-body-seams"}else{"native-independent-partial-body-available"};
