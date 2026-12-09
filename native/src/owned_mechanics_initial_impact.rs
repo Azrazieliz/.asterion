@@ -176,9 +176,9 @@ fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:e
 
 #[path="owned_mechanics_impact_components.rs"]mod impact_components;
 fn solve_frictional_manifold<'a>(contacts:&[Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
-    exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool,
+    source:&Value,clock:interval::Range,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool,
 )->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>,Vec<Vec<usize>>)>{
-    let groups=impact_components::calibrated(contacts,metric,original.coordinates.len(),exact_clock,program,b,c)?;
+    let groups=impact_components::calibrated(contacts,metric,original,source,clock,exact_clock,program,b,c)?;
     let n=original.velocity.len();
     b.reserve(bytes(n,64)?.checked_add(bytes(contacts.len(),4096)?).ok_or("E_LIMIT: retained disjoint impulse block results")?)?;
     let mut impulses=vec![0.;contacts.len()];
@@ -288,7 +288,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         let mut impact_groups=Value::Null;
         let any_coulomb=verified.iter().any(|row|row.coulomb);
         let (impulses,tangential)=if simultaneous&&any_coulomb{
-            let (loads,tangents,actual,groups)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,exact_clock,program,b,c)?;
+            let (loads,tangents,actual,groups)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,inputs,bound_clock,exact_clock,program,b,c)?;
             impact_groups=json!(groups.iter().map(|members|members.iter().map(|&i|verified[i].id).collect::<Vec<_>>()).collect::<Vec<_>>());
             after=actual;
             (loads,tangents)
@@ -654,6 +654,30 @@ mod fixtures{
             dense[i][i+3]=0.005;dense[i+3][i]=0.005;
         }
         input["inverseMass"]=json!({"matrix":dense});
+        let failure=apply(&input,&program,&position,&velocity,&mut b,&c).unwrap_err();
+        assert!(failure.to_string().contains("exceeds its independently admitted block solver"));
+        let mut forward=vec![vec![json!(0.);27];27];
+        for i in 0..27{forward[i][i]=json!({"op":"add","args":[2.,
+            {"op":"mul","args":[0.01,{"op":"coordinate","index":i}]}]});}
+        for block in 0..9{
+            let i=block*3;
+            forward[i][i+1]=json!(0.02);forward[i+1][i]=json!(0.02);
+        }
+        input.as_object_mut().unwrap().remove("inverseMass");
+        input["massMatrix"]=json!({"entries":forward});
+        let (actual,proof)=apply(&input,&program,&position,&velocity,&mut b,&c)?.unwrap();
+        assert_eq!(proof["independentCoulombSupportBlocks"].as_array().unwrap().len(),9);
+        for row in actual.chunks_exact(3){
+            assert!((row[0]-0.5).abs()<1e-8&&row[1]<2.&&row[1]>1.6&&row[2]==0.);
+        }
+        for block in 0..8{
+            let i=block*3;
+            // An off-block expression that is nonzero at the actual
+            // impact pose may not be omitted just because its base is zero.
+            let varying=json!({"op":"mul","args":[0.002,{"op":"coordinate","index":i}]});
+            forward[i][i+3]=varying.clone();forward[i+3][i]=varying;
+        }
+        input["massMatrix"]=json!({"entries":forward});
         let failure=apply(&input,&program,&position,&velocity,&mut b,&c).unwrap_err();
         assert!(failure.to_string().contains("exceeds its independently admitted block solver"));
         Ok(())
@@ -1051,7 +1075,8 @@ mod fixtures{
             contacts.push(Contact{id,restitution:0.5,equation,constraint,binding:&constraint["friction"]["geometryBinding"],
                 gradient,direction,inverse_mass,rate,coulomb:true});
         }
-        let (actual,tangent,result)=solve_frictional_manifold(&contacts,&metric,state,1e-8,&program,&mut b,&c).unwrap();
+        let (actual,tangent,result,groups)=solve_frictional_manifold(&contacts,&metric,state,1e-8,&inputs,exact(0.),true,&program,&mut b,&c).unwrap();
+        assert_eq!(groups,vec![vec![0,1]]);
         assert!((result[0]-1.).abs()<1e-8&&(result[3]-0.75).abs()<1e-8);
         assert!(actual[0]<6.&&actual[1]<4.5);
         assert!(tangent.into_iter().all(|v|v.is_some()));
