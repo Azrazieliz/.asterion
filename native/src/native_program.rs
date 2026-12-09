@@ -1654,12 +1654,7 @@ mod tests{
         assert_eq!(run(&source,&value,limits(),&AtomicBool::new(false))?,operative::digest("owned-test",&value)?);
         assert_eq!(reduce_rational(0,u128::MAX)?.denominator,1);assert_eq!(reduce_rational(0,u128::MAX)?.numerator,0);Ok(())
     }
-}
 
-
-#[cfg(test)]
-mod exact_motion_phase_source_fixtures{
-    use super::*;
     #[test]fn exact_retained_motion_phase_survives_large_and_negative_clocks()->Result<()>{
         use contracts::Rational;
         let period=Rational::new(1,1)?;
@@ -1679,7 +1674,7 @@ mod exact_motion_phase_source_fixtures{
         let mut source=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
             "functions":{},"body":{"op":"rational","value":{"op":"input","path":"/clock"},
                 "phasePeriod":{"op":"input","path":"/period"},"float":true}});
-        let limits=||Limits{work:10_000,read_bytes:0,output_bytes:4096,memory_bytes:1<<20,branches:100,depth:32};
+        let limits=||operative::Limits{work:10_000,read_bytes:0,output_bytes:4096,memory_bytes:1<<20,branches:100,depth:32};
         let inputs=json!({"clock":Rational::new(9_007_199_254_740_993,4)?,"period":Rational::new(1,1)?});
         assert_eq!(run(&source,&inputs,limits(),&cancel)?,json!(0.25));
         source["body"]["scale"]=json!({"op":"const","value":2});
