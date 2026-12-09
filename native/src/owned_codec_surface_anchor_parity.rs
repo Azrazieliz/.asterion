@@ -255,7 +255,7 @@ impl<'a> Observation<'a>{
                 let same_winner=base["component"]==conventional["component"]&&(if let Some(limit)=self.world_binding{
                     same_world_orientation(world_triangle(&base["orientedPosedWorldCornersMetres"])?,
                         world_triangle(&conventional["orientedPosedWorldCornersMetres"])?,limit).is_some()
-                }else{same_oriented(triangle(&base["orientedVertexIndices"])?,triangle(&conventional["orientedVertexIndices"])?)};
+                }else{same_oriented(triangle(&base["orientedVertexIndices"])?,triangle(&conventional["orientedVertexIndices"])?)});
 
                 let pixel=distance(vector::<2>(&reference["pixel"])?,vector::<2>(&wire["pixel"])?);
                 let rgba=maximum_delta::<4>(&reference["actualRgba"],&wire["actualRgba"])?;

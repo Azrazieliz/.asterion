@@ -515,7 +515,7 @@ pub(in super::super) fn bind_body(config:&Value,particle:&Value,proof:&Value,con
     let solid=Range::interval(real(&solid[0])?,real(&solid[1])?);
     let allowed=Range::exact(real(&source["maximumPartitionErrorCubicMetres"])?).add(area.mul(Range::exact(
         real(&particle["residentDisplacedSolid"]["maximumEquivalentBedErrorMetres"])?))
-        .mul(Range::exact(cells.len() as f64));
+        .mul(Range::exact(cells.len() as f64)));
     b.with_live_scope(|b|{
         b.reserve(bytes(cells.len(),64)?)?;
         let mut covered=std::collections::BTreeSet::new();
