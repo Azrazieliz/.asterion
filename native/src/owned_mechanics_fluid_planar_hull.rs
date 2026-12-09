@@ -37,7 +37,7 @@ impl State{
 pub(super) struct Resume<'a>{pub state:&'a Value,pub originals:&'a [Value]}
 #[derive(Clone,Copy)]
 struct Spec{mass:f64,density:f64,drag:f64,minimum:f64,speed:f64,volume_error:f64,work:f64,
-    pressure:cross::pressure::Policy,drag_momentum:f64,drag_energy:f64}
+    pressure:cross::pressure::Policy,drag_momentum:f64,drag_energy:f64,position_error:f64}
 impl Spec{
     fn read(value:&Value,program:&Value)->Result<Self>{
         let p=&program["fluid"]["immersedParticlePolicy"];
@@ -52,8 +52,9 @@ impl Spec{
             pressure:cross::pressure::Policy::read(&value["hydrostaticPressureRecovery"],p)?
                 .ok_or("E_SCOPE: actual finite-mass planar hydrostatic recoil authority")?,
             drag_momentum:real(&p["maximumExchangeMomentumResidualNewtonSeconds"])?,
-            drag_energy:real(&p["maximumExchangeEnergyResidualJoules"])?};
-        if [s.mass,s.density,s.minimum,s.speed,s.volume_error,s.work,s.drag_momentum,s.drag_energy].iter().any(|v|*v<=0.)||
+            drag_energy:real(&p["maximumExchangeEnergyResidualJoules"])?,
+            position_error:real(&p["maximumExchangePositionResidualMetres"])?};
+        if [s.mass,s.density,s.minimum,s.speed,s.volume_error,s.work,s.drag_momentum,s.drag_energy,s.position_error].iter().any(|v|*v<=0.)||
             s.drag<0.||s.drag>real(&p["maximumDragKgPerSecond"])?||s.speed>real(&p["maximumReciprocalCrossColumnSpeedMetresPerSecond"])?||
             s.volume_error>real(&p["maximumCrossColumnPartitionErrorCubicMetres"])?||
             s.work>real(&p["maximumReciprocalCrossColumnUnresolvedPressureWorkJoules"])?{
@@ -112,7 +113,11 @@ impl<'a> Hull<'a>{
             if row.originals.len()!=positions.len(){return Err("E_BINDING: exact original planar hull source extent".into());}
             State::read(row.state)?
         }else{State{position:[0.;2],velocity:[0.;2]}};
-        let geometry=displacement::Proof::read(&raw["residentDisplacedSolid"],policy,input,name,cells[0],bindings,positions,baseline,
+        let solid=&raw["residentDisplacedSolid"];
+        if solid.as_object().is_none_or(|v|v.len()!=2){
+            return Err("E_BINDING: original planar shell cannot declare an independent pressure, yaw or support authority".into());
+        }
+        let geometry=displacement::Proof::read(solid,policy,input,name,cells[0],bindings,positions,baseline,
             &Value::Null,b,c)?;
         let mut extent=[[f64::INFINITY,f64::NEG_INFINITY];3];
         let mut route=Vec::new();let mut speeds=[None;2];
@@ -352,6 +357,16 @@ impl<'a> Hull<'a>{
             if residual.iter().all(|r|inside(*r,policy.impulse_error)){
                 let next=State{position:std::array::from_fn(|k|before.position[k]+dt*average[k]),velocity};
                 self.check(next)?;
+                for k in 0..2{
+                    b.charge(96,c)?;
+                    let average=e(before.velocity[k]).add(e(next.velocity[k])).mul(e(0.5));
+                    let step=average.mul(e(dt));
+                    let initial=e(before.position[k]);
+                    if !inside(e(next.position[k]).sub(initial.add(step)),s.position_error)||
+                        !inside(e(middle[k]).sub(initial.add(step.mul(e(0.5)))),s.position_error){
+                        return Err("E_EVIDENCE: independently observed two-axis midpoint and endpoint drift disagree".into());
+                    }
+                }
                 let swept:[Range;2]=std::array::from_fn(|k|{
                     let r=Range::interval(before.velocity[k].min(velocity[k]),before.velocity[k].max(velocity[k]));
                     let bound=e(before.position[k]).add(Range::interval(0.,dt).mul(r));
