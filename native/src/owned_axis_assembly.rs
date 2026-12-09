@@ -193,7 +193,15 @@ mod authored_fixture {
                 {"id":"bore","shape":"sleeve","outerRadiusMetres":0.022,"innerRadiusMetres":0.014,"startMetres":0.,"endMetres":0.08,"segments":32,"material":0,"attachedToHinge":false},
                 {"id":"pin","shape":"shaft","radiusMetres":0.010,"startMetres":0.001,"endMetres":0.079,"segments":32,"material":0,"attachedToHinge":true}],
             "radialInterfaces":[{"outerComponent":"bore","innerComponent":"pin","minimumRadialClearanceMetres":0.003}]});
-        let policy=json!({"maximumPairChecks":100000,"maximumFaces":8192,"maximumVertices":32768,"maximumComponents":5});
+        let policy=json!({"maximumVertices":32768,"maximumFaces":8192,"maximumComponents":5,"maximumOperations":16,
+            "maximumSweeps":8,"maximumCharts":1024,"maximumChartFaces":1024,"maximumPairChecks":100000,
+            "maximumConstraintEdges":32,"maximumVertexSources":4,"maximumFaceSources":4,"maximumSkinInfluences":4,
+            "maximumSolverIterations":20,"maximumOutputVertices":32768,"maximumLabelBytes":64,"minimumDoubleArea":1.0e-12,
+            "splitRatio":1.5,"collapseRatio":0.4,"maximumSurfaceDeviation":0.01,"minimumFaceNormalCosine":0.5,
+            "creaseCosine":0.5,"maximumSkinWeightChange":0.2,"minimumFlipImprovement":0.0,"uvTolerance":1.0e-10,
+            "uvSolverTolerance":1.0e-9,"maximumConformalStretch":10.0,"maximumAreaRatio":10.0,
+            "maximumSeamLength":100.0,"maximumSeamEdges":4096,"atlasPadding":0.04,"requireTargetBand":false,
+            "requireUniqueUV":true,"requirePositiveUV":true});
         let positive=construct(&recipe,&limits,&mut b,&c).unwrap();
         assert_eq!(positive["asset"]["components"][2]["weights"][0],json!([1.,0.,0.,0.]));
         assert_eq!(positive["asset"]["inverse_bind_matrices"][0][0][3],json!(-0.05));
