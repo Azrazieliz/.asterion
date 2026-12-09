@@ -129,6 +129,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut step_holds=0usize;
     let mut morph_cells=0usize;
     let mut common_skins=0usize;
+    let mut relative_skins=0usize;
+    let mut relative_spans=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -180,11 +182,16 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         curve_spans=curve_spans.checked_add(spans).ok_or("E_LIMIT: actual decoded diagonal morph spans")?;
         step_holds=step_holds.checked_add(holds).ok_or("E_LIMIT: actual decoded diagonal morph holds")?;
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
-        if record["commonAffineLinearSkin"]==true{
+        if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null(){
+            let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for relative diagonal skin proof")?;
+            let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,b,c)?;
+            relative_skins=relative_skins.checked_add(1).ok_or("E_LIMIT: decoded relative diagonal skin domains")?;
+            relative_spans=relative_spans.checked_add(spans).ok_or("E_LIMIT: decoded relative diagonal skin spans")?;
+        }else if record["commonAffineLinearSkin"]==true&&record["relativeAffineLinearSkin"].is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for common-affine diagonal skin proof")?;
             diagonal_skin::reopen(native,glb,decoded,quad,b,c)?;
             common_skins=common_skins.checked_add(1).ok_or("E_LIMIT: decoded common-affine diagonal skin domains")?;
-        }else if !record["commonAffineLinearSkin"].is_null(){
+        }else if !record["commonAffineLinearSkin"].is_null()||!record["relativeAffineLinearSkin"].is_null(){
             return Err("E_BINDING: invalid retained diagonal skin authority record".into());
         }else if !skin_ids.is_empty()||!skin_weights.is_empty(){
             if skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()||
@@ -202,7 +209,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedContinuousBindSpaceMorphSpans":curve_spans,"actualDecodedProtectedStepMorphHolds":step_holds,
         "actualDecodedDirectedBindSpaceMorphSubdivisionCells":morph_cells,
         "actualDecodedCommonAffineLinearSkinDomains":common_skins,
-        "scope":"actual default, finite and tracked bind-space morphs; exact common-affine skin only for independently verified co-driven joint domains"}),domains))
+        "actualDecodedRelativeAffineLinearSkinDomains":relative_skins,"actualDecodedRelativeLinearSkinContinuousSpans":relative_spans,
+        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry/shading fields for admitted relative translations"}),domains))
 }
 
 #[cfg(test)]

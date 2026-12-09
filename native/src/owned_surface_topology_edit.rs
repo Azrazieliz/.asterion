@@ -275,7 +275,12 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         }
         let planar=planar.ok_or("E_GEOMETRY: actual quadrilateral is degenerate")?;
         triangle_fields(part,quad,planar,b,c)?;
-        let common_skin=diagonal_skin::native(source,part,quad,b,c)?;
+        let (common_skin,relative_skin)=match diagonal_skin::native(source,part,quad,b,c){
+            Ok(common)=>(common,None),
+            Err(error)if diagonal_skin::relative_can_resolve(&error.to_string())=>
+                (false,Some(diagonal_skin::native_relative(source,part,quad,b,c)?)),
+            Err(error)=>return Err(error),
+        };
         let posed_authority=morph_pose::authority(requirements,&part["id"],b,c)?;
         let certified_poses=morph_pose::certify(part,quad,posed_authority,b,c)?;
         let track=morph_path::native_track(&source["timeline"],part,b,c)?;
@@ -291,6 +296,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
             .ok_or("E_LIMIT: retained original diagonal field domain")?)?;
         if !posed_authority.is_null(){record["finiteMorphAuthority"]=posed_authority.clone();}
         if common_skin{record["commonAffineLinearSkin"]=json!(true);}
+        if relative_skin.is_some(){record["relativeAffineLinearSkin"]=json!(true);}
         let material_triangle=|ids:[usize;3]|->Result<[[f64;3];3]>{
             let mut out=[[0.;3];3];for (i,id) in ids.into_iter().enumerate(){
                 out[i]=geometry[quad.iter().position(|&v|v==id).ok_or("E_INVARIANT: actual diagonal corner")?];
@@ -359,6 +365,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
             "previous":[start,end],"replacement":[one,two],"orientedFaceSlots":[f,g],"sourceFaces":parents,
             "finiteNondegenerateBindSpaceMorphPoses":certified_poses,
             "commonAffineLinearSkinVerified":common_skin,
+            "relativeAffineLinearSkinContinuousSpans":relative_skin,
             "continuousBindSpaceMorphSpans":curve_spans,"protectedStepMorphHolds":step_holds,"directedBindSpaceMorphSubdivisionCells":morph_cells,
             "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral","semanticCorrespondence":semantic}));
     }
@@ -485,7 +492,17 @@ mod tests{
         assert_eq!(rebound["asset"]["components"][0]["weights"],co_travel["components"][0]["weights"]);
         assert_eq!(rebound["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["commonAffineLinearSkin"],true);
         co_travel["inverse_bind_matrices"][1][0][3]=json!(-1.875);
+        co_travel["components"][0]["weights"][3]=json!([0.625,0.375]);
         assert!(flip(&co_travel,&scope,&requirements,&mut isolated,&c).is_err());
+        co_travel["inverse_bind_matrices"][1][0][3]=json!(-2.);
+        co_travel["components"][0]["joint_indices"]=json!([[0],[1],[0],[1],[0],[0],[0]]);
+        co_travel["components"][0]["weights"]=json!(vec![[1.];7]);
+        co_travel["timeline"]=json!({"times":[0.,1.],"channels":[{"target":{"kind":"joint","id":"right"},
+            "path":"translation","interpolation":"LINEAR","samples":[[2.,0.,0.],[2.5,0.,0.]]}]});
+        let relative=flip(&co_travel,&scope,&requirements,&mut isolated,&c).unwrap();
+        assert_eq!(relative["topologyChanges"][0]["relativeAffineLinearSkinContinuousSpans"],1);
+        assert_eq!(relative["asset"]["timeline"],co_travel["timeline"]);
+        assert_eq!(relative["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["relativeAffineLinearSkin"],true);
         let mut ownership=source.clone();
         ownership["components"][0]["faceOwnership"]=json!([["coat"],["body"],["other"]]);
         assert!(flip(&ownership,&scope,&requirements,&mut b,&c).is_err());

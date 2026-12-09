@@ -50,7 +50,7 @@ impl<'a> Track<'a>{
         if row.len()!=self.width{return Err("E_BINDING: actual diagonal morph control width".into());}
         Ok(row)
     }
-    fn time(&self,i:usize)->Result<Range>{
+    pub(super) fn time(&self,i:usize)->Result<Range>{
         let row=&self.clock[i];
         if self.native&&row.is_object(){
             let n=row["numerator"].as_u64().ok_or("E_CLOCK: exact nonnegative morph clock numerator")?;
@@ -235,6 +235,12 @@ fn prove(mut root:Minors,degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize
     })
 }
 
+/// Shared geometric kernel: both callers reconstruct the actual edges.
+pub(super) fn prove_edges(controls:[[[Range;3];4];2],degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    if !matches!(degree,1|3){return Err("E_TYPE: actual diagonal curve degree".into());}
+    prove(minors(&controls,degree,b,c)?,degree*2,b,c)
+}
+
 /// Every retained sample, every linear/cubic interval, and every STEP hold
 /// uses the same current ordered delta accessors as the actual component.
 pub(crate) fn certify(component:&Value,quad:[usize;4],track:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<(usize,usize,usize)>{
@@ -269,7 +275,7 @@ pub(crate) fn certify(component:&Value,quad:[usize;4],track:Option<&Track<'_>>,b
                         control[j][2][axis]=z[j][axis].sub(incoming[j][axis].mul(width));
                     }}
                 }
-                cells=cells.checked_add(prove(minors(&control,degree,b,c)?,degree*2,b,c)?)
+                cells=cells.checked_add(prove_edges(control,degree,b,c)?)
                     .ok_or("E_LIMIT: actual diagonal morph leaf count")?;
                 spans=spans.checked_add(1).ok_or("E_LIMIT: actual diagonal morph span count")?;
             }

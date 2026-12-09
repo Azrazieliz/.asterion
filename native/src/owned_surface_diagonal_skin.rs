@@ -6,6 +6,7 @@ use super::morph_path::{compare_reopened,Track};
 use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,Result};
 use serde_json::Value;
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_surface_diagonal_relative_skin.rs"]mod relative;
 
 type Vec3=[f64;3];
 type Matrix=[[f64;4];4];
@@ -240,17 +241,38 @@ pub(crate) fn native(asset:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&At
         Ok(true)
     })
 }
+fn decoded_rig<'a>(asset:&'a Value,glb:&'a Value)->Result<Rig<'a>>{
+    let skins=rows(&glb["skins"])?;
+    if skins.len()!=1{return Err("E_EXPORT: actual common-affine diagonal skin ownership".into());}
+    let ids=rows(&skins[0]["joints"])?;let inverses=rows(&skins[0]["inverseBindMatrices"])?;
+    if ids.len()!=inverses.len()||ids.len()!=rows(&asset["joints"])?.len(){
+        return Err("E_EXPORT: complete independently decoded diagonal inverse-bind bank".into());
+    }
+    Ok(Rig::Decoded{native:asset,glb,ids,inverses})
+}
 pub(crate) fn reopen(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.with_live_scope(|b|->Result<()>{
-        let skins=rows(&glb["skins"])?;
-        if skins.len()!=1{return Err("E_EXPORT: actual common-affine diagonal skin ownership".into());}
-        let ids=rows(&skins[0]["joints"])?;let inverses=rows(&skins[0]["inverseBindMatrices"])?;
-        if ids.len()!=inverses.len()||ids.len()!=rows(&asset["joints"])?.len(){
-            return Err("E_EXPORT: complete independently decoded diagonal inverse-bind bank".into());
-        }
         let palette=actual_palette(part,quad,b,c)?;
-        certify(Rig::Decoded{native:asset,glb,ids,inverses},&palette,b,c)
+        certify(decoded_rig(asset,glb)?,&palette,b,c)
     })
+}
+pub(crate) fn native_relative(asset:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=native_palette(part,quad,b,c)?;
+        relative::certify(Rig::Native(asset),part,quad,&palette,b,c)
+    })
+}
+pub(crate) fn reopen_relative(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=actual_palette(part,quad,b,c)?;
+        relative::certify(decoded_rig(asset,glb)?,part,quad,&palette,b,c)
+    })
+}
+pub(crate) fn relative_can_resolve(message:&str)->bool{
+    message.starts_with("E_UNIDENTIFIED: sibling rest translations and inverse bind pivots do not cancel")||
+        message.starts_with("E_UNIDENTIFIED: actual diagonal translation key changes the common affine map")||
+        message.starts_with("E_UNIDENTIFIED: actual diagonal sibling cubic rates differ")||
+        message.starts_with("E_SCOPE: missing corresponding actual diagonal sibling track")
 }
 
 #[cfg(test)]
