@@ -4833,3 +4833,17 @@ closed form, and a third contradictory hard source must fail the
 actual spectral solve. This does not qualify nonlinear spatial
 cloth/contact, actual appearance continuity, or the full frozen D05
 package and test remains unexecuted.
+
+The signed K06 compose system can select `periodicBasis:
+exact-native-harmonic` for linear mixtures of genuinely harmonic clipped
+force, compliant-trajectory and hard-trajectory sources in one registered
+frame. `asterion/knowledge_motion_harmonic_response.py` retains exact
+integer mode orders on the selected rational common period, assembles
+complex impedance and solves each mode in the existing metered native
+linear kernel before sampling positions, velocities, accelerations and
+constraint reactions. The reported free-coordinate force residual bounds
+the reconstructed harmonic sum rather than only checking raster times.
+An authored fixture freezes a ninth-order load behind a five-frame clock,
+checks the response against an independent closed form, and rejects
+contradictory hard harmonic trajectories. This is not empirical
+appearance, full nonlinear mechanics, finite contact, or D05 closure.

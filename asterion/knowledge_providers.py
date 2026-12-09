@@ -2062,6 +2062,8 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
     """Bind actual clipped Motion revisions and solve overlapping response fields."""
     from .knowledge_motion import period_functions, nonlinear_functions
     functions = motion_program_functions()
+    from .knowledge_motion_harmonic_response import harmonic_response_functions
+    functions.update(harmonic_response_functions())
     period_functions(functions)
     if mechanical_operation is not None:
         nonlinear_functions(functions, mechanical_operation)
@@ -2076,8 +2078,11 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
         Merge(At(V("entry"), C(1)), R(id=At(V("entry"), C(0)), source=G(V("owned"), "/source"))), "entry")), "owned")
     physical = Filter(V("drivers"), Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory", "hard-contact"])))
     targets = {"op": "unique", "value": Map(V("physical"), G(V("item"), "/target"))}
-    response = T(Q("eq", G(At(I("/systems"), V("target")), "/nativeDynamics", C(None)), C(None)),
-        Call("motion.periodic-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("duration")),
+    offered=At(I("/systems"),V("target"))
+    response = T(Q("eq", G(offered, "/nativeDynamics", C(None)), C(None)),
+        T(Q("eq",G(offered,"/periodicBasis",C(None)),C("exact-native-harmonic")),
+            Call("harmonic.response",offered,V("members"),V("frames"),V("period")),
+            Call("motion.periodic-response",offered,V("members"),V("frames"),V("duration"))),
         Call("motion.nonlinear-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("period"))
         if mechanical_operation is not None else Require(C(False), C(None), "nonlinear-response-needs-the-file-owned-mechanical-policy-and-closure"))
     coupled = Map(V("targets"), L([("members", Filter(V("physical"), Q("eq", G(V("item"), "/target"), V("target"))))],

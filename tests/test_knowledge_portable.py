@@ -767,6 +767,41 @@ class PortableKnowledgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"contradictory-periodic-native-contact"):
             self.invoke(program,request,["schedule","response"])
 
+    def test_exact_native_harmonic_response_does_not_alias_high_order_load_to_frame_clock(self):
+        from asterion.knowledge_motion_harmonic_response import harmonic_response_functions
+
+        functions=motion_program_functions()
+        functions.update(harmonic_response_functions())
+        program=Program(R(response=Call("harmonic.response",I("/system"),I("/drivers"),I("/frames"),I("/period"))),functions)
+        system={"rest":[0.],"mass":[[1.]],"damping":[[.4]],"stiffness":[[20.]],
+            "frame":"registered-world","forceUnits":"N","stateUnits":"m","residualTolerance":1e-8}
+        source={"id":"measured-actuator","source":{"revision":"test-pinned-original"},
+            "frame":"registered-world","effect":"force","units":"N","period":[2,1],"channels":[0],
+            "basis":"harmonic","offset":[0.],"harmonics":[{"order":9,"cos":[1.],"sin":[0.]}]}
+        request={"system":system,"drivers":[source],"frames":5,"period":[2,1]}
+        response=self.invoke(program,request,["response"])["response"]
+        self.assertEqual(response["exactModeOrders"],[0,9])
+        self.assertEqual(response["state"],"periodic-boundary-solved")
+        self.assertLess(response["dynamicResidual"],1e-8)
+        self.assertEqual(response["continuousAppearanceVerification"],"required")
+        omega=9*math.pi
+        stiffness=20-omega**2
+        denominator=stiffness**2+(.4*omega)**2
+        a=stiffness/denominator
+        b=.4*omega/denominator
+        for i,row in enumerate(response["trajectory"]):
+            phase=omega*(2*i/5)
+            expected=a*math.cos(phase)+b*math.sin(phase)
+            derivative=omega*(-a*math.sin(phase)+b*math.cos(phase))
+            self.assertAlmostEqual(row["value"][0],expected,places=10)
+            self.assertAlmostEqual(row["derivative"][0],derivative,places=10)
+            self.assertAlmostEqual(row["acceleration"][0],-omega**2*expected,places=9)
+            self.assertEqual(row["contactReaction"],[0.])
+        hard={**source,"id":"hard-a","effect":"hard-contact","units":"m"}
+        conflict={**hard,"id":"hard-b","harmonics":[{"order":9,"cos":[-1.],"sin":[0.]}]}
+        with self.assertRaisesRegex(Exception,"contradictory-exact-native-harmonic-contact-coefficients"):
+            self.invoke(program,{**request,"drivers":[source,hard,conflict]},["response"])
+
     def test_motion_period_intervals_choose_an_exact_compatible_cycle_without_changing_canon(self):
         functions = motion_program_functions(); period_functions(functions)
         program = Program(R(schedule=Call("motion.schedule", I("/drivers"), I("/rate"), I("/maximum"), I("/policy"))), functions)
