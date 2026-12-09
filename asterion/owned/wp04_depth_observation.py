@@ -94,10 +94,26 @@ def _pixel(row,pixel,maximum_pixels):
     return depth,sigma
 
 
+def _free_depth(row,pixel,maximum_pixels,sigma_margin):
+    """Use only the original sensor's metric certified free-depth channel."""
+    depth,sigma=_pixel(row,pixel,maximum_pixels)
+    depths=row.get("freeDepth")
+    if not isinstance(depths,list) or len(depths)!=row["width"]*row["height"]:
+        fail("D09 free-space replay requires the exact original dense free-depth channel")
+    stop=depths[pixel[1]*row["width"]+pixel[0]]
+    if stop is None:
+        fail("D09 originally unobserved clearance cannot be promoted to measured free space")
+    stop=number(stop)
+    if stop<=0 or stop>depth-sigma_margin*sigma:
+        fail("D09 original free-depth interval reaches its uncertain return")
+    return stop
+
+
 def observe_depth_reconstruction(native,decoded,reference,budget):
     """Reuse independently hashed originals and nearest-hit actual GLB geometry."""
     keys={"frame","captures","maximumBytes","maximumPixels","maximumTriangles","maximumRayTests","sigmaLimit"}
-    if not isinstance(reference,dict) or set(reference)!=keys or not isinstance(reference["frame"],str) or not reference["frame"]:
+    if (not isinstance(reference,dict) or not keys<=reference.keys()<=keys|{"freeSpaceSigmaMargin"}
+            or not isinstance(reference["frame"],str) or not reference["frame"]):
         fail("D09 needs separately frozen original depth and calibrated held-out first-hit authority")
     bounds={key:reference[key] for key in keys if key.startswith("maximum")}
     if any(type(n) is not int or not 0<n<=2**31 for n in bounds.values()):
@@ -106,6 +122,9 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     if multiplier<=0:
         fail("D09 calibrated held-out depth needs an independent positive acceptance scale")
     captures=reference["captures"]
+    free_margin=number(reference["freeSpaceSigmaMargin"]) if "freeSpaceSigmaMargin" in reference else None
+    if free_margin is not None and free_margin<=0:
+        fail("D09 independently frozen original free-space uncertainty margin must be positive")
     if not isinstance(captures,list) or len(captures)<2 or len(captures)>bounds["maximumRayTests"]:
         fail("D09 requires at least one original fit and one independent held-out depth view")
     fit_axes=[]
@@ -114,6 +133,8 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     identities={}
     fit_case=None
     heldout_rays=fit_rays=tested=0
+    free_rays=free_heldout=0
+    minimum_certified_free_depth=None
     worst=Fraction(0)
     worst_fit=Fraction(0)
     pose=decoded["poses"][0]
@@ -137,7 +158,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                 geometry.append((name,corners))
         for item in captures:
             budget.charge(work=64)
-            if (not isinstance(item,dict) or set(item)!={"step","pointer","sha256","role","rays"}
+            if (not isinstance(item,dict) or not {"step","pointer","sha256","role","rays"}<=item.keys()<={"step","pointer","sha256","role","rays","freeSpacePixels"}
                     or not isinstance(item["step"],str) or not (item["step"]=="depth" or item["step"].startswith("depth:"))
                     or not isinstance(item["sha256"],str) or len(item["sha256"])!=64 or item["sha256"] in seen
                     or item["role"] not in ("fit","heldout") or not isinstance(item["rays"],list) or not item["rays"]):
@@ -176,6 +197,32 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                         fail("D09 independently selected fit and held-out depth views share original source-work lineage")
                     identities[identity]=item["role"]
                 origin,inverse,forward=projection(row.get("projection"))
+                if "freeSpacePixels" in item:
+                    pixels=item["freeSpacePixels"]
+                    if (free_margin is None or not isinstance(pixels,list) or not pixels
+                            or len(pixels)>bounds["maximumRayTests"]):
+                        fail("D09 free-space rays need a separate frozen calibration margin and finite sample grant")
+                    visited=set()
+                    with reserved(budget,len(pixels)*128):
+                        for pixel in pixels:
+                            budget.charge(work=128)
+                            stop=_free_depth(row,pixel,bounds["maximumPixels"],free_margin)
+                            if tuple(pixel) in visited:
+                                fail("D09 repeated free-space pixels cannot add independent original coverage")
+                            visited.add(tuple(pixel))
+                            heading=inverse((*pixel,1))
+                            tested+=len(geometry)
+                            if tested>bounds["maximumRayTests"]:
+                                fail("D09 actual independent held-out ray work exceeds the frozen grant")
+                            for name,triangle in geometry:
+                                budget.charge(work=512)
+                                hit=intersect(origin,heading,triangle)
+                                if hit is not None and hit<=stop:
+                                    fail("D09 independently reopened geometry occupies certified original free space",component=name,pixel=pixel)
+                            minimum_certified_free_depth=(stop if minimum_certified_free_depth is None
+                                                          else min(stop,minimum_certified_free_depth))
+                            free_rays+=1
+                            free_heldout+=item["role"]=="heldout"
                 if item["role"]=="fit":
                     fit_axes.append(forward)
                 else:
@@ -227,9 +274,12 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                         worst=max(worst,residual)
     if fit_case is None or not heldout_rays or not any(dot(a,b)<0 for a in fit_axes for b in heldout_axes):
         fail("D09 reconstruction lacks both the worked original pixel and opposite-direction held-out ray evidence")
+    if free_margin is not None and not free_heldout:
+        fail("D09 requested original free-space replay lacks independently held-out certified rays")
     return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
             "maximumHeldoutResidualSigma":float(worst),"maximumFitResidualSigma":float(worst_fit),
-            "originalDepthCaptureCount":len(seen)}
+            "originalDepthCaptureCount":len(seen),"originalFreeSpaceRays":free_rays,"originalHeldoutFreeSpaceRays":free_heldout,
+            "minimumOriginalCertifiedFreeDepth":None if minimum_certified_free_depth is None else float(minimum_certified_free_depth)}
 
 
 def observe_hidden_alternatives(native,reference,captures,budget):

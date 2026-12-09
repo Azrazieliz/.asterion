@@ -80,3 +80,36 @@ def test_d09_original_depth_cannot_be_substituted_to_force_a_hidden_alternative(
     study["selectionCaptures"][0]["sha256"]="unseen"
     with pytest.raises(OwnedFault):
         observe_hidden_alternatives(native,reference,sources,Budget(1<<20,10_000,0))
+
+
+@pytest.mark.parametrize("defect",(None,"entered","unknown","occupied-end","duplicate","no-heldout"))
+def test_d09_reopens_the_original_free_depth_channel_independently_of_return_witnesses(defect):
+    original,decoded,truth=case()
+    heldout=truth["captures"][1]
+    row=json.loads(bytes(original["steps"]["depth"]["result"]["bytes"]))
+    row.update(width=2,depth=[1.2,1.2],valid=[True,True],sigma=[.01,.01],
+               freeDepth=[None,1.15])
+    if defect=="unknown":
+        row["freeDepth"][1]=None
+    if defect=="occupied-end":
+        row["freeDepth"][1]=1.20
+    raw=json.dumps(row,separators=(",",":")).encode()
+    original["steps"]["depth"]["result"]["bytes"]=list(raw)
+    heldout["sha256"]=sha256(raw).hexdigest()
+    truth["freeSpaceSigmaMargin"]=3.
+    if defect!="no-heldout":
+        heldout["freeSpacePixels"]=[[1,0],[1,0]] if defect=="duplicate" else [[1,0]]
+    if defect=="entered":
+        # Camera moves toward -z, and the certified ray at (1,0)
+        # intersects this plate at t=.9 and x=-.9. The original
+        # nominated (0,0) first hit remains the distinct eyelet.
+        decoy={"actualPositions":[[-1.2,-.25,1.1],[-.65,-.25,1.1],[-.9,.25,1.1]],
+               "actualIndices":[0,1,2],"node":1,"mode":4}
+        decoded["poses"][0]["primitives"].append(decoy)
+    if defect is None:
+        report=observe_depth_reconstruction(original,decoded,truth,Budget(1<<28,12_000_000,0))
+        assert report["originalHeldoutFreeSpaceRays"]==1
+        assert report["minimumOriginalCertifiedFreeDepth"]==1.15
+    else:
+        with pytest.raises(OwnedFault):
+            observe_depth_reconstruction(original,decoded,truth,Budget(1<<28,12_000_000,0))
