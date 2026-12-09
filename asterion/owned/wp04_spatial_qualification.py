@@ -222,7 +222,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         if not isinstance(replay_inputs,dict):
             _fail("D15 actual native Creator replay needs its typed ordinary acquisition input")
         validate_d15_replay_sources(replay_inputs.get("evidence"),
-            {row["step"]:row["sha256"] for row in partition["fitViews"]+partition["selectionViews"]})
+            {row["step"]:row["sha256"] for row in partition["fitViews"]+partition["selectionViews"]},partition)
         admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"])
         groups[0][0].extend((_assert("/actualPreparedMotion/actualCandidateManifest","equal",truth="candidateManifest"),
                               _assert("/actualPreparedMotion/actualFitEnvelopeDigest","equal",truth="fitEnvelope"),

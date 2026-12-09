@@ -18,7 +18,7 @@ from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,NativeExperimentSession
 from asterion.owned.package import OwnedNeutralMaterializer
 from asterion.owned.portable_creator import NativeConstructionProvider
-from asterion.owned.wp04_d15_candidate import d15_replay_source_record,prepare_d15_candidate,validate_d15_attachment
+from asterion.owned.wp04_d15_candidate import bind_d15_stereo_originals,d15_replay_source_record,prepare_d15_candidate,validate_d15_attachment
 from asterion.owned.wp04_spatial_qualification import (
     compile_spatial_qualification,seal_spatial_task,spatial_measurement_input,
 )
@@ -31,7 +31,7 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
         raise OwnedFault("unacquired_acceptance_case","D15 needs the actual enrolled stereo, K06 constructor and E09 file")
     case=json.loads(Path(config).read_text(encoding="utf-8"))
     grants=frozenset(case.get("phaseGrants",()))
-    if (case.get("schema")!="asterion.wp04.d15-portable-candidate/2" or not
+    if (case.get("schema")!="asterion.wp04.d15-portable-candidate/3" or not
             {"product_execution","independent_evaluation","private_fixture_construction"}<=grants):
         raise OwnedFault("execution_not_authorized","D15 actual private signed candidate preparation is a later qualification operation")
     library=NativeLibrary(case["nativeLibrary"])
@@ -55,15 +55,9 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
         with library.open(creator_copy,**opening) as session:
             backend=SessionBackend(session,expected_namespace=creator["namespace"],expected_revision=creator["revision"])
             context=NativeContext(backend,{creator["namespace"]:creator["revision"]},(),(),grants,budget)
-            attached=backend._request(attachment,budget)
-            leases={key:attached[key] for key in ("lease","lease_epoch","generation")}
-            fitted_sources=deepcopy(case["fitSourceRecords"])
-            fit_hashes=set(case["fitCaptureDigests"]+case["selectionCaptureDigests"])
-            assert {row["sha256"] for row in fitted_sources}==fit_hashes and len(fitted_sources)==4
-            for row in fitted_sources:
-                handle=row["native"]["nativeResource"]["source"]
-                assert (handle["namespace"],handle["revision"])==(originals["namespace"],originals["revision"])
-                handle.update(leases)
+            original_witness=case["trial"]["truth"]["wp04MotionAcquisition"]
+            fitted_sources=bind_d15_stereo_originals(backend,case["fitSourceRecords"],original_witness,
+                    case["stereoChart"],case["system"],attachment,budget)
             item=WorkItem(**case["workItem"])
             provider=NativeConstructionProvider("K06",creator["fileOperation"],None,scratch/"copied",
                 maximum_chunk_bytes=case["maximumChunkBytes"],authority=case["creatorAuthority"],
@@ -79,8 +73,10 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
         trial=deepcopy(case["trial"])
         native_truth=trial["truth"]["wp04MotionAcquisition"]
         original_reads={row["sha256"]:row["step"] for row in native_truth["fitViews"]+native_truth["selectionViews"]}
-        trial["stages"]["reconstruct-motion"][-1]["request"]["inputs"]["evidence"]=[
-            d15_replay_source_record(row,original_reads[row["sha256"]]) for row in fitted_sources]
+        trial["stages"]["reconstruct-motion"]=[{"request":{
+            "method":"nativeInvoke","operation":creator["fitOperation"],"namespace":creator["namespace"],"revision":creator["revision"],
+            "inputs":{"evidence":[d15_replay_source_record(row,original_reads[row["sha256"]]) for row in fitted_sources],
+                      "objective":item.objective["portable_objective"],"seed":item.seed,"revision":creator["revision"]}}}]
         compiled=compile_spatial_qualification("D15",prepared_motion=prepared,**trial)
         assert compiled["truth"]["wp04PreparedD15Motion"]["revision"]==prepared.experiment_file.revision
         assert prepared.prepared["candidate"]["published"] is False

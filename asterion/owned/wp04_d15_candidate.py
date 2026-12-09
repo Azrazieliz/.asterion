@@ -309,10 +309,11 @@ def d15_replay_source_record(record,original_read_step):
     return {key:source[key] for key in ("root","sha256","bytes","native","provenance","uncertainty") if key in source}
 
 
-def validate_d15_replay_sources(rows,steps):
+def validate_d15_replay_sources(rows,steps,reference):
     if not isinstance(rows,list) or len(rows)!=4:
         _fail("D15 E09 has exactly four attached observed acquisition original resources")
     seen=set()
+    raw_rows={}
     for row in rows:
         if (not isinstance(row,dict) or not {"root","sha256","bytes","native"}<=row.keys() or
                 row.keys()-{"root","sha256","bytes","native","provenance","uncertainty"}):
@@ -335,3 +336,147 @@ def validate_d15_replay_sources(rows,steps):
                 or any(handle.get(key)!=ref(value) for key,value in (("namespace","namespace"),("revision","revision"),("object","resource")))
                 or any(handle.get(key)!=ref(key,"d15-attach-acquisition") for key in ("lease","lease_epoch","generation"))):
             _fail("D15 E09 replay must open that exact leased native original, not reuse detached/precomputed amplitudes")
+        raw_rows[row["root"]]=row["native"]
+
+    stereo_charts=[]
+    primary=set()
+    for partition in ("fit","selection"):
+        views=reference[partition+"Views"]
+        roots=[view["sha256"] for view in views]
+        primary.add(roots[0])
+        package=raw_rows[roots[0]].get("reconstructionEvidence")
+        if (not isinstance(package,dict) or set(package)!={"schema","derivative","observations"}
+                or package["schema"]!="asterion.native-reconstruction-evidence/1" or package["derivative"]!="K06"
+                or not isinstance(package["observations"],list) or len(package["observations"])!=1):
+            _fail("D15 each acquired camera pair contributes its one ordinary K06 raw reconstruction proposal")
+        item=package["observations"][0]
+        if (not isinstance(item,dict)
+                or set(item)!={"id","system","kind","sourceWork","partition","sourceRoots","frame","units","domain","originalMotion"}
+                or item["partition"]!=partition or item["sourceRoots"]!=roots or item["kind"]!="periodic-field" or item["units"]!="rad"):
+            _fail("D15 the signed recipe cannot substitute premeasured observations or another package partition")
+        selected=item["originalMotion"]
+        if (not isinstance(selected,dict) or set(selected)!={"kind","sourceRoot","companionRoot","stereoViews","stereoChart"}
+                or (selected["kind"],selected["sourceRoot"],selected["companionRoot"])!=("stereo-hinge",*roots)
+                or not isinstance(selected["stereoViews"],list) or len(selected["stereoViews"])!=2):
+            _fail("D15 E09 replay must select the ordinary native two-camera stereo hinge source")
+        for route,view,root in zip(selected["stereoViews"],views,roots,strict=True):
+            if (not isinstance(route,dict) or set(route)!={"root","workPointer","recordedWork","projectionPointer","framesPointer"}
+                    or route["root"]!=root or not isinstance(route["recordedWork"],str) or not route["recordedWork"]
+                    or any(route[name]!=view[name] for name in ("workPointer","projectionPointer","framesPointer"))):
+                _fail("D15 measured locator/source pair differs from the separately frozen original camera enrollment")
+        _validate_d15_stereo_chart(selected["stereoChart"],reference,item["system"])
+        if item["frame"]!=selected["stereoChart"]["frame"]:
+            _fail("D15 signed native stereo row differs from the original metric coordinate frame")
+        stereo_charts.append(selected["stereoChart"])
+    if (stereo_charts[0]!=stereo_charts[1]
+            or any(set(native)!=( {"nativeResource","reconstructionEvidence"} if root in primary else {"nativeResource"})
+                   for root,native in raw_rows.items())):
+        _fail("D15 scope cannot carry detached measured amplitudes or use different clocks across acquisition partitions")
+
+
+def _validate_d15_stereo_chart(chart,reference,system):
+    from .conformance import rational
+    if (not isinstance(system,str) or not system or not isinstance(chart,dict)
+            or chart.get("schema")!="asterion.native-stereo-hinge-chart/1"
+            or chart.get("geometricAuthority")!="independently-measured-hinge-frame-and-arms"
+            or chart.get("clockAuthority")!="actual-original-camera-clock-calibration"
+            or chart.get("clockField")!="time" or rational(chart.get("secondsPerClockUnit"))!=1
+            or chart.get("frameBasis")!=reference.get("frame") or chart.get("armLengthsMetres")!=[.3,.3]
+            or not isinstance(chart.get("frame"),str) or not chart["frame"]):
+        _fail("D15 normal stereo producer requires the independently calibrated physical clock, arm lengths and frame")
+
+
+def bind_d15_stereo_originals(backend,records,reference,chart,system,attachment,budget):
+    """Author only locators/chart for real owned stereo measurement; never prepare angles."""
+    from copy import deepcopy
+    from .conformance import rational,reserved,strict_json
+    from .native_experiments import exact_pointer
+
+    _validate_d15_stereo_chart(chart,reference,system)
+    validate_d15_attachment(attachment)
+    attached=backend._request(attachment,budget)
+    lease={key:attached[key] for key in ("lease","lease_epoch","generation")}
+    by_root={row.get("root"):row for row in records}
+    pairs={partition:reference[partition+"Views"] for partition in ("fit","selection")}
+    originals={row["sha256"] for views in pairs.values() for row in views}
+    heldout={row["sha256"] for row in reference["heldoutViews"]}
+    if (set(by_root)!=originals or len(records)!=4 or len(originals)!=4 or len(heldout)!=2 or heldout&originals
+            or any(len(views)!=2 for views in pairs.values())):
+        _fail("D15 original stereo source group is split into two exact fit, two selection and two never-mounted independent cameras")
+    bounds=reference["maximumBytes"]
+    if type(bounds) is not int or bounds<=0:
+        _fail("D15 original stereo inputs require an actual finite raw observation byte grant")
+    used_groups=set()
+    used_camera_works=set()
+    fitted=[]
+    for partition,views in pairs.items():
+        first,second=(by_root[row["sha256"]] for row in views)
+        evidence=[first,second]
+        def groups(row):
+            return set((row.get("provenance") or {}).get("groups",()))
+        group=groups(first)&groups(second)
+        if (len(group)!=1 or group&used_groups or not all(isinstance(item,str) and item for item in group)):
+            _fail("D15 actual pair needs one separately admitted original work not shared with the other acquisition partition")
+        work=next(iter(group))
+        used_groups.add(work)
+        sources=[]
+        view_refs=[]
+        camera_works=set()
+        for enrolled,record in zip(views,evidence,strict=True):
+            root=record["root"]
+            original=deepcopy(record["native"]["nativeResource"])
+            handle=original["source"]
+            if ((handle["namespace"],handle["revision"])!=(attachment["namespace"],attachment["revision"])
+                    or record["sha256"]!=root):
+                _fail("D15 calibrated source descriptor does not belong to the exact signed acquisition originals")
+            handle.update(lease)
+            selector={key:handle[key] for key in ("namespace","revision","lease","lease_epoch","generation","selector") if key in handle}
+            request={**selector,"id":handle["object"]}
+            before=budget.reservations
+            try:
+                opened=backend._request({"method":"nativeQuery","operation":"resourceInfo",**request},budget)
+                info=opened["info"]
+                extent=info["size"]
+                if (not 0<extent<=min(bounds,1<<20) or info.get("sha256")!=root
+                        or extent!=record.get("bytes") or (opened.get("namespace"),opened.get("revision"))!=(
+                            attachment["namespace"],attachment["revision"])):
+                    _fail("D15 real original camera extent/hash differs from its admitted signed resource descriptor")
+                source=backend._request({"method":"nativeResourceRead",**request,"start":0,"end":extent},budget)
+                octets=source["bytes"]
+                if (source.get("resource")!=handle["object"] or source.get("sha256")!=root
+                        or (source.get("start"),source.get("end"))!=(0,extent) or len(octets)!=extent):
+                    _fail("D15 selected signed camera original was not read from its actual complete extent")
+                with reserved(budget,extent*2+8192):
+                    encoded=bytes(octets)
+                    budget.charge(work=extent)
+                    if sha256(encoded).hexdigest()!=root:
+                        _fail("D15 decoded camera original does not match its signed byte identity")
+                    capture=strict_json(encoded,budget)
+                    recorded_work=exact_pointer(capture,enrolled["workPointer"])
+                    frames=exact_pointer(capture,enrolled["framesPointer"])
+                    if (not isinstance(recorded_work,str) or not recorded_work or not isinstance(frames,list) or len(frames)<5
+                            or rational(frames[0]["time"])!=0 or rational(frames[-1]["time"])<4):
+                        _fail("D15 fittable and selection stereo must retain at least two actual complete seconds-clock cycles")
+                    # A successful scoped fixture must be a genuine calibrated
+                    # original, not a host-supplied track. Only locators survive.
+                    exact_pointer(capture,enrolled["projectionPointer"])
+                original["descriptor"]={**original["descriptor"],"size":extent,"bytes":extent,"sha256":root}
+            finally:
+                budget.release(budget.reservations-before)
+            camera_works.add(recorded_work)
+            sources.append({**record,"native":{"nativeResource":original}})
+            view_refs.append({"root":root,"recordedWork":recorded_work,**{name:enrolled[name] for name in (
+                "workPointer","projectionPointer","framesPointer")}})
+        if camera_works&used_camera_works:
+            _fail("D15 fit and selection reused a separately recorded camera work")
+        used_camera_works|=camera_works
+        first_root,other_root=(row["root"] for row in view_refs)
+        sample={"id":system+":"+partition,"system":system,"kind":"periodic-field","sourceWork":work,
+            "partition":partition,"sourceRoots":[first_root,other_root],"frame":chart["frame"],"units":"rad",
+            "domain":{"frame":chart["frame"],"units":"rad","representation":"native-3d"},
+            "originalMotion":{"kind":"stereo-hinge","sourceRoot":first_root,"companionRoot":other_root,
+                "stereoViews":view_refs,"stereoChart":deepcopy(chart)}}
+        sources[0]["native"]["reconstructionEvidence"]={"schema":"asterion.native-reconstruction-evidence/1",
+            "derivative":"K06","observations":[sample]}
+        fitted.extend(sources)
+    return fitted

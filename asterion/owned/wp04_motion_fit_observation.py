@@ -39,7 +39,7 @@ def intersect_stereo(left,right,maximum_error):
     return tuple((q+k)/2 for q,k in zip(x,y,strict=True))
 
 
-def _capture(native,item,budget,maxbytes):
+def _capture(native,item,budget,maxbytes,*,seconds_clock=False):
     if (not isinstance(item,dict) or set(item)!={"step","pointer","sha256","projectionPointer","framesPointer","workPointer"}
             or not isinstance(item["step"],str) or not (item["step"]=="evidence" or item["step"].startswith("evidence:"))
             or not isinstance(item["sha256"],str) or len(item["sha256"])!=64):
@@ -69,8 +69,10 @@ def _capture(native,item,budget,maxbytes):
         budget.charge(work=15)
         if not isinstance(row,dict):
             fail("D15 original stereo key needs a phase and measured image correspondences")
-        time=rational(row.get("phase"))
-        if not 0<=time<=1 or time in phases:
+        time=rational(row.get("time" if seconds_clock else "phase"))
+        if seconds_clock:
+            time/=2
+        if (time<0 or (not seconds_clock and time>1)) or time in phases:
             fail("D15 original capture contains an ambiguous measured phase")
         refs={}
         for name in ("root","hinge","tip"):
@@ -125,7 +127,8 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receivi
             for item in request:
                 if not isinstance(item,dict) or item.get("sha256") in read_hashes:
                     fail("D15 fitting and held-out stereo may not reuse original bytes")
-                actual,values=_capture(native,item,budget,maximum_bytes)
+                actual,values=_capture(native,item,budget,maximum_bytes,
+                    seconds_clock=enrollment is not None and label in {"fit","selection"})
                 read_hashes.add(item["sha256"])
                 roots[label].append(item["sha256"])
                 work.append(actual)
