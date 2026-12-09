@@ -17,11 +17,12 @@ from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,Nat
 from asterion.owned.spatial_finite_motion_native import defaults
 
 
-@pytest.mark.parametrize(("environment","angular","multiple","joint"),[
-    ("ASTERION_WP04_FINITE_E04_CASE",False,False,False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True,False,False),
-    ("ASTERION_WP04_FINITE_CONCURRENT_E04_CASE",True,True,False),
-    ("ASTERION_WP04_FINITE_SKIN_HINGE_E04_CASE",True,False,True)])
-def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular,multiple,joint):
+@pytest.mark.parametrize(("environment","angular","multiple","joint","child"),[
+    ("ASTERION_WP04_FINITE_E04_CASE",False,False,False,False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True,False,False,False),
+    ("ASTERION_WP04_FINITE_CONCURRENT_E04_CASE",True,True,False,False),
+    ("ASTERION_WP04_FINITE_SKIN_HINGE_E04_CASE",True,False,True,False),
+    ("ASTERION_WP04_FINITE_CHILD_HINGE_E04_CASE",True,False,True,True)])
+def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular,multiple,joint,child):
     path=os.environ.get(environment)
     if not path:
         raise OwnedFault("unacquired_acceptance_case","Enroll independently the owned nonperiodic K06 and ordinary E04 playback files.")
@@ -80,6 +81,11 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             assert set(independent["originalCameraSha256"]).isdisjoint(case["fitAndSelectionOriginalSha256"])
             assert len(set(independent["originalCameraSha256"]))>=2
             assert case["joint"]!=case["unselectedComponent"]
+            if child:
+                assert math.dist(independent["localAxis"],independent["worldAxis"])>0.1
+                assert math.dist(independent["localPivot"],independent["worldPivot"])>0.1
+                trial["steps"].append({"id":"nonrigid-original-parent","request":{**invocation,
+                    "inputs":{**inputs,"nativeScene":case["nonrigidParentScene"]}},"expectedError":"E_ASSERT"})
             trial["steps"].extend([
                 {"id":"outside-retained-joint-envelope","request":{**invocation,
                  "inputs":{**inputs,"nativeScene":case["narrowEnvelopeScene"]}},"expectedError":"E_ASSERT"},
@@ -121,8 +127,10 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
                 assert (timeline["sourcePins"][1]["namespace"],timeline["sourcePins"][1]["revision"])==(
                     case["secondMotion"]["namespace"],case["secondMotion"]["revision"])
             if joint:
-                assert lane["nativeBinding"]=="observed-root-joint-skin"
-                assert authored["motionInterpretation"]=="kinematic-fixed-root-joint-hinge"
+                assert lane["nativeBinding"]==("observed-stationary-joint-skin" if child else "observed-root-joint-skin")
+                assert authored["motionInterpretation"]==("kinematic-stationary-chain-joint-hinge" if child else "kinematic-fixed-root-joint-hinge")
+                if child:
+                    assert rows["nonrigid-original-parent"]["observation"]["actualNativeDispatch"]
                 assert authored["scene"]["joints"]==inputs["nativeScene"]["joints"]
                 assert authored["scene"]["components"]==inputs["nativeScene"]["components"]
                 assert authored["scene"]["inverse_bind_matrices"]==inputs["nativeScene"]["inverse_bind_matrices"]

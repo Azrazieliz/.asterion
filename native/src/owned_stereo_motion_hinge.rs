@@ -194,7 +194,7 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
                     return Err("E_EVIDENCE: original joint rest reference must lie on the calibrated principal branch".into());
                 }
                 json!({"quantity":"joint-hinge-angle","axis":a["axis"],"pivot":a["pivot"],
-                    "joint":a["joint"],"referenceAngleRadians":reference})
+                    "joint":a["joint"],"referenceAngleRadians":reference,"maximumPivotErrorMetres":max})
             },
             _=>return Err("E_EVIDENCE: exact signed original component or skeleton joint binding".into()),
         };
