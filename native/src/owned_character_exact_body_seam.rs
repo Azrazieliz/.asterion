@@ -56,12 +56,17 @@ fn boundaries(pieces:&[Piece],b:&mut Budget,c:&AtomicBool)->Result<Option<BTreeM
     }
     Ok(Some(families))
 }
+// Exact local assembly and the unrefined visible shell belong to the same
+// observation family; only independent bare originals can authorize a cross-family seam.
+fn source_family(piece:&Piece)->Option<u8>{
+    match piece.family{"visible-shared-body"|"visible-measured-region-body"=>Some(0),"measured-bare-counterpart"=>Some(1),_=>None}
+}
 fn seam_contacts(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Boundary>>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[Boundary;2]>>>{
     let mut pairs=Vec::new();
     for rows in families.values(){
         b.charge(u64::try_from(rows.len())?.checked_mul(16).and_then(|v|v.checked_add(32)).ok_or("E_LIMIT: measured seam owner enumeration")?,c)?;
-        let cross=rows.iter().any(|row|pieces[row.piece].family=="visible-shared-body")
-            &&rows.iter().any(|row|pieces[row.piece].family=="measured-bare-counterpart");
+        let cross=rows.iter().any(|row|source_family(&pieces[row.piece])==Some(0))
+            &&rows.iter().any(|row|source_family(&pieces[row.piece])==Some(1));
         if !cross{continue;}
         let [a,z]=rows.as_slice()else{return Ok(None);};
         if a.positions!=[z.positions[1],z.positions[0]]{return Ok(None);}
@@ -95,7 +100,7 @@ fn subdivision_chains(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Bounda
     for parent in boundary(){
         let piece=&pieces[parent.piece];
         if used.contains(&parent.id())||piece.rational_refinement.is_some()||
-            !matches!(piece.family,"visible-shared-body"|"measured-bare-counterpart"){continue;}
+            source_family(piece).is_none(){continue;}
         let [a,z]=parent.local.map(|i|piece.vertices[i]);
         let Some(axis)=(0..3).find(|&k|a[k]!=z[k])else{continue;};
         let lower=a[axis].min(z[axis]);let upper=a[axis].max(z[axis]);
@@ -104,7 +109,7 @@ fn subdivision_chains(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Bounda
             for child in boundary(){
                 b.charge(16,c)?;
                 let peer=&pieces[child.piece];
-                if peer.family==piece.family||!matches!(peer.family,"visible-shared-body"|"measured-bare-counterpart")
+                if source_family(peer)==source_family(piece)||source_family(peer).is_none()
                     ||peer.rational_refinement.is_some()||used.contains(&child.id()){continue;}
                 let [u,v]=child.local.map(|j|peer.vertices[j]);
                 if u[axis]<lower||u[axis]>upper||v[axis]<lower||v[axis]>upper||
@@ -316,8 +321,14 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 });
                 if piece.rational_refinement.is_some()&&rational_sources[id].is_none(){rational_sources[id]=Some((piece_id,i));}
                 if vertices[id]!=point{return Err("E_INTEGRITY: proposed seam moves measured Character geometry".into());}
-                origins[id].push(json!({"sourceKind":piece.family,"sourcePatchIndex":piece.source_object_index,
-                    "sourceRegionSeed":piece.region,"sourceVertex":piece.vertex_source[i]}));
+                let mut origin=json!({"sourceKind":piece.family,"sourcePatchIndex":piece.source_object_index,
+                    "sourceRegionSeed":piece.region,"sourceVertex":piece.vertex_source[i]});
+                if let Some((denominator,weighted))=&piece.measured_vertex_authority{
+                    origin["sourceVertexIsLocalAssemblyIndex"]=json!(true);
+                    origin["originalWeightedVertexKeys"]=weighted[i].clone();
+                    origin["originalWeightedVertexDenominator"]=json!(denominator);
+                }
+                origins[id].push(origin);
                 ids.push(id);
             }
             source_ids.push(ids);
@@ -475,7 +486,7 @@ mod tests{
     use super::*;
     fn patch(family:&'static str,region:usize,points:[Point;3])->Piece{
         Piece{family,region,source_object_index:region,vertices:points.into(),faces:vec![[0,1,2]],
-            vertex_source:vec![0,1,2],face_source:vec![region],bare_patch_incidence:None,partial_face_incidence:None,rational_refinement:None,
+            vertex_source:vec![0,1,2],face_source:vec![region],bare_patch_incidence:None,partial_face_incidence:None,measured_vertex_authority:None,rational_refinement:None,
             closed_measured_topology:None}
     }
     fn check(pieces:&[Piece])->Value{

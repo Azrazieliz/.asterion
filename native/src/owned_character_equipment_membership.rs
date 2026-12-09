@@ -705,10 +705,10 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         }else{Value::Null};
         let body=if request["composeIndependentBody"]==true{
             let composition=&policy["independentBody"];
-            let mut assembled=independent_body::compose(&regions,&bare,request,policy,composition,b,c)?;
+            let mut assembled=independent_body::compose_with_subregions(&regions,&bare,&partial,s.cells,request,policy,composition,b,c)?;
             if !partial.is_null(){
                 let limit=size(&composition["maximumCrossIntersectionPairs"])?
-                    .saturating_sub(assembled.get("actualCrossDomainTrianglePairsChecked").map(count).transpose()?.unwrap_or(0));
+                    .saturating_sub(assembled.get("actualIndependentBodyGeometryPairsConsumed").map(count).transpose()?.unwrap_or(0));
                 let mut attached=attachment::materialize(&partial,&regions,s.cells,limit,b,c)?;
                 b.reserve(1536)?;
                 for field in ["characterForm","registeredPoseSha256","bareConfigurationSha256","equippedConfigurationSha256"]{

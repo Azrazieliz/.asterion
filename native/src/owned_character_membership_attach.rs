@@ -71,18 +71,20 @@ fn refine_boundary(mut ring:Vec<ChartPoint>,n:usize,original_face:usize,region:u
         "sourceBarycentricNumerators":final_triangle.map(|p|p.1),"sourceBarycentricDenominator":n}),b)
 }
 
-fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:usize,complete_regions:bool,owner:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut patch=Patch{vertices:Vec::new(),faces:Vec::new(),authority:Vec::new()};
     let mut global=BTreeMap::new();let mut shared_source_points=BTreeMap::<Vec<(usize,usize)>,usize>::new();
     let mut source_faces=BTreeSet::new();
     let mut touched=BTreeMap::<(usize,usize),BTreeMap<[usize;2],EdgeSamples>>::new();
     let mut paired=Vec::new();
-    let frame=&groups[*components.first().ok_or("E_BINDING: nonempty measured Character attachment component")?]["nativeIndependentSurface"]["frame"];
+    let first=&groups[*components.first().ok_or("E_BINDING: nonempty measured Character attachment component")?];
+    let role=first["role"].as_str().filter(|v|matches!(*v,"body"|"separable-equipment")).ok_or("E_BINDING: actual measured source region role")?;
+    let frame=&first["nativeIndependentSurface"]["frame"];
     for &group_id in components{
         let group=&groups[group_id];
         let links=rows(&group["exactSameRoleWholeBoundaryLinks"])?;
         let native=&group["nativeIndependentSurface"];
-        if native["frame"]!=*frame||native["units"]!="m"{
+        if native["frame"]!=*frame||native["units"]!="m"||group["role"]!=role{
             return Err("E_BINDING: only the same actual metric Character space can share measured original face seams".into());
         }
         let mixed_points=rows(&native["vertices"])?;let authored=rows(&native["weightedOriginalVertexKeys"])?;
@@ -157,10 +159,16 @@ fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:
     // Index each retained whole region once. Source order does not choose
     // between different geometric authorities: each source face is unique.
     let mut remaining=touched.len();
+    b.reserve(u64::try_from(touched.len())?.checked_mul(96).ok_or("E_LIMIT: actual connected source-region index")?)?;
+    let joined_regions=touched.keys().map(|(r,_)|*r).collect::<BTreeSet<_>>();
     for (region_id,region) in whole.iter().enumerate(){
-        if remaining==0{break;}
-        if touched.range((region_id,0)..=(region_id,usize::MAX)).next().is_none(){continue;}
+        b.charge(16,c)?;
+        if !joined_regions.contains(&region_id){continue;}
+        if !complete_regions&&remaining==0{break;}
         let native=&region["native"];
+        if region["hypothesis"]!=role||(complete_regions&&(native["frame"]!=*frame||native["units"]!="m")){
+            return Err("E_BINDING: preserve exact source-region role and metric frame".into());
+        }
         let vertices=rows(&native["vertices"])?;let original_vertices=rows(&region["sourceVertexIndices"])?;
         let triangles=rows(&native["triangles"])?;let original_faces=rows(&region["sourceFaceIndices"])?;
         if vertices.len()!=original_vertices.len()||triangles.len()!=original_faces.len(){
@@ -169,9 +177,11 @@ fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:
         for (triangle,index) in triangles.iter().zip(original_faces){
             b.charge(32,c)?;
             let original_face=count(index)?;
-            let Some(mut edges)=touched.remove(&(region_id,original_face))else{continue;};
+            let mut edges=if let Some(edges)=touched.remove(&(region_id,original_face)){
+                remaining-=1;edges
+            }else if complete_regions{BTreeMap::new()}else{continue;};
             if !source_faces.insert(original_face){return Err("E_BINDING: repeated actual whole face in measured splice".into());}
-            remaining-=1;b.reserve(1024)?;
+            b.reserve(1024)?;
             let which=ids::<3>(triangle)?;
             let mut points=[[0.;3];3];let mut source=[0;3];let mut corners=[0;3];
             for i in 0..3{
@@ -221,11 +231,52 @@ fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:
     let (pairs,hits)=tree.surface_intersections(&patch.faces,pair_limit,1,b,c)?;
     if !hits.is_empty(){return Ok(json!({"state":"unresolved-actual-character-attachment-intersection",
         "first":hits[0],"independentIntersectionPairs":pairs}));}
-    Ok(json!({"state":"independently-verified-local-attached-surface",
-        "role":"body","native":{"frame":frame,"units":"m","vertices":patch.vertices,"triangles":patch.faces},
-        "sourceFaceAuthority":patch.authority,"wholeSourceFacesReplacedInLocalView":source_faces,
+    let resident=tree.resident_bytes();drop(tree);b.release(resident);
+    let mut native=json!({"frame":frame,"units":"m","vertices":patch.vertices,"triangles":patch.faces});
+    let mut vertex_authority=Vec::new();let mut isolated=false;
+    if complete_regions{
+        b.reserve(u64::try_from(patch.vertices.len())?.checked_mul(768).ok_or("E_LIMIT: original weighted assembled vertex identities")?)?;
+        vertex_authority=vec![Value::Null;patch.vertices.len()];
+        for (original,id) in global{b.charge(16,c)?;vertex_authority[id]=json!([[original,n]]);}
+        for (key,id) in shared_source_points{b.charge(48,c)?;vertex_authority[id]=json!(key);}
+        if vertex_authority.iter().any(Value::is_null){return Err("E_BINDING: every assembled vertex needs exact original source authority".into());}
+        if role=="separable-equipment"&&owner.as_str().is_some_and(|s|!s.is_empty()){
+            // Every admitted triangle already belongs to this independently
+            // enrolled one-element configuration, never to the body role.
+            for &group_id in components{
+                let domain=&groups[group_id]["nativeIndependentSurface"];
+                if rows(&domain["faceOwnership"])?.len()!=rows(&domain["triangles"])?.len()||
+                    rows(&domain["faceOwnership"])?.iter().any(|r|r!=&json!([owner])){
+                    return Err("E_BINDING: preserve original independently isolated element child ownership".into());
+                }
+            }
+            for &region_id in &joined_regions{
+                if whole[region_id]["existingEquipmentIdentity"]!=*owner{return Err("E_BINDING: whole original and measured child element identity differ".into());}
+            }
+            b.reserve(u64::try_from(patch.faces.len())?.checked_mul(u64::try_from(owner.as_str().unwrap().len())?.checked_add(512)
+                .ok_or("E_LIMIT: actual assembled element ownership")?).ok_or("E_LIMIT: actual assembled element ownership")?)?;
+            native["faceOwnership"]=json!(vec![vec![owner];patch.faces.len()]);
+            native["sourceFaces"]=json!(patch.authority.iter().map(|v|&v["face"]).collect::<Vec<_>>());
+            native["sourceVertexWeights"]=json!(vertex_authority);
+            let reopened=crate::owned_element::isolate(&native,owner,b,c)?;
+            for field in ["vertices","triangles","sourceFaces","sourceVertexWeights","faceOwnership"]{
+                if reopened[field]!=native[field]{return Err("E_BINDING: actual assembled element isolation changed measured source incidence".into());}
+            }
+            native=reopened;isolated=true;
+        }
+    }
+    let mut result=json!({"state":if complete_regions{"independently-verified-measured-source-region"}else{"independently-verified-local-attached-surface"},
+        "role":role,"native":native,"sourceFaceAuthority":patch.authority,"wholeSourceFacesReplacedInLocalView":source_faces,
         "attachedDirectedEdges":paired,"remainingOpenBoundary":boundary,"independentIntersectionPairs":pairs,
-        "wholeCharacterCoverageCertified":false,"unobservedCapsAdded":false}))
+        "wholeCharacterCoverageCertified":false,"unobservedCapsAdded":false});
+    if complete_regions{
+        result["wholeSourceRegionsReplaced"]=json!(joined_regions);
+        result["sourceVertexAuthority"]=json!(vertex_authority);
+        result["sourceVertexAuthorityDenominator"]=json!(n);
+        result["exactNativeElementIsolationReopened"]=json!(isolated);
+        result["existingEquipmentIdentity"]=if isolated{owner.clone()}else{Value::Null};
+    }
+    Ok(result)
 }
 
 fn as_body(surface:&Value,seed:usize,membership:&Value,b:&mut Budget)->Result<Value>{
@@ -259,7 +310,19 @@ pub(super) fn selected_body(composition:&Value,selector:&Value,membership:&Value
     Ok(Value::Null)
 }
 
-pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    materialize_mode(mixed,whole,n,pairs,false,&Value::Null,b,c)
+}
+
+/// Construct entire original same-role regions, not merely the face touching
+/// a measured child. Independent composition must never count both a replaced
+/// whole region and its refined incarnation as different source observations.
+pub(super) fn materialize_source_regions(mixed:&Value,whole:&Value,n:usize,pairs:usize,owner:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    materialize_mode(mixed,whole,n,pairs,true,owner,b,c)
+}
+
+fn materialize_mode(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,complete_regions:bool,owner:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let initial_pairs=pairs;
     if mixed.is_null(){return Ok(Value::Null);}
     if n<2||n>1<<20||!n.is_power_of_two(){return Err("E_BINDING: checked exact dyadic Character attachment share".into());}
     let originals=rows(whole)?;
@@ -268,17 +331,18 @@ pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&m
     let mut by_face=BTreeMap::new();let mut adjacent=vec![Vec::new();groups.len()];let mut enabled=vec![false;groups.len()];
     for (i,group) in groups.iter().enumerate(){
         b.charge(48,c)?;
-        if group["role"]!="body"{continue;}
+        if group["role"]!="body"&&(!complete_regions||group["role"]!="separable-equipment"){continue;}
         let links=rows(&group["exactSameRoleWholeBoundaryLinks"])?;
-        if links.is_empty(){continue;}
+        if links.is_empty()&&!complete_regions{continue;}
         enabled[i]=true;
         for link in links{
             b.charge(48,c)?;b.reserve(160)?;
-            let region=count(&link["wholeRegionIndex"])?;
-            let region=originals.get(region).ok_or("E_BINDING: actual whole chart for measured local body graph")?;
+            let region_index=count(&link["wholeRegionIndex"])?;
+            let region=originals.get(region_index).ok_or("E_BINDING: actual whole chart for measured local body graph")?;
+            if region["hypothesis"]!=group["role"]{return Err("E_BINDING: no cross-role measured Character region merge".into());}
             let source=rows(&region["surfaceBoundary"])?.get(count(&link["wholeBoundaryIndex"])?)
                 .ok_or("E_BINDING: actual whole face for measured local body graph")?;
-            let face=count(&source["sourceFace"])?;
+            let face=if complete_regions{region_index}else{count(&source["sourceFace"])?};
             if let Some(&prior)=by_face.get(&face){
                 if prior!=i{adjacent[i].push(prior);adjacent[prior].push(i);}
             }else{by_face.insert(face,i);}
@@ -297,7 +361,7 @@ pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&m
         }
         components.sort_unstable();
         let value=if pairs==0{json!({"state":"unresolved-remaining-independent-geometry-pair-grant"})}
-            else{b.with_live_scope(|b|splice(groups,&components,originals,n,pairs,b,c))?};
+            else{b.with_live_scope(|b|splice(groups,&components,originals,n,pairs,complete_regions,owner,b,c))?};
         if value.is_null(){continue;}
         if let Some(tested)=value.get("independentIntersectionPairs"){
             pairs=pairs.checked_sub(count(tested)?).ok_or("E_LIMIT: actual cumulative Character attachment pair grant")?;
@@ -310,12 +374,57 @@ pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&m
         b.reserve(128)?;
         out.push(json!({"mixedRegionIndex":seed,"mixedRegionIndices":components,"geometryDigest":geometry_digest,"attachment":value}));
     }
-    Ok(json!({"schema":"asterion.character-locally-attached-measured-body-surfaces/1","patches":out}))
+    Ok(json!({"schema":if complete_regions{"asterion.character-measured-source-region-assemblies/1"}else{"asterion.character-locally-attached-measured-body-surfaces/1"},
+        "patches":out,"actualIndependentIntersectionPairs":initial_pairs-pairs,"remainingIndependentIntersectionPairs":pairs}))
 }
 
 #[cfg(test)]
 mod future_fixtures{
     use super::*;
+
+    #[test]
+    fn complete_source_region_assembly_keeps_untouched_whole_faces_and_reopens_named_equipment(){
+        let c=AtomicBool::new(false);
+        for role in ["body","separable-equipment"]{
+            let owner=if role=="body"{Value::Null}else{json!("signed-existing-element")};
+            // Parent face 1 has one independently measured child. The whole
+            // same-role region includes both face 2 and its unmodified
+            // neighbor 3. Do not retain a duplicate copy of face 2.
+            let whole=json!([{"hypothesis":role,"existingEquipmentIdentity":owner,
+                "sourceVertexIndices":[0,2,3,4],"sourceFaceIndices":[2,3],
+                "surfaceBoundary":[{"localEdge":[0,1],"sourceFace":2,"adjacentSourceFace":1}],
+                "native":{"frame":"part","units":"m","vertices":[[0.,0.,0.],[0.,2.,0.],[-1.,1.,0.],[-2.,0.,0.]],
+                    "triangles":[[0,1,2],[0,2,3]]}}]);
+            let mut mixed=json!({"nativeConnectedSubregions":[{"role":role,
+                "nativeIndependentSurface":{"frame":"part","units":"m","vertices":[[0.,2.,0.],[0.,1.,0.],[1.,1.,0.]],
+                    "triangles":[[0,1,2]],"sourceFaces":[1],"sourceSubcells":[0],
+                    "weightedOriginalVertexKeys":[[[2,2]],[[0,1],[2,1]],[[1,1],[2,1]]]},
+                "boundary":[{"edge":[0,1],"sourceFace":1,"sourceSubcell":0}],
+                "exactSameRoleWholeBoundaryLinks":[{"mixedBoundaryIndex":0,"wholeRegionIndex":0,"wholeBoundaryIndex":0,
+                    "wholeDirectedOriginalVertices":[0,2],"wholeParameterNumerators":[2,1],"wholeParameterDenominator":2}]}]});
+            if !owner.is_null(){mixed["nativeConnectedSubregions"][0]["nativeIndependentSurface"]["faceOwnership"]=json!([[owner]]);}
+            let mut budget=Budget::new(1<<28,1<<28);
+            let result=materialize_source_regions(&mixed,&whole,2,128,&owner,&mut budget,&c).unwrap();
+            let patch=&result["patches"][0]["attachment"];
+            assert_eq!(patch["state"],"independently-verified-measured-source-region");
+            assert_eq!(patch["wholeSourceRegionsReplaced"],json!([0]));
+            assert_eq!(patch["wholeSourceFacesReplacedInLocalView"],json!([2,3]));
+            assert_eq!(patch["native"]["triangles"].as_array().unwrap().len(),4);
+            let authority=patch["sourceFaceAuthority"].as_array().unwrap();
+            assert_eq!(authority.iter().filter(|v|v["face"]==2).count(),2);
+            assert_eq!(authority.iter().filter(|v|v["face"]==3).count(),1);
+            assert_eq!(patch["sourceVertexAuthorityDenominator"],2);
+            assert_eq!(patch["exactNativeElementIsolationReopened"],!owner.is_null());
+            assert_eq!(patch["unobservedCapsAdded"],false);
+            if !owner.is_null(){
+                assert_eq!(patch["native"]["sourceFaces"],json!([1,2,2,3]));
+                assert_eq!(patch["native"]["faceOwnership"],json!([[owner],[owner],[owner],[owner]]));
+                let mut substituted=mixed.clone();
+                substituted["nativeConnectedSubregions"][0]["nativeIndependentSurface"]["faceOwnership"]=json!([["unrelated"]]);
+                assert!(materialize_source_regions(&substituted,&whole,2,128,&owner,&mut budget,&c).is_err());
+            }
+        }
+    }
 
     #[test]
     fn partial_common_boundary_builds_real_crack_free_local_mesh_without_inventing_unobserved_caps(){

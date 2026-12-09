@@ -548,7 +548,7 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
             if receipt["component"]!=part.id{return Err("E_INTEGRITY: actual independently assembled body part provenance".into());}
             let origins=match surface{
                 Surface::Unstitched=>{
-                    if receipt["sourceKind"]!="visible-shared-body"{continue;}
+                    if receipt["sourceKind"]!="visible-shared-body"&&receipt["sourceKind"]!="visible-measured-region-body"{continue;}
                     &receipt["sourceFaceIndices"]
                 },
                 Surface::ExactSeam=>&receipt["faceSources"],
@@ -558,11 +558,11 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
             for (target,origin) in origins.iter().enumerate(){
                 b.charge(48,c)?;
                 let (origin,subdivided)=match surface{
-                    Surface::Unstitched=>(count(origin)?,false),
+                    Surface::Unstitched=>(count(origin)?,receipt["sourceKind"]=="visible-measured-region-body"),
                     Surface::LocalMeasuredAttachment=>return Err("E_SCOPE: original fitted local attachment appearance authority".into()),
                     Surface::ExactSeam=>{
-                        if origin["sourceKind"]!="visible-shared-body"{continue;}
-                        (count(&origin["sourceFace"])?,origin["originalFaceExactlySubdivided"]==true)
+                        if origin["sourceKind"]!="visible-shared-body"&&origin["sourceKind"]!="visible-measured-region-body"{continue;}
+                        (count(&origin["sourceFace"])?,origin["originalFaceExactlySubdivided"]==true||origin["sourceKind"]=="visible-measured-region-body")
                     },
                 };
                 let source_tri=*source_faces.get(origin).ok_or("E_INTEGRITY: exact source shell binding")?;

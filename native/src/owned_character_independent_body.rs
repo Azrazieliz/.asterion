@@ -28,7 +28,7 @@ struct RationalChart{vertices:Vec<RationalVertex>,bounds:Vec<[Range;3]>,maximum_
 struct Piece{
     family:&'static str,region:usize,source_object_index:usize,
     vertices:Vec<Point>,faces:Vec<[usize;3]>,vertex_source:Vec<usize>,face_source:Vec<usize>,
-    bare_patch_incidence:Option<Value>,partial_face_incidence:Option<Vec<Value>>,rational_refinement:Option<RationalChart>,
+    bare_patch_incidence:Option<Value>,partial_face_incidence:Option<Vec<Value>>,measured_vertex_authority:Option<(usize,Vec<Value>)>,rational_refinement:Option<RationalChart>,
     closed_measured_topology:Option<[usize;3]>,
 }
 impl Piece{
@@ -63,7 +63,7 @@ impl Piece{
             let rows=source.as_array().filter(|v|v.len()==positions.len()).ok_or("E_INTEGRITY: body source vertex provenance")?;
             rows.iter().map(|value|{b.charge(16,c)?;count(value)}).collect::<Result<Vec<_>>>()?
         }else{(0..positions.len()).collect()};
-        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None,partial_face_incidence:None,rational_refinement:None,closed_measured_topology:None})
+        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None,partial_face_incidence:None,measured_vertex_authority:None,rational_refinement:None,closed_measured_topology:None})
     }
 }
 fn verify_closed_measured_piece(piece:&Piece,evidence:&Value,pair_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<[usize;3]>>{
@@ -501,11 +501,58 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     }
     Ok((ids,result,rational))
 }
-fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,maximum_rational_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<Piece>>{
+fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,maximum_rational_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<Piece>>{
     let mut out=Vec::new();let mut vertices=s.vertices;let mut faces=s.faces;
-    for (i,region) in visible.as_array().ok_or("E_INTEGRITY: actual classified visible body regions")?.iter().enumerate(){
+    let regions=visible.as_array().ok_or("E_INTEGRITY: actual classified visible body regions")?;
+    let mut replaced=BTreeSet::new();
+    if let Some(patches)=assemblies["patches"].as_array(){
+        for entry in patches{
+            b.charge(32,c)?;
+            let patch=&entry["attachment"];
+            if patch["state"]!="independently-verified-measured-source-region"||patch["role"]!="body"{continue;}
+            if out.len()>=s.parts{return Err("E_LIMIT: actual independent measured source region count".into());}
+            let mut expected=BTreeSet::new();
+            for id in patch["wholeSourceRegionsReplaced"].as_array().ok_or("E_BINDING: actual complete body-region replacements")?{
+                b.charge(32,c)?;b.reserve(128)?;
+                let index=count(id)?;
+                let region=regions.get(index).ok_or("E_BINDING: original classified body-region replacement")?;
+                if region["hypothesis"]!="body"||!replaced.insert(index){return Err("E_BINDING: an actual original body region cannot be replaced twice or by equipment".into());}
+                for face in region["sourceFaceIndices"].as_array().ok_or("E_BINDING: replaced original body faces")?{
+                    b.charge(16,c)?;b.reserve(96)?;expected.insert(count(face)?);
+                }
+            }
+            let authority=patch["sourceFaceAuthority"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact source face partition of measured body region")?;
+            let mut actual=BTreeSet::new();
+            for row in authority{
+                b.charge(32,c)?;
+                match row["kind"].as_str(){
+                    Some("exact-whole-face-refinement")=>{b.reserve(96)?;actual.insert(count(&row["face"])?);},
+                    Some("measured-child")=>{if expected.contains(&count(&row["face"])?){return Err("E_BINDING: measured body child duplicates a retained whole parent".into());}},
+                    _=>return Err("E_BINDING: exact source face authority of measured body region".into()),
+                }
+            }
+            if expected!=actual{return Err("E_BINDING: entire source region must survive its independently refined replacement".into());}
+            let indices=source_face_indices(&patch["sourceFaceAuthority"],Some("face"),b,c)?;
+            let seed=*indices.iter().min().ok_or("E_BINDING: measured source region original face")?;
+            b.reserve(512)?;
+            let mut piece=Piece::read("visible-measured-region-body",count(&entry["mixedRegionIndex"])?,seed,&patch["native"],None,
+                indices,frame,&mut vertices,&mut faces,b,c)?;
+            let weighted=patch["sourceVertexAuthority"].as_array().filter(|v|v.len()==piece.vertices.len())
+                .ok_or("E_BINDING: actual exact measured source weighted vertex correspondence")?;
+            let n=count(&patch["sourceVertexAuthorityDenominator"])?;
+            if n==0{return Err("E_BINDING: actual measured source dyadic weight denominator".into());}
+            let resident=crate::native_program::value_bytes(&patch["sourceVertexAuthority"],b.max_bytes.saturating_sub(b.live_bytes),0)?
+                .checked_add(crate::native_program::value_bytes(&patch["sourceFaceAuthority"],b.max_bytes.saturating_sub(b.live_bytes),0)?)
+                .ok_or("E_LIMIT: retained original body-region authority")?;
+            b.reserve(resident)?;b.charge(resident.div_ceil(16)+1,c)?;
+            piece.measured_vertex_authority=Some((n,weighted.clone()));
+            piece.partial_face_incidence=Some(authority.clone());
+            out.push(piece);
+        }
+    }
+    for (i,region) in regions.iter().enumerate(){
         b.charge(16,c)?;
-        if region["hypothesis"]!="body"{continue;}
+        if region["hypothesis"]!="body"||replaced.contains(&i){continue;}
         if out.len()>=s.parts{return Err("E_LIMIT: actual independent body source regions".into());}
         b.reserve(512)?;
         let indices=source_face_indices(&region["sourceFaceIndices"],None,b,c)?;
@@ -1089,13 +1136,21 @@ pub(super) fn verify_attachment_topology(triangles:&[[usize;3]],vertices:&[Point
     exact_seam::verify_topology(triangles,vertices,b,c)
 }
 
+#[cfg(test)]
 pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    compose_with_subregions(regions,bare,&Value::Null,2,request,membership,policy,b,c)
+}
+
+pub(super) fn compose_with_subregions(regions:&Value,bare:&Value,partial:&Value,n:usize,request:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let result=b.with_live_scope(|b|->Result<Value>{
-        let s=Settings::read(policy)?;
+        let mut s=Settings::read(policy)?;
         let frame=&request["frame"];
+        let assemblies=super::attachment::materialize_source_regions(partial,regions,n,s.pairs,&membership["existingEquipment"]["elementIdentity"],b,c)?;
+        let assembly_pairs=assemblies.get("actualIndependentIntersectionPairs").map(count).transpose()?.unwrap_or(0);
+        s.pairs=s.pairs.checked_sub(assembly_pairs).ok_or("E_LIMIT: actual measured source assembly consumed the body geometry pair grant")?;
         let maximum_rational_error=membership["bareCounterpart"].get("maximumExactPlanarProjectionErrorMetres").map(positive).transpose()?.unwrap_or(0.);
-        let pieces=pieces(regions,bare,frame,&s,maximum_rational_error,b,c)?;
+        let pieces=pieces(regions,bare,&assemblies,frame,&s,maximum_rational_error,b,c)?;
         let has_rational=pieces.iter().any(|piece|piece.rational_refinement.is_some());
         let mut stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else{
             exact_seam::assemble(&pieces,frame,membership,&policy["exactSeamJoining"],s.outputs,b,c)?
@@ -1125,7 +1180,9 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
         }
         if dispute.pairs.len()>s.conflicts{
             return Ok(json!({"state":"unresolved-incomplete-cross-domain-body-conflict-enumeration","nativeBody":null,"glb":null,
-                "knownConflicts":pairs,"exactSeamJoinedBody":stitched,"rawIndependentInputsRetained":true,"canonicalMutation":false}));
+                "knownConflicts":pairs,"exactSeamJoinedBody":stitched,"rawIndependentInputsRetained":true,"canonicalMutation":false,
+                "actualMeasuredSourceRegionAssemblies":assemblies,"actualMeasuredRegionAssemblyPairsChecked":assembly_pairs,
+                "actualIndependentBodyGeometryPairsConsumed":assembly_pairs+dispute.tested}));
         }
         let parts=extract(&pieces,&invalid,&s,b,c)?;
         let mut components=Vec::new();let mut receipts=Vec::new();
@@ -1148,13 +1205,19 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
                     "outwardExactVolumeSign":true,"independentSurfaceIntersectionCheck":true});
             }
             components.push(component);
-            receipts.push(json!({"component":part.name,"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,
+            let mut receipt=json!({"component":part.name,"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,
                 "sourceRegionSeed":source.region,"barePatchIncidence":source.bare_patch_incidence,
                 "sourceVertexIndices":part.vertices.iter().map(|&v|source.vertex_source[v]).collect::<Vec<_>>(),
                 "sourceFaceIndices":part.source_local_faces.iter().map(|&f|source.face_source[f]).collect::<Vec<_>>(),
                 "actualPartialChartOriginalFaces":source.partial_face_incidence.as_ref().map(|map|
                     part.source_local_faces.iter().map(|f|&map[*f]).collect::<Vec<_>>()),
-                "actualNativeBoundaryEdges":part.boundary}));
+                "actualNativeBoundaryEdges":part.boundary});
+            if let Some((denominator,weighted))=&source.measured_vertex_authority{
+                receipt["sourceVertexAuthorityDenominator"]=json!(denominator);
+                receipt["sourceVertexAuthority"]=json!(part.vertices.iter().map(|&v|&weighted[v]).collect::<Vec<_>>());
+                receipt["sourceVertexIndicesAreLocalAssemblyIndices"]=json!(true);
+            }
+            receipts.push(receipt);
         }
         let mut native=if parts.is_empty(){Value::Null}else{json!({"schema":"asterion.character-independent-observed-body-mesh/1",
             "characterForm":membership["characterForm"],"frame":frame,"units":"m","space":"world","deformation":"final",
@@ -1170,7 +1233,9 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
             "bareConfigurationSha256":membership["bareConfigurationSha256"],
             "isIndependentOfEquipmentGeometry":true,"sourceAlternativesRetained":true,"newSeamsWelded":false,"newBoundaryCaps":false,
             "rigOrMaterialsInferred":false,"wholeBodyCoverageCertified":false,"canonicalMutation":false,
-            "actualCrossDomainTrianglePairsChecked":dispute.tested,"facesExcludedForExactCrossDomainFindings":invalid.len(),
+            "actualCrossDomainTrianglePairsChecked":dispute.tested,"actualMeasuredRegionAssemblyPairsChecked":assembly_pairs,
+            "actualIndependentBodyGeometryPairsConsumed":assembly_pairs+dispute.tested,
+            "actualMeasuredSourceRegionAssemblies":assemblies,"facesExcludedForExactCrossDomainFindings":invalid.len(),
             "partSourceEvidence":receipts,"conflicts":pairs,"glbVerification":glb_status,"exactSeamJoinedBody":stitched});
         if has_rational&&!native.is_null(){
             let digest=super::body_rig::body_geometry_digest(&native,b,c)?;
@@ -1276,6 +1341,34 @@ mod tests{
         assert_eq!(counterpart["patches"][0]["geometry"]["vertices"],json!(coincident));
         assert_eq!(result["glbVerification"]["state"],"geometry-only-body-glb-independently-reopened");
     }
+    #[test]
+    fn partial_body_regions_reach_composition_and_conflicting_originals_veto_both_domains(){
+        let c=AtomicBool::new(false);
+        let child=json!({"nativeConnectedSubregions":[{"role":"body","nativeIndependentSurface":{
+            "frame":"world","units":"m","vertices":[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]],"triangles":[[0,1,2]],
+            "sourceFaces":[5],"sourceSubcells":[0],"weightedOriginalVertexKeys":[[[15,2]],[[15,1],[16,1]],[[15,1],[17,1]]]},
+            "boundary":[],"exactSameRoleWholeBoundaryLinks":[]}]});
+        let membership=json!({"characterForm":"fixture","registeredPoseSha256":"a".repeat(64),"bareConfigurationSha256":"b".repeat(64)});
+        let mut budget=Budget::new(1<<28,1<<28);
+        let result=compose_with_subregions(&json!([]),&Value::Null,&child,2,&json!({"frame":"world","includeIndependentBodyGlb":true}),
+            &membership,&policy(),&mut budget,&c).unwrap();
+        assert_eq!(result["nativeBody"]["components"].as_array().unwrap().len(),1);
+        let receipt=&result["partSourceEvidence"][0];
+        assert_eq!(receipt["sourceKind"],"visible-measured-region-body");
+        assert_eq!(receipt["sourceFaceIndices"],json!([5]));
+        assert_eq!(receipt["actualPartialChartOriginalFaces"][0]["subcell"],0);
+        assert_eq!(receipt["sourceVertexAuthorityDenominator"],2);
+        assert_eq!(receipt["sourceVertexAuthority"],child["nativeConnectedSubregions"][0]["nativeIndependentSurface"]["weightedOriginalVertexKeys"]);
+        assert_eq!(result["glbVerification"]["state"],"geometry-only-body-glb-independently-reopened");
+        let other=bare(6,[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]]);
+        let disputed=compose_with_subregions(&json!([]),&other,&child,2,&json!({"frame":"world"}),&membership,&policy(),
+            &mut Budget::new(1<<28,1<<28),&c).unwrap();
+        assert_eq!(disputed["facesExcludedForExactCrossDomainFindings"],2);
+        assert!(disputed["nativeBody"].is_null());
+        assert_eq!(disputed["actualMeasuredSourceRegionAssemblies"]["patches"][0]["attachment"]["state"],"independently-verified-measured-source-region");
+        assert_eq!(disputed["conflicts"][0]["sourceAlternativesRetained"],true);
+    }
+
     #[test]
     fn enrolled_exact_seam_is_a_reusable_native_alternative_without_mutating_the_original_body_paths(){
         let a=[0.,0.,1.];let z=[1.,0.,1.];
