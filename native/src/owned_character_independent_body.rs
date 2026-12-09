@@ -670,6 +670,25 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                     indices,frame,&mut vertices,&mut faces,b,c)?
             };
             if let Some(fusion)=patch.get("checkedSurfaceFusion"){
+                let fits=fusion["originalFits"].as_array().filter(|v|(2..=8).contains(&v.len()))
+                    .ok_or("E_BINDING: bounded complete fused original fit bank")?;
+                let originals=bare["unmodifiedPrimaryPatches"].as_array().filter(|v|v.len()==1)
+                    .ok_or("E_BINDING: original primary measured chart retained beneath fusion")?;
+                let alternates=bare["alternateFitCharts"].as_array().filter(|v|v.len()+1==fits.len())
+                    .ok_or("E_BINDING: every enrolled competing measured chart remains retained")?;
+                for (i,fit) in fits.iter().enumerate(){
+                    b.charge(64,c)?;
+                    let original=if i==0{&originals[0]}else{
+                        &alternates[i-1]["patches"].as_array().filter(|v|v.len()==1)
+                            .ok_or("E_BINDING: actual original patch in fused view")?[0]
+                    };
+                    if fit["pair"]!=original["sourceFitPair"]||fit["originalSha256"]!=original["sourceFitBareSha256"]{
+                        return Err("E_BINDING: reopened fusion proof does not identify the exact original charts in order".into());
+                    }
+                }
+                if fusion["coobservedFitBankConnected"]!=true||fusion["coobservedFitAdjacencyMasks"].as_array().is_none_or(|r|r.len()!=fits.len()){
+                    return Err("E_BINDING: retained connected fit support of actual editable fusion".into());
+                }
                 if bare["multiViewSupplement"]["state"]!="independently-checked-nonmatching-surface-fusion"
                     ||fusion["schema"]!="asterion.character-checked-metric-surface-fusion/1"
                     ||fusion["unobservedFilled"]!=false||fusion["heldoutUsedForProposals"]!=false

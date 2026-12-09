@@ -445,24 +445,44 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                 cross.as_ref(),s.exact_partial_support,s.exact_planar_overlay_steps,s.exact_planar_projection_tolerance,b,c)?;
             let mut supplemental=supplemental;
             if let Some(limits)=surface_fusion::Limits::read(fusion_policy)?{
-                // Exact/proven registration remains the first choice. A
-                // competing third measured chart cannot disappear into the
-                // two-source remesh, and originals remain independently editable.
-                let one=output["patches"].as_array().and_then(|v|(v.len()==1).then(||&v[0]));
-                let two=charts.first().and_then(|v|v["patches"].as_array()).and_then(|v|(v.len()==1).then(||&v[0]));
-                let competing=supplemental["overlappingAlternatives"].as_array().is_some_and(|v|v.len()==1);
-                if charts.len()==1&&competing{
-                    if let (Some(a),Some(z))=(one,two){
-                        if let (Some(first),Some(second))=(exact_patch(a,b,c)?,exact_patch(z,b,c)?){
-                            let i=pairs.iter().position(|v|!v.heldout&&v.root==second.root).ok_or("E_EVIDENCE: exact second fit source for reconstructed bare body")?;
-                            if let Some(patch)=surface_fusion::fuse(&first,&second,[a,z],[primary,i],pairs,clouds,&mapping,s,&limits,near,band,frame,b,c)?{
-                                let raw=std::mem::replace(&mut output["patches"],json!([patch]));
-                                output["unmodifiedPrimaryPatches"]=raw;
-                                supplemental["state"]=json!("independently-checked-nonmatching-surface-fusion");
-                                supplemental["overlapFusionIsDerivedNotOriginal"]=json!(true);
-                                supplemental["overlappingAlternativesRetainedInFull"]=json!(true);
-                            }
+                // Exact/proven registration remains the first choice. For
+                // an unresolved cohort enroll every projected contender,
+                // never hide a mixed or incompatible chart to force a join.
+                let candidates=(||->Option<Vec<&Value>>{
+                    if charts.len()+1>limits.views
+                        ||!supplemental["overlappingAlternatives"].as_array().is_some_and(|v|v.len()==charts.len())
+                        ||!supplemental["patches"].as_array().is_some_and(Vec::is_empty)
+                        ||!supplemental["partialExactSupportMerges"].as_array().is_some_and(Vec::is_empty){
+                        return None;
+                    }
+                    let mut selected=Vec::new();
+                    let a=output["patches"].as_array().filter(|v|v.len()==1)?;
+                    selected.push(&a[0]);
+                    for chart in &charts{
+                        let r=chart["patches"].as_array().filter(|v|v.len()==1)?;
+                        selected.push(&r[0]);
+                    }
+                    Some(selected)
+                })();
+                if let Some(originals)=candidates{
+                    let result=b.with_live_scope(|b|->Result<Option<Value>>{
+                        b.reserve(u64::try_from(originals.len())?.checked_mul(384).ok_or("E_LIMIT: original registered fusion bank references")?)?;
+                        let mut selected=Vec::new();let mut fit_ids=Vec::new();
+                        for original in &originals{
+                            let Some(proof)=exact_patch(original,b,c)?else{return Ok(None);};
+                            let ordinal=pairs.iter().position(|v|!v.heldout&&v.root==proof.root)
+                                .ok_or("E_EVIDENCE: exact fit source for reconstructed bare body")?;
+                            selected.push(proof);fit_ids.push(ordinal);
                         }
+                        surface_fusion::fuse_bank(&selected,&originals,&fit_ids,pairs,clouds,&mapping,s,&limits,near,band,frame,b,c)
+                    })?;
+                    if let Some(patch)=result{
+                        b.reserve(crate::native_program::value_bytes(&patch,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                        let raw=std::mem::replace(&mut output["patches"],json!([patch]));
+                        output["unmodifiedPrimaryPatches"]=raw;
+                        supplemental["state"]=json!("independently-checked-nonmatching-surface-fusion");
+                        supplemental["overlapFusionIsDerivedNotOriginal"]=json!(true);
+                        supplemental["overlappingAlternativesRetainedInFull"]=json!(true);
                     }
                 }
             }
