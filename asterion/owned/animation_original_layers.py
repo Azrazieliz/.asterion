@@ -217,12 +217,19 @@ def _layout(record):
 def _capture_inverse_matte(contract,actual,allowed,value,source_roots,source_digests,budget):
     from .animation_inverse_alpha import inverse_alpha_matte
     keys={"schema","registration","fit","holdout","maximumCandidatesPerPixel"}
+    schema=contract.get("schema") if isinstance(contract,dict) else None
+    partial=schema=="asterion.native-calibrated-original-alpha-matte/2"
+    if partial:
+        keys.add("minimumKnownMaterialCoverage")
     if (not isinstance(contract,dict) or set(contract)!=keys
-            or contract["schema"]!="asterion.native-calibrated-original-alpha-matte/1"
+            or schema not in ("asterion.native-calibrated-original-alpha-matte/1","asterion.native-calibrated-original-alpha-matte/2")
             or contract["registration"]!="same-canvas-exact-byte-lattice"
             or not isinstance(contract["fit"],list) or not 2<=len(contract["fit"])<=8
             or type(contract["maximumCandidatesPerPixel"]) is not int or not 1<=contract["maximumCandidatesPerPixel"]<=256):
         _fail("Inverse artwork layers require independently calibrated registered composite/backdrop pairs")
+    minimum_known=contract.get("minimumKnownMaterialCoverage")
+    if partial and (type(minimum_known) not in (int,float) or not math.isfinite(minimum_known) or not 0<minimum_known<=1):
+        _fail("Partial inverse material requires a positive enrolled held-out verified sample coverage")
     requested=[*contract["fit"],contract["holdout"]]
     inputs=[];pins=[];occupied=0
     try:
@@ -239,7 +246,8 @@ def _capture_inverse_matte(contract,actual,allowed,value,source_roots,source_dig
                 occupied+=live
                 vessels.append(decoded);evidence[name]=_pin(original)
             inputs.append(vessels);pins.append(evidence)
-        pixels,retained=inverse_alpha_matte(inputs[:-1],inputs[-1],contract["maximumCandidatesPerPixel"],budget)
+        pixels,retained,counts=inverse_alpha_matte(inputs[:-1],inputs[-1],contract["maximumCandidatesPerPixel"],budget,
+            minimum_known=minimum_known)
     finally:
         inputs.clear()
         if 'vessels' in locals():
@@ -250,13 +258,16 @@ def _capture_inverse_matte(contract,actual,allowed,value,source_roots,source_dig
     try:
         size=pixels.shape[0]*pixels.shape[1]*4
         budget.charge(work=size)
-        identity=sha256(b"asterion-e04-independent-inverse-composited-rgba8/1\0")
+        actual_partial=counts["unknownMaterialTexels"]>0
+        identity=sha256(b"asterion-e04-independent-inverse-composited-rgba8-partial/2\0" if actual_partial else
+            b"asterion-e04-independent-inverse-composited-rgba8/1\0")
         identity.update(pixels.shape[0].to_bytes(8,"little"))
         identity.update(pixels.shape[1].to_bytes(8,"little"))
         identity.update(memoryview(pixels))
         proof={"schema":"asterion.native-independent-inverse-composited-layer/1","derivedSha256":identity.hexdigest(),
-               "fitEvidence":pins[:-1],"heldOutEvidence":pins[-1],"observedOriginalPixels":False,
-               "fitStatus":"unique-rgba8-before-holdout","heldOutStatus":"exact-independent-composite"}
+               "fitEvidence":pins[:-1],"heldOutEvidence":pins[-1],"observedOriginalPixels":False,**counts,
+               "fitStatus":"unique-support-partial-rgba8" if actual_partial else "unique-rgba8-before-holdout",
+               "heldOutStatus":"exact-known-material-and-compatible-unknown-support" if actual_partial else "exact-independent-composite"}
         return pixels,retained,proof
     except BaseException:
         budget.release(retained)
@@ -299,7 +310,7 @@ def _exact_composite_pixel(planes,x,y,budget):
         _round_even_fraction(255*mass,denominator))
 
 
-def _verify_composite(raster,coverage,premult,planes,budget):
+def _verify_composite(raster,coverage,premult,planes,budget,uncertain=None):
     # Conservative forward error allowance for sums of positive bounded
     # source-over terms divided by nonzero coverage >= 1/255. Recheck
     # every mismatch and every potential half tie with exact integers.
@@ -327,7 +338,10 @@ def _verify_composite(raster,coverage,premult,planes,budget):
             mismatch=np.rint(normalized)!=expected
             mismatch[:,:,:3]&=visible[:,:,None]
             boundary=np.abs(fraction-.5)<=binary64_guard
-            check=np.argwhere((mismatch|boundary).any(axis=2))
+            check=(mismatch|boundary).any(axis=2)
+            if uncertain is not None:
+                check&=~uncertain[first:last,:]
+            check=np.argwhere(check)
             for y,x in check:
                 row=first+int(y);col=int(x)
                 exact=_exact_composite_pixel(planes,col,row,budget)
@@ -386,6 +400,7 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                     occupied+=composite_mem
                     premult=np.zeros((height,width,3),dtype=np.float64)
                     coverage=np.zeros((height,width),dtype=np.float64)
+                    uncertainty=np.zeros((height,width),dtype=bool)
                 recovered=0
                 for layer in layers:
                     budget.charge(work=1)
@@ -401,6 +416,8 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                         recovered+=1
                         pixels,live,proof=_capture_inverse_matte(layer["inverseMatte"],actual,allowed,value,source_roots,source_digests,budget)
                         plane_identity={"derivedSha256":proof["derivedSha256"],"inverseCompositing":proof}
+                        if proof["unknownMaterialTexels"]:
+                            plane_identity["partialMaterial"]=True
                         appearance_evidence=proof["heldOutEvidence"]["composite"]["mediaSha256"]
                     else:
                         direct=_records(layer["original"],actual,allowed,"render-layer original")
@@ -414,6 +431,11 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                         if pixels.shape[:2]!=(height,width):
                             _fail("Actual render layer does not possess the exact shared authored canvas")
                         alpha=pixels[:,:,3]>0
+                        partial_plane=plane_identity.get("partialMaterial",False)
+                        if partial_plane:
+                            from .animation_inverse_alpha import UNKNOWN_MATERIAL
+                            unknown=(pixels==UNKNOWN_MATERIAL).all(axis=2)
+                            alpha|=unknown
                         budget.charge(work=count*14)
                         if not alpha.any():
                             _fail("An independently enrolled original layer contains no observable paint")
@@ -423,6 +445,10 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                             premult+=pixels[:,:,:3]*(input_alpha[:,:,None]/255.)
                             coverage*=1.-input_alpha
                             coverage+=input_alpha
+                            uncertainty&=pixels[:,:,3]!=255
+                            if partial_plane:
+                                uncertainty|=unknown
+                                del unknown
                             xs=np.flatnonzero(alpha.any(axis=0));ys=np.flatnonzero(alpha.any(axis=1))
                             x0,x1=int(xs[0]),int(xs[-1])+1;y0,y1=int(ys[0]),int(ys[-1])+1
                             length=(x1-x0)*(y1-y0)*4
@@ -494,9 +520,9 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                 if np.any(owned!=(raster[:,:,3]>0)):
                     _fail("Claimed visible layers do not completely reproduce the actual composited original's alpha domain")
                 if overlap:
-                    if not _verify_composite(raster,coverage,premult,planes,budget):
+                    if not _verify_composite(raster,coverage,premult,planes,budget,uncertainty):
                         _fail("Actual independently supplied layers do not reproduce the exact flattened composite under the signed blend law")
-                    del premult,coverage
+                    del premult,coverage,uncertainty
             finally:
                 del raster
                 budget.release(occupied)
@@ -607,7 +633,8 @@ def original_plane_terms(layouts, define, call):
             if "inverseCompositing" in plane:
                 proof=plane["inverseCompositing"]
                 meta["inverseCalibration"]={"fitComposites":[row["composite"]["mediaSha256"] for row in proof["fitEvidence"]],
-                    "heldOutComposite":proof["heldOutEvidence"]["composite"]["mediaSha256"],"observedOriginalPixels":False}
+                    "heldOutComposite":proof["heldOutEvidence"]["composite"]["mediaSha256"],"observedOriginalPixels":False,
+                    "knownMaterialTexels":proof["knownMaterialTexels"],"unknownMaterialTexels":proof["unknownMaterialTexels"]}
             meta["slot"]=len(tiles)
             rows.append(meta);tiles.append(plane)
         if rows:
@@ -631,7 +658,9 @@ def original_plane_terms(layouts, define, call):
         all_of(V("originalCells"),Q("eq",Len(Filter(V("planes"),same(V("cell"),V("plane")),"plane")),C(1)),"cell"))
     define("admit-original-render-planes",["source","artwork","originalCells"],
         L([("planes",admitted),("complete",complete)],Merge(V("source"),R(observedOriginalRenderPlanes=V("planes"),
-            completeLayerMaterialDomain=V("complete"),completeObservedOriginalLayerDomain=Both(V("complete"),
+            completeObservedLayerFootprintDomain=V("complete"),
+            completeLayerMaterialDomain=Both(V("complete"),all_of(V("planes"),Q("eq",G(V("item"),"/partialMaterial",C(False)),C(False)))),
+            completeObservedOriginalLayerDomain=Both(V("complete"),
                 all_of(V("planes"),Q("ne",G(V("item"),"/sourceSha256",C(None)),C(None))))))))
 
     def x_block(tile,y,left,right):
@@ -664,8 +693,11 @@ def original_plane_terms(layouts, define, call):
     at_source=T(call("isolated-source-tap",R(point=List(V("x"),V("y"))),V("originalCells"),
             G(V("plane"),"/region"),G(V("plane"),"/layer")),
         Map(C([0,1,2,3]),call("pixel",G(V("source"),"/pixels"),V("item"),V("x"),V("y"))),C([-1.,-1.,-1.,-1.]))
+    from .animation_inverse_alpha import UNKNOWN_MATERIAL
+    missing=int.from_bytes(bytes(UNKNOWN_MATERIAL),"big")
     packed=L([("slot",G(V("plane"),"/slot")),("packed",plane_block(0,len(tiles)))],
-        Map(C([16777216,65536,256,1]),A("sub",A("div",Z("rem",Z("div",V("packed"),V("item")),C(256)),C(127.5)),C(1.))))
+        T(Both(G(V("plane"),"/partialMaterial",C(False)),Q("eq",V("packed"),C(missing))),C(None),
+            Map(C([16777216,65536,256,1]),A("sub",A("div",Z("rem",Z("div",V("packed"),V("item")),C(256)),C(127.5)),C(1.)))))
     define("observed-original-plane-texel",["plane","source","originalCells","x","y"],
         T(in_rect,T(G(V("plane"),"/borrowVerifiedDisjointComposite",C(False)),at_source,packed),C([-1.,-1.,-1.,-1.])))
 
@@ -682,10 +714,11 @@ def original_plane_terms(layouts, define, call):
     rows=Filter(Map(C([[0,0],[1,0],[0,1],[1,1]]),
         R(x=Z("add",V("x"),dx),y=Z("add",V("y"),dy),weight=A("mul",wx,wy),
             contributes=Both(Q("gt",wx,C(0.)),Q("gt",wy,C(0.)))),"corner"),G(V("item"),"/contributes"))
-    samples=Map(V("rows"),L([
-        ("rgba",call("observed-original-plane-texel",V("plane"),V("source"),V("originalCells"),G(V("item"),"/x"),G(V("item"),"/y"))),
-        ("coverage",A("mul",G(V("item"),"/weight"),A("div",A("add",At(V("rgba"),C(3)),C(1.)),C(2.))))],
-        R(values=V("rgba"),weight=V("coverage"))))
+    tap_rgba=call("observed-original-plane-texel",V("plane"),V("source"),V("originalCells"),
+        G(V("item"),"/x"),G(V("item"),"/y"))
+    tap_weight=A("mul",G(V("item"),"/weight"),A("div",A("add",At(V("rgba"),C(3)),C(1.)),C(2.)))
+    samples=Map(V("rows"),L([("rgba",tap_rgba)],T(Q("eq",V("rgba"),C(None)),C(None),
+        R(values=V("rgba"),weight=tap_weight))))
     from .artwork_motion_native import _integer, _sum
     measure=lambda term:_sum(Map(V("samples"),term))
     channel_weight=A("mul",G(V("item"),"/weight"),At(G(V("item"),"/values"),V("channel")))
@@ -693,16 +726,17 @@ def original_plane_terms(layouts, define, call):
         A("div",measure(channel_weight),V("alpha")),C(-1.)),"channel")
     from ..knowledge_providers import Concat
     filtered=L([("x",_integer(A("floor",px))),("y",_integer(A("floor",py))),
-        ("fx",A("sub",px,V("x"))),("fy",A("sub",py,V("y"))),("rows",rows),("samples",samples),
-        ("alpha",measure(G(V("item"),"/weight")))],
-        R(values=Concat(rgb,List(A("sub",A("mul",C(2.),V("alpha")),C(1.)))),
-            definitelyOpaque=all_of(V("samples"),Q("ge",At(G(V("item"),"/values"),C(3)),C(1.))),
-            hasInk=Q("gt",Len(Filter(V("samples"),Q("gt",At(G(V("item"),"/values"),C(3)),C(-1.)))),C(0))))
+        ("fx",A("sub",px,V("x"))),("fy",A("sub",py,V("y"))),("rows",rows),("samples",samples)],
+        T(all_of(V("samples"),Q("ne",V("item"),C(None))),L([("alpha",measure(G(V("item"),"/weight")))],
+            R(values=Concat(rgb,List(A("sub",A("mul",C(2.),V("alpha")),C(1.)))),
+                definitelyOpaque=all_of(V("samples"),Q("ge",At(G(V("item"),"/values"),C(3)),C(1.))),
+                hasInk=Q("gt",Len(Filter(V("samples"),Q("gt",At(G(V("item"),"/values"),C(3)),C(-1.)))),C(0)))),C(None)))
     empty=R(values=C([-1.,-1.,-1.,-1.]),definitelyOpaque=C(False),hasInk=C(False))
     matching=Filter(G(V("source"),"/observedOriginalRenderPlanes",C([])),Both(
         Q("eq",G(V("item"),"/region"),V("region")),Q("eq",G(V("item"),"/layer"),V("layer"))))
-    sampled=Merge(T(support,filtered,empty),R(sourceSha256=G(V("plane"),"/sourceSha256",C(None)),
-        derivedSha256=G(V("plane"),"/derivedSha256",C(None)),inverseCalibration=G(V("plane"),"/inverseCalibration",C(None))))
+    sampled=L([("sample",T(support,filtered,empty))],T(Q("eq",V("sample"),C(None)),C(None),
+        Merge(V("sample"),R(sourceSha256=G(V("plane"),"/sourceSha256",C(None)),
+            derivedSha256=G(V("plane"),"/derivedSha256",C(None)),inverseCalibration=G(V("plane"),"/inverseCalibration",C(None))))))
     define("read-observed-original-plane",["source","originalCells","region","layer","position"],L([("matches",matching)],
         T(Q("eq",Len(V("matches")),C(1)),L([("plane",At(V("matches"),C(0)))],sampled),C(None))))
     return True

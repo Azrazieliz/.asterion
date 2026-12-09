@@ -15,8 +15,15 @@ def _fault(message):
     raise OwnedFault("unresolved_original_inverse_matte",message)
 
 
-def inverse_alpha_matte(fit,holdout,maximum_candidates,budget):
-    """Return unique, held-out verified straight RGBA and its live byte charge."""
+# Deliberately noncanonical RGB under zero alpha. Original plates never
+# interpret this marker; only the separately typed partial inverse proof
+# reads it as unknown positive support rather than transparent paint.
+UNKNOWN_MATERIAL=(255,1,254,0)
+
+
+def inverse_alpha_matte(fit,holdout,maximum_candidates,budget,*,minimum_known=None):
+    """Return held-out verified material and signed coverage of fitted support."""
+
     import numpy as np
     if not 2<=len(fit)<=8 or type(maximum_candidates) is not int or not 1<=maximum_candidates<=256:
         _fault("Inverse matte needs bounded actual separately admitted fit views")
@@ -32,7 +39,7 @@ def inverse_alpha_matte(fit,holdout,maximum_candidates,budget):
     # candidates and support predicates before opening each bounded stripe.
     rows=min(h,32,max(1,(1<<14)//w))
     result_bytes=h*w*4
-    scratch=rows*w*(96+72*len(pairs))+8192
+    scratch=rows*w*(176+88*len(pairs))+8192
     budget.charge(reserve=result_bytes+scratch)
     ok=False
     def ceildiv(n,d):
@@ -40,6 +47,7 @@ def inverse_alpha_matte(fit,holdout,maximum_candidates,budget):
     try:
         rgba=np.empty(channels,dtype=np.uint8)
         hold_diff=[False]*len(fit)
+        known_ink=unknown_ink=0
         for start in range(0,h,rows):
             stop=min(h,start+rows)
             area=(stop-start)*w
@@ -68,9 +76,14 @@ def inverse_alpha_matte(fit,holdout,maximum_candidates,budget):
             if np.any(~contrast) or np.any(span<=0) or np.any(span>maximum_candidates):
                 _fault("Original background contrast does not admit a bounded complete foreground solution")
             choices=np.zeros_like(low,dtype=np.uint8)
+            possible_ink=np.zeros_like(low,dtype=bool)
+            possible_clear=np.zeros_like(low,dtype=bool)
+            holdout_consistent=np.zeros_like(low,dtype=bool)
+            held_composite,held_background=(im[start:stop,:,:3].astype(np.int32) for im in holdout)
+            held_clear=(held_composite==held_background).all(axis=2)
             selected=rgba[start:stop]
             for offset in range(int(span.max())):
-                budget.charge(work=area*(42+len(measured)*56))
+                budget.charge(work=area*(82+len(measured)*56))
                 t=low+offset
                 active=t<=high
                 alpha=255-t
@@ -85,6 +98,15 @@ def inverse_alpha_matte(fit,holdout,maximum_candidates,budget):
                     invisible_ok&=(observed==background).all(axis=2)
                 transparent=active&(alpha==0)&invisible_ok
                 feasible=active&(alpha>0)&(lo<=hi).all(axis=2)
+                possible_ink|=feasible
+                possible_clear|=transparent
+                # Check existential compatibility against the independent
+                # experiment; keep this result OUT of the fit intervals and
+                # uniqueness count. It may reject, never select a color.
+                held=255*held_composite-t[:,:,None]*held_background
+                held_lo=np.maximum(lo,ceildiv(held-127,alpha_safe))
+                held_hi=np.minimum(hi,(held+127)//alpha_safe)
+                holdout_consistent|=(transparent&held_clear)|(feasible&(held_lo<=held_hi).all(axis=2))
                 singleton=feasible&(lo==hi).all(axis=2)
                 unique=transparent|singleton
                 first=unique&(choices==0)
@@ -94,22 +116,23 @@ def inverse_alpha_matte(fit,holdout,maximum_candidates,budget):
                 selected[:,:,3][first]=alpha[first]
                 increment=np.where(unique,1,np.where(feasible,2,0))
                 choices[:]=np.minimum(2,choices+increment)
-            if np.any(choices!=1):
+            if np.any(choices==0) or np.any(possible_clear&possible_ink):
+                _fault("Fit originals leave genuinely ambiguous or impossible foreground support")
+            if minimum_known is None and np.any(choices!=1):
                 _fault("Fit originals leave genuinely ambiguous or impossible foreground color/alpha")
-            # This independent original can reject the recovered layer.
-            # It must never choose between two surviving fitted candidates.
-            held_composite,held_background=(im[start:stop,:,:3].astype(np.int32) for im in holdout)
-            a=selected[:,:,3:4].astype(np.int32)
-            b=held_background
-            predicted=(a*selected[:,:,:3]+(255-a)*b+127)//255
-            if np.any(predicted!=held_composite):
+            if np.any(~holdout_consistent):
                 _fault("Reconstructed paint does not predict the exact withheld composite")
-            support=selected[:,:,3]>0
+            unknown=(choices!=1)&possible_ink
+            selected[unknown]=UNKNOWN_MATERIAL
+            known_ink+=int((possible_ink&~unknown).sum())
+            unknown_ink+=int(unknown.sum())
             for index,(_,background) in enumerate(measured):
-                hold_diff[index]|=bool(np.any((background!=held_background).any(axis=2)&support))
+                hold_diff[index]|=bool(np.any((background!=held_background).any(axis=2)&possible_ink))
         if not all(hold_diff):
             _fault("Held-out backdrop must independently change the foreground support relative to each fit view")
+        if minimum_known is not None and (not known_ink or known_ink<minimum_known*(known_ink+unknown_ink)):
+            _fault("Partial inverse layer lacks its enrolled independent paint coverage; unknown material was not promoted")
         ok=True
-        return rgba,result_bytes
+        return rgba,result_bytes,{"knownMaterialTexels":known_ink,"unknownMaterialTexels":unknown_ink}
     finally:
         budget.release(scratch+(0 if ok else result_bytes))

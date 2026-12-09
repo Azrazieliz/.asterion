@@ -225,7 +225,7 @@ impl<'a> Media<'a>{
 /// Borrow the exact independently reopened source-plane bytes from the
 /// enrolled program. They are authenticated original material, not outputs
 /// of the learned continuation or observations of the flattened cover.
-struct OriginalPlane<'a>{rect:[usize;4],hex:Option<&'a [u8]>,sha:&'a str,inverse:Option<&'a Value>}
+struct OriginalPlane<'a>{rect:[usize;4],hex:Option<&'a [u8]>,sha:&'a str,inverse:Option<&'a Value>,partial:bool}
 type OriginalPlanes<'a>=BTreeMap<(&'a str,u64),OriginalPlane<'a>>;
 fn hex_nibble(v:u8)->Option<u8>{match v{b'0'..=b'9'=>Some(v-b'0'),b'a'..=b'f'=>Some(v-b'a'+10),_=>None}}
 fn sha_text(value:&Value)->Option<&str>{
@@ -257,13 +257,17 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
         let region=row["region"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: observed original region")?;
         let layer=row["layer"].as_u64().ok_or("E_BINDING: observed original layer order")?;
         let inverse=row.get("inverseCompositing");
+        let partial=row["partialMaterial"]==true;
         let sha=match inverse{
             Some(proof) if row["sourceSha256"].is_null()&&proof["schema"]=="asterion.native-independent-inverse-composited-layer/1"
                 &&proof["derivedSha256"]==row["derivedSha256"]&&proof["observedOriginalPixels"]==false
-                &&proof["fitStatus"]=="unique-rgba8-before-holdout"&&proof["heldOutStatus"]=="exact-independent-composite"=>{
+                &&(if partial{proof["fitStatus"]=="unique-support-partial-rgba8"
+                        &&proof["heldOutStatus"]=="exact-known-material-and-compatible-unknown-support"
+                        &&proof["knownMaterialTexels"].as_u64().unwrap_or(0)>0&&proof["unknownMaterialTexels"].as_u64().unwrap_or(0)>0}
+                    else{proof["fitStatus"]=="unique-rgba8-before-holdout"&&proof["heldOutStatus"]=="exact-independent-composite"})=>{
                 sha_text(&row["derivedSha256"])
             },
-            None if row["derivedSha256"].is_null()=>sha_text(&row["sourceSha256"]),
+            None if !partial&&row["derivedSha256"].is_null()=>sha_text(&row["sourceSha256"]),
             _=>return Err("E_BINDING: separately reconstructed appearance cannot claim an original layer source".into()),
         }.filter(|v|*v!=source&&*v!=authority).ok_or("E_BINDING: independent original or separately calibrated native layer identity")?;
         let dimensions=array(&row["rect"])?;
@@ -283,18 +287,18 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
             b.charge(8,c)?;
             if cell.region==region&&cell.layer==layer{owns=true;break;}
         }
-        if !owns||!sha_seen.insert(sha)||planes.insert((region,layer),OriginalPlane{rect:[x,y,w,h],hex,sha,inverse}).is_some(){
+        if !owns||!sha_seen.insert(sha)||planes.insert((region,layer),OriginalPlane{rect:[x,y,w,h],hex,sha,inverse,partial}).is_some(){
             return Err("E_BINDING: original material needs distinct source custody and exact enrolled layer".into());
         }
     }
     Ok(planes)
 }
 impl OriginalPlane<'_>{
-    fn sample(&self,p:Point,source:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool,bool)>{
+    fn sample(&self,p:Point,source:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,bool,bool)>>{
         b.charge(96,c)?;
         if p.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite independently observed planar material tap".into());}
         let [x,y,w,h]=self.rect;
-        if p[0]<=x as f64-1.||p[1]<=y as f64-1.||p[0]>=(x+w)as f64||p[1]>=(y+h)as f64{return Ok(([-1.;4],false,false));}
+        if p[0]<=x as f64-1.||p[1]<=y as f64-1.||p[0]>=(x+w)as f64||p[1]>=(y+h)as f64{return Ok(Some(([-1.;4],false,false)));}
         let low=p.map(f64::floor);
         let fraction=[p[0]-low[0],p[1]-low[1]];
         let mut sampled=[0.;4];let mut opaque=true;let mut has_ink=false;
@@ -307,13 +311,14 @@ impl OriginalPlane<'_>{
             if sx<x as f64||sy<y as f64||sx>=(x+w)as f64||sy>=(y+h)as f64{opaque=false;continue;}
             let px=if let Some(hex)=self.hex{
                 let offset=((sy as usize-y)*w+sx as usize-x)*8;
-                let mut rgba=[0.;4];
-                for (k,v) in rgba.iter_mut().enumerate(){
+                let mut raw=[0_u8;4];
+                for (k,v) in raw.iter_mut().enumerate(){
                     let hi=hex_nibble(hex[offset+2*k]).ok_or("E_BINDING: exact authenticated plane byte")?;
                     let lo=hex_nibble(hex[offset+2*k+1]).ok_or("E_BINDING: exact authenticated plane byte")?;
-                    *v=f64::from((hi<<4)|lo)/127.5-1.;
+                    *v=(hi<<4)|lo;
                 }
-                rgba
+                if self.partial&&raw==[255,1,254,0]{return Ok(None);}
+                raw.map(|byte|f64::from(byte)/127.5-1.)
             }else{
                 // Independent source-layer replay proved there is no
                 // competing owner at a lattice centre. Outside actual
@@ -326,7 +331,7 @@ impl OriginalPlane<'_>{
             let rgba=premultiplied(px,4);
             for k in 0..4{sampled[k]+=weight*rgba[k];}
         }}
-        Ok((straight_material(sampled),opaque,has_ink))
+        Ok(Some((straight_material(sampled),opaque,has_ink)))
     }
 }
 fn complete_planes(planes:&OriginalPlanes<'_>,field:&Field<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
@@ -754,7 +759,7 @@ fn local_material_source(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'
     }
     Ok((inferred!=0).then(||(straight_material(out),inferred)))
 }
-fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<(Option<Pixel>,&'static str)>{
+fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,strict_isolation:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<Pixel>,&'static str)>{
     let same_chart=|owner:&Cell<'_>|owner.region==chart.region&&owner.layer==chart.layer;
     if !original.visible_under(p,None,b,c)?.is_some_and(|(cell,_)|same_chart(cell)){
         return Ok((None,"no-observed-source-at-inverse-coordinate"));
@@ -772,7 +777,7 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b
         }
         let values=source.pixel(0,x,y)?;
         let alpha=signed_alpha(values,source.channels);
-        if owner.opacity!=1.||alpha<1.&&original.visible_under(tap,Some(owner.layer),b,c)?.is_some(){
+        if owner.opacity!=1.||(strict_isolation||alpha<1.)&&original.visible_under(tap,Some(owner.layer),b,c)?.is_some(){
             return Ok((None,"source-flat-pixel-does-not-isolate-layer-material"));
         }
         for k in 0..3{accum[k]+=weight*alpha*values[k];}
@@ -846,19 +851,20 @@ fn observed_ray_unchanged<'r,'a>(source:&Media<'_>,planes:&OriginalPlanes<'_>,
     mut old:Option<(&'r Cell<'a>,[f64;3])>,mut now:Option<(&'r Cell<'a>,[f64;3])>,
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let contributing=|field:&'r Field<'a>,mut hit:Option<(&'r Cell<'a>,[f64;3])>,b:&mut Budget|
-        ->Result<Option<(&'r Cell<'a>,Point,bool)>>{
+        ->Result<(bool,Option<(&'r Cell<'a>,Point,bool)>)>{
         while let Some((cell,weight))=hit{
             b.charge(42,c)?;
             let address=inverse_coordinate(cell,weight,point);
             let plane=planes.get(&(cell.region,cell.layer)).ok_or("E_BINDING: incomplete admitted original ray")?;
-            let (_,opaque,has_ink)=plane.sample(address,source,original,cell,b,c)?;
-            if cell.opacity>0.&&has_ink{return Ok(Some((cell,address,opaque&&cell.opacity==1.)));}
+            let Some((_,opaque,has_ink))=plane.sample(address,source,original,cell,b,c)? else{return Ok((false,None));};
+            if cell.opacity>0.&&has_ink{return Ok((true,Some((cell,address,opaque&&cell.opacity==1.))));}
             hit=field.visible_under(point,Some(cell.layer),b,c)?;
         }
-        Ok(None)
+        Ok((true,None))
     };
     loop{
-        let a=contributing(original,old,b)?;let z=contributing(posing,now,b)?;
+        let (old_known,a)=contributing(original,old,b)?;let (new_known,z)=contributing(posing,now,b)?;
+        if !old_known||!new_known{return Ok(false);}
         match (a,z){
             (None,None)=>return Ok(true),
             (Some((a,ap,aa)),Some((z,zp,za)))=>{
@@ -892,13 +898,15 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
         b.charge(96,c)?;
         if cell.opacity==0.{continue;}
         let pp=inverse_coordinate(cell,bary,point);
-        let observed=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
-            Some(plane.sample(pp,source,original,cell,b,c)?.0)
-        }else{shaped_source(original,source,pp,cell,b,c)?.0};
+        let plane=planes.get(&(cell.region,cell.layer));
+        let partial=plane.is_some_and(|v|v.partial);
+        let measured=plane.map(|plane|plane.sample(pp,source,original,cell,b,c))
+            .transpose()?.flatten().map(|sample|sample.0);
+        let observed=if measured.is_some(){measured}else{shaped_source(original,source,pp,cell,partial,b,c)?.0};
         let known=observed.is_some();
         let (mut sample,continued)=match observed{
             Some(value)=>(value,0),
-            None=>unresolved_material(source,completion,original,cell,pp,frame,xy,model,b,c).map(|(value,_,local)|(value,local))?,
+            None=>unresolved_material(source,completion,original,cell,pp,frame,xy,if partial{None}else{model},b,c).map(|(value,_,local)|(value,local))?,
         };
         if let Some(pigment)=cell.pigment{b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
         let a=cell.opacity*signed_alpha(sample,source.channels);
@@ -976,12 +984,16 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
         &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None,0));}
     let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
         &&(signed_alpha(old,source.channels)==1.||original.visible_under(p,Some(cell.layer),b,c)?.is_none());
-    let (paint,mut reason)=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
-        (Some(plane.sample(pp,source,original,cell,b,c)?.0),"")
-    }else if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
+    let plane=planes.get(&(cell.region,cell.layer));
+    let partial=plane.is_some_and(|v|v.partial);
+    let measured=plane.map(|plane|plane.sample(pp,source,original,cell,b,c))
+        .transpose()?.flatten().map(|sample|sample.0);
+    let (paint,mut reason)=if measured.is_some(){(measured,"")}
+        else if can_reuse_exact&&plane.is_none(){(Some(old),"")}
+        else{shaped_source(original,source,pp,cell,partial,b,c)?};
     let mut reveal=None;let mut local=0_u8;
     let mut painted=if let Some(value)=paint{value}else{
-        let (generated,learned_per_layer,continued)=unresolved_material(source,completion,original,cell,pp,frame,[x,y],model,b,c)?;
+        let (generated,learned_per_layer,continued)=unresolved_material(source,completion,original,cell,pp,frame,[x,y],if partial{None}else{model},b,c)?;
         local=continued;
         if continued!=0{reason="source-chart-material-hypothesis";}
         if let Some((cover,_))=original.visible_under(pp,None,b,c)?{
@@ -1106,14 +1118,14 @@ pub(crate) fn prepare_chart_candidates(program:&Value,input:&Value,b:&mut Budget
                     }
                     before=Some(cell.layer);
                     let initial=inverse_coordinate(cell,bary,point);
-                    let (direct,_)=shaped_source(&original,&source,initial,cell,b,c)?;
+                    let (direct,_)=shaped_source(&original,&source,initial,cell,false,b,c)?;
                     if let Some(value)=direct{
                         if cell.opacity*signed_alpha(value,channels)==1.{break;}
                         continue;
                     }
                     let material=compositor_chart_coordinate(cell,bary,point,b,c)?;
                     if material!=initial{
-                        if let (Some(value),_)=shaped_source(&original,&source,material,cell,b,c)?{
+                        if let (Some(value),_)=shaped_source(&original,&source,material,cell,false,b,c)?{
                             if cell.opacity*signed_alpha(value,channels)==1.{break;}
                             continue;
                         }
@@ -1201,6 +1213,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let planes=original_planes(program,input,&original,channels,b,c)?;
     let original_coverage=complete_planes(&planes,&original,b,c)?;
     let only_observed=planes.values().all(|plane|plane.inverse.is_none());
+    let partial=planes.values().any(|plane|plane.partial);
     let maximum_layer_bank=program.get("maximumLearnedMaterialRegions").map(qty).transpose()?.unwrap_or(0);
     if maximum_layer_bank>64{return Err("E_LIMIT: actual learned layer policy population".into());}
     // A non-emitting terminal inspection may borrow frame zero of the
@@ -1283,8 +1296,10 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                         "fitComposites":proof["fitEvidence"].as_array().into_iter().flatten()
                             .map(|pair|&pair["composite"]["mediaSha256"]).collect::<Vec<_>>(),
                         "heldOutComposite":proof["heldOutEvidence"]["composite"]["mediaSha256"],
+                        "knownMaterialTexels":proof["knownMaterialTexels"],"unknownMaterialTexels":proof["unknownMaterialTexels"],
                         "observedOriginalPixels":false}}))).collect::<Vec<_>>(),
-                "completeOriginalLayerDomain":complete&&only_observed,"completeLayerMaterialDomain":complete,
+                "completeOriginalLayerDomain":complete&&only_observed,"completeLayerMaterialDomain":complete&&!partial,
+                "completeObservedLayerFootprintDomain":complete,
                 "sourceChartMaterialHypothesisPixels":source_chart_pixels,"sourceChartNoncollinearHypothesisPixels":noncollinear_pixels,
                 "sourceChartRepeatedPatternHypothesisPixels":repeated_pattern_pixels,
                 "learnedLayerCandidatesAreTaskLocal":true}))
@@ -1535,7 +1550,7 @@ mod future_indexed_artwork_raster_fixtures{
         let chart=&original.cells[0];
         let point=[1.25,2.];
         assert!(chart_support(&original,Some(chart),point,&mut b,&c).unwrap());
-        assert_eq!(shaped_source(&original,&media,point,chart,&mut b,&c).unwrap().0,None);
+        assert_eq!(shaped_source(&original,&media,point,chart,false,&mut b,&c).unwrap().0,None);
         assert_eq!(local_material_source(&original,&media,Some(chart),point,LocalMaterial{radius:2,disagreement:0.01,pattern:None},&mut b,&c).unwrap(),None);
     }
 

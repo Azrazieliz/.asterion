@@ -155,6 +155,46 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         assert result["values"][:3]==[-1.,-1.,1.] and not result["inferred"]
         assert 0.<result["values"][3]<1.
 
+    def test_partial_inverse_paint_never_turns_an_unknown_positive_tap_transparent(self):
+        functions=style_math()
+        define=lambda name,args,body:functions.update({"artwork."+name:{"parameters":args,"body":body}})
+        call=lambda name,*args:Call("artwork."+name,*args)
+        _appearance_functions(functions,define,call)
+        layouts=[{"artworkSha256":"a"*64,"sourceAuthority":{"mediaSha256":"b"*64},"observedRenderPlanes":[
+            {"region":"ink","layer":1,"rect":[0,0,2,1],"rgbaHex":"ff01fe000000ffff","derivedSha256":"c"*64,"partialMaterial":True},
+            {"region":"cover","layer":2,"rect":[0,0,2,1],"rgbaHex":"ff0000ffff0000ff","sourceSha256":"d"*64}]}]
+        _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+            "animation_windows":{"revealedMaterialContinuity":{"schema":"asterion.native-revealed-material-continuity-policy/11"}},
+            "observedArtworkLayers":layouts},{"minimumArea":0.01})
+        for name in ("cells","render-frame","render-window","render-terminal","render"):
+            del functions["artwork."+name]
+        program=Program(L([("source",call("admit-original-render-planes",I("/source"),I("/artwork"),I("/originalCells")))],
+            R(sample=call("sample-pixel",I("/cells"),I("/originalCells"),V("source"),I("/completion"),I("/sampleIndex"),I("/pixel")))),functions)
+        def panel(region,layer,left,right):
+            points=[[left,-.5],[right,-.5],[left,5.5]]
+            return {"region":region,"layer":layer,"points":points,"original":points,"flow":[0.,0.],
+                    "pigment":[],"opacity":1.}
+        ink=panel("ink",1,-.5,1.5)
+        cover=panel("cover",2,-.5,1.5)
+        values=lambda rows:[c for plane in zip(*rows,strict=True) for c in plane]
+        source_values=[[1.,-1.,-1.,1.]]*2+[[-1.]*4]*10
+        generated=[-.25,.25,-.25,1.]
+        request={"cells":[ink],"originalCells":[ink,cover],"pixel":0,"sampleIndex":0,
+            "artwork":{"sourceLayerObservation":{"mediaSha256":"b"*64}},
+            "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":values(source_values)},
+                "locality":{"editable":[True]*12}},
+            "completion":{"shape":[1,4,1,3,4],"values":values([generated]*12)}}
+        got=self.invoke(program,request,["sample"])["sample"]
+        assert got["values"]==generated and got["inferred"]
+        request["pixel"]=1
+        got=self.invoke(program,request,["sample"])["sample"]
+        assert got["values"]==[-1.,-1.,1.,1.] and not got["inferred"]
+        marker=got["observedLayerComposition"][0]
+        assert marker["originalPlaneSha256"] is None and marker["calibratedDerivedPlaneSha256"]=="c"*64
+        request["cells"]=[{**ink,"flow":[-.25,0.]}]
+        got=self.invoke(program,request,["sample"])["sample"]
+        assert got["values"]==generated and got["inferred"]
+
     def test_registered_original_views_recover_only_a_corroborated_complete_lower_footprint(self):
         def tile(name, red, media):
             return {"backingId":name,"frontRegion":"ribbon","region":"rear","originalOccluder":"mask",
