@@ -1,7 +1,8 @@
 """K01-native measured surfaces from the shared E03 original-depth solver."""
 from copy import deepcopy
+from math import hypot
 
-from .knowledge_providers import (At, Both, C, Call, Filter, G, I, L, Len, List, Map, Program, Q, R, Require, T, V,
+from .knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Program, Q, R, Require, T, V,
     fail, finite, ordinary_contract)
 from .owned.geometry_poisson_native import poisson_policy
 from .owned.production_native import native_invocation, resource_functions, scoped_request
@@ -9,6 +10,8 @@ from .owned.resolver_native import const, get
 
 
 RESULT_SCHEMA="asterion.character-measured-metric-surface/1"
+METRIC_READY="supported-inferred-metric-surface"
+HIDDEN_UNRESOLVED="unresolved-original-hidden-metric-surface"
 
 
 def metric_candidate_digest(scope,representation,diagnostics):
@@ -24,7 +27,10 @@ def metric_rig_geometry_digest(scope,representation):
 
 
 def metric_originals(candidate, role):
-    return Map(Filter(G(candidate,"/diagnostics/sources"),Q("eq",G(V("item"),"/partition"),C(role))),
+    reports=G(candidate,"/diagnostics/sources")
+    if role=="heldout":
+        reports=Concat(reports,G(candidate,"/diagnostics/hiddenCompletion/selectionCaptures",C([])))
+    return Map(Filter(reports,Q("eq",G(V("item"),"/partition"),C(role))),
         R(sourceGroup=G(V("item"),"/sourceGroup"),sha256=G(V("item"),"/sha256"),
             capture=G(V("item"),"/independentCaptureScope")))
 
@@ -218,6 +224,50 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
                 "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
 
 
+def prepare_metric_hidden_completions(raw, originals, origin, size):
+    """Use only enrolled originals to rank bounded alternative hidden surface shapes."""
+    if raw is None:
+        return None
+    fault="invalid_character_hidden_metric_surface"
+    keys={"schema","centreMetres","wallDirection","fullOffsetRadiusMetres",
+        "fixedRimRadiusMetres","offsetsMetres","selectionOriginalRoots"}
+    if (not isinstance(raw,dict) or set(raw)!=keys
+            or raw["schema"]!="asterion.character-hidden-metric-completions/1"):
+        fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
+    def scalar(value):
+        if type(value) not in (int,float):
+            fail(fault,"Hidden metric coordinates must be finite scalar measurements")
+        try:
+            return finite(float(value))
+        except OverflowError:
+            fail(fault,"Hidden metric coordinates exceed the representable native domain")
+    def vector(value):
+        if not isinstance(value,list) or len(value)!=3:
+            fail(fault,"Use exactly three registered metric axes for hidden geometry")
+        return [scalar(v) for v in value]
+    center=vector(raw["centreMetres"])
+    direction=vector(raw["wallDirection"])
+    axis=hypot(*direction)
+    inner=scalar(raw["fullOffsetRadiusMetres"])
+    rim=scalar(raw["fixedRimRadiusMetres"])
+    raw_offsets=raw["offsetsMetres"]
+    if not isinstance(raw_offsets,list) or len(raw_offsets)<2:
+        fail(fault,"Enroll at least two physically distinct hidden alternatives")
+    offsets=[scalar(v) for v in raw_offsets]
+    if (not all(0.<(c-o)/size<1. for c,o in zip(center,origin))
+            or not 0.<axis<float("inf") or not 1./axis<float("inf") or not 0.<inner<rim
+            or len(set(offsets))!=len(offsets) or any(abs(v)>=size for v in offsets)):
+        fail(fault,"Hidden hypotheses need a finite registered interior center, nonzero axis, exact rim and bounded distinct offsets")
+    selection=raw["selectionOriginalRoots"]
+    heldout={row["evidenceRoot"]:index for index,row in enumerate(originals) if row["role"]=="heldout"}
+    if (not isinstance(selection,list) or any(not isinstance(root,str) or root not in heldout for root in selection)
+            or len(set(selection))!=len(selection) or len(selection)>=len(heldout)):
+        fail(fault,"Hidden selection requires distinct enrolled held-out originals and must leave an independent base held-out original")
+    return {"schema":"asterion.hidden-solid-completions/1","centreMetres":center,"wallDirection":direction,
+        "fullOffsetRadiusMetres":inner,"fixedRimRadiusMetres":rim,"offsetsMetres":offsets,
+        "selectionDepthSources":[heldout[root] for root in selection]}
+
+
 def prepare_metric_surface(source, identity, form, authorized):
     fault="invalid_character_metric_surface"
     if not isinstance(source,dict) or source.get("schema")!="asterion.character-original-metric-surface/1":
@@ -288,13 +338,15 @@ def prepare_metric_surface(source, identity, form, authorized):
             if not isinstance(configuration,str) or len(configuration)!=64 or any(ch not in "0123456789abcdef" for ch in configuration):
                 fail(fault,"Registered bare configuration must carry its exact signed digest")
             scope["registeredConfigurationSha256"]=configuration
+        completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size)
         prepared[key]={"scope":scope,"originals":entries,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
                      "components":[{"id":component,"material":None,"weights":[],"joint_indices":[]}],
                      "surfaceConstruction":{"components":[{"component":component,"protectedVertices":[],"featureEdges":[]}]}},
             "request":{"components":[{"component":component,"surfaceRole":spec["surfaceRole"],
                 "depthSources":list(range(len(entries))),"domain":{"origin":origin,"size":size},
-                "targetCellSize":cell,"targetEdgeLength":edge,"connectedComponents":components,"genusSum":genus}]}}
+                "targetCellSize":cell,"targetEdgeLength":edge,"connectedComponents":components,"genusSum":genus,
+                **({"hiddenCompletions":completion} if completion is not None else {})}]}}
 
     return prepared,p,largest
 
@@ -328,23 +380,35 @@ def compile_metric_surface(namespace, decode_operation, prepared, p):
         ("sources",Map(G(V("registered"),"/originals"),Call("character.metric-original",V("item"),V("scope")))),
         ("result",{"op":"geometry.reconstruct-solid","asset":G(V("registered"),"/asset"),"request":G(V("registered"),"/request"),
             "sources":V("sources"),"policy":C(deepcopy(p))}),
-        ("surface",Require(Both(Q("eq",G(V("result"),"/state"),C("reconstructed")),
+        ("checked",Require(Both(Q("in",G(V("result"),"/state"),C(["reconstructed","provisional-hidden-completion"])),
             Q("eq",Len(G(V("result"),"/unconsumedDepthSources")),C(0)),
             Q("gt",G(V("result"),"/components/0/surface/independentOriginalFirstHitDepth/verifiedHits"),C(0)),
             Q("eq",G(V("result"),"/components/0/surface/closedVertexLinkTopology"),C(True))),
-            G(V("result"),"/asset/components/0"),"require-actual-independent-metric-mesh-and-closed-topology")),
-        ("representation",R(frame=G(V("scope"),"/frame"),units=C("m"),
+            C(True),"require-actual-independent-metric-mesh-and-closed-topology")),
+        ("hidden",T(Q("eq",Len(G(V("result"),"/hiddenCompletionStudies")),C(0)),C(None),
+            G(At(G(V("result"),"/hiddenCompletionStudies"),C(0)),"/study"))),
+        ("resolved",Both(Q("eq",G(V("result"),"/state"),C("reconstructed")),
+            T(Q("eq",V("hidden"),C(None)),C(True),
+                Both(Q("eq",G(V("hidden"),"/selectionAuthority"),C("bounded-original-selection-comparison")),
+                    Q("eq",G(V("hidden"),"/compatibleCount"),C(1)),
+                    Q("gt",Len(Filter(G(V("hidden"),"/candidateOffsets"),
+                        Q("eq",G(V("item"),"/state"),C("incompatible-selection-originals")))),C(0)))))),
+        ("surface",T(V("resolved"),G(V("result"),"/asset/components/0"),C(None))),
+        ("representation",T(V("resolved"),R(frame=G(V("scope"),"/frame"),units=C("m"),
             vertices=G(V("surface"),"/vertices"),triangles=G(V("surface"),"/triangles"),normals=G(V("surface"),"/normals"),
             topology=R(connectedComponents=G(V("result"),"/components/0/surface/connectedComponents"),
                 boundaryLoops=G(V("result"),"/components/0/surface/boundaryLoops"),
                 genusSum=G(V("result"),"/components/0/surface/genusSum"),
                 scope=C("observed topology of the inferred closed candidate; not a canonical anatomy claim")),
-            reconstructionEvidence=G(V("surface"),"/reconstructionEvidence"),appearance=C(None),rig=C(None))),
-        ("diagnostics",G(V("result"),"/components/0")),
-    ],R(schema=C(RESULT_SCHEMA),state=C("supported-inferred-metric-surface"),scope=V("scope"),canonicalMutation=C(False),
-        empiricalAcceptance=C("pending"),representation=V("representation"),diagnostics=V("diagnostics"),
+            reconstructionEvidence=G(V("surface"),"/reconstructionEvidence"),appearance=C(None),rig=C(None)),C(None))),
+        ("diagnostics",T(Q("eq",V("hidden"),C(None)),G(V("result"),"/components/0"),
+            Merge(G(V("result"),"/components/0"),R(hiddenCompletion=V("hidden"),
+                hiddenIdentityState=T(V("resolved"),C("bounded-hypothesis-distinguished-by-originals"),
+                    C("unresolved-no-portable-hidden-geometry")))))),
+    ],R(schema=C(RESULT_SCHEMA),state=T(V("resolved"),C(METRIC_READY),C(HIDDEN_UNRESOLVED)),scope=V("scope"),
+        canonicalMutation=C(False),empiricalAcceptance=C("pending"),representation=V("representation"),diagnostics=V("diagnostics"),
         candidateDigest=metric_candidate_digest(V("scope"),V("representation"),V("diagnostics")),
-        rigBindingGeometryDigest=metric_rig_geometry_digest(V("scope"),V("representation"))))
+        rigBindingGeometryDigest=T(V("resolved"),metric_rig_geometry_digest(V("scope"),V("representation")),C(None))))
     return Program(body,functions)
 
 
@@ -424,7 +488,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             material=rig=None
             occupied={v for original in entry["originals"] for v in (original["evidenceRoot"],original["sha256"])}
             occupied.update(tuple(pin["handle"][k] for k in ("namespace","revision","object")) for pin in roster)
-            bindings=[("metric",program["body"]),("scope",G(V("metric"),"/scope")),
+            bindings=[("scope",G(V("metric"),"/scope")),
                 ("retainedCandidate",R(state=C("retained-supported-metric-surface"),canonicalMutation=C(False),
                     scope=V("scope"),representation=G(V("metric"),"/representation"),
                     constructiveEvidence=metric_originals(V("metric"),"fit"),validationEvidence=metric_originals(V("metric"),"heldout"),
@@ -502,8 +566,11 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             from .owned.knowledge_reconstruction_native import All
             actual=creator_metric_port_rows(C(roster),I("/evidence"))
             evidence_check=All(actual,Q("eq",Len(V("item")),C(1)))
+            unresolved=Merge(V("metric"),R(independentMaterial=C(None),independentRig=C(None),
+                riggedAppearanceScene=C(None),independentElements=C([])))
             body=Require(Both(Q("eq",I("/identity"),C(identity)),Q("eq",I("/request/scope"),C(key)),evidence_check),
-                L(bindings,result),"exact-Creator-K01-target-and-original-capture-roster")
+                L([("metric",program["body"])],T(Q("eq",G(V("metric"),"/state"),C(METRIC_READY)),
+                    L(bindings,result),unresolved)),"exact-Creator-K01-target-and-original-capture-roster")
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
                     "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial","independentRig",

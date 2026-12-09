@@ -266,3 +266,73 @@ def test_creator_independent_elements_admit_real_source_isolation_and_exact_e04_
     scope["independentElements"]["observed-coat"]["source"]={"namespace":"capture","revision":"fixed","object":"capture:fit"}
     with pytest.raises(OwnedFault,match="another evidence lane"):
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
+
+
+def hidden_metric_profile():
+    profile,scope=setup_profile()
+    source=profile["nativeMetricSurface"]
+    source.update(maximumEncodedBytesPerOperation=6144,canonicalForm="base")
+    scope["originals"]["interior-root"]={**scope["originals"]["check-root"],
+        "object":"capture:original-hidden-interior","sha256":"c"*64}
+    scope["hiddenCompletions"]={"schema":"asterion.character-hidden-metric-completions/1",
+        "centreMetres":[1.,1.,1.4],"wallDirection":[1.,1.,0.],
+        "fullOffsetRadiusMetres":.2,"fixedRimRadiusMetres":.4,
+        "offsetsMetres":[0.,.04,-.03],"selectionOriginalRoots":["interior-root"]}
+    return profile,scope,{"fit-root","check-root","interior-root"}
+
+
+def test_hidden_metric_path_submits_enrolled_original_roles_and_rejects_a_guess():
+    from asterion.knowledge_character_metric_surface import (
+        HIDDEN_UNRESOLVED, prepare_metric_surface)
+    from asterion.knowledge_providers import _validate_program
+    profile,scope,roots=hidden_metric_profile()
+    prepared,_,_=prepare_metric_surface(profile["nativeMetricSurface"],"CH000123","base",roots)
+    row=prepared["body"]["request"]["components"][0]
+    assert row["depthSources"]==[0,1,2]
+    assert row["hiddenCompletions"]["selectionDepthSources"]==[2]
+    assert row["hiddenCompletions"]["schema"]=="asterion.hidden-solid-completions/1"
+
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,roots)
+    program=assembly.programs["character.surface.infer-metric-solid"]
+    _validate_program(program,set())
+    nodes=list(walk(program))
+    assert "bounded-original-selection-comparison" in nodes
+    assert "incompatible-selection-originals" in nodes
+    assert HIDDEN_UNRESOLVED in nodes
+    for invalid in [["fit-root"],["interior-root","check-root"],["no-such-capture"],
+                    ["interior-root","interior-root"]]:
+        scope["hiddenCompletions"]["selectionOriginalRoots"]=invalid
+        with pytest.raises(OwnedFault,match="held-out original"):
+            install_metric_surface(Enrollment(),profile,roots)
+    scope["hiddenCompletions"]["selectionOriginalRoots"]=[]
+    install_metric_surface(Enrollment(),profile,roots)
+    scope["hiddenCompletions"]["designAssumption"]={"offsetMetres":.04,"reason":"not an observation"}
+    with pytest.raises(OwnedFault,match="design choice cannot recover"):
+        install_metric_surface(Enrollment(),profile,roots)
+
+
+def test_creator_preserves_hidden_uncertainty_without_an_operational_fit_or_followup_fitting():
+    from asterion.knowledge_character_metric_surface import (
+        HIDDEN_UNRESOLVED, METRIC_READY, install_creator_metric_surface)
+    from asterion.owned.character_reconstruction_native import metric_reconstruction_operation
+    from asterion.knowledge_providers import _validate_program
+    profile,_,roots=hidden_metric_profile()
+    assembly=Enrollment()
+    catalog=install_creator_metric_surface(assembly,"creator/K01/source/",
+        {"CH000123":profile["nativeMetricSurface"]},roots)
+    port=catalog["CH000123"]["body"]
+    assert {row["sha256"] for row in port["roster"]}=={ch*64 for ch in "abc"}
+    program=assembly.programs[port["operation"]]
+    _validate_program(program,set())
+    result=program["body"]["value"]["body"]
+    assert METRIC_READY in list(walk(result["condition"]))
+    assert result["else"]["args"][1]["fields"]=={
+        "independentElements":{"op":"const","value":[]},
+        **{key:{"op":"const","value":None}
+            for key in ("independentMaterial","independentRig","riggedAppearanceScene")}}
+    native=metric_reconstruction_operation("creator",{"character_metric":catalog},{})
+    partial=native["body"]["else"]
+    assert HIDDEN_UNRESOLVED in list(walk(partial["condition"]))
+    assert partial["then"]["fields"]["fits"]=={"op":"const","value":{}}
+    assert "/diagnostics/hiddenCompletion" in list(walk(partial["then"]))

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ..knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj,Program,character_voice_contract
 from ..knowledge_vocal_acquisition import compile_vocal_identity
-from ..knowledge_character_metric_surface import RESULT_SCHEMA, creator_metric_port_rows
+from ..knowledge_character_metric_surface import HIDDEN_UNRESOLVED, METRIC_READY, RESULT_SCHEMA, creator_metric_port_rows
 from ..knowledge_providers import ordinary_contract
 from ..knowledge_vocal_nasal import native_nasal_scope_functions
 from .knowledge_reconstruction_native import G,All,Not,Unique,Flat
@@ -80,7 +80,7 @@ def metric_fit_program():
         ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None)),
         ("retainedRig",G(candidate,"/independentRig",None)),("retainedRigBody",G(rig,"/nativeRiggedBody",None))],
         Require(Both(material_scope,rig_scope,scene_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
-            Q("eq",G(candidate,"/state"),C("supported-inferred-metric-surface")),
+            Q("eq",G(candidate,"/state"),C(METRIC_READY)),
             Q("eq",G(candidate,"/canonicalMutation"),C(False)),
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
                 G(candidate,"/representation"),G(candidate,"/diagnostics"))),
@@ -110,9 +110,14 @@ def metric_reconstruction_operation(namespace,plan,operations):
         ("candidate",T(Q("eq",V("chosen"),C(None)),C(None),result)),
     ],T(Q("eq",V("candidate"),C(None)),R(fits=C({}),uncertainty=List(R(scope=C("Character metric geometry"),status=C("unsupported"),
         reason=C("No unique authorized metric acquisition scope with originals was selected.")))),
+        T(Q("eq",G(V("candidate"),"/state"),C(HIDDEN_UNRESOLVED)),
+            R(fits=C({}),uncertainty=List(R(scope=C("Character hidden metric geometry"),status=C("unsupported"),
+                reason=C("Independent originals did not distinguish a single hidden shape in the enrolled family; no geometry, rig or material is portable."),
+                study=G(V("candidate"),"/diagnostics/hiddenCompletion"),
+                studyDigest=G(V("candidate"),"/candidateDigest")))),
         L([
             ("candidate",Require(Both(Q("eq",G(V("candidate"),"/schema"),C(RESULT_SCHEMA)),
-                Q("eq",G(V("candidate"),"/state"),C("supported-inferred-metric-surface")),
+                Q("eq",G(V("candidate"),"/state"),C(METRIC_READY)),
                 Q("eq",G(V("candidate"),"/scope/canonicalIdentity"),I("/objective/identity")),
                 Q("eq",G(V("candidate"),"/canonicalMutation"),C(False))),V("candidate"),
                 "actual-source-backed-metric-Character-candidate")),
@@ -125,7 +130,7 @@ def metric_reconstruction_operation(namespace,plan,operations):
             kind=C("measured-metric-reconstruction"),value=V("candidate"),program=C(metric_fit_program()),
             contract=C(metric_reconstruction_contract()),resources=C([]),sourceScope=R(sourceRoots=V("roots"),
                 extractorRevisions=List(I("/revision"))),uncertainty=V("uncertainty"),independentlyAccepted=C(False))}),
-            uncertainty=V("uncertainty")))))
+            uncertainty=V("uncertainty"))))))
 
 def compile_character_reconstruction(namespace,plan,operations):
     policy=plan["vocal_policy"]
