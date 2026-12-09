@@ -815,8 +815,14 @@ def _raster_functions(functions, define, call, plan, policy):
     # is not an isolated observation of that region's material.
     define("tap-observed", ["tap","originalCells","region"],
         L([("observed",call("hit",V("originalCells"),G(tap,"/point")))],
-            Both(Q("eq",G(V("observed"),"/cell/region",C(None)),V("region")),
-                Q("eq",G(V("observed"),"/cell/opacity",C(None)),C(1.0)))))
+            T(Q("eq",G(V("observed"),"/cell/region",C(None)),V("region")),
+                Q("ge",G(V("observed"),"/cell/opacity",C(0.0)),C(1.0)),C(False))))
+    tap_alpha = call("pixel",G(V("source"),"/pixels"),C(3),At(G(V("tap"),"/point"),C(0)),At(G(V("tap"),"/point"),C(1)))
+    define("tap-material-observed",["tap","originalCells","region","source"],
+        T(call("tap-observed",V("tap"),V("originalCells"),V("region")),
+            Either(Q("ge",tap_alpha,C(1.0)),
+                Q("eq",Len(call("ordered-hits",V("originalCells"),G(V("tap"),"/point"))),C(1))) if channels==4 else C(True),
+            C(False)))
     generated = Map(Range(C(0), C(channels)), At(G(V("completion"), "/values"), Z("add",
         Z("mul", Z("add", Z("mul", V("channel"), At(G(V("completion"), "/shape"), C(2))), V("completionIndex")), C(count)), V("pixel"))), "channel")
     original = Map(Range(C(0), C(channels)), call("pixel", G(V("source"), "/pixels"), V("channel"), At(V("point"), C(0)), At(V("point"), C(1))), "channel")
@@ -830,6 +836,8 @@ def _raster_functions(functions, define, call, plan, policy):
     # Compare the complete ray, not just its frontmost region. An unchanged
     # flattened observation is already composited, even with partial alpha.
     # Preserve it verbatim instead of compositing it a second time.
+    exact_numeric_equal = lambda a,z: Both(Q("ge",a,z),Q("le",a,z))
+    same_position = lambda a,z: Both(*(exact_numeric_equal(At(a,C(k)),At(z,C(k))) for k in (0,1)))
     same_ray_layer = L([
         ("currentLayer", At(V("currentRay"), V("item"))),
         ("originalLayer", At(V("originalRay"), V("item"))),
@@ -837,11 +845,10 @@ def _raster_functions(functions, define, call, plan, policy):
         ("originalPosition", call("inverse-position", V("originalLayer"), V("point")))],
         Both(Q("eq", G(V("currentLayer"), "/cell/region"), G(V("originalLayer"), "/cell/region")),
             Q("eq", G(V("currentLayer"), "/cell/layer"), G(V("originalLayer"), "/cell/layer")),
-            Q("eq", G(V("currentLayer"), "/cell/opacity"), G(V("originalLayer"), "/cell/opacity")),
+            exact_numeric_equal(G(V("currentLayer"), "/cell/opacity"), G(V("originalLayer"), "/cell/opacity")),
             Q("eq", Len(G(V("currentLayer"), "/cell/pigment")), C(0)),
             Q("eq", Len(G(V("originalLayer"), "/cell/pigment")), C(0)),
-            Q("eq", A("sub", At(V("currentPosition"), C(0)), At(V("originalPosition"), C(0))), C(0.0)),
-            Q("eq", A("sub", At(V("currentPosition"), C(1)), At(V("originalPosition"), C(1))), C(0.0))))
+            same_position(V("currentPosition"),V("originalPosition"))))
     define("ray-unchanged", ["currentRay", "originalRay", "point"],
         T(Q("eq", Len(V("currentRay")), Len(V("originalRay"))),
             _all(Range(C(0), Len(V("currentRay"))), same_ray_layer), C(False)))
@@ -1060,12 +1067,11 @@ def _raster_functions(functions, define, call, plan, policy):
     warped = L([("position", source_position), ("visible", T(inside, call("hit", V("originalCells"), V("position")), C(None))),
         ("region", G(V("hit"), "/cell/region")),
         ("visibleCentre", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")))),
-        ("stationary", Both(V("visibleCentre"),Q("eq",V("position"),V("point")))),
-        ("taps", T(Both(V("visibleCentre"),{"op":"not","value":V("stationary")}),call("bilinear-taps",V("position")),C([]))),
-        ("known", Both(V("visibleCentre"), Q("eq",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),
-            T(V("stationary"),C(True),Both(Q("gt",Len(V("taps")),C(0)),
-                _all(V("taps"),call("tap-observed",V("item"),V("originalCells"),V("region"))))))),
-        ("unchanged", Both(V("stationary"), V("known"), Q("eq", G(V("hit"), "/cell/opacity"), C(1.0)),
+        ("stationary", Both(V("visibleCentre"),same_position(V("position"),V("point")))),
+        ("taps", T(V("visibleCentre"),call("bilinear-taps",V("position")),C([]))),
+        ("known", Both(V("visibleCentre"),Q("gt",Len(V("taps")),C(0)),
+            _all(V("taps"),call("tap-material-observed",V("item"),V("originalCells"),V("region"),V("source"))))),
+        ("unchanged", Both(V("stationary"), V("known"), Q("ge", G(V("hit"), "/cell/opacity"), C(1.0)),
             Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)),
             Q("eq", At(V("original"), C(3)), C(1.0)) if channels==4 else C(True))),
         ("revealedMaterial",Both(Q("eq",V("known"),C(False)),Q("ne",V("visible"),C(None)),
