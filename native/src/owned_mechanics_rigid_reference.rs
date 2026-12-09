@@ -74,7 +74,7 @@ fn quaternion_matrix(matrix:AffineMatrix<'_>,eval:&mut dyn FnMut(&Value,&mut Bud
     Ok(norm.defined&&norm.low>0.)
 }
 
-fn unit_axes(matrix:AffineMatrix<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+fn unit_axes(matrix:AffineMatrix<'_>,proper:bool,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let mut values=[[0.;3];3];
     for (i,row) in matrix.iter().enumerate(){for (j,item) in row.iter().enumerate(){
         let Some(value)=literal(item)?else{return Ok(false);};values[i][j]=value;
@@ -83,7 +83,7 @@ fn unit_axes(matrix:AffineMatrix<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
         let one=values.map(|row|row[i]);let two=values.map(|row|row[j]);
         if exact_affine_enclosure(&one,&two,if i==j{-1.}else{0.},b,c)?!=[0.,0.]{return Ok(false);}
     }}
-    Ok(true)
+    Ok(!proper||crate::native_geometry::orientation_3d([[0.;3],values[0],values[1],values[2]],b,c)?==std::cmp::Ordering::Greater)
 }
 pub(super) fn proper_axis_angle<'a>(matrix:AffineMatrix<'a>,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<&'a Value>>{
     if axis>=3||!scalar(matrix[axis][axis],1.)?{return Ok(None);}
@@ -130,14 +130,24 @@ fn composition<'a>(matrix:AffineMatrix<'a>,b:&mut Budget,c:&AtomicBool)->Result<
     }}
     Ok(Some([one,two]))
 }
-pub(super) fn prove(matrix:AffineMatrix<'_>,remaining:usize,eval:&mut dyn FnMut(&Value,&mut Budget)->Result<Range>,
+fn prove_metric(matrix:AffineMatrix<'_>,remaining:usize,proper:bool,eval:&mut dyn FnMut(&Value,&mut Budget)->Result<Range>,
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
     b.charge(32,c)?;
     if remaining==0{return Ok(false);}
-    if unit_axes(matrix,b,c)?||axis_trig(matrix,eval,b,c)?||quaternion_matrix(matrix,eval,b,c)?{return Ok(true);}
-    if let Some(inner)=single_skin(matrix)?{return prove(inner,remaining-1,eval,b,c);}
+    if unit_axes(matrix,proper,b,c)?||axis_trig(matrix,eval,b,c)?||quaternion_matrix(matrix,eval,b,c)?{return Ok(true);}
+    if let Some(inner)=single_skin(matrix)?{return prove_metric(inner,remaining-1,proper,eval,b,c);}
     if let Some([one,two])=composition(matrix,b,c)?{
-        return Ok(prove(one,remaining-1,eval,b,c)?&&prove(two,remaining-1,eval,b,c)?);
+        return Ok(prove_metric(one,remaining-1,proper,eval,b,c)?&&prove_metric(two,remaining-1,proper,eval,b,c)?);
     }
     Ok(false)
+}
+pub(super) fn prove(matrix:AffineMatrix<'_>,remaining:usize,eval:&mut dyn FnMut(&Value,&mut Budget)->Result<Range>,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    prove_metric(matrix,remaining,false,eval,b,c)
+}
+pub(super) fn prove_proper(matrix:AffineMatrix<'_>,remaining:usize,eval:&mut dyn FnMut(&Value,&mut Budget)->Result<Range>,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    // Tangent handedness and the oriented normal are physical here. An
+    // orthogonal reflection preserves distances, but is not this carrier.
+    prove_metric(matrix,remaining,true,eval,b,c)
 }

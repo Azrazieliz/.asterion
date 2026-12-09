@@ -1154,7 +1154,7 @@ struct AxialCrossedEdges<'a>{
 pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::cartesian_face_slide::Chart,path:&Path<'_>,
     time:f64,limits:[usize;2],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Value)>>{
     if chart.body_rotation_axis.is_some()||chart.body_local_rotor_axis.is_some(){return Ok(None);}
-    let carrier=if chart.rotation_axis.is_some(){
+    let carrier=if chart.material_carrier(){
         Some(super::rotating_face::Carrier::read(points,chart,0,0,program,b,c)?)
     }else{None};
     let local=carrier.as_ref().map_or(points,|binding|binding.locals);
@@ -1257,6 +1257,11 @@ pub(super) fn prepare_rotating_deforming_bearing<'a>(constraint:&Value,geometry:
 
 pub(super) fn exact_contact_rotation_angle<'a>(matrix:[[&'a Value;3];3],axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<&'a Value>>{
     rigid_reference::proper_axis_angle(matrix,axis,b,c)
+}
+pub(super) fn proper_contact_rotation(matrix:[[&Value;3];3],state:&interval::State<'_>,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let mut evaluate=|value:&Value,b:&mut Budget|interval::evaluate(value,state,program,b,c);
+    rigid_reference::prove_proper(matrix,size(&program["maximumExpressionDepth"])?,&mut evaluate,b,c)
 }
 fn prescribed_axial_edges<'a>(corners:[[&'a [Value];3];2],weights:[[f64;3];2],
     direction:[f64;3],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<AxialCrossedEdges<'a>>>{
@@ -1766,7 +1771,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let affine=if local.is_none(){
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
-    let rotating_original=if let Some(chart)=law.and_then(|p|p.moving_cartesian_face).filter(|v|v.rotation_axis.is_some()){
+    let rotating_original=if let Some(chart)=law.and_then(|p|p.moving_cartesian_face).filter(|v|v.material_carrier()){
         let mut positions=[[&Value::Null;3];6];
         for (i,id) in [a0,a1,a2,z0,z1,z2].into_iter().enumerate(){
             let point=sources[id]["position"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual rotating source surface vertex")?;
@@ -2240,14 +2245,17 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                             let Some(gradient)=model.fixed_normal_focal(side,vertex,chart,coordinates,&state,program,b,c)?else{return Ok(None);};
                                             Ok(Some((margins,row,gradient)))
                                         };
-                                        if let Some(rotation)=chart.rotation_axis{
+                                        if let Some(scope)=chart.carrier_scope(){
+                                            // A valid analytic chart must not hide an undefined common
+                                            // world translation or a nonfinite actual source corner.
+                                            if !all_defined(&world_a)||!all_defined(&world_z){return Ok(None);}
                                             let Some((carrier,model))=rotating_original.as_ref()else{return Ok(None);};
                                             let Some((normal,rate,independent,rotor))=carrier.observe(chart,&state,b,c,program)?else{return Ok(None);};
                                             if independent.is_some()!=chart.body_rotation_axis.is_some()||
                                                 rotor.is_some()!=chart.body_local_rotor_axis.is_some(){return Ok(None);}
                                             let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok(None);};
                                             Ok(witness(&cell,model,independent.map(|value|value.0),b)?
-                                                .map(|result|(result,Some(([rotation,chart.axis],normal,rate,chart.body_rotation_axis.zip(independent),chart.body_local_rotor_axis.zip(rotor))))))
+                                                .map(|result|(result,Some((scope,normal,rate,chart.body_rotation_axis.zip(independent),chart.body_local_rotor_axis.zip(rotor))))))
                                         }else if let (Some(cell),Some(Some(model)))=(relative_cell.as_ref(),paired_source.as_ref()){
                                             Ok(witness(cell,model,None,b)?.map(|result|(result,None)))
                                         }else{Ok(None)}
@@ -2772,7 +2780,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "method":bounds.method,"metricFrame":bounds.frame,
             "scope":"certified-geometric-overlap-not-identified-loaded-area"}));
         let rotating_material=rotating_face_frame.map(|(axes,normal,rate,body,rotor)|json!({"rotationAndLocalNormalAxes":axes,
-            "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":[rate.low,rate.high],
+            "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":rate.map(|r|[r.low,r.high]),
+            "originalPrescribedProperSpatialCarrier":axes[0].is_none(),
             "independentWorldBodyRotationAxis":body.map(|value|value.0),
             "independentBodyAngleRateRadiansPerSecond":body.map(|(_,(_,value,_))|[value.low,value.high]),
             "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_,_))|margins.map(|v|[v.low,v.high])),
@@ -3076,7 +3085,7 @@ fn automatic_focal_gap_authorized(program:&Value,lanes:&[TimedLaw<'_>])->bool{
     let Some(ids)=program["continuous"]["forceBalance"]["automaticFiniteFocalSelection"]["constraints"].as_array()else{return false;};
     !lanes.is_empty()&&lanes.len()<=2&&lanes.iter().all(|entry|entry.range==[0.,1.]&&
         entry.law.transition_endpoint.is_some()&&entry.law.moving_cartesian_face.is_some_and(|chart|
-            chart.rotation_axis.is_none()&&chart.body_rotation_axis.is_none()&&chart.body_local_rotor_axis.is_none())&&
+            !chart.material_carrier()&&chart.body_rotation_axis.is_none()&&chart.body_local_rotor_axis.is_none())&&
         ids.iter().any(|id|id.as_str()==Some(entry.law.id)))&&
         (lanes.len()==1||lanes[0].law.transition_endpoint!=lanes[1].law.transition_endpoint)
 }
@@ -3345,7 +3354,7 @@ fn admitted_pairs<'a>(program:&Value,policy:&Value,inputs:&'a Value,triangles:&[
         let mut transition_endpoint=None;
         let range=match declared_window{
             Some(Some(range))=>range,
-            Some(None) if moving_cartesian_face.is_some_and(|v|v.rotation_axis.is_none())=>{
+            Some(None) if moving_cartesian_face.is_some_and(|v|!v.material_carrier())=>{
                 use super::cartesian_face_slide::Transition;
                 let traversing=super::cartesian_face_slide::transition(program,inputs,identity,b,c)?;
                 match traversing{
@@ -3567,12 +3576,17 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
     if matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND)){
         let frame=&seat["actualCoRotatingMaterialFrame"];
         let axes=frame["rotationAndLocalNormalAxes"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual co-rotating scope axes")?;
-        let [rotation,normal]=[size(&axes[0])?,size(&axes[1])?];
+        let rotation=(!axes[0].is_null()).then(||size(&axes[0])).transpose()?;
+        let normal=size(&axes[1])?;
         let world=frame["signedWorldUnitNormalBounds"].as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: actual moving unit normal bounds")?;
-        let rate=frame["angleRateRadiansPerSecond"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual carrier angle rate bounds")?;
-        let [lo,hi]=[real(&rate[0])?,real(&rate[1])?];
-        if rotation>=3||normal>=3||lo>hi||
-            frame["relativeGaugeRateCanceledByExactCoincidence"]!=true{return Ok(false);}
+        if normal>=3||frame["relativeGaugeRateCanceledByExactCoincidence"]!=true{return Ok(false);}
+        let rate=&frame["angleRateRadiansPerSecond"];
+        if let Some(axis)=rotation{
+            let rate=rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual carrier angle rate bounds")?;
+            if axis>=3||real(&rate[0])?>real(&rate[1])?||frame["originalPrescribedProperSpatialCarrier"]==true{return Ok(false);}
+        }else if !rate.is_null()||frame["originalPrescribedProperSpatialCarrier"]!=true||kind!=Some(FINITE_ROTATING_FACE_SLIDE_KIND){
+            return Ok(false);
+        }
         for value in world{
             if value.as_array().is_none_or(|v|v.len()!=2)||real(&value[0])?>real(&value[1])?{return Ok(false);}
         }

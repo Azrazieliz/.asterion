@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 pub(super) struct Carrier<'a>{
     pub locals:[[&'a Value;3];6],
     pub matrix:[[&'a Value;3];3],
-    pub angle:&'a Value,
+    angle:Option<&'a Value>,
     body:Option<IndependentBody<'a>>,
     impact_axial_body:Option<ImpactAxialBody<'a>>,
     rotor:Option<LocalRotor<'a>>,
@@ -19,7 +19,7 @@ struct IndependentBody<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],offsets:[[&'
 struct ImpactAxialBody<'a>{angle:&'a Value,axial_terms:[[&'a Value;2];6]}
 #[derive(Clone,Copy)]
 struct LocalRotor<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],anchor:[f64;3]}
-type MotionBounds=([Range;3],Range,Option<([Range;2],Range,[f64;3])>,Option<([Range;2],Range,[f64;3])>);
+type MotionBounds=([Range;3],Option<Range>,Option<([Range;2],Range,[f64;3])>,Option<([Range;2],Range,[f64;3])>);
 type Parts<'a>=([[&'a Value;3];3],[&'a Value;3],[&'a Value;3]);
 
 fn parts<'a>(point:[&'a Value;3],b:&mut Budget,c:&AtomicBool)->Result<Parts<'a>>{
@@ -104,12 +104,23 @@ fn verify_anchor_recenter(body:[[&Value;3];3],shift:[&Value;3],anchor:[&Value;3]
 impl<'a> Carrier<'a>{
     pub fn read(points:[[&'a Value;3];6],chart:Chart,point_side:usize,focal:usize,program:&Value,
         b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        let rotation=chart.rotation_axis.ok_or("E_BINDING: actual rotating support chart axis")?;
         let face=3*(1-point_side);
         let (matrix,shift,first)=parts(points[face],b,c)?;
-        let angle=super::collision::exact_contact_rotation_angle(matrix,rotation,b,c)?
-            .ok_or("E_BINDING: actual original support needs its proper source rotation")?;
-        valid_angle(angle,program,b,c)?;
+        let angle=if let Some(rotation)=chart.rotation_axis{
+            let value=super::collision::exact_contact_rotation_angle(matrix,rotation,b,c)?
+                .ok_or("E_BINDING: actual original support needs its proper source rotation")?;
+            valid_angle(value,program,b,c)?;
+            Some(value)
+        }else if chart.proper_spatial(){
+            let limits=[super::size(&program["maximumExpressionDepth"])?,super::size(&program["maximumExpressionNodes"])?];
+            let mut count=0;
+            for term in matrix.iter().flatten(){
+                if !prescribed(term,0,limits,&mut count,b,c)?{
+                    return Err("E_SCOPE: proper 3D material carrier must be prescribed, independent of every solved coordinate and velocity".into());
+                }
+            }
+            None
+        }else{return Err("E_BINDING: actual moving support needs a proper carrier".into());};
         let mut locals=[first;6];
         for k in 1..3{
             let (other,delta,local)=parts(points[face+k],b,c)?;
@@ -246,7 +257,8 @@ impl<'a> Carrier<'a>{
     /// work do not require monotone angular motion.
     pub(super) fn bearing_axes(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)
         ->Result<Option<([Range;3],Range)>>{
-        let (angle,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+        let expression=self.angle.ok_or("E_BINDING: measured angular rate requires a signed axis")?;
+        let (angle,rate)=interval::evaluate_with_rate(expression,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
         if !angle.defined||!rate.defined{return Ok(None);}
         let mut normal=[Range::exact(0.);3];
         for (i,row) in self.matrix.iter().enumerate(){
@@ -257,8 +269,17 @@ impl<'a> Carrier<'a>{
     }
     pub fn observe(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)->Result<Option<MotionBounds>>{
         let changes=|rate:Range|rate.defined&&(rate.low>0.||rate.high<0.);
-        let (angle,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-        if !angle.defined||!rate.defined{return Ok(None);}
+        let rate=if let Some(source)=self.angle{
+            let (angle,rate)=interval::evaluate_with_rate(source,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+            if !angle.defined||!rate.defined{return Ok(None);}
+            Some(rate)
+        }else{
+            // The analytic metric witness independently checks normalized
+            // quaternion and composed proper rotation expressions, not a
+            // small sampled dot product or an assumed axis.
+            if !super::collision::proper_contact_rotation(self.matrix,state,program,b,c)?{return Ok(None);}
+            None
+        };
         // Angular motion of the *chart* is not slip of the contact. At an
         // angular turning point the same proper carrier and signed normal
         // still exist, and translation or deformation may sustain slip.
@@ -266,10 +287,11 @@ impl<'a> Carrier<'a>{
         // applicability below; it uses only an invariant world direction.
         let mut normal=[Range::exact(0.);3];
         if let Some(body)=self.impact_axial_body{
+            let rate=rate.ok_or("E_BINDING: actual original axial impact rate")?;
             let (_,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
             if !changes(rate)||!changes(body_rate)||!changes(body_rate.sub(rate)){return Ok(None);}
             normal[chart.axis]=Range::exact(chart.sign);
-            return Ok(Some((normal,rate,None,None)));
+            return Ok(Some((normal,Some(rate),None,None)));
         }
         for (i,row) in self.matrix.iter().enumerate(){
             normal[i]=interval::evaluate(row[chart.axis],state,program,b,c)?.mul(Range::exact(chart.sign));

@@ -66,7 +66,7 @@ pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geomet
     if let Some(chart)=super::cartesian_face_slide::chart(source)?{
         let allowed=if chart.body_local_rotor_axis.is_some(){program["frictionSolve"]["allowOffPivotRotorFaceTransport"]==true}
             else if chart.body_rotation_axis.is_some(){program["frictionSolve"]["allowIndependentRotatingFaceTransport"]==true}
-            else if chart.rotation_axis.is_some(){program["frictionSolve"]["allowCoRotatingFaceTransport"]==true}
+            else if chart.material_carrier(){program["frictionSolve"]["allowCoRotatingFaceTransport"]==true}
             else if chart.direction.is_some(){program["frictionSolve"]["allowMovingFixedNormalFaceTransport"]==true}
             else{program["frictionSolve"]["allowMovingCartesianFaceTransport"]==true};
         if !allowed||program["warmStart"]==true||
@@ -611,7 +611,30 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     Ok(true)
 }
 
-pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+fn proper_spatial_seat_covers_path(id:&Value,geometry:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(geometry)=geometry.filter(|v|v["state"]=="proved"&&v["coverageComplete"]==true)else{return Ok(false);};
+    let rows=geometry["pairs"].as_array().ok_or("E_INVARIANT: actual certified collision pairs")?;
+    for pair in rows{
+        b.charge(12,c)?;
+        let cells=pair["intervals"].as_array().ok_or("E_INVARIANT: actual certified collision interval coverage")?;
+        let mut cursor=0.;
+        for cell in cells{
+            b.charge(24,c)?;
+            let finite=&cell["exactFiniteLoadSupport"];
+            if &finite["constraint"]!=id||finite["kind"]!=super::collision::FINITE_ROTATING_FACE_SLIDE_KIND||
+                finite["actualCoRotatingMaterialFrame"]["originalPrescribedProperSpatialCarrier"]!=true{break;}
+            let bounds=cell["parameter"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual certified spatial seat clock")?;
+            let [lo,hi]=[real(&bounds[0])?,real(&bounds[1])?];
+            if lo!=cursor||hi<=lo||hi>1.||
+                !super::collision::sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?{break;}
+            cursor=hi;
+        }
+        if cursor==1.{return Ok(true);}
+    }
+    Ok(false)
+}
+
+pub(super) fn verify_frame_path(program:&Value,inputs:&Value,geometry:Option<&Value>,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual friction frame source constraints")?;let count=source.iter().filter(|row|super::optional(row,"friction").is_some()).count();
     b.charge(source.len()as u64,c)?;if count==0{return Ok(None);}let tolerance=real(&program["frictionSolve"]["basisTolerance"])?;
     if tolerance<0.||tolerance>=1.{return Err("E_TYPE: actual continuous material-frame tolerance".into());}
@@ -620,6 +643,7 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
         b.reserve(bytes(count,16*std::mem::size_of::<Value>())?.checked_add(32768).ok_or("E_LIMIT: actual friction frame certificate admission")?)?;
         let mut predicates=Vec::new();predicates.try_reserve_exact(count.checked_mul(7).ok_or("E_LIMIT: material frame predicates")?)?;
         let mut originals=Vec::new();originals.try_reserve_exact(count)?;
+        let mut exact_spatial_frames=false;
         for(index,normal)in source.iter().enumerate(){let Some(law)=super::optional(normal,"friction")else{continue;};b.charge(1,c)?;
             if super::deformable_surface::terminal_friction::uses(normal){
                 super::deformable_surface::terminal_friction::admits(normal,inputs,program,b,c)?;
@@ -652,6 +676,20 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
                 b.reserve(1024)?;
                 originals.push(json!({"index":index,"id":normal["id"],"independentlyBoundToTriangleGeometry":true,
                     "tangentFrameRequired":false,"scope":"frictionless computed moving-edge normal"}));
+                continue;
+            }
+            if super::cartesian_face_slide::chart(law)?.is_some_and(|chart|chart.proper_spatial())&&
+                proper_spatial_seat_covers_path(&normal["id"],geometry,b,c)?{
+                // Independent collision cells prove exact proper orientation
+                // and signed local support incidence over the full clock.
+                // Rebind the actual tangents to those transported material
+                // axes. Do not lose that exact proof to independently
+                // rounded world products in a repeated Gram evaluation.
+                admit_incremental_transport(normal,law,&inputs["collisionGeometry"],program,b,c)?;
+                let actual=super::copy(law,b,c)?;b.reserve(2048)?;
+                originals.push(json!({"index":index,"id":normal["id"],"independentlyBoundToTriangleGeometry":true,
+                    "friction":actual,"properWholePathMaterialFrameProof":"analytic-carrier-and-original-oriented-support-per-collision-cell"}));
+                exact_spatial_frames=true;
                 continue;
             }
             let vectors=law["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual continuous tangent basis")?;
@@ -687,7 +725,7 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
         }else{Value::Null};
         let state=if tangents_present{proof["state"].as_str().ok_or("E_INVARIANT: actual frame proof state")?}else{"proved"};b.reserve(4096)?;
         let mut result=json!({"schema":"asterion.mechanical-friction-frame-verification/1","state":state,
-            "scope":if tangents_present{"actual-material-frame-orthonormality-over-the-retained-coordinate-path"}
+            "scope":if tangents_present||exact_spatial_frames{"actual-material-frame-orthonormality-over-the-retained-coordinate-path"}
                     else{"independently-bound-normals-with-no-tangent-traction-over-incoming-path"},
             "continuousFrictionForceBalance":"not-established-by-frame-proof"});
         let output=result.as_object_mut().ok_or("E_INVARIANT: actual material-frame certificate")?;output.insert("sourceContacts".into(),Value::Array(originals));output.insert("proof".into(),proof);Ok(result)
