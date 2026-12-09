@@ -99,3 +99,104 @@ pub(super) fn certify(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&P
     }
     Ok(axis)
 }
+
+fn parallel(a:Vec3,z:Vec3,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for i in 0..3{
+        let j=(i+1)%3;let k=(i+2)%3;
+        if exact_affine_enclosure(&[a[j],-a[k]],&[z[k],z[j]],0.,b,c)?!=[0.,0.]{return Ok(false);}
+    }
+    Ok(true)
+}
+fn axis(joint:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec3>>{
+    let mut current=None;
+    let mut observe=|incoming:Vec3,b:&mut Budget|->Result<()>{
+        if incoming==[0.;3]{return Ok(());}
+        if let Some(axis)=current{
+            if !parallel(axis,incoming,b,c)?{
+                return Err("E_UNIDENTIFIED: actual supporting rotation changes its own axial moment direction".into());
+            }
+        }else{current=Some(incoming);}
+        Ok(())
+    };
+    observe([joint.rotation[0],joint.rotation[1],joint.rotation[2]],b)?;
+    if let Some(path)=&joint.rotation_path{
+        let slots=if path.mode=="CUBICSPLINE"{3}else{1};
+        for k in 0..path.clock.len(){for slot in 0..slots{
+            b.charge(32,c)?;
+            let q=path.sample(k,slot)?;
+            observe([super::finite(&q[0])?,super::finite(&q[1])?,super::finite(&q[2])?],b)?;
+        }}
+    }
+    Ok(current)
+}
+fn verify_independent_moments(field:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,representative:&Joint<'_>,
+    joints:&[(usize,Option<Vec3>)],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let [a,z,q,m]=source_points(field,ids)?;
+    let mut center=m;
+    if ids[3]==ids[0]{for k in 0..3{center[k]=exact_scalar(&bary,&[a[k],z[k],q[k]],b,c)?;}}
+    let inverse=representative.inverse.ok_or("E_INVARIANT: actual independent-axis interior inverse bind")?;
+    let inverse_linear=inverse.map(|row|[row[0],row[1],row[2]]);
+    let mut deltas=[[0.;3];3];
+    for (i,p) in [a,z,q].into_iter().enumerate(){
+        let mut displacement=[0.;3];
+        for k in 0..3{displacement[k]=exact_scalar(&[1.,-1.],&[p[k],center[k]],b,c)?;}
+        for k in 0..3{
+            let local=exact_scalar(&inverse_linear[k],&displacement,b,c)?;
+            deltas[k][i]=exact_scalar(&[representative.scale[k]],&[local],b,c)?;
+        }
+    }
+    for (joint,axis) in joints{
+        // A joint with identity rotation at rest and over all controls
+        // fixes any residual moment.
+        let Some(axis)=axis else{continue;};
+        let mut coefficient=[0.;3];
+        for i in 0..3{
+            coefficient[i]=exact_scalar(&[bary[i]],&[palette[i].get(joint).copied().unwrap_or(0.)],b,c)?;
+        }
+        let mut moment=[0.;3];
+        for k in 0..3{moment[k]=exact_scalar(&coefficient,&deltas[k],b,c)?;}
+        if !parallel(moment,*axis,b,c)?{
+            return Err("E_UNIDENTIFIED: actual independent joint rotation fails to fix its protected interior positional moment".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,
+    b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    common_interior_partition(palette,b,c)?;
+    let mut support=BTreeSet::new();
+    for row in palette{
+        b.reserve(u64::try_from(row.len())?.checked_mul(64).ok_or("E_LIMIT: actual independent-axis interior support")?)?;
+        support.extend(row.keys().copied());
+    }
+    b.reserve(u64::try_from(support.len())?.checked_mul(1280).ok_or("E_LIMIT: independently rotating interior control bank")?)?;
+    let mut domains=Vec::new();let mut joints=Vec::new();
+    domains.try_reserve_exact(support.len())?;joints.try_reserve_exact(support.len())?;
+    for id in support{
+        let joint=rig.read_joint(id,true,true,b,c)?;
+        if let Some(first)=joints.first(){common_linear(first,&joint,b,c)?;}
+        domains.push((id,axis(&joint,b,c)?));joints.push(joint);
+    }
+    let first=joints.first().ok_or("E_BINDING: actual independent-axis interior joints")?;
+    let a=first.inverse.ok_or("E_BINDING: actual independent-axis interior inverse bind")?.map(|r|[r[0],r[1],r[2]]);
+    if orientation_3d([[0.;3],a[0],a[1],a[2]],b,c)?==Ordering::Equal{
+        return Err("E_UNIDENTIFIED: actual independent-axis interior bind map is singular".into());
+    }
+    let mut parent=first.parent;
+    while let Some(p)=parent{b.charge(64,c)?;parent=rig.joint(p,false,b,c)?.parent;}
+    // Joint axes and clocks can be different. Their convex directional
+    // maps stay nonsingular by a common quaternion cone, not axis equality.
+    rotating::shared_quaternion_cone(&joints,b,c)?;
+    b.with_live_scope(|b|verify_independent_moments(&part["vertices"],ids,bary,palette,first,&domains,b,c))?;
+    let targets=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null());
+    if let Some(targets)=targets{
+        for target in rows(targets)?{
+            b.charge(8,c)?;
+            if !target["positions"].is_null(){
+                b.with_live_scope(|b|verify_independent_moments(&target["positions"],ids,bary,palette,first,&domains,b,c))?;
+            }
+        }
+    }
+    Ok(domains.len())
+}

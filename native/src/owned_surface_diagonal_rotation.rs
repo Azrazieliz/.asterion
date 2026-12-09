@@ -101,7 +101,7 @@ pub(super) fn open_rotation_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool
 /// is positive definite, as is any convex combination. Stay in a
 /// quaternion lobe by proving the exact cone inequality
 /// 2(q·q0)^2 > ||q||^2 ||q0||^2 across every complete authored span.
-fn shared_quaternion_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn shared_quaternion_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<()>{
     const ZERO:Range=Range{low:0.,high:0.,defined:true};
     let reference=groups.first().ok_or("E_INVARIANT: actual shared quaternion cone reference")?
         .rotation.map(Range::exact);
