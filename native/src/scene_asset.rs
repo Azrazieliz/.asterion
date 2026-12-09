@@ -2646,6 +2646,40 @@ mod tests{
         source["semanticBindings"][0]["triangle"]=json!(99);
         assert!(NativeAsset::from_mesh(&source,json!({}),&budget,&c).is_err());
     }
+    #[test]
+    fn exact_observed_face_scope_reopens_in_native_and_conventional_viewports(){
+        let c=AtomicBool::new(false);let render=RenderBudget::default();
+        let stamps=["a".repeat(64),"b".repeat(64)];
+        let source=json!({"frame":"metric-source","lengthUnit":"m","joints":[],
+            "materials":[{"id":"surface","base_color":[0.6,0.6,0.6,1.],"metallic":0.0,"roughness":1.0}],
+            "components":[{"id":"panel","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[-1.,1.,0.],[1.,1.,0.]],
+                "triangles":[[0,1,2],[1,3,2]],"uv":[[0.,0.],[1.,0.],[0.,1.],[1.,1.]],"material":0,
+                "faceLabels":["seen-panel","stereo-region-unobserved"],"reconstructionEvidence":{"semanticAttachments":{
+                    "authority":"signed-naming-on-actual-two-original-surface-correspondence","canonicalFact":false}}}],
+            "extras":{"asterionStereoObservedRegions":{"schema":"asterion.stereo-observed-face-labels/1",
+                "component":"panel","sourceSha256":stamps,"faceLabels":["seen-panel","stereo-region-unobserved"],"taxonomyAuthority":false}}});
+        let view=NativeView::from_value(&explicit_fixture_view()).unwrap();
+        let inspect=|asset:NativeAsset|{
+            let frame=asset.render(64,64,&view,&render,&c).unwrap();
+            let pick=|face|{
+                let pixel=frame.rendered.ids.iter().position(|v|*v==face).unwrap();
+                asset.pick(&frame,(pixel%64)as u32,(pixel/64)as u32,&c).unwrap()
+            };
+            let seen=pick(0);
+            let unknown=pick(1);
+            assert_eq!(seen["selection"]["observedFaceRole"]["label"],"seen-panel");
+            assert_eq!(seen["selection"]["observedFaceRole"]["taxonomyAuthority"],false);
+            assert_eq!(unknown["selection"]["observedFaceRole"]["state"],"unknown");
+            assert!(unknown["selection"]["observedFaceRole"]["label"].is_null());
+        };
+        inspect(NativeAsset::from_mesh(&source,json!({}),&render,&c).unwrap());
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let encoded=crate::owned_codec::encode(&codec,&json!({"actual":source}),
+            &mut crate::owned_inference::Budget::new(1<<24,1<<28),&c).unwrap();
+        let bytes=encoded["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        inspect(NativeAsset::load(&bytes,&Value::Null,json!({}),&render,&c).unwrap());
+    }
+
     fn authored_material_fixture()->Value{
         let times=json!([{"numerator":0,"denominator":1},{"numerator":1,"denominator":3},{"numerator":1,"denominator":1}]);
         json!({"materials":[{"baseColor":[0.2,0.2,0.2,1.],"alphaMode":"BLEND","doubleSided":true}],
