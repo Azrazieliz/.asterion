@@ -22,7 +22,7 @@ def _hull(identity, first):
 
 def test_e04_normal_decoder_accepts_the_same_pressure_bearing_fleet_for_direct_and_staged_production():
     limits=defaultdict(lambda:16,label_bytes=128,surface_components=3)
-    liquid=mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
+    liquid=mechanical_schema(limits)["properties"]["liquidChannel"]["oneOf"][0]["properties"]
     fleet=liquid["immersedFleet"]
     input={"schema":"asterion.native-reciprocal-immersed-fleet/1","hulls":[_hull("hull-a",1),_hull("hull-b",6)]}
     assert validate(input,fleet)
@@ -35,12 +35,12 @@ def test_e04_normal_decoder_accepts_the_same_pressure_bearing_fleet_for_direct_a
     bad["hulls"][1]["residentDisplacedSolid"]["prescribedYaw"]={"schema":"asterion.native-resident-prescribed-yaw/1"}
     assert not validate(bad,fleet)
     limits["surface_components"]=1
-    assert "immersedFleet" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
+    assert "immersedFleet" not in mechanical_schema(limits)["properties"]["liquidChannel"]["oneOf"][0]["properties"]
 
 
 def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
     limits=defaultdict(lambda:16,label_bytes=128,surface_components=3)
-    liquid=mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
+    liquid=mechanical_schema(limits)["properties"]["liquidChannel"]["oneOf"][0]["properties"]
     scope=liquid["immersedPlanarSolid"]
     native={"schema":"asterion.native-reciprocal-immersed-planar-solid/1","component":"hull",
             "cells":[0,1,4,5],"massKg":1.,"liquidDensityKgPerCubicMetre":1000.,
@@ -117,4 +117,20 @@ def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
     assert not validate({**wrapped,"spatialRigidResponse":{**rigid,"distributedWetDrag":{**drag,
         "directionalCalibration":{**fit,"maximumOperationalSlipMetresPerSecond":0.}}}},scope)
     limits["coordinates"]=3
-    assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
+    assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["oneOf"][0]["properties"]
+
+def test_ordinary_environment_pressure_keeps_the_native_fluid_dispatch_envelope():
+    limits=defaultdict(lambda:16,label_bytes=128,surface_components=3)
+    channels=mechanical_schema(limits)["properties"]["liquidChannel"]
+    pressure={"schema":"asterion.native-small-signal-environment-pressure/1",
+              "dimensions":[2,1,1],"originMetres":[0,0,0],"cellSizeMetres":[1,1,1],
+              "cells":[{"densityKgPerCubicMetre":1,"bulkModulusPascals":4,"initialPressurePascals":p} for p in (.02,0)],
+              "blockedInteriorFaces":[],"absorbingExteriorFaces":[],"volumeFlowSources":[],
+              "diaphragms":[{"cell":1,"axis":0,"side":"upper","component":"diaphragm","massKg":1,
+                            "stiffnessNewtonsPerMetre":1,"dampingNewtonSecondsPerMetre":.1,"maximumTravelMetres":.1}],
+              "initialInteriorFaceVelocityMetresPerSecond":[0],"maximumSubstepSeconds":.03125,
+              "maximumLocalEnergyResidualJoules":1e-12,"maximumCumulativeEnergyResidualJoules":1e-10,
+              "maximumLocalDimensionlessLawResidual":1e-12}
+    assert validate(pressure,channels)
+    assert not validate({**pressure,"liquidDensityKgPerCubicMetre":1000},channels)
+    assert not validate({**pressure,"dimensions":[2,1]},channels)

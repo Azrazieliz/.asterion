@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid_fleet.rs"]mod fleet;
 #[path="owned_mechanics_fluid_planar_hull.rs"]mod planar;
 #[path="owned_mechanics_fluid_bottom.rs"]mod bottom;
+#[path="owned_mechanics_environment_pressure.rs"]mod environment_pressure;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
     let v=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual fluid depth, discharge and tracer mass")?;
@@ -665,6 +666,7 @@ fn verify_material_incidence(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if input["channel"]["schema"]==environment_pressure::SCHEMA{return environment_pressure::animate(program,input,b,c);}
     animate_window_with_trial(program,input,None,None,None,None,None,None,b,c)
 }
 fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,

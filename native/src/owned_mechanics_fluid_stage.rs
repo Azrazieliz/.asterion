@@ -276,6 +276,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
 
 pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&inputs["source"];
+    if source["channel"]["schema"]==environment_pressure::SCHEMA{return environment_pressure::stage(program,inputs,b,c);}
     if source.get("immersedParticleContinuation").is_some()||source.get("immersedFleetContinuation").is_some()||source.get("immersedPlanarSolidContinuation").is_some()||source.get("floatingHullInterface").is_some(){
         return Err("E_PERMISSION: authored source cannot provide a native tracer recovery state".into());
     }

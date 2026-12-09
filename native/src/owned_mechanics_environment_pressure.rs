@@ -1,0 +1,608 @@
+//! Bounded, signed small-signal 3D compressible environment for E04.
+//! Real staggered intercell volume flux propagates pressure; passive
+//! boundary impedance and moving original full-face diaphragms exchange
+//! independently conserved perturbation energy. This is not a nonlinear
+//! gas, shock, combustion or turbulence model.
+use super::{bytes,cycle,interval::{self,Range},real,size,Budget,Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+pub(super) const SCHEMA:&str="asterion.native-small-signal-environment-pressure/1";
+const FRONTIER:&str="asterion.native-liquid-window-frontier/2";
+fn e(x:f64)->Range{Range::exact(x)}
+fn abs(x:Range)->f64{if x.defined{x.low.abs().max(x.high.abs())}else{f64::INFINITY}}
+fn inside(r:Range,x:f64)->bool{r.defined&&r.low>= -x&&r.high<=x}
+fn row(r:Range)->[f64;2]{[r.low,r.high]}
+fn array(v:&Value)->Result<&[Value]>{super::array(v)}
+fn vec3(v:&Value)->Result<[f64;3]>{let r=array(v)?;if r.len()!=3{return Err("E_BINDING: actual pressure raster XYZ extent".into());}Ok([real(&r[0])?,real(&r[1])?,real(&r[2])?])}
+fn positive(v:&Value)->Result<f64>{let x=real(v)?;if x<=0.{return Err("E_SCOPE: actual positive pressure-field coefficient".into());}Ok(x)}
+#[derive(Clone,Copy)]struct Cell{rho:f64,bulk:f64,c:f64}
+#[derive(Clone,Copy)]struct Face{a:usize,z:usize,area:f64,length:f64,rho:f64}
+struct Boundary{cell:usize,area:f64}
+struct Port{cell:usize,flow:Vec<f64>}
+struct Panel<'a>{
+    component:&'a str,cell:usize,axis:usize,orientation:f64,area:f64,mass:f64,spring:f64,loss:f64,travel:f64,
+    coords:Vec<usize>,
+}
+struct Limits{max_steps:usize,step:f64,fraction:f64,mach:f64,residual:f64,cumulative:f64,law_error:f64}
+struct Plan<'a>{
+    cells:Vec<Cell>,faces:Vec<Face>,outlets:Vec<Boundary>,panels:Vec<Panel<'a>>,sources:Vec<Port>,
+    volume:f64,limits:Limits,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
+}
+struct State{press:Vec<f64>,speed:Vec<f64>,panels:Vec<[f64;2]>}
+impl State{
+    fn wire(&self)->Value{json!({"cellPressurePascals":self.press,"interiorFaceVelocityMetresPerSecond":self.speed,"panelDisplacementsAndVelocities":self.panels})}
+    fn read(v:&Value,p:&Plan<'_>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if v.as_object().is_none_or(|r|r.len()!=3){return Err("E_BINDING: exact authenticated environmental pressure phase shape".into());}
+        let mut s=Self{press:super::super::vector(&v["cellPressurePascals"],p.cells.len(),b)?,
+            speed:super::super::vector(&v["interiorFaceVelocityMetresPerSecond"],p.faces.len(),b)?,panels:Vec::new()};
+        let source=array(&v["panelDisplacementsAndVelocities"])?;
+        if source.len()!=p.panels.len(){return Err("E_BINDING: complete original diaphragm phase population".into());}
+        b.reserve(bytes(source.len(),32)?)?;s.panels.try_reserve_exact(source.len())?;
+        for phase in source{
+            b.charge(48,c)?;let x=array(phase)?;
+            if x.len()!=2{return Err("E_BINDING: recovered diaphragm displacement and velocity".into());}
+            s.panels.push([real(&x[0])?,real(&x[1])?]);
+        }
+        p.check(&s,b,c)?;
+        Ok(s)
+    }
+}
+#[derive(Clone,Copy)]struct Ledger{source:Range,loss:Range,route:f64,count:usize,absolute:Range}
+impl Ledger{
+    fn empty()->Self{Self{source:e(0.),loss:e(0.),absolute:e(0.),route:0.,count:0}}
+    fn observed(&mut self,delta:Range,source:Range,loss:Range,limits:&Limits)->Result<()>{
+        let error=delta.sub(source).add(loss);
+        self.route=self.route.max(abs(error));self.absolute=self.absolute.add(e(abs(error)));
+        self.source=self.source.add(source);self.loss=self.loss.add(loss);
+        if !inside(error,limits.residual)||!self.source.defined||!self.loss.defined||!self.absolute.defined||self.absolute.high>limits.cumulative{
+            return Err("E_EVIDENCE: actual pressure-field perturbation energy or diaphragm/source work violates signed local or aggregate conservation".into());
+        }
+        Ok(())
+    }
+    fn wire(self,p:&Plan<'_>)->Value{json!({"schema":"asterion.independent-environment-pressure-energy/1",
+        "observedSubsteps":self.count,"signedVolumeFlowSourceWorkJoules":row(self.source),"passiveAbsorptionAndPanelDampingLossJoules":row(self.loss),
+        "absoluteEnergyResidualJoules":row(self.absolute),"maximumObservedLocalResidualJoules":self.route,
+        "maximumAllowedLocalResidualJoules":p.limits.residual,"maximumAllowedCumulativeResidualJoules":p.limits.cumulative,
+        "nonlinearGasOrVelocityFieldClaimed":false})}
+    fn read(v:&Value,p:&Plan<'_>)->Result<Self>{
+        let interval=|k:&str|->Result<Range>{let a=array(&v[k])?;
+            if a.len()!=2{return Err("E_BINDING: actual retained compact environmental work interval".into());}
+            let r=Range::interval(real(&a[0])?,real(&a[1])?);
+            if !r.defined{return Err("E_EVIDENCE: retained pressure work interval invalid".into());}Ok(r)};
+        let s=Self{source:interval("signedVolumeFlowSourceWorkJoules")?,loss:interval("passiveAbsorptionAndPanelDampingLossJoules")?,
+            absolute:interval("absoluteEnergyResidualJoules")?,route:real(&v["maximumObservedLocalResidualJoules"])?,
+            count:size(&v["observedSubsteps"])?};
+        if v["schema"]!="asterion.independent-environment-pressure-energy/1"||v["nonlinearGasOrVelocityFieldClaimed"]!=false||
+            real(&v["maximumAllowedLocalResidualJoules"])?!=p.limits.residual||
+            real(&v["maximumAllowedCumulativeResidualJoules"])?!=p.limits.cumulative||s.loss.low<0.||s.absolute.low<0.||
+            s.absolute.high>p.limits.cumulative||s.route<0.||s.route>p.limits.residual||s.count>p.limits.max_steps{
+            return Err("E_BINDING: original environmental pressure numerical authority changed at recovery".into());
+        }
+        Ok(s)
+    }
+}
+fn index(dim:[usize;3],xyz:[usize;3])->usize{(xyz[2]*dim[1]+xyz[1])*dim[0]+xyz[0]}
+fn coords(dim:[usize;3],at:usize)->[usize;3]{[at%dim[0],at/dim[0]%dim[1],at/dim[0]/dim[1]]}
+fn sides(v:&Value,dimensions:[usize;3],n:usize)->Result<(usize,usize,bool)>{
+    let i=size(&v["cell"])?;let k=size(&v["axis"])?;
+    let upper=match v["side"].as_str(){Some("upper")=>true,Some("lower")=>false,_=>return Err("E_TYPE: actual pressure domain side incidence".into())};
+    if i>=n||k>=3||(if upper{coords(dimensions,i)[k]+1!=dimensions[k]}else{coords(dimensions,i)[k]!=0}){
+        return Err("E_BINDING: original environment boundary is not an actual exterior grid face".into());
+    }
+    Ok((i,k,upper))
+}
+impl<'a> Plan<'a>{
+    fn read(program:&Value,source:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let value=&source["channel"];let auth=&program["fluid"]["environmentPressurePolicy"];
+        let clipped=&source["clippedForceWindows"];
+        if source.get("environmentPressureContinuation").is_some(){
+            return Err("E_PERMISSION: authored source cannot substitute pressure recovery state".into());
+        }
+        if value["schema"]!=SCHEMA||auth["schema"]!=SCHEMA||value.as_object().is_none_or(|r|r.len()!=14)||
+            source["periodic"]!=false||source["trajectory"]["interpolation"]!="linear"||
+            source["collidingNativeSurface"]!=true||program["continuous"].is_null()||program["collision"].is_null()||
+            (!clipped.is_null()&&!clipped.as_array().is_some_and(Vec::is_empty)){
+            return Err("E_SCOPE: signed nonperiodic native environment pressure geometry; no unowned applied force fields or competing contact authority".into());
+        }
+        let max_steps=size(&auth["maximumSubsteps"])?;
+        let maximum_size=size(&auth["maximumCells"])?;
+        let step=positive(&value["maximumSubstepSeconds"])?;
+        let fraction=positive(&auth["maximumPressureFractionOfBulkModulus"])?;
+        let mach=positive(&auth["maximumVelocityFractionOfSoundSpeed"])?;
+        let residual=positive(&value["maximumLocalEnergyResidualJoules"])?;
+        let cumulative=positive(&value["maximumCumulativeEnergyResidualJoules"])?;
+        let law_error=positive(&value["maximumLocalDimensionlessLawResidual"])?;
+        if step>positive(&auth["maximumSubstepSeconds"])?||fraction>0.05||mach>0.05||
+            residual>positive(&auth["maximumLocalEnergyResidualJoules"])?||
+            cumulative>positive(&auth["maximumCumulativeEnergyResidualJoules"])?||
+            law_error>positive(&auth["maximumLocalDimensionlessLawResidual"])?{
+            return Err("E_SCOPE: signed bounded linear environmental pressure regime and numerical budgets".into());
+        }
+        let times=array(&source["times"])?;
+        if times.len()<2||times.len()-1>max_steps||cycle::rational(&times[0])?.numerator!=0{
+            return Err("E_CLOCK: exact nonperiodic environmental pressure source window".into());
+        }
+        let xyz=array(&value["dimensions"])?;
+        if xyz.len()!=3{return Err("E_BINDING: actual bounded 3D pressure raster extent".into());}
+        let dim=[size(&xyz[0])?,size(&xyz[1])?,size(&xyz[2])?];
+        let n=dim.into_iter().try_fold(1usize,|r,x|r.checked_mul(x)).filter(|v|*v>=2&&*v<=maximum_size)
+            .ok_or("E_LIMIT: finite signed environment pressure cell population")?;
+        let [origin,spacing]=[vec3(&value["originMetres"])?,vec3(&value["cellSizeMetres"])?];
+        let area=std::array::from_fn::<_,3,_>(|k|spacing[(k+1)%3]*spacing[(k+2)%3]);
+        let volume=spacing[0]*spacing[1]*spacing[2];
+        if spacing.iter().chain(&area).chain([&volume]).any(|v|!v.is_finite()||*v<=0.){
+            return Err("E_EVIDENCE: actual finite physical pressure domain cell measures".into());
+        }
+        let cell_rows=array(&value["cells"])?;
+        if cell_rows.len()!=n{return Err("E_BINDING: complete original pressure-grid constitutive cells".into());}
+        b.reserve(bytes(n,296)?)?;
+        let mut cells=Vec::new();let mut press=Vec::new();
+        let fastest=positive(&auth["maximumSoundSpeedMetresPerSecond"])?;
+        for r in cell_rows{
+            b.charge(186,c)?;
+            if r.as_object().is_none_or(|v|v.len()!=3){return Err("E_TYPE: independent original equilibrium density, bulk modulus and pressure departure".into());}
+            let rho=positive(&r["densityKgPerCubicMetre"])?;let bulk=positive(&r["bulkModulusPascals"])?;
+            let celerity=interval::sqrt_range(e(bulk).div(e(rho)),b,c)?;
+            if !celerity.defined||celerity.low<=0.||celerity.high>fastest{return Err("E_SCOPE: actual finite signed small-signal environmental sound speed".into());}
+            cells.push(Cell{rho,bulk,c:celerity.low});press.push(real(&r["initialPressurePascals"])?);
+        }
+        // The implicit exchanges are stable for any h, but select a
+        // conservative physical resolution clock rather than accepting
+        // arbitrarily large steps that hide acoustic propagation.
+        let maximum_clock=spacing.into_iter().fold(f64::INFINITY,f64::min)/(4.*fastest);
+        let limits=Limits{max_steps,step:step.min(maximum_clock),fraction,mach,residual,cumulative,law_error};
+        let mut blocks=BTreeSet::new();
+        for wall in array(&value["blockedInteriorFaces"])?{
+            b.charge(72,c)?;b.reserve(96)?;
+            let a=size(&wall["lowerCell"])?;let axis=size(&wall["axis"])?;
+            if wall.as_object().is_none_or(|r|r.len()!=2)||a>=n||axis>=3||coords(dim,a)[axis]+1>=dim[axis]||!blocks.insert((a,axis)){
+                return Err("E_BINDING: actual named internal rigid pressure baffle must be unique grid interface".into());
+            }
+        }
+        let mut faces=Vec::new();
+        for a in 0..n{for axis in 0..3{
+            b.charge(82,c)?;
+            let mut x=coords(dim,a);
+            if x[axis]+1>=dim[axis]||blocks.contains(&(a,axis)){continue;}
+            x[axis]+=1;let z=index(dim,x);
+            faces.push(Face{a,z,area:area[axis],length:spacing[axis],rho:0.5*cells[a].rho+0.5*cells[z].rho});
+        }}
+        let mut occupied=BTreeSet::new();let mut outlets=Vec::new();
+        for out in array(&value["absorbingExteriorFaces"])?{
+            b.charge(96,c)?;b.reserve(112)?;
+            let (cell,axis,upper)=sides(out,dim,n)?;
+            if out.as_object().is_none_or(|r|r.len()!=3)||!occupied.insert((cell,axis,upper)){
+                return Err("E_BINDING: actual passive environmental outlet must be one distinct original exterior face".into());
+            }
+            outlets.push(Boundary{cell,area:area[axis]});
+        }
+        let mut sources=Vec::new();let mut cells_with_sources=BTreeSet::new();
+        let maximum_flow=positive(&auth["maximumVolumeFlowCubicMetresPerSecond"])?;
+        for port in array(&value["volumeFlowSources"])?{
+            let cell=size(&port["cell"])?;
+            let flow=super::super::vector(&port["cubicMetresPerSecondByInterval"],times.len()-1,b)?;
+            b.reserve(112)?;b.charge(bytes(flow.len(),16)?,c)?;
+            if port.as_object().is_none_or(|r|r.len()!=2)||cell>=n||!cells_with_sources.insert(cell)||
+                flow.iter().any(|v|v.abs()>maximum_flow){
+                return Err("E_SCOPE: one bounded original authored volume-flow channel per environmental pressure cell".into());
+            }
+            sources.push(Port{cell,flow});
+        }
+        let dimension=size(&source["coordinates"])?;let bindings=array(&source["bindings"])?;
+        let rest=super::super::vector(&source["initial"]["coordinates"],dimension,b)?;
+        let initial_velocity=super::super::vector(&source["initial"]["velocity"],dimension,b)?;
+        let collision=&source["collisionGeometry"];
+        if bindings.len()!=dimension||source["bindings"]!=collision["sourceBindings"]||initial_velocity.iter().any(|v|*v!=0.)||
+            array(&source["initial"]["multipliers"])?.len()!=0{
+            return Err("E_BINDING: independent original still geometry and complete direct pressure body coordinate identities".into());
+        }
+        let areas=PanelDomain{dim,n,origin,spacing,area};
+        let mut panels=Vec::new();let mut names=BTreeSet::new();
+        for entry in array(&value["diaphragms"])?{
+            b.charge(120,c)?;b.reserve(256)?;
+            let (cell,axis,upper)=sides(entry,dim,n)?;
+            let component=entry["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual independent environmental diaphragm component")?;
+            let mass=positive(&entry["massKg"])?;let spring=positive(&entry["stiffnessNewtonsPerMetre"])?;
+            let loss=real(&entry["dampingNewtonSecondsPerMetre"])?;let travel=positive(&entry["maximumTravelMetres"])?;
+            if entry.as_object().is_none_or(|v|v.len()!=8)||loss<0.||travel>=0.25*spacing[axis]||
+                !occupied.insert((cell,axis,upper))||!names.insert(component){
+                return Err("E_BINDING: signed finite original exterior diaphragm cannot overlap absorber, another panel or excessive cell motion".into());
+            }
+            let indices=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,b,c)?;
+            panels.push(Panel{component,cell,axis,orientation:if upper{1.}else{-1.},area:area[axis],mass,spring,loss,travel,coords:indices});
+        }
+        if panels.is_empty(){return Err("E_BINDING: visual E04 pressure requires at least one actual original responsive diaphragm".into());}
+        let source_speed=super::super::vector(&value["initialInteriorFaceVelocityMetresPerSecond"],faces.len(),b)?;
+        let initial=State{press,speed:source_speed,panels:vec![[0.;2];panels.len()]};
+        let plan=Self{cells,faces,outlets,panels,sources,volume,limits,times,collision,rest,initial};
+        plan.check(&plan.initial,b,c)?;Ok(plan)
+    }
+    fn check(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        for (p,cell) in s.press.iter().zip(&self.cells){
+            b.charge(35,c)?;
+            if !p.is_finite()||!inside(e(*p).div(e(cell.bulk)),self.limits.fraction){
+                return Err("E_EVIDENCE: pressure excursion leaves signed small-signal environmental approximation".into());
+            }
+        }
+        for (speed,f) in s.speed.iter().zip(&self.faces){
+            b.charge(38,c)?;
+            if !speed.is_finite()||!inside(e(*speed).div(e(self.cells[f.a].c.min(self.cells[f.z].c))),self.limits.mach){
+                return Err("E_EVIDENCE: actual intercell velocity leaves signed small-signal regime".into());
+            }
+        }
+        for (r,p) in s.panels.iter().zip(&self.panels){
+            b.charge(38,c)?;
+            if !r[0].is_finite()||r[0].abs()>p.travel||!inside(e(r[1]).div(e(self.cells[p.cell].c)),self.limits.mach){
+                return Err("E_EVIDENCE: actual responsive environmental diaphragm leaves signed travel or acoustic small-signal path".into());
+            }
+        }
+        Ok(())
+    }
+    fn energy(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        let mut exact=e(0.);
+        for (p,cell) in s.press.iter().zip(&self.cells){b.charge(45,c)?;exact=exact.add(self.potential(*p,*cell));}
+        for (v,f) in s.speed.iter().zip(&self.faces){b.charge(45,c)?;exact=exact.add(self.velocity_energy(*v,*f));}
+        for (r,p) in s.panels.iter().zip(&self.panels){b.charge(45,c)?;exact=exact.add(self.panel_energy(*r,p));}
+        if !exact.defined{return Err("E_NUMERIC: finite actual complete acoustic energy".into());}
+        Ok(Range::interval(exact.low.max(0.),exact.high))
+    }
+    fn potential(&self,p:f64,c:Cell)->Range{e(0.5).mul(e(self.volume)).mul(e(p).square()).div(e(c.bulk))}
+    fn velocity_energy(&self,v:f64,f:Face)->Range{e(0.5).mul(e(f.area)).mul(e(f.rho)).mul(e(f.length)).mul(e(v).square())}
+    fn panel_energy(&self,[x,v]:[f64;2],p:&Panel<'_>)->Range{
+        e(0.5).mul(e(p.mass).mul(e(v).square()).add(e(p.spring).mul(e(x).square())))
+    }
+    fn face(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(520,c)?;
+        let f=self.faces[i];let a=self.cells[f.a];let z=self.cells[f.z];
+        let [p0,q0,v0]=[s.press[f.a],s.press[f.z],s.speed[i]];
+        let rate=f.area/self.volume;
+        let inv=1./(f.rho*f.length);
+        let mid=(v0+0.5*dt*inv*(p0-q0))/(1.+0.25*dt*dt*(a.bulk+z.bulk)*rate*inv);
+        let [p,q,v]=[p0-dt*a.bulk*rate*mid,q0+dt*z.bulk*rate*mid,2.*mid-v0];
+        let before=self.potential(p0,a).add(self.potential(q0,z)).add(self.velocity_energy(v0,f));
+        let after=self.potential(p,a).add(self.potential(q,z)).add(self.velocity_energy(v,f));
+        let flux=e(dt).mul(e(f.area)).div(e(self.volume)).mul(e(v0).add(e(v)).mul(e(0.5)));
+        let p_residual=e(p).sub(e(p0)).div(e(a.bulk)).add(flux);
+        let q_residual=e(q).sub(e(q0)).div(e(z.bulk)).sub(flux);
+        let force=e(p0).add(e(p)).sub(e(q0).add(e(q))).mul(e(0.5)).mul(e(dt)).div(e(f.rho).mul(e(f.length)));
+        let velocity=e(v).sub(e(v0)).sub(force).div(e(a.c.min(z.c)));
+        if !inside(p_residual,self.limits.law_error)||!inside(q_residual,self.limits.law_error)||
+            !inside(velocity,self.limits.law_error)||!inside(e(p).div(e(a.bulk)),self.limits.fraction)||
+            !inside(e(q).div(e(z.bulk)),self.limits.fraction)||!inside(e(v).div(e(a.c.min(z.c))),self.limits.mach){
+            return Err("E_EVIDENCE: actual signed volume flux and independently verified pressure-difference forcing disagree".into());
+        }
+        ledger.observed(after.sub(before),e(0.),e(0.),&self.limits)?;
+        s.press[f.a]=p;s.press[f.z]=q;s.speed[i]=v;Ok(())
+    }
+    fn drive(&self,s:&mut State,port:&Port,step:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(275,c)?;
+        let cell=self.cells[port.cell];let old=s.press[port.cell];let q=port.flow[step];
+        let p=old+dt*cell.bulk*q/self.volume;
+        let displacement=e(dt).mul(e(q));
+        let residual=e(p).sub(e(old)).div(e(cell.bulk)).sub(displacement.div(e(self.volume)));
+        let work=e(p).add(e(old)).mul(e(0.5)).mul(displacement);
+        if !inside(residual,self.limits.law_error)||!inside(e(p).div(e(cell.bulk)),self.limits.fraction){
+            return Err("E_EVIDENCE: actual prescribed volume-flow work or pressure excursion is not admitted".into());
+        }
+        ledger.observed(self.potential(p,cell).sub(self.potential(old,cell)),work,e(0.),&self.limits)?;
+        s.press[port.cell]=p;Ok(())
+    }
+    fn absorb(&self,s:&mut State,boundary:&Boundary,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(300,c)?;
+        let a=self.cells[boundary.cell];let before=s.press[boundary.cell];
+        let impedance=a.rho*a.c;
+        let damping=dt*boundary.area*a.bulk/(2.*impedance*self.volume);
+        if !damping.is_finite()||!(0. ..1.).contains(&damping){return Err("E_CLOCK: passive outgoing linear absorber needs its signed substep scale".into());}
+        let after=before*(1.-damping)/(1.+damping);
+        let p=e(after).add(e(before)).mul(e(0.5));
+        let displaced=e(dt).mul(e(boundary.area)).div(e(impedance)).mul(p);
+        let residual=e(after).sub(e(before)).div(e(a.bulk)).add(displaced.div(e(self.volume)));
+        if !inside(residual,self.limits.law_error){return Err("E_EVIDENCE: independently observed passive outgoing acoustic characteristic".into());}
+        let loss=e(dt).mul(e(boundary.area)).div(e(impedance)).mul(p.square());
+        ledger.observed(self.potential(after,a).sub(self.potential(before,a)),e(0.),loss,&self.limits)?;
+        s.press[boundary.cell]=after;Ok(())
+    }
+    fn diaphragm(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(595,c)?;
+        let p=&self.panels[i];let a=self.cells[p.cell];let pressure=s.press[p.cell];let [x0,v0]=s.panels[i];
+        let coupled=p.spring+a.bulk*p.area*p.area/self.volume;
+        let middle=(p.mass*v0+0.5*dt*(p.area*pressure-p.spring*x0))/
+            (p.mass+0.5*dt*p.loss+0.25*dt*dt*coupled);
+        let next=[x0+dt*middle,2.*middle-v0];
+        let after=pressure-dt*a.bulk*p.area*middle/self.volume;
+        let v=e(next[1]).add(e(v0)).mul(e(0.5));
+        let x=e(next[0]).add(e(x0)).mul(e(0.5));
+        let p_mid=e(after).add(e(pressure)).mul(e(0.5));
+        let displacement=e(dt).mul(v);
+        let wet_displacement=displacement.mul(e(p.area));
+        let residual=e(after).sub(e(pressure)).div(e(a.bulk)).add(wet_displacement.div(e(self.volume)));
+        let impulse=e(dt).mul(e(p.area).mul(p_mid).sub(e(p.spring).mul(x)).sub(e(p.loss).mul(v)));
+        let defect=e(p.mass).mul(e(next[1]).sub(e(v0))).sub(impulse).div(e(p.mass).mul(e(a.c)));
+        let travel=e(x0).add(Range::interval(0.,dt).mul(Range::interval(v0.min(next[1]),v0.max(next[1]))));
+        if !inside(residual,self.limits.law_error)||!inside(defect,self.limits.law_error)||
+            !inside(e(next[0]).sub(e(x0)).sub(displacement).div(e(p.travel)),self.limits.law_error)||
+            !inside(travel,p.travel)||!inside(e(after).div(e(a.bulk)),self.limits.fraction)||
+            !inside(e(next[1]).div(e(a.c)),self.limits.mach){
+            return Err("E_EVIDENCE: actual reciprocal diaphragm pressure impulse, signed volume work or swept panel travel disagrees".into());
+        }
+        let combined=self.potential(after,a).add(self.panel_energy(next,p))
+            .sub(self.potential(pressure,a).add(self.panel_energy([x0,v0],p)));
+        ledger.observed(combined,e(0.),e(dt).mul(e(p.loss)).mul(v.square()),&self.limits)?;
+        s.panels[i]=next;s.press[p.cell]=after;Ok(())
+    }
+    fn interval(&self,step:usize,s:&mut State,ledger:&mut Ledger,previous:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)
+        ->Result<(Value,Value)>{
+        let (time,duration)=cycle::clock_projection(&self.times[step],&self.times[step+1])?;
+        let raw=(duration/self.limits.step).ceil();
+        if !raw.is_finite()||raw<1.||raw>self.limits.max_steps.saturating_sub(ledger.count)as f64{
+            return Err("E_LIMIT: shared bounded acoustic clock requires more signed execution substeps".into());
+        }
+        let ticks=raw as usize;let dt=duration/ticks as f64*0.5;
+        if !dt.is_finite()||dt<=0.||2.*dt>self.limits.step*(1.+8.*f64::EPSILON){
+            return Err("E_CLOCK: finite environmental wave resolution clock".into());
+        }
+        for _ in 0..ticks{
+            ledger.count=ledger.count.checked_add(1).ok_or("E_LIMIT: actual pressure wave substep count")?;
+            for x in &self.sources{self.drive(s,x,step,dt,ledger,b,c)?;}
+            for x in &self.outlets{self.absorb(s,x,dt,ledger,b,c)?;}
+            for i in 0..self.panels.len(){self.diaphragm(s,i,dt,ledger,b,c)?;}
+            for i in 0..self.faces.len(){self.face(s,i,dt,ledger,b,c)?;}
+            self.check(s,b,c)?;
+            for i in (0..self.faces.len()).rev(){self.face(s,i,dt,ledger,b,c)?;}
+            for i in (0..self.panels.len()).rev(){self.diaphragm(s,i,dt,ledger,b,c)?;}
+            for x in self.outlets.iter().rev(){self.absorb(s,x,dt,ledger,b,c)?;}
+            for x in self.sources.iter().rev(){self.drive(s,x,step,dt,ledger,b,c)?;}
+            self.check(s,b,c)?;
+        }
+        let (_,phase)=self.surface_frame(s,previous,program,time,duration,step,b,c)?;
+        let frame=json!({"time":self.times[step+1],"pressureState":s.wire(),"mechanicalState":phase["state"]});
+        let held=super::super::held(&frame,b,c)?;b.reserve(held)?;
+        Ok((phase,frame))
+    }
+    fn presentation(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        b.reserve(bytes(self.rest.len(),8)?)?;
+        let mut coords=self.rest.clone();
+        for (i,port) in self.panels.iter().enumerate(){
+            for &k in &port.coords{
+                b.charge(42,c)?;
+                coords[k]=self.rest[k]+port.orientation*s.panels[i][0];
+                if !coords[k].is_finite(){return Err("E_EVIDENCE: finite actual membrane solved world coordinate".into());}
+            }
+        }
+        Ok(coords)
+    }
+    fn surface_frame(&self,s:&State,previous:&Value,program:&Value,time:f64,dt:f64,step:usize,b:&mut Budget,c:&AtomicBool)
+        ->Result<(Vec<f64>,Value)>{
+        let n=self.rest.len();let end=self.presentation(s,b,c)?;
+        let start=super::super::vector(&previous["coordinates"],n,b)?;
+        let velocity=super::super::vector(&previous["velocity"],n,b)?;
+        b.reserve(bytes(n,192)?)?;
+        let chord=end.iter().zip(&start).map(|(z,a)|(z-a)/dt).collect::<Vec<_>>();
+        let clock=json!({"start":self.times[step],"end":self.times[step+1],"units":"s"});
+        let proof=b.with_live_scope(|b|{
+            let original=super::super::copy(self.collision,b,c)?;
+            let settings=json!({"trajectory":{"interpolation":"linear"},"constraints":[],"coordinateUnits":vec!["m";n],
+                "collisionGeometry":original,"time":time,"dt":dt,"clock":clock});
+            super::super::continuous::verify_basis(program,&settings,&start,&velocity,&end,&chord,b,c)
+        })?;
+        if proof["state"]!="proved"||proof["geometry"]["coverageComplete"]!=true{
+            return Err("E_EVIDENCE: actual displayed environmental pressure diaphragm chord fails independent original surface sweep".into());
+        }
+        let retained=super::super::held(&proof,b,c)?;
+        b.reserve(retained)?;
+        let frame=json!({"state":{"coordinates":end,"velocity":chord},"converged":true,
+            "integration":{"method":"native-3d-small-signal-pressure-and-reciprocal-diaphragm","startTime":time,"dt":dt,
+                "sourceClock":clock,"initialContactImpact":null,
+                "visualBasis":"original membrane world coordinates follow actual solved pressure-motion keys; conventional chord separately verified"},
+            "continuousVerification":proof});
+        Ok((end,frame))
+    }
+}
+struct PanelDomain{dim:[usize;3],n:usize,origin:[f64;3],spacing:[f64;3],area:[f64;3]}
+fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelDomain,bindings:&[Value],positions:&[f64],
+    geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    if cell>=domain.n{return Err("E_BINDING: actual original diaphragm cell range".into());}
+    let cell=coords(domain.dim,cell);
+    let basis=[(axis+1)%3,(axis+2)%3];
+    let low=std::array::from_fn::<_,3,_>(|k|domain.origin[k]+cell[k]as f64*domain.spacing[k]);
+    let high=std::array::from_fn::<_,3,_>(|k|domain.origin[k]+(cell[k]+1)as f64*domain.spacing[k]);
+    if low.iter().zip(high).any(|(a,z)|!a.is_finite()||!z.is_finite()||*a>=z)||domain.area[axis]<=0.{
+        return Err("E_EVIDENCE: actual noncollapsed resident panel face geometry".into());
+    }
+    let normal=if upper{high[axis]}else{low[axis]};
+    let vertices=array(&geometry["vertices"])?;
+    let mut physical=BTreeMap::new();let mut corners=BTreeSet::new();let mut source_ids=BTreeSet::new();
+    let mut moved=Vec::new();let mut all=BTreeSet::new();
+    for (i,vertex) in vertices.iter().enumerate(){
+        b.charge(72,c)?;
+        if vertex["source"]["component"]!=component{continue;}
+        let v=array(&vertex["position"])?;
+        if v.len()!=3||vertex["id"]["component"]!=component||vertex["id"]["vertex"]!=vertex["source"]["vertex"]||
+            !source_ids.insert(size(&vertex["source"]["vertex"])?){
+            return Err("E_BINDING: original physical diaphragm vertex provenance and complete XYZ".into());
+        }
+        b.reserve(512)?;
+        let mut xyz=[0.;3];let mut p=[0usize;3];
+        for k in 0..3{
+            let slot=size(&v[k]["index"])?;
+            let bind=bindings.get(slot).ok_or("E_BINDING: physical diaphragm coordinate belongs to original channel")?;
+            if v[k]["op"]!="coordinate"||bind["id"]!=component||bind["vertex"]!=vertex["source"]["vertex"]||
+                bind["kind"]!="component"||bind["axis"].as_u64()!=Some(k as u64)||bind["unit"]!="m"||bind["frame"]!="world"||!all.insert(slot){
+                return Err("E_BINDING: original full-face diaphragm must be a direct editable rigid world panel without arbitrary force redirection".into());
+            }
+            p[k]=slot;xyz[k]=positions[slot];
+        }
+        let corner=|k:usize|->Result<u8>{if xyz[k]==low[k]{Ok(0u8)}else if xyz[k]==high[k]{Ok(1u8)}
+            else{Err("E_EVIDENCE: original diaphragm corners must cover exact signed cell face".into())}};
+        let key=(corner(basis[0])?,corner(basis[1])?);
+        if xyz[axis]!=normal||!corners.insert(key){
+            return Err("E_EVIDENCE: diaphragm vertices do not form one exact original external pressure boundary".into());
+        }
+        physical.insert(i,key);moved.push(p[axis]);
+    }
+    if moved.len()!=4||corners.len()!=4||
+        bindings.iter().filter(|v|v["id"]==component).count()!=all.len(){
+        return Err("E_BINDING: actual responsive diaphragm requires complete and exclusive original four-corner panel shape".into());
+    }
+    let mut faces=Vec::new();
+    for triangle in array(&geometry["triangles"])?{
+        b.charge(61,c)?;
+        if triangle["source"]["component"]!=component{continue;}
+        let v=array(&triangle["vertices"])?;
+        if v.len()!=3||faces.len()>=2{return Err("E_EVIDENCE: exactly two original triangles cover the whole pressure diaphragm".into());}
+        let mut corners=BTreeSet::new();
+        for key in v{corners.insert(*physical.get(&size(key)?).ok_or("E_BINDING: actual panel triangle does not use its original membrane vertices")?);}
+        if corners.len()!=3{return Err("E_EVIDENCE: original diaphragm pressure triangle has degenerate vertices".into());}
+        b.reserve(512)?;faces.push(corners);
+    }
+    if faces.len()!=2||faces[0].union(&faces[1]).count()!=4{
+        return Err("E_EVIDENCE: original pressure diaphragm does not cover entire independently observed cell face".into());
+    }
+    let mut diagonal=faces[0].intersection(&faces[1]);
+    if let (Some(a),Some(z))=(diagonal.next(),diagonal.next()){
+        if a.0==z.0||a.1==z.1{return Err("E_EVIDENCE: overlapping panel triangles cannot represent a pressure bearing full face".into());}
+    }else{return Err("E_EVIDENCE: exact original thin panel triangulation split by its diagonal".into());}
+    Ok(moved)
+}
+fn confirm(p:&Plan<'_>,s:&State,proof:Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let error=p.energy(s,b,c)?.sub(p.energy(&p.initial,b,c)?).sub(proof.source).add(proof.loss);
+    if !error.defined||error.low>proof.absolute.high||error.high< -proof.absolute.high{
+        return Err("E_EVIDENCE: independently decoded full environmental energy disagrees with retained work and loss".into());
+    }
+    Ok(())
+}
+fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    confirm(p,s,proof,b,c)?;
+    b.reserve(4096)?;
+    Ok(json!({"state":"native-3d-small-signal-pressure-and-reciprocal-diaphragm",
+        "environmentPressureSchema":SCHEMA,"closureRequired":false,"verifiedSubsteps":proof.count,
+        "actualCellCount":p.cells.len(),"actualInteriorFluxCount":p.faces.len(),"actualAbsorbingFaceCount":p.outlets.len(),
+        "actualDiaphragms":p.panels.iter().map(|r|r.component).collect::<Vec<_>>(),
+        "initialEnergyJoules":row(p.energy(&p.initial,b,c)?),"verifiedTerminalEnergyJoules":row(p.energy(s,b,c)?),
+        "mechanicalEnergy":proof.wire(p),"exactSourceClock":&p.times[..=frames.len()],"frames":frames,
+        "scope":"linear heterogeneous compressible pressure exchange; verified perturbation work, not nonlinear flow or pressure-wave visual raster equivalence"}))
+}
+pub(super) fn animate(program:&Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let p=Plan::read(program,source,b,c)?;
+    let mut s=State::read(&p.initial.wire(),&p,b,c)?;
+    let mut proof=Ledger::empty();
+    let mut frames=Vec::new();let mut native=Vec::new();
+    b.reserve(bytes(p.times.len()-1,256)?)?;
+    frames.try_reserve_exact(p.times.len()-1)?;native.try_reserve_exact(p.times.len()-1)?;
+    let mut last=super::super::copy(&source["initial"],b,c)?;
+    for step in 0..p.times.len()-1{
+        let (frame,signal)=p.interval(step,&mut s,&mut proof,&last,program,b,c)?;
+        last=super::super::copy(&frame["state"],b,c)?;
+        native.push(frame);frames.push(signal);
+    }
+    let conservation=conservation(&p,&s,proof,frames,b,c)?;
+    Ok(json!({"state":last,"initial":source["initial"],"frames":native,"converged":true,"conservation":conservation}))
+}
+pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let source=&input["source"];let prior=&input["frontier"];
+    let p=Plan::read(program,source,b,c)?;
+    let identity=super::super::integration::journal_digest(program,source,b,c)?;
+    let (step,mut s,mut proof,mut frames,last)=if prior.is_null(){
+        (0,State::read(&p.initial.wire(),&p,b,c)?,Ledger::empty(),Vec::new(),super::super::copy(&source["initial"],b,c)?)
+    }else{
+        let i=size(&prior["sourceStep"])?;
+        let retained=&prior["conservation"];
+        let frames=array(&retained["frames"])?;
+        if !(1..p.times.len()-1).contains(&i)||prior["schema"]!=FRONTIER||prior["planDigest"]!=identity||
+            retained["environmentPressureSchema"]!=SCHEMA||prior["clock"]!=p.times[i]||
+            retained["exactSourceClock"].as_array().is_none_or(|r|r.as_slice()!=&p.times[..=i])||
+            frames.len()!=i||frames[i-1]["time"]!=p.times[i]||frames[i-1]["mechanicalState"]!=prior["state"]||
+            frames[i-1]["pressureState"]!=prior["pressureState"]{
+            return Err("E_BINDING: stale, mismatched or incomplete environmental pressure checkpoint".into());
+        }
+        let s=State::read(&prior["pressureState"],&p,b,c)?;
+        let phase=super::super::vector(&prior["state"]["coordinates"],p.rest.len(),b)?;
+        if p.presentation(&s,b,c)?!=phase{return Err("E_BINDING: recovered pressure-driven diaphragm does not match its exact native visual key".into());}
+        let proof=Ledger::read(&retained["mechanicalEnergy"],&p)?;
+        if proof.count<i||size(&retained["verifiedSubsteps"])?!=proof.count{return Err("E_CLOCK: actual cumulative environmental pressure work clock".into());}
+        confirm(&p,&s,proof,b,c)?;
+        let copied=frames.iter().map(|r|super::super::copy(r,b,c)).collect::<Result<Vec<_>>>()?;
+        (i,s,proof,copied,super::super::copy(&prior["state"],b,c)?)
+    };
+    let (frame,snapshot)=p.interval(step,&mut s,&mut proof,&last,program,b,c)?;
+    b.reserve(256)?;frames.try_reserve(1)?;
+    frames.push(snapshot);
+    let conservation=conservation(&p,&s,proof,frames,b,c)?;
+    if step+2==p.times.len(){
+        Ok(json!({"complete":true,"frame":frame,"frontier":null,"conservation":conservation,"solution":null}))
+    }else{
+        let frontier=json!({"schema":FRONTIER,"planDigest":identity,"sourceStep":step+1,"clock":p.times[step+1],"state":frame["state"],
+            "pressureState":s.wire(),"conservation":conservation});
+        Ok(json!({"complete":false,"frame":frame,"frontier":frontier,"conservation":null,"solution":null}))
+    }
+}
+
+#[cfg(test)]
+mod authored_fixtures{
+    use super::*;
+    fn source()->Value{
+        let p=[[2.,0.,0.],[2.,1.,0.],[2.,1.,1.],[2.,0.,1.]];
+        let t=|n|json!({"numerator":n,"denominator":8});
+        let mut bindings=Vec::new();let mut vertices=Vec::new();
+        for v in 0..4{
+            for a in 0..3{bindings.push(json!({"kind":"component","id":"membrane","vertex":v,"axis":a,"unit":"m","frame":"world"}));}
+            vertices.push(json!({"id":{"component":"membrane","vertex":v},"source":{"component":"membrane","vertex":v},
+                "position":(0..3).map(|a|json!({"op":"coordinate","index":3*v+a})).collect::<Vec<_>>() }));
+        }
+        let triangles=[[0,1,2],[0,2,3]].into_iter().enumerate().map(|(i,p)|json!({
+            "id":{"component":"membrane","triangle":i},"source":{"component":"membrane","triangle":i},
+            "vertices":p,"thickness":0.})).collect::<Vec<_>>();
+        json!({"channel":{"schema":SCHEMA,"dimensions":[2,1,1],"originMetres":[0,0,0],"cellSizeMetres":[1,1,1],
+                    "cells":[{"densityKgPerCubicMetre":1,"bulkModulusPascals":4,"initialPressurePascals":0.02},
+                    {"densityKgPerCubicMetre":1,"bulkModulusPascals":4,"initialPressurePascals":0}],
+                    "blockedInteriorFaces":[],"absorbingExteriorFaces":[{"cell":0,"axis":0,"side":"lower"}],
+                    "volumeFlowSources":[{"cell":0,"cubicMetresPerSecondByInterval":[0.01,0]}],
+                    "diaphragms":[{"component":"membrane","cell":1,"axis":0,"side":"upper","massKg":1,
+                        "stiffnessNewtonsPerMetre":1,"dampingNewtonSecondsPerMetre":0.2,"maximumTravelMetres":0.1}],
+                    "initialInteriorFaceVelocityMetresPerSecond":[0],"maximumSubstepSeconds":0.03125,
+                    "maximumLocalEnergyResidualJoules":1e-12,"maximumCumulativeEnergyResidualJoules":1e-10,
+                    "maximumLocalDimensionlessLawResidual":1e-12},
+                "times":[t(0),t(1),t(2)],"trajectory":{"interpolation":"linear"},"periodic":false,"collidingNativeSurface":true,
+                "coordinates":12,"bindings":bindings,"initial":{"coordinates":p.into_iter().flatten().collect::<Vec<_>>(),
+                    "velocity":vec![0.;12],"multipliers":[]},
+                "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+                    "sourceBindings":bindings,"vertices":vertices,"triangles":triangles,
+                    "surfacePhysics":{"membrane":{"domain":"surface"}}}})
+    }
+    fn grant()->Value{
+        json!({"fluid":{"environmentPressurePolicy":{"schema":SCHEMA,"maximumSubsteps":48,"maximumCells":8,
+                "maximumSoundSpeedMetresPerSecond":4.,"maximumSubstepSeconds":0.0625,"maximumPressureFractionOfBulkModulus":0.02,
+                "maximumVelocityFractionOfSoundSpeed":0.03,"maximumLocalEnergyResidualJoules":1e-10,
+                "maximumCumulativeEnergyResidualJoules":1e-8,"maximumLocalDimensionlessLawResidual":1e-10,
+                "maximumVolumeFlowCubicMetresPerSecond":0.02}},
+            "maximumExpressionNodes":16,"maximumExpressionDepth":4,
+            "continuous":{"maximumIntervals":32,"maximumDepth":8,"minimumParameterWidth":0.01,"scaledTolerance":0.},
+            "collision":{"maximumVertices":8,"maximumTriangles":4,"maximumPairs":16,"leafTriangles":2,"maximumCoverageCells":32,
+                "maximumDepth":8,"maximumIntervals":32,"minimumParameterWidth":0.01}})
+    }
+    #[test]
+    fn ordinary_native_pressure_propagates_and_moves_original_panel_with_independent_work(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<28);
+        let program=grant();let source=source();
+        let native=animate(&program,&source,&mut b,&c).unwrap();
+        let energy=&native["conservation"]["mechanicalEnergy"];
+        let signal=&native["conservation"]["frames"][1]["pressureState"];
+        assert!(real(&signal["cellPressurePascals"][1]).unwrap()>0.);
+        assert!(real(&signal["interiorFaceVelocityMetresPerSecond"][0]).unwrap()>0.);
+        assert!(real(&native["frames"][1]["state"]["coordinates"][0]).unwrap()>2.);
+        assert!(real(&energy["signedVolumeFlowSourceWorkJoules"][0]).unwrap()>0.);
+        assert!(real(&energy["passiveAbsorptionAndPanelDampingLossJoules"][0]).unwrap()>0.);
+        let first=stage(&program,&json!({"source":source,"frontier":null}),&mut b,&c).unwrap();
+        let finished=stage(&program,&json!({"source":source,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(finished["frame"],native["frames"][1]);
+        assert_eq!(finished["conservation"],native["conservation"]);
+        let mut stale=first["frontier"].clone();
+        stale["conservation"]["mechanicalEnergy"]["signedVolumeFlowSourceWorkJoules"]=json!([0.1,0.1]);
+        assert!(stage(&program,&json!({"source":source,"frontier":stale}),&mut b,&c).is_err());
+        let mut gap=source.clone();
+        gap["channel"]["blockedInteriorFaces"]=json!([{"lowerCell":0,"axis":0}]);
+        gap["channel"]["initialInteriorFaceVelocityMetresPerSecond"]=json!([]);
+        let blocked=animate(&program,&gap,&mut b,&c).unwrap();
+        assert_eq!(real(&blocked["frames"][1]["state"]["coordinates"][0]).unwrap(),2.);
+    }
+}
