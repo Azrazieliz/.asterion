@@ -203,7 +203,7 @@ fn possible_indices(uv:Range,size:usize,mode:Wrap,b:&mut Budget,c:&AtomicBool)->
     }
     Ok(Some(values.into_iter().collect()))
 }
-fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,animated_offset:Option<[Range;2]>,
+fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,animated_offset:Option<[Range;2]>,weights:Option<[Range;3]>,
     b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;2]>>{
     let sampler=&source["sampler"];
     if !matches!(sampler["min"].as_str(),Some("nearest"|"linear"))||source.get("resource").is_some()||source.get("bytes").is_some(){
@@ -233,8 +233,9 @@ fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,animated_offset
     let transform=[[cos*extent[0],-sin*extent[1]],[sin*extent[0],cos*extent[1]]];
     let offset=if let Some(value)=animated_offset{value}else{pair("offset",[0.;2])?.map(|v|Range::exact(f64::from(v)))};
     let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
-    for v in tri{
-        b.charge(32,c)?;
+    let mut local=[ZERO;2];
+    for (i,v) in tri.iter().enumerate(){
+        b.charge(48,c)?;
         let source=uv.get(size(v)?).and_then(Value::as_array).filter(|v|v.len()==2).ok_or("E_BINDING: actual texture UV corner")?;
         let data=[real(&source[0])? as f32,real(&source[1])? as f32].map(|v|Range::exact(f64::from(v)));
         for k in 0..2{
@@ -244,8 +245,13 @@ fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,animated_offset
             let round=256.*f64::from(f32::EPSILON)*(1.+magnitude);
             let point=a.mul(data[0]).add(z.mul(data[1])).add(offset[k]).add(Range::interval(-round,round));
             if !point.defined{return Ok(None);}
-            low[k]=low[k].min(point.low);high[k]=high[k].max(point.high);
+            if let Some(weights)=weights{local[k]=local[k].add(point.mul(weights[i]));}
+            else{low[k]=low[k].min(point.low);high[k]=high[k].max(point.high);}
         }
+    }
+    if weights.is_some(){
+        if local.iter().any(|v|!v.defined){return Ok(None);}
+        low=local.map(|v|v.low);high=local.map(|v|v.high);
     }
     let Some(x)=possible_indices(Range::interval(low[0],high[0]),width,wrap(&sampler["wrapS"])?,b,c)?else{return Ok(None)};
     let Some(y)=possible_indices(Range::interval(low[1],high[1]),height,wrap(&sampler["wrapT"])?,b,c)?else{return Ok(None)};
@@ -261,6 +267,9 @@ fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,animated_offset
     Ok(Some(extrema.map(|a|f64::from((a as f32)/255.))))
 }
 fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Option<[Range;2]>,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
+    face_alpha_at(owner,face,alpha,animated_offset,None,b,c)
+}
+fn face_alpha_at(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Option<[Range;2]>,weights:Option<[Range;3]>,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
     let BoundAlpha::Threshold{factor,mut texture,inline,cutoff}=alpha else{
         return Ok(if matches!(alpha,BoundAlpha::Unresolved){AlphaSupport::Unresolved}else{AlphaSupport::Solid});
     };
@@ -271,19 +280,25 @@ fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Optio
         let tri=owner["faces"].as_array().and_then(|v|v.get(face)).and_then(Value::as_array).filter(|v|v.len()==3)
             .ok_or("E_BINDING: actual rendered triangle indices for native vertex alpha")?;
         vertex=[1.,0.];
-        for index in tri{
+        let mut local=ZERO;
+        for (i,index) in tri.iter().enumerate(){
             b.charge(16,c)?;
             let row=values.get(size(index)?).and_then(Value::as_array).filter(|v|v.len()==4)
                 .ok_or("E_BINDING: actual rendered vertex alpha source")?;
             let alpha=real(&row[3])?;
             if !(0. ..=1.).contains(&alpha){return Err("E_RANGE: actual native vertex alpha".into());}
             let alpha=f64::from(alpha as f32);
-            vertex[0]=vertex[0].min(alpha);vertex[1]=vertex[1].max(alpha);
+            if let Some(weights)=weights{local=local.add(Range::exact(alpha).mul(weights[i]));}
+            else{vertex[0]=vertex[0].min(alpha);vertex[1]=vertex[1].max(alpha);}
+        }
+        if weights.is_some(){
+            if !local.defined{return Ok(AlphaSupport::Unresolved);}
+            vertex=[local.low.max(0.),local.high.min(1.)];
         }
     }
     if texture[0]!=texture[1]{
         if let Some(inline)=inline{
-            let local=b.with_live_scope(|b|localized_texture_alpha(owner,face,inline,animated_offset,b,c))?;
+            let local=b.with_live_scope(|b|localized_texture_alpha(owner,face,inline,animated_offset,weights,b,c))?;
             if let Some(local)=local{texture=local;}
         }
     }
@@ -296,7 +311,12 @@ fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Optio
 /// material slot. Filter only a proved whole-face native MASK gate:
 /// heterogeneous/undecoded alpha support stays unresolved unless the
 /// complete admitted material envelope is on one side of the cutoff.
-pub(super) struct MaskTimeline<'a>{tracks:Vec<Option<&'a [Value]>>,changes:Vec<bool>,alpha:Vec<AlphaSupport>,double_sided:Vec<bool>}
+#[derive(Clone,Copy)]
+struct FaceAlphaSource<'a>{owner:&'a Value,ordinal:usize,bound:BoundAlpha<'a>,offset:Option<[Range;2]>}
+pub(super) struct MaskTimeline<'a>{
+    tracks:Vec<Option<&'a [Value]>>,changes:Vec<bool>,alpha:Vec<AlphaSupport>,double_sided:Vec<bool>,
+    sources:Vec<FaceAlphaSource<'a>>,
+}
 impl<'a> MaskTimeline<'a>{
     pub(super) fn read(timeline:&'a Value,appearance:&'a Value,geometry:&Value,times:&[Value],force:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let authored=&timeline["materialChannels"];
@@ -377,6 +397,8 @@ impl<'a> MaskTimeline<'a>{
         let mut alpha=Vec::new();alpha.try_reserve_exact(triangles.len())?;
         b.reserve(bytes(triangles.len(),8)?)?;
         let mut double_sided=Vec::new();double_sided.try_reserve_exact(triangles.len())?;
+        b.reserve(bytes(triangles.len(),std::mem::size_of::<FaceAlphaSource<'_>>())?)?;
+        let mut sources=Vec::new();sources.try_reserve_exact(triangles.len())?;
         for triangle in triangles{
             b.charge(24,c)?;
             let source=&triangle["source"];
@@ -392,7 +414,9 @@ impl<'a> MaskTimeline<'a>{
             let bound=if let Some(slot)=target{*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?}else{BoundAlpha::Solid};
             double_sided.push(target.and_then(|slot|materials.get(slot)).is_some_and(|row|
                 row.get("gltf").filter(|v|v.is_object()).unwrap_or(row)["doubleSided"]==true));
-            alpha.push(face_alpha(owner,face,bound,target.and_then(|slot|moved_uv.get(&(name,slot)).copied()),b,c)?);
+            let offset=target.and_then(|slot|moved_uv.get(&(name,slot)).copied());
+            alpha.push(face_alpha(owner,face,bound,offset,b,c)?);
+            sources.push(FaceAlphaSource{owner,ordinal:face,bound,offset});
             let curve=target.and_then(|slot|curves.get(&(name,slot)).map(|&keys|(slot,keys)));
             if let Some((slot,_))=curve{
                 if applicable.insert((name,slot)){b.reserve(144)?;}
@@ -400,7 +424,7 @@ impl<'a> MaskTimeline<'a>{
             tracks.push(curve.map(|(_,keys)|keys));
         }
         if applicable.len()!=curves.len(){return Err("E_BINDING: a spatial mask curve has no actual admitted rendered face".into());}
-        Ok(Some(Self{tracks,changes,alpha,double_sided}))
+        Ok(Some(Self{tracks,changes,alpha,double_sided,sources}))
     }
     fn alpha(&self,face:usize,key:usize)->AlphaSupport{
         if self.tracks.get(face).and_then(|v|*v).and_then(|keys|keys.get(key)).is_some_and(|v|v[0]==0.){
@@ -408,17 +432,23 @@ impl<'a> MaskTimeline<'a>{
         }
         self.alpha.get(face).copied().unwrap_or(AlphaSupport::Unresolved)
     }
+    fn alpha_at(&self,face:usize,key:usize,weights:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
+        let global=self.alpha(face,key);
+        if global!=AlphaSupport::Unresolved{return Ok(global);}
+        let source=self.sources.get(face).ok_or("E_BINDING: actual ray must identify a native source triangle")?;
+        face_alpha_at(source.owner,source.ordinal,source.bound,source.offset,Some(weights),b,c)
+    }
     fn hidden(&self,face:usize,key:usize)->bool{self.alpha(face,key)==AlphaSupport::Hidden}
 }
 fn optional_material(value:&Value)->Result<Option<usize>>{if value.is_null(){Ok(None)}else{Ok(Some(size(value)?))}}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum ResultCell{Clear,Unknown,Obstructed}
-fn ray_against(eye:Point,p:Point,tri:[Point;3],near:f64)->ResultCell{
-    if eye.iter().chain(&p).chain(tri.iter().flatten()).any(|v|!v.defined){return ResultCell::Unknown;}
+fn ray_contact(eye:Point,p:Point,tri:[Point;3],near:f64)->(ResultCell,Option<[Range;3]>){
+    if eye.iter().chain(&p).chain(tri.iter().flatten()).any(|v|!v.defined){return (ResultCell::Unknown,None);}
     for i in 0..3{
         let min=tri.iter().map(|v|v[i].low).fold(f64::INFINITY,f64::min);
         let max=tri.iter().map(|v|v[i].high).fold(f64::NEG_INFINITY,f64::max);
-        if eye[i].low.min(p[i].low)>max||eye[i].high.max(p[i].high)<min{return ResultCell::Clear;}
+        if eye[i].low.min(p[i].low)>max||eye[i].high.max(p[i].high)<min{return (ResultCell::Clear,None);}
     }
     let [a,z,q]=tri;
     let e1=sub(z,a);let e2=sub(q,a);
@@ -426,24 +456,25 @@ fn ray_against(eye:Point,p:Point,tri:[Point;3],near:f64)->ResultCell{
     let normal=cross(e1,e2);
     let front=dot(normal,from);let back=dot(normal,sub(p,a));
     if front.defined&&back.defined&&(front.low>0.&&back.low>0.||front.high<0.&&back.high<0.){
-        return ResultCell::Clear;
+        return (ResultCell::Clear,None);
     }
     let axis=cross(toward,e2);let determinant=dot(e1,axis);
-    if !determinant.defined||determinant.low<=0.&&determinant.high>=0.{return ResultCell::Unknown;}
+    if !determinant.defined||determinant.low<=0.&&determinant.high>=0.{return (ResultCell::Unknown,None);}
     let v=cross(from,e1);
     let t=dot(e2,v).div(determinant);let u=dot(from,axis).div(determinant);let r=dot(toward,v).div(determinant);
     let w=Range::exact(1.).sub(u).sub(r);
-    if [t,u,r,w].iter().any(|v|!v.defined){return ResultCell::Unknown;}
-    if t.high<0.||t.low>1.||[u,r,w].iter().any(|v|v.high<0.){return ResultCell::Clear;}
+    if [t,u,r,w].iter().any(|v|!v.defined){return (ResultCell::Unknown,None);}
+    if t.high<0.||t.low>1.||[u,r,w].iter().any(|v|v.high<0.){return (ResultCell::Clear,None);}
     // Camera-space ray origins have depth zero. Occlusion must lie on
     // the actual clipped production frustum, not between eye and near plane.
     let hit_depth=t.mul(p[2]);
-    if hit_depth.defined&&hit_depth.high<near{return ResultCell::Clear;}
+    if hit_depth.defined&&hit_depth.high<near{return (ResultCell::Clear,None);}
     if hit_depth.defined&&hit_depth.low>near&&t.low>0.&&t.high<1.&&[u,r,w].iter().all(|v|v.low>0.){
-        return ResultCell::Obstructed;
+        return (ResultCell::Obstructed,Some([w,u,r]));
     }
-    ResultCell::Unknown
+    (ResultCell::Unknown,None)
 }
+
 fn cell(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
     cell_with_masks(scope,vertices,path,time,u,program,None,None,b,c)
 }
@@ -500,7 +531,10 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
         let ray_start=if orthographic{[projected[0],projected[1],ZERO]}else{[ZERO;3]};
         if !x.defined||!y.defined||x.low<=scope.margin||x.high>=scope.camera.width-scope.margin
             ||y.low<=scope.margin||y.high>=scope.camera.height-scope.margin{return Ok(ResultCell::Unknown);}
-        let mut complete=!masks.is_some_and(|(m,key)|m.alpha(scope.target,key)!=AlphaSupport::Solid);
+        let mut complete=match masks{
+            Some((m,key))=>m.alpha_at(scope.target,key,scope.chosen.weights,b,c)?==AlphaSupport::Solid,
+            None=>true,
+        };
         for (i,triangle) in scope.triangles.iter().enumerate(){
             let alpha=masks.map_or(AlphaSupport::Solid,|(m,key)|m.alpha(i,key));
             if i==scope.target||alpha==AlphaSupport::Hidden{continue;}
@@ -513,10 +547,18 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
             // An unambiguously backfacing single-sided surface does not
             // obscure the actual native production viewport.
             if masks.is_some()&&!two_sided&&front.defined&&front.high<0.{continue;}
-            match ray_against(ray_start,projected,corner_camera,scope.camera.near){
+            let (hit,weights)=ray_contact(ray_start,projected,corner_camera,scope.camera.near);
+            match hit{
                 ResultCell::Clear=>(),ResultCell::Unknown=>complete=false,
-                ResultCell::Obstructed if alpha==AlphaSupport::Solid&&(two_sided||masks.is_none()||front.defined&&front.low>0.)=>return Ok(ResultCell::Obstructed),
-                ResultCell::Obstructed=>complete=false,
+                ResultCell::Obstructed=>{
+                    let sampled=if let (Some((m,key)),Some(weights))=(masks,weights){
+                        m.alpha_at(i,key,weights,b,c)?
+                    }else{alpha};
+                    if sampled==AlphaSupport::Solid&&(two_sided||masks.is_none()||front.defined&&front.low>0.){
+                        return Ok(ResultCell::Obstructed);
+                    }
+                    if sampled!=AlphaSupport::Hidden{complete=false;}
+                }
             }
         }
         Ok(if complete{ResultCell::Clear}else{ResultCell::Unknown})
@@ -785,4 +827,31 @@ mod tests{
         assert_eq!(face_alpha(&part,0,source,Some([Range::interval(0.,0.75),Range::exact(0.)]),&mut b,&c).unwrap(),AlphaSupport::Unresolved);
     }
 
+}
+
+#[cfg(test)]
+mod actual_ray_mask_fixtures{
+    use super::*;
+    #[test]
+    fn actual_ray_can_prove_distinct_solid_and_clear_charts_on_one_masked_face()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let width=32;
+        let values=(0..width).flat_map(|x|[0,0,0,if x<16{0}else{255}]).collect::<Vec<_>>();
+        let source=json!({"alphaMode":"MASK","alphaCutoff":0.5,"base_color":[1.,1.,1.,1.],
+            "baseTexture":{"shape":[1,width,4],"values":values,
+                "sampler":{"min":"linear","wrapS":"clamp","wrapT":"clamp"}}});
+        let owner=json!({"faces":[[0,1,2]],"uv":[[0.,0.],[1.,0.],[0.,0.]]});
+        let alpha=alpha_source(&source,&mut b,&cancel)?;
+        assert_eq!(face_alpha(&owner,0,alpha,None,&mut b,&cancel)?,AlphaSupport::Unresolved);
+        let tri=[[-1.,-1.,1.],[1.,-1.,1.],[-1.,1.,1.]].map(exact);
+        let (hit,weights)=ray_contact([ZERO;3],exact([1.6,-1.7,2.]),tri,0.1);
+        assert!(hit==ResultCell::Obstructed);
+        assert_eq!(face_alpha_at(&owner,0,alpha,None,weights,&mut b,&cancel)?,AlphaSupport::Solid);
+        let (hit,weights)=ray_contact([ZERO;3],exact([-1.8,-1.8,2.]),tri,0.1);
+        assert!(hit==ResultCell::Obstructed);
+        assert_eq!(face_alpha_at(&owner,0,alpha,None,weights,&mut b,&cancel)?,AlphaSupport::Hidden);
+        let (_,weights)=ray_contact([ZERO;3],exact([0.,-1.6,2.]),tri,0.1);
+        assert_eq!(face_alpha_at(&owner,0,alpha,None,weights,&mut b,&cancel)?,AlphaSupport::Unresolved);
+        Ok(())
+    }
 }
