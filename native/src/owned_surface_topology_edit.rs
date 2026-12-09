@@ -241,6 +241,13 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         let planar=planar.ok_or("E_GEOMETRY: actual quadrilateral is degenerate")?;
         triangle_fields(part,quad,planar,b,c)?;
         let a=[one,start,two];let z=[two,end,one];
+        let material_triangle=|ids:[usize;3]|->Result<[[f64;3];3]>{
+            let mut out=[[0.;3];3];for (i,id) in ids.into_iter().enumerate(){
+                out[i]=geometry[quad.iter().position(|&v|v==id).ok_or("E_INVARIANT: actual diagonal corner")?];
+            }Ok(out)
+        };
+        let prior_material=[material_triangle(face(&faces[f],count)?)?,material_triangle(face(&faces[g],count)?)?];
+        let replacement_material=[material_triangle(a)?,material_triangle(z)?];
         let ta=a.map(|j|topology[j].clone());let tz=z.map(|j|topology[j].clone());
         let parents=lineage(&all_lineage[f],&all_lineage[g],b,c)?;
         let chart_parents=lineage(&part["uvCharts"][chart_index]["sourceFaces"][f-chart_start],
@@ -250,10 +257,13 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         part["sourceFaces"][f]=parents.clone();part["sourceFaces"][g]=parents.clone();
         part["uvCharts"][chart_index]["sourceFaces"][f-chart_start]=chart_parents.clone();
         part["uvCharts"][chart_index]["sourceFaces"][g-chart_start]=chart_parents;
+        let (bindings,semantic)=super::semantic_refinement::flip_bindings(
+            &result,part_index,[f,g],prior_material,replacement_material,b,c)?;
+        if !bindings.is_null(){result["semanticBindings"]=bindings;}
         b.reserve(1024)?;usage.insert((name,role));
         receipts.push(json!({"component":name,"operation":"replace-exact-interior-diagonal",
             "previous":[start,end],"replacement":[one,two],"orientedFaceSlots":[f,g],"sourceFaces":parents,
-            "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral"}));
+            "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral","semanticCorrespondence":semantic}));
     }
     for (component,labels) in selected{
         for label in labels{
@@ -301,6 +311,26 @@ mod tests{
         for key in ["vertices","uv","normals","faceLabels","faceMaterials","sourceVertexWeights"]{
             assert_eq!(part[key],source["components"][0][key]);
         }
+        let mut semantic=source.clone();
+        semantic["semanticBindings"]=json!([
+            {"component":"surface","triangle":0,"target":"material-contact","authority":"pinned","locator":{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.125,0.75,0.125]}},
+            {"component":"surface","triangle":0,"target":"painted-region","authority":"pinned"},
+            {"component":"surface","triangle":1,"target":"painted-region","authority":"pinned"},
+            {"component":"surface","triangle":2,"target":"untouched"}
+        ]);
+        let rebound=flip(&semantic,&scope,&requirements,&mut b,&c).unwrap();
+        let bindings=&rebound["asset"]["semanticBindings"];
+        assert_eq!(bindings[0]["triangle"],1);
+        assert_eq!(bindings[0]["locator"]["barycentric"],json!([0.125,0.625,0.25]));
+        assert_eq!(bindings[0]["authority"],"pinned");
+        assert_eq!(bindings[1],semantic["semanticBindings"][1]);
+        assert_eq!(bindings[2],semantic["semanticBindings"][2]);
+        assert_eq!(bindings[3],semantic["semanticBindings"][3]);
+        semantic["semanticBindings"][2]["authority"]=json!("different-source");
+        assert!(flip(&semantic,&scope,&requirements,&mut b,&c).is_err());
+        semantic["semanticBindings"][2]["authority"]=json!("pinned");
+        semantic["semanticBindings"][0]["locator"]["barycentric"]=json!([0.125,0.75,0.126]);
+        assert!(flip(&semantic,&scope,&requirements,&mut b,&c).is_err());
         let mut bad=source;
         bad["components"][0]["uv"][3][0]=json!(0.875);
         assert!(flip(&bad,&scope,&requirements,&mut b,&c).is_err());

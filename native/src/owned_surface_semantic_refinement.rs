@@ -3,7 +3,8 @@
 //! other attachment or point-locator dialects are never guessed.
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeMap,sync::atomic::AtomicBool};
+use crate::native_geometry::{Point,RationalPlane,RationalVertex};
 
 #[derive(Clone,Copy)]
 pub(super) struct Children{pub first:usize,pub count:usize,pub edge_offset:Option<usize>,
@@ -124,6 +125,121 @@ pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[Childre
     Ok((Value::Array(output),json!({"actualOriginalTriangleSelectorsRemapped":changed,"actualChildSelectorsEmitted":copies,
         "preservedUnselectedSelectors":bindings.len()-changed,"exactOriginalBarycentricLocationsRebound":point_remaps,
         "scope":"whole native face incidence and exactly supported barycentric locations, no guessed attachment"})))
+}
+
+
+/// Preserve the actual material point under an exact diagonal replacement.
+/// A whole-face selector may survive only if both old faces carry identical
+/// signed scopes. A one-sided face binding is a semantic cut even when the
+/// two triangles have the same appearance label.
+pub(super) fn flip_bindings(source:&Value,component:usize,slots:[usize;2],
+    old:[[Point;3];2],new:[[Point;3];2],b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    if source["semanticBindings"].is_null(){return Ok((Value::Null,Value::Null));}
+    let parts=source["components"].as_array().ok_or("E_BINDING: actual native semantic components")?;
+    let chosen=parts.get(component).ok_or("E_BINDING: selected semantic component")?;
+    let component_id=chosen["id"].as_str().ok_or("E_BINDING: actual component identity")?;
+    let node=|part:&Value,index:usize|->Result<u64>{
+        if part["node"].is_null(){Ok(u64::try_from(index)?)}else{Ok(part["node"].as_u64().ok_or("E_BINDING: actual native node")?)}
+    };
+    let primitive=|part:&Value|->Result<u64>{
+        if part["primitive"].is_null(){Ok(0)}else{Ok(part["primitive"].as_u64().ok_or("E_BINDING: actual native primitive")?)}
+    };
+    let selected_node=node(chosen,component)?;let selected_primitive=primitive(chosen)?;
+    let mut siblings=0usize;let mut duplicates=0usize;
+    for (index,part) in parts.iter().enumerate(){
+        b.charge(16,c)?;
+        if node(part,index)?==selected_node{siblings+=1;if primitive(part)?==selected_primitive{duplicates+=1;}}
+    }
+    if duplicates!=1{return Err("E_BINDING: ambiguous selected native primitive".into());}
+    let bindings=source["semanticBindings"].as_array().filter(|v|v.len()<=65_536).ok_or("E_LIMIT: native semantic binding catalog")?;
+    let mut output=Vec::new();let mut whole=BTreeMap::<String,[usize;2]>::new();let mut point_count=0usize;
+    let planes=[RationalPlane::from_triangle(new[0],b,c)?,RationalPlane::from_triangle(new[1],b,c)?];
+    let rational=[
+        [RationalVertex::from_binary64(new[0][0],b,c)?,RationalVertex::from_binary64(new[0][1],b,c)?,RationalVertex::from_binary64(new[0][2],b,c)?],
+        [RationalVertex::from_binary64(new[1][0],b,c)?,RationalVertex::from_binary64(new[1][1],b,c)?,RationalVertex::from_binary64(new[1][2],b,c)?]
+    ];
+    for binding in bindings{
+        let bytes=crate::native_program::value_bytes(binding,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(bytes.div_ceil(8)+32,c)?;
+        b.reserve(bytes.checked_add(160).ok_or("E_LIMIT: retained diagonal semantic selector")?)?;
+        let mut bound=binding.clone();
+        let same_component=binding["component"]==component_id;
+        let same_node=binding["node"].as_u64()==Some(selected_node);
+        let same_primitive=binding["primitive"].is_null()||binding["primitive"].as_u64()==Some(selected_primitive);
+        let matched=if binding["node"].is_null(){same_component}else{same_node&&same_primitive};
+        if !matched{
+            // A selector with both identities must not escape correction
+            // merely because its node and component claims disagree.
+            if same_component&&!binding["node"].is_null(){return Err("E_BINDING: conflicting native selector identities".into());}
+            output.push(bound);continue;
+        }
+        if !binding["component"].is_null()&&!same_component{return Err("E_BINDING: conflicting native selector component".into());}
+        if binding["triangle"].is_null(){
+            if !binding["locator"]["triangle"].is_null(){return Err("E_SCOPE: nested triangle locator lacks an explicit native selector".into());}
+            output.push(bound);continue;
+        }
+        let face=usize::try_from(binding["triangle"].as_u64().ok_or("E_BINDING: actual native triangle ordinal")?)?;
+        let Some(side)=slots.iter().position(|v|*v==face)else{output.push(bound);continue;};
+        if !binding["node"].is_null()&&binding["primitive"].is_null()&&siblings>1{
+            return Err("E_SCOPE: diagonal selector spans distinct node primitives".into());
+        }
+        if binding["target"].as_str().is_none_or(str::is_empty)||binding.as_object().is_none_or(|keys|
+            keys.iter().any(|(k,v)|!v.is_null()&&!matches!(k.as_str(),"component"|"node"|"primitive"|"triangle"|
+                "target"|"label"|"authority"|"namespace"|"revision"|"type"|"scope"|"evidence"|"locator"))){
+            return Err("E_SCOPE: unknown native semantic attachment law on selected diagonal".into());
+        }
+        if binding["locator"].is_null(){
+            b.reserve(bytes.checked_add(160).ok_or("E_LIMIT: exact whole-face selector comparison")?)?;
+            let mut scope=binding.clone();
+            scope.as_object_mut().ok_or("E_BINDING: semantic selector object")?.remove("triangle");
+            scope.as_object_mut().ok_or("E_BINDING: semantic selector object")?.remove("locator");
+            let key=serde_json::to_string(&scope)?;
+            let counts=whole.entry(key).or_default();
+            counts[side]=counts[side].checked_add(1).ok_or("E_LIMIT: whole-face selector multiplicity")?;
+        }else{
+            let locator=&binding["locator"];
+            if locator["kind"]!="triangle-barycentric"||locator["triangle"]!=binding["triangle"]||
+                locator.as_object().is_none_or(|keys|keys.keys().any(|k|!matches!(k.as_str(),
+                    "kind"|"triangle"|"barycentric"|"sumTolerance"|"frame"|"component"|"node"|"mesh"|"primitive"|"topology"))){
+                return Err("E_SCOPE: unknown or conflicting native point locator".into());
+            }
+            for (key,actual) in [("node",selected_node),("primitive",selected_primitive),("mesh",u64::try_from(component)?)]{
+                if !locator[key].is_null()&&locator[key].as_u64()!=Some(actual){return Err("E_BINDING: point locator names a different primitive".into());}
+            }
+            if (!locator["component"].is_null()&&locator["component"]!=component_id)||
+                (!locator["topology"].is_null()&&locator["topology"]!="native-triangles"){
+                return Err("E_BINDING: point locator names a different native topology".into());
+            }
+            let weights=locator["barycentric"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: exact source point weights")?;
+            let mut w=[0.;3];for i in 0..3{w[i]=weights[i].as_f64().ok_or("E_BINDING: actual source barycentric scalar")?;}
+            let point=RationalVertex::from_binary64_barycentric(old[side],w,b,c)?;
+            let mut candidates=Vec::new();
+            for i in 0..2{
+                let [a,z,q]=&rational[i];
+                let Some(interval)=point.barycentric([a,z,q],&planes[i],b,c)?else{continue;};
+                if interval.iter().any(|r|r[0]!=r[1]){continue;}
+                let exact=interval.map(|r|r[0]);
+                if RationalVertex::from_binary64_barycentric(new[i],exact,b,c)?!=point{
+                    return Err("E_INVARIANT: diagonal rebind did not preserve the exact material point".into());
+                }
+                candidates.push((slots[i],exact));
+            }
+            // On the new shared edge both incidences represent the identical
+            // proved point. The lowest face ordinal is deterministic.
+            let (face,weights)=candidates.into_iter().min_by_key(|r|r.0)
+                .ok_or("E_UNIDENTIFIED: diagonal replacement cannot retain the point in the exact locator dialect")?;
+            bound["triangle"]=json!(face);bound["locator"]["triangle"]=json!(face);
+            bound["locator"]["barycentric"]=json!(weights);
+            point_count+=1;
+        }
+        output.push(bound);
+    }
+    if whole.values().any(|v|v[0]!=v[1]){
+        return Err("E_SCOPE: diagonal replacement would erase a signed native face boundary".into());
+    }
+    b.reserve(512)?;
+    Ok((Value::Array(output),json!({"exactMaterialPointRebindings":point_count,
+        "preservedPairedWholeFaceScopes":whole.len(),"independentExportProofRequired":true})))
 }
 
 #[cfg(test)]

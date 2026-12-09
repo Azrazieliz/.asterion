@@ -71,6 +71,27 @@ impl RationalVertex{
             Self::with(a.vector(point,e)?,a.shift(&BigInt::from(1u8),e.unsigned_abs()as usize)?,a)
         })
     }
+    /// Evaluate an exact material point without rounding its world coordinates.
+    pub(crate) fn from_binary64_barycentric(triangle:Triangle,weights:Point,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if triangle.iter().flatten().any(|v|!v.is_finite())||
+            weights.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v)){
+            return Err("E_TYPE: finite nonnegative native material coordinates".into());
+        }
+        work(b,c,|m|{
+            let we=exponent(weights.into_iter().chain([1.]));
+            let w=m.vector(weights,we)?;let one=m.scaled(1.,we)?;
+            let sum=m.add(&w[0],&w[1])?;
+            if m.add(&sum,&w[2])?!=one{return Err("E_BINDING: exact source barycentric partition of unity".into());}
+            let pe=exponent(triangle.into_iter().flatten().chain([1.]));
+            let [x,y,z]=[m.vector(triangle[0],pe)?,m.vector(triangle[1],pe)?,m.vector(triangle[2],pe)?];
+            let mut numerator=std::array::from_fn(|_|BigInt::from(0u8));
+            for i in 0..3{numerator[i]=m.dot(&w,&[x[i].clone(),y[i].clone(),z[i].clone()])?;}
+            let power=we.checked_add(pe).ok_or("E_LIMIT: exact material point scale")?;
+            if power>0{return Err("E_INVARIANT: expected nonpositive native material scale".into());}
+            let denominator=m.shift(&BigInt::from(1u8),power.unsigned_abs()as usize)?;
+            Self::with(numerator,denominator,m)
+        })
+    }
     pub(crate) fn wire(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let bytes=self.resident_bytes()?.checked_mul(2).ok_or("E_LIMIT: retained canonical rational vertex encoding")?;
         b.charge(bytes.checked_mul(4).ok_or("E_LIMIT: retained rational encoding work")?,c)?;
