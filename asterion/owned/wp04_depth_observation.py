@@ -350,6 +350,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     fit_axes=[]
     heldout_axes=[]
     seen=set()
+    verified_heldout=set()
     identities={}
     fit_case=None
     heldout_rays=fit_rays=tested=0
@@ -394,14 +395,29 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                 parents,digest=_laminar_shell_forest(shells,charge_cavity_ray,budget)
                 cavity_shell_cache[target]=components,shells,parents,digest
             return cavity_shell_cache[target]
+        # Reopen the complete closed member set before accepting any free
+        # segment; authority cannot depend on the ordering of original views.
         for target in laminar:
             actual_laminar(target)
+        for item in captures:
+            rows=item.get("cavityInteriorRays") if isinstance(item,dict) else None
+            if isinstance(rows,list):
+                if len(rows)>bounds["maximumRayTests"]:
+                    fail("D09 cavity nomination exceeds the frozen source grant")
+                for sample in rows:
+                    budget.charge(work=64)
+                    target=sample.get("component") if isinstance(sample,dict) else None
+                    if not isinstance(target,str) or not target:
+                        fail("D09 cavity nomination must address an actual reopened closed part")
+                    actual_laminar(target)
         for item in captures:
             budget.charge(work=64)
             if (not isinstance(item,dict) or not {"step","pointer","sha256","role","rays"}<=item.keys()<={"step","pointer","sha256","role","rays","freeSpacePixels","cavityInteriorRays"}
                     or not isinstance(item["step"],str) or not (item["step"]=="depth" or item["step"].startswith("depth:"))
                     or not isinstance(item["sha256"],str) or len(item["sha256"])!=64 or item["sha256"] in seen
-                    or item["role"] not in ("fit","heldout") or not isinstance(item["rays"],list) or not item["rays"]):
+                    or item["role"] not in ("fit","heldout") or not isinstance(item["rays"],list)
+                    or len(item["rays"])>bounds["maximumRayTests"]
+                    or not (item["rays"] or item.get("freeSpacePixels") or item.get("cavityInteriorRays"))):
                 fail("D09 independently admitted original depth capture identity or role is invalid")
             seen.add(item["sha256"])
             request=native["steps"].get(item["step"])
@@ -500,10 +516,11 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                                                           else min(stop,minimum_certified_free_depth))
                             free_rays+=1
                             free_heldout+=item["role"]=="heldout"
-                if item["role"]=="fit":
-                    fit_axes.append(forward)
-                else:
-                    heldout_axes.append(forward)
+                if item["rays"] or item.get("cavityInteriorRays"):
+                    if item["role"]=="fit":
+                        fit_axes.append(forward)
+                    else:
+                        heldout_axes.append(forward)
                 for sample in item["rays"]:
                     budget.charge(work=128)
                     if not isinstance(sample,dict) or set(sample)!={"pixel","component"}:
@@ -549,8 +566,10 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                         worst_fit=max(worst_fit,residual)
                     else:
                         worst=max(worst,residual)
-    if fit_case is None or not heldout_rays or not any(dot(a,b)<0 for a in fit_axes for b in heldout_axes):
-        fail("D09 reconstruction lacks both the worked original pixel and opposite-direction held-out ray evidence")
+                if item["role"]=="heldout":
+                    verified_heldout.add(item["sha256"])
+        if fit_case is None or not heldout_rays or not any(dot(a,b)<0 for a in fit_axes for b in heldout_axes):
+            fail("D09 reconstruction lacks both the worked original pixel and opposite-direction held-out ray evidence")
         independently_observed_cavities=[]
         independently_observed_islands=[]
         for (name,shell,role),views in sorted(observed_cavities.items()):
@@ -571,15 +590,16 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                 independently_observed_cavities.append(row)
             else:
                 independently_observed_islands.append(row)
-    if free_margin is not None and not free_heldout:
-        fail("D09 requested original free-space replay lacks independently held-out certified rays")
-    return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
-            "maximumHeldoutResidualSigma":float(worst),"maximumFitResidualSigma":float(worst_fit),
-            "originalDepthCaptureCount":len(seen),"originalFreeSpaceRays":free_rays,"originalHeldoutFreeSpaceRays":free_heldout,
-             "minimumOriginalCertifiedFreeDepth":None if minimum_certified_free_depth is None else float(minimum_certified_free_depth),
-            "independentlyObservedCavityShells":independently_observed_cavities,
-            "independentlyObservedMaterialIslands":independently_observed_islands,
-            "independentlyDecodedLaminarTopology":{name:value[3] for name,value in cavity_shell_cache.items()}}
+        if free_margin is not None and not free_heldout:
+            fail("D09 requested original free-space replay lacks independently held-out certified rays")
+        return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
+                "maximumHeldoutResidualSigma":float(worst),"maximumFitResidualSigma":float(worst_fit),
+                "originalDepthCaptureCount":len(seen),"originalFreeSpaceRays":free_rays,"originalHeldoutFreeSpaceRays":free_heldout,
+                 "minimumOriginalCertifiedFreeDepth":None if minimum_certified_free_depth is None else float(minimum_certified_free_depth),
+                "independentlyObservedCavityShells":independently_observed_cavities,
+                "independentlyObservedMaterialIslands":independently_observed_islands,
+                "independentlyVerifiedHeldoutOriginals":sorted(verified_heldout),
+                "independentlyDecodedLaminarTopology":{name:value[3] for name,value in cavity_shell_cache.items()}}
 
 
 def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=None):
@@ -725,6 +745,8 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
     if topology is not None and not any(old_alts[name][1]!=topology for name in before-after):
         fail("D09 topology selection did not disprove a genuinely distinct original topology")
     verified={row["sha256"] for row in captures if row.get("role")=="heldout"}
+    if depth_report is not None and "independentlyVerifiedHeldoutOriginals" in depth_report:
+        verified.intersection_update(depth_report["independentlyVerifiedHeldoutOriginals"])
     selection=new.get("selectionCaptures")
     if not isinstance(selection,list) or not selection:
         fail("D09 resolved hidden geometry has no actual held-out interior capture")

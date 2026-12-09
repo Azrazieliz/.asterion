@@ -279,3 +279,23 @@ def test_d09_reopens_the_same_generated_harmonic_family_after_original_selection
             observe_hidden_alternatives(*args)
     else:
         assert observe_hidden_alternatives(*args)["selectedBoundedCandidate"]=="harmonic:1"
+
+
+def test_d09_free_only_original_is_observed_but_cannot_replace_the_worked_heldout_hit():
+    original,decoded,truth=case()
+    raw_capture=json.loads(bytes(original["steps"]["depth"]["result"]["bytes"]))
+    raw_capture["sourceGroup"]="free-only-view"
+    raw_capture["independentPartition"].update(sourceWork="free-only-work",captureLineage=["free-only-lineage"])
+    raw_capture.update(depth=[1.2],sigma=[.01],valid=[True],freeDepth=[1.0])
+    raw=json.dumps(raw_capture,separators=(",",":")).encode()
+    original["steps"]["depth:2"]={"result":{"bytes":list(raw)},"observation":{"operation":"nativeResourceRead"}}
+    observation={"step":"depth:2","pointer":"/bytes","sha256":sha256(raw).hexdigest(),
+                 "role":"heldout","rays":[],"freeSpacePixels":[[0,0]]}
+    truth["captures"].insert(0,observation)
+    truth["freeSpaceSigmaMargin"]=3.
+    result=observe_depth_reconstruction(original,decoded,truth,Budget(1<<28,12_000_000,0))
+    assert result["heldoutFirstHits"]==1 and result["originalHeldoutFreeSpaceRays"]==1
+    assert observation["sha256"] in result["independentlyVerifiedHeldoutOriginals"]
+    truth["captures"].pop()
+    with pytest.raises(OwnedFault):
+        observe_depth_reconstruction(original,decoded,truth,Budget(1<<28,12_000_000,0))
