@@ -29,6 +29,23 @@ fn safe_observations(value:&Value,remaining:&mut usize)->Result<()>{
     }Ok(())
 }
 
+fn creator_calibrated_character_original(profile:&Value,request:&Value,source:&Value,info:&Value,b:&mut Budget<'_>)->Result<()>{
+    let identity=operative::field(request,"identity")?;
+    let allowed=profile["payload"]["data"]["characterMetricOriginalInputs"][identity].as_array()
+        .ok_or("E_PERMISSION: calibrated Character source is outside the actual E09 enrollment")?;
+    let mut matching=0usize;
+    for row in allowed{
+        b.charge(1,0)?;
+        if row["sha256"]==source["sha256"]&&["namespace","revision","object"].into_iter()
+            .all(|key|row["handle"][key]==source["resource"][key]){matching+=1;}
+    }
+    if request["derivative"]!="K01"||matching!=1||
+        !matches!(info["mime"].as_str(),Some("application/json"|"image/png")){
+        return Err("E_PERMISSION: calibrated Character source does not match one exact target, authorized resource and admitted digest".into());
+    }
+    Ok(())
+}
+
 fn import_acquired_spans(native:&mut Value,work:&Work,b:&mut Budget<'_>)->Result<()>{
     for descriptor in native["chunks"].as_array_mut().ok_or("E_TYPE: actual acquired full-file closure bytes")?{
         if let Some(path)=descriptor["path"].as_str(){
@@ -87,19 +104,7 @@ impl NativeSession{
                     // read/qualify these originals. Do not divert depth JSON
                     // through learned text interpretation or assert recognition
                     // of a camera image at byte admission.
-                    let identity=operative::field(request,"identity")?;
-                    let allowed=profile["payload"]["data"]["characterMetricOriginalInputs"][identity].as_array()
-                        .ok_or("E_PERMISSION: calibrated Character source is outside the actual E09 enrollment")?;
-                    let mut matching=0usize;
-                    for row in allowed{
-                        b.charge(1,0)?;
-                        if row["sha256"]==source["sha256"]&&["namespace","revision","object"].into_iter()
-                            .all(|key|row["handle"][key]==handle[key]){matching+=1;}
-                    }
-                    if request["derivative"]!="K01"||matching!=1||
-                        !matches!(info["mime"].as_str(),Some("application/json"|"image/png")){
-                        return Err("E_PERMISSION: calibrated Character source does not match one exact target, authorized resource and admitted digest".into());
-                    }
+                    creator_calibrated_character_original(profile,request,source,&info,b)?;
                     let name=format!("evidence:{}@{}/{}",operative::field(handle,"namespace")?,operative::field(handle,"revision")?,operative::field(handle,"object")?);
                     let descriptor=json!({"mime":info["mime"],"size":info["size"],"bytes":info["size"],"sha256":info["sha256"],"chunks":info["chunks"]});
                     media.insert(name.clone(),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
@@ -318,6 +323,27 @@ fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
 
 #[cfg(test)]mod future_source_scope{
     use super::*;
+    #[test]fn calibrated_k01_originals_bind_exact_target_hash_resource_and_format(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut request=json!({"identity":"CH000123","derivative":"K01"});
+        let handle=json!({"namespace":"observed","revision":"exact","object":"observed:rgbd"});
+        let mut source=json!({"resource":handle,"sha256":"expected-original-sha"});
+        let mut info=json!({"mime":"image/png"});
+        let profile=json!({"payload":{"data":{"characterMetricOriginalInputs":{"CH000123":[
+            {"handle":handle,"sha256":"expected-original-sha"}
+        ]}}}});
+        assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_ok());
+        source["resource"]["revision"]=json!("other");
+        assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
+        source["resource"]["revision"]=json!("exact");source["sha256"]=json!("other");
+        assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
+        source["sha256"]=json!("expected-original-sha");request["identity"]=json!("CH000124");
+        assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
+        request["identity"]=json!("CH000123");request["derivative"]=json!("E01");
+        assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
+        request["derivative"]=json!("K01");info["mime"]=json!("text/plain");
+        assert!(creator_calibrated_character_original(&profile,&request,&source,&info,&mut b).is_err());
+    }
     #[test]fn inferred_perception_cannot_smuggle_a_canonical_truth_claim(){
         assert!(safe_observations(&json!({"observations":[{"claimsCanonicalTruth":true}]}),&mut 100).is_err());
         assert!(safe_observations(&json!({"observations":[{"claimsCanonicalTruth":false,"state":"uncertain"}]}),&mut 100).is_ok());

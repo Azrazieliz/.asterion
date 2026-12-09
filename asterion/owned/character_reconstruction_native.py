@@ -31,8 +31,22 @@ def metric_fit_program():
     # dependency on the E09 producer or its model.
     from ..knowledge_character_metric_surface import metric_candidate_digest
     candidate=V("retainedMetric")
-    return Program(L([("retainedMetric",{"op":"const","value":{"nativeFit":METRIC_FIT}})],
-        Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
+    material=V("retainedMaterial")
+    field=V("retainedField")
+    field_digest={"op":"digest","domain":"K01-retained-body-diffuse-field/v1","value":R(
+        geometry=G(field,"/geometry"),texture=G(field,"/texture"),bindings=G(field,"/bindings"),
+        captureProvenance=G(field,"/captureProvenance"))}
+    material_scope=T(Q("eq",material,C(None)),C(True),
+        Both(Q("eq",G(material,"/schema"),C("asterion.creator-character-metric-material/1")),
+            Q("eq",G(material,"/scope"),G(candidate,"/scope")),
+            Q("eq",G(material,"/geometrySource/candidateDigest"),G(candidate,"/candidateDigest")),
+            Q("eq",G(material,"/bindingGeometryDigest"),G(candidate,"/rigBindingGeometryDigest")),
+            Q("eq",G(material,"/canonicalMutation"),C(False)),
+            T(Q("eq",field,C(None)),C(True),Q("eq",G(field,"/retainedFieldDigest"),field_digest))))
+    return Program(L([("retainedMetric",{"op":"const","value":{"nativeFit":METRIC_FIT}}),
+        ("retainedMaterial",G(candidate,"/independentMaterial",None)),
+        ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None))],
+        Require(Both(material_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
             Q("eq",G(candidate,"/state"),C("supported-inferred-metric-surface")),
             Q("eq",G(candidate,"/canonicalMutation"),C(False)),
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),

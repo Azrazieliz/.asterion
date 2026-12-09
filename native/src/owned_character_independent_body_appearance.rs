@@ -1684,6 +1684,35 @@ mod tests{
         }
     }
     #[test]
+    fn creator_metric_material_reuses_exact_geometry_and_never_its_original_source(){
+        let (body,request,mut policy,membership)=directly_observed_fixture(false);
+        let original=&body["components"][0];
+        let capture=|kind:&str|json!({"sourceGroup":format!("metric-{kind}"),"sha256":format!("original-{kind}"),
+            "capture":{"sourceWork":format!("work-{kind}"),"captureLineage":[format!("lineage-{kind}")] }});
+        let mut candidate=json!({"state":"retained-supported-metric-surface","canonicalMutation":false,
+            "scope":{"canonicalForm":membership["characterForm"],"frame":request["frame"],
+                "registeredPose":membership["registeredPoseSha256"],"registeredConfigurationSha256":membership["bareConfigurationSha256"],
+                "component":request["component"]},
+            "source":{"candidateDigest":"a".repeat(64)},
+            "representation":{"frame":request["frame"],"units":"m","topology":{"boundaryLoops":0},
+                "vertices":original["vertices"],"triangles":original["triangles"]},
+            "constructiveEvidence":[capture("fit")],"validationEvidence":[capture("holdout")]});
+        let metric_body=json!({"frame":request["frame"],"units":"m","components":[{"id":request["component"],
+            "vertices":original["vertices"],"triangles":original["triangles"]}]});
+        candidate["rigBindingGeometryDigest"]=json!(digest_fixture("K01-measured-body-bind-geometry/v1",&metric_body));
+        policy["minimumDepth"]=json!(0.01);
+        let run=|candidate:&Value|fit_creator_metric_appearance(candidate,&request,&policy,
+            &mut Budget::new(1<<28,1<<28),&AtomicBool::new(false));
+        let result=run(&candidate).unwrap();
+        assert_eq!(result["bindingGeometryDigest"],candidate["rigBindingGeometryDigest"]);
+        assert_eq!(result["canonicalMutation"],false);
+        assert!(result["material"]["retainedFieldCandidate"].is_object());
+        let mut forged=candidate.clone();forged["rigBindingGeometryDigest"]=json!("b".repeat(64));
+        assert!(run(&forged).is_err());
+        candidate["constructiveEvidence"][0]["sha256"]=request["bodyAppearanceBinding"]["captures"][0]["nativeColor"]["sha256"].clone();
+        assert!(run(&candidate).is_err());
+    }
+    #[test]
     fn direct_bare_body_pigment_uses_actual_rgbd_and_independent_heldout_not_an_equipped_chart(){
         let (body,request,scope,membership)=directly_observed_fixture(false);
         let source=fit_direct(&body,&request,&scope,&membership,&BTreeSet::new(),0.01,
