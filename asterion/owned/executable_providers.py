@@ -932,7 +932,7 @@ class ExecutableNativeConstructor:
                         spatial_defaults={**defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
-                        spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[]}
+                        spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[],"nativeSpatialStyle":None}
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_direct_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["seed","revision",*spatial_direct_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_direct_defaults)})
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],

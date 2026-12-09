@@ -4241,6 +4241,15 @@ class KnowledgeProvider:
                 operation = assembly.operation(rule["mechanism"])
                 bindings[rule["mechanism"]] = {"operation": operation, "inputs": list(contract["inputs"]), "outputs": list(contract["outputs"])}
                 dependencies.append(operation)
+        from .owned.spatial_style_visibility_native import style_highlight_program
+        for name,rule in rules.items():
+            if rule["kind"]=="contour-extraction":
+                operation="style.highlight-visibility/"+name
+                assembly.program(operation,style_highlight_program(rule,name,profile_id),
+                    ordinary_contract("style","highlight-visibility/"+name,["native","target"],
+                        ["sourceClock","sourceComponent","role","authoredRule","triangle","nativeRenderedFace","posedAnchors",
+                         "actualProbePositionMetres","projectedProbe","probeParameter","visibleIntervals","occludedIntervals",
+                         "probeVisibility","receiverModified"]),dependencies=[profile_id])
         assembly.program("style.apply", compile_style(style, profile_id, bindings), ordinary_contract("style", "apply", ["native", "protectedFeatures", "seed"],
             ["native", "protectedFeatures", "receiverModified"], nullable=["seed"]), dependencies=dependencies)
         from .knowledge_style import compile_style_program

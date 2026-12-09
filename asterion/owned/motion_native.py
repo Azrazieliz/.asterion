@@ -1029,14 +1029,20 @@ def spatial_motion_program(namespace,plan,operations):
             call("spatial.action.bind-plan",var("motion"),var("eventRequirements")))}),
     ],branch(get(var("admission"),"/accepted"),assessed,
         record(motion=var("motion"),solved=const(None),converged=const(False),eventAssessment=const(None),admission=var("admission")))))
+    from .spatial_style_visibility_native import style_sampling_functions
+    functions.update(style_sampling_functions(namespace))
     inputs={"op":"input","path":""}
     decoded_scene=get(native_invocation(namespace,entries["spatial_scene"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result")
     scene=get(call("choose",decoded_scene,get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")
     times=map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":record(numerator=var("frame"),denominator=const(frame_count))})
     # The owned production has exactly one native timeline. An inspection
     # camera request must not silently select rest pose or another animation.
-    render_view=lambda time:merge(var("view"),record(animation=const(0),
-        time={"op":"rational","value":time,"float":True},cameraSourceTime=time,loopAnimation=const(False)))
+    def render_view(time):
+        style=var("actual_style")
+        projection=branch(compare("eq",style,const(None)),const(None),branch(
+            compare("in",time,get(style,"/times")),get(style,"/projection"),const(None)))
+        return merge(var("view"),record(animation=const(0),time={"op":"rational","value":time,"float":True},
+            cameraSourceTime=time,loopAnimation=const(False),nativeStyleProjection=projection))
     rendered=map_(var("times"),"time",get(native_invocation(namespace,entries["spatial_render"],record(
         scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
         view=render_view(var("time")))),"/result"))
@@ -1133,7 +1139,14 @@ def spatial_motion_program(namespace,plan,operations):
         ("spatial_events",get(var("candidate"),"/eventAssessment/certificate",None)),
     ]
     render_values=[
-        ("times",times),("rendered",rendered),
+        ("times",times),("actual_style",call("spatial.style.admit",get(inputs,"/nativeSpatialStyle",None),var("times"))),
+        ("rendered",rendered),
+        ("style_samples",branch(compare("eq",var("actual_style"),const(None)),const([]),bind([
+            ("posed",filter_(var("rendered"),"rendered_frame",
+                compare("ne",get(var("rendered_frame"),"/metadata/posedStyleProjection"),const(None)))),
+            ("exact",require(compare("eq",length(var("posed")),length(get(var("actual_style"),"/times"))),
+                var("posed"),"every-actual-K04-highlight-sample-requires-its-own-posed-renderer-view")),
+        ],map_(var("exact"),"styled",call("spatial.style.observe",var("actual_style"),var("styled")))))),
         ("inspection_end",get(native_invocation(namespace,entries["spatial_render"],record(
             scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
             view=render_view(get(var("motion"),"/duration")))),"/result")),
@@ -1162,6 +1175,7 @@ def spatial_motion_program(namespace,plan,operations):
         importedGeometry=var("imported_geometry"),sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
         conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),spatialEvents=var("spatial_events"),
+        nativeStyleObservations=var("style_samples"),
         playback=var("loop"),inspectionEndpoint=var("inspection_end"),
         spatialRevision=record(schema=const("asterion.spatial-animation-native-state/1"),producer=const(plan["operation"]),
             restScene=var("scene"),motionPins=map_(var("observations"),"source",get(var("source"),"/pin")),correction=var("verified_edit")),
