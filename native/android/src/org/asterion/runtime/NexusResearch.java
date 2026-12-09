@@ -207,7 +207,7 @@ public final class NexusResearch {
         for(String key:new String[]{"provenance","groups","memoryRights"})if(asset.has(key)&&!asset.isNull(key))p.put(key,asset.get(key));
         return p;
     }
-    private static boolean same(JSONObject a,JSONObject b)throws Exception{return NexusCorpusClient.canonical(a).equals(NexusCorpusClient.canonical(b));}
+    private static boolean same(JSONObject a,JSONObject b)throws Exception{return NexusCorpusClient.canonicalJson(a).equals(NexusCorpusClient.canonicalJson(b));}
     private static boolean validLabel(String value,int maximum){
         if(value==null||value.trim().isEmpty()||value.getBytes(StandardCharsets.UTF_8).length>maximum)return false;
         for(int i=0;i<value.length();i++)if(Character.isISOControl(value.charAt(i)))return false;
