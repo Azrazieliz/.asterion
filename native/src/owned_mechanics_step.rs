@@ -367,11 +367,11 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         if let Some(law)=super::optional(constraint,"friction"){
             super::friction::admit_incremental_transport(constraint,law,&inputs["collisionGeometry"],program,b,c)?;
             if let Some(feature)=super::cartesian_face_slide::Feature::read(law)?{
-                if finite.is_some(){finite_transition=super::cartesian_face_slide::transition(program,inputs,id,b,c)?;}
+                if finite.is_some()&&feature.rotating_scope().is_none(){finite_transition=super::cartesian_face_slide::transition(program,inputs,id,b,c)?;}
                 if finite_transition.is_some()&&(!verify_continuous||inputs["trajectory"]["interpolation"]!="cubic-hermite"){
                     return Err("E_SCOPE: a fixed-normal contact transition requires an independently verified cubic retained phase".into());
                 }
-                if feature.fixed_normal_direction().is_some(){
+                if feature.fixed_normal_direction().is_some()||feature.rotating_scope().is_some(){
                     if !verify_continuous||finite.is_none()||declared!=0.||compliance!=0.{
                         return Err("E_SCOPE: moving fixed-normal face law needs a hard signed original continuously verified window".into());
                     }

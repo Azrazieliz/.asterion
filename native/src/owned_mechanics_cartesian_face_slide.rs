@@ -5,9 +5,10 @@ use super::{bytes,expression,interval::{self,Range,State},real,size,Budget,Resul
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 const SCHEMA:&str="asterion.native-moving-cartesian-face-material-coulomb/1";
 const OBLIQUE_SCHEMA:&str="asterion.native-moving-fixed-normal-face-material-coulomb/1";
+const ROTATING_SCHEMA:&str="asterion.native-co-rotating-face-material-coulomb/1";
 const TRANSPORT:&str="reopen-actual-support-material-point";
 #[derive(Clone,Copy,Debug)]
-pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,reference_axis:Option<usize>}
+pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,pub rotation_axis:Option<usize>,reference_axis:Option<usize>}
 impl Chart{
     pub fn direction(self)->[f64;3]{self.direction.unwrap_or_else(||std::array::from_fn(|i|if i==self.axis{self.sign}else{0.}))}
     fn tangent(self)->[usize;2]{[(self.axis+1)%3,(self.axis+2)%3]}
@@ -31,17 +32,26 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
         if reference_axis.is_some_and(|i|i>=3||(direction[(i+1)%3]==0.&&direction[(i+2)%3]==0.)){
             return Err("E_BINDING: world axis used for a signed tangent chart cannot be parallel to its normal".into());
         }
-        return Ok(Some(Chart{axis,sign:direction[axis].signum(),direction:Some(direction),reference_axis}));
+        return Ok(Some(Chart{axis,sign:direction[axis].signum(),direction:Some(direction),rotation_axis:None,reference_axis}));
+    }
+    if frame["schema"]==ROTATING_SCHEMA{
+        let axis=size(&frame["localNormalAxis"])?;let sign=real(&frame["localNormalSign"])?;
+        let rotation=size(&frame["worldRotationAxis"])?;
+        if axis>=3||rotation>=3||rotation==axis||!matches!(sign,1.|-1.){
+            return Err("E_BINDING: signed local material normal must rotate about a perpendicular world carrier axis".into());
+        }
+        return Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),reference_axis:None}));
     }
     let axis=size(&frame["worldNormalAxis"])?;let sign=real(&frame["worldNormalSign"])?;
     if axis>2||!matches!(sign,1.|-1.){
         return Err("E_BINDING: signed Cartesian world face normal".into());
     }
-    Ok(Some(Chart{axis,sign,direction:None,reference_axis:None}))
+    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:None,reference_axis:None}))
 }
 pub(super) fn uses(source:&Value)->bool{
-    matches!(source["frame"]["schema"].as_str(),Some(SCHEMA|OBLIQUE_SCHEMA))
+    matches!(source["frame"]["schema"].as_str(),Some(SCHEMA|OBLIQUE_SCHEMA|ROTATING_SCHEMA))
 }
+pub(super) fn uses_fixed(source:&Value)->bool{uses(source)&&source["frame"]["schema"]!=ROTATING_SCHEMA}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) enum Transition{Approach,Entry,Release}
 pub(super) fn transition(program:&Value,inputs:&Value,id:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Transition>>{
@@ -95,7 +105,7 @@ pub(super) fn admits_seating_impulse(program:&Value,inputs:&Value,timed:&BTreeMa
             b.charge(8,c)?;
             if row["id"]==id&&source.replace(row).is_some(){return Ok(false);}
         }
-        if real(&request["restitution"])?!=0.||timed.get(id)!=Some(&true)||!source.is_some_and(|row|uses(&row["friction"]))||
+        if real(&request["restitution"])?!=0.||timed.get(id)!=Some(&true)||!source.is_some_and(|row|uses_fixed(&row["friction"]))||
             transition(program,inputs,id,b,c)?!=Some(Transition::Entry){
             return Ok(false);
         }
@@ -113,7 +123,7 @@ pub(super) fn detached_endpoints(program:&Value,inputs:&Value,geometry:&Value,b:
     let pairs=geometry["pairs"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     for row in inputs["constraints"].as_array().into_iter().flatten(){
         b.charge(8,c)?;
-        if !uses(&row["friction"]){continue;}
+        if !uses_fixed(&row["friction"]){continue;}
         let key=row["id"].as_str().ok_or("E_BINDING: signed transition source identity")?;
         let begins=match transition(program,inputs,key,b,c)?{
             Some(Transition::Approach)=>false,Some(Transition::Release)=>true,_=>continue,
@@ -250,6 +260,7 @@ pub(super) struct Feature<'a>{
     p:[&'a Value;3],
     body:[[&'a Value;3];3],
     basis:[&'a [Value];2],
+    world:Option<[[&'a Value;3];6]>,
 }
 impl<'a> Feature<'a>{
     pub fn read(source:&'a Value)->Result<Option<Self>>{
@@ -266,7 +277,7 @@ impl<'a> Feature<'a>{
         }
         let basis=source["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual declared face friction chart")?;
         let basis=[components(&basis[0])?,components(&basis[1])?];
-        if chart.direction.is_none(){
+        if chart.direction.is_none()&&chart.rotation_axis.is_none(){
             for (i,direction) in basis.iter().enumerate(){
                 for (j,component) in direction.iter().enumerate(){
                     let measure=if component["op"]=="constant"{real(&component["value"])?}else{real(component)?};
@@ -278,22 +289,34 @@ impl<'a> Feature<'a>{
         }
         // Exact source geometry independently validates this original bound
         // anchor AST before this extraction is consumed by any solver.
-        let mut p=[&Value::Null;3];let mut body=[[&Value::Null;3];3];
+        let mut world=[[&Value::Null;3];6];
         for (axis,d) in components(&source["relativeDisplacement"])?.iter().enumerate(){
             let delta=args(d,"sub",2)?;
-            p[axis]=&args(&args(&delta[0],"add",3)?[corner],"mul",2)?[1];
-            for (i,row) in body.iter_mut().enumerate(){
-                row[axis]=&args(&args(&delta[1],"add",3)?[i],"mul",2)?[1];
+            for side in 0..2{
+                let terms=args(&delta[side],"add",3)?;
+                for i in 0..3{world[side*3+i][axis]=&args(&terms[i],"mul",2)?[1];}
             }
         }
-        Ok(Some(Self{chart,p,body,basis}))
+        let local=|axes:[&'a Value;3]|->Result<[&'a Value;3]>{
+            if chart.rotation_axis.is_none(){return Ok(axes);}
+            let sum=args(axes[0],"add",4)?;
+            Ok([&args(&sum[0],"mul",2)?[1],&args(&sum[1],"mul",2)?[1],&args(&sum[2],"mul",2)?[1]])
+        };
+        let p=local(world[corner])?;
+        let body=[local(world[3])?,local(world[4])?,local(world[5])?];
+        Ok(Some(Self{chart,p,body,basis,world:chart.rotation_axis.map(|_|world)}))
     }
-    pub fn admit_fixed_tangents(self,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    pub fn admit_fixed_tangents(self,source:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
         use crate::native_geometry::exact_affine_enclosure;
         let anchor=components(&source["geometryBinding"]["anchors"]["second"]["barycentric"])?;
         let weights=[real(&anchor[0])?,real(&anchor[1])?,real(&anchor[2])?];
         if weights.iter().any(|v|*v<0.||*v>1.)||exact_affine_enclosure(&[1.;3],&weights,-1.,b,c)?!=[0.,0.]{
             return Err("E_BINDING: original fixed-normal face anchor must preserve exact affine translation".into());
+        }
+        if let Some(world)=self.world{
+            let carrier=super::rotating_face::Carrier::read(world,self.chart,program,b,c)?;
+            carrier.tangent_binding(self.basis,self.chart,b,c)?;
+            return Ok(());
         }
         let Some(normal)=self.chart.direction else{return Ok(());};
         for row in self.basis{
@@ -328,10 +351,11 @@ impl<'a> Feature<'a>{
         Ok(())
     }
     pub fn prepare_normal_gap(self,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<FixedNormalGap<'a>>>{
-        let Some(direction)=self.chart.direction else{return Ok(None);};
-        super::collision::prepare_fixed_normal_gap(self.p,self.body,direction,program,b,c)
+        if self.chart.direction.is_none()&&self.chart.rotation_axis.is_none(){return Ok(None);}
+        super::collision::prepare_fixed_normal_gap(self.p,self.body,self.chart.direction(),program,b,c)
     }
     pub fn fixed_normal_direction(self)->Option<[f64;3]>{self.chart.direction}
+    pub fn rotating_scope(self)->Option<[usize;2]>{self.chart.rotation_axis.map(|axis|[axis,self.chart.axis])}
     fn numerical_weights(self,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
         let [i,j]=self.chart.tangent();
         let delta=|terms:[&Value;3],b:&mut Budget|->Result<[f64;3]>{
@@ -527,7 +551,7 @@ impl<'a> Feature<'a>{
 mod future_sustained_friction{
     use super::*;
     use serde_json::json;
-    fn scene(tilted:bool,oblique:bool)->(Value,Value){
+    fn scene_with_carrier(tilted:bool,oblique:bool,rotating:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|value:f64|json!({"op":"constant","value":value});
         let q=|i:usize|json!({"op":"coordinate","index":i});
@@ -539,7 +563,15 @@ mod future_sustained_friction{
             let i=(k+1)%3;let j=(k+2)%3;
             e("sub",vec![e("mul",vec![a[i].clone(),z[j].clone()]),e("mul",vec![a[j].clone(),z[i].clone()])])
         });
-        let axis=if oblique{
+        let time=json!({"op":"time"});
+        let angle=e("mul",vec![c(0.5),time.clone()]);
+        let sine=e("sin",vec![angle.clone()]);let cosine=e("cos",vec![angle]);
+        let carrier=[[cosine.clone(),c(0.),sine.clone()],
+            [c(0.),c(1.),c(0.)],[e("neg",vec![sine]),c(0.),cosine]];
+        let shift=[e("mul",vec![c(0.5),time.clone()]),c(0.),e("mul",vec![c(-0.25),time])];
+        let axis=if rotating{
+            std::array::from_fn(|j|std::array::from_fn(|i|carrier[i][j].clone()))
+        }else if oblique{
             let normal=[c(4.),c(0.),c(3.)];let x=cross(&[c(0.),c(1.),c(0.)],&normal);let y=cross(&normal,&x);
             [normalized(x),normalized(y)]
         }else{[[c(1.),c(0.),c(0.)],[c(0.),c(1.),c(0.)]]};
@@ -553,7 +585,13 @@ mod future_sustained_friction{
                 _=>json!({"op":"mul","args":[literal(value),source]})
             }
         }
-        let world=|local:[Value;3]| if oblique{
+        let world=|local:[Value;3]| if rotating{
+            std::array::from_fn(|i|{
+                let mut terms=(0..3).map(|j|e("mul",vec![carrier[i][j].clone(),local[j].clone()])).collect::<Vec<_>>();
+                terms.push(shift[i].clone());
+                e("add",terms)
+            })
+        }else if oblique{
             // Integer raw chart avoids rounding geometry to a merely near
             // plane. Its physical material metric is five metres per chart unit.
             let first=e("add",vec![scale(&local[0],3.),scale(&local[2],4.)]);
@@ -594,7 +632,10 @@ mod future_sustained_friction{
             let length=e("sqrt",vec![e("add",raw.iter().map(|v|e("mul",vec![v.clone(),v.clone()])).collect())]);
             let normal=raw.into_iter().map(|v|e("div",vec![v,length.clone()])).collect::<Vec<_>>();
             let project=|basis:&[Value]|e("add",(0..3).map(|k|e("mul",vec![basis[k].clone(),delta[k].clone()])).collect());
-            let frame=if oblique{json!({"schema":OBLIQUE_SCHEMA,"transport":TRANSPORT,"id":ground,
+            let frame=if rotating{json!({"schema":ROTATING_SCHEMA,"transport":TRANSPORT,"id":ground,
+                "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":1,
+                "parameterEvidence":["actual calibrated nonzero carrier rotation and material coefficient"]})}
+            else if oblique{json!({"schema":OBLIQUE_SCHEMA,"transport":TRANSPORT,"id":ground,
                 "worldNormalDirection":[4.,0.,3.],"worldTangentReferenceAxis":1,"parameterEvidence":["actual original oblique moving calibration"]})}
             else{json!({"schema":SCHEMA,"transport":TRANSPORT,"id":ground,"worldNormalAxis":2,"worldNormalSign":1,
                 "parameterEvidence":["actual original moving material fixture calibration"]})};
@@ -612,7 +653,7 @@ mod future_sustained_friction{
         }
         let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"constrained-step",
             "maximumExpressionNodes":8192,"maximumExpressionDepth":40,"maximumIterations":32,"residualTolerance":1e-8,"warmStart":false,
-            "frictionSolve":{"allowMovingCartesianFaceTransport":true,"allowMovingFixedNormalFaceTransport":true,
+            "frictionSolve":{"allowMovingCartesianFaceTransport":true,"allowMovingFixedNormalFaceTransport":true,"allowCoRotatingFaceTransport":true,
                 "basisTolerance":0.08,"pivotTolerance":1e-9,
                 "maximumIterations":32,"multiplierTolerance":1e-9},"forceSolve":{"maximumForceIterationsPerStage":1},
             "continuous":{"maximumIntervals":64,"maximumDepth":10,"minimumParameterWidth":1e-6,"scaledTolerance":1e-8,
@@ -629,6 +670,43 @@ mod future_sustained_friction{
                 "vertices":vertices,"triangles":triangles,"surfacePhysics":physics},"constraints":constraints});
         (program,inputs)
     }
+    fn scene(tilted:bool,oblique:bool)->(Value,Value){scene_with_carrier(tilted,oblique,false)}
+
+    #[test]
+    fn prescribed_rotating_world_faces_reopen_actual_material_slip_and_loads()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<29,1<<32);
+        let (mut program,inputs)=scene_with_carrier(false,false,true);
+        let direct=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        assert_eq!(direct["state"]["coordinates"],json!([0.5625,0.,4.71875,0.]));
+        let proof=&direct["continuousVerification"]["continuousManifoldForceBalance"];
+        assert_eq!(proof["solverMultipliersUsed"],false);
+        assert_eq!(proof["loadedFiniteCoulombProved"],true);
+        for row in proof["intervals"].as_array().unwrap(){
+            let seats=row["actualFiniteLoadSupport"].as_array().unwrap();
+            assert_eq!(seats.len(),2);
+            for (seat,(force,tangent)) in seats.iter().zip([(2.,-1.),(3.,1.5)]){
+                assert_eq!(seat["kind"],super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND);
+                assert_eq!(seat["actualCoRotatingMaterialAxes"],json!([1,2]));
+                let contains=|v:&Value,x:f64|v[0].as_f64().zip(v[1].as_f64()).is_some_and(|(a,z)|a<=x&&x<=z);
+                assert!(contains(&seat["normalLoadNewtons"],force)&&contains(&seat["tangentLoadNewtons"][0],tangent));
+            }
+        }
+        let geometry=&direct["continuousVerification"]["geometry"];
+        let cells=geometry["pairs"].as_array().unwrap().iter().flat_map(|v|v["intervals"].as_array().unwrap());
+        let observed=cells.filter_map(|v|v["exactFiniteLoadSupport"]["actualCoRotatingMaterialFrame"].as_object()).collect::<Vec<_>>();
+        assert!(!observed.is_empty());
+        assert!(observed.iter().any(|v|v["signedWorldUnitNormalBounds"][0][1].as_f64().is_some_and(|x|x>0.1)));
+        assert!(observed.iter().all(|v|v["angleRateRadiansPerSecond"][0].as_f64().is_some_and(|x|x>0.)));
+        program["operation"]=json!("constrained-step-stage");
+        let stage=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
+        assert_eq!(stage["state"],"completed");
+        assert_eq!(stage["solution"]["continuousVerification"],direct["continuousVerification"]);
+        let (bad_program,bad_inputs)=scene_with_carrier(true,false,true);
+        assert!(!matches!(super::super::execute(&bad_program,&bad_inputs,&mut budget,&cancel),Ok(v) if v["converged"]==true));
+        Ok(())
+    }
+
     #[test]
     fn simultaneous_slip_reopens_two_actual_moving_face_points_and_independently_observes_opposed_tractions()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);

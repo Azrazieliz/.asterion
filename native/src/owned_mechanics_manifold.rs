@@ -457,6 +457,9 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     let fixed_world_normal=seat.and_then(|value|value.fixed_world_normal_direction);
     let law_direction=model.frame.cartesian_face.and_then(|face|face.fixed_normal_direction());
     if fixed_world_normal!=law_direction{return Ok(None);}
+    let rotating=seat.and_then(|value|value.rotating_scope);
+    if rotating!=model.frame.cartesian_face.and_then(|face|face.rotating_scope()){return Ok(None);}
+    if rotating.is_none(){
     let mut basis=[[exact(0.);3];3];
     for (i,row) in model.frame.basis.iter().enumerate(){
         if i==2{
@@ -484,6 +487,13 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     let [x,y,z]=basis;
     let cross=[x[1].mul(y[2]).sub(x[2].mul(y[1])),x[2].mul(y[0]).sub(x[0].mul(y[2])),x[0].mul(y[1]).sub(x[1].mul(y[0]))];
     if residual(dot(cross,z).sub(exact(1.)),model.frame.basis_tolerance)!=Status::Bound{return Ok(None);}
+    }
+    // A co-rotating chart is admitted only after the original two source
+    // faces, analytic proper orthogonality, and the authored world tangent
+    // fields independently rebind to the same carrier. At contact the
+    // relative material point is coincident, so R'·(p−q)=0. The local
+    // material rates and their exact virtual-work duals therefore remain
+    // metric Cartesian, even with nonzero angular and translational speed.
     let mut velocities=[exact(0.);2];
     b.reserve(bytes(n,2*std::mem::size_of::<Range>())?)?;
     let mut columns=[vec![exact(0.);n],vec![exact(0.);n]];
@@ -534,6 +544,7 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     };
     let per_newton=unit.map(|s|exact(model.frame.coefficient).mul(s).neg());
     Ok(Some(MovingReaction::Slip{per_newton,columns,velocities,regime:if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
+        else if rotating.is_some(){"slide-on-current-original-co-rotating-material-point"}
         else if model.frame.cartesian_face.is_some(){"slide-on-current-original-finite-body-material-point"}
         else if model.frame.world_anchor_increment.is_some(){"slide-in-prescribed-world-anchor-transport"}
         else if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
@@ -1194,6 +1205,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                             "sourceParameter":seat.range,"kind":seat.kind,
                             "actualReopenedFaceMaterialWeights":seat.cartesian_face_weights.map(|row|row.map(|v|[v.low,v.high])),
                             "actualFixedWorldNormalDirection":seat.fixed_world_normal_direction,
+                            "actualCoRotatingMaterialAxes":seat.rotating_scope,
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,

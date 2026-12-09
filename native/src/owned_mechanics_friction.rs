@@ -64,7 +64,8 @@ fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Bu
 
 pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geometry:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if let Some(chart)=super::cartesian_face_slide::chart(source)?{
-        let allowed=if chart.direction.is_some(){program["frictionSolve"]["allowMovingFixedNormalFaceTransport"]==true}
+        let allowed=if chart.rotation_axis.is_some(){program["frictionSolve"]["allowCoRotatingFaceTransport"]==true}
+            else if chart.direction.is_some(){program["frictionSolve"]["allowMovingFixedNormalFaceTransport"]==true}
             else{program["frictionSolve"]["allowMovingCartesianFaceTransport"]==true};
         if !allowed||program["warmStart"]==true||
             program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]!=true||
@@ -72,7 +73,7 @@ pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geomet
             return Err("E_SCOPE: changing finite fixed-normal body point requires signed support clocks and no warm-started tangent state".into());
         }
         let feature=super::cartesian_face_slide::Feature::read(source)?.ok_or("E_BINDING: actual signed moving body-face transport")?;
-        feature.admit_fixed_tangents(source,b,c)?;
+        feature.admit_fixed_tangents(source,program,b,c)?;
         return Ok(());
     }
     if !uses_incremental_transport(source){return Ok(());}

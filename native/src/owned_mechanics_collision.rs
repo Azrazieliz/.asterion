@@ -227,7 +227,7 @@ fn invariant_line(ids:[usize;4],sources:&[Value],maximum_depth:usize,b:&mut Budg
 type AffineMatrix<'a>=[[&'a Value;3];3];
 struct CommonAffine<'a,const N:usize>{matrix:AffineMatrix<'a>,local:[Point;N]}
 struct AffineBinding<'a>{matrix:AffineMatrix<'a>,offsets:[&'a Value;3]}
-fn transform_args<'a>(expr:&'a Value,op:&str,n:usize)->Option<&'a [Value]>{
+pub(super) fn transform_args<'a>(expr:&'a Value,op:&str,n:usize)->Option<&'a [Value]>{
     (expr["op"]==op).then(||expr["args"].as_array()).flatten().filter(|v|v.len()==n).map(Vec::as_slice)
 }
 fn exact_local_atom(mut term:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
@@ -1142,6 +1142,9 @@ struct AxialCrossedEdges<'a>{
     shifts:[[&'a Value;3];2],
     axis:usize,
 }
+pub(super) fn exact_contact_rotation_angle<'a>(matrix:[[&'a Value;3];3],axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<&'a Value>>{
+    rigid_reference::proper_axis_angle(matrix,axis,b,c)
+}
 fn prescribed_axial_edges<'a>(corners:[[&'a [Value];3];2],weights:[[f64;3];2],
     direction:[f64;3],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<AxialCrossedEdges<'a>>>{
     let Some(axis)=anchored_edge_contact::cartesian_axis(direction)else{return Ok(None);};
@@ -1385,6 +1388,7 @@ pub(super) use anchored_edge_contact::{fixed_friction_frame,fixed_oriented_norma
 pub(super) const FINITE_EDGE_CROSS_KIND:&str="exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector";
 pub(super) const FINITE_EDGE_COULOMB_KIND:&str="exact-coulomb-crossed-sliding-edges-with-uniform-material-translation";
 pub(super) const FINITE_CLOCK_FOCAL_KIND:&str="exact-vertex-on-open-face-reduced-over-retained-source-clock";
+pub(super) const FINITE_ROTATING_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-co-rotating-material-face";
 pub(super) const FINITE_OBLIQUE_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-moving-fixed-normal-material-face";
 pub(super) const FINITE_CARTESIAN_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-moving-cartesian-material-face";
 pub(super) const FINITE_CLOCK_PATCH_KIND:&str="exact-nested-moving-face-patch-with-uniform-material-virtual-work";
@@ -1645,6 +1649,16 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let affine=if local.is_none(){
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
+    let rotating_original=if let Some(chart)=law.and_then(|p|p.moving_cartesian_face).filter(|v|v.rotation_axis.is_some()){
+        let mut positions=[[&Value::Null;3];6];
+        for (i,id) in [a0,a1,a2,z0,z1,z2].into_iter().enumerate(){
+            let point=sources[id]["position"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual rotating source surface vertex")?;
+            positions[i]=[&point[0],&point[1],&point[2]];
+        }
+        let carrier=super::rotating_face::Carrier::read(positions,chart,program,b,c)?;
+        let model=correlated_narrow::Source::read_bound_positions(carrier.locals,size(&program["maximumExpressionDepth"])?,b,c)?;
+        model.map(|model|(carrier,model))
+    }else{None};
     let mut sliding_edge_zero_terms=None;
     let mut paired_source=None;
     let axial_model=match (law.and_then(|law|law.sliding_normal),edge_anchors){
@@ -1671,6 +1685,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let mut focal_source_margins=None;
         let mut focal_normal_gradient=None;
         let mut cartesian_face_weights=None;
+        let mut rotating_face_frame=None;
         let mut articulated_patch=None;
         let mut zero_sheet_endpoint=None;
         let mut moving_edge_endpoint=None;
@@ -2003,24 +2018,36 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                 let coordinates=path.previous.len();
                                 if law.is_some_and(|row|row.ordered_second_face==Some(1-side))&&
                                     force_policy["requireFiniteLoadSupportWindows"]==true&&coordinates<=size(&force_policy["maximumCoordinates"])?{
-                                    if let (Some(cell),Some(Some(model)))=(relative_cell.as_ref(),paired_source.as_ref()){
-                                        if let (Some(margins),Some(row))=(cell.vertex_on_open_face_support(side,vertex,b,c)?,
-                                            cell.sliding_fixed_normal_barycentric(side,vertex,chart.axis,chart.sign,b,c)?){
-                                            let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
-                                            let state=interval::State{coordinate:&coordinate,velocity:&velocity,
-                                                time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
-                                            let observed=b.with_live_scope(|b|model.fixed_normal_focal(side,vertex,chart,
-                                                coordinates,&state,program,b,c))?;
-                                            if let Some(gradient)=observed{
-                                                b.reserve(bytes(gradient.capacity(),std::mem::size_of::<Range>())?
-                                                    .checked_add(bytes(gradient.len(),128)?).ok_or("E_LIMIT: actual moving fixed-normal face covector")?)?;
-                                                focal_normal_gradient=Some(gradient);
-                                                focal_source_margins=Some(margins);
-                                                cartesian_face_weights=Some(row.map(|v|[v.low,v.high]));
-                                                interior_contact=Some((side,vertex,weights));
-                                            }
-                                        }
+                                    let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                                    let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+                                        time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                                    let found=b.with_live_scope(|b|{
+                                        let witness=|cell:&correlated_narrow::Cell,model:&correlated_narrow::Source<'_>,b:&mut Budget|
+                                            ->Result<Option<([Range;2],[Range;3],Vec<Range>)>>{
+                                            let (Some(margins),Some(row))=(cell.vertex_on_open_face_support(side,vertex,b,c)?,
+                                                cell.sliding_fixed_normal_barycentric(side,vertex,chart.axis,chart.sign,b,c)?)else{return Ok(None);};
+                                            let Some(gradient)=model.fixed_normal_focal(side,vertex,chart,coordinates,&state,program,b,c)?else{return Ok(None);};
+                                            Ok(Some((margins,row,gradient)))
+                                        };
+                                        if let Some(rotation)=chart.rotation_axis{
+                                            let Some((carrier,model))=rotating_original.as_ref()else{return Ok(None);};
+                                            let Some((normal,rate))=carrier.observe(chart,&state,b,c,program)?else{return Ok(None);};
+                                            let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok(None);};
+                                            Ok(witness(&cell,model,b)?.map(|result|(result,Some(([rotation,chart.axis],normal,rate)))))
+                                        }else if let (Some(cell),Some(Some(model)))=(relative_cell.as_ref(),paired_source.as_ref()){
+                                            Ok(witness(cell,model,b)?.map(|result|(result,None)))
+                                        }else{Ok(None)}
+                                    })?;
+                                    if let Some(((margins,row,gradient),carrier))=found{
+                                        b.reserve(bytes(gradient.capacity(),std::mem::size_of::<Range>())?
+                                            .checked_add(bytes(gradient.len(),128)?).ok_or("E_LIMIT: actual moving face normal covector")?)?;
+                                        focal_normal_gradient=Some(gradient);
+                                        focal_source_margins=Some(margins);
+                                        cartesian_face_weights=Some(row.map(|v|[v.low,v.high]));
+                                        rotating_face_frame=carrier;
+                                        interior_contact=Some((side,vertex,weights));
                                     }
+
                                 }
                             }else if let Some((side,vertex,weights))=law.and_then(vertex_face_anchors){
                                 let (point,face)=if side==0{(a,z)}else{(z,a)};
@@ -2460,6 +2487,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "areaSquareMetres":bounds.area,"projectionAxis":bounds.projection_axis,
             "method":bounds.method,"metricFrame":bounds.frame,
             "scope":"certified-geometric-overlap-not-identified-loaded-area"}));
+        let rotating_material=rotating_face_frame.map(|(axes,normal,rate)|json!({"rotationAndLocalNormalAxes":axes,
+            "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":[rate.low,rate.high],
+            "relativeGaugeRateCanceledByExactCoincidence":true}));
         let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
             &&!separated&&!thick_overlap&&crossing.is_none(){
             if let Some(law)=law{
@@ -2470,7 +2500,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     if clipped.is_some(){FINITE_CLOCK_CLIPPED_PATCH_KIND}else{FINITE_CLOCK_PATCH_KIND}
                 }
                     else if cartesian_face_weights.is_some(){
-                        if law.moving_cartesian_face.is_some_and(|v|v.direction.is_some()){FINITE_OBLIQUE_FACE_SLIDE_KIND}
+                        if rotating_face_frame.is_some(){FINITE_ROTATING_FACE_SLIDE_KIND}
+                        else if law.moving_cartesian_face.is_some_and(|v|v.direction.is_some()){FINITE_OBLIQUE_FACE_SLIDE_KIND}
                         else{FINITE_CARTESIAN_FACE_SLIDE_KIND}
                     }
                     else if focal_normal_gradient.is_some(){FINITE_CLOCK_FOCAL_KIND}
@@ -2494,7 +2525,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     "actualSourceClockFocalCoincidence":focal_source_margins.is_some(),
                     "focalNormalGradientBounds":focal_normal_gradient.as_ref().map(|column|
                         column.iter().map(|v|[v.low,v.high]).collect::<Vec<_>>()),
-                    "actualSlidingFaceMaterialWeights":cartesian_face_weights,
+                    "actualSlidingFaceMaterialWeights":cartesian_face_weights,"actualCoRotatingMaterialFrame":rotating_material,
                     "actualFixedWorldNormalDirection":cartesian_face_weights.and_then(|_|law.moving_cartesian_face.and_then(|v|v.direction)),
                     "uniformNormalCovectorAxis":sliding_load_axis.or(cell_sliding_patch_axis),
                     "uniformNormalCovectorWorld":sliding_load_normal,
@@ -2631,7 +2662,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "vertexTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
                 "vertexCorner":vertex,
                 "exactFaceBarycentric":cartesian_face_weights.is_none().then_some(weights),
-                "actualSlidingFaceMaterialWeights":cartesian_face_weights,"admittedConstraint":admitted_constraint,
+                "actualSlidingFaceMaterialWeights":cartesian_face_weights,"actualCoRotatingMaterialFrame":rotating_material,"admittedConstraint":admitted_constraint,
                 "actualFixedWorldNormalDirection":cartesian_face_weights.and_then(|_|law.and_then(|p|p.moving_cartesian_face).and_then(|v|v.direction)),
                 "actualSourceClockFocalCoincidence":focal_source_margins.is_some(),
                 "opposingCornerPositivePlaneMargins":focal_source_margins.map(|margins|margins.map(|v|[v.low,v.high])),
@@ -2883,7 +2914,7 @@ fn admitted_pairs<'a>(program:&Value,policy:&Value,inputs:&'a Value,triangles:&[
         let mut transition_endpoint=None;
         let range=match declared_window{
             Some(Some(range))=>range,
-            Some(None) if moving_cartesian_face.is_some()=>{
+            Some(None) if moving_cartesian_face.is_some_and(|v|v.rotation_axis.is_none())=>{
                 use super::cartesian_face_slide::Transition;
                 let traversing=super::cartesian_face_slide::transition(program,inputs,identity,b,c)?;
                 match traversing{
@@ -3044,9 +3075,11 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         let Some(row)=direction.as_array().filter(|v|v.len()==3)else{return Ok(false);};
         if [real(&row[0])?,real(&row[1])?,real(&row[2])?]==[0.;3]{return Ok(false);}
     }
-    if !matches!(kind,Some(FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND))||
+    if !matches!(kind,Some(FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND))||
         (kind==Some(FINITE_CARTESIAN_FACE_SLIDE_KIND)&&!direction.is_null())||
         direction!=&focal["actualFixedWorldNormalDirection"]||
+        seat["actualCoRotatingMaterialFrame"]!=focal["actualCoRotatingMaterialFrame"]||
+        (kind==Some(FINITE_ROTATING_FACE_SLIDE_KIND))!=(!seat["actualCoRotatingMaterialFrame"].is_null())||
         seat["actualSourceClockFocalCoincidence"]!=true||
         focal["actualSourceClockFocalCoincidence"]!=true||focal["admittedConstraint"]!=seat["constraint"]||
         !focal["exactFaceBarycentric"].is_null()||size(&focal["vertexCorner"])? >=3||point==face||
@@ -3054,6 +3087,19 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         seat["focalNormalGradientBounds"].as_array().is_none_or(Vec::is_empty)||
         seat["actualSlidingFaceMaterialWeights"]!=focal["actualSlidingFaceMaterialWeights"]{
         return Ok(false);
+    }
+    if kind==Some(FINITE_ROTATING_FACE_SLIDE_KIND){
+        let frame=&seat["actualCoRotatingMaterialFrame"];
+        let axes=frame["rotationAndLocalNormalAxes"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual co-rotating scope axes")?;
+        let [rotation,normal]=[size(&axes[0])?,size(&axes[1])?];
+        let world=frame["signedWorldUnitNormalBounds"].as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: actual moving unit normal bounds")?;
+        let rate=frame["angleRateRadiansPerSecond"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual carrier angle rate bounds")?;
+        let [lo,hi]=[real(&rate[0])?,real(&rate[1])?];
+        if rotation>=3||normal>=3||rotation==normal||lo>hi||lo<=0.&&hi>=0.||
+            frame["relativeGaugeRateCanceledByExactCoincidence"]!=true{return Ok(false);}
+        for value in world{
+            if value.as_array().is_none_or(|v|v.len()!=2)||real(&value[0])?>real(&value[1])?{return Ok(false);}
+        }
     }
     let Some(weights)=seat["actualSlidingFaceMaterialWeights"].as_array().filter(|v|v.len()==3)else{return Ok(false);};
     for weight in weights{
@@ -3069,7 +3115,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
     matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
-        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND)
+        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
     ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
@@ -3087,7 +3133,7 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
             let valid_covector=match kind{
                 FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
                 FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
-                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
+                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
                 FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,
                 "exact-oblique-open-patch-with-uniform-normal-covector"=>size(&finite["obliquePressureProjectionAxis"])?<=2,
                 _=>size(&finite["prescribedRotationReferenceProjectionAxis"])?<=2,

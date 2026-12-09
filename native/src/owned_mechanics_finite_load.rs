@@ -3,7 +3,7 @@
 //! produced by the native collision verifier on this same retained path.
 use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
-pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub cartesian_face_weights:Option<[Range;3]>,pub fixed_world_normal_direction:Option<[f64;3]>,pub bearing_area:Option<[f64;2]>}
+pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub cartesian_face_weights:Option<[Range;3]>,pub fixed_world_normal_direction:Option<[f64;3]>,pub rotating_scope:Option<[usize;2]>,pub bearing_area:Option<[f64;2]>}
 impl Seat<'_>{
     pub fn focal_gradient(&self,index:usize,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
         let Some(column)=self.focal_normal_gradient else{return Ok(None);};
@@ -91,7 +91,7 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 return Err("E_INVARIANT: articulated distributed load must consume its actual signed material nesting".into());
             }
             let cartesian_face_weights=if matches!(kind,super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|
-                super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND){
+                super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND){
                 if !super::super::super::collision::sliding_fixed_normal_face_receipt_matches_cell(proof,cell,pair,b,c)?{
                     return Err("E_INVARIANT: actual signed fixed-normal focal slip and finite load seat must match original finite geometry".into());
                 }
@@ -105,10 +105,14 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                     .ok_or("E_INVARIANT: actual signed material face direction extent")?;
                 Some([real(&d[0])?,real(&d[1])?,real(&d[2])?])
             }else{None};
+            let rotating_scope=if kind==super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND{
+                let axes=&proof["actualCoRotatingMaterialFrame"]["rotationAndLocalNormalAxes"];
+                Some([size(&axes[0])?,size(&axes[1])?])
+            }else{None};
             let covector_world=super::super::super::collision::finite_edge_receipt_covector(proof,b,c)?;
             let focal_normal_gradient=if matches!(kind,super::super::super::collision::FINITE_CLOCK_FOCAL_KIND|
                 super::super::super::collision::FINITE_CLOCK_PATCH_KIND|super::super::super::collision::FINITE_CLOCK_CLIPPED_PATCH_KIND|
-                super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND){
+                super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND){
                 Some(proof["focalNormalGradientBounds"].as_array().ok_or("E_INVARIANT: actual focal normal column")?.as_slice())
             }else{None};
             let bearing=&proof["bearingFootprint"];
@@ -128,7 +132,7 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 if low<=0.||high<low{return Err("E_INVARIANT: bounded positive real bearing footprint area".into());}
                 Some([low,high])
             };
-            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient,cartesian_face_weights,fixed_world_normal_direction,bearing_area});
+            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient,cartesian_face_weights,fixed_world_normal_direction,rotating_scope,bearing_area});
             support.cuts.extend(range);
         }
     }
