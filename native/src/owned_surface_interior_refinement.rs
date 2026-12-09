@@ -306,6 +306,16 @@ pub(super) fn apply(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
 
 /// Independent actual decoded fields, not the editor's emitted success
 /// flag. All authored morph coefficient fields use the same parent domain.
+fn compare_encoded<const N:usize>(expected:&Value,actual:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let original=expected.as_array().filter(|v|v.len()==n).ok_or("E_BINDING: complete pinned original vertex field")?;
+    let reopened=actual.as_array().filter(|v|v.len()==n).ok_or("E_EXPORT: complete independently reopened vertex field")?;
+    for (a,z) in original.iter().zip(reopened){
+        b.charge(u64::try_from(N)?*24,c)?;
+        let a=tuple::<N>(a)?;let z=tuple::<N>(z)?;
+        for k in 0..N{if encoded(a[k])?!=z[k]{return Err("E_EXPORT: original interior refinement source field changed".into());}}
+    }
+    Ok(())
+}
 fn verify_field<const N:usize>(actual:&Value,ids:[usize;3],m:usize,n:usize,w:Point,constant:bool,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     let out=field::<N>(actual,ids,n,w,constant,b,c)?;
@@ -325,8 +335,37 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
     let tex=decoded["texcoords"].as_object().ok_or("E_EXPORT: independently decoded UV catalogue")?;
     let colors=decoded["colors"].as_object().ok_or("E_EXPORT: independently decoded color catalogue")?;
     let targets=decoded["morphTargets"].as_array().ok_or("E_EXPORT: independently decoded morph catalogue")?;
-    let expected=component.get("morphTargets").or_else(||component.get("morph_targets")).and_then(Value::as_array).map_or(0,Vec::len);
-    if targets.len()!=expected||!tex.contains_key("0"){return Err("E_EXPORT: actual interior morph or primary UV catalogue changed".into());}
+    let expected=component.get("morphTargets").or_else(||component.get("morph_targets")).and_then(Value::as_array);
+    if targets.len()!=expected.map_or(0,Vec::len)||!tex.contains_key("0"){return Err("E_EXPORT: actual interior morph or primary UV catalogue changed".into());}
+    let native_uv=component["texcoords"].as_object().or_else(||component["uvSets"].as_object());
+    let native_colors=component["colors"].as_object();
+    let expected_uv=native_uv.map_or(1,|v|v.len()+usize::from(!v.contains_key("0")));
+    let expected_colors=native_colors.map_or(usize::from(component["colors"].is_array()),|v|v.len());
+    if tex.len()!=expected_uv||colors.len()!=expected_colors||(component["tangents"].is_null()!=decoded["tangents"].is_null()){
+        return Err("E_EXPORT: actual reopened interior attribute catalogue changed".into());
+    }
+    compare_encoded::<2>(&component["uv"],tex.get("0").ok_or("E_EXPORT: primary UV disappeared")?,n,b,c)?;
+    if let Some(sets)=native_uv{for (key,values) in sets{
+        compare_encoded::<2>(values,tex.get(key).ok_or("E_EXPORT: actual retained named UV set disappeared")?,n,b,c)?;
+    }}
+    if let Some(sets)=native_colors{for (key,values) in sets{
+        compare_encoded::<4>(values,colors.get(key).ok_or("E_EXPORT: actual retained named color set disappeared")?,n,b,c)?;
+    }}else if component["colors"].is_array(){compare_encoded::<4>(&component["colors"],colors.get("0").ok_or("E_EXPORT: primary color disappeared")?,n,b,c)?;}
+    if !component["normals"].is_null(){compare_encoded::<3>(&component["normals"],&decoded["normals"],n,b,c)?;}
+    if !component["tangents"].is_null(){compare_encoded::<4>(&component["tangents"],&decoded["tangents"],n,b,c)?;}
+    if let Some(original)=expected{
+        let defaults=decoded["morphWeights"].as_array().filter(|v|v.len()==targets.len()).ok_or("E_EXPORT: actual default morph weights")?;
+        let planned=component.get("morphWeights").or_else(||component.get("morph_weights")).filter(|v|!v.is_null())
+            .map(|v|v.as_array().filter(|v|v.len()==targets.len()).ok_or("E_BINDING: original default morph weight incidence")).transpose()?;
+        for (i,(a,z)) in original.iter().zip(targets).enumerate(){
+            let weight=if let Some(values)=planned{exact_scalar(&values[i])?}else{0.};
+            if encoded(weight)?!=exact_scalar(&defaults[i])?{return Err("E_EXPORT: actual default morph weight changed".into());}
+            for field in ["positions","normals","tangents"]{
+                if a[field].is_null()!=z[field].is_null(){return Err("E_EXPORT: actual morph coefficient field changed".into());}
+                if !a[field].is_null(){compare_encoded::<3>(&a[field],&z[field],n,b,c)?;}
+            }
+        }
+    }
     let mut seen=BTreeSet::new();
     for row in history{
         b.charge(128,c)?;b.reserve(96)?;
@@ -344,8 +383,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
         if !component["tangents"].is_null(){verify_field::<4>(&decoded["tangents"],ids,m,n,w,true,b,c)?;}
         orientation([tuple(&decoded["vertices"][ids[0]])?,tuple(&decoded["vertices"][ids[1]])?,
             tuple(&decoded["vertices"][ids[2]])?],tuple(&decoded["vertices"][m])?,b,c)?;
-        uv_orientation([tuple(&tex["0"][ids[0]])?,tuple(&tex["0"][ids[1]])?,tuple(&tex["0"][ids[2]])?],
-            tuple(&tex["0"][m])?,b,c)?;
+        uv_orientation([tuple(&tex.get("0").ok_or("E_EXPORT: primary UV disappeared")?[ids[0]])?,tuple(&tex.get("0").ok_or("E_EXPORT: primary UV disappeared")?[ids[1]])?,tuple(&tex.get("0").ok_or("E_EXPORT: primary UV disappeared")?[ids[2]])?],
+            tuple(&tex.get("0").ok_or("E_EXPORT: primary UV disappeared")?[m])?,b,c)?;
         for uv in tex.values(){verify_field::<2>(uv,ids,m,n,w,false,b,c)?;}
         for color in colors.values(){verify_field::<4>(color,ids,m,n,w,false,b,c)?;}
         for target in targets{
@@ -360,4 +399,56 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
     b.reserve(512)?;
     Ok(json!({"schema":"asterion.reopened-interior-subdivision-observation/1","actualSubdivisions":history.len(),
         "decodedUvSets":tex.len(),"decodedColorSets":colors.len(),"decodedMorphTargets":targets.len(),"effectiveSkinCompared":!joints.is_empty()}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn fixture()->Value{
+        json!({"joints":[{"id":"root"},{"id":"child"}],"components":[{
+            "id":"surface","vertices":[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.],[0.,-2.,0.]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
+            "tangents":[[1.,0.,0.,1.],[1.,0.,0.,1.],[1.,0.,0.,1.],[1.,0.,0.,1.]],
+            "uv":[[0.,0.],[1.,0.],[0.,1.],[0.,-1.]],"texcoords":{"1":[[0.,0.],[2.,0.],[0.,2.],[0.,-2.]]},
+            "colors":{"0":[[0.,0.,0.,1.],[1.,0.,0.,1.],[0.,1.,0.,1.],[0.,0.,1.,1.]]},
+            "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,2.],[0.,0.,4.],[0.,0.,8.]],
+                "normals":[[0.,0.5,0.],[0.,0.5,0.],[0.,0.5,0.],[0.,0.5,0.]]}],"morphWeights":[0.5],
+            "joint_indices":[[0,1],[0,1],[0,1],[0]],"weights":[[0.75,0.25],[0.75,0.25],[0.75,0.25],[1.]],
+            "triangles":[[0,1,2],[1,0,3]],"topologyFaces":[[0,1,2],[1,0,3]],
+            "faceLabels":["selected","unselected"],"faceOwnership":["cloth","body"],"faceMaterials":[1,2],
+            "topologyVertices":[0,1,2,3],"uvVertices":[0,1,2,3],"sourceVertexWeights":[[[0,1.]],[[1,1.]],[[2,1.]],[[3,1.]]],
+            "sourceFaces":[[0],[1]],"uvCharts":[{"firstFace":0,"faceCount":2,"sourceFaces":[0,1]}]}],
+            "semanticBindings":[{"component":"surface","triangle":0,"target":"identity-mark",
+                "locator":{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.5,0.25,0.25]}},
+                {"component":"surface","triangle":1,"target":"unselected"}],"extras":{}})
+    }
+    fn scope()->Value{json!({"maximumInsertedVertices":1,"regions":[{"component":"surface","faceLabels":["selected"]}]})}
+    #[test]
+    fn actual_refinement_retains_all_supported_domains_and_material_location(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let source=fixture();let result=apply(&source,&scope(),&mut b,&c).unwrap();
+        let p=&result["asset"]["components"][0];
+        assert_eq!(p["vertices"][4],json!([0.5,0.5,0.]));
+        assert_eq!(p["morphTargets"][0]["positions"][4],json!([0.,0.,1.5]));
+        assert_eq!(p["faceOwnership"],json!(["cloth","cloth","cloth","body"]));
+        assert_eq!(p["faceMaterials"],json!([1,1,1,2]));
+        assert_eq!(p["colors"]["0"][4],json!([0.25,0.25,0.,1.]));
+        assert_eq!(p["texcoords"]["1"][4],json!([0.5,0.5]));
+        assert_eq!(result["asset"]["semanticBindings"][0]["locator"]["barycentric"],json!([0.,0.,1.]));
+        assert_eq!(result["asset"]["semanticBindings"][1]["triangle"],json!(3));
+        let mut actual=p.clone();actual["texcoords"]["0"]=p["uv"].clone();
+        let ids=vec![vec![0,1],vec![0,1],vec![0,1],vec![0],vec![0,1]];
+        let weights=vec![vec![0.75,0.25],vec![0.75,0.25],vec![0.75,0.25],vec![1.],vec![0.75,0.25]];
+        assert_eq!(observe(p,&actual,&ids,&weights,&mut b,&c).unwrap()["actualSubdivisions"],1);
+        actual["morphTargets"][0]["positions"][4][2]=json!(2.);
+        assert!(observe(p,&actual,&ids,&weights,&mut b,&c).is_err());
+    }
+    #[test]
+    fn nonuniform_palette_is_not_silently_averaged_and_original_state_is_unchanged(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<28);
+        let mut source=fixture();source["components"][0]["weights"][1]=json!([0.25,0.75]);
+        let original=source.clone();
+        assert!(apply(&source,&scope(),&mut b,&c).unwrap_err().to_string().contains("nonuniform skin"));
+        assert_eq!(source,original);
+    }
 }
