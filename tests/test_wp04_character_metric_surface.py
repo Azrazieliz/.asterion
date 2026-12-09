@@ -69,3 +69,24 @@ def test_character_solver_consumes_only_exact_enrolled_independent_originals():
     scope["originals"]["check-root"]["encodedBytes"]=2049
     with pytest.raises(OwnedFault,match="resource admission"):
         install_metric_surface(Enrollment(),profile,roots)
+
+
+def test_unknown_topology_is_discovered_and_candidate_reopens_without_a_fit():
+    assembly = Enrollment()
+    profile, scope = setup_profile()
+    scope["connectedComponents"] = None
+    scope["genusSum"] = None
+    grant={"schema":"asterion.character-retained-metric-surface/1","evidenceRoot":"measured-result",
+           "candidateDigest":"c"*64,
+           "candidate":{"namespace":"character","revision":"approved","object":"character:solid"}}
+    profile["nativeMetricSurface"]["retained"]={"body":grant}
+    roots={"fit-root","check-root","measured-result"}
+    install_metric_surface(assembly,profile,roots)
+    program=assembly.programs["character.surface.read-metric-solid"]
+    nodes=list(walk(program))
+    assert any(isinstance(x,dict) and x.get("op")=="native.query" for x in nodes)
+    assert any(isinstance(x,dict) and x.get("domain")=="K01-retained-measured-metric-surface/v1" for x in nodes)
+    assert not any(isinstance(x,dict) and x.get("op") in {"native.invoke","geometry.reconstruct-solid"} for x in nodes)
+    grant["candidate"]["revision"]="self"
+    with pytest.raises(OwnedFault,match="immutable"):
+        install_metric_surface(Enrollment(),profile,roots)

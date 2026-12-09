@@ -8,6 +8,60 @@ from .owned.production_native import native_invocation, resource_functions, scop
 from .owned.resolver_native import const, get
 
 
+RESULT_SCHEMA="asterion.character-measured-metric-surface/1"
+
+
+def metric_candidate_digest(scope,representation,diagnostics):
+    return {"op":"digest","domain":"K01-retained-measured-metric-surface/v1",
+        "value":R(scope=scope,representation=representation,diagnostics=diagnostics)}
+
+
+def install_retained_metric_surfaces(assembly, retained, prepared, authorized):
+    if retained is None:
+        return
+    if not isinstance(retained,dict) or not retained or not set(retained)<=set(prepared):
+        fail("invalid_character_metric_surface","Choose exact retained candidates only from signed registered metric scopes")
+    readers={}
+    for key,grant in retained.items():
+        if not isinstance(grant,dict) or grant.get("schema")!="asterion.character-retained-metric-surface/1":
+            fail("invalid_character_metric_surface","Retain an exact signed metric surface candidate")
+        location=grant.get("candidate")
+        root=grant.get("evidenceRoot")
+        digest=grant.get("candidateDigest")
+        required=("namespace","revision","object")
+        optional=("lease","lease_epoch","generation","selector","binding")
+        if (not isinstance(root,str) or root not in authorized
+                or not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest)
+                or not isinstance(location,dict) or any(not isinstance(location.get(k),str) or not location[k] for k in required)
+                or location["revision"]=="self" or not location["object"].startswith(location["namespace"]+":")):
+            fail("invalid_character_metric_surface","Retained metric surface requires an authorized immutable candidate and exact content digest")
+        readers[key]={"handle":{k:location[k] for k in required+optional if location.get(k) is not None},
+            "scope":prepared[key]["scope"],"evidenceRoot":root,"digest":digest}
+
+    candidate=V("candidate")
+    query={"op":"native.query","request":scoped_request(V("handle"),operation=const("get"),kind=const("objects"),
+        id=get(V("handle"),"/object"),pointer=const("/payload"))}
+    port=Program(L([
+        ("grant",At(C(readers),I("/request/scope"))),("handle",G(V("grant"),"/handle")),("query",query),
+        ("candidate",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"exact-authorized-retained-metric-candidate"),C(0)),"/value")),
+        ("representation",Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
+            Q("eq",G(candidate,"/state"),C("supported-inferred-metric-surface")),
+            Q("eq",G(candidate,"/canonicalMutation"),C(False)),
+            Q("eq",G(candidate,"/scope"),G(V("grant"),"/scope")),
+            Q("eq",G(candidate,"/candidateDigest"),G(V("grant"),"/digest")),
+            Q("eq",metric_candidate_digest(G(candidate,"/scope"),G(candidate,"/representation"),
+                G(candidate,"/diagnostics")),G(V("grant"),"/digest"))),
+            G(candidate,"/representation"),"original-retained-metric-surface-scope-and-bytes")),
+    ],R(state=C("retained-supported-metric-surface"),scope=G(V("grant"),"/scope"),
+        representation=V("representation"),receiverTrainingRequired=C(False),canonicalMutation=C(False),
+        source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
+            candidateDigest=G(V("grant"),"/digest"),evidenceRoot=G(V("grant"),"/evidenceRoot")))))
+    assembly.program("character.surface.read-metric-solid",port,
+        ordinary_contract("character","surface-read-metric-solid",["request"],
+            ["state","scope","representation","source","receiverTrainingRequired","canonicalMutation"]))
+
+
 def install_metric_surface(assembly, character, authorized):
     source=character.get("nativeMetricSurface")
     if source is None:
@@ -65,7 +119,8 @@ def install_metric_surface(assembly, character, authorized):
         edge=finite(spec.get("targetEdgeLength"))
         components=spec.get("connectedComponents")
         genus=spec.get("genusSum")
-        if not 0<cell<size or edge<=0 or type(components) is not int or not 0<components<=p["maximumFaces"] or (
+        if (not 0<cell<size or edge<=0 or components is not None and
+                (type(components) is not int or not 0<components<=p["maximumFaces"]) or
                 genus is not None and (type(genus) is not int or not 0<=genus<=p["maximumFaces"])):
             fail(fault,"Bound the metric reconstruction resolution and declared topology")
         component=spec["component"]
@@ -112,11 +167,18 @@ def install_metric_surface(assembly, character, authorized):
             Q("gt",G(V("result"),"/components/0/surface/independentOriginalFirstHitDepth/verifiedHits"),C(0)),
             Q("eq",G(V("result"),"/components/0/surface/closedVertexLinkTopology"),C(True))),
             G(V("result"),"/asset/components/0"),"require-actual-independent-metric-mesh-and-closed-topology")),
-    ],R(state=C("supported-inferred-metric-surface"),scope=V("scope"),canonicalMutation=C(False),
-        empiricalAcceptance=C("pending"),representation=R(frame=G(V("scope"),"/frame"),units=C("m"),
+        ("representation",R(frame=G(V("scope"),"/frame"),units=C("m"),
             vertices=G(V("surface"),"/vertices"),triangles=G(V("surface"),"/triangles"),normals=G(V("surface"),"/normals"),
-            reconstructionEvidence=G(V("surface"),"/reconstructionEvidence"),appearance=C(None),rig=C(None)),
-        diagnostics=G(V("result"),"/components/0")))
+            topology=R(connectedComponents=G(V("result"),"/components/0/surface/connectedComponents"),
+                boundaryLoops=G(V("result"),"/components/0/surface/boundaryLoops"),
+                genusSum=G(V("result"),"/components/0/surface/genusSum"),
+                scope=C("observed topology of the inferred closed candidate; not a canonical anatomy claim")),
+            reconstructionEvidence=G(V("surface"),"/reconstructionEvidence"),appearance=C(None),rig=C(None))),
+        ("diagnostics",G(V("result"),"/components/0")),
+    ],R(schema=C(RESULT_SCHEMA),state=C("supported-inferred-metric-surface"),scope=V("scope"),canonicalMutation=C(False),
+        empiricalAcceptance=C("pending"),representation=V("representation"),diagnostics=V("diagnostics"),
+        candidateDigest=metric_candidate_digest(V("scope"),V("representation"),V("diagnostics"))))
     assembly.program("character.surface.infer-metric-solid",Program(body,functions),
         ordinary_contract("character","surface-infer-metric-solid",["request"],
-            ["state","scope","representation","diagnostics","canonicalMutation","empiricalAcceptance"]))
+            ["schema","state","scope","representation","diagnostics","candidateDigest","canonicalMutation","empiricalAcceptance"]))
+    install_retained_metric_surfaces(assembly,source.get("retained"),prepared,authorized)

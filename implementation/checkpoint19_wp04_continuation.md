@@ -4666,3 +4666,11 @@ cannot turn correlated inputs into two votes. The primary view retains
 its family, other families select a stable enrolled representative,
 and the operative fit uses only their actual selected measurements.
 The authority catalog is checked once per solve across components.
+
+K01 metric surfaces may leave topology expectations unknown; the
+checked component count, loop count and genus of the constructed
+candidate are returned without making them canonical anatomy. When
+an exact candidate, scope and original authority are enrolled, K01
+can reopen its intrinsic mesh from the prior immutable revision
+through the digest-bound native port, without reopening original
+media, rerunning the fitter or training a receiver.

@@ -367,7 +367,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 let solution=solve::solve(&hierarchy,&grid,&evidence.samples,target,&remaining,b,c)?;
                 let extracted=extract::surface(&hierarchy,&grid,&solution,&evidence,domain,original,&role,&remaining,b,c)?;
                 let actual=&extracted["report"];
-                if count(&actual["connectedComponents"])?!=count(&row["connectedComponents"])?
+                if !row["connectedComponents"].is_null()&&count(&actual["connectedComponents"])?!=count(&row["connectedComponents"])?
                     ||!row["genusSum"].is_null()&&count(&actual["genusSum"])?!=count(&row["genusSum"])?{
                     return Err("E_UNACCEPTED: actual closed depth topology differs from its enrolled scope".into());
                 }
@@ -382,8 +382,10 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             remaining.faces=remaining.faces.checked_sub(array(&extracted["component"]["triangles"])?.len()).ok_or("E_LIMIT: retained explicit depth surface faces")?;
             let keep_registered_uv=open&&!extracted["exportEvidence"]["registeredSourceAppearance"].is_null();
             let requirements=json!({"component":component,"faceLabels":vec![role.clone();array(&extracted["component"]["triangles"])?.len()],
-                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],"connectedComponents":row["connectedComponents"],
-                "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},"genusSum":row["genusSum"],
+                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],
+                "connectedComponents":if open{row["connectedComponents"].clone()}else{extracted["report"]["connectedComponents"].clone()},
+                "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},
+                "genusSum":if open{row["genusSum"].clone()}else{extracted["report"]["genusSum"].clone()},
                 "uvMode":if keep_registered_uv{"preserve"}else{"recover"}});
             // Both measured open sheets and volumetric components can be
             // large. Transfer the original produced JSON trees, not copies
