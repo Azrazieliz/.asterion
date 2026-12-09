@@ -232,6 +232,37 @@ fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:
     }
     Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
 }
+#[derive(Default)]
+struct RunEvidence{steps:usize,energy:Value,momentum:Value}
+impl RunEvidence{
+    fn add(&mut self,actual:usize,energy_value:&Value,momentum_value:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if actual==0||[energy_value,momentum_value].iter().any(|v|!v.is_null()
+            &&v["observedSubsteps"].as_u64()!=u64::try_from(actual).ok()){
+            return Err("E_BINDING: actual liquid work and independent observations cover different substeps".into());
+        }
+        if self.steps==0{
+            self.energy=super::copy(energy_value,b,c)?;
+            self.momentum=super::copy(momentum_value,b,c)?;
+        }else{
+            energy::merge(&mut self.energy,energy_value)?;
+            if !(self.momentum.is_null()&&momentum_value.is_null()){
+                momentum::merge(&mut self.momentum,momentum_value,b,c)?;
+            }
+        }
+        self.steps=self.steps.checked_add(actual).ok_or("E_LIMIT: all actual observed liquid substeps")?;
+        Ok(())
+    }
+    fn scope(self,published:usize,total:usize)->Result<Value>{
+        if self.steps!=total||published==0||published>total{
+            return Err("E_BINDING: actual liquid work count is not the covered warm and published population".into());
+        }
+        let warm=total-published;
+        Ok(json!({"publishedVerifiedSubsteps":published,"discardedWarmVerifiedSubsteps":warm,
+            "aggregateIndependentWarmAndPublishedEvidence":(warm!=0).then(||json!({
+                "mechanicalEnergy":self.energy,"momentum":self.momentum,"verifiedSubsteps":total}))}))
+    }
+}
+
 fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let config=&input["channel"];
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
@@ -277,8 +308,8 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
         }else{original.clone()};
         let original_total=ledger(&reference_state,area,b,c)?;
         let mut initial=original;
-        let mut cycles=0usize;let mut total_steps=0usize;
-        let (mut frames,error,residual,energy,momentum)=loop{
+        let mut cycles=0usize;let mut total_steps=0usize;let mut run=RunEvidence::default();
+        let (mut frames,error,residual,energy,momentum,scope)=loop{
             let remaining=max_substeps.checked_sub(total_steps).ok_or("E_LIMIT: actual aggregate liquid warm work")?;
             let (frames,after,residual,steps,error,energy,momentum)=b.with_live_scope(|b|->Result<_>{
                 let (frames,after,residual,steps,energy,momentum)=integrate(&initial,&reference_state,&bed,clock,remaining,config,b,c)?;
@@ -293,9 +324,10 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
                 Ok((frames,after,residual,steps,error,energy,momentum))
             })?;
             total_steps=total_steps.checked_add(steps).ok_or("E_LIMIT: actual aggregate advanced liquid work")?;
+            run.add(steps,&energy,&momentum,b,c)?;
             if !periodic||(0..3).all(|i|error[i]<=tolerance[i]){
                 for frame in &frames{let retained=super::held(frame,b,c)?;b.reserve(retained)?;}
-                break (frames,error,residual,energy,momentum);
+                break (frames,error,residual,energy,momentum,run.scope(steps,total_steps)?);
             }
             if cycles==maximum_warm{
                 return Err("E_UNIDENTIFIED: actual liquid phase did not close in depth, momentum and advected material".into());
@@ -303,7 +335,9 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
             cycles+=1;drop(frames);initial=after;
         };
         (json!(initial),frames,json!({"observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
-            "warmCycles":cycles,"verifiedSubsteps":total_steps,"mechanicalEnergy":energy,"independentMomentum":momentum}))
+            "warmCycles":cycles,"verifiedSubsteps":total_steps,"mechanicalEnergy":energy,"independentMomentum":momentum,
+            "publishedVerifiedSubsteps":scope["publishedVerifiedSubsteps"],"discardedWarmVerifiedSubsteps":scope["discardedWarmVerifiedSubsteps"],
+            "aggregateIndependentWarmAndPublishedEvidence":scope["aggregateIndependentWarmAndPublishedEvidence"]}))
     };
     let n=size(&input["coordinates"])?;
     let mut mapping=Vec::new();let mut used_cells=std::collections::BTreeSet::new();
@@ -604,6 +638,32 @@ fn array(value:&Value)->Result<&[Value]>{
 #[cfg(test)]
 mod future_liquid_source_fixtures{
     use super::*;
+    #[test]
+    fn periodic_warm_trials_cannot_reset_independent_liquid_evidence_grants(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<27);
+        let signed=|total|json!({"energyVerification":{"schema":"asterion.native-shallow-liquid-energy-policy/1",
+            "maximumAdvectionEnergyIncreasePerDensityPerSubstep":0.01,"maximumCumulativeAdvectionEnergyIncreasePerDensity":total}});
+        let trial=|total,b:&mut Budget|->Value{
+            let compiled=energy::Policy::read(&signed(total),&[0.],8.,1.).unwrap().unwrap();
+            let mut ledger=compiled.ledger();let mut step=energy::Step::empty();
+            step.cell(&ledger,[[1.,0.,0.],[1.,0.1,0.],[1.,0.1,0.],[1.,0.1,0.]],0.,b,&c).unwrap();
+            ledger.submit(step).unwrap();ledger.receipt()
+        };
+        let observation=trial(0.008,&mut b);
+        let mut failed=RunEvidence::default();
+        failed.add(1,&observation,&Value::Null,&mut b,&c).unwrap();
+        assert!(failed.add(1,&observation,&Value::Null,&mut b,&c).unwrap_err().to_string().contains("cumulative"));
+        let observed=trial(0.02,&mut b);
+        let mut accepted=RunEvidence::default();
+        accepted.add(1,&observed,&Value::Null,&mut b,&c).unwrap();
+        accepted.add(1,&observed,&Value::Null,&mut b,&c).unwrap();
+        let actual=accepted.scope(1,2).unwrap();
+        assert_eq!(actual["publishedVerifiedSubsteps"],1);
+        assert_eq!(actual["discardedWarmVerifiedSubsteps"],1);
+        assert_eq!(actual["aggregateIndependentWarmAndPublishedEvidence"]["mechanicalEnergy"]["observedSubsteps"],2);
+        assert_eq!(observed["observedSubsteps"],1);
+    }
+
     #[test]
     fn same_original_driven_crest_coordinates_change_native_mesh_and_liquid_flow(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);

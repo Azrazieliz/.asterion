@@ -219,7 +219,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             Z("add",V("index"),C(1)))),
         ("joined",Require(Both(Q("eq",V("complete"),G(V("native"),"/complete")),
             T(V("complete"),Both(Q("ne",G(V("native"),"/conservation"),C(None)),Q("eq",G(V("native"),"/frontier"),C(None))),
-                Both(Q("eq",G(V("native"),"/frontier/schema"),C("asterion.native-liquid-window-frontier/1")),
+                Both(Q("eq",G(V("native"),"/frontier/schema"),C("asterion.native-liquid-window-frontier/2")),
                     Q("eq",G(V("native"),"/frontier/clock"),G(V("step"),"/time")),
                     Q("eq",G(V("native"),"/frontier/state"),G(V("frame"),"/state"))))),
             V("native"),"exact-native-liquid-flux-stage-completion-or-original-clock-frontier")),

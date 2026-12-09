@@ -112,9 +112,11 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     let (step,used)=if prior.is_null(){(0,0)}else{
         let step=size(&prior["sourceStep"])?;
         let used=size(&prior["verifiedSubsteps"])?;
-        if prior["schema"]!="asterion.native-liquid-window-frontier/1"||prior["planDigest"]!=plan||
+        if prior["schema"]!="asterion.native-liquid-window-frontier/2"||prior["planDigest"]!=plan||
             !(1..times.len()-1).contains(&step)||used<step||prior["clock"]!=times[step]||
             prior["conservation"]["verifiedSubsteps"]!=prior["verifiedSubsteps"]||
+            prior["conservation"]["publishedVerifiedSubsteps"]!=prior["verifiedSubsteps"]||
+            prior["conservation"]["discardedWarmVerifiedSubsteps"]!=0||
             prior["conservation"]["exactSourceClock"].as_array().is_none_or(|v|v.as_slice()!=&times[..=step])||
             prior["conservation"]["frames"].as_array().is_none_or(|v|v.len()!=step)||
             prior["conservation"]["frames"][step-1]["time"]!=prior["clock"]{
@@ -151,11 +153,12 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     };
     momentum::bind_receipt(&conservation["independentMomentum"],&source["channel"],axes,total,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
+    conservation["publishedVerifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);
     conservation["substepCheckpointGranularity"]=json!("atomic finite-volume interval between consecutive original source keys");
     let complete=step+2==times.len();
     let mut frontier=if complete{Value::Null}else{
-        json!({"schema":"asterion.native-liquid-window-frontier/1","planDigest":plan,"sourceStep":step+1,
+        json!({"schema":"asterion.native-liquid-window-frontier/2","planDigest":plan,"sourceStep":step+1,
             "clock":times[step+1],"verifiedSubsteps":total})
     };
     let mut result=json!({"complete":complete,"frame":null,"frontier":null,"conservation":null});

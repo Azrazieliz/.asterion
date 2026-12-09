@@ -354,7 +354,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     let mut partition_original=vec![[interval::Range::exact(0.);2];groups];
     let mut partition_updated=partition_original.clone();
     separate_totals(reference,&partitions,&mut partition_original,area,b,c)?;
-    let mut total_steps=0usize;let mut cycles=0usize;
+    let mut total_steps=0usize;let mut cycles=0usize;let mut run=RunEvidence::default();
     let horizontal=columns.checked_add(1).and_then(|v|v.checked_mul(rows)).ok_or("E_LIMIT: actual grid horizontal face count")?;
     let vertical=rows.checked_add(1).and_then(|v|v.checked_mul(columns)).ok_or("E_LIMIT: actual grid vertical face count")?;
     let mut xflux=vec![[[0.;4];2];horizontal];let mut zflux=vec![[[0.;4];2];vertical];
@@ -364,6 +364,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
         b.reserve(bytes(baffles.len(),224)?)?;Some(baffles.clone())
     }else{None};
     loop{
+        let before=total_steps;
         let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy,momentum,maximum_crest_sweep)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
@@ -523,11 +524,16 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
             Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt),
                 momentum.map_or(Value::Null,momentum::Ledger::receipt),maximum_crest_sweep))
         })?;
+        let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
+        run.add(advanced,&energy,&momentum,b,c)?;
         if !periodic||(0..4).all(|k|seam[k]<=tolerance[k]){
+            let scope=run.scope(advanced,total_steps)?;
             for frame in &frames{let size=super::super::held(frame,b,c)?;b.reserve(size)?;}
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
                 "mechanicalEnergy":energy,"independentMomentum":momentum,
+                "publishedVerifiedSubsteps":scope["publishedVerifiedSubsteps"],"discardedWarmVerifiedSubsteps":scope["discardedWarmVerifiedSubsteps"],
+                "aggregateIndependentWarmAndPublishedEvidence":scope["aggregateIndependentWarmAndPublishedEvidence"],
                 "stationaryOriginalBaffleFaces":stationary,"actualPrescribedMovingCrests":moving_crests,
                 "maximumObservedMovingCrestSweepPerSubstepMetres":(moving_crests>0).then_some(maximum_crest_sweep),
                 "prescribedCrestKinematics":(moving_crests>0).then_some("actual native world top edge and midpoint hydrostatic face; no horizontal body motion or backreaction"),"independentlyRecountedLiquidCompartments":groups,

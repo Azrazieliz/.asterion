@@ -4521,3 +4521,13 @@ The exact derived 3D semantic studies are directly reopenable from an
 authorized immutable candidate, with separate layer, form, component,
 frame and content-digest checks. Consumers can select actual retained
 native region seeds without reacquisition or receiver training.
+
+### Actual periodic liquid preparation cannot reset independent grants
+
+Warm periodic trials and the final published pass now debit one
+independent energy and momentum ledger under the same signed source.
+Publication separately reports final-pass and discarded warm step
+counts, so its per-phase receipts are not mislabeled as having
+observed all preparation. Nonperiodic native resume checks its
+versioned actual published-step frontier. The future fixture rejects
+a cumulative energy gain spread across individually admitted passes.

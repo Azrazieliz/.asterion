@@ -273,14 +273,17 @@ pub(super) fn merge(first:&mut Value,last:&Value,b:&mut Budget,c:&AtomicBool)->R
                 let v=v.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual directed liquid momentum receipt")?;
                 Ok(Range::interval(real(&v[0])?,real(&v[1])?))
             };
-            let sum=interval(&first[name][i])?.add(interval(&last[name][i])?);
-            if !sum.defined||name=="cumulativeAbsoluteResidualPerDensity"&&sum.low<0.{
-                return Err("E_BINDING: bounded cumulative independent liquid momentum receipt".into());
+            let nonnegative=name=="cumulativeAbsoluteResidualPerDensity";
+            let [old,new]=[interval(&first[name][i])?,interval(&last[name][i])?];
+            if nonnegative&&(old.low<0.||new.low<0.){
+                return Err("E_BINDING: cumulative independent liquid absolute momentum receipt cannot be negative".into());
             }
-            if name=="cumulativeAbsoluteResidualPerDensity"&&cumulative_allowance.is_some_and(|bound|sum.high>bound){
+            let sum=old.add(new);
+            if !sum.defined{return Err("E_BINDING: bounded cumulative independent liquid momentum receipt".into());}
+            if nonnegative&&cumulative_allowance.is_some_and(|bound|sum.high>bound){
                 return Err("E_EVIDENCE: resumed independent liquid momentum exceeds the cumulative absolute residual allowance".into());
             }
-            first[name][i]=json!(interval_json(sum));
+            first[name][i]=json!([if nonnegative{sum.low.max(0.)}else{sum.low},sum.high]);
         }
     }
     Ok(())
