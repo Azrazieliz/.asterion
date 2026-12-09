@@ -217,6 +217,138 @@ pub(super) fn exact_conventional_clock(value:&Value,projected:f32,b:&mut Budget,
     axis_glb::clock_is_exact(value,projected,b,c)
 }
 
+type AuthoredChannels<'a>=BTreeMap<(&'a str,&'a str),&'a Value>;
+fn authored_joint_channels<'a>(timeline:&'a Value,bindings:&[Value],b:&mut Budget,c:&AtomicBool)->Result<AuthoredChannels<'a>>{
+    let authored=row(&timeline["channels"])?;
+    b.reserve(u64::try_from(byte_extent(&[authored.len(),160])?)?)?;
+    let mut result=BTreeMap::new();
+    for channel in authored{
+        b.charge(32,c)?;
+        let id=channel["target"]["id"].as_str().filter(|id|!id.is_empty())
+            .ok_or("E_BINDING: independently authored joint identity")?;
+        let property=channel["path"].as_str().filter(|property|matches!(*property,"rotation"|"translation"|"scale"))
+            .ok_or("E_BINDING: independently authored joint property")?;
+        if channel["target"]["kind"]!="joint"||result.insert((id,property),channel).is_some(){
+            return Err("E_CONFLICT: a retained joint property needs one independent authored channel".into());
+        }
+    }
+    for binding in bindings{
+        b.charge(32,c)?;
+        if binding["kind"]!="joint"{continue;}
+        let id=binding["id"].as_str().ok_or("E_BINDING: mechanically driven joint identity")?;
+        let property=match binding["path"].as_str(){
+            Some("rotation"|"rotation-axis-lift"|"rotation-log"|"rotation-log-factor")=>"rotation",
+            Some("translation")=>"translation",
+            Some("scale")=>"scale",
+            _=>return Err("E_BINDING: mechanically driven joint property".into()),
+        };
+        if result.contains_key(&(id,property)){
+            return Err("E_CONFLICT: independently authored and mechanical tracks both drive the same joint property".into());
+        }
+    }
+    Ok(result)
+}
+
+fn authored_key_vector(samples:&Value,slot:usize,cubic:bool,width:usize)->Result<[f32;4]>{
+    let raw=if cubic{row(samples)?.get(slot).filter(|_|samples.as_array().is_some_and(|r|r.len()==3))
+        .ok_or("E_SHAPE: independent authored cubic in/value/out vectors")?}else{samples};
+    let row=row(raw)?;
+    if row.len()!=width{return Err("E_SHAPE: independently authored conventional vector extent".into());}
+    let mut value=[0.;4];
+    for i in 0..width{
+        value[i]=number(&row[i])? as f32;
+        if !value[i].is_finite(){return Err("E_RANGE: independently authored binary32 scene value".into());}
+    }
+    Ok(value)
+}
+
+fn verify_authored_joint<'a>(source:&Value,timeline:&Value,received:gltf::animation::Channel<'a>,binary:&[u8],property:&str,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use gltf::animation::{Interpolation,util::ReadOutputs};
+    let interpolation=match source["interpolation"].as_str(){
+        Some("STEP")=>Interpolation::Step,Some("LINEAR")=>Interpolation::Linear,Some("CUBICSPLINE")=>Interpolation::CubicSpline,
+        _=>return Err("E_EXPORT: exact independently authored interpolation".into()),
+    };
+    if received.sampler().interpolation()!=interpolation{return Err("E_EXPORT: independently authored interpolation changed".into());}
+    let own_time=source.get("times");
+    if own_time.is_some()&&(source["clock"]["timeUnit"]!="s"||source["clock"]["encoding"]!="rational"){
+        return Err("E_CLOCK: independently authored channel time override needs explicit rational seconds".into());
+    }
+    let keys=row(own_time.unwrap_or(&timeline["times"]))?;
+    let samples=row(&source["samples"])?;
+    let reader=received.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+    let mut times=reader.read_inputs().ok_or("E_EXPORT: independently authored decoded clock accessor")?;
+    if keys.is_empty()||samples.len()!=keys.len(){
+        return Err("E_EXPORT: independently authored clock/sample extent changed".into());
+    }
+    let last=keys.last().ok_or("E_CLOCK: actual authored terminal key")?;
+    let terminal=&timeline["duration"];
+    let rational=|value:&Value|->Result<(u64,u64)>{
+        let n=value["numerator"].as_u64().ok_or("E_CLOCK: unsigned authored channel clock")?;
+        let d=value["denominator"].as_u64().filter(|d|*d>0).ok_or("E_CLOCK: positive authored channel denominator")?;
+        Ok((n,d))
+    };
+    let (a,z)=(rational(last)?,rational(terminal)?);
+    if u128::from(a.0)*u128::from(z.1)>u128::from(z.0)*u128::from(a.1){
+        return Err("E_CLOCK: independently authored channel exceeds global end".into());
+    }
+    let cubic=interpolation==Interpolation::CubicSpline;
+    let width=if property=="rotation"{4}else{3};
+    let slots=if cubic{3}else{1};
+    // The native scene retains f32 sample vectors even for authored
+    // f64 request literals. The exact reopened bytes must match those
+    // operative values and use their exact, not projected, time keys.
+    let mut verify=|values:&mut dyn Iterator<Item=[f32;4]>|->Result<()>{
+        let mut previous:Option<(f32,[f32;4],[f32;4])>=None;
+        for (index,(key,sample)) in keys.iter().zip(samples).enumerate(){
+            b.charge(128,c)?;
+            let t=times.next().ok_or("E_EXPORT: authored channel clock was truncated")?;
+            if !exact_clock_key(key,t,b,c)?||previous.is_some_and(|p|p.0>=t){
+                return Err("E_EXPORT: independently authored channel clock not exactly retained".into());
+            }
+            let mut found=[[0.;4];3];
+            for slot in 0..slots{
+                let value=values.next().ok_or("E_EXPORT: independently authored channel accessor truncated")?;
+                let expected=authored_key_vector(sample,slot,cubic,width)?;
+                if value.iter().zip(expected).any(|(x,z)|x.to_bits()!=z.to_bits()){
+                    return Err("E_EXPORT: independently authored channel sample or tangent changed".into());
+                }
+                found[slot]=value;
+            }
+            let value=found[usize::from(cubic)];
+            if property=="scale"&&value[..3].iter().any(|x|*x<=0.){
+                return Err("E_EXPORT: independently authored scale key must stay positive".into());
+            }
+            if cubic&&index>0&&matches!(property,"scale"|"rotation"){
+                let (start,a,out)=previous.ok_or("E_INVARIANT: previous authored cubic knot")?;
+                let width=Range::exact(f64::from(t)).sub(Range::exact(f64::from(start)));
+                let controls=bounded_quaternion_controls(a.map(f64::from),value.map(f64::from),out.map(f64::from),found[0].map(f64::from),width);
+                if property=="rotation"&&normalization_floor(&controls,b,c)?.is_none(){
+                    return Err("E_EXPORT: independently authored quaternion cannot be proved away from its pole".into());
+                }
+                if property=="scale"{
+                    for axis in 0..3{
+                        if !positive_scale_curve(controls.map(|p|p[axis]),b,c)?{
+                            return Err("E_EXPORT: independently authored scale cannot be proved positive between keys".into());
+                        }
+                    }
+                }
+            }
+            previous=Some((t,value,found[2]));
+        }
+        if times.next().is_some()||values.next().is_some(){
+            return Err("E_EXPORT: independently authored decoded channel has extra keys or values".into());
+        }
+        Ok(())
+    };
+    match (property,reader.read_outputs()){
+        ("translation",Some(ReadOutputs::Translations(values)))=>verify(&mut values.map(|[x,y,z]|[x,y,z,0.])),
+        ("scale",Some(ReadOutputs::Scales(values)))=>verify(&mut values.map(|[x,y,z]|[x,y,z,0.])),
+        ("rotation",Some(ReadOutputs::Rotations(values)))=>verify(&mut values.into_f32()),
+        _=>Err("E_EXPORT: independently authored decoded channel has wrong accessor type".into()),
+    }
+}
+
 pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let timeline=&mesh["timeline"];
     let track=&timeline["coordinatePath"];
@@ -227,8 +359,8 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     let cubic=match track["interpolation"].as_str(){
         Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err(unsupported("unrecognized interpolation")),
     };
-    if !row(&timeline["channels"])?.is_empty()||!row(&timeline["cloth"])?.is_empty(){
-        return Err(unsupported("mixed conventional and coordinate channels need a unified authority check"));
+    if !row(&timeline["cloth"])?.is_empty(){
+        return Err(unsupported("mixed independently sampled and mechanical cloth needs a shared surface authority check"));
     }
     let source_times=row(&timeline["times"])?;
     if source_times.len()<2||source_times.last()!=Some(&timeline["duration"]){
@@ -240,6 +372,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     if states.len()!=source_times.len()||segments.len()!=states.len()-1||bindings.is_empty(){
         return Err("E_SHAPE: mechanical GLB states, clock, and coordinate bindings".into());
     }
+    let authored=authored_joint_channels(timeline,bindings,b,c)?;
     admit_one_sided_export(states,bindings,cubic,b,c)?;
     b.reserve(u64::try_from(byte_extent(&[source_times.len(),32])?)?)?;
     b.charge(u64::try_from(byte_extent(&[source_times.len(),128])?)?,c)?;
@@ -469,6 +602,17 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         if split_count>0{entry["outgoingVelocities"]=json!(right);}
         cloth.push(entry);
     }
+    // Preserve complete original channel records, including exact clock
+    // overrides; reserve each copy before cloning it into the result.
+    let authored_map_bytes=u64::try_from(byte_extent(&[authored.len(),160])?)?;
+    b.reserve(u64::try_from(byte_extent(&[authored.len(),2*std::mem::size_of::<Value>()])?)?)?;
+    channels.try_reserve_exact(authored.len())?;
+    for source in authored.into_values(){
+        let held=crate::native_program::value_bytes(source,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(held)?;b.charge(held.div_ceil(16),c)?;
+        channels.push(source.clone());
+    }
+    b.release(authored_map_bytes);
     Ok(Some(json!({"channels":channels,"cloth":cloth})))
 }
 
@@ -618,6 +762,45 @@ mod tests{
         assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_ok());
         mesh["timeline"]["coordinatePath"]["states"][1]["outgoingVelocity"][0]=json!(-1.);
         assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn independent_exact_step_track_coexists_with_a_mechanical_curve_without_joint_authority_overlap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<27);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mid=json!({"numerator":1,"denominator":2});
+        let mut model=json!({"joints":[{"id":"wrist","translation":[0.,0.,0.],"scale":[1.,1.,1.]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "componentCoordinates":"bind-world","materials":[],
+            "components":[{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],
+            "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+            "timeline":{"channels":[{"target":{"id":"wrist","kind":"joint"},"path":"scale","interpolation":"STEP",
+                "times":[a,mid,z],"clock":{"timeUnit":"s","encoding":"rational"},
+                "samples":[[1.,1.,1.],[1.5,1.,1.],[2.,1.,1.]]}],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                "states":[{"coordinates":[0.],"velocity":[0.25]},{"coordinates":[0.5],"velocity":[-0.5]}],
+                "bindings":[{"kind":"joint","id":"wrist","path":"translation","axis":0,"frame":"local","unit":"m"}],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]}}});
+        let (bytes,proof)=super::super::glb(&model,&mut b,&c).unwrap();
+        assert_eq!(proof["independentlyReopenedAuthoredJointChannels"],1);
+        let doc=gltf::Gltf::from_slice(&bytes).unwrap();
+        let anim=doc.animations().next().unwrap();
+        assert_eq!(anim.channels().count(),2);
+        for ch in anim.channels(){
+            use gltf::animation::{Interpolation,Property};
+            match ch.target().property(){
+                Property::Translation=>assert_eq!(ch.sampler().interpolation(),Interpolation::CubicSpline),
+                Property::Scale=>assert_eq!(ch.sampler().interpolation(),Interpolation::Step),
+                _=>panic!("unexpected mixed joint property"),
+            }
+        }
+        model["timeline"]["channels"][0]["samples"][1][0]=json!(1.7);
+        assert!(verify_binary(&model,&bytes,&mut b,&c).is_err());
+        model["timeline"]["channels"][0]["times"][1]=json!({"numerator":1,"denominator":3});
+        assert!(super::super::glb(&model,&mut b,&c).is_err());
+        model["timeline"]["channels"][0]["path"]=json!("translation");
+        let err=lower(&model,&mut b,&c).unwrap_err().to_string();
+        assert!(err.contains("both drive the same joint property"));
     }
 
     #[test]
@@ -1431,6 +1614,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let bindings=row(&track["bindings"])?;let states=row(&track["states"])?;
         let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
         let cubic=track["interpolation"]=="cubic-hermite";
+        let mut authored=authored_joint_channels(timeline,bindings,b,c)?;let authored_count=authored.len();
         admit_one_sided_export(states,bindings,cubic,b,c)?;
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
@@ -1453,6 +1637,10 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             let mut matching=joints.iter().filter(|joint|joint["id"]==id);
             let joint=matching.next().ok_or("E_EXPORT: decoded channel does not target a retained joint")?;
             if matching.next().is_some(){return Err("E_EXPORT: decoded joint identity is ambiguous".into());}
+            if let Some(authored)=authored.remove(&(id,property)){
+                verify_authored_joint(authored,timeline,channel,binary,property,b,c)?;
+                continue;
+            }
             if property=="rotation"{
                 let mut sources=bindings.iter().enumerate().filter(|(_,row)|row["kind"]=="joint"&&row["id"]==id&&row["path"]=="rotation-axis-lift");
                 if let Some((coordinate,binding))=sources.next(){
@@ -1608,7 +1796,9 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                 }
             }
         }
-        if used.len()!=bindings.len(){return Err("E_EXPORT: decoded animation dropped retained mechanical coordinates".into());}
+        if used.len()!=bindings.len()||!authored.is_empty(){
+            return Err("E_EXPORT: decoded animation dropped a retained mechanical coordinate or independent authored joint channel".into());
+        }
         let complete_bound_coverage=!normal_bounds.is_empty()&&normal_bounds.iter()
             .all(|proof|proof["bothGeometryProofsCoveredAllVertexSegments"]==true);
         b.reserve(512)?;
@@ -1617,6 +1807,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             "bothGeometryProofsCoveredAllWorldMorphVertexSegments":complete_bound_coverage,
             "componentBounds":normal_bounds,"independentLiftedAxisRotationBounds":axis_observations,
             "independentLocalRotationChartBounds":log_observations,
+            "independentlyReopenedAuthoredJointChannels":authored_count,
             "independentRawQuaternionBounds":(quaternion_intervals>0).then(||json!({
                 "coveredIntervals":quaternion_intervals,"minimumNormalizationNorm":quaternion_floor,
                 "maximumNormalizedDifference":quaternion_error,"method":"outward Bernstein supporting planes over both curves"})),

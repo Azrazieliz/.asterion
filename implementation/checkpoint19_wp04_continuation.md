@@ -4882,3 +4882,14 @@ controls no longer reject a strictly positive representable trajectory,
 and a retained zero crossing cannot pass as a usable scale. The fixture
 authors the positive analytic `1 - 3.6*t*(1-t)` profile and contrasts a
 same-key collapsing profile. Full material/render parity remains open.
+
+Animated GLB can now retain separately authored joint channels on
+properties not owned by signed mechanical coordinates. The same
+timelines may carry different original rational keys where each
+conventional key projects exactly. The independent reader checks
+target coverage, clock bits, interpolation, consumed samples and
+cubic tangents, and proves admitted positive-scale/rotation validity.
+Conflicting joint/property authorities, lossy direct clock overrides,
+and mixed independently sampled cloth remain fail-closed. The fixture
+authored a real cubic mechanical translation with independent exact
+STEP scale; it was not executed.
