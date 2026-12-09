@@ -42,7 +42,8 @@ def temporal_reference(truth):
     ref=(truth or {}).get("wp04OriginalTemporalAcceptance")
     if ref is None:
         return None
-    if (not isinstance(ref,dict) or set(ref)!={"schema","id","capture","features"} or ref["schema"]!=SCHEMA
+    required={"schema","id","capture","features"}
+    if (not isinstance(ref,dict) or set(ref) not in (required,required|{"reappearingPaint"}) or ref["schema"]!=SCHEMA
             or not _label(ref["id"]) or ref["id"]=="none"):
         _fail("a distinct typed protected motion capture and bounded observed regions are required")
     capture=ref["capture"]
@@ -81,6 +82,28 @@ def temporal_reference(truth):
         roles[row["role"]]=row["nativeRole"]
     if set(roles)!={"hair","ribbon"} or len(set(roles.values()))!=2:
         _fail("both simultaneously active Motion clips need independent original pigment markers")
+    if "reappearingPaint" in ref:
+        paint=ref["reappearingPaint"]
+        if not isinstance(paint,list) or not 1<=len(paint)<=64:
+            _fail("independent original reappearance must nominate a bounded nonempty set of actual sampled pixels")
+        seen_ids=set();last=None
+        for probe in paint:
+            if (not isinstance(probe,dict) or set(probe)!={"id","region","originalOccluder","hiddenFrame","frame","pixelIndex",
+                    "originalPixel","minimumOriginalColorChange","maximumVisibleRgbaError"}
+                    or any(not _label(probe[k]) or len(probe[k].encode("utf-8"))>256 for k in ("id","region","originalOccluder"))
+                    or probe["id"] in seen_ids or probe["region"]==probe["originalOccluder"]
+                    or any(type(probe[k]) is not int for k in ("hiddenFrame","frame","pixelIndex","minimumOriginalColorChange","maximumVisibleRgbaError"))
+                    or not 0<=probe["hiddenFrame"]<probe["frame"]<120 or not 0<=probe["pixelIndex"]<1600*2400
+                    or not 0<=probe["maximumVisibleRgbaError"]<=32
+                    or not probe["maximumVisibleRgbaError"]<probe["minimumOriginalColorChange"]<=255
+                    or not isinstance(probe["originalPixel"],list) or len(probe["originalPixel"])!=2
+                    or any(type(x) is not int for x in probe["originalPixel"])
+                    or not 0<=probe["originalPixel"][0]<1600 or not 0<=probe["originalPixel"][1]<2400):
+                _fail("exact independently frozen registered original and visible output pixels are required")
+            address=(probe["frame"],probe["pixelIndex"])
+            if last is not None and address<=last:
+                _fail("independent reappearance checks need distinct ordered actual addresses")
+            seen_ids.add(probe["id"]);last=address
     return ref
 
 
@@ -128,9 +151,56 @@ def projector(reference,original,budget):
     return capture
 
 
+def paint_projector(reference,original,budget):
+    """Copy only actual selected conventional RGBA bytes, not producer pigment."""
+    index={}
+    for ordinal,row in enumerate(reference.get("reappearingPaint",())):
+        if original:
+            source=row["originalPixel"][1]*1600+row["originalPixel"][0]
+            index.setdefault(row["hiddenFrame"],[]).append((f"{ordinal}/before",source))
+            index.setdefault(row["frame"],[]).append((f"{ordinal}/visible",source))
+        else:
+            index.setdefault(row["frame"],[]).append((f"{ordinal}/visible",row["pixelIndex"]))
+    def actual(frame_number,frame):
+        nominated=index.get(frame_number,())
+        if not nominated:
+            return {}
+        rgba=memoryview(frame["rgba"])
+        if (frame["width"],frame["height"])!=(1600,2400) or len(rgba)!=1600*2400*4:
+            _fail("reappearance checks need the actual full independent output raster at every nominated pixel")
+        budget.charge(work=len(nominated)*12)
+        return {key:list(rgba[4*pixel:4*pixel+4]) for key,pixel in nominated}
+    return actual
+
+
+def compare_reappearing_paint(reference,original,apng,ugoira,budget):
+    def sample(frames,i,key):
+        raw=frames[i].get("wp04ReappearingPaintRgba",{}).get(key)
+        if not isinstance(raw,list) or len(raw)!=4 or not all(map(_byte,raw)):
+            _fail("actual independently reopened reappearance pixel is missing")
+        return raw
+    result=[]
+    for ordinal,row in enumerate(reference.get("reappearingPaint",())):
+        budget.charge(work=48)
+        frame=row["frame"]
+        before=sample(original,row["hiddenFrame"],f"{ordinal}/before")
+        visible=sample(original,frame,f"{ordinal}/visible")
+        a,z=(sample(frames,frame,f"{ordinal}/visible") for frames in (apng,ugoira))
+        contrast=max(abs(i-j) for i,j in zip(before[:3],visible[:3],strict=True))
+        actual_error=max(abs(i-j) for i,j in zip(a,visible,strict=True))
+        if (before[3]!=255 or visible[3]!=255 or a[3]!=255 or z[3]!=255
+                or contrast<row["minimumOriginalColorChange"] or a!=z or actual_error>row["maximumVisibleRgbaError"]):
+            _fail("both independently decoded exports must reproduce the actually visible original pigment, not the occluder")
+        result.append({"id":row["id"],"frame":frame,"pixelIndex":row["pixelIndex"],"independentOriginalVisibleRgba":visible,
+            "independentActualPlaybackRgba":a,"observedMaximumRgbaError":actual_error,
+            "unseenMaterialRecovered":False,"canonicalAuthorityCreated":False})
+    return result
+
+
 def observe_temporal_reference(reference,apng,ugoira,budget):
     capture=reference["capture"]
     inspect=projector(reference,True,budget)
+    paint=paint_projector(reference,True,budget)
     with reserved(budget,capture["maximumBytes"]*3+65536):
         try:
             raw=b64decode(capture["base64"],validate=True)
@@ -140,7 +210,8 @@ def observe_temporal_reference(reference,apng,ugoira,budget):
         if not 1<=len(raw)<=capture["maximumBytes"] or sha256(raw).hexdigest()!=capture["sha256"]:
             _fail("actual independent original capture bytes differ from their protected pin")
         def retained(i,frame):
-            return {**{k:v for k,v in frame.items() if k!="rgba"},"wp04TemporalMarks":inspect(i,frame)}
+            return {**{k:v for k,v in frame.items() if k!="rgba"},"wp04TemporalMarks":inspect(i,frame),
+                "wp04ReappearingPaintRgba":paint(i,frame)}
         with decode_video(raw,budget,maximum_frames=120,maximum_pixels=120*1600*2400,projector=retained) as original:
             if len(original)!=120 or any(rational(f["timestamp"])!=Fraction(i,20) or rational(f["duration"])!=Fraction(1,20)
                                         for i,f in enumerate(original)):
@@ -167,4 +238,6 @@ def observe_temporal_reference(reference,apng,ugoira,budget):
                 evidence.append({"role":row["role"],"fromFrame":row["fromFrame"],"toFrame":row["toFrame"],
                     "originalDisplacement":[[v.numerator,v.denominator] for v in expected],
                     "bothPlaybackDisplacements":[[v.numerator,v.denominator] for v in a]})
-    return {"witnessId":reference["id"],"captureSha256":capture["sha256"],"independentTransitions":evidence}
+            reappearance=compare_reappearing_paint(reference,original,apng,ugoira,budget)
+    return {"witnessId":reference["id"],"captureSha256":capture["sha256"],"independentTransitions":evidence,
+        "independentlyObservedReappearingPaint":reappearance}

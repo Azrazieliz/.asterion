@@ -238,6 +238,13 @@ def compile_d24_qualification(*,native,stages,exports,readers,truth,equation_tol
             _assert(path+"/independentOriginalTemporalMotion/witnessId","equal",truth="/temporalWitnessId"),
             _assert(path+"/independentOriginalTemporalMotion/actualTransitionCount","equal",truth="/temporalTransitionCount"),
             _assert(path+"/independentOriginalTemporalMotion/verifiedCrossWindowTransitionCount","greater-or-equal",literal=1)])
+        if temporal.get("reappearingPaint"):
+            admission["independentPaintReappearanceCount"]=len(temporal["reappearingPaint"])
+            checks["new_disocclusion"].extend([
+                _assert(path+"/independentOriginalTemporalMotion/captureSha256","equal",truth="/temporalCaptureSha256"),
+                _assert(path+"/independentOriginalTemporalMotion/actualIndependentPaintProbeCount","equal",
+                    truth="/independentPaintReappearanceCount"),
+                _assert(path+"/independentOriginalTemporalMotion/unobservedAppearanceWasNotPromoted","equal",literal=True)])
     instruments=[]
     for name in OBSERVABLES:
         descriptor={"operation":"evaluation.measure/"+METRICS[name],"export_policy":deepcopy(owner_policy),
@@ -327,6 +334,26 @@ def _observe_original_temporal_task(construction,terminal,source_lease,reference
             or rational(actual["frameDelay"])!=rational([1,20])
             or original_counts.get("observedTransitions")!=observed.get("observedTransitions")):
         _fail("the native task's actual original lease, source pixels, complete clock or result pin differ")
+    paint=reference.get("reappearingPaint",())
+    if paint:
+        release=observed.get("reappearingPaint") or {}
+        captured=actual.get("reappearingPaint")
+        verified=release.get("actualVerifiedReappearances")
+        expected_capture=[{k:item[k] for k in ("id","hiddenFrame","frame","originalPixel")} for item in paint]
+        expected_exposed=[{k:item[k] for k in ("id","frame","pixelIndex","region","originalOccluder")} for item in paint]
+        # Match only authoritatively retained scope and geometric reveal
+        # identities. Neither native pigment values nor producer residuals
+        # enter the separately decoded playback comparison.
+        if (release.get("independentOriginalSha256")!=capture["sha256"]
+                or release.get("unseenMaterialRecovered") is not False or release.get("canonicalAuthorityCreated") is not False
+                or not isinstance(captured,list) or not isinstance(verified,list)
+                or len(captured)!=len(expected_capture) or len(verified)!=len(expected_exposed)
+                or any(not _scope_subset(actual_row,wanted) or actual_row.get("unseenMaterialRecovered") is not False
+                    for actual_row,wanted in zip(captured,expected_capture,strict=True))
+                or any(not _scope_subset(actual_row,wanted) or actual_row.get("unseenMaterialRecovered") is not False
+                    or actual_row.get("canonicalAuthorityCreated") is not False
+                    for actual_row,wanted in zip(verified,expected_exposed,strict=True))):
+            _fail("actual original and inferred-material geometry must match the independently frozen ordinary reappearance scope")
     windows=construction["nativeWindows"]
     if not isinstance(windows,list) or not 2<=len(windows)<=120 or len(windows)!=observed.get("observedWindows"):
         _fail("an original temporal fixture needs actual separately sealed native windows")
@@ -507,9 +534,12 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
         if not shared_crossings:
             _fail("both independent conventional exports must prove the same cross-window original Motion transitions")
         independent=observe_temporal_reference(temporal,_frames(records,"apng"),_frames(records,"ugoira"),budget)
+        paint=independent["independentlyObservedReappearingPaint"]
         temporal_value={"independentOriginalTemporalMotion":{
             **independent,"actualTransitionCount":len(independent["independentTransitions"]),
-            "verifiedCrossWindowTransitionCount":len(shared_crossings)}}
+            "verifiedCrossWindowTransitionCount":len(shared_crossings),"actualIndependentPaintProbeCount":len(paint),
+            "unobservedAppearanceWasNotPromoted":all(row["unseenMaterialRecovered"] is False
+                and row["canonicalAuthorityCreated"] is False for row in paint)}}
     return {"actualD24SignedNative":{**temporal_value,"actualNativeScope":scope,"actualOriginalRaws":originals,"actualAcceptedPlateSha256":accepted["sha256"],
                 "actualK01K03K04Operands":len((character,inputs,styled)),"distinctDecodedOriginalCompositions":len(hashes)-2,
                 "actualMotionOperations":[sources[role]["operation"] for role in ("hair","ribbon")],

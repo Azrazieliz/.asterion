@@ -2,7 +2,7 @@
 import unittest
 
 from asterion.owned.contracts import Budget, OwnedFault
-from asterion.owned.wp04_d24_temporal_witness import projector
+from asterion.owned.wp04_d24_temporal_witness import compare_reappearing_paint, paint_projector, projector
 
 
 class D24MotionMarkerTest(unittest.TestCase):
@@ -35,3 +35,28 @@ class D24MotionMarkerTest(unittest.TestCase):
         self.stamp(1,5);self.stamp(2,5)
         with self.assertRaisesRegex(OwnedFault,"cropped"):
             self.measure(3,self.actual)
+
+    def test_actual_original_and_both_exports_must_agree_on_visible_ink_not_occluder(self):
+        paint={"reappearingPaint":[{"id":"uncovered-ink","hiddenFrame":0,"frame":1,"originalPixel":[0,0],
+            "pixelIndex":2,"minimumOriginalColorChange":25,"maximumVisibleRgbaError":1}]}
+        source_projection=paint_projector(paint,True,self.budget)
+        output_projection=paint_projector(paint,False,self.budget)
+        hidden=[255,0,0,255]
+        visible=[0,255,0,255]
+        self.raw[:4]=bytes(hidden)
+        original=[{"wp04ReappearingPaintRgba":source_projection(0,self.actual)}]
+        self.raw[:4]=bytes(visible)
+        original.append({"wp04ReappearingPaintRgba":source_projection(1,self.actual)})
+        self.raw[8:12]=bytes(visible)
+        apng=[{},{"wp04ReappearingPaintRgba":output_projection(1,self.actual)}]
+        ugoira=[{},{"wp04ReappearingPaintRgba":output_projection(1,self.actual)}]
+        evidence=compare_reappearing_paint(paint,original,apng,ugoira,self.budget)
+        assert evidence[0]["independentOriginalVisibleRgba"]==visible
+        assert evidence[0]["independentActualPlaybackRgba"]==visible
+        assert evidence[0]["unseenMaterialRecovered"] is False
+        self.raw[8:12]=bytes(hidden)
+        wrong=[{},{"wp04ReappearingPaintRgba":output_projection(1,self.actual)}]
+        with self.assertRaisesRegex(OwnedFault,"not the occluder"):
+            compare_reappearing_paint(paint,original,apng,wrong,self.budget)
+        with self.assertRaisesRegex(OwnedFault,"not the occluder"):
+            compare_reappearing_paint(paint,original,wrong,wrong,self.budget)
