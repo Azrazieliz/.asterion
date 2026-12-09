@@ -3734,6 +3734,8 @@ class KnowledgeProvider:
             if rule_name in specification["rules"] and specification["rules"][rule_name] != rule:
                 fail("native_reconciliation_collision", "The acquired reconciliation graph already assigns a different native shape rule")
             specification["rules"][rule_name] = rule
+        from .knowledge_character_marking import install_attachment_charts
+        install_attachment_charts(assembly, character, representations, feature_ids, vocal_evidence)
         from .knowledge_character_studies import install_studies
         install_studies(assembly, character, representations, feature_ids, vocal_evidence)
         from .knowledge_character_plate_fit import install_plate_fit

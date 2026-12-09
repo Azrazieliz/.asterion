@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current retained-element cooperation batch:
-`69a05cc78713353beeb61d97c1d062e1adb5aa39`.
+WP04 remains source-open. Latest verified remote checkpoint before the current native marking-chart batch:
+`380c0c2463ccd9a11e718d6738b4ffaaa9ee5923`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5485,3 +5485,17 @@ coverage and verifies exact unchanged art; the K01 read operation can
 also observe the current revision before any edit. Mirror, incomplete,
 unapproved and translucent occlusion do not pass. This does not claim
 general unmeasured/layered occlusion or completed D08 empirical acceptance.
+
+
+D08 mesh marking corrections can now rebind an actual native
+triangular attachment from its signed same-side edge chart.
+The authored feature's occupied native point is computed on the real
+unchanged original mesh; the canonical correspondence and stable
+existing Relation locate that point together. The verifier checks the
+oriented source face, unchanged native representation, preserved
+relation authority, and forward interpolation from the independently
+reopened candidate weights. The operation participates in the same
+owned revision as the clinical drawing refit and occluded clothed
+metadata. Replacement topology, mirrored orientation, or a plausible
+but incorrect .32 anchor cannot pass. This does not claim an arbitrary
+material bake or empirical acceptance.

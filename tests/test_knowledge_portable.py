@@ -430,6 +430,57 @@ class PortableKnowledgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"(?i)behind-independent-garment"):
             edit(current,translucent)
 
+    def test_d08_native_marking_chart_keeps_mesh_and_stable_relation_while_moving_real_anchor(self):
+        from asterion.knowledge_character_marking import (
+            compile_attachment_reconstruction,compile_attachment_verification,prepare_attachment,
+        )
+
+        def feature(u,side="left"):
+            return {"extent":u,"sigma":0.03,"side":side,"orientation":"outward","frame":"shoulder-chart","units":"unit"}
+        mesh={"frame":"world","units":"m","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"faces":[[0,1,2]]}
+        edge={"feature":"mark","scope":"observed-original-shoulder","representation":"native-body","frame":"world",
+            "evidence":["signed-measured-shoulder"],"locator":{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.75,0.25,0.]}}
+        old={"features":{"mark":feature(0.20)},"correspondences":[edge]}
+        model={"feature":"mark","scope":edge["scope"],"representation":"native-body","frame":"world","evidence":edge["evidence"],
+            "triangle":0,"orderedEdgeCorners":[0,1],"endpointChartCoordinates":[.1,.5],"positiveSideNormal":[0,0,1],
+            "minimumOrientedArea":0.5,"maximumChartResidual":1e-10,
+            "source":{"coordinatePath":"/features/mark/extent","uncertaintyPath":"/features/mark/sigma",
+                "sidePath":"/features/mark/side","orientationPath":"/features/mark/orientation","framePath":"/features/mark/frame",
+                "unitsPath":"/features/mark/units","side":"left","orientation":"outward","frame":"shoulder-chart","units":"unit"}}
+        prepared=prepare_attachment(model,mesh,old,{},set(edge["evidence"]))
+        prepared["relation"]="real-stable-mark"
+        specification={"schema":"asterion.character-native-marking-charts/1","models":{"mark-chart":prepared}}
+        old["nativeAttachmentCharts"]=specification
+        current={**old,"features":{"mark":feature(0.32)}}
+        source={"id":"native-body","kind":"Object","type":"character:native-mesh","authority":self.namespace,"payload":mesh}
+        relation={"id":"real-stable-mark","kind":"Relation","type":"character:semantic-correspondence","authority":self.namespace,
+            "payload":{"locator":edge["locator"],"ports":{"feature":"mark","representation":"native-body"}}}
+        def edit(candidate):
+            return self.invoke(compile_attachment_reconstruction(self.namespace,specification),
+                {"before":old,"candidate":candidate,"records":[source,relation],"affected":["/features/mark/extent"],"allocated":[],"seed":5},
+                ["knowledge","records","chunks","witnesses","uncertainty"])
+        edited=edit(current)
+        new_relation=edited["records"]["relations"]["real-stable-mark"]
+        self.assertEqual(edited["records"]["objects"],{})
+        self.assertEqual(new_relation["id"],relation["id"])
+        self.assertAlmostEqual(new_relation["payload"]["locator"]["barycentric"][1],0.55)
+        self.assertAlmostEqual(edited["witnesses"][0]["location"][0],0.55)
+        self.assertEqual(edited["knowledge"]["correspondences"][0]["locator"],new_relation["payload"]["locator"])
+        before={"objects":[source],"relations":[relation]}
+        def verify(new_source,new_relation,knowledge):
+            return self.invoke(compile_attachment_verification(self.namespace,specification),
+                {"before":before,"candidate":{"objects":[new_source],"relations":[new_relation]},"knowledge":knowledge,
+                    "affected":["/features/mark/extent"],"witnesses":edited["witnesses"]},
+                ["complete","valid","checks","scope","empiricalIdentityAccepted"])
+        self.assertTrue(verify(source,new_relation,edited["knowledge"])["valid"])
+        substituted=deepcopy(edited["knowledge"])
+        substituted["correspondences"][0]["locator"]["barycentric"]=[0.6,0.4,0.]
+        rerouted=deepcopy(new_relation)
+        rerouted["payload"]["locator"]=substituted["correspondences"][0]["locator"]
+        self.assertFalse(verify(source,rerouted,substituted)["valid"])
+        with self.assertRaisesRegex(Exception,"marking-side"):
+            edit({**current,"features":{"mark":feature(0.32,"right")}})
+
     def test_graph_task_rejects_caller_asserted_checkpoint_authority(self):
         graph, request = self._graph_inputs(1)
         mechanism = self.assembly.identity("mechanism/regression")
