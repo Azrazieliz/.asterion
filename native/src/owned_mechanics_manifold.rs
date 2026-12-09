@@ -69,7 +69,7 @@ fn closed_exact(v:&Value,limits:[usize;2],depth:usize,visited:&mut usize,b:&mut 
 }
 struct Affine{coefficients:Vec<f64>,offset:f64,time_rate:f64}
 impl Affine{
-    fn read(value:&Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+    fn read(value:&Value,n:usize,allow_prescribed_only:bool,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let limits=[size(&program["maximumExpressionNodes"])?,size(&program["maximumExpressionDepth"])?];
         b.reserve(bytes(n,9)?)?;
         let mut coefficients=vec![0.;n];let mut offset=0.;let mut time_rate=0.;
@@ -113,7 +113,7 @@ impl Affine{
             }
         }
         let mut parse=Parse{limits,visited:0,coefficients:&mut coefficients,offset:&mut offset,time_rate:&mut time_rate};
-        if !parse.walk(value,1.,0,b,c)?||coefficients.iter().all(|v|*v==0.){return Ok(None);}
+        if !parse.walk(value,1.,0,b,c)?||!allow_prescribed_only&&coefficients.iter().all(|v|*v==0.){return Ok(None);}
         // An unrepresentable coefficient/product is never rounded into a
         // new source constraint masquerading as exact semantics.
         Ok(Some(Self{coefficients,offset,time_rate}))
@@ -159,7 +159,7 @@ impl AffinePath{
 /// caused by separately boxing two coordinates on one exact moving plane.
 pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f64,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<impl Fn(Range)->Range>>{
-    let Some(affine)=Affine::read(value,path.previous.len(),program,b,c)?else{return Ok(None);};
+    let Some(affine)=Affine::read(value,path.previous.len(),false,program,b,c)?else{return Ok(None);};
     let form=affine.path(path,start,b,c)?;
     Ok(Some(move|u|form.range(u)))
 }
@@ -937,7 +937,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             }
             let id=source["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual manifold relation identity")?;
             if !ids.insert(id){return Err("E_SCOPE: distinct load-bearing constraint identities".into());}
-            let normal=if let Some(affine)=Affine::read(&source["expression"],n,program,b,c)?{
+            let normal=if let Some(affine)=Affine::read(&source["expression"],n,false,program,b,c)?{
                 let gap=affine.path(path,time,b,c)?;Normal::Affine(affine,gap)
             }else{
                 let Some(coordinates)=compliant_support(&source["expression"],n,program,b,c)?else{
@@ -963,7 +963,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             // columns as ordinary non-windowed physical Coulomb contacts.
             if finite_mu!=Some(0.)&&optional(source,"friction").is_some(){
                 if let Some(([first,second],coefficient,basis_error))=super::super::friction::fixed_affine_friction_frame(source,program,b,c)?{
-                    let (Some(a),Some(z))=(Affine::read(first,n,program,b,c)?,Affine::read(second,n,program,b,c)?)else{
+                    let (Some(a),Some(z))=(Affine::read(first,n,true,program,b,c)?,Affine::read(second,n,true,program,b,c)?)else{
                         return unresolved("actual-friction-displacement-is-not-provably-affine",b);
                     };
                     let curves=[a.path(path,time,b,c)?,z.path(path,time,b,c)?];
