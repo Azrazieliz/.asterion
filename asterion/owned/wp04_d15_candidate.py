@@ -34,7 +34,7 @@ class PreparedD15Candidate:
     prepared: dict
 
 
-def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,heldout_roots,
+def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,selection_roots,heldout_roots,
                           motion_options,maximum_signed_bytes,budget,phase_grants):
     if not {"product_execution","independent_evaluation","private_fixture_construction"}<=set(phase_grants):
         raise OwnedFault("execution_not_authorized","D15 native candidate construction requires its separate bounded private qualification grant")
@@ -44,10 +44,12 @@ def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,
             or type(maximum_signed_bytes) is not int or maximum_signed_bytes<=0):
         _fail("D15 requires the actual E09 reconstruction→native K06 construction and private signed staging ports")
     fit_originals=frozenset(fit_roots)
+    selection=frozenset(selection_roots)
     heldout=frozenset(heldout_roots)
-    if (len(fit_originals)!=2 or len(heldout)!=2 or not all(map(_sha,fit_originals|heldout))
-            or fit_originals&heldout or heldout.intersection(item.evidence_roots)):
-        _fail("D15 assigned fittable and independently withheld original stereo captures must remain disjoint")
+    original_union=fit_originals|selection|heldout
+    if (any(len(group)!=2 for group in (fit_originals,selection,heldout)) or len(original_union)!=6
+            or not all(map(_sha,original_union)) or heldout.intersection(item.evidence_roots)):
+        _fail("D15 assigned fit, independent period selection and untouched original stereo captures must remain disjoint")
     if item.expected_revision is not None:
         _fail("D15 qualification constructs a new independent private Motion, never overwrites an existing clip")
     if (not isinstance(motion_options,dict) or not motion_options.get("trustedKeys")
@@ -64,7 +66,7 @@ def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,
     for record in native.get("evidence",()):
         budget.charge(work=64)
         authorized.update((record.get("root"),record.get("sha256"),*((record.get("provenance") or {}).get("sources",()))))
-    if not fit_originals<=originals or not originals<=authorized or authorized&heldout:
+    if not (fit_originals|selection)<=originals or not originals<=authorized or authorized&heldout:
         _fail("D15 signed K06 candidate lacks its fit stereo evidence or references a withheld source")
     uses=fit_record.get("uses")
     if not isinstance(uses,list) or not any(isinstance(row,dict) and system in row.get("fits",())
@@ -119,19 +121,19 @@ def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,
                 "creatorNamespace":context.backend.namespace,"creatorRevision":candidate["providerRevision"],
                 "fitOperation":candidate["fitOperation"],"fitMechanism":candidate["fitMechanism"],
                 "fitEnvelopeDigest":observed_fingerprint(actual,budget),
-                "fitRoots":sorted(fit_originals),"heldoutRoots":sorted(heldout)}
+                "fitRoots":sorted(fit_originals),"selectionRoots":sorted(selection),"heldoutRoots":sorted(heldout)}
     return PreparedD15Candidate(motion,enrollment,prepared)
 
 
 def validate_d15_enrollment(enrollment):
     fields={"namespace","revision","object","manifestChunk","closureDigest","creatorNamespace","creatorRevision",
-            "fitOperation","fitMechanism","fitEnvelopeDigest","fitRoots","heldoutRoots"}
+            "fitOperation","fitMechanism","fitEnvelopeDigest","fitRoots","selectionRoots","heldoutRoots"}
     if (not isinstance(enrollment,dict) or set(enrollment)!=fields
             or not all(_sha(enrollment[k]) for k in ("revision","manifestChunk","closureDigest","creatorRevision","fitEnvelopeDigest"))
-            or not all(isinstance(enrollment[k],str) and enrollment[k] for k in fields-{"fitRoots","heldoutRoots"})
+            or not all(isinstance(enrollment[k],str) and enrollment[k] for k in fields-{"fitRoots","selectionRoots","heldoutRoots"})
             or any(not isinstance(enrollment[k],list) or len(enrollment[k])!=2
-                   or not all(map(_sha,enrollment[k])) or len(set(enrollment[k]))!=2 for k in ("fitRoots","heldoutRoots"))
-            or set(enrollment["fitRoots"])&set(enrollment["heldoutRoots"])
+                   or not all(map(_sha,enrollment[k])) or len(set(enrollment[k]))!=2 for k in ("fitRoots","selectionRoots","heldoutRoots"))
+            or len(set(enrollment["fitRoots"])|set(enrollment["selectionRoots"])|set(enrollment["heldoutRoots"]))!=6
             or enrollment["creatorNamespace"]==enrollment["namespace"]
             or not enrollment["fitOperation"].startswith("reconstruct/native/K06/")):
         _fail("D15 prepared enrollment needs the actual E09 and independent signed K06 revision pins")

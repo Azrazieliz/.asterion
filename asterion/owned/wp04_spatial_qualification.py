@@ -139,13 +139,15 @@ def _d15(truth):
     if not isinstance(motion,dict):
         _fail("D15 qualification requires actual independently captured stereo and reopened native role probes")
     fitted=_original_sha(motion.get("fitViews"))
+    selected=_original_sha(motion.get("selectionViews")) if "selectionViews" in motion else []
     heldout=_original_sha(motion.get("heldoutViews"))
-    if set(fitted)&set(heldout):
+    if len(set(fitted+selected+heldout))!=len(fitted+selected+heldout):
         _fail("D15 fit cannot see the independently withheld stereo original bytes")
     root="/actualReopenedHingeAuthority"
-    return {"fitted":fitted,"heldout":heldout,"positionTolerance":motion["maximumAngleError"],
+    return {"fitted":fitted,"selected":selected,"heldout":heldout,"positionTolerance":motion["maximumAngleError"],
             "rateTolerance":motion["maximumVelocityError"]},[(
         [_assert("/actualVerifiedFitCaptureRoots","exact-set",truth="fitted"),
+         *([_assert("/actualVerifiedSelectionCaptureRoots","exact-set",truth="selected")] if selected else []),
          _assert("/actualVerifiedHeldoutCaptureRoots","exact-set",truth="heldout"),
          _assert("/actualSampledPhases","greater-or-equal",literal=3),
          _assert(root+"/actualMaximumSampleErrorRadiansAndRate/0","less-or-equal",truth="positionTolerance"),
@@ -189,12 +191,15 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         receiving_state_pointer=source["pointer"]
         partition=truth["wp04MotionAcquisition"]
         if (sorted(row["sha256"] for row in partition["fitViews"])!=motion["fitRoots"] or
+                sorted(row["sha256"] for row in partition["selectionViews"])!=motion["selectionRoots"] or
                 sorted(row["sha256"] for row in partition["heldoutViews"])!=motion["heldoutRoots"]):
             _fail("D15 actual construction and independent replay must use the same exact original byte partitions")
         fit_steps={row.get("step") for row in partition["fitViews"]}
+        selection_steps={row.get("step") for row in partition["selectionViews"]}
         heldout_steps={row.get("step") for row in partition["heldoutViews"]}
-        if (len(fit_steps)!=2 or len(heldout_steps)!=2 or fit_steps&heldout_steps
-                or any(not isinstance(step,str) or not step.startswith("evidence:") for step in (fit_steps|heldout_steps))):
+        all_steps=fit_steps|selection_steps|heldout_steps
+        if (any(len(group)!=2 for group in (fit_steps,selection_steps,heldout_steps)) or len(all_steps)!=6
+                or any(not isinstance(step,str) or not (step=="evidence" or step.startswith("evidence:")) for step in all_steps)):
             _fail("D15 actual E09 fit replay and held-out verification require distinct original read steps")
         def origins(value):
             if isinstance(value,dict):
@@ -210,7 +215,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         # but every source edge feeding this stage is checked transitively by
         # walking all its authored requests before allowing qualification.
         involved={x for row in stages["reconstruct-motion"] for x in origins(row["request"]) if x.startswith("evidence")}
-        if involved!=fit_steps:
+        if involved!=fit_steps|selection_steps:
             _fail("D15 native E09 replay cannot see any independent withheld stereo source")
         admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"])
         groups[0][0].extend((_assert("/actualPreparedMotion/actualCandidateManifest","equal",truth="candidateManifest"),

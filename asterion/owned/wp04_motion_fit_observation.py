@@ -84,6 +84,8 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receivi
     """Original stereo fits, off-grid independent selection, and actual K06 retargeting."""
     keys={"fitViews","heldoutViews","frame","maximumBytes","maximumRayError","maximumLengthError",
           "maximumAngleError","maximumPositionError","maximumVelocityError","fitPointer","samplePointer","retargetPointer","driver","receiverPoints"}
+    if enrollment is not None:
+        keys.add("selectionViews")
     if not isinstance(reference,dict) or set(reference)!=keys:
         fail("D15 needs a separately frozen stereo and native Motion acquisition witness")
     maximum_bytes=reference["maximumBytes"]
@@ -108,25 +110,29 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receivi
     read_hashes=set()
     fit_angles={}
     heldout_angle=heldout_tip=None
-    roots=[]
-    for label,request,phases in (("fit",reference["fitViews"],tuple(Fraction(k,4) for k in range(5))),
-                                 ("heldout",reference["heldoutViews"],(Fraction(0),Fraction(1,16),Fraction(1)))):
+    roots={}
+    original_rows=[("fit",reference["fitViews"],tuple(Fraction(k,4) for k in range(5))),
+                   ("heldout",reference["heldoutViews"],(Fraction(0),Fraction(1,16),Fraction(1)))]
+    if enrollment is not None:
+        original_rows.insert(1,("selection",reference["selectionViews"],(Fraction(0),Fraction(1,8),Fraction(1,4),Fraction(1))))
+    for label,request,phases in original_rows:
         if not isinstance(request,list) or len(request)!=2:
             fail("D15 fit and held-out motion each require actual stereo originals")
         with reserved(budget,2*maximum_bytes*64+8192):
             pair=[]
             work=[]
+            roots[label]=[]
             for item in request:
                 if not isinstance(item,dict) or item.get("sha256") in read_hashes:
                     fail("D15 fitting and held-out stereo may not reuse original bytes")
                 actual,values=_capture(native,item,budget,maximum_bytes)
                 read_hashes.add(item["sha256"])
-                roots.append(item["sha256"])
+                roots[label].append(item["sha256"])
                 work.append(actual)
                 pair.append(values)
+            if any(set(work)&seen for seen in work_sets.values()):
+                fail("D15 fit, selection and untouched original stereo must not reuse actual captured works")
             work_sets[label]=set(work)
-            if label=="heldout" and work_sets["fit"]&work_sets["heldout"]:
-                fail("D15 independent stereo test reuses actual fitting work")
             for phase in phases:
                 if any(phase not in capture for capture in pair):
                     fail("D15 actual original stereo lacks an independently controlling phase")
@@ -144,7 +150,7 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receivi
                     fail("D15 independent measured stereo phase contradicts the selected physical flap law")
                 if label=="fit":
                     fit_angles[phase]=angle
-                elif phase==Fraction(1,16):
+                elif label=="heldout" and phase==Fraction(1,16):
                     rival=target+.025*math.sin(8*math.pi*float(phase))
                     if abs(angle-rival)<=angle_error:
                         fail("D15 actual off-grid stereo observation does not resolve the competing alias")
@@ -181,7 +187,8 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receivi
             or sum(math.hypot(*term) for n,term in harmonics.items() if n!=1)>angle_error):
         fail("D15 actual fit contains an unresolved or independently contradicted alias")
     admitted=fit.get("sourceScope")
-    if not isinstance(admitted,dict) or not isinstance(admitted.get("sourceRoots"),list) or not set(roots[:2])<=set(admitted["sourceRoots"]):
+    if (not isinstance(admitted,dict) or not isinstance(admitted.get("sourceRoots"),list) or not set(roots["fit"]+roots.get("selection",[]))<=set(admitted["sourceRoots"])
+            or set(roots["heldout"])&set(admitted["sourceRoots"])):
         fail("D15 native K06 fit does not cite its actual original fitting stereo roots")
 
     driver=reference["driver"]
@@ -284,7 +291,8 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receivi
             "actualSampledPhases":len(samples),"actualRetargetLateralMetres":lateral,
             "forceIdentification":"not-established-by-kinematic-evidence",
             "actualReopenedHingeAuthority":authority,"actualPreparedMotion":prepared,
-            "actualVerifiedFitCaptureRoots":sorted(roots[:2]),"actualVerifiedHeldoutCaptureRoots":sorted(roots[2:]),
+            "actualVerifiedFitCaptureRoots":sorted(roots["fit"]),"actualVerifiedHeldoutCaptureRoots":sorted(roots["heldout"]),
+            **({"actualVerifiedSelectionCaptureRoots":sorted(roots["selection"])} if "selection" in roots else {}),
             "observed_quarter_angles_radians":[fit_angles[Fraction(i,4)] for i in range(5)],
             "periodic_coefficients":[finite(law["offset"][0]),harmonics[1][1],harmonics[1][0]],
             "heldout_angle_alternatives_radians":[heldout_angle,heldout_angle+.025],

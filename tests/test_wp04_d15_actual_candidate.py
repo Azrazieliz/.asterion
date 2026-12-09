@@ -49,7 +49,7 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
                          "path":str(scratch/"not-published.asterion"),"stagingPath":str(scratch/"candidate.asterion")}
             materializer=OwnedNeutralMaterializer(library,publication,None,budget=budget)
             prepared=prepare_d15_candidate(provider,materializer,item,context,system=case["system"],
-                fit_roots=case["fitCaptureDigests"],heldout_roots=case["heldoutCaptureDigests"],
+                fit_roots=case["fitCaptureDigests"],selection_roots=case["selectionCaptureDigests"],heldout_roots=case["heldoutCaptureDigests"],
                 motion_options=case["readOnlyMotionOptions"],maximum_signed_bytes=case["maximumSignedBytes"],
                 budget=budget,phase_grants=grants)
         compiled=compile_spatial_qualification("D15",prepared_motion=prepared,**case["trial"])
