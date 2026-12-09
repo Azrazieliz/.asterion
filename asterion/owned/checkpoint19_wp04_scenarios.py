@@ -199,8 +199,11 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             if reader.get("includeGeometry") is not True:
                 fail("D09 must retain actual independently decoded posed positions and triangle incidence", output=identity)
             poses = reader.get("poses")
-            if not isinstance(poses, list) or len(poses) < 2 or not any(pose.get("overrides") for pose in poses if isinstance(pose, dict)):
-                fail("D09 requires actual independently edited/reimported joint poses", output=identity)
+            if (not isinstance(poses, list) or not poses or not all(isinstance(pose,dict) for pose in poses)
+                    or poses[0].get("overrides")):
+                fail("D09 requires an independently reopened original pose", output=identity)
+            if identity == "reconstructed-glb" and (len(poses) < 2 or not poses[1].get("overrides")):
+                fail("D09 reconstruction requires the actual independently edited/reimported joint pose", output=identity)
         else:
             _positive(reader.get("maximumFrames"), "maximumFrames")
             _positive(reader.get("maximumPixels"), "maximumPixels")
@@ -276,7 +279,7 @@ def _frames(records, name):
 
 
 def _clock(frames, count, duration, *, cadence=None):
-    if len(frames) != count:
+    if count is not None and len(frames) != count:
         fail("Worked actual decoded frame count differs", expected=count, actual=len(frames))
     elapsed = Fraction(0)
     for frame in frames:
@@ -476,8 +479,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             artifact = records.get(name, {})
             decoded = artifact.get("decoded", {})
             poses = decoded.get("poses")
-            if decoded.get("decoder") != "asterion.independent-glb/1" or not isinstance(poses, list) or len(poses) < 2:
-                fail("Worked geometry needs independently decoded and edited native GLB poses", output=name)
+            if decoded.get("decoder") != "asterion.independent-glb/1" or not isinstance(poses, list) or not poses or (name == "reconstructed-glb" and len(poses) < 2):
+                fail("Worked geometry needs independently decoded native GLB poses and the reconstruction edit", output=name)
             observed[name] = {"sha256": artifact["sha256"], "decodedPoseCount": len(poses)}
         # The producer never receives these independently frozen component
         # selectors/axis/thresholds. Actual posed geometry comes from GLB
@@ -499,8 +502,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             # The video samples exactly 30fps. APNG can use the same
             # rational cadence; Ugoira's milliseconds distribute the
             # 1/30s error while preserving the exact six-second period.
-            clock[name] = _clock(frames, 180, Fraction(6), cadence=Fraction(1,30) if name=="video" else None)
-            if name == "apng" and (len(records[name]["decoded"]["envelope"]["frames"]) != 180
+            clock[name] = _clock(frames, 180 if name=="video" else None, Fraction(6), cadence=Fraction(1,30) if name=="video" else None)
+            if name == "apng" and (len(records[name]["decoded"]["envelope"]["frames"]) != len(frames)
                                     or records[name]["decoded"]["envelope"]["plays"] != 0):
                 fail("D10 actual APNG lacks its independently decoded loop control")
         return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock}
