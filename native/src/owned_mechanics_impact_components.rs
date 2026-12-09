@@ -81,7 +81,8 @@ fn join_directed_forward_blocks(matrix:&Value,original:expression::State<'_>,clo
 pub(super) fn calibrated(contacts:&[Contact<'_>],metric:&Metric,original:expression::State<'_>,source:&Value,clock:Range,
     exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<usize>>>{
     let n=original.coordinates.len();
-    if contacts.len()<=8{
+    let maximum=super::coupled_contact_limit(program)?;
+    if contacts.len()<=8&&contacts.len()<=maximum{
         b.reserve(bytes(contacts.len(),64)?)?;
         return Ok(vec![(0..contacts.len()).collect()]);
     }
@@ -120,7 +121,7 @@ pub(super) fn calibrated(contacts:&[Contact<'_>],metric:&Metric,original:express
         for i in 0..contacts.len(){
             b.charge(32,c)?;
             let group=groups.entry(graphs.root(i,b,c)?).or_default();
-            if group.len()>=8{
+            if group.len()>=maximum{
                 return Err("E_UNIDENTIFIED: actual coupled Coulomb support exceeds its independently admitted block solver".into());
             }
             group.push(i);

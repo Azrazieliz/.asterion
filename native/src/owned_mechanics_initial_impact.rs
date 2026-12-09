@@ -59,6 +59,13 @@ fn anchor(row:&Value)->Result<[f64;3]>{
 }
 #[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
 #[path="owned_mechanics_impact_work_metric.rs"]mod work_metric;
+#[path="owned_mechanics_impact_contraction.rs"]mod impact_contraction;
+
+fn coupled_contact_limit(program:&Value)->Result<usize>{
+    let maximum=optional(&program["frictionSolve"],"maximumCoupledContacts").map(size).transpose()?.unwrap_or(8);
+    if maximum==0{return Err("E_LIMIT: positive signed simultaneous Coulomb block extent".into());}
+    Ok(maximum)
+}
 
 pub(super) const MIXED_MANIFOLD:&str="asterion.native-initial-mixed-impact-manifold/1";
 
@@ -120,10 +127,13 @@ struct Contact<'a>{id:&'a str,restitution:f64,equation:&'a Value,constraint:&'a 
     direction:Vec<(usize,f64)>,inverse_mass:f64,rate:f64,coulomb:bool}
 
 fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
-    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>)>{
+    clock:interval::Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>,Option<f64>)>{
     let maximum=size(&program["frictionSolve"]["maximumIterations"])?;
     let n=original.velocity.len();
-    if maximum==0||contacts.is_empty()||contacts.len()>8{return Err("E_SCOPE: actual bounded simultaneous Coulomb contact grant".into());}
+    if maximum==0||contacts.is_empty()||contacts.len()>coupled_contact_limit(program)?{
+        return Err("E_SCOPE: actual bounded simultaneous Coulomb contact grant".into());
+    }
+    let contraction=if contacts.len()>8{Some(impact_contraction::certify(contacts,metric,original,clock,program,b,c)?)}else{None};
     b.reserve(bytes(n,64)?.checked_add(bytes(contacts.len(),1024)?)
         .and_then(|v|v.checked_add(bytes(n.checked_mul(contacts.len())?,8).ok()?))
         .ok_or("E_LIMIT: actual moving tangent manifold worksets")?)?;
@@ -168,7 +178,7 @@ fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:e
         if change<=tolerance*0.125{
             after.copy_from_slice(original.velocity);
             for values in &increments{for (slot,delta) in after.iter_mut().zip(values){b.charge(4,c)?;*slot+=*delta;}}
-            return Ok((impulses,tangents,after));
+            return Ok((impulses,tangents,after,contraction));
         }
     }
     Err("E_UNIDENTIFIED: simultaneous Coulomb active set did not resolve under the actual bounded coupled work grant".into())
@@ -177,19 +187,21 @@ fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:e
 #[path="owned_mechanics_impact_components.rs"]mod impact_components;
 fn solve_frictional_manifold<'a>(contacts:&[Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
     source:&Value,clock:interval::Range,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool,
-)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>,Vec<Vec<usize>>)>{
+)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>,Vec<Vec<usize>>,Vec<Option<f64>>)>{
     let groups=impact_components::calibrated(contacts,metric,original,source,clock,exact_clock,program,b,c)?;
     let n=original.velocity.len();
     b.reserve(bytes(n,64)?.checked_add(bytes(contacts.len(),4096)?).ok_or("E_LIMIT: retained disjoint impulse block results")?)?;
     let mut impulses=vec![0.;contacts.len()];
     let mut tangents=(0..contacts.len()).map(|_|None).collect::<Vec<_>>();
     let mut after=original.velocity.to_vec();
+    let mut contractions=Vec::new();contractions.try_reserve_exact(groups.len())?;
     for group in &groups{
-        let (loads,tangent,velocity)=b.with_live_scope(|b|{
+        let (loads,tangent,velocity,contraction)=b.with_live_scope(|b|{
             b.reserve(bytes(group.len(),32)?)?;
             let active=group.iter().map(|&i|&contacts[i]).collect::<Vec<_>>();
-            solve_frictional_block(&active,metric,original,tolerance,program,b,c)
+            solve_frictional_block(&active,metric,original,tolerance,clock,program,b,c)
         })?;
+        contractions.push(contraction);
         for((i,load),actual)in group.iter().copied().zip(loads).zip(tangent){
             impulses[i]=load;tangents[i]=actual;
         }
@@ -202,7 +214,7 @@ fn solve_frictional_manifold<'a>(contacts:&[Contact<'a>],metric:&Metric,original
             after[i]=speed;
         }
     }
-    Ok((impulses,tangents,after,groups))
+    Ok((impulses,tangents,after,groups,contractions))
 }
 
 pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
@@ -286,10 +298,12 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         }
         let mut after=velocity.to_vec();
         let mut impact_groups=Value::Null;
+        let mut impact_contractions=Value::Null;
         let any_coulomb=verified.iter().any(|row|row.coulomb);
         let (impulses,tangential)=if simultaneous&&any_coulomb{
-            let (loads,tangents,actual,groups)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,inputs,bound_clock,exact_clock,program,b,c)?;
+            let (loads,tangents,actual,groups,contractions)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,inputs,bound_clock,exact_clock,program,b,c)?;
             impact_groups=json!(groups.iter().map(|members|members.iter().map(|&i|verified[i].id).collect::<Vec<_>>()).collect::<Vec<_>>());
+            impact_contractions=json!(contractions);
             after=actual;
             (loads,tangents)
         }else if coulomb_single{
@@ -420,7 +434,8 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             ("maximumMomentumResidualNewtonSeconds",json!(maximum)),("materialRelativeWorkBoundsJoules",json!([dissipated.low,dissipated.high])),
             ("workBalance",energy_balance),
             ("exactOriginalFiniteSheetContact",json!(true)),("trajectoryStartsWithPostImpactState",json!(true)),
-            ("coulombTangentialImpulse",tangent_receipt),("independentCoulombSupportBlocks",impact_groups),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
+            ("coulombTangentialImpulse",tangent_receipt),("independentCoulombSupportBlocks",impact_groups),
+            ("largeCoupledImpulseContractionUpperBounds",impact_contractions),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
             output.insert(key.into(),value);
         }
         Ok((after,receipt))
@@ -656,6 +671,31 @@ mod fixtures{
         input["inverseMass"]=json!({"matrix":dense});
         let failure=apply(&input,&program,&position,&velocity,&mut b,&c).unwrap_err();
         assert!(failure.to_string().contains("exceeds its independently admitted block solver"));
+        // Opt in to a genuinely connected nine-contact solve, not a split
+        // witness. Normal-only local coupling with the other bodies supplies
+        // a strictly contracting actual impulse map under the frozen metric.
+        for block in 0..9{
+            let i=block*3;
+            dense[i][i+1]=0.;dense[i+1][i]=0.;
+        }
+        input["inverseMass"]=json!({"matrix":dense});
+        program["frictionSolve"]["maximumCoupledContacts"]=json!(12);
+        program["frictionSolve"]["maximumIterations"]=json!(64);
+        let (actual,proof)=apply(&input,&program,&position,&velocity,&mut b,&c)?.unwrap();
+        let groups=proof["independentCoulombSupportBlocks"].as_array().unwrap();
+        assert_eq!(groups.len(),1);
+        assert_eq!(groups[0].as_array().unwrap().len(),9);
+        let contraction=proof["largeCoupledImpulseContractionUpperBounds"][0].as_f64().unwrap();
+        assert!(contraction>0.&&contraction<1.);
+        assert!(actual.chunks_exact(3).all(|row|(row[0]-0.5).abs()<1e-8));
+        for block in 0..8{
+            let i=block*3;
+            dense[i][i+3]=0.2;dense[i+3][i]=0.2;
+        }
+        input["inverseMass"]=json!({"matrix":dense});
+        let failure=apply(&input,&program,&position,&velocity,&mut b,&c).unwrap_err();
+        assert!(failure.to_string().contains("lacks strict directed contraction"));
+        program["frictionSolve"].as_object_mut().unwrap().remove("maximumCoupledContacts");
         let mut forward=vec![vec![json!(0.);27];27];
         for i in 0..27{forward[i][i]=json!({"op":"add","args":[2.,
             {"op":"mul","args":[0.01,{"op":"coordinate","index":i}]}]});}
@@ -1075,7 +1115,7 @@ mod fixtures{
             contacts.push(Contact{id,restitution:0.5,equation,constraint,binding:&constraint["friction"]["geometryBinding"],
                 gradient,direction,inverse_mass,rate,coulomb:true});
         }
-        let (actual,tangent,result,groups)=solve_frictional_manifold(&contacts,&metric,state,1e-8,&inputs,exact(0.),true,&program,&mut b,&c).unwrap();
+        let (actual,tangent,result,groups,_)=solve_frictional_manifold(&contacts,&metric,state,1e-8,&inputs,exact(0.),true,&program,&mut b,&c).unwrap();
         assert_eq!(groups,vec![vec![0,1]]);
         assert!((result[0]-1.).abs()<1e-8&&(result[3]-0.75).abs()<1e-8);
         assert!(actual[0]<6.&&actual[1]<4.5);

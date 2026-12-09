@@ -92,6 +92,14 @@ impl Metric{
         }
     }
     pub(super) fn coordinate_diagonal(&self)->bool{matches!(&self.kind,Kind::InverseDiagonal(_))}
+    pub(super) fn exact_source_inverse_entry(&self,i:usize,j:usize)->Option<f64>{
+        if i>=self.length||j>=self.length{return None;}
+        match &self.kind{
+            Kind::InverseDiagonal(values)=>Some(if i==j{values[i]}else{0.}),
+            Kind::InverseDense{values,..}=>Some(values[i*self.length+j]),
+            Kind::MassDense{..}=>None,
+        }
+    }
     /// Only exact input inverse entries can establish a structural zero
     /// here. The inverse of a state-evaluated forward M(q,t) is not inferred
     /// block-diagonal from rounded values or the sparsity of its factor.
