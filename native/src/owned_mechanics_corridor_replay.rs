@@ -138,15 +138,66 @@ fn reduced(value:Fraction,b:&mut Budget,c:&AtomicBool)->Result<Fraction>{
 fn plus(a:&Fraction,z:&Fraction,b:&mut Budget,c:&AtomicBool)->Result<Fraction>{
     reduced((&a.0*&z.1+&z.0*&a.1,&a.1*&z.1),b,c)
 }
-fn wall_time(at:&Fraction,q:f64,v:f64,end:f64,b:&mut Budget,c:&AtomicBool)->Result<Fraction>{
-    let elapsed=reduced((dyadic_scaled(end)-dyadic_scaled(q),dyadic_scaled(v)),b,c)?;
-    if elapsed.0.sign()!=Sign::Plus{return Err("E_EVIDENCE: next actual physical wall must be strictly ahead".into());}
-    plus(at,&elapsed,b,c)
+struct Reflection{wall:usize,at:Fraction,incoming:f64}
+
+fn next_reflection(at:&Fraction,q:f64,v:f64,a:f64,walls:&[Stop;2],b:&mut Budget,c:&AtomicBool)->Result<Reflection>{
+    b.charge(2048,c)?;
+    let q=dyadic_scaled(q);let speed=dyadic_scaled(v);let acceleration=dyadic_scaled(a);
+    let scale=BigInt::from(1u8)<<1074usize;
+    let zero=(BigInt::from(0),BigInt::from(1));
+    let mut first:Option<Reflection>=None;
+    for (side,wall) in walls.iter().enumerate(){
+        let toward=if side==0{v<0.}else{v>0.};
+        let displacement=dyadic_scaled(wall.coordinate)-&q;
+        let (elapsed,incoming)=if a==0.{
+            if !toward{continue;}
+            (reduced((displacement,speed.clone()),b,c)?,v)
+        }else{
+            // The oppositely signed root is the outward branch and is not
+            // an impact. Moving away with acceleration away cannot return.
+            if !toward&&(side==0&&a>0.||side==1&&a<0.){continue;}
+            let discriminant=&speed*&speed+BigInt::from(2u8)*&acceleration*displacement;
+            if discriminant.sign()==Sign::Minus{continue;}
+            if discriminant.sign()==Sign::NoSign{
+                let tangent=reduced((-&speed,acceleration.clone()),b,c)?;
+                if order(&tangent,&zero).is_gt(){
+                    return Err("E_SCOPE: tangential physical wall touch needs its own independent periodic contact proof".into());
+                }
+                continue;
+            }
+            let magnitude=exact_nonnegative_sqrt(&discriminant,b,c)?;
+            if &magnitude*&magnitude!=discriminant{
+                return Err("E_SCOPE: exact physical corridor proof requires rational reflection times and representable wall speeds".into());
+            }
+            let signed=if side==0{-magnitude}else{magnitude};
+            let elapsed=reduced((&signed-&speed,acceleration.clone()),b,c)?;
+            if !order(&elapsed,&zero).is_gt(){continue;}
+            let incoming=exact_coordinate(&(signed,scale.clone()))?;
+            (elapsed,incoming)
+        };
+        if !order(&elapsed,&zero).is_gt(){continue;}
+        let candidate=plus(at,&elapsed,b,c)?;
+        if let Some(prior)=&first{
+            match order(&candidate,&prior.at){
+                std::cmp::Ordering::Greater=>continue,
+                std::cmp::Ordering::Equal=>return Err("E_EVIDENCE: exact physical corridor walls cannot share an inward event".into()),
+                _=>(),
+            }
+        }
+        first=Some(Reflection{wall:side,at:candidate,incoming});
+    }
+    first.ok_or_else(||"E_EVIDENCE: no next inward physical reflection from an admitted ballistic corridor phase".into())
 }
-fn physical_coordinate(at:&Fraction,q:f64,v:f64,time:&Fraction)->Fraction{
+
+fn physical_phase(at:&Fraction,q:f64,v:f64,a:f64,time:&Fraction)->(Fraction,Fraction){
     let elapsed=subtract(time,at);
     let dyadic=BigInt::from(1u8)<<1074usize;
-    (dyadic_scaled(q)*&elapsed.1+dyadic_scaled(v)*elapsed.0,dyadic*elapsed.1)
+    let two=BigInt::from(2u8);
+    let v=dyadic_scaled(v);let a=dyadic_scaled(a);
+    let d2=&elapsed.1*&elapsed.1;
+    let coordinate=&two*dyadic_scaled(q)*&d2+&two*&v*&elapsed.0*&elapsed.1+&a*&elapsed.0*&elapsed.0;
+    let velocity=v*&elapsed.1+a*elapsed.0;
+    ((coordinate,&two*&dyadic*d2),(velocity,dyadic*elapsed.1))
 }
 
 pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:&[Value],
@@ -157,8 +208,11 @@ pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:
     let owner=definitions.iter().find(|window|window["discoverContactImpact"]["schema"]=="asterion.native-initial-frictionless-impact-manifold/1")
         .ok_or("E_SCOPE: signed two-stop physical corridor law")?;
     let law=&owner["discoverContactImpact"];
-    if scalar(&owner["inverseMass"]["diagonal"])?<=0.||scalar(&owner["forces"])?!=0.{
-        return Err("E_SCOPE: force-free independent scalar physical corridor inertia".into());
+    let inverse=scalar(&owner["inverseMass"]["diagonal"])?;let force=scalar(&owner["forces"])?;
+    let a=inverse*force;
+    let dyadic=BigInt::from(1u8)<<1074usize;
+    if inverse<=0.||!a.is_finite()||dyadic_scaled(a)*&dyadic!=dyadic_scaled(inverse)*dyadic_scaled(force){
+        return Err("E_SCOPE: exact constant-force independent scalar physical corridor inertia".into());
     }
     b.reserve(262144)?;
     let walls=physical_geometry(owner,program,b,c)?;
@@ -170,7 +224,7 @@ pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:
     if !(walls[0].coordinate<initial[0]&&initial[0]<walls[1].coordinate){
         return Err("E_EVIDENCE: no initial or seam impulse and positive open physical clearance required".into());
     }
-    let lane=ReferenceLane{anchor:0,slope:vec![1.],acceleration:vec![0.],hit_coordinate:0.,gap_slope:zero.clone()};
+    let lane=ReferenceLane{anchor:0,slope:vec![1.],acceleration:vec![a],hit_coordinate:0.,gap_slope:zero.clone()};
     let absolute_origin=ratio(&origin)?;
     let mut actual_cursor=start;let mut physical_cursor=zero.clone();let mut last_hit=zero;
     let [mut q,mut v]=[initial[0],initial[1]];
@@ -184,7 +238,7 @@ pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:
                 .into_iter().any(|key|optional(window,key).is_some())
             ||window["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())
             ||optional(window,"discoverContactImpact").is_some_and(|candidate|candidate!=law){
-            return Err("E_SCOPE: force-free same-law authored corridor windows only".into());
+            return Err("E_SCOPE: steady-force same-law authored corridor windows only".into());
         }
         for key in ["collisionGeometry","constraints","inverseMass","forces"]{
             super::super::super::held(&window[key],b,c)?;
@@ -234,8 +288,9 @@ pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:
             }else if incoming.is_some()||optional(integration,"incomingBoundedInwardEvent").is_some(){
                 return Err("E_SCOPE: unexpected simultaneous or entry impulse in physical corridor replay".into());
             }
-            let stop=&walls[(v>0.) as usize];
-            let hit=wall_time(&last_hit,q,v,stop.coordinate,b,c)?;
+            let next=next_reflection(&last_hit,q,v,a,&walls,b,c)?;
+            let stop=&walls[next.wall];
+            let hit=next.at;
             let nominal=subtract(&fraction(end),&origin);
             let event=index+1<cells.len();
             let physical_end=if event{
@@ -268,16 +323,21 @@ pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:
             if !order(&physical_cursor,&physical_end).is_lt(){
                 return Err("E_EVIDENCE: actual physical corridor replay reverses its independent event chronology".into());
             }
-            let left=ratio(&physical_coordinate(&last_hit,q,v,&physical_cursor))?;
-            let right=if event{ex(stop.coordinate)}else{ratio(&physical_coordinate(&last_hit,q,v,&physical_end))?};
-            let values=certify_cell(cell,[left.sub(ex(initial[0])),ex(v),right.sub(ex(initial[0])),ex(v),
+            let left=physical_phase(&last_hit,q,v,a,&physical_cursor);
+            let (left_q,left_v)=(ratio(&left.0)?,ratio(&left.1)?);
+            let (right_q,right_v)=if event{(ex(stop.coordinate),ex(next.incoming))}
+                else{
+                    let right=physical_phase(&last_hit,q,v,a,&physical_end);
+                    (ratio(&right.0)?,ratio(&right.1)?)
+                };
+            let values=certify_cell(cell,[left_q.sub(ex(initial[0])),left_v,right_q.sub(ex(initial[0])),right_v,
                 ratio(&subtract(&physical_end,&physical_cursor))?],absolute_origin.add(ratio(&physical_cursor)?),
                 initial,&lane,policy,b,c)?;
             for k in 0..4{maximum[k]=maximum[k].max(values[k]);}
             if event{
                 hits=hits.checked_add(1).ok_or("E_LIMIT: actual physical corridor reflections")?;
                 if first_hit.is_none(){first_hit=Some(wire(&physical_end));}
-                last_hit=physical_end.clone();q=stop.coordinate;v=-v;
+                last_hit=physical_end.clone();q=stop.coordinate;v=-next.incoming;
                 last_stop=Some(&stop.request["constraint"]);
                 prior=Some(cell);
             }
@@ -288,9 +348,9 @@ pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:
             return Err("E_BINDING: missing final authored corridor flight".into());
         }
     }
-    let endpoint=physical_coordinate(&last_hit,q,v,&period);
-    let dyadic=BigInt::from(1u8)<<1074usize;
-    if hits<2||v.to_bits()!=initial[1].to_bits()||endpoint.0*dyadic!=dyadic_scaled(initial[0])*endpoint.1
+    let (endpoint,velocity)=physical_phase(&last_hit,q,v,a,&period);
+    if hits<2||endpoint.0*&dyadic!=dyadic_scaled(initial[0])*endpoint.1
+        ||velocity.0*&dyadic!=dyadic_scaled(initial[1])*velocity.1
         ||actual_cursor!=finish||!order(&physical_cursor,&period).is_eq(){
         return Err("E_EVIDENCE: independent exact physical corridor phase does not return over the authored period".into());
     }
@@ -301,19 +361,20 @@ pub(super) fn verify(program:&Value,definitions:&[Value],initial:&[f64],history:
         "maximumEventAlignedClockErrorSeconds":maximum[3],"maximumWholeReplayPositionErrorMetres":maximum[0],
         "maximumWholeReplayVelocityErrorMetresPerSecond":maximum[1],
         "maximumWholeReplayAccelerationErrorMetresPerSecondSquared":maximum[2],
-        "scope":"independent force-free elastic alternating reflections within three finite rigid horizontal faces"}))
+        "exactConstantAccelerationMetresPerSecondSquared":a,
+        "scope":"independent elastic constant-force ballistic reflections within three finite rigid horizontal faces"}))
 }
 
 #[cfg(test)]
 mod deferred{
     use super::*;
-    fn fixture()->(Value,Value){
+    fn fixture(ceiling:f64,phase:[f64;2],force:f64)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let k=|v:f64|json!({"op":"constant","value":v});
         let q=json!({"op":"coordinate","index":0});
         let xy=[[0.,0.],[2.,0.],[0.,2.]];
         let names=["floor","moving","ceiling"];
-        let faces=[k(0.),q,k(5.)].map(|z|xy.map(|p|[k(p[0]),k(p[1]),z.clone()]));
+        let faces=[k(0.),q,k(ceiling)].map(|z|xy.map(|p|[k(p[0]),k(p[1]),z.clone()]));
         let body=|i:usize|json!({"component":names[i],"triangle":0});
         let weights=[0.25,0.25,0.5];
         let anchor=|i:usize,j:usize|e("add",(0..3).map(|p|e("mul",vec![k(weights[p]),faces[i][p][j].clone()])).collect());
@@ -343,7 +404,7 @@ mod deferred{
                             "second":{"component":names[second],"triangle":0,"barycentric":weights}}}}})
         };
         let input=json!({"constraints":[relation("lower",1,0),relation("upper",2,1)],"collisionGeometry":geometry,
-            "state":{"coordinates":[3.],"velocity":[-3.]},"coordinateUnits":["m"],"forceUnits":["N"],"forces":[0.],
+            "state":{"coordinates":[phase[0]],"velocity":[phase[1]]},"coordinateUnits":["m"],"forceUnits":["N"],"forces":[force],
             "inverseMass":{"diagonal":[1.]},"damping":0.,"time":0.25,"dt":2.,
             "trajectory":{"interpolation":"cubic-hermite"},
             "clock":{"start":{"numerator":1000000000000000001i64,"denominator":4000000000000000001u64},
@@ -367,7 +428,7 @@ mod deferred{
     }
     #[test]
     fn actual_bounded_first_and_exact_local_second_reflection_close_the_independent_physical_period()->Result<()>{
-        let (input,program)=fixture();
+        let (input,program)=fixture(5.,[3.,-3.],0.);
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<29,1<<34);
         let frame=super::super::super::super::execute(&program,&input,&mut b,&c)?;
@@ -385,4 +446,30 @@ mod deferred{
         assert!(verify_cycle(&program,std::slice::from_ref(&input),&[3.001,-3.],&[frame],&mut b,&c).is_err());
         Ok(())
     }
+    #[test]
+    fn actual_nonzero_force_replay_proves_two_physical_wall_speeds_and_exact_period()->Result<()>{
+        // q=2, v=-2.5, a=3, stops q=1 and q=3. The independently
+        // physical wall speeds are -0.5 then +3.5. Physical event
+        // offsets are 2/3 and 5/3 even though the second local quadratic
+        // generally becomes irrational after the first clock correction.
+        let (input,program)=fixture(4.,[2.,-2.5],3.);
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<29,1<<34);
+        let frame=super::super::super::super::execute(&program,&input,&mut b,&c)?;
+        let proof=verify_cycle(&program,std::slice::from_ref(&input),&[2.,-2.5],std::slice::from_ref(&frame),&mut b,&c)?;
+        assert_eq!(proof["verifiedCells"],3);
+        assert_eq!(proof["physicalReflectionCount"],2);
+        assert_eq!(proof["boundedLocalReflectionCount"],2);
+        assert_eq!(proof["exactConstantAccelerationMetresPerSecondSquared"],3.);
+        assert_eq!(proof["physicalPhaseReturnsExactly"],true);
+        let fraction=&proof["lastPhysicalReflectionTimeAfterOrigin"];
+        assert_eq!(fraction["numerator"].as_str().unwrap().parse::<BigInt>()?*3u8,
+            fraction["denominator"].as_str().unwrap().parse::<BigInt>()?*5u8);
+        let mut altered=frame.clone();
+        altered["segmentFrames"][2]["continuousVerification"]["path"]["startVelocity"]=json!([-3.4]);
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&[2.,-2.5],&[altered],&mut b,&c).is_err());
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&[2.,-2.499],&[frame],&mut b,&c).is_err());
+        Ok(())
+    }
+
 }
