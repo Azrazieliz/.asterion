@@ -145,6 +145,41 @@ fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,b:&mut Budget
 
 /// Every returned face is real explicit geometry. The caller subsequently
 /// executes its constrained remeshing/UV/export/independent inspection path.
+#[derive(Clone,Copy)]
+struct OpenWork{samples:u64,vertices:u64,faces:u64,largest_source:u64}
+fn open_work(rows:&[Value],sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<OpenWork>{
+    let extent=|index:usize|->Result<[u64;2]>{
+        let source=sources.get(index).ok_or("E_EVIDENCE: the open depth bound references an absent source")?;
+        let dimensions=[u64::try_from(count(&source["value"]["width"])?)?,u64::try_from(count(&source["value"]["height"])?)?];
+        if dimensions.iter().any(|v|*v<3){return Err("E_LIMIT: actual original depth image extent".into());}
+        Ok(dimensions)
+    };
+    let mut work=OpenWork{samples:0,vertices:0,faces:0,largest_source:0};
+    for row in rows{
+        let primary=count(&row["topologySource"])?;
+        let [w,h]=extent(primary)?;
+        let pixels=w.checked_mul(h).ok_or("E_LIMIT: actual primary open-sheet pixel count")?;
+        work.vertices=work.vertices.checked_add(pixels).ok_or("E_LIMIT: actual open-sheet potential vertices")?;
+        let faces=(w-1).checked_mul(h-1).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: actual open-sheet grid face bound")?;
+        work.faces=work.faces.checked_add(faces).ok_or("E_LIMIT: actual open-sheet potential faces")?;
+        let mut used_primary=false;
+        for source in array(&row["depthSources"])?{
+            b.charge(32,c)?;
+            let id=count(source)?;
+            used_primary|=id==primary;
+            let [w,h]=extent(id)?;
+            let pixels=w.checked_mul(h).ok_or("E_LIMIT: actual original depth table bound")?;
+            work.samples=work.samples.checked_add(pixels).ok_or("E_LIMIT: actual decoded source sample bound")?;
+            work.largest_source=work.largest_source.max(pixels);
+        }
+        if !used_primary{return Err("E_BINDING: open depth bound must include its actual primary original".into());}
+    }
+    work.samples=work.samples.min(u64::try_from(p.samples)?);
+    work.vertices=work.vertices.min(u64::try_from(p.vertices)?);
+    work.faces=work.faces.min(u64::try_from(p.faces)?);
+    Ok(work)
+}
+
 pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let rows=array(&request["components"])?;let originals=array(&asset["components"])?;
     if rows.is_empty()||rows.len()>p.components||asset["lengthUnit"]!="m"{return Err("E_TYPE: explicit supported solid component request".into());}
@@ -153,9 +188,13 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
     b.charge(input.checked_add(1).ok_or("E_LIMIT: Poisson source scan")?,c)?;let baseline=b.live_bytes;
     let open_only=rows.iter().all(|v|v["mode"]=="open-depth-patch");
     let workspace=if open_only{
-        input.checked_mul(4).and_then(|v|v.checked_add((p.samples as u64).checked_mul(3584)?))
-            .and_then(|v|v.checked_add((p.vertices as u64).checked_mul(1536)?))
-            .and_then(|v|v.checked_add((p.faces as u64).checked_mul(2048)?))
+        let bound=open_work(rows,array(sources)?,&p,b,c)?;
+        // The policy limits remain hard. Small already admitted originals
+        // need not reserve the whole maximum language envelope in advance.
+        input.checked_mul(4).and_then(|v|v.checked_add(bound.samples.checked_mul(3584)?))
+            .and_then(|v|v.checked_add(bound.vertices.checked_mul(1536)?))
+            .and_then(|v|v.checked_add(bound.faces.checked_mul(2048)?))
+            .and_then(|v|v.checked_add(bound.largest_source.checked_mul(64)?))
             .and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual open depth reconstruction workspace")?
     }else{p.workspace(input)?};
     b.reserve(workspace)?;
@@ -230,4 +269,22 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             "openDepthEvidence":if open_evidence.is_empty(){Value::Null}else{json!({"schema":"asterion.open-depth-export-evidence/1","components":open_evidence})},
             "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"}))
     })();b.live_bytes=baseline;if let Ok(v)=&result{let n=crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;}result
+}
+
+
+#[cfg(test)]
+mod future_open_work_fixtures{
+    use super::*;
+    #[test]
+    fn small_original_open_sheet_does_not_reserve_an_unrelated_large_policy_envelope(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let mut p=Policy::read(&tests::policy()).unwrap();
+        p.samples=1_000_000;p.vertices=1_000_000;p.faces=1_000_000;
+        let rows=[json!({"topologySource":0,"depthSources":[0,1]})];
+        let sources=[json!({"value":{"width":11,"height":13}}),json!({"value":{"width":7,"height":5}})];
+        let bound=open_work(&rows,&sources,&p,&mut b,&c).unwrap();
+        assert_eq!([bound.samples,bound.vertices,bound.faces,bound.largest_source],[178,143,240,143]);
+        let invalid=[json!({"topologySource":0,"depthSources":[1]})];
+        assert!(open_work(&invalid,&sources,&p,&mut b,&c).is_err());
+    }
 }

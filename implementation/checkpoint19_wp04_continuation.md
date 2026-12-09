@@ -3906,3 +3906,12 @@ The actual retained triangle still undergoes native metric edge,
 normal, self-intersection, independent first-hit and decoded export
 verification. The future fixture contrasts the same incomplete
 original with and without the signed triangular-cell grant.
+
+### E03 open-sheet admission follows selected original extents
+
+The open-only reconstruction path now bounds retained samples and
+grid geometry from the actual selected original raster dimensions
+rather than reserving for unrelated policy maxima. Exact signed
+policy maxima still cap execution, and per-original temporary raster
+residency stays in the reservation. A future source fixture covers
+small originals under a much larger valid plan limit.
