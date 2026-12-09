@@ -28,11 +28,22 @@ pub(super) fn read(grant:&Value,request:&Value,index:usize,vertices:&mut usize,f
                 !=pin["recordDigest"].as_str().ok_or("E_SCOPE: exact collar source content digest")?{
             return Err("E_SCOPE: actual survey records must identify the same retained anatomy and registered target state".into());
         }
-        for measured in request["vertices"].as_array().into_iter().flatten(){
+        let current=record["captureLineage"].as_str().ok_or("E_EVIDENCE: actual collar survey capture lineage")?;
+        let original_inputs=request["vertices"].as_array().into_iter().flatten()
+            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|k|request.get(k)).filter(|v|!v.is_null()));
+        for measured in original_inputs{
             b.charge(32,c)?;
             if measured["evidence"]==record["evidenceRoot"]||
-                identity.iter().any(|k|!measured[*k].is_null()&&measured[*k]==record[*k]){
+                ["evidenceRoot","sourceMediaSha256","sourceWork"].iter().any(|k|!measured[*k].is_null()&&measured[*k]==record[*k]){
                 return Err("E_EVIDENCE: collar survey overlaps hidden patch acquisition or checks".into());
+            }
+            if let Some(lineage)=measured.get("captureLineage").filter(|v|!v.is_null()){
+                let ancestors=lineage.as_array().ok_or("E_EVIDENCE: actual prior source capture ancestry")?;
+                for original in ancestors{
+                    let original=original.as_str().ok_or("E_EVIDENCE: actual prior source ancestor pin")?;
+                    b.charge(u64::try_from(original.len().min(current.len()))?+32,c)?;
+                    if original==current{return Err("E_EVIDENCE: collar survey shares hidden patch capture ancestry".into());}
+                }
             }
         }
         let pose=&request["retainedBodyAttachment"]["poseObservation"];

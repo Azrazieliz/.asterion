@@ -1689,6 +1689,13 @@ mod tests{
         assert_eq!(stitched["registeredMeasuredCollar"]["bridgingGeometrySynthesized"],false);
         assert_eq!(stitched["registeredMeasuredCollarInterfacePairs"].as_array().unwrap().len(),6);
         assert_eq!(stitched["inferredPatchSource"]["sourcePatchIndex"],2);
+        let mut related=request.clone();
+        let same=json!({"captureLineage":["unrelated-camera","separate-camera"]});
+        related["vertices"]=json!([same]);
+        assert!(attach_hidden_completion(&completed,&related,&grant,&mut b,&c).is_err());
+        related["vertices"]=Value::Null;
+        related["shapeReference"]=same;
+        assert!(attach_hidden_completion(&completed,&related,&grant,&mut b,&c).is_err());
         heldout["samples"][0]["position"][2]=json!(0.6);
         grant["registrationCollar"]["heldout"]["recordDigest"]=json!(pin("K01-measured-registration-collar-holdout/v1",&heldout,&mut b));
         request["retainedBodyAttachment"]["registrationCollar"]["heldout"]=heldout;
