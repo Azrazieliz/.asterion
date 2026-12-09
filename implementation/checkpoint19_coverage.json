@@ -4168,7 +4168,9 @@
         "native/src/owned_mechanics_rotation.rs",
         "native/src/owned_mechanics_step.rs",
         "tests/test_native_knowledge_reconstruction.py",
-        "tests/test_native_study_music.py"
+        "tests/test_native_study_music.py",
+        "native/src/owned_mechanics_affine_impact.rs",
+        "native/src/owned_mechanics_edge_contact.rs"
       ],
       "future_tests": [
         "native/tests/checkpoint19_mechanics.rs",
@@ -4186,13 +4188,15 @@
         "C19-RESUME-23",
         "C19-RESUME-39",
         "C19-RESUME-45",
-        "C19-FINAL-21"
+        "C19-FINAL-21",
+        "WP04-exact-unresolved-inward-clock-and-prefix-observation",
+        "WP04-exact-closed-collinear-edge-material-contact"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "retarget/region/cage/deformation -> multi-file planar coupling/contact/dynamics -> own complete cycle checker and authenticated frame production.",
-        "conclusion": "The E04 planar receiver does not invoke every Motion source complete verify-cycle category/flow-ledger check. Native cyclic-cubic and physical-parameter fits now have supported source branches; physical parameter influence requires disjoint observed force residuals. Native closure across all categories, varied physical regimes, and applicable spatial multi-source behavior remain.",
+        "conclusion": "The E04 planar receiver does not invoke every Motion source complete verify-cycle category/flow-ledger check. Native cyclic-cubic and physical-parameter fits now have supported source branches; physical parameter influence requires disjoint observed force residuals. Native closure across all categories, varied physical regimes, and applicable spatial multi-source behavior remain. A bounded strictly inward sign-changing polynomial cell that has no admitted exact event key preserves exact rational lower and upper clock bounds in a typed unresolved witness. Earlier exact impulses proceed only after the actual blocked equation is independently checked over the entire earlier closed prefix. Recompute the blocked law after the real preceding impact; no rounding or assertion of irrationality. Retained error payload and copied witness are charged. Flat crossing and exhausted proof remain unresolved. Source fixtures authored only. Actual execution of nonrepresentable event clocks, general state-dependent inward event discovery, nonsmooth periodic shooting, coupled loads, and D10 acceptance remain open. The actual swept pair observer now admits a closed finite collinear edge support with no positive-width lower bound only when the signed nonnegative exact barycentric points belong to the observed two edges and coincide in every retained source-expression basis. The opposed open face proof remains required. A shared endpoint is not reported as positive overlap and neither case is asserted to prove continuous load. Authored endpoint, altered coefficient, unrelated anchor and same-side adverse fixtures are unexecuted. General feature-changing deforming contact, independent actual contact load and friction across changing finite supports, moving-solid fluid coupling and dry-side topology remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -4605,7 +4609,9 @@
         "tests/test_native_surface_production.py",
         "native/src/native_geometry_exact_planes.rs",
         "native/src/owned_surface_semantic_refinement.rs",
-        "native/src/owned_surface_topology_edit.rs"
+        "native/src/owned_surface_topology_edit.rs",
+        "native/src/owned_surface_diagonal_points.rs",
+        "native/src/owned_surface_diagonal_fields.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -4620,13 +4626,15 @@
         "C19-RESUME-19",
         "C19-RESUME-44",
         "C19-FINAL-10",
-        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation",
+        "WP04-reopened-diagonal-material-point-authority",
+        "WP04-exact-affine-morph-diagonal-and-portable-field-observer"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
+        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open. Original exact rational material-point authority and stable binding ordinal survive successive edge flips. Independent conventional verification consumes actual active GLB triangle indices and decoded coordinates, reconstructs the original exact point from its triangle and barycentric weights, rejects changed authority or incidence, and compares decoded displacement against the signed portable coordinate tolerance. Scoped semantic copies are charged. Positive and adversarial source fixtures are authored, not executed. This is active bind-geometry point verification, not general posed-contact, arbitrary protected retessellation, or D09 acceptance. Diagonal flips admit original position/normal/tangent morph fields only with exact affine interpolation on the convex original quadrilateral and compatible protected skin and face ownership. Independent actual decoded accessor comparisons and projected coplanarity, convexity and affine field checks preserve both diagonals' interpolation in conventional representation. Every material partition shares the same actual morph weights and vertex domain. Authored adverse altered-coefficient, nonaffine and folded portable cases remain unexecuted. Arbitrary nonlinear morphology, full posed-domain nondegeneracy and deformation, general protected retessellation and acquired nonlinear cap interiors with held-outs and continuous verification stay open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -4699,7 +4707,9 @@
         "native/src/owned_mechanics_solid.rs",
         "native/src/owned_mechanics_step.rs",
         "native/src/scene_asset.rs",
-        "native/src/scene_coordinate.rs"
+        "native/src/scene_coordinate.rs",
+        "native/src/owned_mechanics_affine_impact.rs",
+        "native/src/owned_mechanics_edge_contact.rs"
       ],
       "future_tests": [
         "native/src/owned_codec_mechanical_glb.rs: independently decoded positive cubic scales with negative inner control points and true sign-change rejection",
@@ -4723,13 +4733,15 @@
         "C19-RESUME-21",
         "C19-RESUME-23",
         "C19-RESUME-27",
-        "C19-FINAL-21"
+        "C19-FINAL-21",
+        "WP04-exact-unresolved-inward-clock-and-prefix-observation",
+        "WP04-exact-closed-collinear-edge-material-contact"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "production_native.visual_program -> actual owned frame generation; artwork_motion_native.prepare_artwork invokes multiple K06 fields -> coupled direct 2D mechanics/contact/deformation and raster; motion_native spatial dynamics -> actual APNG/Ugoira/GIF/video/spatial encoding.",
-        "conclusion": "Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain.",
+        "conclusion": "Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain. A bounded strictly inward sign-changing polynomial cell that has no admitted exact event key preserves exact rational lower and upper clock bounds in a typed unresolved witness. Earlier exact impulses proceed only after the actual blocked equation is independently checked over the entire earlier closed prefix. Recompute the blocked law after the real preceding impact; no rounding or assertion of irrationality. Retained error payload and copied witness are charged. Flat crossing and exhausted proof remain unresolved. Source fixtures authored only. Actual execution of nonrepresentable event clocks, general state-dependent inward event discovery, nonsmooth periodic shooting, coupled loads, and D10 acceptance remain open. The actual swept pair observer now admits a closed finite collinear edge support with no positive-width lower bound only when the signed nonnegative exact barycentric points belong to the observed two edges and coincide in every retained source-expression basis. The opposed open face proof remains required. A shared endpoint is not reported as positive overlap and neither case is asserted to prove continuous load. Authored endpoint, altered coefficient, unrelated anchor and same-side adverse fixtures are unexecuted. General feature-changing deforming contact, independent actual contact load and friction across changing finite supports, moving-solid fluid coupling and dry-side topology remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -6798,7 +6810,10 @@
         "native/src/native_program.rs",
         "native/src/native_geometry_exact_planes.rs",
         "native/src/owned_surface_semantic_refinement.rs",
-        "native/src/owned_surface_topology_edit.rs"
+        "native/src/owned_surface_topology_edit.rs",
+        "native/src/owned_surface_diagonal_points.rs",
+        "native/src/owned_surface_export.rs",
+        "native/src/owned_surface_diagonal_fields.rs"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
@@ -6814,7 +6829,9 @@
         "C19-RESUME-19",
         "C19-RESUME-20",
         "C19-RESUME-32",
-        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation",
+        "WP04-reopened-diagonal-material-point-authority",
+        "WP04-exact-affine-morph-diagonal-and-portable-field-observer"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -6879,7 +6896,9 @@
         "native/src/owned_mechanics_expression.rs",
         "native/src/owned_mechanics_interval.rs",
         "native/src/owned_mechanics_metric.rs",
-        "native/src/owned_mechanics_step.rs"
+        "native/src/owned_mechanics_step.rs",
+        "native/src/owned_mechanics_affine_impact.rs",
+        "native/src/owned_mechanics_edge_contact.rs"
       ],
       "future_tests": [
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
@@ -6901,7 +6920,9 @@
         "C19-RESUME-21",
         "C19-RESUME-23",
         "C19-RESUME-27",
-        "C19-RESUME-32"
+        "C19-RESUME-32",
+        "WP04-exact-unresolved-inward-clock-and-prefix-observation",
+        "WP04-exact-closed-collinear-edge-material-contact"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -9240,7 +9261,11 @@
     "native/src/owned_character_independent_body_appearance.rs",
     "native/src/native_geometry_exact_planes.rs",
     "native/src/owned_surface_semantic_refinement.rs",
-    "native/src/owned_surface_topology_edit.rs"
+    "native/src/owned_surface_topology_edit.rs",
+    "native/src/owned_surface_diagonal_points.rs",
+    "native/src/owned_surface_diagonal_fields.rs",
+    "native/src/owned_mechanics_affine_impact.rs",
+    "native/src/owned_mechanics_edge_contact.rs"
   ],
   "source_status": "active incomplete source implementation; phone acceleration, bounded Nexus acquisition, derivative production and retained recognition mechanisms are connected in source; exact remaining defects and external dependencies remain open, with no execution or empirical acceptance",
   "current_resumption": {
@@ -16281,7 +16306,10 @@
         "native/src/knowledge_native.rs",
         "native/src/neutral_view.rs",
         "asterion/owned/artwork_motion_native.py",
-        "native/src/owned_mechanics_rotation_seam.rs"
+        "native/src/owned_mechanics_rotation_seam.rs",
+        "native/src/owned_mechanics_affine_impact.rs",
+        "native/src/owned_mechanics_collision.rs",
+        "native/src/owned_mechanics_edge_contact.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -16293,13 +16321,15 @@
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
         "C19-RESUME-21",
-        "C19-RESUME-23"
+        "C19-RESUME-23",
+        "WP04-exact-unresolved-inward-clock-and-prefix-observation",
+        "WP04-exact-closed-collinear-edge-material-contact"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "individual Annex clause static connected source inspection",
         "entrypoint_trace": "retarget/region/cage/deformation -> multi-file planar coupling/contact/dynamics -> own complete cycle checker and authenticated frame production.",
-        "conclusion": "Retarget/fields/contact/seam machinery includes exact per-clip phase/envelope for overlapping planar Motion, bounded full-cycle time-only force retiming verified against the actual generalized forces, and native phase interpolation. General hidden-state/force adaptation, physical law fitting breadth and complete closure coverage remain open.",
+        "conclusion": "Retarget/fields/contact/seam machinery includes exact per-clip phase/envelope for overlapping planar Motion, bounded full-cycle time-only force retiming verified against the actual generalized forces, and native phase interpolation. General hidden-state/force adaptation, physical law fitting breadth and complete closure coverage remain open. A bounded strictly inward sign-changing polynomial cell that has no admitted exact event key preserves exact rational lower and upper clock bounds in a typed unresolved witness. Earlier exact impulses proceed only after the actual blocked equation is independently checked over the entire earlier closed prefix. Recompute the blocked law after the real preceding impact; no rounding or assertion of irrationality. Retained error payload and copied witness are charged. Flat crossing and exhausted proof remain unresolved. Source fixtures authored only. Actual execution of nonrepresentable event clocks, general state-dependent inward event discovery, nonsmooth periodic shooting, coupled loads, and D10 acceptance remain open. The actual swept pair observer now admits a closed finite collinear edge support with no positive-width lower bound only when the signed nonnegative exact barycentric points belong to the observed two edges and coincide in every retained source-expression basis. The opposed open face proof remains required. A shared endpoint is not reported as positive overlap and neither case is asserted to prove continuous load. Authored endpoint, altered coefficient, unrelated anchor and same-side adverse fixtures are unexecuted. General feature-changing deforming contact, independent actual contact load and friction across changing finite supports, moving-solid fluid coupling and dry-side topology remain open.",
         "source_complete": false,
         "runtime_verified": false,
         "dependent_requirement_keys": [
@@ -16961,7 +16991,10 @@
         "native/src/owned_inference.rs",
         "native/src/native_geometry_exact_planes.rs",
         "native/src/owned_surface_semantic_refinement.rs",
-        "native/src/owned_surface_topology_edit.rs"
+        "native/src/owned_surface_topology_edit.rs",
+        "native/src/owned_surface_diagonal_points.rs",
+        "native/src/owned_surface_export.rs",
+        "native/src/owned_surface_diagonal_fields.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -16972,13 +17005,15 @@
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
         "C19-RESUME-19",
-        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation",
+        "WP04-reopened-diagonal-material-point-authority",
+        "WP04-exact-affine-morph-diagonal-and-portable-field-observer"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "Enrolled metric radial fit is observed on native triangles before encoding and separately on active decoded world-root triangles. ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
+        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open. Original exact rational material-point authority and stable binding ordinal survive successive edge flips. Independent conventional verification consumes actual active GLB triangle indices and decoded coordinates, reconstructs the original exact point from its triangle and barycentric weights, rejects changed authority or incidence, and compares decoded displacement against the signed portable coordinate tolerance. Scoped semantic copies are charged. Positive and adversarial source fixtures are authored, not executed. This is active bind-geometry point verification, not general posed-contact, arbitrary protected retessellation, or D09 acceptance. Diagonal flips admit original position/normal/tangent morph fields only with exact affine interpolation on the convex original quadrilateral and compatible protected skin and face ownership. Independent actual decoded accessor comparisons and projected coplanarity, convexity and affine field checks preserve both diagonals' interpolation in conventional representation. Every material partition shares the same actual morph weights and vertex domain. Authored adverse altered-coefficient, nonaffine and folded portable cases remain unexecuted. Arbitrary nonlinear morphology, full posed-domain nondegeneracy and deformation, general protected retessellation and acquired nonlinear cap interiors with held-outs and continuous verification stay open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -17005,7 +17040,9 @@
         "native/src/owned_surface_convex_trim.rs",
         "native/src/native_geometry_exact_planes.rs",
         "native/src/owned_surface_semantic_refinement.rs",
-        "native/src/owned_surface_topology_edit.rs"
+        "native/src/owned_surface_topology_edit.rs",
+        "native/src/owned_surface_diagonal_points.rs",
+        "native/src/owned_surface_diagonal_fields.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -17016,13 +17053,15 @@
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
         "C19-RESUME-19",
-        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation",
+        "WP04-reopened-diagonal-material-point-authority",
+        "WP04-exact-affine-morph-diagonal-and-portable-field-observer"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Strictly contained cavities and bounded arbitrary oriented planar unions/intersections/differences are connected through exact rational arrangements with independently observed, explicitly bounded portable coordinate admission. Preserved textured/protected retessellation, general deforming closure and broader inverse reconstruction remain open. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
+        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Strictly contained cavities and bounded arbitrary oriented planar unions/intersections/differences are connected through exact rational arrangements with independently observed, explicitly bounded portable coordinate admission. Preserved textured/protected retessellation, general deforming closure and broader inverse reconstruction remain open. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open. Original exact rational material-point authority and stable binding ordinal survive successive edge flips. Independent conventional verification consumes actual active GLB triangle indices and decoded coordinates, reconstructs the original exact point from its triangle and barycentric weights, rejects changed authority or incidence, and compares decoded displacement against the signed portable coordinate tolerance. Scoped semantic copies are charged. Positive and adversarial source fixtures are authored, not executed. This is active bind-geometry point verification, not general posed-contact, arbitrary protected retessellation, or D09 acceptance. Diagonal flips admit original position/normal/tangent morph fields only with exact affine interpolation on the convex original quadrilateral and compatible protected skin and face ownership. Independent actual decoded accessor comparisons and projected coplanarity, convexity and affine field checks preserve both diagonals' interpolation in conventional representation. Every material partition shares the same actual morph weights and vertex domain. Authored adverse altered-coefficient, nonaffine and folded portable cases remain unexecuted. Arbitrary nonlinear morphology, full posed-domain nondegeneracy and deformation, general protected retessellation and acquired nonlinear cap interiors with held-outs and continuous verification stay open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -17044,7 +17083,10 @@
         "native/src/owned_inference.rs",
         "native/src/native_geometry_exact_planes.rs",
         "native/src/owned_surface_semantic_refinement.rs",
-        "native/src/owned_surface_topology_edit.rs"
+        "native/src/owned_surface_topology_edit.rs",
+        "native/src/owned_surface_diagonal_points.rs",
+        "native/src/owned_surface_export.rs",
+        "native/src/owned_surface_diagonal_fields.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -17055,13 +17097,15 @@
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
         "C19-RESUME-19",
-        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation",
+        "WP04-reopened-diagonal-material-point-authority",
+        "WP04-exact-affine-morph-diagonal-and-portable-field-observer"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.; derivatives::schema -> native_session derivative/action/selection routes -> neutral_view + Android PackageView and web studio.",
-        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
+        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open. Original exact rational material-point authority and stable binding ordinal survive successive edge flips. Independent conventional verification consumes actual active GLB triangle indices and decoded coordinates, reconstructs the original exact point from its triangle and barycentric weights, rejects changed authority or incidence, and compares decoded displacement against the signed portable coordinate tolerance. Scoped semantic copies are charged. Positive and adversarial source fixtures are authored, not executed. This is active bind-geometry point verification, not general posed-contact, arbitrary protected retessellation, or D09 acceptance. Diagonal flips admit original position/normal/tangent morph fields only with exact affine interpolation on the convex original quadrilateral and compatible protected skin and face ownership. Independent actual decoded accessor comparisons and projected coplanarity, convexity and affine field checks preserve both diagonals' interpolation in conventional representation. Every material partition shares the same actual morph weights and vertex domain. Authored adverse altered-coefficient, nonaffine and folded portable cases remain unexecuted. Arbitrary nonlinear morphology, full posed-domain nondegeneracy and deformation, general protected retessellation and acquired nonlinear cap interiors with held-outs and continuous verification stay open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -17082,7 +17126,10 @@
         "native/src/derivatives.rs",
         "native/src/owned_mechanics_fluid_drive.rs",
         "native/src/owned_mechanics_fluid_stage.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/owned_mechanics_affine_impact.rs",
+        "native/src/owned_mechanics_collision.rs",
+        "native/src/owned_mechanics_edge_contact.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -17094,13 +17141,15 @@
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
         "C19-RESUME-21",
-        "C19-RESUME-23"
+        "C19-RESUME-23",
+        "WP04-exact-unresolved-inward-clock-and-prefix-observation",
+        "WP04-exact-closed-collinear-edge-material-contact"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "production_native.visual_program -> actual owned frame generation; artwork_motion_native.prepare_artwork invokes multiple K06 fields -> coupled direct 2D mechanics/contact/deformation and raster; motion_native spatial dynamics -> actual APNG/Ugoira/GIF/video/spatial encoding; pinned K06 constant or time-affine horizontal force -> signed fixed-grid liquid source -> direct or journaled E04 mechanics with independently bounded drag-weighted momentum and energy checks.",
-        "conclusion": "Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain.",
+        "conclusion": "Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain. A bounded strictly inward sign-changing polynomial cell that has no admitted exact event key preserves exact rational lower and upper clock bounds in a typed unresolved witness. Earlier exact impulses proceed only after the actual blocked equation is independently checked over the entire earlier closed prefix. Recompute the blocked law after the real preceding impact; no rounding or assertion of irrationality. Retained error payload and copied witness are charged. Flat crossing and exhausted proof remain unresolved. Source fixtures authored only. Actual execution of nonrepresentable event clocks, general state-dependent inward event discovery, nonsmooth periodic shooting, coupled loads, and D10 acceptance remain open. The actual swept pair observer now admits a closed finite collinear edge support with no positive-width lower bound only when the signed nonnegative exact barycentric points belong to the observed two edges and coincide in every retained source-expression basis. The opposed open face proof remains required. A shared endpoint is not reported as positive overlap and neither case is asserted to prove continuous load. Authored endpoint, altered coefficient, unrelated anchor and same-side adverse fixtures are unexecuted. General feature-changing deforming contact, independent actual contact load and friction across changing finite supports, moving-solid fluid coupling and dry-side topology remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -17123,7 +17172,10 @@
         "asterion/owned/spatial_action_constraints_native.py",
         "asterion/owned/spatial_animation_continuation_native.py",
         "native/src/owned_codec_material_glb.rs",
-        "native/src/owned_spatial_action_program.rs"
+        "native/src/owned_spatial_action_program.rs",
+        "native/src/owned_mechanics_affine_impact.rs",
+        "native/src/owned_mechanics_collision.rs",
+        "native/src/owned_mechanics_edge_contact.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -17135,13 +17187,15 @@
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
         "C19-RESUME-21",
-        "C19-RESUME-23"
+        "C19-RESUME-23",
+        "WP04-exact-unresolved-inward-clock-and-prefix-observation",
+        "WP04-exact-closed-collinear-edge-material-contact"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "production_native.visual_program -> actual owned frame generation; artwork_motion_native.prepare_artwork invokes multiple K06 fields -> coupled direct 2D mechanics/contact/deformation and raster; motion_native spatial dynamics -> actual APNG/Ugoira/GIF/video/spatial encoding.",
-        "conclusion": "Native multi-actor spatial actions now bind actual signed distance envelopes to coupled solve and independently observe action direction/windows and precedence. Long solver/production stages now checkpoint; conventional GLB reopens exact-clock scoped metallic and roughness curves and preserves the verified base scene. General interaction forces, acquired motion, atomic proof subcells and other appearance/renderer equivalence remain open.",
+        "conclusion": "Native multi-actor spatial actions now bind actual signed distance envelopes to coupled solve and independently observe action direction/windows and precedence. Long solver/production stages now checkpoint; conventional GLB reopens exact-clock scoped metallic and roughness curves and preserves the verified base scene. General interaction forces, acquired motion, atomic proof subcells and other appearance/renderer equivalence remain open. A bounded strictly inward sign-changing polynomial cell that has no admitted exact event key preserves exact rational lower and upper clock bounds in a typed unresolved witness. Earlier exact impulses proceed only after the actual blocked equation is independently checked over the entire earlier closed prefix. Recompute the blocked law after the real preceding impact; no rounding or assertion of irrationality. Retained error payload and copied witness are charged. Flat crossing and exhausted proof remain unresolved. Source fixtures authored only. Actual execution of nonrepresentable event clocks, general state-dependent inward event discovery, nonsmooth periodic shooting, coupled loads, and D10 acceptance remain open. The actual swept pair observer now admits a closed finite collinear edge support with no positive-width lower bound only when the signed nonnegative exact barycentric points belong to the observed two edges and coincide in every retained source-expression basis. The opposed open face proof remains required. A shared endpoint is not reported as positive overlap and neither case is asserted to prove continuous load. Authored endpoint, altered coefficient, unrelated anchor and same-side adverse fixtures are unexecuted. General feature-changing deforming contact, independent actual contact load and friction across changing finite supports, moving-solid fluid coupling and dry-side topology remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -20690,6 +20744,90 @@
       "state": "connected-partial-source",
       "runtime_verified": false,
       "tests_executed": false
+    },
+    {
+      "id": "WP04-reopened-diagonal-material-point-authority",
+      "commits": [
+        "2aad71edc806c7ee87fef2edc9112c127a4c1ceb",
+        "a6a3a7e02dd3bde025d31e31dda8644117963152"
+      ],
+      "requirements": [
+        "E03.1",
+        "D09"
+      ],
+      "paths": [
+        "native/src/native_geometry_exact_planes.rs",
+        "native/src/owned_surface_semantic_refinement.rs",
+        "native/src/owned_surface_topology_edit.rs",
+        "native/src/owned_surface_diagonal_points.rs",
+        "native/src/owned_surface_export.rs"
+      ],
+      "trace": "Original exact rational material-point authority and stable binding ordinal survive successive edge flips. Independent conventional verification consumes actual active GLB triangle indices and decoded coordinates, reconstructs the original exact point from its triangle and barycentric weights, rejects changed authority or incidence, and compares decoded displacement against the signed portable coordinate tolerance. Scoped semantic copies are charged. Positive and adversarial source fixtures are authored, not executed.",
+      "remaining": "This is active bind-geometry point verification, not general posed-contact, arbitrary protected retessellation, or D09 acceptance.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "WP04-exact-affine-morph-diagonal-and-portable-field-observer",
+      "commits": [
+        "4f8924c60f4e526d0897ae14e071c1ecb7f0359f",
+        "a6a3a7e02dd3bde025d31e31dda8644117963152"
+      ],
+      "requirements": [
+        "E03.1",
+        "D09"
+      ],
+      "paths": [
+        "native/src/owned_surface_topology_edit.rs",
+        "native/src/owned_surface_diagonal_fields.rs",
+        "native/src/owned_surface_export.rs"
+      ],
+      "trace": "Diagonal flips admit original position/normal/tangent morph fields only with exact affine interpolation on the convex original quadrilateral and compatible protected skin and face ownership. Independent actual decoded accessor comparisons and projected coplanarity, convexity and affine field checks preserve both diagonals' interpolation in conventional representation. Every material partition shares the same actual morph weights and vertex domain. Authored adverse altered-coefficient, nonaffine and folded portable cases remain unexecuted.",
+      "remaining": "Arbitrary nonlinear morphology, full posed-domain nondegeneracy and deformation, general protected retessellation and acquired nonlinear cap interiors with held-outs and continuous verification stay open.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "WP04-exact-unresolved-inward-clock-and-prefix-observation",
+      "commits": [
+        "e75328c3d26e6090d94ba738fdeaffae2beb91da",
+        "a6a3a7e02dd3bde025d31e31dda8644117963152"
+      ],
+      "requirements": [
+        "K06.2",
+        "E04.1",
+        "D10"
+      ],
+      "paths": [
+        "native/src/owned_mechanics_affine_impact.rs"
+      ],
+      "trace": "A bounded strictly inward sign-changing polynomial cell that has no admitted exact event key preserves exact rational lower and upper clock bounds in a typed unresolved witness. Earlier exact impulses proceed only after the actual blocked equation is independently checked over the entire earlier closed prefix. Recompute the blocked law after the real preceding impact; no rounding or assertion of irrationality. Retained error payload and copied witness are charged. Flat crossing and exhausted proof remain unresolved. Source fixtures authored only.",
+      "remaining": "Actual execution of nonrepresentable event clocks, general state-dependent inward event discovery, nonsmooth periodic shooting, coupled loads, and D10 acceptance remain open.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "WP04-exact-closed-collinear-edge-material-contact",
+      "commits": [
+        "a6a3a7e02dd3bde025d31e31dda8644117963152"
+      ],
+      "requirements": [
+        "K06.2",
+        "E04.1",
+        "D10"
+      ],
+      "paths": [
+        "native/src/owned_mechanics_collision.rs",
+        "native/src/owned_mechanics_edge_contact.rs"
+      ],
+      "trace": "The actual swept pair observer now admits a closed finite collinear edge support with no positive-width lower bound only when the signed nonnegative exact barycentric points belong to the observed two edges and coincide in every retained source-expression basis. The opposed open face proof remains required. A shared endpoint is not reported as positive overlap and neither case is asserted to prove continuous load. Authored endpoint, altered coefficient, unrelated anchor and same-side adverse fixtures are unexecuted.",
+      "remaining": "General feature-changing deforming contact, independent actual contact load and friction across changing finite supports, moving-solid fluid coupling and dry-side topology remain open.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
     }
   ],
   "owner_clarifications": [
@@ -20913,11 +21051,13 @@
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
   },
   "last_remote_preservation": {
-    "commit": "38b47f87d862cfdbbbdc4583259b5a6376426247",
-    "tree": "748a072da46002f8053f1b7f20518e0f46753bcd",
-    "local_checkpoint": "38b47f87d862cfdbbbdc4583259b5a6376426247",
+    "commit": "a6a3a7e02dd3bde025d31e31dda8644117963152",
+    "tree": "201a62b3eb8e925003c1c61bbc191a2fb35071bd",
+    "local_checkpoint": null,
     "phase": "strictly-code-only",
-    "date": "2026-12-09"
+    "date": "2026-12-09",
+    "remote_checkpoint_verified": true,
+    "verification_method": "guarded GitHub ref update and independent remote head reread; local Git unavailable"
   },
   "acceptance_gates": [
     {
@@ -21669,7 +21809,7 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "wp04_latest_verified_implementation_parent": "38b47f87d862cfdbbbdc4583259b5a6376426247",
+      "wp04_latest_verified_implementation_parent": "a6a3a7e02dd3bde025d31e31dda8644117963152",
       "continuous_oblique_quaternion_readback": "9f955a1d25887a848b94b938ab7ac94464b7d6be",
       "exact_whole_cell_contact_and_flat_grazes": "d8b61c0e8c3befc210462f90ffc9fa8947b1f8d3",
       "signed_native_exact_harmonic_response": "356aa6bc8dff53eb49c92cb8d4138b52871835a7",
@@ -21780,7 +21920,11 @@
       "partial_character_membership": "f214a44bd6f4fb537f84b57e203ec1b0d6c4abe0",
       "measured_bare_behind_partial_equipment": "12fdb3cd0ea37edfb45e0d4d673b901f1287144a",
       "composed_measured_body_regions": "b0ee0a81bd278895dbc4aefa0a25b57dcf71ffa8",
-      "exact_diagonal_material_point_rebinding": "38b47f87d862cfdbbbdc4583259b5a6376426247"
+      "exact_diagonal_material_point_rebinding": "38b47f87d862cfdbbbdc4583259b5a6376426247",
+      "independent_reopened_diagonal_material_point_authority": "2aad71edc806c7ee87fef2edc9112c127a4c1ceb",
+      "exact_affine_morph_diagonal_conventional_observer": "4f8924c60f4e526d0897ae14e071c1ecb7f0359f",
+      "exact_unresolved_inward_clock_and_prefix_observation": "e75328c3d26e6090d94ba738fdeaffae2beb91da",
+      "exact_closed_collinear_edge_material_contact": "a6a3a7e02dd3bde025d31e31dda8644117963152"
     },
     "source_witnesses": [
       "native/src/owned_character_bare_counterpart.rs",
@@ -21835,7 +21979,11 @@
       "native/src/owned_character_membership_attach.rs",
       "native/src/native_geometry_exact_planes.rs",
       "native/src/owned_surface_semantic_refinement.rs",
-      "native/src/owned_surface_topology_edit.rs"
+      "native/src/owned_surface_topology_edit.rs",
+      "native/src/owned_surface_diagonal_points.rs",
+      "native/src/owned_surface_export.rs",
+      "native/src/owned_surface_diagonal_fields.rs",
+      "native/src/owned_mechanics_edge_contact.rs"
     ],
     "remaining_source": [
       "K01: nonmatching seams without verifiable original correspondence, crossings without an admissible exact or signed rational projection, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
@@ -21843,7 +21991,8 @@
       "E04: nonlinear gaps beyond the admitted exact polynomial profiles through degree six, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, nonhomogeneous or scattering and refracting volume optics, spectral transport, general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations.",
       "K01: extend scoped assembled partial source regions to independently reusable complete equipment and semantic/appearance/rig authority under nonmatching or folded views; preserve measured alternatives.",
-      "E03: independently rebind signed source point/feature/contact witnesses through actual reopened GLB after diagonal edits, preserving exact native point authority and signed portable error; admit exact affine morph diagonal replacement with independent decoded coefficient checks, then general nonlinear cap interiors and continuous verification."
+      "E03: extend the now-connected exact bind-geometry point and affine-morph diagonal observers to independently verified posed material/feature/contact witnesses and general protected retessellation. General nonlinear acquired cap deformation with held-out original evidence and full directed continuous deformation checks remains open.",
+      "K06/E04: an exact unresolved inward clock interval is a rejection witness, not a resolved event key. General nonrepresentable event processing, changing finite contact supports with independently recovered loads, and nonsmooth periodic shooting remain open."
     ],
     "deferred_integration": [
       "WP09 combined acceptance fixtures and gates",

@@ -6,6 +6,22 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
+### Takeover continuation — independent diagonal observers and exact contact support
+
+Remote implementation checkpoint: `a6a3a7e02dd3bde025d31e31dda8644117963152` (tree `201a62b3eb8e925003c1c61bbc191a2fb35071bd`).
+Original specification previously verified: `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
+The four non-force source commits were individually reread at the remote branch head:
+
+- `2aad71edc806c7ee87fef2edc9112c127a4c1ceb`: Original exact rational material-point authority and stable binding ordinal survive successive edge flips. Independent conventional verification consumes actual active GLB triangle indices and decoded coordinates, reconstructs the original exact point from its triangle and barycentric weights, rejects changed authority or incidence, and compares decoded displacement against the signed portable coordinate tolerance. Scoped semantic copies are charged. Positive and adversarial source fixtures are authored, not executed.
+- `4f8924c60f4e526d0897ae14e071c1ecb7f0359f`: Diagonal flips admit original position/normal/tangent morph fields only with exact affine interpolation on the convex original quadrilateral and compatible protected skin and face ownership. Independent actual decoded accessor comparisons and projected coplanarity, convexity and affine field checks preserve both diagonals' interpolation in conventional representation. Every material partition shares the same actual morph weights and vertex domain. Authored adverse altered-coefficient, nonaffine and folded portable cases remain unexecuted.
+- `e75328c3d26e6090d94ba738fdeaffae2beb91da`: A bounded strictly inward sign-changing polynomial cell that has no admitted exact event key preserves exact rational lower and upper clock bounds in a typed unresolved witness. Earlier exact impulses proceed only after the actual blocked equation is independently checked over the entire earlier closed prefix. Recompute the blocked law after the real preceding impact; no rounding or assertion of irrationality. Retained error payload and copied witness are charged. Flat crossing and exhausted proof remain unresolved. Source fixtures authored only.
+- `a6a3a7e02dd3bde025d31e31dda8644117963152`: The actual swept pair observer now admits a closed finite collinear edge support with no positive-width lower bound only when the signed nonnegative exact barycentric points belong to the observed two edges and coincide in every retained source-expression basis. The opposed open face proof remains required. A shared endpoint is not reported as positive overlap and neither case is asserted to prove continuous load. Authored endpoint, altered coefficient, unrelated anchor and same-side adverse fixtures are unexecuted.
+
+**WP04 remains source-open.** D09, D10 and all qualification gates remain unexecuted; ASRC-008, ASRC-012 and ASRC-013 remain open. No build, test, product, acquisition, migration, training, inference, benchmark, CI dispatch, installation or device operation was performed. The prior WP09 integration checkpoint `1682607deec030a3fd6dbe8dabcad02765bf2fdc` was verified unchanged at the start of this continuation; WP04 has not been merged.
+
+Next implementation order: proceed into `owned_surface_cap_fit.rs`, `owned_skin_cap_measurements.rs`, `owned_skin_cap_direct.rs` and the connected native surface reopen path. General nonlinear acquired interior deformation must be separately held-out and continuously bounded against actual posed geometry. The diagonal implementation now provides exact bind-geometry material-point and affine coefficient verification, but general posed feature/contact preservation is not established. Continue actual general feature-changing/load-bearing contact and nonrepresentable event clocks in `owned_mechanics_collision.rs`, `owned_mechanics_affine_impact.rs`, `owned_mechanics_manifold.rs`, and `owned_mechanics_cycle.rs`; don't substitute unresolved brackets or geometry-only contact for event execution or physical load proof. Moving-solid fluid coupling and independently observed dry-side topology, general temporal/appearance windows and nonmatching Character geometry/equipment remain open. Only merge into WP09 after genuine source closure.
+
+
 ### Takeover source checkpoint — composed partial regions and material-point diagonal correction
 
 Verified source commits:
