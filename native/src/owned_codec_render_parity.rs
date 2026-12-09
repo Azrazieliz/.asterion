@@ -9,6 +9,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet},cmp::Ordering,sync::atomic
 #[path="owned_codec_surface_render_parity.rs"]mod surface;
 #[path="owned_codec_production_camera_observation.rs"]mod camera_observation;
 #[path="owned_codec_appearance_compositing.rs"]mod appearance;
+#[path="owned_codec_surface_anchor_parity.rs"]mod anchors;
 pub(crate) use surface::observe_surface;
 
 struct Limits{
@@ -352,7 +353,12 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             return Err("E_EVIDENCE: signed moving production camera check needs the actual authored camera track".into());
         }
         let compositing=policy.get("appearanceCompositingObservation").map(|raw|appearance::Observation::read(raw,&profile)).transpose()?;
-        let receipt_bytes=match (camera_check.is_some(),compositing.is_some()){(true,true)=>12288,(true,false)=>8192,(false,true)=>6144,(false,false)=>1024};
+        let anchors=policy.get("appearanceSurfaceObservation").map(|raw|anchors::Observation::read(raw,&profile,b,c)).transpose()?;
+        let anchor_bytes=anchors.as_ref().map_or(0,anchors::Observation::count).checked_mul(24*1024)
+            .ok_or("E_LIMIT: retained source and reopened surface anchor receipts per pose")?;
+        let ordinary_receipt_bytes=match (camera_check.is_some(),compositing.is_some()){(true,true)=>12288,(true,false)=>8192,(false,true)=>6144,(false,false)=>1024};
+        let receipt_bytes=u64::try_from(anchor_bytes)?.checked_add(ordinary_receipt_bytes)
+            .ok_or("E_LIMIT: retained complete signed appearance receipt")?;
         b.reserve(u64::try_from(samples.len())?.checked_mul(receipt_bytes).ok_or("E_LIMIT: retained parity comparison receipts")?)?;
         let raw=u64::try_from(bytes.len())?;
         b.reserve(raw)?;
@@ -393,9 +399,17 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 return Ok(json!({"state":"conventional-clock-exceeds-signed-comparison-bound","exactSourceSample":clock,
                     "actualClockDisplacementUpperSeconds":displacement,"requiredForAlternate":profile.require_all}));
             }
-            let render_pose=|background:&Value,b:&mut Budget|->Result<(SceneRaster,crate::scene_asset::NativeRendered)>{
-                let view=json!({"camera":cameras["camera"],"cameraDolly":cameras["dolly"],
+            let render_pose=|background:&Value,include_anchors:bool,b:&mut Budget|->Result<(SceneRaster,crate::scene_asset::NativeRendered)>{
+                let mut view=json!({"camera":cameras["camera"],"cameraDolly":cameras["dolly"],
                     "cameraSourceTime":clock,"lighting":light,"background":background,"animation":0,"loopAnimation":false,"time":seconds});
+                if include_anchors{
+                    if let Some(selected)=&anchors{
+                        let bytes=crate::native_program::value_bytes(selected.points(),u64::try_from(anchor_bytes)?,0)?;
+                        b.charge(bytes.div_ceil(8)+1,c)?;
+                        view["nativeSurfacePointProbes"]=selected.points().clone();
+                        view["includeActualMaterialCoordinates"]=json!(true);
+                    }
+                }
                 let mut work=0;
                 let reference=crate::scene_asset::rasterize_native_scene_observed(native,&view,profile.width,profile.height,&refined(b)?,
                     &|_,_,_|Err("E_DEPENDENCY: scene parity needs already admitted inline original texture bytes".into()),c,&mut work);
@@ -405,7 +419,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 let reopened=asset.render_observed(profile.width,profile.height,&conventional_settings,&refined(b)?,c,512,&mut work);
                 b.charge(work,c)?;Ok((reference,reopened?))
             };
-            let (reference,reopened)=render_pose(&cameras["background"],b)?;
+            let (reference,reopened)=render_pose(&cameras["background"],true,b)?;
             let actual_view=reopened.view();
             if !actual_view["camera"].is_object()||actual_view["lightingAuthority"]!="viewer-override"
                 ||actual_view["lighting"]["directional"].as_array().is_none_or(Vec::is_empty){
@@ -421,12 +435,19 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 receipt["matched"]=json!(receipt["matched"]==true&&camera["matched"]==true);
                 receipt["productionCameraObservation"]=camera;
             }
-            if compositing.is_some(){
+            if let Some(observer)=&anchors{
+                let mut meter=Budget::new(u64::try_from(anchor_bytes)?,b.max_work.saturating_sub(b.work));
+                let measured=observer.observe(&reference,&reopened,&profile,&mut meter,c);
+                b.charge(meter.work,c)?;let measured=measured?;
+                receipt["matched"]=json!(receipt["matched"]==true&&measured["matched"]==true);
+                receipt["appearanceSurfaceObservation"]=measured;
+            }
+            if compositing.is_some()||anchors.is_some(){
                 receipt["actualOriginalRasterSourceDigest"]=reference.metadata["source"].clone();
             }
             drop(reference);drop(reopened);
             if let Some(observer)=&compositing{
-                let appearance=observer.observe(&profile,|backdrop,b|render_pose(&json!(backdrop),b),b,c)?;
+                let appearance=observer.observe(&profile,|backdrop,b|render_pose(&json!(backdrop),false,b),b,c)?;
                 receipt["matched"]=json!(receipt["matched"]==true&&appearance["matched"]==true);
                 receipt["appearanceCompositingObservation"]=appearance;
             }
@@ -455,6 +476,9 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
         if compositing.is_some(){
             report["actualBackdropCompositingObserved"]=json!(true);
             report["continuousCompositingEquivalence"]=json!(false);
+        }
+        if anchors.is_some(){report["actualPosedSurfaceAnchorsObserved"]=json!(true);}
+        if compositing.is_some()||anchors.is_some(){
             report["actualPortableSha256"]=asset.describe()["binary"]["sha256"].clone();
         }
         Ok(report)
@@ -661,6 +685,43 @@ mod future_raster_parity_source{
         let planar=observe(&moving,&moved_bytes,&camera_policy,&mut b,&c).unwrap();
         assert_eq!(planar["state"],"observed-conventional-raster-disagreement");
         assert_eq!(planar["samples"][0]["productionCameraObservation"]["containsNoncoplanarJointVisibleCalibrationPoints"],false);
+        let mut anchored=moving.clone();
+        anchored["components"][0]["uv"]=json!([[0.,0.],[1.,0.],[0.5,1.]]);
+        anchored["components"][0]["faceLabels"]=json!(["editable-coating"]);
+        anchored["materials"][0]["baseTexture"]=json!({"shape":[1,1,4],"values":[220,110,70,255],
+            "uvSet":0,"offset":[0.125,0.25],"sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}});
+        anchored["timeline"]["materialChannels"]=json!({"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
+            {"component":"panel","material":0,"property":"base-color-linear-rgb","interpolation":"linear",
+                "values":[[0.2,0.6,0.4],[0.5,0.3,0.8]]}]});
+        anchored["explicitNativeViewLighting"]["directional"][0]["radianceTrack"]=json!({
+            "schema":"asterion.native-directional-radiance-track/1","times":[a,z],
+            "radiances":[[1.,1.,1.],[0.5,0.5,0.5]],"interpolation":"linear"});
+        let mut anchor_policy=policy.clone();
+        anchor_policy["appearanceSurfaceObservation"]=json!({"schema":"asterion.native-conventional-semantic-surface-parity/1",
+            "points":[{"schema":"asterion.native-semantic-surface-raster-probe/1","id":"panel-interior-coating",
+                "component":"panel","role":"editable-coating","triangle":0,"barycentric":[0.2,0.3,0.5],"maximumPixelDepthErrorMetres":0.0001}],
+            "minimumJointVisibleAnchorPoints":1,"maximumUnresolvedAnchorPoints":0,"maximumWorldDisplacementMetres":0.0001,
+            "maximumTextureCoordinateError":0.0001,"maximumMaterialFactorError":0.0001,"maximumProjectedAnchorErrorPixels":0.});
+        let (anchored_bytes,_)=super::super::glb(&anchored,&mut b,&c).unwrap();
+        let observed_surface=observe(&anchored,&anchored_bytes,&anchor_policy,&mut b,&c).unwrap();
+        assert_eq!(observed_surface["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        assert_eq!(observed_surface["actualPosedSurfaceAnchorsObserved"],true);
+        let sample=&observed_surface["samples"][1]["appearanceSurfaceObservation"];
+        assert_eq!(sample["jointObservedAnchorFragments"],1);
+        assert!(sample["anchors"][0]["reopened"]["actualEvaluatedSamplerCoordinates"]["baseColor"].is_object());
+        assert_ne!(observed_surface["samples"][0]["appearanceSurfaceObservation"]["anchors"][0]["reopened"]["actualEvaluatedMaterialFactors"],
+            observed_surface["samples"][2]["appearanceSurfaceObservation"]["anchors"][0]["reopened"]["actualEvaluatedMaterialFactors"]);
+        // This texture is deliberately uniform: a swapped chart changes the
+        // true edit-coordinate correspondence without changing RGBA pixels.
+        let mut wrong_uv=anchored.clone();
+        wrong_uv["components"][0]["uv"][2][0]=json!(0.75);
+        let (wrong_uv_bytes,_)=super::super::glb(&wrong_uv,&mut b,&c).unwrap();
+        let wrong=observe(&anchored,&wrong_uv_bytes,&anchor_policy,&mut b,&c).unwrap();
+        assert_eq!(wrong["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(wrong["samples"][1]["maximumRgbaChannelError8Bit"],0);
+        let discrepancy=&wrong["samples"][1]["appearanceSurfaceObservation"]["anchors"][0];
+        assert!(!discrepancy["matched"].as_bool().unwrap());
+        assert!(discrepancy["transformedSamplerCoordinateError"].as_f64().unwrap()>0.1);
         let mut translucent=moving.clone();
         let mut rear=translucent["components"][0].clone();
         rear["id"]=json!("rear-pane");rear["material"]=json!(1);

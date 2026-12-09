@@ -4,7 +4,7 @@
 use super::{position,Camera,NativeMode,NativeRendered,V3};
 use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
-use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 fn label(v:&Value)->Result<&str>{v.as_str().filter(|x|!x.is_empty()).ok_or_else(||"E_BINDING: exact semantic surface probe string".into())}
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite surface probe scalar".into())}
@@ -34,7 +34,7 @@ fn pixel_depth(corners:[V3;3],xy:[usize;2],camera:&Camera)->Option<Range>{
     (depth.defined&&depth.low>=f64::from(camera.near)&&depth.high<=f64::from(camera.far)).then_some(depth)
 }
 
-pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,material_coordinates:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     if probes.is_null(){return Ok(Value::Null);}
     if frame.view.mode!=NativeMode::Surface||!frame.view.isolation.is_empty()||frame.view.legacy{
@@ -43,8 +43,7 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
     let rows=probes.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact nonempty source-bound material probes")?;
     let parts=native["parts"].as_array().or_else(||native["components"].as_array()).ok_or("E_BINDING: actual native probe parts")?;
     let semantic=frame.evaluated.bindings.as_array().ok_or("E_BINDING: complete actual semantic surface bindings")?;
-    let rendered=&frame.rendered;
-    let camera=Camera::configured(frame.evaluated.bounds,rendered.width,rendered.height,&frame.view)?;
+    let camera=Camera::configured(frame.evaluated.bounds,frame.rendered.width,frame.rendered.height,&frame.view)?;
     let mut ids=BTreeSet::new();
     let mut result=Vec::new();result.try_reserve_exact(rows.len())?;
     for row in rows{
@@ -74,7 +73,6 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
         }
         let i=selected.ok_or("E_BINDING: missing actual posed probe component")?;
         let instance=&frame.evaluated.instances[i];
-        let bound=instance.geometry.triangles.get(triangle).ok_or("E_BINDING: retained actual source material face")?;
         let mut role_matches=parts[instance.mesh]["faceLabels"].as_array().and_then(|v|v.get(triangle)).is_some_and(|v|v==role);
         for binding in semantic{
             b.charge(16,c)?;
@@ -82,62 +80,165 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
                 &&binding["triangle"]==triangle&&binding["target"]==role;
         }
         if !role_matches{return Err("E_BINDING: unobserved semantic role cannot be inferred merely from a physical material or triangle".into());}
-        let corners=bound.map(|v|position(instance.world,instance.geometry.positions[v as usize]));
-        let p:V3=std::array::from_fn(|k|(0..3).map(|j|w[j]*f64::from(corners[j][k])).sum::<f64>() as f32);
-        let material=instance.face_material(triangle);
-        let material=frame.evaluated.materials.get(material).ok_or("E_BINDING: actual posed probe material")?;
-        let mut receipt=json!({"id":identity,"component":component,"role":role,"triangle":triangle,"barycentric":w,
-            "worldPositionMetres":p,"evaluatedLinearBaseColor":material.base,
-            "state":"outside-camera","pixel":null,"actualRgba":null,"actualDepthMetres":null,
-            "targetDepthAtPixelCentreMetres":null,"targetDepthAtPixelCentreBoundsMetres":null,"winningFace":null,"winningFragmentOpacity8Bit":null});
-        if let Some(projected)=camera.project(p,[0.;3]){
-            if projected.camera_depth>=camera.near&&projected.camera_depth<=camera.far
-                &&projected.xy[0]>=0.&&projected.xy[0]<rendered.width as f32
-                &&projected.xy[1]>=0.&&projected.xy[1]<rendered.height as f32{
-                let [x,y]=projected.xy.map(|z|z.floor() as usize);
-                let pixel=y*rendered.width as usize+x;
-                let id=rendered.ids[pixel];
-                let actual=rendered.depth[pixel];
-                receipt["pixel"]=json!([x,y]);
-                receipt["actualRgba"]=json!(&rendered.rgba[pixel*4..pixel*4+4]);
-                receipt["actualDepthMetres"]=json!(actual.is_finite().then_some(actual));
-                receipt["state"]=json!("unresolved-raster-footprint");
-                b.charge(1024,c)?;
-                if let Some(expected)=pixel_depth(corners,[x,y],&camera){
-                        receipt["targetDepthAtPixelCentreMetres"]=json!(expected.low*0.5+expected.high*0.5);
-                        receipt["targetDepthAtPixelCentreBoundsMetres"]=json!([expected.low,expected.high]);
-                        if id!=u32::MAX{
-                            let mut winner=None;
-                            for &(begin,instance_index) in rendered.faces.iter().rev(){
-                                b.charge(8,c)?;
-                                if begin<=id{winner=Some((instance_index,(id-begin)as usize));break;}
-                            }
-                            let (other,face)=winner.ok_or("E_INTEGRITY: actual raster winner has no native face")?;
-                            let hit=&frame.evaluated.instances[other];
-                            if face>=hit.geometry.triangles.len(){return Err("E_INTEGRITY: actual raster face index".into());}
-                            let winner_component=parts.get(hit.mesh).ok_or("E_INTEGRITY: actual winner lacks an authored native component")?;
-                            receipt["winningFace"]=json!({"component":winner_component["id"],"triangle":face});
-                            let opacity=rendered.front_opacity[pixel];
-                            receipt["winningFragmentOpacity8Bit"]=json!(opacity);
-                            let actual=Range::exact(f64::from(actual));
-                            let difference=actual.sub(expected);
-                            if i==other&&face==triangle&&difference.defined&&difference.low>=-tolerance&&difference.high<=tolerance{
-                                receipt["state"]=json!("observed-target-raster-fragment");
-                            }else if difference.defined&&difference.high< -tolerance{
-                                let cover=&frame.evaluated.materials[hit.face_material(face)];
-                                receipt["state"]=json!(if opacity<255||cover.ray_transmission.is_some(){
-                                    "foreground-transmission-unresolved"
-                                }else{"observed-opaque-foreground-raster-occlusion"});
-                            }
-                        }
-                }
-            }
-        }
+        let mut receipt=measure(frame,&camera,i,triangle,w,tolerance,material_coordinates,Some(parts),b,c)?;
+        receipt["id"]=json!(identity);receipt["component"]=json!(component);receipt["role"]=json!(role);
         result.push(receipt);
     }
     Ok(json!({"schema":"asterion.native-posed-semantic-raster-observation/1","points":result,
         "clockSeconds":frame.view.time,"continuousOcclusionProved":false,
         "scope":"pixel-centre observation of the actual rendered depth and indexed source role"}))
+}
+
+fn measure(frame:&NativeRendered,camera:&Camera,i:usize,triangle:usize,w:[f64;3],tolerance:f64,material_coordinates:bool,source_parts:Option<&[Value]>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(256,c)?;
+    let instance=&frame.evaluated.instances[i];
+    let bound=instance.geometry.triangles.get(triangle).ok_or("E_BINDING: retained actual source material face")?;
+    let corners=bound.map(|v|position(instance.world,instance.geometry.positions[v as usize]));
+    let p:V3=std::array::from_fn(|k|(0..3).map(|j|w[j]*f64::from(corners[j][k])).sum::<f64>() as f32);
+    let material=instance.face_material(triangle);
+    let material=frame.evaluated.materials.get(material).ok_or("E_BINDING: actual posed probe material")?;
+    let mut receipt=json!({"triangle":triangle,"orientedVertexIndices":bound,"barycentric":w,
+        "worldPositionMetres":p,"evaluatedLinearBaseColor":material.base,
+        "state":"outside-camera","pixel":null,"actualRgba":null,"actualDepthMetres":null,
+        "targetDepthAtPixelCentreMetres":null,"targetDepthAtPixelCentreBoundsMetres":null,"winningFace":null,"winningFragmentOpacity8Bit":null});
+    if material_coordinates{
+        let weave=|coordinates:&[[f32;2]]|->Result<[f64;2]>{
+            let [a,z,q]=bound.map(|v|coordinates.get(v as usize));
+            let (a,z,q)=(a.ok_or("E_BINDING: actual UV anchor corner")?,z.ok_or("E_BINDING: actual UV anchor corner")?,q.ok_or("E_BINDING: actual UV anchor corner")?);
+            Ok(std::array::from_fn(|k|w[0]*f64::from(a[k])+w[1]*f64::from(z[k])+w[2]*f64::from(q[k])))
+        };
+        let mut uv=serde_json::Map::new();
+        for (index,coordinates) in &instance.geometry.uvs{
+            b.charge(80,c)?;b.reserve(256)?;
+            uv.insert(index.to_string(),json!(weave(coordinates)?));
+        }
+        let mut mapped=serde_json::Map::new();
+        for (name,texture) in [
+            ("baseColor",material.base_texture.as_ref()),("metallicRoughness",material.metal_texture.as_ref()),
+            ("surfaceNormal",material.normal_texture.as_ref().map(|(texture,_)|texture)),
+            ("occlusion",material.occlusion_texture.as_ref().map(|(texture,_)|texture)),("emission",material.emissive_texture.as_ref())]{
+            if let Some(texture)=texture{
+                b.charge(160,c)?;b.reserve(384)?;
+                let q=weave(instance.geometry.uvs.get(&texture.texcoord).ok_or("E_BINDING: actual bound material texture coordinate lane")?)?;
+                let transformed=texture.transform.map(|v|f64::from(v[0])*q[0]+f64::from(v[1])*q[1]+f64::from(v[2]));
+                mapped.insert(name.to_string(),json!({"textureCoordinateSet":texture.texcoord,"atEvaluatedSamplerMap":transformed}));
+            }
+        }
+        receipt["actualUvSets"]=json!(uv);
+        receipt["actualEvaluatedSamplerCoordinates"]=json!(mapped);
+        receipt["actualEvaluatedMaterialFactors"]=json!({"linearBaseColor":material.base,
+            "metallicity":material.metallic,"roughness":material.roughness,"emissiveLinearRgb":material.emissive,
+            "normalMapScale":material.normal_texture.as_ref().map(|(_,value)|value),
+            "occlusionStrength":material.occlusion_texture.as_ref().map(|(_,value)|value),
+            "opaqueOrMaskCutoff":material.mask,"blended":material.blend,"unlit":material.unlit,"doubleSided":material.double_sided});
+    }
+    let rendered=&frame.rendered;
+    if let Some(projected)=camera.project(p,[0.;3]){
+        if projected.camera_depth>=camera.near&&projected.camera_depth<=camera.far
+            &&projected.xy[0]>=0.&&projected.xy[0]<rendered.width as f32
+            &&projected.xy[1]>=0.&&projected.xy[1]<rendered.height as f32{
+            let [x,y]=projected.xy.map(|z|z.floor() as usize);
+            let pixel=y*rendered.width as usize+x;
+            let id=rendered.ids[pixel];
+            let actual=rendered.depth[pixel];
+            receipt["pixel"]=json!([x,y]);
+            receipt["actualRgba"]=json!(&rendered.rgba[pixel*4..pixel*4+4]);
+            receipt["actualDepthMetres"]=json!(actual.is_finite().then_some(actual));
+            receipt["state"]=json!("unresolved-raster-footprint");
+            b.charge(1024,c)?;
+            if let Some(expected)=pixel_depth(corners,[x,y],camera){
+                    receipt["targetDepthAtPixelCentreMetres"]=json!(expected.low*0.5+expected.high*0.5);
+                    receipt["targetDepthAtPixelCentreBoundsMetres"]=json!([expected.low,expected.high]);
+                    if id!=u32::MAX{
+                        let mut winner=None;
+                        for &(begin,instance_index) in rendered.faces.iter().rev(){
+                            b.charge(8,c)?;
+                            if begin<=id{winner=Some((instance_index,(id-begin)as usize));break;}
+                        }
+                        let (other,face)=winner.ok_or("E_INTEGRITY: actual raster winner has no native face")?;
+                        let hit=&frame.evaluated.instances[other];
+                        if face>=hit.geometry.triangles.len(){return Err("E_INTEGRITY: actual raster face index".into());}
+                        let component=if let Some(parts)=source_parts{
+                            parts.get(hit.mesh).and_then(|part|part["id"].as_str())
+                                .ok_or("E_INTEGRITY: actual winner lacks an authored native component")?
+                        }else{hit.node_name.as_str()};
+                        receipt["winningFace"]=json!({"component":component,"triangle":face,
+                            "orientedVertexIndices":hit.geometry.triangles[face]});
+                        // Report the actual oriented draw rather than
+                        // assuming partition-local primitive ordinals
+                        // match the authored native face ordinal.
+                        let opacity=rendered.front_opacity[pixel];
+                        receipt["winningFragmentOpacity8Bit"]=json!(opacity);
+                        let actual=Range::exact(f64::from(actual));
+                        let difference=actual.sub(expected);
+                        if i==other&&face==triangle&&difference.defined&&difference.low>=-tolerance&&difference.high<=tolerance{
+                            receipt["state"]=json!("observed-target-raster-fragment");
+                        }else if difference.defined&&difference.high< -tolerance{
+                            let cover=&frame.evaluated.materials[hit.face_material(face)];
+                            receipt["state"]=json!(if opacity<255||cover.ray_transmission.is_some(){
+                                "foreground-transmission-unresolved"
+                            }else{"observed-opaque-foreground-raster-occlusion"});
+                        }
+                    }
+            }
+        }
+    }
+    Ok(receipt)
+}
+
+pub(crate) struct ConventionalProbe<'a>{
+    pub component:&'a str,
+    pub oriented_indices:[u32;3],
+    pub barycentric:[f64;3],
+    pub pixel_depth_tolerance:f64,
+}
+fn canonical(face:[u32;3])->[u32;3]{
+    face.min([face[1],face[2],face[0]]).min([face[2],face[0],face[1]])
+}
+/// Rebind the signed points in one scan of active material partitions.
+/// Cyclic index changes carry barycentric weights with them. Reversed,
+/// duplicated or missing incidence cannot claim correspondence.
+pub(crate) fn observe_reopened_points(frame:&NativeRendered,requests:&[ConventionalProbe<'_>],
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    if frame.view.mode!=NativeMode::Surface||!frame.view.isolation.is_empty()||frame.view.legacy{
+        return Err("E_SCOPE: reopen material points only in the actual whole-scene surface viewport".into());
+    }
+    type Hit=Option<(usize,usize,[u32;3])>;
+    let mut selected=BTreeMap::<&str,BTreeMap<[u32;3],Hit>>::new();
+    b.reserve(u64::try_from(requests.len())?.checked_mul(384).ok_or("E_LIMIT: reopened semantic material point index")?)?;
+    for request in requests{
+        b.charge(96,c)?;
+        selected.entry(request.component).or_default().insert(canonical(request.oriented_indices),None);
+    }
+    for &(_,i) in &frame.rendered.faces{
+        b.charge(48,c)?;
+        let draw=&frame.evaluated.instances[i];
+        let Some(faces)=selected.get_mut(draw.node_name.as_str())else{continue;};
+        let work=u64::from(usize::BITS-faces.len().leading_zeros()).checked_mul(16).and_then(|n|n.checked_add(48))
+            .ok_or("E_LIMIT: actual oriented draw association work")?;
+        for (face,&candidate) in draw.geometry.triangles.iter().enumerate(){
+            b.charge(work,c)?;
+            if let Some(hit)=faces.get_mut(&canonical(candidate)){
+                if hit.replace((i,face,candidate)).is_some(){
+                    return Err("E_BINDING: multiple actual reopened draws alias the source material point".into());
+                }
+            }
+        }
+    }
+    let camera=Camera::configured(frame.evaluated.bounds,frame.rendered.width,frame.rendered.height,&frame.view)?;
+    let mut result=Vec::new();result.try_reserve_exact(requests.len())?;
+    for request in requests{
+        b.charge(256,c)?;
+        let (i,triangle,actual)=selected.get(request.component).and_then(|faces|faces.get(&canonical(request.oriented_indices)))
+            .and_then(|hit|*hit).ok_or("E_BINDING: actual reopened conventional draw omitted the exact oriented material point")?;
+        let first=(0..3).find(|&j|(0..3).all(|k|actual[k]==request.oriented_indices[(j+k)%3]))
+            .ok_or("E_INTEGRITY: reopened face index orientation selection")?;
+        b.reserve(4096)?;
+        result.push(measure(frame,&camera,i,triangle,std::array::from_fn(|k|request.barycentric[(first+k)%3]),
+            request.pixel_depth_tolerance,true,None,b,c)?);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

@@ -1670,7 +1670,7 @@ fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBo
     Ok(())
 }
 #[path="scene_pose_surface_observation.rs"]mod posed_surface_observation;
-#[path="scene_surface_probe.rs"]mod semantic_surface_probe;
+#[path="scene_surface_probe.rs"]pub(crate) mod semantic_surface_probe;
 fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<()>{
     let observed=native["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let proved=geometry["jointEnvelopes"].as_array().ok_or("E_BINDING: complete signed joint envelope enumeration")?;
@@ -1813,7 +1813,7 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
         sampled_material=sampled?;
     }
     let sampled_points=if surface_probes.is_null(){Value::Null}else{
-        let observation=semantic_surface_probe::observe(native,surface_probes,&frame,&mut meter,cancel);
+        let observation=semantic_surface_probe::observe(native,surface_probes,&frame,settings["includeActualMaterialCoordinates"]==true,&mut meter,cancel);
         *observed=work.checked_add(meter.work).ok_or("E_LIMIT: exposed material point observation work")?;
         observation?
     };
