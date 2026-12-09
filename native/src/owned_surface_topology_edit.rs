@@ -41,13 +41,45 @@ fn triangle_fields(part:&Value,quad:[usize;4],plane:[[f64;2];4],b:&mut Budget,c:
     }
     for (name,width) in [("texcoords",2),("uvSets",2),("colors",4)]{
         if !part[name].is_null(){
-            let sets=part[name].as_object().ok_or("E_TYPE: named native surface attribute sets")?;
-            for value in sets.values(){fields(value,width,b)?;}
+            if name=="colors"&&part[name].is_array(){fields(&part[name],width,b)?;}
+            else{
+                let sets=part[name].as_object().ok_or("E_TYPE: named native surface attribute sets")?;
+                for value in sets.values(){fields(value,width,b)?;}
+            }
         }
     }
-    if part["morphTargets"].as_array().is_some_and(|v|!v.is_empty())||
-       part["morph_targets"].as_array().is_some_and(|v|!v.is_empty()){
-        return Err("E_CAPABILITY: exact owned morph equivalence for a diagonal replacement is unsupported".into());
+    // All coefficients of each independently selectable morph must be
+    // affine over the same original plane. Thus every linear combination,
+    // not merely the currently displayed weight, has identical interpolation
+    // under either diagonal. Non-affine deltas remain unresolved.
+    if part.get("morphTargets").zip(part.get("morph_targets")).is_some_and(|(a,z)|a!=z)||
+        part.get("morphWeights").zip(part.get("morph_weights")).is_some_and(|(a,z)|a!=z){
+        return Err("E_CONFLICT: explicit diagonal morph authority aliases".into());
+    }
+    let morphs=part.get("morphTargets").or_else(||part.get("morph_targets"));
+    let weights=part.get("morphWeights").or_else(||part.get("morph_weights"));
+    if let Some(targets)=morphs{
+        let targets=targets.as_array().filter(|v|v.len()<=256).ok_or("E_TYPE: complete native morph catalog")?;
+        if weights.is_some_and(|w|w.as_array().is_none_or(|rows|rows.len()!=targets.len()||
+            rows.iter().any(|v|v.as_f64().is_none_or(|x|!x.is_finite())))){
+            return Err("E_TYPE: actual native morph weight extent".into());
+        }
+        for target in targets{
+            b.charge(32,c)?;
+            if target.as_object().is_none_or(|v|v.is_empty()||v.keys().any(|k|!matches!(k.as_str(),"positions"|"normals"|"tangents"))){
+                return Err("E_SCOPE: unknown native morph coefficient field".into());
+            }
+            if ["positions","normals","tangents"].into_iter().all(|field|target[field].is_null()){
+                return Err("E_TYPE: actual nonempty morph target".into());
+            }
+            for field in ["positions","normals","tangents"]{
+                if target[field].is_null(){continue;}
+                if field!="positions"&&part[field].is_null(){return Err("E_BINDING: native direction morph has no base field".into());}
+                fields(&target[field],3,b)?;
+            }
+        }
+    }else if weights.is_some_and(|w|w.as_array().is_none_or(|rows|!rows.is_empty())){
+        return Err("E_BINDING: native morph weights without actual target coefficients".into());
     }
     let skin=rows(part,"weights")?;let joint=rows(part,"joint_indices")?;
     if !skin.is_empty()||!joint.is_empty(){
@@ -206,6 +238,12 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
                 return Err("E_SCOPE: selected diagonal crosses a protected material boundary".into());
             }
         }
+        // A face-wide ownership claim is a semantic boundary even when
+        // both sides happen to share the same face label and material.
+        if let Some(ownership)=part.get("faceOwnership").filter(|v|!v.is_null()){
+            let ownership=ownership.as_array().filter(|v|v.len()==faces.len()).ok_or("E_BINDING: actual native face ownership")?;
+            if ownership[f]!=ownership[g]{return Err("E_SCOPE: selected diagonal crosses an original element ownership boundary".into());}
+        }
         let role=role.to_owned();
         let (chart_index,chart_start)=chart(part,f,g,b,c)?;
         let distinct=[start,end,one,two].map(|i|topology[i].as_u64().ok_or("E_TYPE: exact topological vertex ID")).into_iter()
@@ -241,6 +279,11 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         let planar=planar.ok_or("E_GEOMETRY: actual quadrilateral is degenerate")?;
         triangle_fields(part,quad,planar,b,c)?;
         let a=[one,start,two];let z=[two,end,one];
+        let origins=quad.map(|v|part["sourceVertexWeights"][v].clone());
+        let record=json!({"component":name,"quadRenderVertices":quad,"originalPointsMetres":geometry,
+            "originalVertexAncestry":origins,"originalTopologyVertices":quad.map(|v|topology[v].clone())});
+        let record_bytes=crate::native_program::value_bytes(&record,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(record_bytes.checked_add(256).ok_or("E_LIMIT: retained original diagonal field domain")?)?;
         let material_triangle=|ids:[usize;3]|->Result<[[f64;3];3]>{
             let mut out=[[0.;3];3];for (i,id) in ids.into_iter().enumerate(){
                 out[i]=geometry[quad.iter().position(|&v|v==id).ok_or("E_INVARIANT: actual diagonal corner")?];
@@ -259,6 +302,13 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         part["uvCharts"][chart_index]["sourceFaces"][g-chart_start]=chart_parents;
         let (bindings,semantic)=super::semantic_refinement::flip_bindings(
             &result,part_index,[f,g],prior_material,replacement_material,b,c)?;
+        if result["extras"]["asterionDiagonalFields"].is_null(){
+            result["extras"]["asterionDiagonalFields"]=json!({"schema":"asterion.diagonal-fields/1","domains":[]});
+        }
+        let envelope=&mut result["extras"]["asterionDiagonalFields"];
+        if envelope["schema"]!="asterion.diagonal-fields/1"{return Err("E_BINDING: retained original diagonal field scope".into());}
+        let domains=envelope["domains"].as_array_mut().filter(|v|v.len()<65_536).ok_or("E_LIMIT: actual diagonal field history")?;
+        domains.push(record);
         if !bindings.is_null(){
             // The order of the catalog is unchanged by a diagonal flip.
             // Retain original authority, not a series of rounded points.
@@ -380,6 +430,19 @@ mod tests{
         semantic["semanticBindings"][2]["authority"]=json!("pinned");
         semantic["semanticBindings"][0]["locator"]["barycentric"]=json!([0.125,0.75,0.126]);
         assert!(flip(&semantic,&scope,&requirements,&mut b,&c).is_err());
+        let mut morphed=source.clone();
+        let part=&mut morphed["components"][0];
+        part["morphTargets"]=json!([{"positions":[[0.,0.,0.],[0.,0.,0.5],[0.,0.,0.25],[0.,0.,0.25],[0.,0.,0.],[0.,0.,0.],[0.,0.,0.]],
+            "normals":vec![[0.,0.125,0.];7]}]);
+        part["morphWeights"]=json!([0.25]);
+        let edited=flip(&morphed,&scope,&requirements,&mut b,&c).unwrap();
+        assert_eq!(edited["asset"]["components"][0]["morphTargets"],morphed["components"][0]["morphTargets"]);
+        assert_eq!(edited["asset"]["extras"]["asterionDiagonalFields"]["domains"].as_array().unwrap().len(),1);
+        morphed["components"][0]["morphTargets"][0]["positions"][3][2]=json!(0.375);
+        assert!(flip(&morphed,&scope,&requirements,&mut b,&c).is_err());
+        let mut ownership=source.clone();
+        ownership["components"][0]["faceOwnership"]=json!([["coat"],["body"],["other"]]);
+        assert!(flip(&ownership,&scope,&requirements,&mut b,&c).is_err());
         let mut bad=source;
         bad["components"][0]["uv"][3][0]=json!(0.875);
         assert!(flip(&bad,&scope,&requirements,&mut b,&c).is_err());

@@ -1,0 +1,208 @@
+//! Independently observe the actual conventional coefficients over the
+//! original material quadrilateral of every retained native diagonal edit.
+//! An affine field in native precision need not stay affine after binary32
+//! projection, so accessors and exact projected interpolation are both checked.
+use super::{array,count,number,vector,Point};
+use crate::{native_geometry::{orientation_2d,orientation_3d},owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
+
+fn rows_equal<const N:usize>(source:&Value,actual:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let (a,z)=(array(source)?,array(actual)?);
+    if a.len()!=n||z.len()!=n{return Err("E_EXPORT: exact decoded diagonal field extent".into());}
+    for (a,z) in a.iter().zip(z){
+        b.charge(u64::try_from(N)?*16,c)?;
+        let a=vector::<N>(a)?.map(|v|f64::from(v as f32));
+        let z=vector::<N>(z)?;
+        if a.iter().any(|v|!v.is_finite())||a!=z{return Err("E_EXPORT: actual decoded diagonal field coefficient changed".into());}
+    }
+    Ok(())
+}
+fn affine<const N:usize>(value:&Value,quad:[usize;4],plane:[[f64;2];4],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let rows=array(value)?;
+    let mut field=[[0.;N];4];
+    for (i,id) in quad.into_iter().enumerate(){
+        field[i]=vector::<N>(rows.get(id).ok_or("E_EXPORT: diagonal field vertex incidence")?)?;
+    }
+    for channel in 0..N{
+        let graph=std::array::from_fn(|i|[plane[i][0],plane[i][1],field[i][channel]]);
+        if orientation_3d(graph,b,c)?!=Ordering::Equal{
+            return Err("E_EXPORT: actual portable diagonal changes a continuous affine field".into());
+        }
+    }
+    Ok(())
+}
+fn projection(points:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<[[f64;2];4]>{
+    if orientation_3d(points,b,c)?!=Ordering::Equal{
+        return Err("E_EXPORT: conventional projection introduced a diagonal-dependent fold".into());
+    }
+    for omitted in 0..3{
+        let plane=points.map(|p|[p[(omitted+1)%3],p[(omitted+2)%3]]);
+        let direction=orientation_2d([plane[0],plane[1],plane[2]],b,c)?;
+        if direction==Ordering::Equal{continue;}
+        for i in 1..4{
+            if orientation_2d([plane[i],plane[(i+1)%4],plane[(i+2)%4]],b,c)?!=direction{
+                return Err("E_EXPORT: conventional diagonal domain is no longer strictly convex".into());
+            }
+        }
+        return Ok(plane);
+    }
+    Err("E_EXPORT: conventional diagonal domain is degenerate".into())
+}
+fn complete_fields(component:&Value,decoded:&Value,extent:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for field in ["normals","uv","tangents"]{
+        if component[field].is_null(){
+            if field!="normals"&&!decoded[field].is_null(){return Err("E_EXPORT: added diagonal attribute field".into());}
+            continue;
+        }
+        match field{
+            "normals"=>rows_equal::<3>(&component[field],&decoded[field],extent,b,c)?,
+            "uv"=>rows_equal::<2>(&component[field],&decoded[field],extent,b,c)?,
+            _=>rows_equal::<4>(&component[field],&decoded[field],extent,b,c)?,
+        }
+    }
+    let uv_sets=component.get("texcoords").filter(|v|!v.is_null()).or_else(||component.get("uvSets").filter(|v|!v.is_null()));
+    let actual=decoded["texcoords"].as_object().ok_or("E_EXPORT: actual decoded UV sets")?;
+    let mut expected=BTreeSet::new();
+    if let Some(sets)=uv_sets{
+        for (key,value) in sets.as_object().ok_or("E_TYPE: original diagonal UV sets")?{
+            b.charge(16,c)?;b.reserve(96)?;expected.insert(key.as_str());
+            rows_equal::<2>(value,actual.get(key).ok_or("E_EXPORT: omitted diagonal UV set")?,extent,b,c)?;
+        }
+    }
+    if !component["uv"].is_null(){
+        expected.insert("0");
+        rows_equal::<2>(&component["uv"],actual.get("0").ok_or("E_EXPORT: omitted direct UV set")?,extent,b,c)?;
+    }
+    if actual.len()!=expected.len(){return Err("E_EXPORT: introduced native UV set".into());}
+    let actual=decoded["colors"].as_object().ok_or("E_EXPORT: actual decoded color sets")?;
+    if component["colors"].is_array(){
+        if actual.len()!=1{return Err("E_EXPORT: actual single native color set".into());}
+        rows_equal::<4>(&component["colors"],actual.get("0").ok_or("E_EXPORT: omitted native color set")?,extent,b,c)?;
+    }else if let Some(sets)=component["colors"].as_object(){
+        if sets.len()!=actual.len(){return Err("E_EXPORT: actual color set extent".into());}
+        for (key,value) in sets{b.charge(16,c)?;rows_equal::<4>(value,actual.get(key).ok_or("E_EXPORT: omitted native color set")?,extent,b,c)?;}
+    }else if !actual.is_empty(){return Err("E_EXPORT: introduced native color field".into());}
+    let targets=component.get("morphTargets").or_else(||component.get("morph_targets"));
+    let actual=array(&decoded["morphTargets"])?;
+    if let Some(targets)=targets{
+        let targets=array(targets)?;
+        if targets.len()!=actual.len(){return Err("E_EXPORT: actual diagonal morph target order and extent".into());}
+        if targets.is_empty(){
+            if !decoded["morphWeights"].is_null()&&!array(&decoded["morphWeights"])?.is_empty(){
+                return Err("E_EXPORT: weights introduced without native morphs".into());
+            }
+        }else{
+            let native=component.get("morphWeights").or_else(||component.get("morph_weights")).map(array).transpose()?;
+            let weights=array(&decoded["morphWeights"])?;
+            if weights.len()!=targets.len()||native.is_some_and(|v|v.len()!=targets.len()){
+                return Err("E_EXPORT: actual diagonal morph weights extent".into());
+            }
+            for (i,(a,z)) in targets.iter().zip(actual).enumerate(){
+                b.charge(32,c)?;
+                let w=if let Some(native)=native{number(&native[i])?}else{0.};
+                if f64::from(w as f32)!=number(&weights[i])?{return Err("E_EXPORT: changed decoded morph weight".into());}
+                for field in ["positions","normals","tangents"]{
+                    if a[field].is_null(){
+                        if !z[field].is_null(){return Err("E_EXPORT: introduced diagonal morph coefficient field".into());}
+                    }else{rows_equal::<3>(&a[field],&z[field],extent,b,c)?;}
+                }
+            }
+        }
+    }else if !actual.is_empty()||!decoded["morphWeights"].is_null(){
+        return Err("E_EXPORT: introduced native morph target or weights".into());
+    }
+    Ok(())
+}
+
+pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,skin_ids:&[Vec<usize>],skin_weights:&[Vec<f64>],
+    b:&mut Budget,c:&AtomicBool)->Result<(Value,usize)>{
+    if envelope.is_null(){return Ok((Value::Null,0));}
+    if envelope["schema"]!="asterion.diagonal-fields/1"{return Err("E_BINDING: actual original diagonal field domains".into());}
+    let records=array(&envelope["domains"])?;
+    if records.len()>65_536{return Err("E_LIMIT: actual retained diagonal field history".into());}
+    let mut domains=0usize;
+    let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
+    for record in records{
+        b.charge(24,c)?;
+        if record["component"]!=component["id"]{continue;}
+        if domains==0{b.with_live_scope(|b|complete_fields(component,decoded,native.len(),b,c))?;}
+        let q=array(&record["quadRenderVertices"])?;
+        if q.len()!=4{return Err("E_BINDING: original diagonal vertex incidence".into());}
+        let quad=[count(&q[0])?,count(&q[1])?,count(&q[2])?,count(&q[3])?];
+        if quad.iter().any(|&v|v>=native.len()||v>=actual.len()){
+            return Err("E_BINDING: stale original diagonal vertex identity".into());
+        }
+        let mut points=[[0.;3];4];
+        let original=array(&record["originalPointsMetres"])?;
+        let ancestry=array(&record["originalVertexAncestry"])?;
+        let topology=array(&record["originalTopologyVertices"])?;
+        if original.len()!=4||ancestry.len()!=4||topology.len()!=4{return Err("E_BINDING: exact prior diagonal authority".into());}
+        for (i,v) in quad.into_iter().enumerate(){
+            b.charge(48,c)?;
+            if component["sourceVertexWeights"].get(v)!=Some(&ancestry[i])||component["topologyVertices"].get(v)!=Some(&topology[i])||
+                vector::<3>(&native[v])?!=vector::<3>(&original[i])?{
+                return Err("E_BINDING: actual diagonal source geometry or ancestry changed".into());
+            }
+            points[i]=vector::<3>(&actual[v])?;
+        }
+        let plane=projection(points,b,c)?;
+        // Compare the actual decoded field law, not the native coefficients
+        // rounded in memory or a copied report from the edit producer.
+        for (field,width) in [("normals",3),("uv",2),("tangents",4)]{
+            if decoded[field].is_null(){continue;}
+            match width{2=>affine::<2>(&decoded[field],quad,plane,b,c)?,3=>affine::<3>(&decoded[field],quad,plane,b,c)?,_=>affine::<4>(&decoded[field],quad,plane,b,c)?}
+        }
+        for (field,width) in [("texcoords",2),("colors",4)]{
+            for rows in decoded[field].as_object().ok_or("E_EXPORT: decoded diagonal attribute sets")?.values(){
+                if width==2{affine::<2>(rows,quad,plane,b,c)?;}else{affine::<4>(rows,quad,plane,b,c)?;}
+            }
+        }
+        for target in array(&decoded["morphTargets"])?{
+            for field in ["positions","normals","tangents"]{
+                if !target[field].is_null(){affine::<3>(&target[field],quad,plane,b,c)?;}
+            }
+        }
+        if !skin_ids.is_empty()||!skin_weights.is_empty(){
+            if skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()||
+                quad.iter().any(|&v|skin_ids[v]!=skin_ids[quad[0]]||skin_weights[v]!=skin_weights[quad[0]]){
+                return Err("E_EXPORT: decoded diagonal no longer has uniform original skin incidence".into());
+            }
+        }
+        domains+=1;
+    }
+    if domains==0{return Ok((Value::Null,0));}
+    b.reserve(512)?;
+    Ok((json!({"actualDecodedDiagonalDomains":domains,"actualAffineFieldCoefficientsChecked":true,
+        "decodedMorphTargetCount":array(&decoded["morphTargets"])?.len(),
+        "scope":"identical field interpolation for both diagonals; no general nondegeneracy or arbitrary posed-surface claim"}),domains))
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn actual_affine_morph_diagonal_observation_rejects_replaced_and_nonaffine_deltas(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let mut part=json!({"id":"panel","vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+            "topologyVertices":[10,11,12,13],"sourceVertexWeights":[[[10,1]],[[11,1]],[[12,1]],[[13,1]]],
+            "uv":[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],"normals":vec![[0.,0.,1.];4],
+            "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,0.25],[0.,0.,0.5],[0.,0.,0.25]]}],"morphWeights":[0.125]});
+        let envelope=json!({"schema":"asterion.diagonal-fields/1","domains":[{"component":"panel",
+            "quadRenderVertices":[0,1,2,3],"originalPointsMetres":part["vertices"],
+            "originalVertexAncestry":part["sourceVertexWeights"],"originalTopologyVertices":part["topologyVertices"]}]});
+        let mut decoded=part.clone();decoded["texcoords"]=json!({"0":part["uv"]});decoded["colors"]=json!({});
+        let result=observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).unwrap();
+        assert_eq!(result.0["actualDecodedDiagonalDomains"],1);
+        decoded["morphTargets"][0]["positions"][3][2]=json!(0.375);
+        assert!(observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).is_err());
+        // Consistent forged native and decoded coefficient values are still
+        // not an affine field on the actual original quadrilateral.
+        part["morphTargets"][0]["positions"][3][2]=json!(0.375);
+        assert!(observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).is_err());
+        part["morphTargets"][0]["positions"][3][2]=json!(0.25);
+        decoded["morphTargets"][0]["positions"][3][2]=json!(0.25);
+        decoded["vertices"][3][2]=json!(0.00001);
+        assert!(observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).is_err());
+    }
+}
