@@ -59,6 +59,15 @@ pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],
             crate::owned_codec::view_camera_glb::read_scene_camera(&original,raw,scene,c)?
         }else{None};
         let uses_lights=typed.extensions_used().any(|ext|ext=="KHR_lights_punctual");
+        if uses_lights{
+            let observed=Cell::new(0u64);let remaining=b.max_work.saturating_sub(b.work);
+            let checked=authored_lights::validate_light_references(&original,&|cost|{
+                check(c)?;
+                observed.set(observed.get().checked_add(cost).filter(|n|*n<=remaining)
+                    .ok_or("E_RESOURCE_EXHAUSTED: exact original light extension admission")?);Ok(())
+            });
+            b.charge(observed.get(),c)?;checked?;
+        }
         let signed_lights=uses_lights&&(authored_lights::signed_directional(&original,scene)||
             admitted.as_ref().is_some_and(|v|v.has_direct_light_track));
         let light=if signed_lights{
@@ -488,16 +497,22 @@ impl Asset{
                 bindings.push(resolved);
             }
         }
-        let mut light_curve_keys=0usize;
+        let mut light_curve_keys=0usize;let light_reference_work=Cell::new(0u64);
         let (portable_lighting,portable_camera)=if punctual||camera_candidate{
             check(c)?;
             let raw_document:Value=serde_json::from_slice(&raw[20..json_end])?;
+            if punctual{authored_lights::validate_light_references(&raw_document,&|cost|{
+                check(c)?;
+                light_reference_work.set(light_reference_work.get().checked_add(cost).filter(|n|*n<=budget.fragment_work)
+                    .ok_or("E_RESOURCE_EXHAUSTED: original GLB light incidence admission")?);
+                observed.set(observed.get().checked_add(cost).ok_or("E_LIMIT: actual source light parse work")?);Ok(())
+            })?;}
             let lights=if punctual&&(authored_lights::signed_directional(&raw_document,scene.index())||
                 pointer.as_ref().is_some_and(|v|v.has_direct_light_track)){
                 light_curve_keys=crate::owned_codec::timed_light_glb::declared_key_extent(&raw_document,c)?;
                 let work=u64::try_from(light_curve_keys)?.checked_mul(256).ok_or("E_LIMIT: direct light decode work")?;
                 let memory=light_curve_keys.checked_mul(768).ok_or("E_LIMIT: retained direct light decode memory")?;
-                if work>budget.fragment_work||memory>budget.decoded_bytes{
+                if work.checked_add(light_reference_work.get()).is_none_or(|n|n>budget.fragment_work)||memory>budget.decoded_bytes{
                     return Err("E_RESOURCE_EXHAUSTED: decoded light tracks and scene working state".into());
                 }
                 observed.set(observed.get().checked_add(work).ok_or("E_LIMIT: actual brightening track decode work")?);
@@ -519,6 +534,8 @@ impl Asset{
             .ok_or("E_LIMIT: concurrent retained direct curve banks")?).ok_or("E_RESOURCE_EXHAUSTED: native asset and light banks")?;
         light_admitted.fragment_work=budget.fragment_work.checked_sub(u64::try_from(light_curve_keys)?.checked_mul(256)
             .ok_or("E_LIMIT: aggregate native asset direct light work")?).ok_or("E_RESOURCE_EXHAUSTED: native light decode work")?;
+        light_admitted.fragment_work=light_admitted.fragment_work.checked_sub(light_reference_work.get())
+            .ok_or("E_RESOURCE_EXHAUSTED: source light references and native scene work")?;
         let budget=&light_admitted;
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
             "portableDirectionalLighting":portable_lighting,"portableProductionCamera":portable_camera,"binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},

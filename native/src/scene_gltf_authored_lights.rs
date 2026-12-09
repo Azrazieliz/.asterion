@@ -8,6 +8,34 @@ use gltf::khr_lights_punctual::{Kind,Light};
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 
+pub(super) fn validate_light_references(document:&Value,admit:&dyn Fn(u64)->Result<()>)->Result<()>{
+    // gltf 1.4.1's typed Node::light/Light::kind assume that these
+    // extension references and the Spot object are already well formed.
+    // Validate the exact raw original before touching those accessors.
+    let extension=document.pointer("/extensions/KHR_lights_punctual");
+    let lights=match extension{
+        Some(table)=>table["lights"].as_array().ok_or("E_SHAPE: actual original punctual light catalogue")?.as_slice(),
+        None=>&[],
+    };
+    for light in lights{
+        admit(128)?;
+        let kind=light["type"].as_str().ok_or("E_TYPE: original punctual light kind")?;
+        if !matches!(kind,"point"|"spot"|"directional")||kind=="spot"&&!light["spot"].is_object(){
+            return Err("E_TYPE: actual original spotlight needs its ordinary cone document".into());
+        }
+    }
+    for node in document["nodes"].as_array().into_iter().flatten(){
+        admit(96)?;
+        if let Some(connection)=node.pointer("/extensions/KHR_lights_punctual"){
+            let index=connection["light"].as_u64().and_then(|v|usize::try_from(v).ok());
+            if index.is_none_or(|index|index>=lights.len()){
+                return Err("E_BINDING: original punctual node names a nonexistent light".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn signed_directional(document:&Value,scene:usize)->bool{
     let Some(nodes)=document["nodes"].as_array()else{return false;};
     let Some(roots)=document["scenes"][scene]["nodes"].as_array()else{return false;};
@@ -193,5 +221,12 @@ mod tests{
             Some(&json!(0)),&mut numerical,&c).unwrap();
         assert_eq!(observation["originalPunctualLights"][0]["node"],3);
         assert_eq!(observation["originalPunctualLights"][1]["kind"],"spot");
+    }
+    #[test]
+    fn malformed_spot_and_missing_light_incidence_do_not_reach_typed_semantics(){
+        let missing=json!({"nodes":[{"extensions":{"KHR_lights_punctual":{"light":4}}}]});
+        assert!(validate_light_references(&missing,&|_|Ok(())).unwrap_err().to_string().contains("nonexistent light"));
+        let malformed=json!({"extensions":{"KHR_lights_punctual":{"lights":[{"type":"spot"}]}}});
+        assert!(validate_light_references(&malformed,&|_|Ok(())).unwrap_err().to_string().contains("cone document"));
     }
 }
