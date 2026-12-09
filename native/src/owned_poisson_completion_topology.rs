@@ -211,6 +211,41 @@ fn forest_signature(shells:&[Shell],faces:&[[usize;3]],b:&mut Budget,c:&AtomicBo
 /// Rebuild incidence from actual decoded coordinates, not retained producer
 /// indices. Exact equal points weld render seam duplicates; rounding or
 /// tolerance-based welding could conceal a split or changed material wall.
+fn decoded_incidence(triangles:&[[Point;3]],b:&mut Budget,c:&AtomicBool)->Result<(Vec<Point>,Vec<[usize;3]>)>{
+    let capacity=u64::try_from(triangles.len())?.checked_mul(512)
+        .ok_or("E_LIMIT: decoded exact laminar incidence workspace")?;
+    b.reserve(capacity)?;
+    let mut positions=Vec::new();let mut faces=Vec::new();let mut indices=BTreeMap::new();
+    faces.try_reserve_exact(triangles.len())?;
+    for triangle in triangles{
+        b.charge(96,c)?;
+        let mut face=[0;3];
+        for (i,p) in triangle.iter().enumerate(){
+            if p.iter().any(|x|!x.is_finite()){return Err("E_EVIDENCE: finite exact decoded laminar coordinates".into());}
+            let key=p.map(|x|if x==0.{0}else{x.to_bits()});
+            face[i]=*indices.entry(key).or_insert_with(||{
+                let ordinal=positions.len();positions.push(*p);ordinal
+            });
+        }
+        faces.push(face);
+    }
+    Ok((positions,faces))
+}
+
+pub(super) fn check_reopened_free_space_geometry(triangles:&[[Point;3]],decoded:&Bvh,pairs:usize,b:&mut Budget,c:&AtomicBool)
+    ->Result<usize>{
+    b.with_live_scope(|b|{
+        let (_,faces)=decoded_incidence(triangles,b,c)?;
+        let topology=crate::owned_surface_edit::inspect_closed_topology(&faces,b,c)?;
+        if topology[0]==0||topology[1]!=0{
+            return Err("E_UNACCEPTED: actual decoded free-space comparison requires closed oriented surface incidence".into());
+        }
+        let (tested,hits)=decoded.surface_intersections(&faces,pairs,1,b,c)?;
+        if !hits.is_empty(){return Err("E_UNACCEPTED: actual decoded solid boundaries intersect during free-space comparison".into());}
+        Ok(tested)
+    })
+}
+
 pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],decoded:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if spec["schema"]!="asterion.k01-original-laminar-topology/1"||spec.as_object().is_none_or(|v|v.len()!=6){
         return Err("E_EVIDENCE: exact retained K01 laminar topology scope".into());
@@ -224,23 +259,7 @@ pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],decode
         return Err("E_EVIDENCE: actual laminar geometry and original pair budget required".into());
     }
     b.with_live_scope(|b|{
-        let capacity=u64::try_from(triangles.len())?.checked_mul(512)
-            .ok_or("E_LIMIT: decoded exact laminar incidence workspace")?;
-        b.reserve(capacity)?;
-        let mut positions=Vec::new();let mut faces=Vec::new();let mut indices=BTreeMap::new();
-        faces.try_reserve_exact(triangles.len())?;
-        for triangle in triangles{
-            b.charge(96,c)?;
-            let mut face=[0;3];
-            for (i,p) in triangle.iter().enumerate(){
-                if p.iter().any(|x|!x.is_finite()){return Err("E_EVIDENCE: finite exact decoded laminar coordinates".into());}
-                let key=p.map(|x|if x==0.{0}else{x.to_bits()});
-                face[i]=*indices.entry(key).or_insert_with(||{
-                    let ordinal=positions.len();positions.push(*p);ordinal
-                });
-            }
-            faces.push(face);
-        }
+        let (positions,faces)=decoded_incidence(triangles,b,c)?;
         let topology=crate::owned_surface_edit::inspect_closed_topology(&faces,b,c)?;
         if topology[0]!=shell_count||topology[1]!=0{
             return Err("E_UNACCEPTED: actual decoded geometry changed the retained closed shell set".into());
@@ -557,6 +576,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         });
         let selected=if distinguish{
             let (id,mesh,mut common,mut extra,support,interior,_)=winner.ok_or("E_INVARIANT: directly distinguished hidden topology")?;
+            common["maximumFreeSpaceReadbackPairChecks"]=json!(p.pairs);
             if !mesh.forest_digest.is_empty(){
                 b.reserve(1024)?;
                 common["originalLaminarTopology"]=json!({"schema":"asterion.k01-original-laminar-topology/1",

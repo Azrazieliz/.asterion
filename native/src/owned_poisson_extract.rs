@@ -102,6 +102,23 @@ fn independent_depth_hits(h:&crate::native_geometry::Bvh,samples:&[Sample],domai
         json!({"maximumErrorSigma":limit,"originalHeldoutRays":rays})))
 }
 
+pub(super) enum FreeInterval{Clear,Occupied,Unresolved}
+
+pub(super) fn closed_free_interval(h:&crate::native_geometry::Bvh,ends:[Point;2],b:&mut Budget,c:&AtomicBool)
+    ->Result<FreeInterval>{
+    use crate::native_geometry::ShellLocation;
+    if h.intersects_closed_segment(ends,b,c)?{return Ok(FreeInterval::Occupied);}
+    if h.definitely_outside_bounds(ends[0]){return Ok(FreeInterval::Clear);}
+    // No boundary touch is not enough: both endpoints could be inside
+    // material. On a closed oriented assembly nonzero winding denotes
+    // material, with a negative inner boundary removing its actual void.
+    Ok(match h.strict_oriented_shell_location(ends[0],&completion::SHELL_RAYS,true,b,c)?.0{
+        ShellLocation::Inside=>FreeInterval::Occupied,
+        ShellLocation::Outside=>FreeInterval::Clear,
+        ShellLocation::Unresolved=>FreeInterval::Unresolved,
+    })
+}
+
 pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let rays=array(&witness["originalHeldoutRays"])?;
     let free=witness.get("originalFreeSpaceRays").map(array).transpose()?.map_or(&[][..],Vec::as_slice);
@@ -157,25 +174,28 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
             }
             if *verified==0{return Err("E_EVIDENCE: a retained nested-boundary proof needs original camera witnesses".into());}
         }
+        let free_space_closed_pairs=if !free.is_empty()&&decoded_laminar.is_null(){
+            let maximum=if let Some(spec)=witness.get("maximumFreeSpaceReadbackPairChecks"){count(spec)?}
+                else{triangles.len().checked_mul(triangles.len().saturating_sub(1)).ok_or("E_LIMIT: possible decoded solid pair count")?/2};
+            Some(completion::check_reopened_free_space_geometry(triangles,&h,maximum,b,c)?)
+        }else{None};
         let mut seen=BTreeSet::new();
         for ray in free{
             b.charge(32,c)?;
             if !seen.insert((count(&ray["originalSourceIndex"])?,count(&ray["originalPixel"])?)){
                 return Err("E_EVIDENCE: duplicate retained original free-space interval".into());
             }
-            let origin=vector(&ray["cameraMetres"])?;
-            let direction=sub(vector(&ray["endMetres"])?,origin);
-            if direction==[0.;3]||direction.iter().any(|d|!d.is_finite()){
-                return Err("E_EVIDENCE: proper retained original free-space interval".into());
-            }
-            let query=crate::native_geometry::Ray{origin,direction};
-            if h.closest(query,crate::native_geometry::Interval::closed(0.,1.),&[],b,c)?.is_some(){
-                return Err("E_UNACCEPTED: actual reopened geometry contradicts an original free-space interval".into());
+            let ends=[vector(&ray["cameraMetres"])?,vector(&ray["endMetres"])?];
+            match closed_free_interval(&h,ends,b,c)?{
+                FreeInterval::Clear=>{}
+                FreeInterval::Occupied=>return Err("E_UNACCEPTED: actual reopened material or boundary contradicts an original free-space interval".into()),
+                FreeInterval::Unresolved=>return Err("E_UNRESOLVED: actual reopened free-space interval origin has no proved oriented winding".into()),
             }
         }
         Ok(json!({"verifiedHits":rays.len(),"maximumErrorSigma":worst,"allowedErrorSigma":limit,"verifiedFreeSpaceRays":free.len(),
             "verifiedOriginalCavityCameraLocations":cavity_origins,"verifiedOriginalIslandCameraLocations":island_origins,
-            "verifiedLaminarTopology":decoded_laminar,"scope":"actual reopened visible triangles compared to original held-out depths"}))
+            "verifiedLaminarTopology":decoded_laminar,"freeSpaceIndependentClosedPairChecks":free_space_closed_pairs,
+            "scope":"actual reopened oriented solid and surfaces compared to original held-out observations"}))
     })
 }
 
@@ -212,14 +232,27 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
     let hierarchy=crate::native_geometry::Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
     let inspect=(||->Result<(usize,Vec<Value>,Value,Value,Option<(BTreeSet<usize>,Value)>)>{let(tested,findings)=hierarchy.surface_intersections(&faces,p.pairs,1,b,c)?;if !findings.is_empty(){return Err("E_GEOMETRY: actual extracted world surface intersects itself".into());}
         let mut checks=Vec::new();for ray in &evidence.rays{let elements=clear_segment(tree,grid,solution,ray,p,b,c)?;let origin=domain.world(ray.origin)?;let end=domain.world(ray.end)?;
-            let direction=sub(end,origin);if direction.iter().all(|v|*v==0.){return Err("E_NUMERIC: unresolved actual source free-space interval".into());}
-            let hit=hierarchy.closest(crate::native_geometry::Ray{origin,direction},crate::native_geometry::Interval::closed(0.,1.),&[],b,c)?;
-            if hit.is_some(){return Err("E_UNACCEPTED: actual extracted surface intersects source free space".into());}
+            match closed_free_interval(&hierarchy,[origin,end],b,c)?{
+                FreeInterval::Clear=>{}
+                FreeInterval::Occupied=>return Err("E_UNACCEPTED: actual extracted material or boundary intersects source free space".into()),
+                FreeInterval::Unresolved=>return Err("E_UNRESOLVED: actual extracted geometry cannot prove source free-space occupancy".into()),
+            }
+            b.reserve(768)?;
             checks.push(json!({"source":ray.source,"pixel":ray.pixel,"partition":if ray.heldout{"heldout"}else{"fit"},"elements":elements,
-                "piecewisePotentialClear":true,"actualTransverseMeshIntersection":false}));
+                "cameraMetres":origin,"endMetres":end,"piecewisePotentialClear":true,"actualTransverseMeshIntersection":false,
+                "exactClosedBoundaryIntersection":false,"actualMaterialOccupied":false}));
         }
         let (depth_hits,depth_witness)=match p.closed_heldout_first_hit_sigma{
-            Some(limit)=>independent_depth_hits(&hierarchy,&evidence.samples,domain,limit,b,c)?,
+            Some(limit)=>{
+                let (proof,mut witness)=independent_depth_hits(&hierarchy,&evidence.samples,domain,limit,b,c)?;
+                b.reserve(u64::try_from(checks.len())?.checked_mul(768).ok_or("E_LIMIT: retained original free-space endpoints")?)?;
+                witness["maximumFreeSpaceReadbackPairChecks"]=json!(p.pairs);
+                witness["originalFreeSpaceRays"]=json!(checks.iter().map(|row|{
+                    json!({"originalSourceIndex":row["source"],"originalPixel":row["pixel"],
+                        "cameraMetres":row["cameraMetres"],"endMetres":row["endMetres"]})
+                }).collect::<Vec<_>>());
+                (proof,witness)
+            },
             None=>(Value::Null,Value::Null),
         };
         let fit_faces=match p.closed_heldout_first_hit_sigma{
@@ -268,6 +301,45 @@ mod future_independent_first_hit_fixtures{
             assert_eq!(actual,state);
             b.release(surface.resident_bytes());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_original_free_space_rejects_material_and_coplanar_contact_on_readback()->Result<()>{
+        fn cube(lo:f64,hi:f64,reverse:bool)->Vec<[Point;3]>{
+            let points=[[lo,lo,lo],[hi,lo,lo],[hi,hi,lo],[lo,hi,lo],
+                [lo,lo,hi],[hi,lo,hi],[hi,hi,hi],[lo,hi,hi]];
+            let faces=[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],
+                [1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]];
+            faces.into_iter().map(|mut f|{
+                if reverse{f.swap(1,2);}
+                f.map(|i|points[i])
+            }).collect()
+        }
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<28);
+        let solid=cube(0.,1.,false);
+        let tree=crate::native_geometry::Bvh::build(solid.len(),8,|i|Ok(solid[i]),&mut b,&c)?;
+        let interior=[[0.5,0.375,0.5],[0.625,0.375,0.5]];
+        let coplanar=[[0.,0.125,0.25],[0.,0.25,0.375]];
+        let outside=[[-0.25,0.375,0.5],[-0.125,0.375,0.5]];
+        assert!(!tree.intersects_closed_segment(interior,&mut b,&c)?);
+        assert!(tree.intersects_closed_segment(coplanar,&mut b,&c)?);
+        assert!(matches!(closed_free_interval(&tree,interior,&mut b,&c)?,FreeInterval::Occupied));
+        assert!(matches!(closed_free_interval(&tree,coplanar,&mut b,&c)?,FreeInterval::Occupied));
+        assert!(matches!(closed_free_interval(&tree,outside,&mut b,&c)?,FreeInterval::Clear));
+        b.release(tree.resident_bytes());drop(tree);
+
+        let witness=|ends:[Point;2]|json!({"maximumErrorSigma":1.,
+            "maximumFreeSpaceReadbackPairChecks":256,
+            "originalHeldoutRays":[{"originalSourceIndex":0,"originalPixel":0,"cameraMetres":[0.25,0.375,-0.25],
+                "pointMetres":[0.25,0.375,0.],"coordinateSigmaMetres":0.001}],
+            "originalFreeSpaceRays":[{"originalSourceIndex":0,"originalPixel":1,"cameraMetres":ends[0],"endMetres":ends[1]}]});
+        assert_eq!(observe_reopened_depth(&witness(outside),&solid,&mut b,&c)?["verifiedFreeSpaceRays"],1);
+        assert!(observe_reopened_depth(&witness(interior),&solid,&mut b,&c).is_err());
+        assert!(observe_reopened_depth(&witness(coplanar),&solid,&mut b,&c).is_err());
+        assert!(observe_reopened_depth(&witness(outside),&solid[..solid.len()-1],&mut b,&c).is_err());
+        let mut hollow=solid.clone();hollow.extend(cube(0.25,0.75,true));
+        assert_eq!(observe_reopened_depth(&witness(interior),&hollow,&mut b,&c)?["verifiedFreeSpaceRays"],1);
         Ok(())
     }
 

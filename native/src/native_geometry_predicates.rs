@@ -679,6 +679,11 @@ fn segment_triangle(segment:[Point;2],ids:[usize;2],triangle:Triangle,vertices:[
     if n.sign()==Sign::NoSign&&vertices.contains(&ids[0]){return Ok(false);}
     if a.compare(&n,&d)?==Ordering::Equal&&vertices.contains(&ids[1]){return Ok(false);}Ok(true)
 }
+/// An original free-space interval has no shared geometry incidence,
+/// including at endpoints or along a completely coplanar portion.
+pub(super) fn disjoint_segment_hits_triangle(segment:[Point;2],triangle:Triangle,a:&mut Arithmetic<'_>)->Result<bool>{
+    segment_triangle(segment,[0,1],triangle,[2,3,4],a)
+}
 fn intersects(first:Triangle,fi:[usize;3],second:Triangle,si:[usize;3],a:&mut Arithmetic<'_>)->Result<bool>{
     for i in 0..3{for j in 0..3{if fi[i]==si[j]&&first[i]!=second[j]{return Err("E_IDENTITY: one surface vertex has different coordinates".into());}}}
     let mut signs=[Sign::NoSign;3];for i in 0..3{signs[i]=orient3([first[0],first[1],first[2],second[i]],a)?.sign();}

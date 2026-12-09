@@ -17,14 +17,18 @@ pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],h:&Bvh
     topology::observe_reopened_laminar(spec,triangles,h,b,c)
 }
 
+pub(super) fn check_reopened_free_space_geometry(triangles:&[[Point;3]],h:&Bvh,pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    topology::check_reopened_free_space_geometry(triangles,h,pairs,b,c)
+}
+
 pub(super) fn resolved(study:&Value)->bool{
     if study["mode"]=="generated-harmonic-hidden-continuation"||study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"||
         study["mode"]=="local-hidden-topology-patches-with-fixed-measured-faces"{
         !study["selectedCandidate"].is_null()
     }else{!study["selectedOffsetMetres"].is_null()}
 }
-use crate::native_geometry::{Bvh,Interval,Ray as MeshRay};
-use extract::{checked_depth_hit,DepthHit};
+use crate::native_geometry::Bvh;
+use extract::{checked_depth_hit,closed_free_interval,DepthHit,FreeInterval};
 
 pub(super) fn split(
     evidence:&mut Evidence,spec:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool,
@@ -168,9 +172,11 @@ fn original_checks(
         b.charge(16,c)?;
         let origin=domain.world(ray.origin)?;
         let end=domain.world(ray.end)?;
-        let direction=sub(end,origin);
-        if direction==[0.;3]{return Err("E_NUMERIC: unresolved original hidden-completion free-space interval".into());}
-        if h.closest(MeshRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){return Ok(OriginalCheck::Contradicted);}
+        match closed_free_interval(h,[origin,end],b,c)?{
+            FreeInterval::Clear=>{}
+            FreeInterval::Occupied=>return Ok(OriginalCheck::Contradicted),
+            FreeInterval::Unresolved=>{uncertain=true;continue;}
+        }
         b.reserve(768)?;
         free.push(json!({"originalSourceIndex":ray.source,"originalPixel":ray.pixel,"cameraMetres":origin,"endMetres":end}));
     }
@@ -489,6 +495,7 @@ pub(super) fn apply(
             let rows=followup["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: selection depth ray witness")?;
             common["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: base depth ray witness")?.append(rows);
             retain_selection_free_space(&mut common,&mut followup)?;
+            common["maximumFreeSpaceReadbackPairChecks"]=json!(p.pairs);
             extracted["closedDepthWitness"]=common;
             extracted["report"]["worldVolume"]=json!(mesh.volume);
             extracted["report"]["normalizedSignedVolume"]=json!(mesh.volume/domain.size/domain.size/domain.size);

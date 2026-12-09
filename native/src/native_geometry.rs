@@ -308,6 +308,52 @@ impl Bvh{
         budget.release(EXACT_SCRATCH);result
     }
 
+    pub(crate) fn definitely_outside_bounds(&self,p:Point)->bool{
+        self.root.is_some_and(|root|{
+            let bounds=self.nodes[root].bounds;
+            (0..3).any(|i|p[i]<bounds.lower[i]||p[i]>bounds.upper[i])
+        })
+    }
+
+    /// Full closed segment incidence from two exact input endpoints. The
+    /// endpoint AABB only rejects definitely disjoint blocks; exact leaf
+    /// predicates include endpoints, tangent contact and coplanar overlaps
+    /// without deriving the endpoint from rounded binary64 subtraction.
+    pub(crate) fn intersects_closed_segment(&self,segment:[Point;2],budget:&mut Budget,cancel:&AtomicBool)->Result<bool>{
+        if segment[0]==segment[1]||segment.iter().flatten().any(|v|!v.is_finite()){
+            return Err("E_TYPE: finite distinct geometry segment endpoints".into());
+        }
+        let Some(root)=self.root else{return Ok(false);};
+        let separate=|x:Bounds|(0..3).any(|axis|{
+            let lo=segment[0][axis].min(segment[1][axis]);let hi=segment[0][axis].max(segment[1][axis]);
+            x.upper[axis]<lo||x.lower[axis]>hi
+        });
+        if separate(self.nodes[root].bounds){budget.charge(16,cancel)?;return Ok(false);}
+        budget.with_live_scope(|budget|{
+            budget.reserve(EXACT_SCRATCH)?;
+            let mut a=Arithmetic{budget,cancel};
+            let mut stack=[0usize;128];stack[0]=root;let mut len=1;
+            while len!=0{
+                len-=1;a.work(32)?;
+                let node=&self.nodes[stack[len]];
+                if separate(node.bounds){continue;}
+                if let Some([first,second])=node.children{
+                    if len+2>stack.len(){return Err("E_LIMIT: exact finite segment traversal depth".into());}
+                    stack[len]=first;stack[len+1]=second;len+=2;
+                    continue;
+                }
+                for at in node.start..node.end{
+                    a.work(16)?;
+                    let triangle=&self.triangles[self.order[at]];
+                    if !separate(triangle.bounds)&&predicates::disjoint_segment_hits_triangle(segment,triangle.points,&mut a)?{
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })
+    }
+
     /// Stream original primitive candidates whose exact (binary64
     /// input coordinate) box could contain this entire child triangle.
     /// This is only a broad phase; the caller proves actual triangle
