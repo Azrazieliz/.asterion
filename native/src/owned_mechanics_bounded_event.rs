@@ -442,6 +442,10 @@ impl Event{
         let mut true_v=Vec::with_capacity(n);
         let mut positions=Vec::with_capacity(n);
         let mut true_geometry=Vec::with_capacity(n);
+        let mut root_positions=Vec::with_capacity(n);
+        let mut key_positions=Vec::with_capacity(n);
+        let mut gauge_indices=Vec::new();gauge_indices.try_reserve_exact(n)?;
+        let mut translation_witnesses=Vec::new();translation_witnesses.try_reserve_exact(n)?;
         let mut position_error=ex(0.);let mut velocity_error=ex(0.);let mut physical_position_error=ex(0.);
         for i in 0..n{
             b.charge(160,c)?;
@@ -456,20 +460,37 @@ impl Event{
             };
             let occupied=q_law(actual_t);
             let exact_q=if dependent[i]{
-                Some(exact_root_chart::coordinate(q0[i],v0[i],accel[i],slope,&p,&bracket,&absolute_start,occupied,b,c)?)
+                match exact_root_chart::coordinate(q0[i],v0[i],accel[i],slope,&p,&bracket,&absolute_start,occupied,b,c){
+                    Ok(value)=>Some(value),
+                    Err(error) if matches!(error.to_string().as_str(),
+                        "E_SCOPE: exact finite configuration needs an isolated linear, quadratic or cubic gap"|
+                        "E_UNIDENTIFIED: actual finite contact geometry retains nonconstant coordinate at the physical root"|
+                        "E_UNIDENTIFIED: actual finite contact coordinate is not represented exactly")=>{
+                        let Some(witness)=root_translation::prove(&interval["collisionGeometry"],i,limits,b,c)?else{return Err(error);};
+                        gauge_indices.push(i);translation_witnesses.push(witness);
+                        None
+                    },
+                    Err(error)=>return Err(error),
+                }
             }else{None};
             let admitted_q=exact_q.unwrap_or(q);
             let physical_q=exact_q.map(ex).unwrap_or(occupied);
             let physical_v=ex(v0[i]).add(actual_t.mul(ex(accel[i]).add(ex(0.5).mul(ex(slope)).mul(actual_t))));
-            add_error(&mut position_error,ex(admitted_q).sub(q_law(numerical_time)),policy.position,"full-state execution-key position correction")?;
-            add_error(&mut physical_position_error,ex(admitted_q).sub(physical_q),policy.position,"full-state physical-root position error")?;
             add_error(&mut velocity_error,ex(u).sub(physical_v),policy.velocity,"full-state preimpact velocity error")?;
             terminal.push(admitted_q);nominal.push(q);incoming.push(u);true_v.push(physical_v);
+            root_positions.push(physical_q);key_positions.push(q_law(numerical_time));
             positions.push(json!([physical_q.low,physical_q.high]));true_geometry.push(exact_q);
         }
-        // Every coordinate-dependent geometry expression now sees exactly
-        // the same finite phase at the true root as the actual impulse. Any
-        // non-geometric coordinates need not be rounded to the root.
+        root_translation::choose(program,&interval["collisionGeometry"],&mut terminal,&nominal,&incoming,&gauge_indices,
+            &root_positions,&key_positions,policy.position,b,c)?;
+        for (i,&accepted) in terminal.iter().enumerate(){
+            b.charge(96,c)?;
+            add_error(&mut position_error,ex(accepted).sub(key_positions[i]),policy.position,"full-state execution-key position correction")?;
+            add_error(&mut physical_position_error,ex(accepted).sub(root_positions[i]),policy.position,"full-state physical-root position error")?;
+        }
+        // Every original relative finite surface and signed normal is
+        // invariant under a certified common translation column. Otherwise
+        // all geometry-bearing coordinates must equal the physical root.
         let mut geometry_normals=Vec::new();
         b.reserve(bytes(n.checked_mul(equations.len()).ok_or("E_LIMIT: actual finite contact normal extent")?,32)?)?;
         geometry_normals.try_reserve_exact(equations.len())?;
@@ -508,6 +529,7 @@ impl Event{
                 "earlierInwardRootsExcluded":true,"strictlyInward":true,"exactSpatialContactCoordinate":scalar_position,
                 "originalMovingNormalizerAdmitted":normalized,"originalActiveNormalDifferentiatedExactly":true,
                 "exactGeometryCoordinates":true_geometry,"actualPositionEnclosureEachCoordinate":positions,
+                "positionOnlyCommonWorldTranslationColumns":translation_witnesses,
                 "effectiveInverseMassEnclosure":effective_inverse,"exactNormalDerivative":g,
                 "actualImpulseEnclosureNewtonSeconds":ideal_lambda,"coupledPhysicalContactProofs":proof.contacts,
                 "coupledEffectiveInverseMassEnclosures":proof.gram},
@@ -521,7 +543,8 @@ impl Event{
             "fullStateErrorNorm":"directed-L1-bound-also-bounds-Euclidean-error",
             "physicalForceLaw":if jerk.is_empty(){"exact-constant-diagonal-force"}else{"exact-authored-affine-time-diagonal-force"},
             "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
-            "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":true,
+            "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":gauge_indices.is_empty(),
+            "sameFiniteRelativeContactGeometryAtPhysicalRoot":true,
             "scope":"multi-coordinate position-driven finite frictionless contact; exact coupled active support and local full-state event errors, not a global accumulated trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
@@ -1085,8 +1108,16 @@ mod deferred{
         let tolerance=&incoming["actualWholeFlightAccelerationErrorUpperMetresPerSecondSquared"];
         assert!(tolerance.as_f64().unwrap()<1e-8);
         input["state"]["velocity"][0]=json!(0.125);
-        let error=super::super::super::execute(&program,&input,&mut b,&cancel).unwrap_err();
-        assert!(error.to_string().contains("nonconstant coordinate at the physical root"));
+        let translated=super::super::super::execute(&program,&input,&mut b,&cancel)?;
+        let translated_cells=translated["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual translated hybrid flight")?;
+        let event=&translated_cells[0]["integration"]["boundedInwardEvent"];
+        assert_eq!(event["sameFiniteContactGeometryAtPhysicalRoot"],false);
+        assert_eq!(event["sameFiniteRelativeContactGeometryAtPhysicalRoot"],true);
+        assert_eq!(event["physicalRoot"]["exactGeometryCoordinates"],json!([null,1.,null]));
+        let gauge=&event["physicalRoot"]["positionOnlyCommonWorldTranslationColumns"][0];
+        assert_eq!(gauge["coordinate"],0);
+        assert_eq!(gauge["worldTranslationPerCoordinate"][0],json!({"numerator":"1","denominator":"1"}));
+        assert_eq!(event["representativeImpulse"],translated_cells[1]["integration"]["initialContactImpact"]);
         Ok(())
     }
     #[test]
@@ -1107,6 +1138,10 @@ mod deferred{
         assert!(cells.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
         program["continuous"]["allowVariableContactNormalization"]=json!(false);
         assert!(super::super::super::execute(&program,&input,&mut b,&c).is_err());
+        program["continuous"]["allowVariableContactNormalization"]=json!(true);
+        let mut unsnappable=input;
+        unsnappable["state"]["velocity"][0]=json!(0.125);
+        assert!(super::super::super::execute(&program,&unsnappable,&mut b,&c).is_err());
         Ok(())
     }
 
@@ -1411,4 +1446,5 @@ mod deferred{
 #[path="owned_mechanics_contact_bracket.rs"]mod finite_bracket;
 #[path="owned_mechanics_bounded_impulse.rs"]mod physical_impulse;
 #[path="owned_mechanics_exact_root_chart.rs"]mod exact_root_chart;
+#[path="owned_mechanics_root_translation.rs"]mod root_translation;
 pub(in super::super) use finite_bracket::observe as observe_finite_bracket;
