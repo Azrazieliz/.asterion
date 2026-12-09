@@ -5,7 +5,7 @@ or complete decoded video tensor. The native source query preserves actual
 presentation frames, rational clock, source hash and explicit padding.
 """
 from .contracts import OwnedFault
-from .resolver_native import const, var, record, array, get, at, bind, call, compare, require, function
+from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, require, function
 from .production_native import integer, scoped_request, length
 from .construction_native import and_
 
@@ -36,6 +36,11 @@ def video_window_functions(plan):
     origin = array(*(integer("mul",integer("rem",integer("div",ordinal,product(counts[i+1:])),counts[i]),const(extent[i])) for i in range(4)))
     tile = var("tile")
     native = get(tile,"/native")
+    valid = get(native,"/conditioning/validExtent")
+    expected = []
+    for axis, capacity in enumerate(extent):
+        remaining = integer("sub", axes[axis], at(var("origin"), const(axis)))
+        expected.append(branch(compare("lt", remaining, const(capacity)), remaining, const(capacity)))
     return {
         "video.describe":function(["handle","track","schedule"],bind([
             ("info",get(query("resourceInfo"),"/info")),("probe",project("describe",var("track"),var("schedule"))),
@@ -57,6 +62,7 @@ def video_window_functions(plan):
             compare("eq",get(native,"/frameClockDigest"),get(desc,"/native/frameClockDigest")),
             compare("eq",get(native,"/source"),get(desc,"/native/source")),
             compare("eq",get(native,"/conditioning/origin"),var("origin")),
+            compare("eq",valid,array(*expected)),
             compare("eq",get(tile,"/frames/shape"),const([1,*extent]))),
             record(tensor=get(tile,"/frames"),selection=record(start=var("origin"),
                 validExtent=get(native,"/conditioning/validExtent"),viewExtent=const(list(extent)),sourceShape=shape,

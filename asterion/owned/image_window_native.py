@@ -40,6 +40,12 @@ def image_window_functions(plan):
     y = integer("mul", integer("div", ordinal, columns), const(height))
     tile = var("tile")
     valid = get(tile, "/native/conditioning/validExtent")
+    # Derive edge validity independently from the authenticated source extent.
+    # A returned conditioning window cannot enlarge the observed region.
+    def clipped(size, start, capacity):
+        remaining = integer("sub", size, start)
+        return branch(compare("lt", remaining, const(capacity)), remaining, const(capacity))
+    expected_valid = array(clipped(source_w, x, width), clipped(source_h, y, height))
     return {
         "image.describe": function(["handle"], bind([
             ("info", get(query("resourceInfo"), "/info")),
@@ -57,6 +63,7 @@ def image_window_functions(plan):
         ], require(and_(compare("eq", get(tile, "/sourceSha256"), get(description, "/sourceSha256")),
             compare("eq", get(tile, "/native/width"), source_w), compare("eq", get(tile, "/native/height"), source_h),
             compare("eq", get(tile, "/native/conditioning/origin"), var("origin")),
+            compare("eq", valid, expected_valid),
             compare("eq", get(tile, "/pixels/shape"), const([1, channels, height, width]))),
             record(tensor=merge_dtype(get(tile, "/pixels")), selection=record(
                 start=array(const(0), y, x), validExtent=array(const(channels), at(valid, const(1)), at(valid, const(0))),

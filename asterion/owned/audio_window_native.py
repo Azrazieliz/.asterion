@@ -5,7 +5,7 @@ the full compressed bytes or full PCM tensor. Windows preserve the source clock,
 channel order and actual samples; unobserved padding is explicitly excluded.
 """
 from .contracts import OwnedFault
-from .resolver_native import const, var, record, array, get, at, bind, call, compare, require, function
+from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, require, function
 from .production_native import integer, scoped_request
 from .construction_native import and_
 
@@ -35,6 +35,10 @@ def audio_window_functions(plan):
     tile = var("tile")
     native = get(tile,"/native")
     valid = get(native,"/conditioning/validExtent")
+    expected = []
+    for axis, capacity in enumerate((channels, frames)):
+        remaining = integer("sub", at(shape, const(axis+1)), at(var("origin"), const(axis)))
+        expected.append(branch(compare("lt", remaining, const(capacity)), remaining, const(capacity)))
     return {
         "audio.describe":function(["handle","track"],bind([
             ("info",get(query("resourceInfo"),"/info")),("probe",project("describe",var("track"))),
@@ -53,6 +57,7 @@ def audio_window_functions(plan):
             compare("eq",get(native,"/sourceShape"),shape),
             compare("eq",get(native,"/packetClockDigest"),get(desc,"/native/packetClockDigest")),
             compare("eq",get(native,"/conditioning/origin"),var("origin")),
+            compare("eq",valid,array(*expected)),
             compare("eq",get(tile,"/audio/shape"),const([1,channels,frames]))),
             record(tensor=record(shape=get(tile,"/audio/shape"),values=get(tile,"/audio/values"),dtype=const("f32")),
                 selection=record(start=var("origin"),validExtent=valid,viewExtent=const([channels,frames]),sourceShape=shape,
