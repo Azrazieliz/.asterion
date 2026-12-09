@@ -246,9 +246,7 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
         let mut doc=original.clone();
         let core_glb=gltf::binary::Glb::from_slice(core)?;
         let bin=core_glb.bin.as_deref().ok_or("E_BINDING: actual conventional scene buffer")?;
-        if doc["animations"].as_array().is_none_or(Vec::is_empty){
-            return Err(mechanical_glb::Unavailable("timed direct illumination requires its actual retained conventional clip").into());
-        }
+        let seed=super::primary_glb_clip::stage(&mut doc,timeline,b,c)?;
         let mut tail=Vec::new();
         for track in &tracks{
             b.charge(128,c)?;b.reserve(u64::try_from(track.times.len())?.checked_mul(128).ok_or("E_LIMIT: conventional radiance binary workspace")?)?;
@@ -315,12 +313,8 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
         for key in ["meshes","scenes","materials","images","textures","skins"]{
             if actual[key]!=original[key]{return Err("E_EXPORT: conventional radiance changed underlying scene authority".into());}
         }
-        for key in ["channels","samplers"]{
-            let expected=list(&original["animations"][0][key])?;
-            if !list(&actual["animations"][0][key])?.starts_with(expected){
-                return Err("E_EXPORT: actual light curve rewrote pre-existing animation targets".into());
-            }
-        }
+        super::primary_glb_clip::check(&actual,&original,&seed,tracks.len().checked_add(rotation_tracks.len())
+            .ok_or("E_LIMIT: actual timed light channel append count")?)?;
         let reopened=gltf::binary::Glb::from_slice(&out)?;
         if reopened.bin.as_deref().and_then(|v|v.get(..bin.len()))!=Some(bin){
             return Err("E_EXPORT: conventional light rewrite changed retained binary geometry or material clocks".into());
@@ -350,7 +344,7 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
             }
         }
         Ok((out,json!({"state":"independently-reopened-actual-directional-light-curves","portableChannels":rows.len(),
-            "exactConventionalOrientationCurves":rotation_tracks.len(),
+            "exactConventionalOrientationCurves":rotation_tracks.len(),"formedActualAppearanceOnlyClip":seed.is_some(),
             "maximumSpectralKeyError":error,"fullStepOrLinearSegmentBoundedByKeyError":true,"pixelEquivalence":false})))
     })();
     b.live_bytes=baseline;

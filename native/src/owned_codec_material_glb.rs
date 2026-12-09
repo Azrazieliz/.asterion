@@ -392,7 +392,11 @@ fn verify_wet_complex(source:&Value,doc:&Value,raw:&[u8],mesh:usize,curves:&BTre
     Ok(keys)
 }
 
+#[cfg(test)]
 fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    verify_seeded(source,base,&None,original_bin,finished,b,c)
+}
+fn verify_seeded(source:&Value,base:&Value,seed:&Option<Value>,original_bin:&[u8],finished:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let blob=parsed(finished)?;
     let raw=blob.bin.as_deref().ok_or("E_EXPORT: actual animated material buffer")?;
     b.charge(u64::try_from(original_bin.len())?,c)?;
@@ -402,14 +406,11 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     let source_track=&source["timeline"]["materialChannels"];
     let key=rows(&source["timeline"]["times"])?;
     let input=targets(source_track,b,c)?;
-    let base_animation=&base["animations"][0];
-    let position=rows(&base_animation["channels"])?.len();
-    let base_samplers=rows(&base_animation["samplers"])?.len();
+    super::primary_glb_clip::check(&doc,base,seed,input.len())?;
+    let position=super::primary_glb_clip::prefix(base,seed,"channels")?.len();
+    let base_samplers=super::primary_glb_clip::prefix(base,seed,"samplers")?.len();
     let channels=rows(&doc["animations"][0]["channels"])?;
     let samplers=rows(&doc["animations"][0]["samplers"])?;
-    if channels.len()!=position+input.len()||samplers.len()!=base_samplers+input.len(){
-        return Err("E_EXPORT: actual conventional animated material channels are incomplete".into());
-    }
     for field in ["extensionsRequired","extensionsUsed"]{
         if doc[field]!=extension_list(base,source_track,field)?{
             return Err("E_EXPORT: actual animated material extension declarations differ from the verified base".into());
@@ -558,10 +559,7 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     catalog.truncate(original_count);
     // Prove all pre-existing scene data, accessors and animation channels
     // are identical to the already reopened non-pointer conventional base.
-    for field in ["channels","samplers"]{
-        let prefix=rows(&base_animation[field])?.len();
-        doc["animations"][0][field].as_array_mut().ok_or("E_EXPORT: actual base animation arrays")?.truncate(prefix);
-    }
+    super::primary_glb_clip::restore(&mut doc,base,seed)?;
     for field in ["accessors","bufferViews"]{
         doc[field].as_array_mut().ok_or("E_EXPORT: actual base GLB arrays")?.truncate(rows(&base[field])?.len());
     }
@@ -573,7 +571,8 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     if &doc!=base{return Err("E_EXPORT: material animation modified previously verified scene data".into());}
     Ok(json!({"requiredExtension":EXT,"actualChannels":input.len(),"exactClock":true,
         "decodedFullIntervalAbsoluteFactorErrorBound":if max_error==0.{0.}else{f64::from_bits(max_error.to_bits()+1)},
-        "preservedVerifiedMechanicalScene":true,"independentlyScopedMaterialCopies":copies.len(),
+        "preservedVerifiedMechanicalScene":!source["timeline"]["coordinatePath"].is_null(),
+        "preservedVerifiedBaseScene":true,"formedActualAppearanceOnlyClip":seed.is_some(),"independentlyScopedMaterialCopies":copies.len(),
         "wetTopologyVerifiedKeys":wet_verified,"foreignRendererLightingOrPixelsVerified":false}))
 }
 
@@ -620,7 +619,7 @@ pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&Ato
             }
         }
         if bound>limit{return Err(unsupported("native harmonic curvature exceeds the signed portable factor error at original frame cadence"));}
-        let projected=json!({"timeline":{"times":timeline["times"],"materialChannels":{
+        let projected=json!({"timeline":{"times":timeline["times"],"duration":timeline["duration"],"sourcePins":timeline["sourcePins"],"materialChannels":{
             "schema":"asterion.native-material-timeline/1","times":timeline["materialChannels"]["times"],"channels":converted}}});
         let (bytes,mut proof)=extend_linear(&projected,core,b,c)?;
         let encoding=number(&proof["decodedFullIntervalAbsoluteFactorErrorBound"])?;
@@ -660,6 +659,7 @@ fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(
         b.reserve(workspace)?;b.charge(u64::try_from(blob.json.len())?.checked_mul(4).ok_or("E_LIMIT: material scene reopen work")?,c)?;
         let base:Value=serde_json::from_slice(&blob.json)?;
         let mut doc=base.clone();
+        let seed=super::primary_glb_clip::stage(&mut doc,&source["timeline"],b,c)?;
         let times=glb_times(&source["timeline"]["times"])?;
         for ((key,declared),time) in key.iter().zip(declared).zip(times.iter().copied()){
             if !mechanical_glb::exact_clock_key(key,time,b,c)?||!mechanical_glb::exact_clock_key(declared,time,b,c)?{
@@ -730,7 +730,7 @@ fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(
         for field in ["extensionsUsed","extensionsRequired"]{doc[field]=extension_list(&base,native,field)?;}
         doc["buffers"][0]["byteLength"]=json!(bin.len().checked_add(tail.len()).ok_or("E_LIMIT: actual GLB material buffers")?);
         let final_bytes=serialize(&doc,bin,&tail,b,c)?;
-        let observation=verify(source,&base,bin,&final_bytes,b,c)?;
+        let observation=verify_seeded(source,&base,&seed,bin,&final_bytes,b,c)?;
         Ok((final_bytes,observation))
     })();
     b.live_bytes=baseline;

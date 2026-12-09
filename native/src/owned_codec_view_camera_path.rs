@@ -251,7 +251,7 @@ fn optical_error(track:&Dolly,actual:&[f32],b:&mut Budget,c:&AtomicBool)->Result
     }
     Ok(Some((error,relative.high)))
 }
-fn verify(expected:&View,track:&Dolly,original:&Value,base:&[u8],out:&[u8],scene:usize,
+fn verify(expected:&View,track:&Dolly,original:&Value,seed:&Option<Value>,base:&[u8],out:&[u8],scene:usize,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(u64::try_from(base.len())?,c)?;
     let received=binary(out)?;
@@ -264,8 +264,9 @@ fn verify(expected:&View,track:&Dolly,original:&Value,base:&[u8],out:&[u8],scene
     }
     let mut doc=document(out,b,c)?;
     let observed=reopen(&doc,out,scene,c)?.ok_or("E_EXPORT: actual final standard camera translation not found")?;
-    let animation=&original["animations"][0];
-    let channels=row(&animation["channels"])?.len();let samplers=row(&animation["samplers"])?.len();
+    super::super::primary_glb_clip::check(&doc,original,seed,1+extra)?;
+    let channels=super::super::primary_glb_clip::prefix(original,seed,"channels")?.len();
+    let samplers=super::super::primary_glb_clip::prefix(original,seed,"samplers")?.len();
     let accessors=row(&original["accessors"])?.len();let views=row(&original["bufferViews"])?.len();
     let nodes=row(&original["nodes"])?.len();
     let original_roots=row(&original["scenes"][scene]["nodes"])?.len();
@@ -307,15 +308,14 @@ fn verify(expected:&View,track:&Dolly,original:&Value,base:&[u8],out:&[u8],scene
     }
     array(&mut doc["nodes"])?.truncate(nodes);
     array(&mut doc["scenes"][scene]["nodes"])?.truncate(original_roots);
-    array(&mut doc["animations"][0]["channels"])?.truncate(channels);
-    array(&mut doc["animations"][0]["samplers"])?.truncate(samplers);
+    super::super::primary_glb_clip::restore(&mut doc,original,seed)?;
     array(&mut doc["accessors"])?.truncate(accessors);
     array(&mut doc["bufferViews"])?.truncate(views);
     doc["buffers"][0]["byteLength"]=original["buffers"][0]["byteLength"].clone();
     doc.as_object_mut().ok_or("E_EXPORT: actual camera output document")?.remove("cameras");
     if doc!=*original{return Err("E_EXPORT: production camera track modified another original scene authority".into());}
     Ok(json!({"state":"independently-reopened-standard-camera-dolly","exactClockAndEyeSamples":true,
-        "actualKeys":track.keys.len(),"maximumDecodedBasisVectorError":axes,"maximumRelativeFrustumError":extent,
+        "actualKeys":track.keys.len(),"formedActualAppearanceOnlyClip":seed.is_some(),"maximumDecodedBasisVectorError":axes,"maximumRelativeFrustumError":extent,
         "sameAnalyticLawBetweenKeys":!lens,"sameTransformLawBetweenKeys":true,"actualStandardRotationChannel":rotates,
         "actualStandardPerspectiveFieldChannel":lens,"maximumLensEndpointRadianError":optical.map(|v|v.0),
         "maximumSourceToPortableRelativeOpticalScaleError":optical.map(|v|v.1),
@@ -366,11 +366,12 @@ pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&A
             if let Some(degrees)=key.fov{lens_keys.push(f64::from(degrees).to_radians()as f32);}
         }
         let original=document(base,b,c)?;
-        if original.get("cameras").is_some()||row(&original["animations"])?.len()!=1{
-            return Err("E_BINDING: camera dolly needs one independently verified original motion clip and no competing camera catalog".into());
+        if original.get("cameras").is_some(){
+            return Err("E_BINDING: camera dolly has competing original camera authority".into());
         }
         b.reserve(crate::native_program::value_bytes(&original,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         let mut doc=original.clone();
+        let seed=super::super::primary_glb_clip::stage(&mut doc,timeline,b,c)?;
         let data=binary(base)?;
         if bytelength(&original)?!=data.len()||data.len()%4!=0{return Err("E_EXPORT: exact camera append base extent".into());}
         let scene=index(&doc["scene"])?;
@@ -426,7 +427,7 @@ pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&A
         for word in [2,u32::try_from(length)?,u32::try_from(text.len())?,0x4e4f534a]{bytes.extend_from_slice(&word.to_le_bytes());}
         bytes.extend(text);
         bytes.extend_from_slice(&u32::try_from(size)?.to_le_bytes());bytes.extend_from_slice(b"BIN\0");bytes.extend_from_slice(data);bytes.extend(tail);
-        let proof=verify(&camera,&track,&original,data,&bytes,scene,b,c)?;
+        let proof=verify(&camera,&track,&original,&seed,data,&bytes,scene,b,c)?;
         Ok((bytes,proof))
     })();
     b.live_bytes=baseline;

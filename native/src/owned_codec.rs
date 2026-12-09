@@ -8,6 +8,7 @@ use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
 #[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
 #[path="owned_codec_material_glb.rs"]mod material_glb;
+#[path="owned_codec_primary_glb_clip.rs"]mod primary_glb_clip;
 #[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;
 
 fn integer(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or_else(||format!("E_TYPE: codec {key}"))?)?)}
@@ -969,7 +970,9 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     let mut animations=Vec::new();
     if let Some(timeline)=mesh.get("timeline"){
         let mut samplers=Vec::new();let mut channels=Vec::new();let mut targets=std::collections::BTreeSet::new();
-        for channel in timeline["channels"].as_array().ok_or("E_TYPE: retained native animation channels")?{
+        let ordinary_channels=timeline.get("channels").map(|v|v.as_array().map(Vec::as_slice)
+            .ok_or("E_TYPE: retained native animation channels")).transpose()?.unwrap_or(&[]);
+        for channel in ordinary_channels{
             let target=channel["target"]["id"].as_str().ok_or("E_TYPE: actual animation target")?;
             let path=channel["path"].as_str().ok_or("E_TYPE: animation target path")?;
             let(node,columns,kind)=match channel["target"]["kind"].as_str(){
@@ -1173,8 +1176,12 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         else if ordinary{mechanical_glb::observe_ordinary_scene_bytes(original,&out,b,c)?}
         else{mechanical_glb::observe_authored_cubic_bytes(original,&out,b,c)?};
     let actual_animated_core=mechanical||observation["actualCoreAnimationObserved"]==true;
-    if (material_track||timed_lights||moving_camera)&&!actual_animated_core{
-        return Err(mechanical_glb::Unavailable("timed view/material extensions need an independently reopened ordinary or mechanical primary clock").into());
+    let verified_appearance_only=ordinary&&!core_curves&&ordinary_clock&&observation["materialRecordObservation"].is_object();
+    if (material_track||timed_lights||moving_camera)&&!actual_animated_core&&!verified_appearance_only{
+        return Err(mechanical_glb::Unavailable("timed view/material extensions need an independently reopened base and exact native primary clock").into());
+    }
+    if verified_appearance_only&&(material_track||timed_lights||moving_camera){
+        observation["appearanceOnlyTimeline"]=json!(true);
     }
     if material_track{
         let base_bytes=u64::try_from(out.capacity())?;b.reserve(base_bytes)?;
@@ -1654,6 +1661,62 @@ mod wp04_glb_source_tests {
         let (actual,_)=glb(&core,&mut b,&c).unwrap();
         core["timeline"]["channels"][1]["samples"][1][1][0]=json!(0.75);
         assert!(mechanical_glb::observe_ordinary_scene_bytes(&core,&actual,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn ordinary_material_or_optics_alone_roundtrip_without_fabricated_geometry_tracks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let boundary=|n|json!({"numerator":n,"denominator":1});let a=boundary(0);let z=boundary(1);
+        let base=json!({"components":[{
+            "id":"surface","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}],
+            "materials":[{"id":"paint","base_color":[0.25,0.5,0.75,1.],"roughness":0.8}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z},
+            "explicitNativeViewCamera":{"width":32,"height":32,"background":[0,0,0,0],
+                "camera":{"projection":"orthographic","position":[0.,0.,3.],"target":[0.,0.,0.],
+                    "up":[0.,1.,0.],"near":0.01,"far":10.,"height":3.}},
+            "explicitNativeViewLighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}]}});
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        for kind in ["material","light","camera"]{
+            let mut source=base.clone();
+            match kind{
+                "material"=>source["timeline"]["materialChannels"]=json!({"schema":"asterion.native-material-timeline/1",
+                    "times":[a,z],"channels":[{"component":"surface","material":0,"property":"base-color-linear-rgb",
+                        "interpolation":"linear","values":[[0.25,0.5,0.75],[0.75,0.25,0.5]]}]}),
+                "light"=>source["explicitNativeViewLighting"]["directional"][0]["radianceTrack"]=json!({
+                    "schema":"asterion.native-directional-radiance-track/1","times":[a,z],
+                    "radiances":[[1.,1.,1.],[0.25,0.25,0.25]],"interpolation":"linear"}),
+                "camera"=>source["explicitNativeViewCamera"]["dolly"]=json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",
+                    "times":[a,z],"positions":[[0.,0.,3.],[0.25,0.,3.]],"interpolation":"linear"}),
+                _=>unreachable!(),
+            }
+            let (bytes,receipt)=glb(&source,&mut b,&c).unwrap();
+            assert_eq!(receipt["appearanceOnlyTimeline"],true);
+            assert_eq!(receipt["actualCoreAnimationObserved"],false);
+            let name=match kind{"material"=>"materialFactorCurveObservation","light"=>"directLightCurveObservation",_=>"productionCameraObservation"};
+            assert_eq!(receipt[name]["formedActualAppearanceOnlyClip"],true);
+            let reopened=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
+            assert_eq!(reopened.describe()["animation"]["clips"][0]["end"],1.);
+            let render=|time|->Result<crate::scene_asset::NativeRendered>{
+                let view=crate::scene_asset::NativeView::from_value(&json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0]}))?;
+                reopened.render(32,32,&view,&render_budget,&c)
+            };
+            let first=render(0.).unwrap();let halfway=render(0.5).unwrap();
+            match kind{
+                "material"=>assert_ne!(first.rgba(),halfway.rgba()),
+                "light"=>assert_eq!(halfway.view()["lighting"]["directional"][0]["radiance"][0],0.625),
+                "camera"=>assert_eq!(halfway.view()["camera"]["position"][0],0.125),
+                _=>unreachable!(),
+            }
+            assert!(halfway.face_ids().iter().any(|id|*id!=u32::MAX));
+            let original=crate::scene_asset::rasterize_native_scene(&source,&json!({
+                "time":0.5,"cameraSourceTime":{"numerator":1,"denominator":2},"animation":0,"loopAnimation":false,
+                "camera":source["explicitNativeViewCamera"]["camera"],"cameraDolly":source["explicitNativeViewCamera"]["dolly"],
+                "background":[0,0,0,0],"lighting":source["explicitNativeViewLighting"]}),32,32,&render_budget,
+                &|_,_,_|Err("E_EVIDENCE: unexpected exterior asset read for ordinary appearance-only fixture".into()),&c).unwrap();
+            assert_eq!(original.face_ids.as_slice(),halfway.face_ids());
+        }
     }
 
     #[test]

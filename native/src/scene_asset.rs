@@ -511,7 +511,23 @@ impl Asset{
             let mut rig=dynamic::Rig::load(doc,blob,&rig_budget,limit,c,observed)?;
             if let Some(pointer)=&pointer{
                 let work_limit=before.checked_add(rig_budget.fragment_work).ok_or("E_LIMIT: actual GLB pointer rig work grant")?;
-                rig=rig.attach_portable_material(pointer,doc,blob,&asset.materials,&asset.instances,limit,observed,work_limit,c)?;
+                let optic_clock=if pointer.has_direct_light_track{
+                    let mut end=0f64;let mut observed_radiance=false;
+                    let curves=asset.description["portableDirectionalLighting"]["portableTimedRadiance"].as_array()
+                        .ok_or("E_BINDING: actual admitted portable optics clock")?;
+                    for curve in curves{
+                        if curve["kind"]!="radiance"{continue;}
+                        let keys=curve["times"].as_array().filter(|v|v.len()>=2)
+                            .ok_or("E_CLOCK: actual decoded directional illumination key clock")?;
+                        let first=keys[0].as_f64().filter(|n|*n==0.).ok_or("E_CLOCK: actual directional illumination starts at zero")?;
+                        let last=keys[keys.len()-1].as_f64().filter(|n|n.is_finite()&&*n>first)
+                            .ok_or("E_CLOCK: finite actual decoded light track duration")?;
+                        end=end.max(last);observed_radiance=true;
+                    }
+                    if !observed_radiance{return Err("E_BINDING: a required radiance pointer has no real active optical clock".into());}
+                    Some([0.,end])
+                }else{None};
+                rig=rig.attach_portable_material(pointer,doc,blob,&asset.materials,&asset.instances,optic_clock,limit,observed,work_limit,c)?;
                 asset.description["nativeMaterialPointerPlayback"]=json!({"supported":true,"extension":"KHR_animation_pointer",
                     "sourceAuthority":"original embedded animation buffers; never rewritten"});
             }

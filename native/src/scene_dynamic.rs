@@ -140,7 +140,7 @@ struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,co
     material:Option<material_timeline::Track>,portable_material:Option<portable_material::Tracks>,start:f64,end:f64,clock:Option<Value>}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
 
-fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],native_joints:&[Value],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
+fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],owns_view_motion:bool,native_joints:&[Value],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
     fn reserve(bytes:&mut usize,n:usize,limit:usize)->Result<()>{
         *bytes=bytes.checked_add(n).filter(|n|*n<=limit).ok_or("E_LIMIT: retained timeline memory")?;Ok(())
     }
@@ -281,14 +281,16 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         surfaces.push(SurfaceTrack{node:instance.node,primitive:instance.primitive,times:times.clone(),positions,interpolation,
             velocities,outgoing});
     }
-    let coordinate=value.get("coordinatePath").map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,native_joints,names,joint_start,nodes,bytes,limit,c,admit)).transpose()?;
+    let coordinate=value.get("coordinatePath").filter(|source|!source.is_null()).map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,native_joints,names,joint_start,nodes,bytes,limit,c,admit)).transpose()?;
     if let Some(track)=&coordinate{
         for(node,property)in track.joint_properties(){admit(32)?;if used.contains(&(node,property as u8)){return Err("E_CONFLICT: actual coordinate path and keyframe channel both own the same joint property".into());}}
         for(node,primitive)in &surface_ids{admit(32)?;if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
     }
     let material=value.get("materialChannels").filter(|row|!row.is_null()).map(|row|
         material_timeline::Track::load(row,&times,&value["times"],&value["duration"],end,parts,instances,materials,bytes,limit,admit)).transpose()?;
-    if channels.is_empty()&&surfaces.is_empty()&&coordinate.is_none()&&material.is_none(){return Err("E_INCOMPLETE: retained timeline has no owned channels, surfaces, materials or coordinate path".into());}
+    if channels.is_empty()&&surfaces.is_empty()&&coordinate.is_none()&&material.is_none()&&!owns_view_motion{
+        return Err("E_INCOMPLETE: retained timeline has no owned geometry, materials or actual production optics".into());
+    }
     let clock_bytes=crate::native_program::value_bytes(&value["times"],limit.saturating_sub(*bytes)as u64,0)?
         .checked_add(crate::native_program::value_bytes(&value["duration"],limit.saturating_sub(*bytes)as u64,0)?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained exact clock metadata")?;
     reserve(bytes,usize::try_from(clock_bytes)?,limit)?;admit(clock_bytes.div_ceil(16))?;
@@ -376,7 +378,17 @@ impl Rig{
                 inverse.push(if value["matrixConvention"]=="column-major"{matrix}else{std::array::from_fn(|column|std::array::from_fn(|row|matrix[row][column]))});
             }vec![Skin{joints:(start..start+joints.len()).collect(),inverse}]
         };
-        let animations=if let Some(timeline)=value.get("timeline"){vec![native_timeline(timeline,parts,instances,materials,joints,&names,start,&nodes,&mut bytes,limit,c,&admit)?]}else{Vec::new()};
+        let animations=if let Some(timeline)=value.get("timeline"){
+            let dolly=&value["explicitNativeViewCamera"]["dolly"];
+            let lights=&value["explicitNativeViewLighting"];
+            let owns_view_motion=if !dolly.is_null(){
+                crate::scene_camera_dolly::Dolly::count(dolly)?;true
+            }else if lights["directional"].as_array().is_some_and(|rows|rows.iter().any(|light|
+                !light["radianceTrack"].is_null()||!light["orientationTrack"].is_null())){
+                super::light_timeline::count(lights)?>0
+            }else{false};
+            vec![native_timeline(timeline,parts,instances,materials,owns_view_motion,joints,&names,start,&nodes,&mut bytes,limit,c,&admit)?]
+        }else{Vec::new()};
         Ok(Some(Self{nodes,order,skins,animations,bytes}))
     }
     pub fn load(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,limit:usize,c:&AtomicBool,observed:&Cell<u64>)->Result<Self>{
@@ -511,7 +523,7 @@ impl Rig{
         check(c)?;Ok(Self{nodes,order,skins,animations,bytes})
     }
     pub(super) fn attach_portable_material(mut self,import:&portable_material::Imported,doc:&gltf::Document,blob:&[u8],
-        materials:&[Material],instances:&[Instance],limit:usize,work:&Cell<u64>,work_limit:u64,c:&AtomicBool)->Result<Self>{
+        materials:&[Material],instances:&[Instance],optic_clock:Option<[f64;2]>,limit:usize,work:&Cell<u64>,work_limit:u64,c:&AtomicBool)->Result<Self>{
         let mut metadata=0usize;
         for clip in &import.clips{
             check(c)?;
@@ -523,7 +535,7 @@ impl Rig{
         self.bytes=self.bytes.checked_add(metadata).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: simultaneous GLB rig and pointer animation metadata")?;
         let mut current=std::mem::take(&mut self.animations).into_iter().enumerate();
         let mut clips=Vec::new();clips.try_reserve_exact(import.clips.len())?;
-        for clip in &import.clips{
+        for (i,clip) in import.clips.iter().enumerate(){
             check(c)?;
             let previous=if let Some(index)=clip.core{
                 let (actual,core)=current.next().ok_or("E_INTEGRITY: original native core animation missing after pointer admission")?;
@@ -536,6 +548,11 @@ impl Rig{
             let mut merged=previous.unwrap_or_else(||Animation{name:clip.name.clone(),channels:Vec::new(),surfaces:Vec::new(),
                 coordinate:None,material:None,portable_material:None,start:f64::INFINITY,end:0.,clock:None});
             if pointer.is_some(){merged.start=merged.start.min(start);merged.end=merged.end.max(end);}
+            if i==0{
+                if let Some([start,end])=optic_clock{
+                    merged.start=merged.start.min(start);merged.end=merged.end.max(end);
+                }
+            }
             if !merged.start.is_finite()||merged.end<merged.start{return Err("E_CLOCK: actual combined glTF animation clock".into());}
             merged.portable_material=pointer;merged.clock=clip.clock.clone();
             clips.push(merged);
@@ -769,7 +786,7 @@ mod glb_rig_accounting {
         let nodes=[Node{matrix:None,translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights:Vec::new(),skin:None,parent:None}];
         let names=BTreeMap::from([("root",0)]);
         let observed=Cell::new(0u64);let cancel=AtomicBool::new(false);let mut bytes=0;
-        let result=native_timeline(&authored,&[],&[],&[],&[],&names,0,&nodes,&mut bytes,1<<20,&cancel,&|units|{
+        let result=native_timeline(&authored,&[],&[],&[],false,&[],&names,0,&nodes,&mut bytes,1<<20,&cancel,&|units|{
             observed.set(observed.get()+units);Ok(())
         });
         assert!(result.err().ok_or("malformed key produced an animation")?.to_string().contains("finite retained channel scalar"));

@@ -115,7 +115,9 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
         clips.push(Clip{name,core:typed,clock,channels});
     }
     if !used{return Err("E_TYPE: declared material pointer extension has no actual pointer channel".into());}
-    document["animations"]=Value::Array(core);
+    if core.is_empty(){
+        document.as_object_mut().ok_or("E_INTEGRITY: admitted core GLB document")?.remove("animations");
+    }else{document["animations"]=Value::Array(core);}
     for key in ["extensionsUsed","extensionsRequired"]{
         if let Some(registered)=document[key].as_array_mut(){registered.retain(|v|v!=EXT);}
     }
