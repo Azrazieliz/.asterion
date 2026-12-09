@@ -2,7 +2,7 @@
 //! constitutive functions and their identities remain actual file-owned input.
 use super::{bytes,expression,metric,real,size,vector,Budget,Result};
 use serde_json::{json,Value};
-use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool}
 #[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool,friction:Option<super::friction::Residual>}
@@ -12,6 +12,58 @@ impl Projection{
         bytes(numeric,8)?.checked_add(bytes(self.residuals.capacity(),std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(self.friction.capacity(),16).ok()?)).ok_or_else(||"E_LIMIT: retained mechanical projection".into())}
 }
 fn sparse_bytes(values:&Vec<(usize,f64)>)->Result<u64>{bytes(values.capacity(),std::mem::size_of::<(usize,f64)>())}
+// A contradiction between independently clipped hard assignments is
+// a binding conflict, not a residual to minimize or average away.
+fn admit_prescribed_assignments(constraints:&[Constraint<'_>],inputs:&Value,program:&Value,end:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use super::interval::{evaluate,rational_clock_key,Range,State};
+    if constraints.len()<2{return Ok(());}
+    let unavailable_state=|_:usize|Ok(Range::interval(f64::NAN,f64::NAN));
+    let time=if inputs["clock"].is_null(){end.map(Range::exact)}
+        else{Some(rational_clock_key(super::cycle::rational(&inputs["clock"]["end"])?))};
+    let state=State{coordinate:&unavailable_state,velocity:&unavailable_state,time};
+    let tolerance=Range::exact(real(&program["residualTolerance"])?);
+    b.with_live_scope(|b|{
+        let mut channels=BTreeMap::<usize,Vec<(&Constraint<'_>,&Value)>>::new();
+        for row in constraints{
+            b.charge(12,c)?;
+            let scope=&row.source["source"];
+            if row.unilateral||row.alpha!=0.||scope["pin"]["namespace"].as_str().is_none()
+                ||scope["pin"]["revision"].as_str().is_none()||scope["driver"].as_str().is_none(){
+                continue;
+            }
+            let expression=&row.source["expression"];
+            if expression["op"]!="sub"{continue;}
+            let Some(operands)=expression["args"].as_array().filter(|v|v.len()==2)else{continue;};
+            if operands[0]["op"]!="coordinate"{continue;}
+            let coordinate=size(&operands[0]["index"])?;
+            b.reserve(192)?;
+            channels.entry(coordinate).or_default().push((row,&operands[1]));
+        }
+        for (coordinate,group) in channels.into_iter().filter(|(_,rows)|rows.len()>1){
+            let mut common=None::<(f64,&str,f64,&str)>;
+            for (row,law) in group{
+                let target=b.with_live_scope(|b|evaluate(law,&state,program,b,c))?;
+                // A general state-dependent expression is not a prescribed
+                // position. Defer it to the existing coupled solve/observer.
+                if !target.defined{continue;}
+                let base=tolerance.mul(Range::exact(row.scale));
+                let band=target.add(Range::interval(-base.high,base.high));
+                if !base.defined||base.low<0.||!band.defined{
+                    return Err("E_NUMERIC: actual prescribed assignment tolerance domain".into());
+                }
+                if let Some((low,low_id,high,high_id))=&mut common{
+                    if band.low>*low{*low=band.low;*low_id=row.id;}
+                    if band.high<*high{*high=band.high;*high_id=row.id;}
+                    if *low>*high{
+                        return Err(format!("E_CONFLICT: clipped hard assignments {low_id} and {high_id} cannot share native coordinate {coordinate}").into());
+                    }
+                }else{common=Some((band.low,row.id,band.high,row.id));}
+            }
+        }
+        Ok(())
+    })
+}
 enum ProjectionOutcome{Complete(Projection),Yielded(Value)}
 struct ProjectionJournal<'a>{remaining:&'a mut usize,received:&'a Value}
 fn restore_numeric(source:&Value,target:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -220,6 +272,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         }
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral});
     }
+    admit_prescribed_assignments(&constraints,inputs,program,time,b,c)?;
     let dependent=super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||
         super::optional(inputs,"massMatrix").is_some()||source.iter().any(|constraint|super::optional(constraint,metric::NORMAL_DASHPOT).is_some());
     let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,damping,b,c)?;
@@ -417,5 +470,33 @@ mod force_stage_source_fixtures{
         assert_eq!(recovered["state"],"completed");assert_eq!(recovered["solution"],full);
         input["forces"][0]=json!(1.);
         assert!(super::super::execute(&program,&input,&mut b,&c).err().unwrap().to_string().contains("E_BINDING"));
+    }
+}
+
+#[cfg(test)]
+mod future_d05_source_conflict{
+    use super::*;
+
+    #[test]
+    fn actual_breathing_position_and_wind_force_cannot_average_a_third_hard_source()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8,
+            "maximumIterations":8,"residualTolerance":1e-8});
+        let prescribed=|name:&str,target|json!({"id":name,"kind":"equal","compliance":0.,
+            "residualScale":1.,"expression":{"op":"sub","args":[{"op":"coordinate","index":0},target]},
+            "source":{"driver":"root-position","pin":{"namespace":name,"revision":"immutable-source"}}});
+        let mut input=json!({"state":{"coordinates":[0.,0.],"velocity":[0.,0.]},"time":0.,"dt":0.125,
+            "inverseMass":{"diagonal":[1.,1.]},"coordinateUnits":["m","m"],"forces":[0.,0.24],"damping":0.,
+            "trajectory":{"interpolation":"linear"},
+            "constraints":[prescribed("breathing-root",0.008),prescribed("third-source-root",0.03)]});
+        let error=step(&program,&input,&mut b,&c).unwrap_err().to_string();
+        assert!(error.starts_with("E_CONFLICT:"));
+        assert!(error.contains("breathing-root")&&error.contains("third-source-root")&&error.contains("coordinate 0"));
+        input["constraints"][1]=prescribed("compatible-third-source",0.008);
+        let response=step(&program,&input,&mut b,&c)?;
+        assert_eq!(response["converged"],true);
+        assert!((response["state"]["coordinates"][0].as_f64().unwrap()-0.008).abs()<1e-12);
+        assert!(response["state"]["coordinates"][1].as_f64().unwrap()>0.);
+        Ok(())
     }
 }

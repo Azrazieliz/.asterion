@@ -4780,3 +4780,12 @@ scene placement, exact triangle order and decoded vertex colours.
 Unsupported charts remain omitted and are counted. This is a display
 projection only, not a replacement for intrinsic nonlinear material
 state, its measured rig or general conventional relighting parity.
+
+Spatial E04's actual coupled step now identifies provably disjoint
+hard position assignments on the same native channel by the original
+source constraints. It compares outward directed assignment bands
+at the actual source clock endpoint before integration, rather than
+averaging contradictory placements or hiding them in a solver residual.
+General state-dependent laws continue through their existing verified
+solver. D05's authored third-source regression also exercises the
+compatible breathing-position and separately applied wind force.
