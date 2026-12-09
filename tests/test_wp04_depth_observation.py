@@ -113,3 +113,42 @@ def test_d09_reopens_the_original_free_depth_channel_independently_of_return_wit
     else:
         with pytest.raises(OwnedFault):
             observe_depth_reconstruction(original,decoded,truth,Budget(1<<28,12_000_000,0))
+
+
+@pytest.mark.parametrize("defect",(None,"same-topology","changed-recipe","awaiting","altered-signature","another-partition"))
+def test_d09_reconstructs_real_signed_topology_candidate_family_without_scalar_aliases(defect):
+    from asterion.owned.wp04_depth_observation import observe_hidden_alternatives
+    study={"mode":"local-hidden-topology-patches-with-fixed-measured-faces","canonicalFact":False,
+           "recipe":{"schema":"asterion.hidden-solid-cavity-families/1","alternatives":[
+               {"id":"solid","triangles":[[0,1,2]]},{"id":"void","triangles":[[1,2,3]]}],"selectionDepthSources":[]},
+           "selectionAuthority":"unresolved","selectedCandidate":None,"selectionCaptures":[],"compatibleCount":2,
+           "candidateAlternatives":[{"id":"solid","state":"compatible","topology":[1,0,0],"cavityCount":0},
+               {"id":"void","state":"compatible-awaiting-independent-cavity-originals","topology":[2,0,0],"cavityCount":1}]}
+    if defect=="same-topology":
+        study["candidateAlternatives"][0].update(topology=[2,0,0],cavityCount=1)
+    pending={"exportAvailable":False,"reconstructionStatus":"provisional-hidden-completion",
+             "hiddenCompletionStudies":[{"component":"eyelet","study":study}]}
+    resolved={"hiddenCompletionStudies":deepcopy(pending["hiddenCompletionStudies"])}
+    selected=resolved["hiddenCompletionStudies"][0]["study"]
+    selected.update(selectedCandidate="void",compatibleCount=1,selectionAuthority="bounded-original-selection-comparison",
+                    selectionCaptures=[{"sha256":"heldout-a","partition":"heldout"},{"sha256":"heldout-b","partition":"heldout"}])
+    selected["recipe"]["selectionDepthSources"]=[2,3]
+    selected["candidateAlternatives"][0]["state"]="incompatible-selection-originals"
+    selected["candidateAlternatives"][1]["state"]="compatible"
+    if defect=="changed-recipe":
+        selected["recipe"]["alternatives"][1]["triangles"]=[[1,4,3]]
+    if defect=="awaiting":
+        selected["candidateAlternatives"][1]["state"]="compatible-awaiting-independent-cavity-originals"
+    if defect=="altered-signature":
+        selected["candidateAlternatives"][1]["topology"]=[2,1,0]
+    if defect=="another-partition":
+        selected["selectionCaptures"][1]["partition"]="fit"
+    native={"steps":{"reconstruct:0":{"result":{"geometry":pending}},"reconstruct":{"result":{"geometry":resolved}}}}
+    truth={"provisionalStep":"reconstruct:0","provisional":"/geometry","resolved":"/geometry","component":"eyelet"}
+    sources=[{"role":"heldout","sha256":"heldout-a"},{"role":"heldout","sha256":"heldout-b"}]
+    if defect is None:
+        result=observe_hidden_alternatives(native,truth,sources,Budget(1<<20,10_000,0))
+        assert result["selectedBoundedCandidate"]=="void" and result["observedCandidateCavityCount"]==1
+    else:
+        with pytest.raises(OwnedFault):
+            observe_hidden_alternatives(native,truth,sources,Budget(1<<20,10_000,0))

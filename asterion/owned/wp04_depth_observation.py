@@ -297,6 +297,11 @@ def observe_hidden_alternatives(native,reference,captures,budget):
             or provisional.get("exportAvailable") is not False
             or provisional.get("reconstructionStatus")!="provisional-hidden-completion"):
         fail("D09 unresolved alternative was not retained as an actual provisional non-exportable native result")
+    modes={
+        "local-hidden-wall-offset-with-fixed-measured-faces":("candidateOffsets","offsetMetres","selectedOffsetMetres"),
+        "local-vector-hidden-displacement-with-fixed-measured-faces":("candidateAlternatives","id","selectedCandidate"),
+        "local-hidden-topology-patches-with-fixed-measured-faces":("candidateAlternatives","id","selectedCandidate"),
+    }
     def select(data):
         studies=data.get("hiddenCompletionStudies") if isinstance(data,dict) else None
         if not isinstance(studies,list) or not studies:
@@ -308,36 +313,75 @@ def observe_hidden_alternatives(native,reference,captures,budget):
                 if match is not None:
                     fail("D09 actual hidden-completion study is ambiguous for the frozen editable component")
                 match=row.get("study")
-        if (not isinstance(match,dict) or match.get("mode")!="local-hidden-wall-offset-with-fixed-measured-faces"
-                or match.get("canonicalFact") is not False):
+        if (not isinstance(match,dict) or not isinstance(match.get("mode"),str)
+                or match["mode"] not in modes or match.get("canonicalFact") is not False):
             fail("D09 actual hidden candidate must remain a bounded noncanonical reconstruction")
         return match
     old,new=map(select,(provisional,resolved))
-    if (old.get("selectionAuthority")!="unresolved" or old.get("selectedOffsetMetres") is not None
+    if old["mode"]!=new["mode"]:
+        fail("D09 actual selection substituted the reconstruction family")
+    entries_key,id_key,selection_key=modes[old["mode"]]
+    if (old.get("selectionAuthority")!="unresolved" or old.get(selection_key) is not None
             or old.get("selectionCaptures")!=[]
             or new.get("selectionAuthority")!="bounded-original-selection-comparison"):
         fail("D09 original candidate was selected before actual independent interior observations were admitted")
-    def offsets(study):
-        entries=study.get("candidateOffsets")
+    state_set={"compatible","incompatible-topology-or-base-originals","incompatible-selection-originals"}
+    is_topology="topology-patches" in old["mode"]
+    if is_topology:
+        state_set.add("compatible-awaiting-independent-cavity-originals")
+    if id_key=="id":
+        for candidate in (old,new):
+            if not isinstance(candidate.get("recipe"),dict):
+                fail("D09 explicit named alternative family lacks its original declared recipe")
+        # A later independently captured selection can expand the observation
+        # partition, but not change the finite primitive hypothesis itself.
+        optional_selection={"selectionDepthSources"}
+        old_recipe={k:v for k,v in old["recipe"].items() if k not in optional_selection}
+        new_recipe={k:v for k,v in new["recipe"].items() if k not in optional_selection}
+        if old_recipe!=new_recipe:
+            fail("D09 actual selection changed original frozen hypothesis geometry")
+    def identifier(value):
+        if id_key=="offsetMetres":
+            return number(value)
+        if not isinstance(value,str) or not value or len(value)>4096:
+            fail("D09 named hidden candidate lacks its bounded original identity")
+        return value
+    def hypotheses(study):
+        entries=study.get(entries_key)
         if not isinstance(entries,list) or len(entries)<2:
             fail("D09 native study did not retain multiple actual hidden alternatives")
         result={}
         for row in entries:
-            budget.charge(work=16)
+            budget.charge(work=24)
             if not isinstance(row,dict):
-                fail("D09 actual candidate offset is malformed")
-            offset=number(row.get("offsetMetres"))
-            if offset in result or row.get("state") not in {"compatible","incompatible-topology-or-base-originals","incompatible-selection-originals"}:
+                fail("D09 actual candidate description is malformed")
+            key=identifier(row.get(id_key))
+            state=row.get("state")
+            if key in result or not isinstance(state,str) or state not in state_set:
                 fail("D09 native study has duplicate or malformed hidden hypotheses")
-            result[offset]=row["state"]
+            signature=None
+            if is_topology and state!="incompatible-topology-or-base-originals":
+                topology=row.get("topology")
+                cavities=row.get("cavityCount")
+                if (not isinstance(topology,list) or len(topology)!=3 or any(type(n) is not int or n<0 for n in topology)
+                        or type(cavities) is not int or cavities<0):
+                    fail("D09 topology candidate lacks its observed topology and void signature")
+                signature=(*topology,cavities)
+            result[key]=(state,signature)
         return result
-    old_offsets,new_offsets=map(offsets,(old,new))
-    before={n for n,s in old_offsets.items() if s=="compatible"}
-    after={n for n,s in new_offsets.items() if s=="compatible"}
-    if (old_offsets.keys()!=new_offsets.keys() or len(before)!=old.get("compatibleCount") or len(before)<2
-            or len(after)!=new.get("compatibleCount") or len(after)!=1
-            or not after<before or number(new.get("selectedOffsetMetres")) not in after):
+    old_alts,new_alts=map(hypotheses,(old,new))
+    before={n for n,(s,_) in old_alts.items() if s.startswith("compatible")}
+    after={n for n,(s,_) in new_alts.items() if s.startswith("compatible")}
+    selected=identifier(new.get(selection_key))
+    if (old_alts.keys()!=new_alts.keys() or len(before)!=old.get("compatibleCount") or len(before)<2
+            or len(after)!=new.get("compatibleCount") or after!={selected}
+            or not after<before or new_alts[selected][0]!="compatible"
+            or any(new_alts[n][0]!="incompatible-selection-originals" for n in before-after)
+            or any(old_alts[n][1]!=new_alts[n][1] for n in before)):
         fail("D09 actual held-out interior did not resolve exactly one member of the same original candidate family")
+    topology=new_alts[selected][1] if is_topology else None
+    if topology is not None and not any(old_alts[name][1]!=topology for name in before-after):
+        fail("D09 topology selection did not disprove a genuinely distinct original topology")
     verified={row["sha256"] for row in captures if row.get("role")=="heldout"}
     selection=new.get("selectionCaptures")
     if not isinstance(selection,list) or not selection:
@@ -349,6 +393,15 @@ def observe_hidden_alternatives(native,reference,captures,budget):
         if not isinstance(pin,str) or pin not in verified or pin in pins or item.get("partition")!="heldout":
             fail("D09 selected interior original did not participate in independent conventional depth replay")
         pins.add(pin)
-    return {"actualCompatibleBefore":len(before),"actualCompatibleAfter":len(after),
-            "selectedBoundedOffsetMetres":float(next(iter(after))),"heldoutInteriorCaptureCount":len(pins),
-            "unobservedGeometryPromotedToCanonical":False}
+    if topology is not None and topology[-1]>0 and len(pins)<2:
+        fail("D09 selected cavity requires more than one independently pinned original witness")
+    report={"actualCompatibleBefore":len(before),"actualCompatibleAfter":len(after),
+            "heldoutInteriorCaptureCount":len(pins),"unobservedGeometryPromotedToCanonical":False}
+    if id_key=="offsetMetres":
+        report["selectedBoundedOffsetMetres"]=float(selected)
+    else:
+        report["selectedBoundedCandidate"]=selected
+    if topology is not None:
+        report["observedCandidateTopology"]=list(topology[:3])
+        report["observedCandidateCavityCount"]=topology[-1]
+    return report
