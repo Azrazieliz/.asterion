@@ -152,7 +152,7 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         spec={"schema":counterpart["schema"], "primaryFitPair":primary}
         alternates=counterpart.get("alternateFitPairs")
         if alternates is not None:
-            if (not isinstance(alternates,list) or not 1<=len(alternates)<=4
+            if (not isinstance(alternates,list) or not 1<=len(alternates)<counts["fit"]
                     or any(not isinstance(root,str) or root==primary or pins.get(root,{}).get("partition")!="fit"
                         for root in alternates) or len(set(alternates))!=len(alternates)):
                 fail("unscoped_character_membership", "Alternate hidden geometry may use only distinct separately enrolled fit originals")

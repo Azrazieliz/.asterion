@@ -5013,3 +5013,12 @@ any use of calibration-only pixels as independent geometry evidence.
 A future source fixture runs the open producer and reopen path against
 a moved local camera, and falsifies changed ray origin and apertures.
 Independent open and closed routes still make different topology claims.
+
+Measured multi-view Character joins no longer stop after an arbitrary
+five originals. They accept the original fit roster allowed by the
+existing capture, memory and exact pair budgets. Both the producer and
+the independent consumer bind original faces to a metered connectivity
+graph without lossy bit masks or mandatory all-pairs graph materialization;
+missing or disconnected original evidence still blocks the join. A
+future six-original production/reopen fixture preserves every triangle
+and rejects an omitted original locator.

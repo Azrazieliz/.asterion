@@ -2,6 +2,7 @@
 //! or inventing geometry. Exact shared oriented faces have one output and two
 //! original witnesses; independently verified extensions are copied exactly.
 use super::{canonical_triangle,ExactPatch,MetricPosition};
+use super::super::chart_links::ChartLinks;
 use crate::{native_geometry::Bvh,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
@@ -199,7 +200,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
 /// The entire competing envelope must bind to one connected exact support
 /// graph. Agreeing faces are coalesced; every other face remains measured.
 pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if !(3..=5).contains(&charts.len())||threshold==0{return Ok(None);}
+    if charts.len()<3||threshold==0{return Ok(None);}
     let first=charts[0].0;
     let mut roots=BTreeSet::new();let mut originals=BTreeSet::new();
     if charts.iter().any(|(p,_)|p.frame!=first.frame||p.region!=first.region||!roots.insert(p.root)||!originals.insert(p.media)){
@@ -265,7 +266,7 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
                 for &(which,face) in &support[a]{b.reserve(32)?;ancestry[z].push((which,face,true));}
             }
         }
-        let mut chart_links=[0u8;5];
+        let mut chart_links=ChartLinks::new(charts.len(),b,c)?;
         let mut selected=Vec::new();let mut references=Vec::new();
         let mut extension=0usize;let mut shared=0usize;
         for (slot,mut sources) in ancestry.into_iter().enumerate(){
@@ -273,20 +274,13 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             for &(which,face) in &support[slot]{b.reserve(32)?;sources.push((which,face,false));}
             sources.sort_unstable();
             if sources.windows(2).any(|v|v[0].0==v[1].0){return Ok(None);}
-            let mut incident=0u8;
-            for &(which,_,_) in &sources{incident|=1<<which;}
-            for &(which,_,_) in &sources{chart_links[which]|=incident;}
-            if incident&1==0{extension+=1;}
+            let (root,_,_)=sources.first().copied().ok_or("E_INVARIANT: retained exact chart face without original")?;
+            for &(which,_,_) in &sources[1..]{chart_links.link(root,which,b,c)?;}
+            if root!=0{extension+=1;}
             if support[slot].len()>1{shared+=1;}
             selected.push(oriented[slot]);references.push(sources);
         }
-        let mut reachable=1u8;
-        for _ in 0..charts.len(){
-            for (i,&neighbors) in chart_links.iter().enumerate(){
-                if reachable&(1<<i)!=0{reachable|=neighbors;}
-            }
-        }
-        if reachable!=(1u8<<charts.len())-1{return Ok(None);}
+        if !chart_links.connected(){return Ok(None);}
         if extension==0{return Ok(None);}
         let mut indices=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();
         for tri in selected{

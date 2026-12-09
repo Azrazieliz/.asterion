@@ -14,6 +14,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_membership_subfacets.rs"]mod subfacets;
 #[path="owned_character_membership_attach.rs"]mod attachment;
 #[path="owned_character_matched_body.rs"]mod matched_body;
+#[path="owned_character_chart_links.rs"]mod chart_links;
 
 
 pub(super) fn combine_metric_body(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{

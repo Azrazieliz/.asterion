@@ -22,7 +22,7 @@ impl Settings {
             .ok_or("E_EVIDENCE: exact primary fit original must not be a heldout pair")?;
         let mut alternates=Vec::new();
         if let Some(rows)=scope.get("alternateFitPairs"){
-            let rows=rows.as_array().filter(|v|(1..=4).contains(&v.len())).ok_or("E_LIMIT: admitted alternate bare-body fit source count")?;
+            let rows=rows.as_array().filter(|v|!v.is_empty()&&v.len()<pairs.len()).ok_or("E_LIMIT: admitted alternate bare-body fit source count")?;
             for row in rows{
                 let root=row.as_str().filter(|v|*v!=primary&&pairs.iter().any(|pair|pair.root==*v&&!pair.heldout))
                     .ok_or("E_EVIDENCE: exact alternate bare-body source must be a different fit original")?;
@@ -737,7 +737,7 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                             b.reserve(24)?;todo.push(neighbor);
                         }}
                     }
-                    if !(2..=5).contains(&members.len()){continue;}
+                    if members.len()<2{continue;}
                     members.sort_unstable();
                     if !near_support::consistent_clique(&members,&candidates_near,b,c)?{continue;}
                     let root=members[0];
@@ -774,21 +774,23 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
         'merges:for a in 0..(if exact_partial_support{fixed}else{0}){
             if aliases.contains_key(&a)||representative[a]!=a{continue;}
             let Some(first)=&proofs[a]else{continue;};
-            let mut group=vec![a];
+            b.reserve(192)?;
+            let mut group=vec![a];let mut members=BTreeSet::from([a]);
+            let mut roots=BTreeSet::from([first.root]);let mut originals=BTreeSet::from([first.media]);
             let mut frontier=0usize;
             while frontier<group.len(){
                 let current=group[frontier];frontier+=1;
                 for (z,&(_,bounds)) in envelope.iter().enumerate(){
-                    if group.contains(&z){continue;}
+                    if members.contains(&z){continue;}
                     if partial_comparisons==maximum{break 'merges;}
                     partial_comparisons+=1;b.charge(24,c)?;
                     if separated_axis(envelope[current].1,bounds,gap){continue;}
-                    if z<fixed||group.len()==5||representative[z]!=z||aliases.contains_key(&z){continue 'merges;}
+                    if z<fixed||representative[z]!=z||aliases.contains_key(&z){continue 'merges;}
                     let Some(other)=&proofs[z]else{continue 'merges;};
-                    if first.frame!=other.frame||first.region!=other.region||first.root==other.root||first.media==other.media{
+                    if first.frame!=other.frame||first.region!=other.region||roots.contains(other.root)||originals.contains(other.media){
                         continue 'merges;
                     }
-                    group.push(z);
+                    b.reserve(256)?;roots.insert(other.root);originals.insert(other.media);members.insert(z);group.push(z);
                 }
             }
             if group.len()<2{continue;}
@@ -994,6 +996,51 @@ mod tests{
         forged["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["rationalRefinement"]["exactVertices"][0]=
             json!({"numerators":["1","1","1"],"denominator":"3"});
         assert!(bind(&forged,&authority,&mut b).is_err());
+    }
+
+    #[test]
+    fn measured_chart_provenance_can_span_six_enrolled_originals_without_truncating_overlap(){
+        let triangle=|i:usize|->[[usize;3];3]{
+            let x=i/2;
+            if i%2==0{[[x,0,1],[x+1,0,1],[x,1,1]]}
+            else{[[x+1,0,1],[x+1,1,1],[x,1,1]]}
+        };
+        let a=|chart:usize|->Value{
+            let id=format!("fit-view-{chart}");let hash=(b'a'+chart as u8)as char;
+            let mut patch=verified_patch(0.,2,&id,hash,false);
+            let mut vertices=Vec::new();let mut lookup=BTreeMap::new();
+            let faces=(chart..chart+2).map(|i|triangle(i).map(|p|*lookup.entry(p).or_insert_with(||{
+                let id=vertices.len();vertices.push(p);id
+            }))).collect::<Vec<_>>();
+            patch["geometry"]["vertices"]=json!(vertices);patch["geometry"]["triangles"]=json!(faces);
+            patch["actualSourceVertexRays"]=Value::Array(vec![json!({"worldCoordinateL1UncertaintyMetres":0.001});vertices.len()]);
+            patch["actualFaceEvidence"]=json!((chart..chart+2).map(|i|json!({"fitRayComparisons":8,
+                "independentHeldoutPairs":1,"sourceCandidateFace":i})).collect::<Vec<_>>());
+            patch
+        };
+        let primary=json!([a(0)]);
+        let alternate=(1..6).map(|i|{
+            let patch=a(i);
+            json!({"sourceFitPair":patch["sourceFitPair"],"sourceFitBareSha256":patch["sourceFitBareSha256"],"patches":[patch]})
+        }).collect::<Vec<_>>();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<29);
+        let support=select_supplement(&primary,&alternate,256,2048,0.001,None,true,0,0.,&mut b,&c).unwrap();
+        let merge=&support["partialExactSupportMerges"][0];
+        assert_eq!(merge["evidence"]["originalChartCount"],6);
+        assert_eq!(merge["extensions"].as_array().unwrap().len(),5);
+        assert_eq!(merge["evidence"]["geometry"]["triangles"].as_array().unwrap().len(),7);
+        let observed=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
+            "alternateFitCharts":alternate,"multiViewSupplement":support});
+        let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":16,
+            "maximumSourceVertices":64,"maximumSourceFaces":64,"maximumOutputParts":16,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":16});
+        let run=|candidate:&Value,b:&mut Budget|super::super::super::independent_body::compose(&json!([]),candidate,&json!({"frame":"body"}),
+            &json!({"characterForm":"measured-component"}),&policy,b,&c);
+        let result=run(&observed,&mut b).unwrap();
+        assert_eq!(result["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),7);
+        let mut tampered=observed;
+        tampered["multiViewSupplement"]["partialExactSupportMerges"][0]["extensions"].as_array_mut().unwrap().pop();
+        assert!(run(&tampered,&mut b).is_err());
     }
 
     #[test]

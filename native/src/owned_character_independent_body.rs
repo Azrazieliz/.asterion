@@ -2,6 +2,7 @@
 //! Source domains never share indices and no unsupported seam is welded,
 //! covered, or preferred over contrary original observations.
 use super::{count,positive,size};
+use super::chart_links::ChartLinks;
 use super::super::{tuple,Interval,Point};
 use crate::{native_geometry::{orientation_2d,Bvh,RationalPlane,RationalVertex},owned_codec,owned_inference::Budget,
     owned_mechanics::interval::Range,Result};
@@ -156,7 +157,7 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     let evidence=&receipt["evidence"];
     let rows=|value:&Value,key:&str|value.get(key).and_then(Value::as_array).map(Vec::len)
         .ok_or("E_INTEGRITY: exact measured partial body incidence");
-    if !(2..=5).contains(&stages.len()){return Err("E_BINDING: bounded independent joined Character chart sources".into());}
+    if stages.len()<2{return Err("E_BINDING: bounded independent joined Character chart sources".into());}
     let maps=evidence["actualIndependentFaceSources"].as_array().ok_or("E_BINDING: exact partial chart source map")?;
     let mesh=&evidence["geometry"];
     let triangles=mesh["triangles"].as_array().ok_or("E_BINDING: exact partial chart triangles")?;
@@ -177,7 +178,7 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     let mut ids=Vec::new();let mut result=Vec::new();let mut seen=BTreeSet::new();
     let mut complete_partitions=BTreeMap::<(usize,usize),Vec<[Point;3]>>::new();
     let mut rational_partitions=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();
-    let mut links=[0u8;5];
+    let mut links=ChartLinks::new(stages.len(),b,c)?;
     let reciprocal=&evidence["reciprocalPartialMatch"];
     let mut observed_near=BTreeMap::new();
     let mut admitted=0.;
@@ -387,7 +388,8 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
                 _=>return Err("E_BINDING: unsupported claimed partial chart geometry relation".into()),
             }
         }
-        for &side in &sides{for &neighbor in &sides{links[side]|=1<<neighbor;}}
+        let first=*sides.iter().next().ok_or("E_BINDING: actual original chart incidence is nonempty")?;
+        for &side in &sides{if side!=first{links.link(first,side,b,c)?;}}
         let mut bytes=128u64;
         for row in refs{
             bytes=bytes.checked_add(crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?)
@@ -423,17 +425,11 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     let total=stages.iter().try_fold(0usize,|sum,input|->Result<usize>{
         Ok(sum.checked_add(rows(&input["geometry"],"triangles")?).ok_or("E_LIMIT: actual joined original chart incidence")?)
     })?;
-    let mut connected=1u8;
-    for _ in stages{
-        for (side,&neighbors) in links.iter().enumerate(){
-            if connected&(1<<side)!=0{connected|=neighbors;}
-        }
-    }
     if !observed_near.is_empty()||!changed_faces.is_empty()||used_moves.len()!=seam_moves.len()||
         used_moves.iter().any(|key|!alternate_changed.contains(key))||alternate_retained.iter().any(|key|alternate_changed.contains(key)){
         return Err("E_BINDING: reciprocal partial joining changed an exact extension seam or dropped a near witness".into());
     }
-    if seen.len()!=total||connected!=(1u8<<stages.len())-1{
+    if seen.len()!=total||!links.connected(){
         return Err("E_BINDING: joined chart lost original faces or lacks a connected independent overlap proof".into());
     }
     Ok((ids,result,rational))
@@ -510,7 +506,8 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,maximum_rational_e
             b.reserve(512)?;
             let mut source=if let Some(receipt)=primary.and_then(|at|partial_merges.remove(&at)){
                 let refs=if let Some(refs)=receipt.get("extensions"){
-                    refs.as_array().filter(|v|(1..=4).contains(&v.len())&&v.first()==receipt.get("extension"))
+                    refs.as_array().filter(|v|!v.is_empty()&&v.len()<s.parts&&
+                        bare["alternateFitCharts"].as_array().is_some_and(|s|v.len()<=s.len())&&v.first()==receipt.get("extension"))
                         .ok_or("E_BINDING: actual complete alternate chart locator group")?.as_slice()
                 }else{std::slice::from_ref(&receipt["extension"])};
                 if receipt["primary"]["sourceFitPair"]!=patch["sourceFitPair"]||receipt["primary"]["sourceFitBareSha256"]!=patch["sourceFitBareSha256"]{
