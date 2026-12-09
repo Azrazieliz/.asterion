@@ -97,7 +97,7 @@ def _saved_output(session,result,destination,active,budget,maximum_bytes):
         for block in session.stream(conventional["resource"],handle["revision"],0,handle["size"],handle=handle):
             count+=len(block)
             assert count<=handle["size"]
-            budget.charge(work=len(block),outputs=len(block))
+            budget.charge(work=len(block),output=len(block))
             digest.update(block)
             output.write(block)
         output.flush()
@@ -133,6 +133,7 @@ def _observe_saved_pair(base_path,styled_path,edit_path,ordinary,styled,truth,bu
     """
     extent=sum(path.stat().st_size for path in (base_path,styled_path))
     budget.charge(reserve=extent*4)
+    index_reserve=0
     try:
         base,other=base_path.read_bytes(),styled_path.read_bytes()
         assert len(base)+len(other)==extent and sha256(base).digest()!=sha256(other).digest()
@@ -168,9 +169,14 @@ def _observe_saved_pair(base_path,styled_path,edit_path,ordinary,styled,truth,bu
             assert len(before[key]["vertices"])==len(after[key]["vertices"])
             baseline_required=next(r for r in ordinary["surfaceRequirements"]["components"] if r["component"]==key[0])
             frozen_indices=set()
+            index_cost=len(before[key]["faces"])*64
+            budget.charge(work=len(before[key]["faces"])+len(native_before["sourceVertexWeights"])*(
+                len(truth["protected"])+1),reserve=index_cost)
+            index_reserve=index_cost
+            used=set(before[key]["faces"])
             def rows(index):
                 found=tuple(i for i,w in enumerate(native_before["sourceVertexWeights"])
-                    if w==[[index,1.0]] and i in before[key]["faces"])
+                    if w==[[index,1.0]] and i in used)
                 assert found,"Anchor must be represented on a real active conventional face"
                 return found
             for anchor in truth["protected"]:
@@ -217,7 +223,7 @@ def _observe_saved_pair(base_path,styled_path,edit_path,ordinary,styled,truth,bu
                 local_edits[i]=list(struct.unpack_from("<3f",edited,at))
                 assert local_edits[i]!=target["vertices"][i]
             with edit_path.open("xb") as writer:
-                budget.charge(work=len(edited),outputs=len(edited))
+                budget.charge(work=len(edited),output=len(edited))
                 writer.write(edited)
                 writer.flush()
                 os.fsync(writer.fileno())
@@ -229,7 +235,7 @@ def _observe_saved_pair(base_path,styled_path,edit_path,ordinary,styled,truth,bu
                     expected=[local_edits.get(i,v) if k==key else v for i,v in enumerate(after[k]["vertices"])]
                     assert reedited[k]["vertices"]==expected
     finally:
-        budget.release(extent*4)
+        budget.release(extent*4+index_reserve)
 
 
 def test_future_signed_k04_styles_ordinary_e03_and_saves_independently_editable_geometry():
@@ -281,15 +287,21 @@ def test_future_signed_k04_styles_ordinary_e03_and_saves_independently_editable_
             slot,=(s for s in prompt["cooperationSlots"] if s["id"]=="styleSource")
             return slot["offers"]
         assert not style_offers()
+        limits=case["conformanceLimits"]
+        assert set(limits)=={"maximumCases","maximumRecordBytes","maximumInvocationWork"}
+        assert all(type(v) is int and v>0 for v in limits.values())
         verdict=session.request({"method":"nativeConformance","operation":"evaluate","executionAuthorized":True,
             "evaluationGrant":True,"object":truth["productionCard"],"slot":"styleSource",
             "source":{**style_scope,"operation":"style.apply"},"suite":truth["compatibilitySuite"],"journal":str(journal),
             "evaluator":{"namespace":evaluator["namespace"],"revision":evaluator["revision"],
-                "signingKeyFile":case["evaluatorSigningKeyFile"]},"attach":True,**case["conformanceLimits"]})
+                "signingKeyFile":case["evaluatorSigningKeyFile"]},"attach":True,**limits})
         assert verdict["complete"] and verdict["generalQualityAcceptance"] is False
         offer,=style_offers()
         assert offer["mechanism"]==before["style"]["mechanism"] and offer["profile"]=="K04"
-        assert offer["binding"]==verdict["binding"] and offer["binding"]["sourceRevision"]==files["style"]["revision"]
+        conformance=verdict["binding"]["witness"]
+        assert offer["binding"]["sourceRevision"]==conformance["source_revision"]==files["style"]["revision"]
+        assert offer["binding"]["requirement"]==conformance["requirement"]
+        assert offer["binding"]["offer"]==conformance["offer"]
         style={k:offer[k] for k in ("namespace","revision","operation","lease","lease_epoch","generation","binding")}
         assert style["lease"]==style_scope["lease"] and style["operation"]=="style.apply"
         # Independent geometry and Style are controlled; only the selected
@@ -307,6 +319,11 @@ def test_future_signed_k04_styles_ordinary_e03_and_saves_independently_editable_
         assert witness=={"namespace":files["style"]["namespace"],"revision":files["style"]["revision"],
             "mechanism":before["style"]["mechanism"],"receiverTrainingRequired":False}
         assert styled["styleConstruction"]["canonicalWrite"] is False
+        lineage,=(r for r in styled["consumption"] if r["namespace"]==files["style"]["namespace"])
+        assert not ordinary["consumption"] and lineage["revision"]==files["style"]["revision"]
+        assert lineage["consumerRevision"]==geometry["revision"] and lineage["caller"]==geometry["namespace"]
+        assert lineage["lease"]==style["lease"] and lineage["operation"]=="style.apply"
+        assert lineage["leaseOperation"]=="invoke" and "export" in lineage["retention"]
         _observe_saved_pair(base_path,style_path,edit_path,ordinary,styled,truth,budget)
         # Refresh live generation for the previously attached read-only
         # originals after the K04 conformance binding changed the host view.
@@ -329,5 +346,11 @@ def test_future_signed_k04_styles_ordinary_e03_and_saves_independently_editable_
         # reject at the E03 original-authority boundary, not an absent lease.
         with pytest.raises(Fault,match="a style variant must not overwrite a verified metric reconstruction or canonical revision"):
             _production(session,truth["productionCard"],{**measured,"styleSource":style})
+        wrong={**style,"operation":"style.construct-passes"}
+        # A machine caller cannot bypass the signed Style card to retarget
+        # an apparently related alternative operation under the same lease.
+        with pytest.raises(Fault,match="exact independently owned K04 scope"):
+            session.request({"method":"derivativeInvoke","operation":changed["actionResult"]["operation"],
+                "inputs":{**session.request(form)["actionPrompt"]["inputDefaults"],**baseline,"styleSource":wrong}})
         assert session.request({"method":"capabilities"})["revision"]==geometry["revision"]
     assert pins()==before
