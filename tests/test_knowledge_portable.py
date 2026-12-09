@@ -867,6 +867,18 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertEqual(result["nativeCharacterSupplement"]["independentAdditionalComponentIds"],["cloth"])
         self.assertFalse(result["nativeCharacterSupplement"]["canonicalMutation"])
         self.assertEqual(self.invoke(program,{"body":body,"cloth":None},["composed"])["composed"],body)
+        accessory=deepcopy(cloth)
+        accessory["components"][0]["id"]="equipment"
+        accessory["materials"][0]["id"]="equipment-shell"
+        accessory["materials"][1]["id"]="equipment-edge"
+        bigger=Program(R(composed=Call("combine",Call("combine",I("/body"),I("/cloth")),I("/equipment"))),
+            {"combine":character_scene_supplement_function({"components":3,"materials":5,"vertices":10,"faces":6})})
+        assembled=self.invoke(bigger,{"body":body,"cloth":cloth,"equipment":accessory},["composed"])["composed"]
+        self.assertEqual([x["independentAdditionalComponentIds"] for x in assembled["nativeCharacterSupplements"]],
+            [["cloth"],["equipment"]])
+        self.assertEqual([x["material"] for x in assembled["components"]],[0,1,3])
+        self.assertEqual(assembled["components"][2]["faceMaterials"],[4])
+        self.assertEqual(assembled["joints"],body["joints"])
         for key,value in (("bindingGeometryDigest","unrelated-body"),("joints",[{"id":"false-root"}])):
             substituted=deepcopy(cloth)
             substituted[key]=value

@@ -590,6 +590,11 @@ def character_scene_supplement_function(limits):
             *[compare("eq",get(material,path,None),const(None)) for path in (
                 "/gltf/normalTexture","/gltf/occlusionTexture","/gltf/emissiveTexture",
                 "/gltf/pbrMetallicRoughness/baseColorTexture","/gltf/pbrMetallicRoughness/metallicRoughnessTexture")])))
+    receipt=record(sourceDigest={"op":"digest","domain":"owned-E04-character-authorized-supplement/v1","value":supplement},
+        nativeCharacterGeometryUnchanged=const(True),nativeCharacterRigUnchanged=const(True),
+        independentAdditionalComponentIds=column(var("appended"),"/id"),
+        independentCharacterElementSource=get(supplement,"/source",None),originalIsolation=get(supplement,"/sourceIsolation",None),
+        existingMaterialSlotsUnchanged=const(True),canonicalMutation=const(False))
     composed=bind([
         ("localMaterials",get(supplement,"/materials")),
         ("checked",require(proof,const(True),"native-character-supplement-must-use-the-authorized-metric-body-and-rig")),
@@ -601,12 +606,9 @@ def character_scene_supplement_function(limits):
         compare("le",extent("/triangles"),const(limits["faces"])),
         pair_unique(var("componentIds")),
         pair_unique(filter_(var("materialIds"),"id",compare("ne",var("id"),const(None))))),
-        merge(character,record(components=roots,materials=var("catalog"),
-            nativeCharacterSupplement=record(sourceDigest={"op":"digest","domain":"owned-E04-character-authorized-supplement/v1","value":supplement},
-                nativeCharacterGeometryUnchanged=const(True),nativeCharacterRigUnchanged=const(True),
-                independentAdditionalComponentIds=column(var("appended"),"/id"),
-                independentCharacterElementSource=get(supplement,"/source",None),originalIsolation=get(supplement,"/sourceIsolation",None),
-                existingMaterialSlotsUnchanged=const(True),canonicalMutation=const(False)))),
+        bind([("receipt",receipt)],merge(character,record(components=roots,materials=var("catalog"),
+            nativeCharacterSupplement=var("receipt"),
+            nativeCharacterSupplements=concat(get(character,"/nativeCharacterSupplements",[]),array(var("receipt")))))),
         "unique-native-character-supplement-identities-and-combined-geometry-grants"))
     return function(["character","supplement"],branch(compare("eq",supplement,const(None)),character,composed))
 
@@ -712,6 +714,24 @@ def retained_character_element_functions():
     return functions
 
 
+
+def character_element_selection_set_function(maximum):
+    base,selection=var("character"),var("selection")
+    catalog=get(selection,"/elements",[])
+    source_digest=get(base,"/nativeCharacterSource/bindingGeometryDigest")
+    entry=var("selectedElement")
+    admitted=and_(compare("eq",get(selection,"/bindingGeometryDigest"),source_digest),
+        compare("gt",length(catalog),const(0)),compare("le",length(catalog),const(maximum)),
+        all_(catalog,"selectedElement",and_(compare("eq",get(entry,"/schema"),
+            const("asterion.e04-k01-native-element-selection/1")),
+            compare("eq",get(entry,"/bindingGeometryDigest"),source_digest))))
+    return function(["character","selection"],branch(
+        compare("eq",get(selection,"/schema",None),const("asterion.e04-k01-native-element-selection-set/1")),
+        require(admitted,fold(catalog,"selectedElement",base,
+            call("motion.resolve-character-supplement",var("acc"),entry)),
+            "bounded-exact-owner-picks-for-a-native-Character-outfit"),
+        call("motion.resolve-character-supplement",base,selection)))
+
 def spatial_motion_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .mechanical_surface import surface_functions
@@ -747,6 +767,7 @@ def spatial_motion_program(namespace,plan,operations):
     functions["motion.read-native-character-scene"]=character_scene_function()
     functions["motion.compose-character-supplement"]=character_scene_supplement_function(profile["surface_limits"])
     functions.update(retained_character_element_functions())
+    functions["motion.compose-character-element-set"]=character_element_selection_set_function(profile["surface_limits"]["components"])
     from .spatial_action_constraints_native import constraint_functions as action_constraint_functions
     functions.update(action_constraint_functions())
     authored_materials=branch(compare("eq",var("prior"),const(None)),get(var("scene"),"/timeline/materialChannels",None),
@@ -827,7 +848,7 @@ def spatial_motion_program(namespace,plan,operations):
                 get(var("prior_spatial"),"/spatialRevision/restScene"),"spatial-correction-consumes-its-actual-pinned-rest-scene"),
             branch(compare("ne",var("characterSceneSelection"),const(None)),
                 require(compare("eq",var("imported_geometry"),const(None)),
-                    call("motion.resolve-character-supplement",
+                    call("motion.compose-character-element-set",
                         call("motion.read-native-character-scene",var("characterSceneSelection")),get(inputs,"/nativeScene",None)),
                     "one-authoritative-native-Character-source-plus-explicit-native-environment"),
                 branch(compare("eq",var("imported_geometry"),const(None)),

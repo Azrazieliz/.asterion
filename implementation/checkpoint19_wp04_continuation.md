@@ -5508,3 +5508,12 @@ reopens the unchanged clothed occlusion. A wrong-side patch must fail
 without changing currentness. Only a separate future publication grant
 may advance the private copy and inspect byte-stable history. The case
 requires authorized originals and is authored, not executed.
+
+A typed K01 element selection set can now clip multiple original
+clothing/equipment assets in one E04 operation. Each pick binds the
+same exact Character digest and invokes its own isolated native
+element route; the complete assembled scene obeys the shared
+component/material/work limits and carries every independent source
+receipt. Existing body indices stay unchanged through multiple
+local catalog offsets; duplicates, stale bindings and asset-shape
+ambiguity are rejected before publishing anything.
