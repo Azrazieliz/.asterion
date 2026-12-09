@@ -1520,6 +1520,67 @@ pub(in crate::owned_mechanics) mod tests{
     }
 
     #[test]
+    fn fixed_crossed_edges_carry_signed_incremental_coulomb_traction_and_measure_work()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (mut program,mut inputs)=sustained_sliding_edge_fixture(false);
+        program["collision"]["allowCoulombSlidingEdgeContact"]=json!(true);
+        program["collision"]["allowNormalOnlySlidingEdgeContact"]=json!(false);
+        program["frictionSolve"]["allowPrescribedIncrementalTransport"]=json!(true);
+        inputs["constraints"][0]["friction"]["coefficient"]=json!(0.5);
+        inputs["constraints"][0]["friction"]["frame"]=json!({
+            "schema":"asterion.native-prescribed-incremental-friction-frame/1",
+            "transport":"project-actual-world-anchor-increment-into-prescribed-tangent",
+            "id":"actual-edge-material-increment"});
+        inputs["forces"][1]=json!(1.);
+        let run=|p:&Value,v:&Value,a:f64,z:f64,b:&mut Budget|super::super::super::continuous::verify(
+            p,v,&[0.,a],&[0.,z-a],&[0.,z],&[0.,z-a],b,&cancel);
+        let encloses=|value:&Value,target:f64|value[0].as_f64().zip(value[1].as_f64())
+            .is_some_and(|(lo,hi)|lo<=target&&target<=hi);
+        let slip=run(&program,&inputs,0.,0.25,&mut b)?;
+        let manifold=&slip["continuousManifoldForceBalance"];
+        assert_eq!(slip["state"],"proved");
+        assert_eq!(manifold["solverMultipliersUsed"],false);
+        assert_eq!(manifold["loadedFiniteCoulombProved"],true);
+        assert!(encloses(&manifold["relativeTangentialFrictionWorkJoules"],-0.25));
+        assert!(manifold["relativeTangentialFrictionWorkJoules"][1].as_f64().unwrap()<0.);
+        for cell in manifold["intervals"].as_array().unwrap(){
+            let seat=&cell["actualFiniteLoadSupport"][0];
+            assert_eq!(seat["kind"],"exact-coulomb-crossed-sliding-edges-with-uniform-material-translation");
+            assert_eq!(seat["frictionRegime"],"slide-in-prescribed-world-anchor-transport");
+            assert!(encloses(&seat["normalLoadNewtons"],2.));
+            assert!(encloses(&seat["tangentLoadNewtons"][0],1.));
+            assert!(encloses(&seat["tangentLoadNewtons"][1],0.));
+        }
+        let observed=&slip["geometry"]["pairs"][0]["intervals"][0]["coulombSlidingEdgeContact"];
+        assert_eq!(observed["uniformMaterialTranslationForTangents"],true);
+        assert_eq!(observed["continuousLoadTransferProved"],false);
+
+        let mut stick_input=inputs.clone();
+        stick_input["forces"][1]=json!(0.25);
+        let stick=run(&program,&stick_input,0.125,0.125,&mut b)?;
+        let manifold=&stick["continuousManifoldForceBalance"];
+        assert_eq!(stick["state"],"proved");
+        assert!(encloses(&manifold["relativeTangentialFrictionWorkJoules"],0.));
+        let seat=&manifold["intervals"][0]["actualFiniteLoadSupport"][0];
+        assert_eq!(seat["frictionRegime"],"stick-in-moving-material-frame");
+        assert!(encloses(&seat["tangentLoadNewtons"][0],0.25));
+
+        stick_input["forces"][1]=json!(1.25);
+        let overloaded=run(&program,&stick_input,0.125,0.125,&mut b)?;
+        assert_eq!(overloaded["geometry"]["state"],"proved");
+        assert_ne!(overloaded["continuousManifoldForceBalance"]["state"],"proved");
+        let exit=run(&program,&inputs,0.,1.25,&mut b)?;
+        assert_ne!(exit["state"],"proved");
+        let mut fabricated=inputs.clone();
+        fabricated["constraints"][0]["friction"]["expressions"][0]=json!({"op":"constant","value":0.});
+        assert!(run(&program,&fabricated,0.,0.25,&mut b).is_err());
+        let mut unsigned=program.clone();
+        unsigned["collision"]["allowCoulombSlidingEdgeContact"]=json!(false);
+        assert!(run(&unsigned,&inputs,0.,0.25,&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn actual_sliding_open_finite_patch_carries_normal_load_without_fixed_anchor_coincidence(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
         let (program,inputs)=finite_patch_fixture(false,true,false,false,0);

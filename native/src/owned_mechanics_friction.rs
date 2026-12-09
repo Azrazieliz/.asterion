@@ -65,9 +65,13 @@ fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Bu
 pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geometry:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if !uses_incremental_transport(source){return Ok(());}
     let frame=&source["frame"];
+    let actual_binding=if uses_edge_cross_binding(constraint){
+        program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true&&
+            independently_admits_sustained_boundary(constraint,geometry,&program["collision"],b,c)?
+    }else{independently_admits_boundary(constraint,geometry,b,c)?};
     if program["frictionSolve"]["allowPrescribedIncrementalTransport"]!=true||program["warmStart"]==true||
         frame["transport"]!="project-actual-world-anchor-increment-into-prescribed-tangent"||
-        frame["id"].as_str().is_none_or(str::is_empty)||!independently_admits_boundary(constraint,geometry,b,c)?{
+        frame["id"].as_str().is_none_or(str::is_empty)||!actual_binding{
         return Err("E_SCOPE: incremental transport needs the actual enrolled pair, signed prescribed frame and non-warm-started tangent impulses".into());
     }
     let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
@@ -162,7 +166,15 @@ pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64
     if pivot<=0.||pivot>=1.||iterations==0||tolerance<=0.{return Err("E_TYPE: actual friction solve admission and numerical policy".into());}
     let mut next=[0.;2];
     if radius>0.&&norm(right)>0.{
-        if let Some(unconstrained)=solve_disk_linear_system(matrix,right,0.,pivot)?{if norm(unconstrained)<=radius{next=unconstrained;}}
+        let unconstrained=match solve_disk_linear_system(matrix,right,0.,pivot)?{
+            Some(value)=>Some(value),
+            None if matrix[1]==0.&&matrix[0]>0.&&matrix[2]==0.&&right[1]==0.=>Some([right[0]/matrix[0],0.]),
+            None if matrix[1]==0.&&matrix[2]>0.&&matrix[0]==0.&&right[0]==0.=>Some([0.,right[1]/matrix[2]]),
+            None=>None,
+        };
+        if let Some(unconstrained)=unconstrained{
+            if unconstrained.iter().all(|v|v.is_finite())&&norm(unconstrained)<=radius{next=unconstrained;}
+        }
         if next==[0.;2]{
             let mut high=norm(right)/radius;if !high.is_finite()||high<=0.{return Err("E_NUMERIC: representable actual friction cone shift".into());}let mut upper=None;
             for _ in 0..iterations{b.charge(32,c)?;if let Some(value)=solve_disk_linear_system(matrix,right,high,pivot)?{if norm(value)<=radius{upper=Some(value);break;}}high*=2.;if !high.is_finite(){break;}}
@@ -433,14 +445,23 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
     if !uses_edge_cross_binding(constraint){return independently_admits_boundary(constraint,geometry,b,c);}
     let law=&constraint["friction"];let binding=&law["geometryBinding"];
-    if policy["allowBoundSurfaceContact"]!=true||policy["allowNormalOnlySlidingEdgeContact"]!=true||
+    let mu=real(&law["coefficient"])?;
+    if policy["allowBoundSurfaceContact"]!=true||mu<0.||
         constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||law["unit"]!="m"||
         real(&constraint["compliance"])?!=0.||real(&law["compliance"])?!=0.||
-        law["coefficient"].as_f64()!=Some(0.)||uses_incremental_transport(law)||
         geometry["schema"]!="asterion.mechanical-collision-geometry/1"||geometry["frame"]!="world"||geometry["positionUnit"]!="m"||
         binding["frame"]!="world"||binding["units"]!="m"||
         law["normalOffset"]["op"]!="constant"||real(&law["normalOffset"]["value"])?!=0.{
-        return Err("E_BINDING: exact signed frictionless zero-thickness edge-cross contact".into());
+        return Err("E_BINDING: exact signed zero-thickness edge-cross contact".into());
+    }
+    if mu==0.{
+        if policy["allowNormalOnlySlidingEdgeContact"]!=true||uses_incremental_transport(law){
+            return Err("E_SCOPE: signed normal-only edge contact authority".into());
+        }
+    }else if policy["allowCoulombSlidingEdgeContact"]!=true||!uses_incremental_transport(law)||
+        law["frame"]["transport"]!="project-actual-world-anchor-increment-into-prescribed-tangent"||
+        law["frame"]["id"].as_str().is_none_or(str::is_empty)||law["basis"]!="orthonormal-material-displacement"{
+        return Err("E_SCOPE: signed crossed-edge Coulomb needs authorized incremental material transport".into());
     }
     let a=authority_anchor(geometry,&binding["first"],&binding["anchors"]["first"],b,c)?;
     let z=authority_anchor(geometry,&binding["second"],&binding["anchors"]["second"],b,c)?;
@@ -466,6 +487,28 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     let terms=operation(&constraint["expression"],"add",2)?;
     if !dot_binding(&terms[0],normal,displacement,b,c)?||!same(&terms[1],&law["normalOffset"],b,c)?{
         return Err("E_BINDING: signed sustained normal row is not the true edge separation".into());
+    }
+    if mu>0.{
+        let tangent=law["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual crossed-edge tangent frame")?;
+        let equations=law["expressions"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual crossed-edge friction equations")?;
+        let mut frame=[[0.;3];2];
+        for i in 0..2{
+            let row=tangent[i].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual crossed-edge tangent extent")?;
+            if !dot_binding(&equations[i],row,displacement,b,c)?{
+                return Err("E_BINDING: tangent row does not use actual moving-edge material displacement".into());
+            }
+            for k in 0..3{
+                if row[k]["op"]!="constant"{return Err("E_BINDING: fixed crossed-edge tangent cannot rotate or depend on state".into());}
+                frame[i][k]=real(&row[k]["value"])?;
+            }
+        }
+        // fixed_oriented_normal already established identical source
+        // coefficients for each edge's two corners: material velocity and
+        // the complete virtual-work column are constant along each edge.
+        // Do not differentiate the independently moving contact parameter.
+        if !super::collision::fixed_friction_frame(frame,normal_values,b,c)?{
+            return Err("E_BINDING: signed crossed-edge tangent frame is not proper and orthonormal".into());
+        }
     }
     Ok(true)
 }

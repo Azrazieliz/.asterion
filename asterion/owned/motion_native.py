@@ -65,8 +65,7 @@ def mechanical_schema(limits):
         "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive,
         "geometryAnchors":{"oneOf":[{"type":"null"},object_schema({"first":anchor,"second":anchor})]}})
     friction["required"].remove("geometryAnchors")
-    friction["properties"]["geometryFixedEdgeCrossNormal"]={"type":"array","minItems":3,"maxItems":3,
-        "items":{"enum":[-1,0,1]}}
+    friction["properties"]["geometryFixedEdgeCrossNormal"]=arr({**number,"minimum":-1,"maximum":1},3,3)
     constraint=object_schema({"id":label,"kind":{"enum":["equal","nonnegative"]},"compliance":nonnegative,"unit":label,
         "residualScale":positive,"continuousTolerance":nonnegative,"root":node,"friction":{"oneOf":[{"type":"null"},friction]}})
     constraint["properties"]["normalDampingNewtonSecondsPerMetre"]=nonnegative
@@ -282,15 +281,25 @@ def equation_functions(namespace,plan,entries):
     from .mechanical_contact_binding import binding_functions
     functions.update(binding_functions())
     tangent_expression=call("contact.dot",var("row"),var("displacement"))
+    mechanics=plan["spatial_profile"].get("mechanics",{})
+    collision=mechanics.get("collision",{})
+    edge_coefficient=get(var("source"),"/coefficient")
+    edge_friction_frame=get(var("source"),"/frame")
+    edge_friction_allowed=branch(compare("eq",edge_coefficient,const(0.)),
+        const(collision.get("allowNormalOnlySlidingEdgeContact") is True),
+        and_(const(collision.get("allowCoulombSlidingEdgeContact") is True),
+            const(mechanics.get("frictionSolve",{}).get("allowPrescribedIncrementalTransport") is True),
+            const(mechanics.get("continuous",{}).get("forceBalance",{}).get("requireFiniteLoadSupportWindows") is True),
+            compare("eq",get(edge_friction_frame,"/schema",None),const("asterion.native-prescribed-incremental-friction-frame/1")),
+            compare("eq",get(edge_friction_frame,"/transport",None),const("project-actual-world-anchor-increment-into-prescribed-tangent"))))
     functions["motion.friction"] = function(["source","lowered","geometry"],bind([
         ("basis",map_(get(var("source"),"/basisRoots"),"row",map_(var("row"),"root",at(var("lowered"),var("root"))))),
         ("anchors",get(var("source"),"/geometryAnchors",None)),
         ("edge_normal",get(var("source"),"/geometryFixedEdgeCrossNormal",None)),
         ("edge_enrolled",require(branch(compare("eq",var("edge_normal"),const(None)),const(True),
-            and_(const(plan["spatial_profile"].get("mechanics",{}).get("collision",{}).get("allowNormalOnlySlidingEdgeContact") is True),
-                compare("ne",var("anchors"),const(None)),compare("eq",get(var("source"),"/coefficient"),const(0.)),
-                compare("eq",get(var("source"),"/compliance"),const(0.)))),const(True),
-            "signed-geometry-bound-frictionless-fixed-edge-normal")),
+            and_(const(collision.get("allowBoundSurfaceContact") is True),edge_friction_allowed,
+                compare("ne",var("anchors"),const(None)),compare("eq",get(var("source"),"/compliance"),const(0.)))),const(True),
+            "signed-geometry-bound-fixed-edge-contact")),
         ("bound_contact",branch(compare("eq",var("anchors"),const(None)),const(None),
             call("contact.geometry",var("geometry"),var("anchors"),var("edge_normal")))),
         ("normal",branch(compare("eq",var("bound_contact"),const(None)),

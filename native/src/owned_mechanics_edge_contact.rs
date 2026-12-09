@@ -101,6 +101,21 @@ pub(super) fn cartesian_axis(normal:[f64;3])->Option<usize>{
     normal.iter().enumerate().all(|(i,v)|i==axis||*v==0.).then_some(axis)
 }
 
+/// Positive friction uses a fixed proper frame. Exact orthogonality is
+/// independent of the file's numerical XPBD residual tolerance.
+pub(in crate::owned_mechanics) fn fixed_friction_frame(tangent:[[f64;3];2],normal:[f64;3],
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let [a,z]=tangent;
+    if !metric_normal(a,b,c)?||!metric_normal(z,b,c)?{return Ok(false);}
+    for (x,y) in [(a,z),(a,normal),(z,normal)]{
+        if exact_affine_enclosure(&x,&y,0.,b,c)?!=[0.,0.]{return Ok(false);}
+    }
+    let Some(axis)=normal.iter().position(|v|*v!=0.)else{return Ok(false);};
+    let j=(axis+1)%3;let k=(axis+2)%3;let sign=normal[axis].signum();
+    let [lo,_]=exact_affine_enclosure(&[sign*a[j],-sign*a[k]],&[z[k],z[j]],0.,b,c)?;
+    Ok(lo>0.)
+}
+
 /// Both signed material edge directions are exact constants in the original
 /// source basis. Exact perpendicularity to both edges and signed orientation
 /// along a nonzero component prove the supplied common normal is the oriented
