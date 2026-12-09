@@ -11,6 +11,7 @@ from __future__ import annotations
 from .knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Require,Range,Obj,fail
 from .owned.knowledge_reconstruction_native import G,All,Flat,Sum,Unique
 from .owned.construction_native import kind_is
+from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,UNITS as QUATERNION,call as quaternion_call
 from .owned.production_native import resource_functions,native_invocation
 
 
@@ -191,6 +192,42 @@ def motion_source_functions(namespace,plan,operations):
         ],Merge(fitted,R(samples=G(V("state"),"/samples"),extraction=Merge(G(fitted,"/extraction"),R(
             angularChart=angles,actualOriginalRestRotation=G(V("selectedNode"),"/rotation"),coordinateUnits=C("rad"),
             originalQuaternionTangentsRebound=C(True))))))
+    orientation_chart=G(V("pin"),"/localOrientationChart",None)
+    decoded_node=At(G(V("decoded"),"/nodes"),G(V("channel"),"/target/node"))
+    node_ordinal=G(V("selectedRigNode"),"/index")
+    parents=Filter(G(V("decoded"),"/nodes"),Q("in",node_ordinal,G(V("item"),"/children")))
+    skin_matches=Filter(G(V("decoded"),"/skins"),Q("in",node_ordinal,G(V("item"),"/joints")))
+    orientation=L([
+        ("selectedRigNode",decoded_node),("parents",parents),
+        ("actualParent",T(Q("eq",Len(V("parents")),C(0)),C(None),G(At(Require(
+            Q("eq",Len(V("parents")),C(1)),V("parents"),"actual rigged source node has one parent"),C(0)),"/name"))),
+        ("rest",quaternion_call("unit",G(V("selectedRigNode"),"/rotation"))),
+        ("domain",R(quantity=C(JOINT_ORIENTATION),joint=G(V("selectedRigNode"),"/name"),parent=V("actualParent"),
+            restQuaternion=V("rest"),receiverRigCatalogDigest=G(orientation_chart,"/receiverRigCatalogDigest"),
+            maximumRestDeviationRadians=G(orientation_chart,"/maximumRestDeviationRadians"),
+            maximumAngularSpeedRadiansPerSecond=G(orientation_chart,"/maximumAngularSpeedRadiansPerSecond"))),
+        ("checked",Require(Both(Q("eq",G(orientation_chart,"/schema"),C("asterion.native-original-skeleton-orientation-chart/1")),
+            Q("eq",G(orientation_chart,"/authority"),C("independently-registered-original-joint-orientation")),
+            Q("eq",G(orientation_chart,"/frame"),G(V("row"),"/frame")),
+            Q("eq",G(V("row"),"/kind"),C("finite-observed-field")),Q("eq",G(V("row"),"/units"),C(QUATERNION)),
+            Q("eq",G(V("channel"),"/target/path"),C("rotation")),Q("eq",G(V("channel"),"/interpolation"),C("LINEAR")),
+            Q("eq",G(V("channel"),"/sampleWidth"),C(4)),Q("eq",node_ordinal,G(V("channel"),"/target/node")),
+            Q("gt",Len(skin_matches),C(0)),
+            kind_is(G(V("domain"),"/joint"),"string"),Q("gt",Len(G(V("domain"),"/joint")),C(0)),
+            Q("eq",G(V("domain"),"/joint"),G(orientation_chart,"/joint")),
+            Q("eq",V("actualParent"),G(orientation_chart,"/parent")),Q("eq",G(V("selectedRigNode"),"/mesh"),C(None)),
+            kind_is(G(V("domain"),"/receiverRigCatalogDigest"),"string"),Q("eq",Len(G(V("domain"),"/receiverRigCatalogDigest")),C(64)),
+            Q("gt",G(V("domain"),"/maximumRestDeviationRadians"),C(0.)),
+            Q("lt",G(V("domain"),"/maximumRestDeviationRadians"),C(3.141591653589793)),
+            Q("gt",G(V("domain"),"/maximumAngularSpeedRadiansPerSecond"),C(0.)),
+            Q("gt",G(V("row"),"/measurementSigma"),C(0.)),
+            Q("lt",G(V("row"),"/measurementSigma"),G(V("domain"),"/maximumRestDeviationRadians"))),
+            C(True),"actual named original skin node, shortest-arc clock, and signed receiver orientation envelope")),
+    ],Merge(fitted,R(domain=V("domain"),
+        samples=Map(G(fitted,"/samples"),Merge(V("item"),R(value=quaternion_call("align",V("rest"),
+            quaternion_call("unit",G(V("item"),"/value")))))),
+        extraction=Merge(G(fitted,"/extraction"),R(signedLocalOrientationDomain=V("domain"),
+            state=C("actual-original-local-skeleton-orientation-reopened"))))))
     define("animation",["row","decoded"],L([("pin",G(V("row"),"/originalMotion")),
         ("authoredClips",Filter(G(V("decoded"),"/animations"),Q("eq",G(V("item"),"/index"),G(V("pin"),"/animation")))),
         ("channel",channel)],
@@ -201,8 +238,11 @@ def motion_source_functions(namespace,plan,operations):
                 sourceChannelPath=G(V("channel"),"/target/path"),
                 extraction=R(kind=C("actual-original-native-animation-accessors"),sourceRoot=G(V("pin"),"/sourceRoot"),
                     sourceSha256=G(V("decoded"),"/sourceSha256"),target=G(V("channel"),"/target"),sourceValuesRecomputed=C(True)))))],
-                T(Q("eq",angles,C(None)),fitted,Require(C(angular is not None),angular_body,
-                    "actual original hinge chart is outside this signed Motion reconstruction policy"))),
+                T(Q("eq",G(V("row"),"/domain/quantity",None),C(JOINT_ORIENTATION)),
+                    Require(Both(Q("eq",angles,C(None)),Q("ne",orientation_chart,C(None))),orientation,
+                        "signed original local orientation source cannot be replaced by an arbitrary target"),
+                    T(Q("eq",angles,C(None)),fitted,Require(C(angular is not None),angular_body,
+                        "actual original hinge chart is outside this signed Motion reconstruction policy")))),
             "actual-native-animation-target-clock-and-measurement-resolution")))
 
     # Group all semantic selections on one admitted source and real track.

@@ -225,8 +225,10 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         let observed_root=row["nativeBinding"]=="observed-root-joint-skin";
         let observed_chain=row["nativeBinding"]=="observed-stationary-joint-skin";
         let observed_relative=row["nativeBinding"]=="observed-relative-joint-skin";
-        if (observed_root||observed_chain||observed_relative)
-            &&(node<joint_start||property!=Property::Rotation||nodes[node].parent.is_none()!=observed_root||row["interpolation"]!="LINEAR"){
+        let observed_orientation=row["nativeBinding"]=="observed-local-orientation-skin";
+        if (observed_root||observed_chain||observed_relative||observed_orientation)
+            &&(node<joint_start||property!=Property::Rotation||
+                !observed_orientation&&nodes[node].parent.is_none()!=observed_root||row["interpolation"]!="LINEAR"){
             return Err("E_SCOPE: an observed finite hinge must rotate its actual scoped skinned joint".into());
         }
         if !used.insert((node,property as u8)){return Err("E_CONFLICT: repeated retained animation property".into());}
@@ -414,10 +416,11 @@ impl Rig{
         if let Some(channels)=value["timeline"]["channels"].as_array(){
             for channel in channels{
                 admit(64)?;
-                if matches!(channel["nativeBinding"].as_str(),Some("observed-root-joint-skin"|"observed-stationary-joint-skin"|"observed-relative-joint-skin")){
+                if matches!(channel["nativeBinding"].as_str(),Some("observed-root-joint-skin"|"observed-stationary-joint-skin"|"observed-relative-joint-skin"|"observed-local-orientation-skin")){
                     let id=channel["target"]["id"].as_str().ok_or("E_BINDING: original fixed root joint identity")?;
                     let index=*names.get(id).ok_or("E_SCOPE: original observed root joint is absent")?;
-                    if channel["target"]["kind"]!="joint"||observed_joints.insert(index,channel["nativeBinding"]!="observed-relative-joint-skin").is_some(){
+                    if channel["target"]["kind"]!="joint"||observed_joints.insert(index,
+                        matches!(channel["nativeBinding"].as_str(),Some("observed-root-joint-skin"|"observed-stationary-joint-skin"))).is_some(){
                         return Err("E_CONFLICT: original observed joint must have one retained hierarchy lane".into());
                     }
                     bytes=bytes.checked_add(96).filter(|n|*n<=limit).ok_or("E_LIMIT: retained observed joint index")?;

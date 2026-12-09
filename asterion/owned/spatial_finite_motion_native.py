@@ -1,5 +1,7 @@
 """Play-once E04 native spatial motion driven by a clipped finite K06."""
 from ..knowledge_motion import _rational
+from ..knowledge_motion_finite_rotation import (QUANTITY as JOINT_ORIENTATION,UNITS as QUATERNION,
+    functions as quaternion_functions,call as quaternion_call)
 from ..knowledge_motion_native_finite import OPERATION as SAMPLE,contract as sample_contract
 from ..knowledge_providers import A,At,Both,C,Call,Concat,Filter,Fold,G,I,L,Len,List,Map,Merge,Q,R,Range,Require,T,V,Z
 from .animation_exports import selected_export
@@ -33,7 +35,7 @@ def defaults():
 def build(namespace,plan,operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
     frames,height,width=plan["extent"]
-    f={**uuid_functions(),**source_functions(allow_native_optical=True),**joint_functions()}
+    f={**uuid_functions(),**source_functions(allow_native_optical=True),**joint_functions(),**quaternion_functions()}
     f["finite.read-character"]=invoke_character_cooperation()
     environment_limits=plan.get("character_scene_limits")
     if environment_limits is not None:
@@ -67,12 +69,13 @@ def build(namespace,plan,operations):
         r=G(reply,"/result")
         return Require(Both(Q("eq",G(reply,"/namespace"),G(motion,"/namespace")),Q("eq",G(reply,"/revision"),G(motion,"/revision")),
             Q("eq",G(r,"/state"),C("native-finite-observation")),Q("eq",G(r,"/clockUnits"),C("s")),
-            Q("in",G(r,"/units"),C(["m",["m","m","m"],"rad",["rad"]])),Q("eq",G(r,"/wrap"),C(False)),Q("eq",G(r,"/receiverModified"),C(False))),
+            Q("in",G(r,"/units"),C(["m",["m","m","m"],"rad",["rad"],QUATERNION])),Q("eq",G(r,"/wrap"),C(False)),Q("eq",G(r,"/receiverModified"),C(False))),
             r,"actual pinned K06 finite metric source")
     clip_response=V("sample")
     selected=Filter(G(clip_response,"/supportedSegments"),Both(Q("gt",G(row,"/end"),start),Q("lt",G(row,"/start"),end)))
     parts=G(scene,"/components")
-    on_joint=Q("in",g(clip_response,"/domain/quantity"),C([JOINT_HINGE,RELATIVE_HINGE]))
+    on_joint=Q("in",g(clip_response,"/domain/quantity"),C([JOINT_HINGE,RELATIVE_HINGE,JOINT_ORIENTATION]))
+    orientation=Q("eq",g(clip_response,"/domain/quantity"),C(JOINT_ORIENTATION))
     relative_joint=Q("eq",g(clip_response,"/domain/quantity"),C(RELATIVE_HINGE))
     joints=T(Q("eq",g(scene,"/joints"),C(None)),C([]),G(scene,"/joints"))
     signed_target=T(on_joint,g(clip_response,"/domain/joint"),g(clip_response,"/domain/component"))
@@ -166,6 +169,24 @@ def build(namespace,plan,operations):
             A("add",term(w,Y),A("neg",term(x,Z_)),term(y,W),term(z,X)),
             A("add",term(w,Z_),term(x,Y),A("neg",term(y,X)),term(z,W)),
             A("sub",A("sub",A("sub",term(w,W),term(x,X)),term(y,Y)),term(z,Z_)))
+    receiver_parent=V("receiverParent")
+    receiver_orientation=V("receiverOrientation")
+    rotation_signature=g(frame_domain,"/restQuaternion")
+    maximum_speed=g(output_component,"/jointEnvelope/maximumAngularSpeedRadiansPerSecond")
+    maximum_radius=g(output_component,"/jointEnvelope/maximumRestDeviationRadians")
+    orientation_binding=L([("receiverParent",Call("finite.joint-parent",output_component,joints)),
+        ("receiverOrientation",Call("finite.joint-rest-orientation",output_component))],
+        Both(V("selectedSignedCharacter"),Q("eq",G(V("sampled"),"/units"),C(QUATERNION)),
+            Q("eq",g(frame_domain,"/receiverRigCatalogDigest"),g(scene,"/nativeCharacterSource/rigCatalogDigest")),
+            Q("eq",g(frame_domain,"/joint"),target),
+            Q("eq",g(frame_domain,"/parent"),T(Q("eq",receiver_parent,C(None)),C(None),G(receiver_parent,"/id"))),
+            Q("le",quaternion_call("distance",rotation_signature,receiver_orientation),C(1e-6)),
+            Q("eq",g(output_component,"/angle"),C(None)),Q("eq",g(output_component,"/limits"),C(None)),
+            Q("eq",g(output_component,"/jointEnvelope/maximumAngularAccelerationRadiansPerSecondSquared"),C(None)),
+            T(Q("eq",maximum_speed,C(None)),C(True),
+                Q("le",G(frame_domain,"/maximumAngularSpeedRadiansPerSecond"),maximum_speed)),
+            T(Q("eq",maximum_radius,C(None)),C(True),
+                Q("le",G(frame_domain,"/maximumRestDeviationRadians"),maximum_radius))))
     rest_quaternion=g(output_component,"/nodeTransform/rotation",[0,0,0,1])
     # Components apply the world-axis delta over their existing orientation.
     # A joint reads the calibrated offset from the native angle-axis rest
@@ -175,13 +196,14 @@ def build(namespace,plan,operations):
                         ("sineScale",A("div",A("sin",V("halfAngle")),A("sqrt",axis_norm(signed_axis))))],
         mul(List(*(A("mul",lane(signed_axis,i),V("sineScale")) for i in range(3)),
                  A("cos",V("halfAngle"))),T(on_joint,C([0,0,0,1]),rest_quaternion))))
-    motion_kind=T(on_joint,T(relative_joint,C("kinematic-measured-parent-relative-joint-hinge"),
+    motion_kind=T(orientation,C("kinematic-observed-local-joint-orientation"),T(on_joint,T(relative_joint,C("kinematic-measured-parent-relative-joint-hinge"),
         T(root_joint,C("kinematic-fixed-root-joint-hinge"),C("kinematic-stationary-chain-joint-hinge"))),
-        T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only")))
-    channel=Merge(R(target=R(kind=T(on_joint,C("joint"),C("component")),id=target),path=T(angular,C("rotation"),C("translation")),
-        interpolation=C("LINEAR"),samples=T(angular,rotation,translation)),
-        T(on_joint,R(nativeBinding=T(relative_joint,C("observed-relative-joint-skin"),
-            T(root_joint,C("observed-root-joint-skin"),C("observed-stationary-joint-skin")))),C({})))
+        T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only"))))
+    channel=Merge(R(target=R(kind=T(on_joint,C("joint"),C("component")),id=target),path=T(T(orientation,C(True),angular),C("rotation"),C("translation")),
+        interpolation=C("LINEAR"),samples=T(orientation,Map(plot,G(row,"/value")),T(angular,rotation,translation))),
+        T(on_joint,R(nativeBinding=T(orientation,C("observed-local-orientation-skin"),
+            T(relative_joint,C("observed-relative-joint-skin"),
+                T(root_joint,C("observed-root-joint-skin"),C("observed-stationary-joint-skin"))))),C({})))
     source_pin=R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),operation=C(SAMPLE),system=G(V("sampled"),"/system"))
     tracks=V("tracks")
     first=At(tracks,C(0))
@@ -232,10 +254,10 @@ def build(namespace,plan,operations):
         ("candidates",candidate),
         ("component",At(Require(Q("eq",Len(V("candidates")),C(1)),V("candidates"),
             "use the pinned original target or select exactly one actual native scene component or joint"),C(0))),
-        ("targetScope",Require(T(on_joint,Q("eq",Len(joint_axis),C(3)),Both(Q("eq",g(output_component,"/parentComponent"),C(None)),
+        ("targetScope",Require(T(on_joint,T(orientation,C(True),Q("eq",Len(joint_axis),C(3))),Both(Q("eq",g(output_component,"/parentComponent"),C(None)),
             Q("eq",g(output_component,"/transform"),C(None)),Q("eq",g(output_component,"/flatNodeMatrix"),C(None)))),
             C(True),"the finite metric frame must select the actual parentless component or an exact native hinge axis")),
-        ("jointFrame",T(on_joint,Call("finite.joint-world-frame",output_component,joints),C(None))),
+        ("jointFrame",T(Both(on_joint,Q("eq",orientation,C(False))),Call("finite.joint-world-frame",output_component,joints),C(None))),
         ("supports",selected),("cover",proof),
         ("knots",Require(Both(G(V("cover"),"/valid"),Q("ge",G(V("cover"),"/last"),end),
             Q("le",Len(V("supports")),C(plan["maximum_finite_spatial_knots"]-1))),knots,"actual finite source has a continuous observed support window")),
@@ -244,12 +266,13 @@ def build(namespace,plan,operations):
             Q("eq",G(V("sampled"),"/frame"),G(scene,"/frame")),
             Q("eq",G(V("sampled"),"/domain"),G(clip_response,"/domain")),Q("eq",G(V("sampled"),"/units"),G(clip_response,"/units")),
             Q("eq",Map(plot,G(row,"/time")),V("knots")),every(plot,Both(
-            Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),T(angular,C(1),C(3))))),
-            T(angular,angular_domain,Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),
-                Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]]))))),
-            C(True),"compatible original translation or signed bounded fixed hinge in the exact scene frame and clock")),
+            Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),T(orientation,C(4),T(angular,C(1),C(3)))))),
+            T(orientation,orientation_binding,T(angular,angular_domain,
+                Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),
+                    Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]])))))),
+            C(True),"compatible original translation, hinge, or native joint orientation in the exact scene frame and clock")),
     ],R(knots=V("knots"),sampled=V("sampled"),channel=channel,pin=source_pin,interpretation=motion_kind,stationaryAncestors=T(relative_joint,C([]),ancestors)))
-    f["finite.observe-track"]={"parameters":["driver","requestedSystem","requestedTarget","sourceScene","start","end"],"body":track}
+    f["finite.observe-track"]={"parameters":["driver","requestedSystem","requestedTarget","sourceScene","start","end","selectedSignedCharacter"],"body":track}
     f["finite.read-authority"]={"parameters":["driver","system"],"body":admitted(actual_ordinary(C([]),V("system")))}
     setup=[
         ("controls",Require(controls,C(True),"finite observed Motion cannot be forced to loop or use an invalid clip clock")),
@@ -258,8 +281,8 @@ def build(namespace,plan,operations):
         ("sceneProof",Require(Both(unanimated,Q("eq",G(scene,"/lengthUnit"),C("m"))),C(True),"one editable metric rest scene without conflicting animation")),
         ("extraSources",Require(Q("le",Len(additional),Z("sub",Z("add",Len(parts),Len(joints)),C(1))),additional,
             "each concurrent finite source needs its own actual editable target")),
-        ("primaryTrack",Call("finite.observe-track",primary,I("/motionSystem"),I("/motionComponent"),scene,start,end)),
-        ("secondaryTracks",Map(V("extraSources"),Call("finite.observe-track",row,C(""),C(""),scene,start,end))),
+        ("primaryTrack",Call("finite.observe-track",primary,I("/motionSystem"),I("/motionComponent"),scene,start,end,has_character)),
+        ("secondaryTracks",Map(V("extraSources"),Call("finite.observe-track",row,C(""),C(""),scene,start,end,has_character))),
         ("tracks",Concat(List(V("primaryTrack")),V("secondaryTracks"))),
         ("targets",Map(tracks,G(row,"/channel/target"))),
         ("separate",Require(Q("eq",Len({"op":"unique","value":V("targets")}),Len(tracks)),C(True),

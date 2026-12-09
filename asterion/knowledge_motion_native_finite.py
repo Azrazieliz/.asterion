@@ -3,6 +3,7 @@ from .knowledge_providers import A,At,Both,C,Call,Filter,Fold,I,L,Len,List,Map
 from .knowledge_providers import Merge,Program,Q,R,Range,Require,T,V,Z,ordinary_contract
 from .knowledge_motion import _rational
 from .owned.knowledge_reconstruction_native import All,Flat,G as DefaultG,Max,Not,Unique
+from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,functions as quaternion_functions,call as quaternion_call
 
 FIT_KIND="finite-observed-field"
 OPERATION="motion.sample-observed-interval"
@@ -13,7 +14,7 @@ SCHEMA="asterion.fitted-native-finite-motion/1"
 def finite_motion_functions(policy):
     """Use the actual original measurements already admitted to Motion fitting."""
     g=DefaultG
-    f={}
+    f=quaternion_functions()
     define=lambda name,args,body:f.update({"motion.finite."+name:{"parameters":args,"body":body}})
     call=lambda name,*args:Call("motion.finite."+name,*args)
     fit,selection,segment,knot,time,coordinate=(V(v) for v in ("fit","selection","segment","knot","time","coordinate"))
@@ -22,31 +23,49 @@ def finite_motion_functions(policy):
     difference=A("sub",At(p1,coordinate),At(p0,coordinate))
     interp=lambda value:A("add",At(p0,coordinate),A("mul",difference,A("div",A("sub",value,start),A("sub",end,start))))
     define("point",["segment","time"],
-        Map(Range(C(0),Len(p0)),interp(time),"coordinate"))
+        T(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
+            quaternion_call("slerp",p0,p1,A("div",A("sub",time,start),A("sub",end,start))),
+            Map(Range(C(0),Len(p0)),interp(time),"coordinate")))
     define("visible",["knot"],Both(Q("gt",Len(g(knot,"/value")),C(0)),
         Q("eq",Len(g(knot,"/value")),Len(g(knot,"/visible"))),All(g(knot,"/visible"),Q("eq",V("item"),C(True)))))
     a,b=V("left"),V("right")
     close=Q("le",A("sub",g(b,"/time"),g(a,"/time")),C(policy["maximumInterpolationGap"]))
-    # Piecewise affine reconstruction is explicit. Gaps caused by obscured
-    # endpoints or exceeded range are never crossed, even when bracketing
-    # supported knots exist farther away.
+    rotation=Q("eq",g(fit,"/domain/quantity",None),C(JOINT_ORIENTATION))
+    speed=g(fit,"/domain/maximumAngularSpeedRadiansPerSecond",None)
+    cap=g(fit,"/domain/maximumRestDeviationRadians",None)
+    rest=g(fit,"/domain/restQuaternion",None)
+    qa,qb=g(a,"/value"),g(b,"/value")
+    safe_arc=Both(Q("gt",quaternion_call("dot",qa,qb),C(1e-6)),
+        Q("le",A("add",quaternion_call("distance",rest,qa),g(a,"/sigma")),cap),
+        Q("le",A("add",quaternion_call("distance",rest,qb),g(b,"/sigma")),cap),
+        Q("le",A("add",quaternion_call("distance",qa,qb),g(a,"/sigma"),g(b,"/sigma")),
+            A("mul",speed,A("sub",g(b,"/time"),g(a,"/time")))))
+    # Scalar/vector intervals are piecewise affine. Unit rotations use a
+    # shortest geodesic inside the admitted rest cap: nonnegative signed
+    # endpoint dot and the convex spherical cap prove the intervening arc.
     intervals=Map(Range(C(1),Len(g(fit,"/samples"))),L([
         ("left",At(g(fit,"/samples"),Z("sub",V("i"),C(1)))),("right",At(g(fit,"/samples"),V("i")))],
-        T(Both(call("visible",a),call("visible",b),Q("gt",g(b,"/time"),g(a,"/time")),close),
-            R(start=g(a,"/time"),end=g(b,"/time"),startClock=g(a,"/exactTime"),endClock=g(b,"/exactTime"),
-                first=g(a,"/value"),last=g(b,"/value"),
-                sigma=A("max",g(a,"/sigma"),g(b,"/sigma"))),C(None))),"i")
+        T(Both(call("visible",a),call("visible",b),Q("gt",g(b,"/time"),g(a,"/time")),close,T(rotation,safe_arc,C(True))),
+            Merge(R(start=g(a,"/time"),end=g(b,"/time"),startClock=g(a,"/exactTime"),endClock=g(b,"/exactTime"),
+                first=qa,last=qb,sigma=A("max",g(a,"/sigma"),g(b,"/sigma"))),
+                T(rotation,R(interpolation=C("quaternion-shortest-arc")),C({}))),C(None))),"i")
     normalized=A("div",A("abs",A("sub",At(g(knot,"/value"),V("i")),At(V("prediction"),V("i")))),
                  A("max",g(knot,"/sigma"),g(segment,"/sigma")))
     residual=Fold(Range(C(0),Len(V("prediction"))),C(0.0),A("max",V("acc"),normalized),"i")
     selected_knots=Filter(g(V("work"),"/samples"),Both(
         call("visible",V("item")),Q("gt",g(V("item"),"/time"),start),Q("lt",g(V("item"),"/time"),end)))
     measured=L([("prediction",call("point",segment,g(knot,"/time")))],
-               R(work=g(V("work"),"/sourceWork"),time=g(knot,"/time"),maximumNormalizedError=residual))
+               R(work=g(V("work"),"/sourceWork"),time=g(knot,"/time"),
+                   maximumNormalizedError=T(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
+                       A("div",quaternion_call("distance",g(knot,"/value"),V("prediction")),
+                           A("max",g(knot,"/sigma"),g(segment,"/sigma"))),residual)))
     checks=Fold(selection,C([]),L([("work",V("item"))],
         {"op":"concat","args":[V("acc"),Map(selected_knots,measured,"knot")]}))
     within=All(V("checks"),Q("le",g(V("item"),"/maximumNormalizedError"),C(policy["maximumSelectionRms"])))
-    qualified=L([("checks",checks)],T(Both(Q("gt",Len(V("checks")),C(0)),within),
+    selection_floor=T(Q("eq",g(segment,"/interpolation",None),C("quaternion-shortest-arc")),
+        Q("ge",Len(Unique(Map(V("checks"),g(V("item"),"/work")))),C(policy["minimumSelectionWorks"])),
+        Q("gt",Len(V("checks")),C(0)))
+    qualified=L([("checks",checks)],T(Both(selection_floor,within),
         Merge(segment,R(selectionObservations=V("checks"))),C(None)))
     rows=V("rows")
     select=lambda partition:Filter(rows,Q("eq",g(V("item"),"/partition"),C(partition)))
@@ -89,7 +108,18 @@ def finite_motion_functions(policy):
             R(time=time,exactTime=V("exactTime"),value=centers,visible=Map(V("enclosures"),C(True)),
                 sigma=A("max",C(1e-12),Max(radii)),originalFitState=C("intersected-independent-originals"),
                 fitObservations=Len(matched)),empty))
-    define("joint-knot",["fits","exactTime"],L([("time",_rational(V("exactTime"),floating=True)),("matched",matching)],T(Q("ge",Len(matched),C(policy["minimumFitWorks"])),combined,empty)))
+    rotation_fit=Q("eq",g(first_fit,"/domain/quantity",None),C(JOINT_ORIENTATION))
+    # Preserve one authentic original quaternion, never average across the
+    # double cover. All independently fit rigs must agree at the exact knot
+    # or the segment is left unsupported. Include their actual uncertainty.
+    geodesic_match=All(matched,Q("le",quaternion_call("distance",g(earlier,"/value"),g(V("item"),"/value")),
+        A("add",g(earlier,"/sigma"),g(V("item"),"/sigma"))))
+    fit_error=A("add",g(V("item"),"/sigma"),quaternion_call("distance",g(earlier,"/value"),g(V("item"),"/value")))
+    fit_uncertainty=Fold(matched,g(earlier,"/sigma"),A("max",V("acc"),fit_error))
+    q_fit=T(geodesic_match,Merge(earlier,R(sigma=fit_uncertainty,
+        originalFitState=C("independent-original-rotations-agree"),fitObservations=Len(matched))),empty)
+    define("joint-knot",["fits","exactTime"],L([("time",_rational(V("exactTime"),floating=True)),("matched",matching)],
+        T(Q("ge",Len(matched),T(rotation_fit,Len(fits),C(policy["minimumFitWorks"]))),T(rotation_fit,q_fit,combined),empty)))
     clock={"op":"sort","order":"numeric","value":Unique(Flat(Map(fits,Map(g(V("track"),"/samples"),g(V("item"),"/exactTime")),"track"))),
         "key":_rational(V("item"),floating=True)}
     joint=L([("clock",Require(Q("le",Len(clock),C(policy["maximumObservations"])),clock,"bounded actual union of finite Motion clocks"))],
@@ -98,16 +128,19 @@ def finite_motion_functions(policy):
     hinge_proof=lambda track:Both(Q("in",g(track,"/extraction/fixedHingeWitness/state",None),C(["verified-original-fixed-hinge-binding","verified-original-relative-joint-binding"])),
         Q("eq",g(track,"/extraction/fixedHingeWitness/domain",None),g(track,"/domain")))
     fixed_sources=T(fixed_hinge,All(rows,hinge_proof(V("item"))),C(True))
+    local_sources=T(rotation_fit,All(rows,Both(
+        Q("eq",g(V("item"),"/extraction/state",None),C("actual-original-local-skeleton-orientation-reopened")),
+        Q("eq",g(V("item"),"/extraction/signedLocalOrientationDomain",None),g(V("item"),"/domain")))),C(True))
     exact_sample=Merge(V("item"),R(exactTime=_rational(g(V("item"),"/time"))))
     exact_track=Merge(V("track"),R(samples=Map(g(V("track"),"/samples"),exact_sample)))
     exact_observations=Map(rows,Call("motion.track",exact_track),"track")
     define("reconstruct",["rows"],L([
         ("rows",exact_observations),("fits",select("fit")),("selection",select("selection")),
-        ("admitted",Require(Both(independent,fixed_sources),C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
+        ("admitted",Require(Both(independent,fixed_sources,local_sources),C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
         ("fit",T(Q("eq",Len(V("fits")),C(1)),first_fit,joint)),
         ("pieces",Filter(intervals,Q("ne",V("item"),C(None)))),
         ("pieces",Filter(Map(V("pieces"),qualified,"segment"),Q("ne",V("item"),C(None)))),
-    ],Require(Q("gt",Len(V("pieces")),C(0)),R(schema=C(SCHEMA),basis=C("observed-piecewise-affine"),starts=g(At(V("pieces"),C(0)),"/start"),
+    ],Require(Q("gt",Len(V("pieces")),C(0)),R(schema=C(SCHEMA),basis=T(rotation_fit,C("observed-quaternion-shortest-arc"),C("observed-piecewise-affine")),starts=g(At(V("pieces"),C(0)),"/start"),
         ends=g(At(V("pieces"),Z("sub",Len(V("pieces")),C(1))),"/end"),segments=V("pieces"),
         domain=g(fit,"/domain"),frame=g(fit,"/frame"),units=g(fit,"/units"),period=C(None),
         fixedHingeOriginalWitnesses=T(fixed_hinge,Map(rows,g(V("item"),"/extraction/fixedHingeWitness")),C([])),
@@ -131,15 +164,19 @@ def program(laws):
     slope=Map(Range(C(0),Len(g(V("segment"),"/first"))),A("div",A("sub",
         At(g(V("segment"),"/last"),V("i")),At(g(V("segment"),"/first"),V("i"))),
         A("sub",g(V("segment"),"/end"),g(V("segment"),"/start"))),"i")
-    position=L([("rate",Call("slope",V("use")))],Map(Range(C(0),Len(g(V("use"),"/first"))),A("add",At(g(V("use"),"/first"),V("i")),A("mul",
-        At(V("rate"),V("i")),A("sub",point,g(V("use"),"/start")))),"i"))
+    orientation=Q("eq",g(V("use"),"/interpolation",None),C("quaternion-shortest-arc"))
+    fraction=A("div",A("sub",point,g(V("use"),"/start")),A("sub",g(V("use"),"/end"),g(V("use"),"/start")))
+    affine_point=Map(Range(C(0),Len(g(V("use"),"/first"))),
+        A("add",At(g(V("use"),"/first"),V("i")),A("mul",At(V("rate"),V("i")),A("sub",point,g(V("use"),"/start")))),"i")
+    position=T(orientation,quaternion_call("slerp",g(V("use"),"/first"),g(V("use"),"/last"),fraction),
+        L([("rate",Call("slope",V("use")))],affine_point))
     segments=g(V("law"),"/segments")
     sample=L([("time",_rational(V("exactTime"),floating=True)),("hits",Filter(segments,contains("ge","le")))],T(Q("gt",Len(V("hits")),C(0)),
         L([("use",At(V("hits"),C(0))),("fromLeft",Filter(V("hits"),contains("gt","le"))),
             ("fromRight",Filter(V("hits"),contains("ge","lt")))],
             R(time=V("exactTime"),state=C("supported-finite-observation"),value=position,
-                derivativeFromLeft=T(Q("eq",Len(V("fromLeft")),C(1)),Call("slope",At(V("fromLeft"),C(0))),C(None)),
-                derivativeFromRight=T(Q("eq",Len(V("fromRight")),C(1)),Call("slope",At(V("fromRight"),C(0))),C(None)))),
+                derivativeFromLeft=T(Both(Q("eq",orientation,C(False)),Q("eq",Len(V("fromLeft")),C(1))),Call("slope",At(V("fromLeft"),C(0))),C(None)),
+                derivativeFromRight=T(Both(Q("eq",orientation,C(False)),Q("eq",Len(V("fromRight")),C(1))),Call("slope",At(V("fromRight"),C(0))),C(None)))),
         R(time=V("exactTime"),state=C("out-of-observation-support"),value=C(None),derivativeFromLeft=C(None),derivativeFromRight=C(None))))
     monotone=All(Range(C(1),Len(V("times"))),
         Q("gt",At(V("times"),V("i")),At(V("times"),Z("sub",V("i"),C(1)))),"i")
@@ -156,4 +193,4 @@ def program(laws):
             ("times",Map(I("/times"),_rational(V("item"))))],
         Require(Both(Q("eq",g(V("law"),"/schema"),C(SCHEMA)),monotone),
             result,"ordered-real-finite-Motion-sample-clock"))
-    return Program(body,{"slope":{"parameters":["segment"],"body":slope}})
+    return Program(body,{**quaternion_functions(),"slope":{"parameters":["segment"],"body":slope}})
