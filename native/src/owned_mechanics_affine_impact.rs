@@ -1496,7 +1496,8 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                 return Ok((result,None));
             }
             if let Some(saved)=reopened{
-                b.charge(super::held(saved,b,c)?,c)?;
+                let reopened_bytes=super::held(saved,b,c)?;
+                b.charge(reopened_bytes,c)?;
                 if *saved!=result{
                     return Err("E_BINDING: original impact root selection or boundary receipt does not reobserve".into());
                 }
