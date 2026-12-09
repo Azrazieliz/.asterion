@@ -57,7 +57,7 @@ struct Capture<'a>{width:usize,depth:&'a [Value],sigma:&'a [Value],valid:&'a [Va
     calibration_pixels:&'a [Value],maximum_linear_radiance:f64}
 
 impl<'a> Capture<'a>{
-    fn read(original:&'a Value,receipt:&'a Value,frame:&Value,p:&Policy)->Result<Option<Self>>{
+    fn read(original:&'a Value,receipt:&'a Value,frame:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let record=&original["value"];let color=&record["registeredLinearRgb"];
         if color.is_null(){return Ok(None);}
         if color["schema"]!="asterion.calibrated-depth-linear-rgb/1"||color["observable"]!="captured-linear-radiance"||
@@ -82,14 +82,16 @@ impl<'a> Capture<'a>{
         let lamp=color.get("registeredLampTransfer").filter(|v|!v.is_null()).map(|v|Lamp::read(v,p,n)).transpose()?;
         let directional=color.get("registeredDirectionalGloss").filter(|v|!v.is_null());
         let positional=color.get("registeredPositionalGloss").filter(|v|!v.is_null());
-        if directional.is_some()&&positional.is_some(){
-            return Err("E_EVIDENCE: one controlled original must name exactly one calibrated gloss emitter".into());
+        let simultaneous=color.get("registeredSimultaneousGloss").filter(|v|!v.is_null());
+        if [directional,positional,simultaneous].into_iter().flatten().count()>1{
+            return Err("E_EVIDENCE: one controlled original must have exactly one calibrated gloss authority".into());
         }
         if directional.is_some_and(|v|v["schema"]!="asterion.registered-directional-linear-gloss/1")||
-            positional.is_some_and(|v|v["schema"]!="asterion.registered-positional-linear-gloss/1"){
+            positional.is_some_and(|v|v["schema"]!="asterion.registered-positional-linear-gloss/1")||
+            simultaneous.is_some_and(|v|v["schema"]!="asterion.registered-simultaneous-light-gloss/1"){
             return Err("E_EVIDENCE: controlled original emitter kind disagrees with its calibrated source port".into());
         }
-        let gloss=directional.or(positional).map(|v|gloss::Observation::read(v,original,receipt,p,n)).transpose()?;
+        let gloss=directional.or(positional).or(simultaneous).map(|v|gloss::Observation::read(v,original,receipt,p,n,b,c)).transpose()?;
         if gloss.is_some()&&lamp.is_some(){
             return Err("E_EVIDENCE: one original exposure cannot be both an isolated diffuse fit and an independent total specular view".into());
         }
@@ -207,7 +209,7 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
             for receipt in array(&report["sources"])?{
                 b.charge(32,c)?;
                 let original=originals.get(count(&receipt["source"])?).ok_or("E_EVIDENCE: original RGB-D source ordinal")?;
-                if let Some(view)=Capture::read(original,receipt,&asset["frame"],&p)?{
+                if let Some(view)=Capture::read(original,receipt,&asset["frame"],&p,b,c)?{
                     b.reserve(512)?;captures.push(view);
                 }
             }
@@ -628,6 +630,30 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
                 "radianceSigma":vec![[2e-5;3];9],"unclipped":vec![true;9]});
             item
         };
+        let simultaneous=|hex:&str,exposure:&str,originals:&[&Value]|->Result<Value>{
+            let mut original=original(hex,[0.;3]);let mut pixels=[[0.;3];9];let mut lights=Vec::new();
+            for measured in originals{
+                let rgb=&measured["value"]["registeredLinearRgb"];
+                for (output,observed) in pixels.iter_mut().zip(array(&rgb["pixels"])?){
+                    let bands:Point=vector(observed)?;
+                    for k in 0..3{output[k]+=bands[k];}
+                }
+                let (meter,kind)=if !rgb["registeredDirectionalGloss"].is_null(){(&rgb["registeredDirectionalGloss"],"directional")}
+                    else{let one=&rgb["registeredPositionalGloss"];(one,if one["spot"].is_null(){"point"}else{"spot"})};
+                let mut entry=json!({"kind":kind,"emitterIdentity":meter["illuminationIdentity"],
+                    "calibrationSha256":meter["calibrationSha256"],"irradianceConvention":meter["irradianceConvention"]});
+                for field in ["directionToLight","linearRadiance","positionMetres","linearRadiantIntensity","rangeMetres","spot"]{
+                    if let Some(value)=meter.get(field){entry[field]=value.clone();}
+                }
+                lights.push(entry);
+            }
+            original["value"]["registeredLinearRgb"]["pixels"]=json!(pixels);
+            original["value"]["registeredLinearRgb"]["registeredSimultaneousGloss"]=json!({
+                "schema":"asterion.registered-simultaneous-light-gloss/1","illuminationIdentity":exposure,
+                "calibrationSha256":"d".repeat(64),"metricFrame":"world","ambientAndUnmodeledLightAbsent":true,
+                "unclipped":vec![true;9],"radianceSigma":vec![[2e-5;3];9],"emitters":lights});
+            Ok(original)
+        };
         let originals=vec![diffuse_view(&"1".repeat(64),"diffuse-A",[0.45,0.6,0.7]),
             diffuse_view(&"2".repeat(64),"diffuse-held",[0.8,0.7,0.6]),
             angular_view(&"3".repeat(64),"specular-axis",[0.,0.,-1.],exact,1.5),
@@ -677,6 +703,23 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert_eq!(measured["heldoutObservations"][0]["illuminationKind"],"spot");
         mixed_witness["sources"][4]["value"]["registeredLinearRgb"]["registeredPositionalGloss"]["linearRadiantIntensity"]=json!([10.,8.,6.]);
         assert!(verify_reopened_directional(&mixed_fit["asset"],&readback,&mixed_witness,&mut b,&c).is_err());
+
+        let point=punctual_view(&"4".repeat(64),"shared calibrated point",[-1.5,0.,-1.],None);
+        let spot=punctual_view(&"5".repeat(64),"novel heldout spotlight",[0.,-4.,-1.],Some((axis,0.97,0.6)));
+        let mut banks=originals.clone();
+        banks[3]=simultaneous(&"4".repeat(64),"actual simultaneous fit exposure",&[&originals[2],&point])?;
+        banks[4]=simultaneous(&"5".repeat(64),"actual simultaneous independent exposure",&[&originals[2],&spot])?;
+        let bank_fit=apply(&asset,&report,&json!(banks),&policy,&mut b,&c)?;
+        assert!((real(&bank_fit["asset"]["materials"][1]["roughness"])?-exact).abs()<0.003);
+        let glb=crate::owned_codec::encode(&codec,&json!({"actual":bank_fit["asset"]}),&mut b,&c)?;
+        let readback=crate::owned_codec::decode(&codec,&json!({"bytes":glb["bytes"]}),&mut b,&c)?;
+        let mut witness=json!({"sources":banks,"receipts":report["components"],"policy":policy});
+        let read=verify_reopened_directional(&bank_fit["asset"],&readback,&witness,&mut b,&c)?.unwrap();
+        assert_eq!(read["heldoutObservations"][0]["actuallyVisibleEmitterIndices"],json!([0,1]));
+        witness["sources"][4]["value"]["registeredLinearRgb"]["registeredSimultaneousGloss"]["emitters"][1]["linearRadiantIntensity"]=json!([10.,8.,6.]);
+        assert!(verify_reopened_directional(&bank_fit["asset"],&readback,&witness,&mut b,&c).is_err());
+        banks[4]=simultaneous(&"5".repeat(64),"renamed nonindependent measurements",&[&originals[2],&point])?;
+        assert!(apply(&asset,&report,&json!(banks),&policy,&mut b,&c).is_err());
 
         let mut colored_originals=originals.clone();
         let fixtures=[

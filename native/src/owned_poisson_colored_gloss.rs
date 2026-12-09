@@ -23,14 +23,19 @@ impl Policy{
 type Domain=[Range;4];
 #[derive(Clone,Copy)]
 struct Equation{offset:Range,coeff:Domain,observed:Range,accepted:Range}
-fn equation(row:Row,k:usize,dominant:usize,roughness:f64)->Equation{
-    let band=row.spectral[k];let sh=profile(Range::exact(roughness),row);
-    let normal=Range::exact(1.).sub(row.grazing);
-    let mut coeff=[Range::exact(0.);4];
-    coeff[k]=sh.mul(normal);
-    coeff[dominant]=coeff[dominant].sub(band.diffuse.mul(normal));
-    coeff[3]=sh.sub(band.diffuse).mul(row.grazing);
-    Equation{offset:band.diffuse,coeff,observed:band.estimated,accepted:band.certified}
+fn equation(row:&Row,k:usize,dominant:usize,roughness:f64)->Equation{
+    let band=row.spectral[k];let zero=Range::exact(0.);
+    let mut sum=Equation{offset:zero,coeff:[zero;4],observed:band.estimated,accepted:band.certified};
+    for &light in &row.lights{
+        let sh=profile(Range::exact(roughness),light);
+        let normal=Range::exact(1.).sub(light.grazing);
+        let gain=light.gain[k];
+        sum.offset=sum.offset.add(gain.mul(band.diffuse));
+        sum.coeff[k]=sum.coeff[k].add(gain.mul(sh.mul(normal)));
+        sum.coeff[dominant]=sum.coeff[dominant].sub(gain.mul(band.diffuse.mul(normal)));
+        sum.coeff[3]=sum.coeff[3].add(gain.mul(sh.sub(band.diffuse).mul(light.grazing)));
+    }
+    sum
 }
 fn evaluate(e:Equation,x:Domain)->Range{
     e.coeff.iter().zip(x).fold(e.offset,|sum,(a,b)|sum.add(a.mul(b)))
@@ -79,14 +84,21 @@ fn emitted(candidate:[f64;4],policy:Policy)->Option<(f64,[f64;3],Domain)>{
     });
     Some((strength,color,x))
 }
-fn predict(row:Row,roughness:f64,x:Domain)->[Range;3]{
-    let normal=Range::exact(1.).sub(row.grazing);
-    let fresnel=[0,1,2].map(|k|x[k].mul(normal).add(x[3].mul(row.grazing)));
-    let top=Range::interval(fresnel.iter().map(|v|v.low).fold(0.,f64::max),fresnel.iter().map(|v|v.high).fold(0.,f64::max));
-    let reflection=profile(Range::exact(roughness),row);
-    std::array::from_fn(|k|row.spectral[k].diffuse.mul(Range::exact(1.).sub(top)).add(reflection.mul(fresnel[k])))
+fn predict(row:&Row,roughness:f64,x:Domain)->[Range;3]{
+    let mut result=[Range::exact(0.);3];
+    for &light in &row.lights{
+        let normal=Range::exact(1.).sub(light.grazing);
+        let fresnel=[0,1,2].map(|k|x[k].mul(normal).add(x[3].mul(light.grazing)));
+        let top=Range::interval(fresnel.iter().map(|v|v.low).fold(0.,f64::max),fresnel.iter().map(|v|v.high).fold(0.,f64::max));
+        let reflection=profile(Range::exact(roughness),light);
+        for k in 0..3{
+            let term=row.spectral[k].diffuse.mul(Range::exact(1.).sub(top)).add(reflection.mul(fresnel[k]));
+            result[k]=result[k].add(light.gain[k].mul(term));
+        }
+    }
+    result
 }
-pub(super) fn confirms(row:Row,policy:Policy,result:ResultFit)->bool{
+pub(super) fn confirms(row:&Row,policy:Policy,result:ResultFit)->bool{
     let linear=fresnel_constant(policy.ior);
     let x=[0,1,2,3].map(|k|if k==3{Range::exact(result.strength)}else{
         let tint=linear.mul(Range::exact(result.color[k]));
@@ -100,11 +112,20 @@ pub(super) fn fit(rows:&[Row],policy:Policy,box_limit:usize,resolution:f64,b:&mu
         b.reserve(u64::try_from(count)?.checked_mul(std::mem::size_of::<Equation>() as u64).and_then(|n|n.checked_add(32<<10))
             .ok_or("E_LIMIT: original colored dielectric fit workspace")?)?;
         let mut system=Vec::new();system.try_reserve_exact(count)?;
-        let mut boxes=0usize;let mut hull=[[f64::INFINITY,f64::NEG_INFINITY];4];let mut witness=None;
+        let mut boxes=0usize;let mut hull=[[f64::INFINITY,f64::NEG_INFINITY];4];let mut witness=None;let mut rank_deficient_possible=false;
         for dominant in 0..3{
             system.clear();
-            for &row in rows{b.charge(512,c)?;for k in 0..3{system.push(equation(row,k,dominant,policy.roughness));}}
+            for row in rows{row.charge(768,b,c)?;for k in 0..3{system.push(equation(row,k,dominant,policy.roughness));}}
             if system.iter().any(|e|e.coeff.iter().any(|v|!v.defined)){return Err("E_NUMERIC: unresolved calibrated colored optical equation".into());}
+            let mut gram=[Range::exact(0.);16];
+            for row in &system{
+                b.charge(160,c)?;
+                for i in 0..4{for j in 0..4{
+                    let product=if i==j{row.coeff[i].square()}else{row.coeff[i].mul(row.coeff[j])};
+                    gram[i*4+j]=gram[i*4+j].add(product);
+                }}
+            }
+            let full_rank=crate::owned_mechanics::interval::positive_definite_enclosure(&mut gram,4,b,c)?;
             let mut initial=[Range::interval(0.,1.);4];initial[3].low=policy.min_strength;
             let mut stack=[initial;256];let mut len=1usize;
             while len>0{
@@ -113,13 +134,13 @@ pub(super) fn fit(rows:&[Row],policy:Policy,box_limit:usize,resolution:f64,b:&mu
                 if !contract(&mut x,&system,dominant,b,c)?{continue;}
                 let axis=(0..4).max_by(|&i,&j|(x[i].high-x[i].low).total_cmp(&(x[j].high-x[j].low))).unwrap_or(0);
                 let width=x[axis].high-x[axis].low;
-                if witness.is_none(){
+                if full_rank&&witness.is_none(){
                     let mut mid=x.map(|r|r.low+(r.high-r.low)*0.5);
                     for k in 0..3{mid[k]=mid[k].min(mid[dominant]).min(mid[3]);}
                     if let Some((strength,color,encoded))=emitted(mid,policy){
                         let mut passes=true;
-                        for &row in rows{
-                            b.charge(320,c)?;
+                        for row in rows{
+                            row.charge(320,b,c)?;
                             if !predict(row,policy.roughness,encoded).iter().zip(row.spectral).all(|(p,m)|admits(*p,m.certified)){
                                 passes=false;break;
                             }
@@ -134,6 +155,7 @@ pub(super) fn fit(rows:&[Row],policy:Policy,box_limit:usize,resolution:f64,b:&mu
                     system.iter().all(|e|admits(evaluate(*e,x),e.accepted))
                 };
                 if all{
+                    rank_deficient_possible|=!full_rank;
                     for k in 0..4{hull[k][0]=hull[k][0].min(x[k].low);hull[k][1]=hull[k][1].max(x[k].high);}
                 }else{
                     if len+2>stack.len(){return Err("E_LIMIT: actual colored optical subdivision depth".into());}
@@ -143,7 +165,7 @@ pub(super) fn fit(rows:&[Row],policy:Policy,box_limit:usize,resolution:f64,b:&mu
                 }
             }
         }
-        if hull.iter().any(|[a,z]|!a.is_finite()||!z.is_finite()||z-a>policy.max_width){return Ok(None);}
+        if rank_deficient_possible||hull.iter().any(|[a,z]|!a.is_finite()||!z.is_finite()||z-a>policy.max_width){return Ok(None);}
         Ok(witness.map(|(strength,color)|ResultFit{strength,color,enclosure:hull,boxes}))
     })
 }

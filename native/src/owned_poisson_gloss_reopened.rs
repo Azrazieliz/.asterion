@@ -136,24 +136,29 @@ fn prediction(normal:Point,outgoing:Point,to_light:Point,incident:Point,material
     }
     Ok(result)
 }
-fn measure(s:&Sample,obs:&super::gloss::Observation<'_>,attr:&Attr,faces:&[SceneFace],tree:&Bvh,margin:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+fn measure(s:&Sample,obs:&super::gloss::Observation<'_>,attr:&Attr,faces:&[SceneFace],tree:&Bvh,margin:f64,used:&mut BTreeSet<usize>,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     b.charge(220,c)?;
     if !obs.clipped[s.pixel].as_bool().ok_or("E_EVIDENCE: original independently registered clipping mask")?||
         s.hit.barycentric_bounds.iter().any(|w|w[0]<margin){return Ok(None);}
     let [a,z,q]=faces[s.hit.index].points;
     let u:Point=std::array::from_fn(|i|z[i]-a[i]);let v:Point=std::array::from_fn(|i|q[i]-a[i]);
     let plane=unit([u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]])?;
-    let Some(incident)=obs.incident(s.hit.position)?else{return Ok(None);};
-    if dot(plane,incident.direction)<=0.||
-        tree.closest(incident.visibility_ray,incident.visibility_interval,&[s.hit.index],b,c)?.is_some(){
-        return Ok(None);
-    }
-    let n=unit(std::array::from_fn(|i|dot(s.weights,s.indices.map(|j|attr.normals[j][i]))))?;
+    let n=unit(std::array::from_fn(|k|dot(s.weights,s.indices.map(|j|attr.normals[j][k]))))?;
     let out=unit(s.ray.direction.map(|v|-v))?;
-    if dot(n,incident.direction)<1e-4||dot(n,out)<=0.{return Ok(None);}
+    if dot(n,out)<=0.{return Ok(None);}
     let Some(color)=attr.diffuse.color(s)else{return Ok(None);};
     let material=attr.material.as_ref().ok_or("E_EXPORT: active opened directional material lobe")?;
-    let expected=prediction(n,out,incident.direction,incident.radiance,material,color)?;
+    let mut expected=[0.;3];let mut illuminated=false;
+    for i in 0..obs.emitter_count(){
+        b.charge(320,c)?;
+        let Some(incident)=obs.incidence(i,s.hit.position)?else{continue;};
+        if dot(plane,incident.direction)<=0.||dot(n,incident.direction)<=0.||
+            tree.closest(incident.visibility_ray,incident.visibility_interval,&[s.hit.index],b,c)?.is_some(){continue;}
+        let contribution=prediction(n,out,incident.direction,incident.radiance,material,color)?;
+        for k in 0..3{expected[k]=finite(expected[k]+contribution[k])?;}
+        used.insert(i);illuminated=true;
+    }
+    if !illuminated{return Ok(None);}
     let sigma:Point=vector(&obs.sigma[s.pixel])?;
     if sigma.iter().any(|n|*n<=0.){return Err("E_EVIDENCE: angular replay needs original nonzero channel uncertainty".into());}
     let mut maximum=0f64;
@@ -264,7 +269,7 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
                 b.charge(32,c)?;
                 if receipt["partition"]!="heldout"{continue;}
                 let raw=sources.get(count(&receipt["source"])?).ok_or("E_EVIDENCE: pinned original angular ordinal missing")?;
-                let Some(capture)=Capture::read(raw,receipt,&asset["frame"],&policy)?else{continue;};
+                let Some(capture)=Capture::read(raw,receipt,&asset["frame"],&policy,b,c)?else{continue;};
                 let digest=super::super::digest(capture.digest)?;
                 if let Some(obs)=&capture.gloss{
                     let (accepted,margin,min,max)=angle_limits.ok_or("E_AUTHORITY: actual directional replay limits")?;
@@ -274,20 +279,27 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
                     if !observed_angles.insert(digest)||claimed["illuminationIdentity"]!=obs.illuminant||claimed["calibrationSha256"]!=obs.calibration||exact_kind!=obs.kind(){
                         return Err("E_EVIDENCE: changed original independent optical cohort or calibration".into());
                     }
-                    let mut n=0usize;let mut error=0f64;
+                    b.reserve(u64::try_from(obs.emitter_count())?.checked_mul(u64::try_from(policy.label_bytes)?.checked_add(512)
+                        .ok_or("E_LIMIT: exact reopened emitter calibration pin")?).ok_or("E_LIMIT: reopened emitter bank pins")?)?;
+                    b.charge(u64::try_from(obs.emitter_count())?.checked_mul(320).ok_or("E_LIMIT: reopened source emitter catalog work")?,c)?;
+                    if (obs.emitter_count()>1||!claimed["registeredEmitters"].is_null())&&claimed["registeredEmitters"]!=obs.pins(){
+                        return Err("E_EVIDENCE: independent replay must reopen the exact calibrated constituent emitters".into());
+                    }
+                    let mut n=0usize;let mut error=0f64;let mut used=BTreeSet::new();
                     let visible=capture.observe(&faces,owner,&tree,&policy,b,c,|s,b|{
-                        let Some(residual)=measure(&s,obs,attr,&faces,&tree,margin,b,c)?else{return Ok(());};
+                        let Some(residual)=measure(&s,obs,attr,&faces,&tree,margin,&mut used,b,c)?else{return Ok(());};
                         total=total.checked_add(1).filter(|v|*v<=max).ok_or("E_LIMIT: bounded independent decoded optical sample domain")?;
                         n=n.checked_add(1).ok_or("E_LIMIT: optical sample count")?;
                         error=error.max(residual);Ok(())
                     })?;
-                    if n<min||error>accepted{
-                        return Err("E_UNACCEPTED: actual decoded editable surface fails separate original angular radiance or coverage".into());
+                    if n<min||error>accepted||
+                        (obs.emitter_count()>1||!claimed["actuallyVisibleEmitterIndices"].is_null())&&claimed["actuallyVisibleEmitterIndices"]!=json!(used){
+                        return Err("E_UNACCEPTED: actual decoded editable surface fails separate original angular radiance or emitter coverage".into());
                     }
                     let material=attr.material.as_ref().ok_or("E_EXPORT: actually decoded independently tested ordinary dielectric")?;
                     b.reserve(1280)?;
                     angular_checks.push(json!({"component":key,"originalSha256":digest,"illuminationIdentity":obs.illuminant,"illuminationKind":obs.kind(),"calibrationSha256":obs.calibration,
-                        "actualDepthMatchedSamples":visible,"actualComparedAngularSamples":n,"maximumRadianceResidualSigma":error,
+                        "actuallyVisibleEmitterIndices":used,"actualDepthMatchedSamples":visible,"actualComparedAngularSamples":n,"maximumRadianceResidualSigma":error,
                         "emittedRoughness":material.roughness,"emittedIor":material.ior}));
                 }else if !declared["uvTexture"].is_null(){
                     let settings=atlas_settings.as_ref().ok_or("E_AUTHORITY: independent actual calibrated texture readback policy")?;

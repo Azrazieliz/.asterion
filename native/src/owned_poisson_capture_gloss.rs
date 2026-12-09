@@ -1,5 +1,5 @@
 //! Learn an ordinary editable dielectric GGX roughness from independent
-//! directional-light RGB-D originals, using the existing fitted diffuse field
+//! independently calibrated RGB-D originals, using the existing fitted diffuse field
 //! and exact visible geometry. Never infer a speculative lobe from diffuse or
 //! display radiance alone.
 use super::{array,count,dot,positive,vector,Budget,Bvh,Capture,Interval,Point,Policy,Ray,Result,Sample,SceneFace,Value};
@@ -17,8 +17,9 @@ enum Emitter{
 pub(super) struct Incident{
     pub(super) direction:Point,pub(super) radiance:Point,pub(super) visibility_ray:Ray,pub(super) visibility_interval:Interval,
 }
+struct RegisteredEmitter<'a>{light:Emitter,identity:&'a str,calibration:&'a str}
 pub(super) struct Observation<'a>{
-    pub(super) calibration:&'a str,pub(super) illuminant:&'a str,emitter:Emitter,
+    pub(super) calibration:&'a str,pub(super) illuminant:&'a str,emitters:Vec<RegisteredEmitter<'a>>,
     pub(super) clipped:&'a [Value],pub(super) sigma:&'a [Value],
 }
 fn unit(v:Point)->Result<Point>{
@@ -27,15 +28,16 @@ fn unit(v:Point)->Result<Point>{
     Ok(v.map(|n|n/length))
 }
 impl<'a> Observation<'a>{
-    pub(super) fn read(record:&'a Value,original:&Value,receipt:&Value,p:&Policy,n:usize)->Result<Self>{
-        let positional=match record["schema"].as_str(){
-            Some("asterion.registered-directional-linear-gloss/1")=>false,
-            Some("asterion.registered-positional-linear-gloss/1")=>true,
-            _=>return Err("E_EVIDENCE: original registered directional or positional gloss calibration".into()),
+    pub(super) fn read(record:&'a Value,original:&Value,receipt:&Value,p:&Policy,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let (bank,positional)=match record["schema"].as_str(){
+            Some("asterion.registered-directional-linear-gloss/1")=>(false,false),
+            Some("asterion.registered-positional-linear-gloss/1")=>(false,true),
+            Some("asterion.registered-simultaneous-light-gloss/1")=>(true,true),
+            _=>return Err("E_EVIDENCE: original calibrated angular illumination".into()),
         };
         let convention=if positional{"absolute-radiant-intensity-per-steradian"}else{"absolute-directional-radiance-before-cosine"};
-        if record.as_object().is_none_or(|fields|fields.len()!=if positional{12}else{10})||
-            record["irradianceConvention"]!=convention||record["ambientAndUnmodeledLightAbsent"]!=true{
+        if record.as_object().is_none_or(|fields|fields.len()!=if bank{8}else if positional{12}else{10})||
+            (!bank&&record["irradianceConvention"]!=convention)||record["ambientAndUnmodeledLightAbsent"]!=true{
             return Err("E_EVIDENCE: original reflectance capture needs calibrated absolute illumination and controlled background".into());
         }
         let calibration=super::super::digest(&record["calibrationSha256"])?;
@@ -66,9 +68,10 @@ impl<'a> Observation<'a>{
             if (dot(source,source)-1.).abs()>1e-7{return Err("E_EVIDENCE: actual measured lamp axis unit norm".into());}
             unit(registration.map_or(source,|(rotation,_)|rotation.map(|axis|dot(axis,source))))
         };
+        let parse=|record:&Value,positional:bool|->Result<Emitter>{
         let power:Point=vector(if positional{&record["linearRadiantIntensity"]}else{&record["linearRadiance"]})?;
         if power.iter().any(|v|*v<=0.){return Err("E_EVIDENCE: all controlled lamp channels must be independently measured and positive".into());}
-        let emitter=if positional{
+        if positional{
             if record.get("rangeMetres").is_none()||record.get("spot").is_none(){
                 return Err("E_EVIDENCE: independently calibrated positional range and cone or explicit nulls".into());
             }
@@ -84,23 +87,67 @@ impl<'a> Observation<'a>{
                 let outer=spot["cosOuter"].as_f64().filter(|v|(0. ..inner).contains(v)).ok_or("E_RANGE: calibrated outer cone cosine")?;
                 Ok((axis,inner,outer))
             }).transpose()?;
-            Emitter::Positional{position,intensity:power,range,cone}
-        }else{Emitter::Directional{direction:direction(vector(&record["directionToLight"])?)?,radiance:power}};
+            Ok(Emitter::Positional{position,intensity:power,range,cone})
+        }else{Ok(Emitter::Directional{direction:direction(vector(&record["directionToLight"])?)?,radiance:power})}
+        };
+        let declared=if bank{
+            let declared=array(&record["emitters"])?;
+            if declared.len()<2{return Err("E_EVIDENCE: simultaneous original must carry multiple calibrated emitters".into());}
+            declared.as_slice()
+        }else{std::slice::from_ref(record)};
+        b.reserve(u64::try_from(declared.len())?.checked_mul(256).ok_or("E_LIMIT: retained original calibrated illumination bank")?)?;
+        let mut emitters=Vec::new();emitters.try_reserve_exact(declared.len())?;
+        let mut identities=BTreeSet::new();
+        for source in declared{
+            b.charge(320,c)?;
+            let (positional,identity,calibration)=if bank{
+                let positional=match source["kind"].as_str(){
+                    Some("directional")=>false,Some("point"|"spot")=>true,
+                    _=>return Err("E_EVIDENCE: actual bank emitter is directional, point or spot".into()),
+                };
+                let fields=if positional{8}else{6};
+                let convention=if positional{"absolute-radiant-intensity-per-steradian"}else{"absolute-directional-radiance-before-cosine"};
+                if source.as_object().is_none_or(|v|v.len()!=fields)||source["irradianceConvention"]!=convention||
+                    positional&&((source["kind"]=="spot")!=source["spot"].is_object()){
+                    return Err("E_EVIDENCE: exact independently metered emitter kind and unit convention".into());
+                }
+                let identity=source["emitterIdentity"].as_str().filter(|v|!v.is_empty()&&v.len()<=p.label_bytes)
+                    .ok_or("E_EVIDENCE: persistent exact bank emitter identity")?;
+                (positional,identity,super::super::digest(&source["calibrationSha256"])?)
+            }else{(positional,illuminant,calibration)};
+            if !identities.insert(identity){return Err("E_EVIDENCE: duplicate emitter cannot increase bank support".into());}
+            emitters.push(RegisteredEmitter{light:parse(source,positional)?,identity,calibration});
+        }
         let clipped=array(&record["unclipped"])?;let sigma=array(&record["radianceSigma"])?;
         if clipped.len()!=n||sigma.len()!=n{return Err("E_EVIDENCE: complete original angular capture uncertainty lattice".into());}
-        Ok(Self{calibration,illuminant,emitter,clipped,sigma})
+        Ok(Self{calibration,illuminant,emitters,clipped,sigma})
     }
-    pub(super) fn kind(&self)->&'static str{match self.emitter{
+    pub(super) fn kind(&self)->&'static str{
+        if self.emitters.len()>1{"simultaneous-calibrated-emitters"}else{self.emitters[0].light.kind()}
+    }
+    pub(super) fn emitter_count(&self)->usize{self.emitters.len()}
+    pub(super) fn incidence(&self,id:usize,position:Point)->Result<Option<Incident>>{
+        self.emitters.get(id).ok_or("E_INVARIANT: exact original emitter index")?.light.incident(position)
+    }
+    pub(super) fn signature(&self,id:usize,position:Point)->Result<(&'a str,Point)>{
+        let emitter=self.emitters.get(id).ok_or("E_INVARIANT: exact original emitter signature")?;
+        Ok((emitter.identity,emitter.light.direction_at(position)?))
+    }
+    pub(super) fn pins(&self)->Value{json!(self.emitters.iter().map(|e|json!({
+        "identity":e.identity,"calibrationSha256":e.calibration,"kind":e.light.kind()})).collect::<Vec<_>>())}
+}
+impl Emitter{
+    fn kind(self)->&'static str{match self{
         Emitter::Directional{..}=>"directional",Emitter::Positional{cone:None,..}=>"point",Emitter::Positional{cone:Some(_),..}=>"spot",
     }}
-    fn direction_at(&self,position:Point)->Result<Point>{
-        match self.emitter{
+    fn direction_at(self,position:Point)->Result<Point>{
+        match self{
             Emitter::Directional{direction,..}=>Ok(direction),
             Emitter::Positional{position:source,..}=>unit(std::array::from_fn(|i|source[i]-position[i])),
         }
     }
-    pub(super) fn incident(&self,position:Point)->Result<Option<Incident>>{
-        match self.emitter{
+    fn incident(self,position:Point)->Result<Option<Incident>>{
+        match self{
             Emitter::Directional{direction,radiance}=>Ok(Some(Incident{direction,radiance,
                 visibility_ray:Ray{origin:position,direction},visibility_interval:Interval::open(0.,f64::INFINITY)})),
             Emitter::Positional{position:source,intensity,range,cone}=>{
@@ -163,7 +210,13 @@ impl Settings {
 #[derive(Clone,Copy)]
 struct Spectral{diffuse:Range,estimated:Range,certified:Range}
 #[derive(Clone,Copy)]
-struct Row{ndl:f64,ndv:f64,ndh:f64,target:Range,certified_target:Range,grazing:Range,spectral:[Spectral;3]}
+struct Angular{emitter:usize,ndl:f64,ndv:f64,ndh:f64,grazing:Range,gain:[Range;3]}
+struct Row{lights:Vec<Angular>,spectral:[Spectral;3]}
+impl Row{
+    fn charge(&self,per_light:u64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(u64::try_from(self.lights.len())?.checked_mul(per_light).ok_or("E_LIMIT: simultaneous angular equation work")?,c)
+    }
+}
 
 fn fresnel_constant(ior:f64)->Range{
     let i=Range::exact(ior);
@@ -180,7 +233,7 @@ fn ior_bound(f0:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
 fn lower_limit(v:Range,minimum:f64)->Range{
     if v.defined{Range::interval(v.low.max(minimum),v.high.max(minimum))}else{v}
 }
-fn profile(r:Range,row:Row)->Range{
+fn profile(r:Range,row:Angular)->Range{
     let l=Range::exact(row.ndl);let v=Range::exact(row.ndv);
     let rough4=r.square().square();let ndh2=Range::exact(row.ndh).square();
     let distribution=rough4.div(lower_limit(Range::exact(std::f64::consts::PI)
@@ -207,59 +260,46 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
         if sample.indices.iter().any(|i|!observed[*i]){return Ok(None);}
         std::array::from_fn(|k|dot(sample.weights,sample.indices.map(|i|colors[i][k])))
     };
-    let Some(incident)=obs.incident(sample.hit.position)?else{return Ok(None);};
-    let direction=incident.direction;
     let [a,z,q]=faces[sample.hit.index].points;
     let sub=|p:Point,q:Point|std::array::from_fn(|i|p[i]-q[i]);
     let e=sub(z,a);let f=sub(q,a);
     let geometric=unit([e[1]*f[2]-e[2]*f[1],e[2]*f[0]-e[0]*f[2],e[0]*f[1]-e[1]*f[0]])?;
-    if dot(geometric,direction)<=0.{return Ok(None);}
-    if tree.closest(incident.visibility_ray,incident.visibility_interval,&[sample.hit.index],b,c)?.is_some(){
-        // Do not assume the measured source ray illuminated an occluded site.
-        return Ok(None);
-    }
     let n=unit(std::array::from_fn(|k|dot(sample.weights,sample.indices.map(|v|normals[v][k]))))?;
     let v=unit(sample.ray.direction.map(|v|-v))?;
-    let ndl=dot(n,direction).clamp(0.,1.);let ndv=dot(n,v).clamp(0.0001,1.);
-    if ndl<1e-4||dot(n,v)<=0.{return Ok(None);}
-    let h=unit(std::array::from_fn(|i|v[i]+direction[i]))?;
-    let ndh=dot(n,h).clamp(0.,1.);let vdh=dot(v,h).clamp(0.,1.);
-    let fresnel=0.04+0.96*(1.-vdh).powi(5);
-    let vertical=Range::exact(1.).sub(Range::exact(vdh));let grazing=vertical.square().square().mul(vertical);
-    let grazing=Range::interval(grazing.low.max(0.),grazing.high.min(1.));
+    let ndv=dot(n,v);if ndv<=0.{return Ok(None);}
+    let extent=u64::try_from(obs.emitter_count())?.checked_mul(std::mem::size_of::<Angular>() as u64)
+        .and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: retained simultaneous angular terms per observed pixel")?;
+    b.reserve(extent)?;let mut lights=Vec::new();lights.try_reserve_exact(obs.emitter_count())?;
+    for emitter in 0..obs.emitter_count(){
+        b.charge(256,c)?;
+        let Some(incident)=obs.incidence(emitter,sample.hit.position)?else{continue;};
+        let direction=incident.direction;
+        let ndl=dot(n,direction).clamp(0.,1.);
+        if ndl<=0.||dot(geometric,direction)<=0.||
+            tree.closest(incident.visibility_ray,incident.visibility_interval,&[sample.hit.index],b,c)?.is_some(){continue;}
+        let h=unit(std::array::from_fn(|i|v[i]+direction[i]))?;
+        let ndh=dot(n,h).clamp(0.,1.);let vdh=dot(v,h).clamp(0.,1.);
+        let norm=Range::exact(1.).sub(Range::exact(vdh));let grazing=norm.square().square().mul(norm);
+        let grazing=Range::interval(grazing.low.max(0.),grazing.high.min(1.));
+        let gain=incident.radiance.map(|radiance|Range::exact(radiance).mul(Range::exact(ndl)));
+        if gain.iter().any(|term|!term.defined){return Err("E_NUMERIC: undefined controlled per-emitter irradiance".into());}
+        lights.push(Angular{emitter,ndl,ndv:ndv.clamp(0.0001,1.),ndh,grazing,gain});
+    }
+    if lights.is_empty(){b.release(extent);return Ok(None);}
     let error:Point=vector(&obs.sigma[sample.pixel])?;
     if error.into_iter().any(|sigma|sigma<=0.){return Err("E_EVIDENCE: positive independently calibrated angular radiance uncertainty per channel".into());}
-    let (mut lower,mut upper)=(f64::NEG_INFINITY,f64::INFINITY);
-    let (mut certified_lower,mut certified_upper)=(f64::NEG_INFINITY,f64::INFINITY);
     let zero=Range::exact(0.);let mut spectral=[Spectral{diffuse:zero,estimated:zero,certified:zero};3];
     for k in 0..3{
-        let base=base_color[k];
-        let gain=Range::exact(ndl).mul(Range::exact(incident.radiance[k]));
-        // Match the native ordinary pinned metallic=0 BRDF parametrization.
-        // RGB is the previously fitted linear diffuse, never a specular fit.
-        let unit_diffuse=Range::exact(base).div(Range::exact(std::f64::consts::PI));
-        let diffuse=Range::exact(1.).sub(Range::exact(fresnel)).mul(unit_diffuse).mul(gain);
+        let diffuse=Range::exact(base_color[k]).div(Range::exact(std::f64::consts::PI));
         let uncertainty=Range::exact(settings.sigma).mul(Range::exact(error[k]));
         let nominal=Range::exact(sample.color[k]);
-        let normalized_low=nominal.sub(uncertainty).div(gain);let normalized_high=nominal.add(uncertainty).div(gain);
-        spectral[k]=Spectral{diffuse:unit_diffuse,estimated:Range::interval(normalized_low.low,normalized_high.high),
-            certified:Range::interval(normalized_low.high,normalized_high.low)};
+        let low=nominal.sub(uncertainty);let high=nominal.add(uncertainty);
+        spectral[k]=Spectral{diffuse,estimated:Range::interval(low.low,high.high),certified:Range::interval(low.high,high.low)};
         if !spectral[k].certified.defined||!spectral[k].estimated.defined{
-            return Err("E_NUMERIC: unresolved measured linear radiance after original lamp calibration".into());
+            return Err("E_NUMERIC: unresolved measured total angular radiance".into());
         }
-        let slope=gain.mul(Range::exact(fresnel));
-        let accept_lower=nominal.sub(uncertainty).sub(diffuse).div(slope);
-        let accept_upper=nominal.add(uncertainty).sub(diffuse).div(slope);
-        if !accept_lower.defined||!accept_upper.defined{return Err("E_NUMERIC: unresolved measured directional spectral envelope".into());}
-        lower=lower.max(accept_lower.low);upper=upper.min(accept_upper.high);
-        certified_lower=certified_lower.max(accept_lower.high);certified_upper=certified_upper.min(accept_upper.low);
     }
-    let target=Range::interval(lower.max(0.),upper);
-    let certified_target=Range::interval(certified_lower.max(0.),certified_upper);
-    if settings.ior.is_none()&&settings.colored.is_none()&&(!target.defined||!certified_target.defined){
-        return Err("E_UNACCEPTED: original angular data disagrees with one shared passive fixed-Fresnel dielectric lobe".into());
-    }
-    Ok(Some(Row{ndl,ndv,ndh,target,certified_target,grazing,spectral}))
+    Ok(Some(Row{lights,spectral}))
 }
 
 fn isolate(fit:&[Row],settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,[f64;2],usize)>>{
@@ -272,10 +312,11 @@ fn isolate(fit:&[Row],settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Op
         let (a,z)=stack[len];
         let r=Range::interval(a,z);
         let mut possible=true;let mut all=true;
-        for &row in fit{
-            b.charge(140,c)?;let guess=profile(r,row);
-            if !viable(guess,row.target){possible=false;break;}
-            all&=admits(guess,row.certified_target);
+        for row in fit{
+            row.charge(264,b,c)?;
+            let prediction=angular_prediction(row,r,Range::exact(0.04));
+            if !prediction.into_iter().zip(row.spectral).all(|(p,m)|viable(p,m.estimated)){possible=false;break;}
+            all&=prediction.into_iter().zip(row.spectral).all(|(p,m)|admits(p,m.certified));
         }
         if !possible{continue;}
         let middle=(a+z)*0.5;
@@ -283,9 +324,9 @@ fn isolate(fit:&[Row],settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Op
             low=low.min(a);high=high.max(z);
             if all{candidate=Some(middle);}else if candidate.is_none(){
                 let mut compatible=true;
-                for &row in fit{
-                    b.charge(140,c)?;
-                    if !admits(profile(Range::exact(middle),row),row.certified_target){compatible=false;break;}
+                for row in fit{
+                    row.charge(264,b,c)?;
+                    if !admits_material(row,middle,1.5){compatible=false;break;}
                 }
                 if compatible{candidate=Some(middle);}
             }
@@ -312,40 +353,48 @@ fn restrict(mut domain:Range,offset:Range,slope:Range,limit:f64)->Option<Range>{
     (domain.low<=domain.high).then_some(domain)
 }
 fn restrict_fresnel(scene:&[Row],roughness:Range,mut domain:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
-    for &row in scene{
-        b.charge(264,c)?;
-        let specular=profile(roughness,row);
-        if !specular.defined{continue;}
-        for band in row.spectral{
-            // C=A+F(S-A), F=T+(1-T)F0. C is monotone in A and S for
-            // passive F, so lower and upper affine strips of one F0 can be
-            // intersected without enumerating a two-dimensional candidate grid.
-            for high in [false,true]{
-                let (s,a)=if high{(specular.high,band.diffuse.high)}else{(specular.low,band.diffuse.low)};
-                let a=Range::exact(a);let contrast=Range::exact(s).sub(a);
-                let offset=a.add(row.grazing.mul(contrast));
-                let slope=Range::exact(1.).sub(row.grazing).mul(contrast);
-                let bound=if high{restrict(domain,offset.neg(),slope.neg(),-band.estimated.low)}
-                    else{restrict(domain,offset,slope,band.estimated.high)};
-                let Some(next)=bound else{return Ok(None);};domain=next;
+    for row in scene{
+        row.charge(384,b,c)?;
+        let zero=Range::exact(0.);
+        let mut offset=[zero;3];let mut slope=[zero;3];
+        for &light in &row.lights{
+            let specular=profile(roughness,light);
+            for k in 0..3{
+                let diffuse=row.spectral[k].diffuse;
+                let contrast=specular.sub(diffuse);
+                offset[k]=offset[k].add(light.gain[k].mul(diffuse.add(light.grazing.mul(contrast))));
+                slope[k]=slope[k].add(light.gain[k].mul(Range::exact(1.).sub(light.grazing).mul(contrast)));
             }
+        }
+        for k in 0..3{
+            let band=row.spectral[k];
+            let Some(lo)=restrict(domain,offset[k],slope[k],band.estimated.high)else{return Ok(None);};
+            let Some(hi)=restrict(lo,offset[k].neg(),slope[k].neg(),-band.estimated.low)else{return Ok(None);};
+            domain=hi;
         }
     }
     Ok(Some(domain))
 }
-fn angular_prediction(row:Row,roughness:f64,ior:f64)->[Range;3]{
-    let specular=profile(Range::exact(roughness),row);
-    let fresnel=row.grazing.add(Range::exact(1.).sub(row.grazing).mul(fresnel_constant(ior)));
-    row.spectral.map(|band|band.diffuse.add(fresnel.mul(specular.sub(band.diffuse))))
+fn angular_prediction(row:&Row,roughness:Range,normal_fresnel:Range)->[Range;3]{
+    let mut radiance=[Range::exact(0.);3];
+    for &light in &row.lights{
+        let reflection=profile(roughness,light);
+        let fresnel=light.grazing.add(Range::exact(1.).sub(light.grazing).mul(normal_fresnel));
+        for k in 0..3{
+            let diffuse=row.spectral[k].diffuse;
+            radiance[k]=radiance[k].add(light.gain[k].mul(diffuse.add(fresnel.mul(reflection.sub(diffuse)))));
+        }
+    }
+    radiance
 }
-fn admits_material(row:Row,roughness:f64,ior:f64)->bool{
-    angular_prediction(row,roughness,ior).into_iter().zip(row.spectral).all(|(got,band)|admits(got,band.certified))
+fn admits_material(row:&Row,roughness:f64,ior:f64)->bool{
+    angular_prediction(row,Range::exact(roughness),fresnel_constant(ior)).into_iter().zip(row.spectral).all(|(got,band)|admits(got,band.certified))
 }
 fn fit_score(rows:&[Row],roughness:f64,ior:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     let mut score=0.;
-    for &row in rows{
-        b.charge(264,c)?;
-        for (estimate,band) in angular_prediction(row,roughness,ior).into_iter().zip(row.spectral){
+    for row in rows{
+        row.charge(264,b,c)?;
+        for (estimate,band) in angular_prediction(row,Range::exact(roughness),fresnel_constant(ior)).into_iter().zip(row.spectral){
             if !admits(estimate,band.certified){return Ok(None);}
             let middle=0.5*(estimate.low+estimate.high);
             let target=0.5*(band.certified.low+band.certified.high);
@@ -422,12 +471,17 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
         for capture in captures.iter().filter(|sample|sample.gloss.is_some()){
             let obs=capture.gloss.as_ref().ok_or("E_INVARIANT: actual registered gloss view")?;
             b.reserve(1024)?;b.charge(48,c)?;
-            let (pool,directions)=if capture.heldout{(&mut independent,&mut independent_lamps)}else{(&mut fitted,&mut fit_lamps)};
-            pool.insert(obs.illuminant);directions.push(obs.direction_at(anchor)?);
+            let pool=if capture.heldout{&mut independent}else{&mut fitted};
+            if !pool.insert(obs.illuminant){return Err("E_EVIDENCE: repeated illumination exposure identity cannot add independent support".into());}
             let mut rows=Vec::new();
+            let mut active_emitters=BTreeSet::new();
             capture.observe(faces,owner,tree,p,b,c,|s,b|{
                 let Some(row)=field_sample(&s,obs,&normals,colors,&observed,atlas,faces,tree,&settings,b,c)? else{return Ok(());};
                 if total>=settings.samples{return Err("E_LIMIT: retained original directional samples".into());}
+                for term in &row.lights{
+                    b.charge(16,c)?;
+                    if active_emitters.insert(term.emitter){b.reserve(96)?;}
+                }
                 total+=1;b.reserve(576)?;rows.try_reserve(1)?;rows.push(row);
                 let support=if capture.heldout{&mut heldout_face_support}else{&mut fit_face_support};
                 if !support.contains(&s.hit.index){b.reserve(64)?;support.insert(s.hit.index);}
@@ -436,10 +490,19 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             if rows.len()<settings.min_per_view{
                 return Err("E_EVIDENCE: controlled original gloss view lacks enough unclipped depth, shading and source unoccluded support".into());
             }
+            let pin_work=u64::try_from(obs.emitter_count())?.checked_mul(u64::try_from(p.label_bytes)?.checked_add(512)
+                .ok_or("E_LIMIT: persisted emitter calibration pin")?).ok_or("E_LIMIT: persisted emitter bank pins")?;
+            b.reserve(pin_work)?;b.charge(pin_work,c)?;
+            let mut signatures=Vec::new();signatures.try_reserve_exact(active_emitters.len())?;
+            for &index in &active_emitters{b.charge(64,c)?;signatures.push(obs.signature(index,anchor)?);}
             let receipt=json!({"originalSha256":capture.digest,"calibrationSha256":obs.calibration,"illuminationIdentity":obs.illuminant,"illuminationKind":obs.kind(),
+                "registeredEmitters":obs.pins(),"actuallyVisibleEmitterIndices":active_emitters,
                 "matchedVisibleSamples":rows.len()});
-            if capture.heldout{heldout.push((receipt,rows));}else{
-                for row in &rows{b.charge(8,c)?;minimum=minimum.min(row.ndh);maximum=maximum.max(row.ndh);}
+            if capture.heldout{heldout.push((receipt,rows));independent_lamps.push(signatures);}else{
+                fit_lamps.extend(signatures);
+                for row in &rows{for term in &row.lights{
+                    b.charge(8,c)?;minimum=minimum.min(term.ndh);maximum=maximum.max(term.ndh);
+                }}
                 // Budget retaining the original bank and the contiguous fitting
                 // copy at the same time until this original buffer is dropped.
                 let scratch=u64::try_from(rows.len())?.checked_mul(320).ok_or("E_LIMIT: original angular sample append")?;
@@ -449,12 +512,18 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
         if fitted.len()<settings.min_views||independent.is_empty()||!fitted.is_disjoint(&independent)||maximum-minimum<settings.cosine_span{
             return Err("E_EVIDENCE: directional gloss needs independent new lamp conditions and varying original fit half angles".into());
         }
-        for held in &independent_lamps{for fit in &fit_lamps{
-            b.charge(16,c)?;
-            if dot(*held,*fit)>=settings.independent_light_cosine{
-                return Err("E_EVIDENCE: held-out lobe observation repeats a fitted lamp direction within signed calibration tolerance".into());
+        for cohort in &independent_lamps{
+            let mut novel=false;
+            for (identity,held) in cohort{
+                let mut independent=true;
+                for (prior,fit) in &fit_lamps{
+                    b.charge(32,c)?;
+                    if identity==prior||dot(*held,*fit)>=settings.independent_light_cosine{independent=false;break;}
+                }
+                novel|=independent;
             }
-        }}
+            if !novel{return Err("E_EVIDENCE: held-out original needs a genuinely new and visible lamp condition, not renamed or shadowed support".into());}
+        }
         let colored_fit=if let Some(p)=settings.colored{
             let got=colored::fit(&fit_rows,p,settings.boxes,settings.leaf,b,c)?
                 .ok_or("E_UNACCEPTED: independently metered fit lamps do not identify the four standard colored Fresnel coefficients")?;
@@ -473,19 +542,19 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             };
             (f64::from(candidate as f32),compatible,None,None,boxes)
         };
-        let observed_at=|row:Row|if let Some((policy,fit))=colored_fit{colored::confirms(row,policy,fit)}
+        let observed_at=|row:&Row|if let Some((policy,fit))=colored_fit{colored::confirms(row,policy,fit)}
         else if let Some(ior)=portable_ior{admits_material(row,portable,ior)}else{
-            admits(profile(Range::exact(portable),row),row.certified_target)
+            admits_material(row,portable,1.5)
         };
         let mut heldout_receipts=Vec::new();
         for row in &fit_rows{
-            b.charge(240,c)?;
-            if !observed_at(*row){return Err("E_UNACCEPTED: representable ordinary material is not supported by every original fit view".into());}
+            row.charge(320,b,c)?;
+            if !observed_at(row){return Err("E_UNACCEPTED: representable ordinary material is not supported by every original fit view".into());}
         }
         for (mut receipt,rows) in heldout{
             for row in &rows {
-                b.charge(240,c)?;
-                if !observed_at(*row){
+                row.charge(320,b,c)?;
+                if !observed_at(row){
                     return Err("E_UNACCEPTED: separate original directional radiance cannot confirm the fitted editable roughness".into());
                 }
             }
