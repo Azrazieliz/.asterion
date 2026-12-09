@@ -175,6 +175,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
     combined_rig_requested=Q("eq",G(request,"/verifyAttachedBodyRig",C(False)),C(True))
     sweep_requested=Q("eq",G(request,"/verifyAttachedBodyRigSweep",C(False)),C(True))
     equipment_requested=Q("eq",G(request,"/verifyAttachedBodyEquipment",C(False)),C(True))
+    equipment_sweep_requested=Q("eq",G(request,"/verifyAttachedBodyEquipmentSweep",C(False)),C(True))
     rig_observations=C(None)
     if combined_rig is not None:
         def rig_record(role):
@@ -189,7 +190,10 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 rig_record("sweep") if "sweep" in combined_rig else C(None),
                 "enrolled-original-time-resolved-combined-rig-observations"),C(None)),
             carriedEquipment=T(equipment_requested,Require(C("equipmentGeometry" in combined_rig),
-                R(local=rig_record("equipmentGeometry"),fit=rig_record("equipmentFit"),heldout=rig_record("equipmentHeldout"))
+                R(local=rig_record("equipmentGeometry"),fit=rig_record("equipmentFit"),heldout=rig_record("equipmentHeldout"),
+                    sweep=T(equipment_sweep_requested,Require(C("equipmentSweep" in combined_rig),
+                        rig_record("equipmentSweep") if "equipmentSweep" in combined_rig else C(None),
+                        "enrolled-original-time-resolved-carried-equipment-observations"),C(None)))
                     if "equipmentGeometry" in combined_rig else C(None),
                 "enrolled-independent-native-element-and-two-original-carriage-observations"),C(None)))
     body=C(None)
@@ -606,6 +610,10 @@ def install_surface_completion(assembly, character, authorized):
                 fitted["carriedEquipment"]={"elementIdentity":identity,"kind":equipment["kind"],
                     "maximumCoordinateErrorMetres":equipment_error,"maximumOrthogonalityError":matrix_error,
                     **{k:equipment[k] for k in equipment_limits}}
+                if equipment.get("sweep") is not None:
+                    if sweep is None:
+                        fail("invalid_character_carried_equipment","A timed equipment original also needs an independently enrolled body trajectory")
+                    equipment_roles["equipmentSweep"]="sweep"
             roles=("fit","heldout")+(("sweep",) if sweep is not None else ())+(
                 tuple(equipment_roles) if equipment is not None else ())
             for role in roles:

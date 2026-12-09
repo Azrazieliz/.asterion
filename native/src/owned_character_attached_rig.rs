@@ -397,7 +397,7 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         if seam_checks==0||!crate::owned_mechanics::verify_directed_shell_cell(&all,&all_faces,max_pairs,&mut remaining,b,c)?{
             return Ok(unresolved("unresolved-combined-posed-body-directed-shell"));
         }
-        let sweep=match segment{
+        let sweep=match &segment{
             None=>Value::Null,
             Some(_) if !supported=>unresolved("unresolved-enrolled-path-incompatible-with-retained-joint-matrices"),
             Some(segment)=>match timed_disagreement{
@@ -406,7 +406,9 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             },
         };
         let equipment_verification=if equipment{
-            let result=carried_equipment::verify(request,grant,rig,&poses,&geometry,&source_authority,&starts,&all,&all_faces,b,c)?;
+            let supported_sweep=segment_readback.filter(|_|sweep["continuousShellProof"]==true);
+            let result=carried_equipment::verify(request,grant,rig,&poses,&geometry,&source_authority,&starts,&all,&all_faces,
+                supported_sweep,b,c)?;
             b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             result
         }else{Value::Null};

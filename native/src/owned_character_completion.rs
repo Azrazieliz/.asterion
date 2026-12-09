@@ -308,6 +308,11 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         equipment_records.is_null())||!equipment&&!equipment_records.is_null(){
         return Err("E_SCOPE: separately enrolled carried equipment geometry and original measured pose pairs".into());
     }
+    let equipment_sweep=request["verifyAttachedBodyEquipmentSweep"]==true;
+    if equipment_sweep&&(!sweep||!equipment||attachment.is_none_or(|v|v["rigPoseReadback"]["equipmentSweep"].is_null())||
+        equipment_records["sweep"].is_null())||!equipment_sweep&&!equipment_records["sweep"].is_null(){
+        return Err("E_SCOPE: carried equipment sweep requires distinct enrolled timed equipment and body originals".into());
+    }
     let collar=request["useRegisteredAttachmentCollar"]==true;
     if collar&&(!attach||attachment.is_none_or(|v|v["registrationCollar"].is_null())||
         request["retainedBodyAttachment"]["registrationCollar"].is_null())||

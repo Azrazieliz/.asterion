@@ -2,7 +2,7 @@
 //! against an actual second paired Character pose. Never weld or ingest element
 //! vertices into intrinsic body authority.
 use super::{array,compare,count,independent,positive,scoped,shared_identity,identities,size,
-    tuple,Box3,Matrix,Point,Range};
+    tuple,Box3,Matrix,Point,Range,sweep::Sweep};
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
@@ -44,7 +44,7 @@ fn digest(domain:&str,v:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
 #[allow(clippy::too_many_arguments)]
 pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<Matrix>],
     rest_geometry:&str,rest_source:&str,body_start:&[Box3],body_end:&[Box3],body_faces:&[[usize;3]],
-    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    sweep:Option<&Sweep<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let readback=&grant["rigPoseReadback"];
         let attachment=&request["retainedBodyAttachment"];
@@ -194,6 +194,35 @@ pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<M
                 return Ok(pending("unresolved-carried-equipment-fit-or-heldout-surface-contact"));
             }
         }
+        let continuous=if request["verifyAttachedBodyEquipmentSweep"]!=true{Value::Null}
+            else if let Some(sweep)=sweep{
+                let timed=&equipment["sweep"];
+                scoped(timed,&readback["equipmentSweep"],grant,request,rest_geometry,rest_source,
+                    "K01-independent-carried-equipment-time-series/v1",b,c)?;
+                independent(timed,request,attachment,b,c)?;
+                if timed["schema"]!="asterion.character-observed-carried-element-motion/1"||timed["partition"]!="heldout"||
+                    timed["epistemic"]!="measured-registered-equipment-time-series"||timed["elementIdentity"]!=*element||
+                    timed["elementKind"]!=limits["kind"]||timed["originalElementGeometryDigest"]!=source_digest||
+                    timed["retainedMountDigest"]!=mount_digest{
+                    return Err("E_EVIDENCE: original time-resolved equipment metrology scoped to unchanged independent geometry and fitted joint mount".into());
+                }
+                b.with_live_scope(|b|{
+                    let own=identities(timed,b,c)?;
+                    for prior in [local,fit,heldout,fit_body,heldout_body,timed_body]{
+                        if b.with_live_scope(|b|{
+                            let ids=identities(prior,b,c)?;
+                            shared_identity(&own,&ids,b,c)
+                        })?{return Err("E_EVIDENCE: timed equipment heldout originals cannot reuse either body or prior element captures".into());}
+                    }
+                    Ok(())
+                })?;
+                let remaining_pairs=remaining; // shared grant includes both discrete equipped checks.
+                verify_equipment_sweep(sweep,timed,&points,&faces,source,&source_digest,body_n,remaining_pairs,maximum,b,c)?
+            }else{
+                pending("unresolved-carried-equipment-needs-verified-intrinsic-body-sweep")
+            };
+        b.reserve(crate::native_program::value_bytes(&continuous,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        let continuous_verified=continuous["continuousShellProof"]==true;
         Ok(json!({"schema":"asterion.character-independently-checked-carried-equipment/1",
             "state":"retained-joint-carriage-replayed-and-independently-observed",
             "independentlyPlacedEquipment":{"id":element,"frame":request["frame"],"localFrame":source["frame"],"units":"m",
@@ -202,16 +231,104 @@ pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<M
             "nativeElementGeometryDigest":source_digest,"originalComponentEvidenceRoot":local["evidenceRoot"],
             "fittedMountDigest":mount_digest,"nativeJointId":joint_id,"actualMeasuredCoordinateErrorUpperMetres":worst,
             "actualDirectedCombinedSurfacePairsChecked":max_pairs-remaining,"surfaceNonintersectionVerifiedAtBothPoses":true,
-            "continuousEquippedMotionVerified":false,"solidContainmentVerified":false,"intentionalContactVerified":false,
+            "continuousEquippedMotionVerified":continuous_verified,"continuousEquippedMotionVerification":continuous,
+            "solidContainmentVerified":false,"intentionalContactVerified":false,
             "fitEvidenceRoot":fit["evidenceRoot"],"heldoutEvidenceRoot":heldout["evidenceRoot"],
             "intrinsicBodyAuthorityUnchanged":true,"independentEquipmentAuthorityUnchanged":true,
             "heldoutUsedForFitting":false,"receiverTrainingRequired":false,"canonicalMutation":false}))
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn verify_equipment_sweep(sweep:&Sweep<'_>,timed:&Value,points:&[Vec<Box3>;2],faces:&[[usize;3]],source:&Value,
+    source_digest:&str,body_offset:usize,maximum_pairs:usize,maximum:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        if maximum_pairs==0{return Ok(pending("unresolved-carried-equipment-swept-pair-budget-exhausted"));}
+        sweep.validate_parallel_original(timed,b,c)?;
+        let local=array(&source["vertices"])?;
+        let n=local.len();
+        let a=&points[0];let z=&points[1];
+        let mut observed_count=0usize;let mut worst=0.;let mut endpoint_error=0.;
+        for (&left,&right) in a[body_offset..].iter().zip(&z[body_offset..]){
+            b.charge(768,c)?;
+            if !sweep.equivalent_endpoint(left,right,maximum,&mut endpoint_error){
+                return Ok(pending("unresolved-carried-equipment-does-not-follow-verified-rigid-body-law"));
+            }
+        }
+        for sample in array(&timed["observations"])?{
+            b.charge(128,c)?;
+            let mesh=&sample["observedElementPose"];
+            let observations=array(&mesh["vertices"])?;
+            if observations.len()!=n||mesh["triangles"]!=source["triangles"]{
+                return Err("E_BINDING: exact independently observed local equipment incidence at every timed measurement".into());
+            }
+            let t=sweep.parameter(sample)?;
+            for k in 0..n{
+                b.charge(850,c)?;
+                let position=sweep.pose(a[body_offset+k],z[body_offset+k],t);
+                if !compare(position,&observations[k],maximum,&mut worst)?{
+                    return Ok(pending("unresolved-carried-equipment-timed-original-disagrees"));
+                }
+                observed_count=observed_count.checked_add(1).ok_or("E_LIMIT: actual timed equipment vertex checks")?;
+            }
+        }
+        let bytes=crate::native_program::value_bytes(&source["vertices"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes.checked_add(1024).ok_or("E_LIMIT: timed native element descriptions")?)?;
+        let parts=[json!({"id":source["id"],"vertices":source["vertices"]})];
+        let mut proof=sweep.finish_from(a,z,faces,&parts,body_offset,maximum_pairs,worst,observed_count,endpoint_error,b,c)?;
+        if proof["continuousShellProof"]==true{
+            let _=proof.as_object_mut().ok_or("E_INTEGRITY: bounded native carried equipment sweep receipt")?.remove("sourceSideSeamChecks");
+            proof["schema"]=json!("asterion.character-verified-carried-element-sweep/1");
+            proof["state"]=json!("independently-observed-carried-element-on-verified-combined-body-path");
+            proof["topologyAndFrame"]=json!("independentlyPlacedEquipment");
+            proof["independentTimedEquipmentEvidenceRoot"]=timed["evidenceRoot"].clone();
+            proof["nativeElementGeometryDigest"]=json!(source_digest);
+            proof["independentlyObservedEquipmentVertexChecks"]=json!(observed_count);
+            proof["intermediateObservedSamples"]=json!(array(&timed["observations"])?.len());
+            proof["surfaceNonintersectionVerifiedAcrossAdmittedInterval"]=json!(true);
+            proof["intentionalContactVerified"]=json!(false);
+            proof["solidContainmentVerified"]=json!(false);
+        }
+        Ok(proof)
+    })
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn swept_equipment_cannot_pass_through_a_body_between_safe_pose_endpoints(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let start=Value::String("1".repeat(64));let end=Value::String("2".repeat(64));
+        let body=json!({"startPoseSha256":start,"endPoseSha256":end,"clockUnit":"microseconds",
+            "startMicroseconds":0,"endMicroseconds":100,"partition":"heldout","epistemic":"measured-registered-time-series",
+            "pathLaw":"retained-affine-joint-translation","schema":"asterion.character-observed-combined-body-rig-segment/1",
+            "observations":[{"timeMicroseconds":25,"maximumTimeErrorMicroseconds":0}]});
+        let policy=json!({"maximumObservationSamples":4,"maximumRequestedSamples":3,"maximumSubdivisionDepth":7,
+            "maximumCells":512,"maximumPairs":512,"maximumSampleGapMicroseconds":100});
+        let times=json!([75]);
+        let sweep=Sweep::read(&body,&times,&policy,&Value::Null,&json!({"registeredPoseSha256":start}),
+            &json!({"registeredPoseSha256":end}),&mut b,&c).unwrap();
+        let base=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];
+        let tri=[[0,1,2]];
+        let local=json!({"id":"satchel","vertices":base,"triangles":tri});
+        let a=base.map(|p|p.map(Range::exact));
+        let mesh=|z:f64|a.into_iter().chain(base.map(|[x,y,_]|[x,y,z].map(Range::exact))).collect::<Vec<_>>();
+        let mut timed=body.clone();
+        let original=|z:f64|json!({"triangles":tri,"vertices":base.map(|[x,y,_]|json!({
+            "state":"observed-registered-metric","position":[x,y,z],"maximumPositionErrorMetres":0.00001}))});
+        timed["observations"][0]["observedElementPose"]=original(1.25);
+        let surfaces=[[0,1,2],[3,4,5]];
+        let result=verify_equipment_sweep(&sweep,&timed,&[mesh(1.),mesh(2.)],&surfaces,&local,&"b".repeat(64),3,256,0.001,&mut b,&c).unwrap();
+        assert_eq!(result["state"],"independently-observed-carried-element-on-verified-combined-body-path");
+        assert_eq!(result["independentlyObservedEquipmentVertexChecks"],3);
+        assert!(result["samples"][0]["components"].as_array().is_some_and(|v|v.len()==1&&v[0]["id"]=="satchel"));
+        timed["observations"][0]["observedElementPose"]=original(0.5);
+        let result=verify_equipment_sweep(&sweep,&timed,&[mesh(1.),mesh(-1.)],&surfaces,&local,&"b".repeat(64),3,256,0.001,&mut b,&c).unwrap();
+        assert_eq!(result["state"],"unresolved-combined-rig-sweep-interior-shell");
+        assert!(result["samples"].is_null());
+    }
+
     #[test]
     fn separate_equipment_replays_the_child_joint_and_does_not_inherit_its_parent_rotation(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
@@ -277,7 +394,7 @@ mod tests{
             json!({"joints":[root(0.5),hand([0.,0.,q,q])]})],&skin,&mut b,&c).unwrap();
         let body_a=local_points.map(|[x,y,z]|[x,y,z+0.25].map(Range::exact));
         let body_z=local_points.map(|[x,y,z]|[x,y,z+0.5].map(Range::exact));
-        let read=|req:&Value,grant:&Value,b:&mut Budget|verify(req,grant,&rig,&poses,&rest_geo,&rest_source,&body_a,&body_z,&tri,b,&c);
+        let read=|req:&Value,grant:&Value,b:&mut Budget|verify(req,grant,&rig,&poses,&rest_geo,&rest_source,&body_a,&body_z,&tri,None,b,&c);
         let result=read(&req,&grant,&mut b).unwrap();
         assert_eq!(result["state"],"retained-joint-carriage-replayed-and-independently-observed");
         assert_eq!(result["continuousEquippedMotionVerified"],false);

@@ -61,7 +61,8 @@ impl PathLaw{
 }
 pub(super) struct Sweep<'a>{
     record:&'a Value,pub(super) samples:&'a [Value],requested:&'a [Value],
-    start:u64,end:u64,maximum_pairs:usize,maximum_cells:usize,maximum_depth:usize,law:PathLaw
+    start:u64,end:u64,maximum_pairs:usize,maximum_cells:usize,maximum_depth:usize,law:PathLaw,
+    maximum_gap:u64,maximum_observations:usize
 }
 
 fn clock(row:&Value)->Result<u64>{
@@ -91,17 +92,7 @@ impl<'a> Sweep<'a>{
             maximum_pairs>16_777_216||maximum_gap==0{
             return Err("E_LIMIT: actual timed observations, output samples and continuous shell cell domain".into());
         }
-        let mut previous_earliest=start;let mut previous_latest=start;
-        for row in samples{
-            b.charge(96,c)?;
-            let t=clock(&row["timeMicroseconds"])?;let r=clock(&row["maximumTimeErrorMicroseconds"])?;
-            let low=t.checked_sub(r).ok_or("E_TIME: captured observation precedes original segment clock")?;
-            if low<=previous_latest||t+r>=end||t+r-previous_earliest>maximum_gap{
-                return Err("E_EVIDENCE: strictly ordered independently timed interior probes cover the segment at enrolled spacing".into());
-            }
-            previous_earliest=low;previous_latest=t+r;
-        }
-        if end-previous_earliest>maximum_gap{return Err("E_EVIDENCE: uncovered final interval on captured rig segment clock".into());}
+        validate_probes(samples,start,end,maximum_gap,maximum_observations,b,c)?;
         let mut last=None;
         for t in requested{
             b.charge(32,c)?;
@@ -111,7 +102,17 @@ impl<'a> Sweep<'a>{
             }
             last=Some(t);
         }
-        Ok(Self{record,samples,requested,start,end,maximum_pairs,maximum_cells,maximum_depth,law:PathLaw::read(record,fit_record,b,c)?})
+        Ok(Self{record,samples,requested,start,end,maximum_pairs,maximum_cells,maximum_depth,
+            maximum_gap,maximum_observations,law:PathLaw::read(record,fit_record,b,c)?})
+    }
+    pub(super) fn validate_parallel_original(&self,record:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if record["clockUnit"]!="microseconds"||clock(&record["startMicroseconds"])?!=self.start||
+            clock(&record["endMicroseconds"])?!=self.end||record["startPoseSha256"]!=self.record["startPoseSha256"]||
+            record["endPoseSha256"]!=self.record["endPoseSha256"]||record["pathLaw"]!=self.record["pathLaw"]||
+            record["pathModelSha256"]!=self.record["pathModelSha256"]{
+            return Err("E_EVIDENCE: timed equipment observations must challenge the same exact body interval, clock and analytic fit law".into());
+        }
+        validate_probes(array(&record["observations"])?,self.start,self.end,self.maximum_gap,self.maximum_observations,b,c)
     }
     pub(super) fn parameter(&self,sample:&Value)->Result<Range>{
         let t=clock(&sample["timeMicroseconds"])?;let r=clock(&sample["maximumTimeErrorMicroseconds"])?;
@@ -145,16 +146,23 @@ impl<'a> Sweep<'a>{
     }
     pub(super) fn finish(&self,a:&[Box3],z:&[Box3],faces:&[[usize;3]],parts:&[Value],worst:f64,seam_checks:usize,endpoint_error:f64,
         b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        self.finish_from(a,z,faces,parts,0,self.maximum_pairs,worst,seam_checks,endpoint_error,b,c)
+    }
+    // Verify the complete combined shell but emit only the selected tail
+    // parts, so a carried-element query does not duplicate the body samples.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_from(&self,a:&[Box3],z:&[Box3],faces:&[[usize;3]],parts:&[Value],output_offset:usize,maximum_pairs:usize,
+        worst:f64,seam_checks:usize,endpoint_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if a.is_empty()||a.len()!=z.len()||seam_checks==0{return Ok(unresolved("unresolved-empty-measured-sweep-domain"));}
         let anchor:Point=std::array::from_fn(|k|center(z[0][k])-center(a[0][k]));
         let mut frontier=vec![(0f64,1f64,0usize)];let mut cells=0usize;let mut accepted=0usize;
         b.reserve(u64::try_from(self.maximum_depth+1)?.checked_mul(64).ok_or("E_LIMIT: directed sweep subdivision frontier")?)?;
-        let mut pairs=self.maximum_pairs;
+        let maximum_pairs=maximum_pairs.min(self.maximum_pairs);let mut pairs=maximum_pairs;
         if self.is_rigid(){
             // The directed start shell is enough for the mathematical path:
             // a single proper rigid transform preserves its continuous
             // nondegeneracy, intersections and topology at all real times.
-            if !crate::owned_mechanics::verify_directed_shell_cell(a,faces,self.maximum_pairs,&mut pairs,b,c)?{
+            if !crate::owned_mechanics::verify_directed_shell_cell(a,faces,maximum_pairs,&mut pairs,b,c)?{
                 return Ok(unresolved("unresolved-combined-rig-rigid-start-shell"));
             }
             cells=1;accepted=1;frontier.clear();
@@ -178,7 +186,7 @@ impl<'a> Sweep<'a>{
                         Range::interval(first.low.min(last.low),first.high.max(last.high))
                     }));
                 }
-                crate::owned_mechanics::verify_directed_shell_cell(&points,faces,self.maximum_pairs,&mut pairs,b,c)
+                crate::owned_mechanics::verify_directed_shell_cell(&points,faces,maximum_pairs,&mut pairs,b,c)
             })?;
             if good{accepted+=1;continue;}
             if depth==self.maximum_depth{return Ok(unresolved("unresolved-combined-rig-sweep-interior-shell"));}
@@ -188,7 +196,7 @@ impl<'a> Sweep<'a>{
         let mut outputs=Vec::new();outputs.try_reserve_exact(self.requested.len())?;
         for t in self.requested{
             let time=clock(t)?;let alpha=self.normalized(time,time);
-            let mut offset=0usize;let mut submeshes=Vec::new();
+            let mut offset=output_offset;let mut submeshes=Vec::new();
             for part in parts{
                 let vertex_count=array(&part["vertices"])?.len();
                 let end=offset.checked_add(vertex_count).filter(|v|*v<=a.len()).ok_or("E_INTEGRITY: actual timed pose part span")?;
@@ -214,7 +222,7 @@ impl<'a> Sweep<'a>{
         Ok(json!({"schema":"asterion.character-verified-combined-body-sweep/1","state":state,
             "startMicroseconds":self.start,"endMicroseconds":self.end,"intermediateObservedSamples":self.samples.len(),
             "observationsEvidenceRoot":self.record["evidenceRoot"],"sourceSideSeamChecks":seam_checks,"actualIntervalShellCells":cells,
-            "acceptedIntervalShellCells":accepted,"actualDirectedShellPairsChecked":self.maximum_pairs-pairs,
+            "acceptedIntervalShellCells":accepted,"actualDirectedShellPairsChecked":maximum_pairs-pairs,
             "maximumObservedCoordinateErrorMetres":worst,"samples":outputs,
             "poseLaw":self.law.name(),"actualEnrolledRigEndpointAgreementUpperMetres":endpoint_error,
             "shellProofMethod":if self.is_rigid(){"directed-start-shell-and-analytic-proper-isometry"}else{"bounded-co-moving-interval-subdivision"},
@@ -222,6 +230,22 @@ impl<'a> Sweep<'a>{
             "continuousShellProof":true,"independentAccuracyOnlyAtCapturedTimes":true,
             "arbitraryFuturePosesVerified":false,"canonicalMutation":false}))
     }
+}
+fn validate_probes(samples:&[Value],start:u64,end:u64,maximum_gap:u64,maximum_observations:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if samples.is_empty()||samples.len()>maximum_observations{return Err("E_LIMIT: bounded independent observed trajectory probes".into());}
+    let mut previous_earliest=start;let mut previous_latest=start;
+    for row in samples{
+        b.charge(96,c)?;
+        let t=clock(&row["timeMicroseconds"])?;let r=clock(&row["maximumTimeErrorMicroseconds"])?;
+        let low=t.checked_sub(r).ok_or("E_TIME: captured observation precedes original segment clock")?;
+        if low<=previous_latest||t+r>=end||t+r-previous_earliest>maximum_gap{
+            return Err("E_EVIDENCE: strictly ordered independently timed interior probes cover the segment at enrolled spacing".into());
+        }
+        previous_earliest=low;previous_latest=t+r;
+    }
+    if end-previous_earliest>maximum_gap{return Err("E_EVIDENCE: uncovered final interval on captured rig segment clock".into());}
+    Ok(())
 }
 fn at(left:Box3,right:Box3,alpha:Range)->Box3{
     std::array::from_fn(|k|left[k].add(right[k].sub(left[k]).mul(alpha)))
@@ -259,7 +283,7 @@ mod tests{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
         let record=json!({"evidenceRoot":"source"});
         let sweep=Sweep{record:&record,samples:&[],requested:&[],start:0,end:10,
-            maximum_pairs:128,maximum_cells:128,maximum_depth:6,law:PathLaw::AffineTranslation};
+            maximum_pairs:128,maximum_cells:128,maximum_depth:6,law:PathLaw::AffineTranslation,maximum_gap:10,maximum_observations:4};
         let exact=|p:Point|p.map(Range::exact);
         let a=[exact([0.,0.,0.]),exact([1.,0.,0.]),exact([0.,1.,0.])];
         let z=[exact([0.,0.,0.]),exact([-1.,0.,0.]),exact([0.,1.,0.])];
