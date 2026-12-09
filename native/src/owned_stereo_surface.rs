@@ -21,7 +21,7 @@ fn finite_row<const N:usize>(v:&Value)->Result<[f64;N]>{
 }
 
 #[derive(Clone,Copy)]
-struct Camera{left:[V3;3],right:V3,inverse:[V3;3],origin:V3}
+struct Camera{left:[V3;3],right:V3,inverse:[V3;3],origin:V3,flip_chart_v:bool}
 impl Camera{
     fn new(v:&Value)->Result<Self>{
         let row=v.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: actual calibrated perspective projection rows")?;
@@ -34,7 +34,7 @@ impl Camera{
         let inverse=std::array::from_fn(|i|[a[i]/determinant,b[i]/determinant,c[i]/determinant]);
         let right=rows.map(|r|r[3]);let origin=inverse.map(|r|-dot(r,right));
         if origin.iter().any(|n|!n.is_finite()){return Err("E_NUMERIC: original camera origin".into());}
-        Ok(Self{left,right,inverse,origin})
+        Ok(Self{left,right,inverse,origin,flip_chart_v:determinant>0.})
     }
     fn ray(self,x:f64,y:f64)->V3{self.inverse.map(|row|dot(row,[x,y,1.]))}
     fn unproject(self,x:f64,y:f64,depth:f64)->V3{add(self.origin,scale(self.ray(x,y),depth))}
@@ -235,8 +235,9 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 if (xy[0]-x as f64).hypot(xy[1]-y as f64)>p.reciprocal_pixels||length(sub(back,point))>p.reciprocal_metres{
                     return Ok(None);
                 }
+                let v=(y as f64+.5)/h as f64;
                 Ok(Some(Sample{position:point,metric_depth:forward.depth,
-                    uv:[(x as f64+.5)/w as f64,(y as f64+.5)/h as f64],correlation:forward.correlation.min(reverse.correlation),
+                    uv:[(x as f64+.5)/w as f64,if ca.flip_chart_v{1.-v}else{v}],correlation:forward.correlation.min(reverse.correlation),
                     left_pixel:[x,y],right_pixel:other}))
             })()?;
             matches.push(found);
@@ -301,7 +302,8 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         let mut component=json!({"id":scope["component"],"material":0,"vertices":vertices,"normals":vertex_normals,
             "triangles":faces,"uv":uv,"weights":[],"joint_indices":[],"reconstructionEvidence":{"stereoCorrespondences":correspondences,
                 "sourceAuthority":"calibrated-photometric-triangulation; not authored original depth",
-                "hiddenGeometryConstructed":false,"canonicalFact":false}});
+                "hiddenGeometryConstructed":false,"canonicalFact":false,
+                "geometryFacingReferenceCamera":true,"uvVReversedRelativeToOriginalRaster":ca.flip_chart_v}});
         if appearance{component["colors"]=json!(colors);}
         Ok(json!({"components":[component],
             "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"independentDepthObservation":check,

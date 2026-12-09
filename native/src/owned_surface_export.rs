@@ -324,7 +324,7 @@ fn skin(decoded:&Value,count_:usize,joints:usize,p:&Policy,b:&mut Budget,c:&Atom
     }
     Ok((rows.iter().map(|row|row.keys().copied().collect()).collect(),rows.iter().map(|row|row.values().copied().collect()).collect()))
 }
-fn collapsed(decoded:&Value,expected:&Value,indices:&[Value],skin_indices:Vec<Vec<usize>>,skin_weights:Vec<Vec<f64>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn collapsed(decoded:&Value,expected:&Value,indices:&[Value],skin_indices:Vec<Vec<usize>>,skin_weights:Vec<Vec<f64>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let positions=array(&decoded["vertices"])?;let uv=array(&decoded["uv"])?;let topology_ids=array(&expected["topologyVertices"])?;
     if topology_ids.len()!=positions.len()||uv.len()!=positions.len(){return Err("E_EXPORT: actual retained seam correspondence extent".into());}
     let mut ids=BTreeMap::new();let mut vertices=Vec::<Value>::new();let mut coordinates=Vec::<Value>::new();let mut joints=Vec::new();let mut weights=Vec::new();let mut remap=Vec::new();

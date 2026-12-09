@@ -9,6 +9,8 @@ use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::atomic::AtomicBool};
 #[path="owned_surface_export.rs"]mod export;
 #[path="owned_surface_radial_interface.rs"]mod radial_interface;
 #[path="owned_surface_solid_nesting.rs"]mod solid_nesting;
+#[path="owned_surface_retained.rs"]mod retained;
+pub(crate) use retained::prepare_retained;
 
 pub(crate) fn verify_radial_interfaces(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     radial_interface::native(asset,requirements,policy,b,c)
@@ -125,6 +127,9 @@ fn declared_topology(mesh:&Mesh,t:&Topology)->Result<()>{
 }
 fn topology_value(t:&Topology)->Value{json!({"connectedComponents":t.components,"boundaryLoops":t.boundaries,"genusSum":t.genus,"edges":t.edges.len(),"orientedTwoManifold":true,"vertexLinksChecked":true})}
 fn admit(component:&Value,requirements:&Value,joints:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Mesh>{
+    admit_internal(component,requirements,joints,p,false,b,c)
+}
+fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,derive_topology:bool,b:&mut Budget,c:&AtomicBool)->Result<Mesh>{
     let positions=array(&component["vertices"])?;let faces=array(&component["triangles"])?;let uv=array(&component["uv"])?;
     let weights=array(&component["weights"])?;let indices=array(&component["joint_indices"])?;let labels=array(&requirements["faceLabels"])?;
     if positions.len()>p.vertices||faces.len()>p.faces||positions.len()<3||uv.len()!=positions.len()||labels.len()!=faces.len()
@@ -143,9 +148,14 @@ fn admit(component:&Value,requirements:&Value,joints:usize,p:&Policy,b:&mut Budg
         triangles.push(Face{vertices:[count(&f[0])?,count(&f[1])?,count(&f[2])?],label:labels[i].as_str().filter(|v|!v.is_empty()&&v.len()<=p.label_bytes).ok_or("E_TYPE: actual bounded native face role")?.into(),sources:vec![i]});}
     let mode=requirements["uvMode"].as_str().ok_or("E_TYPE: explicit UV recovery or preservation request")?;if !matches!(mode,"recover"|"preserve"){return Err("E_TYPE: actual UV operation".into());}
     let mut mesh=Mesh{vertices,faces:triangles,fixed:BTreeSet::new(),features:BTreeMap::new(),target:positive(&requirements["targetEdgeLength"])?,
-        expected_components:count(&requirements["connectedComponents"])?,expected_boundaries:requirements.get("boundaryLoops").filter(|v|!v.is_null()).map(count).transpose()?,
+        expected_components:if derive_topology{0}else{count(&requirements["connectedComponents"])?},
+        expected_boundaries:requirements.get("boundaryLoops").filter(|v|!v.is_null()).map(count).transpose()?,
         expected_genus:requirements.get("genusSum").filter(|v|!v.is_null()).map(count).transpose()?,recover_uv:mode=="recover",history:vec![],deviation:0.};
-    let actual=topology(&mesh,p,b,c)?;declared_topology(&mesh,&actual)?;
+    let actual=topology(&mesh,p,b,c)?;
+    if derive_topology{
+        mesh.expected_components=actual.components;mesh.expected_boundaries=Some(actual.boundaries.len());mesh.expected_genus=Some(actual.genus);
+    }
+    declared_topology(&mesh,&actual)?;
     for vertex in array(&requirements["protectedVertices"])?{let i=count(vertex)?;if i>=mesh.vertices.len(){return Err("E_SCOPE: protected vertex outside actual component".into());}mesh.fixed.insert(i);}
     let source_edges=array(&requirements["featureEdges"])?;if source_edges.len()>p.constraint_edges{return Err("E_LIMIT: actual labeled feature edges".into());}
     for feature in source_edges{b.charge(2,c)?;let ids=array(&feature["vertices"])?;if ids.len()!=2{return Err("E_TYPE: native feature edge endpoints".into());}let e=edge(count(&ids[0])?,count(&ids[1])?);
