@@ -565,7 +565,8 @@ fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&V
     Ok((backing_color(observed,point,opacity,interpolate,b)?,interpolate))
 }
 
-struct RayCell<'a>{region:&'a str,layer:usize,points:[[f64;2];3],original:[[f64;2];3],flow:[f64;2],opacity:f64,pigment:usize}
+struct RayCell<'a>{region:&'a str,layer:usize,points:[[f64;2];3],original:[[f64;2];3],flow:[f64;2],
+    opacity:f64,pigment:usize,laws:Option<&'a [Value]>}
 fn point(value:&Value)->Result<[f64;2]>{
     let v=value.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: independent planar ray coordinate")?;
     Ok([finite(&v[0])?,finite(&v[1])?])
@@ -578,11 +579,16 @@ fn ray_cells<'a>(rows:&'a [Value],b:&mut Budget<'_>)->Result<Vec<RayCell<'a>>>{
     let mut result=Vec::new();result.try_reserve_exact(rows.len())?;
     for row in rows{
         b.charge(96,0)?;
-        if row.as_object().is_none_or(|v|v.len()!=7){return Err("E_BINDING: complete actual solved planar ray cell".into());}
+        let laws=row.get("pigmentLaws").map(|v|v.as_array().map(Vec::as_slice).ok_or("E_BINDING: actual held-out pigment laws")).transpose()?;
+        if row.as_object().is_none_or(|v|v.len()!=7+usize::from(laws.is_some())){
+            return Err("E_BINDING: complete actual solved planar ray cell".into());
+        }
         let opacity=finite(&row["surfaceOpacity"])?;
         if !(0. ..=1.).contains(&opacity){return Err("E_BINDING: bounded actual ray opacity".into());}
+        let pigment=count(&row["pigmentCount"])?;
+        if laws.is_some_and(|laws|laws.len()!=pigment){return Err("E_BINDING: actual held-out source pigment count".into());}
         result.push(RayCell{region:label(&row["region"])?,layer:count(&row["layer"])?,points:triangle(&row["points"])?,
-            original:triangle(&row["original"])?,flow:point(&row["flow"])?,opacity,pigment:count(&row["pigmentCount"])?});
+            original:triangle(&row["original"])?,flow:point(&row["flow"])?,opacity,pigment,laws});
     }
     Ok(result)
 }
@@ -645,7 +651,7 @@ fn complete_ray<'r,'a>(cells:&'r [RayCell<'a>],pixel:[f64;2],count_limit:usize,b
     for cell in cells{
         if !cell.hit(pixel,b)?{continue;}
         if let Some(first)=hits.get(&cell.layer){
-            if first.region!=cell.region||first.opacity!=cell.opacity||first.pigment!=cell.pigment{
+            if first.region!=cell.region||first.opacity!=cell.opacity||first.pigment!=cell.pigment||first.laws!=cell.laws{
                 return Err("E_BINDING: ambiguous independently reobserved actual artwork ray layer".into());
             }
             let trivial=first.flow==cell.flow&&((first.points==first.original&&cell.points==cell.original)
@@ -667,6 +673,162 @@ fn complete_ray<'r,'a>(cells:&'r [RayCell<'a>],pixel:[f64;2],count_limit:usize,b
         }
     }
     Ok(hits)
+}
+/// Only actual, separately custody-pinned original plate pixels are
+/// present here. The captured fit/inference atlas and producer raster
+/// receipts cannot supply missing samples to this independent observer.
+struct OriginalCrop<'a>{region:&'a str,layer:usize,full:[usize;4],crop:Option<([usize;4],&'a [u8])>}
+#[derive(Default)]
+struct OriginalCropRoster<'a>{rays:BTreeMap<&'a str,Vec<OriginalCrop<'a>>>,roots:BTreeSet<&'a str>,media:BTreeSet<&'a str>}
+fn scope_rect(value:&Value)->Result<[usize;4]>{
+    let values=value.as_array().filter(|v|v.len()==4).ok_or("E_SCOPE: exact signed original crop extent")?;
+    Ok([count(&values[0])?,count(&values[1])?,count(&values[2])?,count(&values[3])?])
+}
+fn original_pin<'a>(pin:&'a Value)->Result<(&'a str,&'a str)>{
+    if pin.as_object().is_none_or(|v|v.len()!=3)||label(&pin["revision"])?=="self"||label(&pin["evidenceRoot"])?=="self"{
+        return Err("E_BINDING: original held-out layer specimen needs distinct exact evidence custody".into());
+    }
+    Ok((label(&pin["evidenceRoot"])?,digest(&pin["mediaSha256"])?))
+}
+impl<'a> OriginalCropRoster<'a>{
+    fn admit(value:Option<&'a Value>,source:&str,width:usize,height:usize,cap:StackLimits,b:&mut Budget<'_>)->Result<Self>{
+        let mut result=Self::default();
+        let Some(value)=value else{return Ok(result);};
+        let scopes=value.as_array().filter(|v|!v.is_empty()&&v.len()<=64)
+            .ok_or("E_SCOPE: bounded admitted held-out original layer roster")?;
+        let mut active=false;
+        for scope in scopes{
+            b.charge(96,0)?;
+            if digest(&scope["artworkSha256"])?!=source{continue;}
+            if active||scope["schema"]!="asterion.native-heldout-original-layer-crops/1"{
+                return Err("E_BINDING: unique original layer crop authority for the committed original".into());
+            }
+            active=true;
+            let (root,media)=original_pin(&scope["sourceAuthority"])?;
+            if media==source{return Err("E_BINDING: original crop calibration aliases its composite".into());}
+            result.roots.insert(root);result.media.insert(media);
+            let rays=scope["rays"].as_array().filter(|v|!v.is_empty()&&v.len()<=4096)
+                .ok_or("E_SCOPE: actual separate original-layer ray crop population")?;
+            for ray in rays{
+                let id=label(&ray["id"])?;
+                let rows=ray["planes"].as_array().filter(|v|v.len()>=2&&v.len()<=cap.layers+1)
+                    .ok_or("E_SCOPE: complete held-out raw original ray layer population")?;
+                let mut planes=Vec::new();planes.try_reserve_exact(rows.len())?;
+                let mut last=None;let mut unique=BTreeSet::new();
+                for row in rows{
+                    b.charge(128,0)?;
+                    let (root,pin)=original_pin(&row["sourceEvidence"])?;
+                    if digest(&row["sourceSha256"])?!=pin||pin==source||pin==media||!unique.insert(pin){
+                        return Err("E_BINDING: actual original crop source-plane custody or independence".into());
+                    }
+                    result.roots.insert(root);result.media.insert(pin);
+                    let region=label(&row["region"])?;let layer=count(&row["layer"])?;
+                    let full=scope_rect(&row["sourceRect"])?;
+                    let [x,y,w,h]=full;
+                    if last.is_some_and(|prior|prior>=layer)||w==0||h==0||x.checked_add(w).is_none_or(|v|v>width)
+                        ||y.checked_add(h).is_none_or(|v|v>height){
+                        return Err("E_SCOPE: ordered exact full original layer support bounds".into());
+                    }
+                    last=Some(layer);
+                    let crop=if row["borrowVerifiedDisjointComposite"]==true{
+                        if !row["rgbaHex"].is_null()||!row["availableRect"].is_null(){return Err("E_BINDING: borrowed original layer must not substitute a crop".into());}
+                        None
+                    }else{
+                        let available=scope_rect(&row["availableRect"])?;
+                        let [cx,cy,cw,ch]=available;
+                        let raw=row["rgbaHex"].as_str().ok_or("E_BINDING: held-out byte-exact original plane crop")?.as_bytes();
+                        if product(&[cw,ch,8])?!=raw.len()||cw>0&&ch>0&&(cx<x||cy<y||cx.checked_add(cw).is_none_or(|v|v>x+w)
+                            ||cy.checked_add(ch).is_none_or(|v|v>y+h)){
+                            return Err("E_BINDING: actual sampled bytes and signed original footprint agree".into());
+                        }
+                        Some((available,raw))
+                    };
+                    planes.push(OriginalCrop{region,layer,full,crop});
+                }
+                if result.rays.insert(id,planes).is_some(){return Err("E_BINDING: duplicate independently observed source ray".into());}
+            }
+        }
+        Ok(result)
+    }
+}
+fn crop_nibble(value:u8)->Result<u8>{
+    match value{
+        b'0'..=b'9'=>Ok(value-b'0'),b'a'..=b'f'=>Ok(value-b'a'+10),
+        _=>Err("E_BINDING: exact source-layer crop byte".into()),
+    }
+}
+const ZERO:Range=Range{low:0.,high:0.,defined:true};
+const ONE:Range=Range{low:1.,high:1.,defined:true};
+fn unit_range(value:Range)->Range{if value.defined{Range::interval(value.low.max(0.),value.high.min(1.))}else{value}}
+fn signed_range(value:Range)->Range{if value.defined{Range::interval(value.low.max(-1.),value.high.min(1.))}else{value}}
+fn unit_complement(value:Range)->Range{
+    if value.low==value.high&&matches!(value.low,0.|1.){Range::exact(1.-value.low)}else{unit_range(ONE.sub(value))}
+}
+fn sample_fraction(value:Range,base:isize)->Range{
+    let low=value.low.max(base as f64);let high=value.high.min((base+1)as f64);
+    if low==high&&(low==base as f64||low==(base+1)as f64){Range::exact(low-base as f64)}
+    else{unit_range(Range::interval(low,high).sub(Range::exact(base as f64)))}
+}
+impl OriginalCrop<'_>{
+    fn tap(&self,p:[isize;2],original:&OriginalBacking<'_,'_>,b:&mut Budget<'_>)->Result<[Range;4]>{
+        b.charge(64,0)?;
+        let [x0,y0,w,h]=self.full;
+        let [Ok(x),Ok(y)]=p.map(usize::try_from)else{return Ok([ZERO;4]);};
+        if x<x0||y<y0||x>=x0+w||y>=y0+h{return Ok([ZERO;4]);}
+        let rgba=if let Some(([cx,cy,cw,ch],bytes))=self.crop{
+            if x<cx||y<cy||x>=cx+cw||y>=cy+ch{return Err("E_EVIDENCE: independently observed material crop does not cover the actual inverse tap".into());}
+            let start=((y-cy)*cw+x-cx)*8;
+            let mut raw=[0_u8;4];
+            for (k,v) in raw.iter_mut().enumerate(){*v=(crop_nibble(bytes[start+2*k])?<<4)|crop_nibble(bytes[start+2*k+1])?;}
+            let unit=|v:u8|match v{0=>ZERO,255=>ONE,_=>unit_range(Range::exact(f64::from(v)).div(Range::exact(255.)))};
+            std::array::from_fn(|i|if i==3{unit(raw[i])}else{signed_range(unit(raw[i]).mul(Range::exact(2.)).sub(ONE))})
+        }else{
+            // The independently acquired source layer is a complete
+            // verified disjoint cutout, so its retained composite's exact
+            // source pixel can be borrowed only under unique ray ownership.
+            let ray=complete_ray(original.cells,[x as f64,y as f64],original.cells.len(),b)?;
+            if ray.is_empty()||ray.len()==1&&!ray.get(&self.layer).is_some_and(|r|r.region==self.region){
+                return Ok([ZERO;4]);
+            }
+            let hit=ray.get(&self.layer).ok_or("E_BINDING: actual disjoint original crop ownership")?;
+            if ray.len()!=1||hit.region!=self.region||hit.opacity!=1.||hit.pigment!=0{
+                return Err("E_BINDING: flattened original tap is not an isolated measured layer".into());
+            }
+            let plane=product(&[original.width,original.height])?;
+            let at=y*original.width+x;
+            let value=|k|signed_unit(&original.values[k*plane+at]).map(Range::exact);
+            [value(0)?,value(1)?,value(2)?,alpha_unit(value(3)?)]
+        };
+        Ok([rgba[0].mul(rgba[3]),rgba[1].mul(rgba[3]),rgba[2].mul(rgba[3]),rgba[3]])
+    }
+    fn sample(&self,point:[Range;2],original:&OriginalBacking<'_,'_>,b:&mut Budget<'_>)->Result<[Range;4]>{
+        let [x,y]=point;
+        if !x.defined||!y.defined||x.low< -2.||y.low< -2.||x.high>original.width as f64+1.||y.high>original.height as f64+1.{
+            return Err("E_SCOPE: directed independently loaded original material address".into());
+        }
+        let [x0,y0]=[x.low.floor()as isize,y.low.floor()as isize];
+        let [x1,y1]=[x.high.floor()as isize,y.high.floor()as isize];
+        if x1-x0>2||y1-y0>2{return Err("E_SCOPE: conditioned independently held-out filter uncertainty".into());}
+        let mut output:Option<[Range;4]>=None;
+        for py in y0..=y1{for px in x0..=x1{
+            let u=sample_fraction(x,px);let v=sample_fraction(y,py);
+            let uw=[unit_complement(u),u];let vw=[unit_complement(v),v];
+            let mut sum=[ZERO;4];let mut opaque=true;
+            for dy in 0..2{for dx in 0..2{
+                let weight=uw[dx].mul(vw[dy]);
+                if weight.high<=0.{continue;}
+                let tap=self.tap([px+dx as isize,py+dy as isize],original,b)?;
+                opaque&=tap[3].low==1.&&tap[3].high==1.;
+                for k in 0..4{sum[k]=sum[k].add(weight.mul(tap[k]));}
+            }}
+            sum[3]=if opaque{ONE}else{unit_range(sum[3])};
+            if sum.iter().any(|v|!v.defined){return Err("E_NUMERIC: original plate interval sampling".into());}
+            output=Some(if let Some(prev)=output{
+                std::array::from_fn(|i|Range::interval(prev[i].low.min(sum[i].low),prev[i].high.max(sum[i].high)))
+            }else{sum});
+        }}
+        output.ok_or_else(||"E_EVIDENCE: original material sample has no certified address".into())
+    }
 }
 struct OriginalBacking<'r,'a>{cells:&'r [RayCell<'a>],values:&'r [Value],width:usize,height:usize}
 
@@ -837,11 +999,11 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
 }
 
 struct HeldOutLayer<'a>{depth:usize,region:&'a str,coordinate:[f64;2],error:f64,opacity:[f64;2]}
-struct HeldOutRay<'a>{pixel:[usize;2],layers:Vec<HeldOutLayer<'a>>,require_stack:bool}
+struct HeldOutRay<'a>{id:&'a str,pixel:[usize;2],layers:Vec<HeldOutLayer<'a>>,require_stack:bool}
 #[derive(Default)]
 struct HeldOutRays<'a>{by_frame:BTreeMap<usize,Vec<HeldOutRay<'a>>>,applicable:usize}
 #[derive(Default)]
-struct HeldOutReceipt{rays:usize,layers:usize,stack_rays:usize,largest:f64}
+struct HeldOutReceipt{rays:usize,layers:usize,stack_rays:usize,original_stack_rays:usize,largest:f64}
 fn exact_delay(value:&Value)->Result<crate::operative::contracts::Rational>{
     let clock:crate::operative::contracts::Rational=serde_json::from_value(value.clone())?;
     clock.validate()?;
@@ -849,8 +1011,13 @@ fn exact_delay(value:&Value)->Result<crate::operative::contracts::Rational>{
     Ok(clock)
 }
 impl<'a> HeldOutRays<'a>{
+    #[cfg(test)]
     fn enrolled(policy:&'a Value,input:&Value,source:&str,width:usize,height:usize,stack:StackLimits,
         b:&mut Budget<'_>)->Result<Self>{
+        Self::with_crops(policy,input,source,width,height,stack,&OriginalCropRoster::default(),b)
+    }
+    fn with_crops(policy:&'a Value,input:&Value,source:&str,width:usize,height:usize,stack:StackLimits,
+        originals:&OriginalCropRoster<'_>,b:&mut Budget<'_>)->Result<Self>{
         let rows=policy["heldOutRayTraces"].as_array().filter(|v|!v.is_empty()&&v.len()<=4096)
             .ok_or("E_SCOPE: signed independent held-out artwork rays")?;
         let clock=&input["sequenceClock"];
@@ -883,14 +1050,16 @@ impl<'a> HeldOutRays<'a>{
         let fitting_media=fitting.iter().map(|r|r.1).collect::<BTreeSet<_>>();
         for row in rows{
             b.charge(128,0)?;
-            if row.as_object().is_none_or(|v|v.len()!=9)||!unique.insert(label(&row["id"])?) {
+            let id=label(&row["id"])?;
+            if row.as_object().is_none_or(|v|v.len()!=9)||!unique.insert(id) {
                 return Err("E_SCOPE: unique exact held-out ray identity".into());
             }
             let artwork=digest(&row["artworkSha256"])?;
             let pin=&row["independentCalibration"];
             let root=label(&pin["evidenceRoot"])?;let media=digest(&pin["mediaSha256"])?;
             if pin.as_object().is_none_or(|v|v.len()!=4)||pin["partition"]!="protected-independent"||
-                label(&pin["revision"])?=="self"||root=="self"||media==artwork||fitting_roots.contains(root)||fitting_media.contains(media){
+                label(&pin["revision"])?=="self"||root=="self"||media==artwork||fitting_roots.contains(root)||fitting_media.contains(media)
+                ||originals.roots.contains(root)||originals.media.contains(media){
                 return Err("E_BINDING: held-out artwork ray shares original or input calibration provenance".into());
             }
             let on_clock=exact_delay(&row["frameDelay"])?;
@@ -922,7 +1091,7 @@ impl<'a> HeldOutRays<'a>{
             }
             if artwork==source&&on_clock==delay&&length==total{
                 result.applicable+=1;
-                result.by_frame.entry(frame).or_default().push(HeldOutRay{pixel,layers,require_stack});
+                result.by_frame.entry(frame).or_default().push(HeldOutRay{id,pixel,layers,require_stack});
             }
         }
         Ok(result)
@@ -931,7 +1100,8 @@ impl<'a> HeldOutRays<'a>{
         self.by_frame.range(..next).map(|(_,rows)|rows.len()).sum()
     }
     fn check_frame(&self,frame:usize,geometry:&[RayCell<'_>],visible_stacks:&BTreeSet<usize>,width:usize,
-        output:&mut HeldOutReceipt,b:&mut Budget<'_>)->Result<()>{
+        source_crops:&OriginalCropRoster<'_>,original:Option<&OriginalBacking<'_,'_>>,raster:&[Value],frames:usize,local:usize,
+        limits:Option<CompositeLimits>,difference:f64,output:&mut HeldOutReceipt,b:&mut Budget<'_>)->Result<()>{
         let Some(rays)=self.by_frame.get(&frame)else{return Ok(());};
         for ray in rays{
             b.charge(96,0)?;
@@ -940,8 +1110,8 @@ impl<'a> HeldOutRays<'a>{
             if actual.len()!=ray.layers.len(){
                 return Err("E_UNACCEPTED: solved artwork omits a held-out measured layer at the actual ray".into());
             }
-            for ((depth,hit),expected) in actual.into_iter().zip(&ray.layers){
-                if depth!=expected.depth||hit.region!=expected.region||hit.opacity<expected.opacity[0]||hit.opacity>expected.opacity[1]{
+            for ((depth,hit),expected) in actual.iter().zip(&ray.layers){
+                if *depth!=expected.depth||hit.region!=expected.region||hit.opacity<expected.opacity[0]||hit.opacity>expected.opacity[1]{
                     return Err("E_UNACCEPTED: actual solved artwork contradicts held-out layer order, role or opacity".into());
                 }
                 let inverse=hit.inverse(pixel,b)?;
@@ -956,7 +1126,15 @@ impl<'a> HeldOutRays<'a>{
                 output.layers+=1;
             }
             if ray.require_stack{
-                if !visible_stacks.contains(&(ray.pixel[1]*width+ray.pixel[0])){
+                let index=ray.pixel[1]*width+ray.pixel[0];
+                if let Some(crops)=source_crops.rays.get(ray.id){
+                    let original=original.ok_or("E_BINDING: original held-out source crops need actual original geometry and media")?;
+                    let limits=limits.ok_or("E_SCOPE: original crop stack requires independently enrolled appearance tolerance")?;
+                    let plane=product(&[original.width,original.height])?;
+                    let actual_rgba=[0,1,2,3].map(|k|&raster[(k*frames+local)*plane+index]);
+                    verify_original_crop_composite(crops,&actual,pixel,index,original,actual_rgba,limits,difference,b)?;
+                    output.original_stack_rays+=1;
+                }else if !visible_stacks.contains(&index){
                     return Err("E_UNACCEPTED: held-out required hidden-layer stack lacks a verified actual committed composite".into());
                 }
                 output.stack_rays+=1;
@@ -1105,6 +1283,102 @@ fn source_alpha_from_output(opacity:f64,shared:bool,original_background:Range,ob
         Ok(mix.out.mul(Range::exact(2.)).sub(Range::exact(1.)))
     },observed,limits.uncertainty*0.0625,nodes,128,b)
 }
+fn heldout_pigment(rgb:Range,laws:&[Value],channel:usize,limits:CompositeLimits,b:&mut Budget<'_>)->Result<Range>{
+    if laws.is_empty(){return Ok(rgb);}
+    if laws.len()>limits.laws{return Err("E_LIMIT: held-out original color law population".into());}
+    let first=&laws[0];
+    let op=first["operator"].as_str().ok_or("E_BINDING: original held-out pigment operator")?;
+    let linear=first["units"]=="linear-rgb";
+    let additive=op=="add";
+    if !matches!(op,"add"|"multiply")||(linear&&limits.linear.is_none())
+        ||!(linear||first["units"]=="srgb-unit")||!matches!(first["boundary"].as_str(),Some("clamp"|"reject")){
+        return Err("E_BINDING: independently supported original held-out pigment law".into());
+    }
+    let mut coefficient=if additive{ZERO}else{ONE};
+    for law in laws{
+        b.charge(96,0)?;
+        if law["operator"]!=first["operator"]||law["units"]!=first["units"]||law["boundary"]!=first["boundary"]
+            ||laws.len()>1&&law["composition"]!=if additive{"additive"}else{"multiplicative"}{
+            return Err("E_BINDING: exact ordered compatible source pigment law".into());
+        }
+        let row=law["value"].as_array().filter(|v|matches!(v.len(),1|3))
+            .ok_or("E_SCOPE: held-out original pigment coefficient extent")?;
+        let amount=Range::exact(finite(&row[if row.len()==1{0}else{channel}])?);
+        coefficient=if additive{coefficient.add(amount)}else{coefficient.mul(amount)};
+    }
+    let encoded=alpha_unit(signed_range(rgb));
+    b.charge(if linear{4096}else{128},0)?;
+    let base=if linear{transfer(encoded,false)?}else{encoded};
+    let mut target=if additive{base.add(coefficient)}else{base.mul(coefficient)};
+    if !target.defined||first["boundary"]=="reject"&&(target.low<0.||target.high>1.){
+        return Err("E_EVIDENCE: original color law leaves the independently observed gamut".into());
+    }
+    target=Range::interval(target.low.clamp(0.,1.),target.high.clamp(0.,1.));
+    if linear{target=transfer(target,true)?;}
+    Ok(signed_range(target.mul(Range::exact(2.)).sub(ONE)))
+}
+
+fn verify_original_crop_composite(crops:&[OriginalCrop<'_>],ray:&BTreeMap<usize,&RayCell<'_>>,pixel:[f64;2],index:usize,
+    original:&OriginalBacking<'_,'_>,actual:[&Value;4],limits:CompositeLimits,tolerance:f64,b:&mut Budget<'_>)->Result<()>{
+    if crops.len()!=ray.len(){return Err("E_EVIDENCE: complete original crops do not cover the observed layer ray".into());}
+    let mut backdrop=[ZERO;3];let mut alpha=ZERO;let mut alphas=Vec::new();
+    alphas.try_reserve_exact(crops.len())?;
+    for (crop,(&depth,hit)) in crops.iter().zip(ray){
+        b.charge(128,0)?;
+        if crop.region!=hit.region||crop.layer!=depth{
+            return Err("E_BINDING: held-out original source pixels belong to different actual layer geometry".into());
+        }
+        let sampled=crop.sample(hit.inverse(pixel,b)?,original,b)?;
+        let effective=unit_range(sampled[3].mul(Range::exact(hit.opacity)));
+        let remain=unit_complement(effective);
+        let laws=hit.laws.unwrap_or(&[]);
+        if hit.pigment!=laws.len(){return Err("E_EVIDENCE: actual applied held-out pigment laws were not retained".into());}
+        for ch in 0..3{
+            let foreground=if sampled[3].high<=0.{ZERO}
+                else if laws.is_empty(){sampled[ch].mul(Range::exact(hit.opacity))}
+                else{heldout_pigment(sampled[ch].div(sampled[3]),laws,ch,limits,b)?.mul(effective)};
+            backdrop[ch]=foreground.add(remain.mul(backdrop[ch]));
+        }
+        alpha=unit_range(effective.add(remain.mul(alpha)));
+        alphas.push(effective);
+    }
+    let mut visible=0;let mut remaining=ONE;
+    for layer in alphas.into_iter().rev(){
+        if remaining.mul(layer).low>0.{visible+=1;}
+        remaining=unit_range(remaining.mul(unit_complement(layer)));
+    }
+    if visible<2||!alpha.defined||alpha.low<=0.{
+        return Err("E_UNACCEPTED: held-out original crop ray does not show two independent visible contributions".into());
+    }
+    let expected:[Range;4]=std::array::from_fn(|ch|if ch==3{signed_range(alpha.mul(Range::exact(2.)).sub(ONE))}
+        else{signed_range(backdrop[ch].div(alpha))});
+    let observed=[signed_unit(actual[0])?,signed_unit(actual[1])?,signed_unit(actual[2])?,signed_unit(actual[3])?];
+    if expected.iter().any(|e|!e.defined){return Err("E_NUMERIC: unresolved original crop composite forward interval".into());}
+    if expected.iter().zip(observed).all(|(e,shown)|e.sub(Range::exact(shown)).low.abs().max(e.sub(Range::exact(shown)).high.abs())<=tolerance){
+        return Ok(());
+    }
+    // A genuinely unchanged original ray keeps the decoded PNG bytes
+    // instead of computing a new unquantized composite. Check that
+    // actual output, exact original geometry, and physical byte bounds
+    // independently before accepting a quantization difference.
+    let rest=complete_ray(original.cells,pixel,ray.len(),b)?;
+    if rest.len()!=ray.len()||!rest.iter().zip(ray).all(|((old_depth,a),(new_depth,z))|
+        old_depth==new_depth&&a.region==z.region&&a.opacity==z.opacity&&a.pigment==0&&z.pigment==0
+        &&a.points==a.original&&z.points==z.original&&a.flow==[0.;2]&&z.flow==[0.;2]){
+        return Err("E_EVIDENCE: independent original-plate compositor contradicts actual committed samples".into());
+    }
+    let plane=product(&[original.width,original.height])?;
+    for ch in 0..4{
+        let original_value=signed_unit(&original.values[ch*plane+index])?;
+        let code=((original_value+1.)*127.5).round();
+        let byte=expected[ch].add(ONE).mul(Range::exact(127.5));
+        if original_value.to_bits()!=observed[ch].to_bits()||!byte.defined||byte.low>code+0.5||byte.high<code-0.5{
+            return Err("E_EVIDENCE: actual unchanged held-out ray does not retain its qualified original bytes".into());
+        }
+    }
+    Ok(())
+}
+
 fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&[Range],
     opacity:f64,limits:CompositeLimits,b:&mut Budget<'_>)->Result<Option<Vec<Range>>>{
     let shared=sample["usesGeneratedBackground"].as_bool().ok_or("E_BINDING: actual compositor background provenance")?;
@@ -1329,7 +1603,7 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
 // exact typed JSON identity rather than copying all source samples into each
 // frontier. Preserve original string bytes (the role matcher uses exact
 // identity, not Unicode folding). Scratch never holds a second serialized tile.
-fn policy_identity(policy:&Value,b:&mut Budget<'_>)->Result<String>{
+fn policy_identity(policy:&Value,crops:Option<&Value>,b:&mut Budget<'_>)->Result<String>{
     struct HashWriter<'a,'b>{sha:Sha256,budget:&'a mut Budget<'b>}
     impl std::io::Write for HashWriter<'_,'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
@@ -1342,14 +1616,23 @@ fn policy_identity(policy:&Value,b:&mut Budget<'_>)->Result<String>{
     let mut writer=HashWriter{sha:Sha256::new(),budget:b};
     writer.sha.update(b"asterion.exact-committed-material-policy/1\0");
     serde_json::to_writer(&mut writer,policy)?;
+    if let Some(crops)=crops{
+        writer.sha.update(b"\0asterion.exact-heldout-original-layer-crops/1\0");
+        serde_json::to_writer(&mut writer,crops)?;
+    }
     Ok(format!("{:x}",writer.sha.finalize()))
 }
 
 /// Compare directly visible v1 completion samples or v2 source intervals
 /// recovered from the actual committed compositor. Ambiguous source colors
 /// remain unproved and are not populated from production guesses.
+#[cfg(test)]
 pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],original:&Value,shape:[usize;4],
     clock:[usize;3],b:&mut Budget<'_>)->Result<(Value,Value)>{
+    observe_with_original_crops(policy,input,prior,proposal,original,shape,clock,None,b)
+}
+pub(super) fn observe_with_original_crops(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],original:&Value,
+    shape:[usize;4],clock:[usize;3],crop_spec:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let limits=Limits::read(policy)?;
     if input.is_null(){
         if !prior.is_null(){return Err("E_BINDING: original artwork material frontier missing".into());}
@@ -1378,12 +1661,20 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         return Err("E_BINDING: actual revealed artwork committed sample domain".into());
     }
     let source=digest(&input["sourceSha256"])?;
+    if crop_spec.is_some()&&(!limits.mixed_original||channels!=4){
+        return Err("E_SCOPE: independent original layer crops require v11 actual RGBA material authority".into());
+    }
+    let original_crops=if let Some(spec)=crop_spec{
+        OriginalCropRoster::admit(Some(spec),source,width,height,
+            limits.stack.ok_or("E_SCOPE: complete held-out original ray bounds")?,b)?
+    }else{OriginalCropRoster::default()};
     let held_out=if limits.heldout{
-        HeldOutRays::enrolled(policy,input,source,width,height,limits.stack.ok_or("E_SCOPE: complete held-out ray geometry bounds")?,b)?
+        HeldOutRays::with_crops(policy,input,source,width,height,limits.stack.ok_or("E_SCOPE: complete held-out ray geometry bounds")?,
+            &original_crops,b)?
     }else{HeldOutRays::default()};
     let mut heldout_receipt=HeldOutReceipt::default();
     let prior_held_out=if limits.heldout{held_out.completed_count(offset)}else{0};
-    let policy_sha=if v6{Some(policy_identity(policy,b)?)}else{None};
+    let policy_sha=if v6{Some(policy_identity(policy,crop_spec,b)?)}else{None};
     let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,v6,limits.cross_occluder,b)?}else{Vec::new()};
     let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,limits.mixed_original,limits.backing_consensus,b)).transpose()?.unwrap_or_default();
     let mut neighbours=NeighbourObservation::default();
@@ -1563,7 +1854,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
             retain_observation(&mut atlas,id,frame,intervals(&observed),limits.atlas,limits.difference,
                 &mut largest,&mut repeated,&mut reappeared)?;
         }
-        if limits.heldout{held_out.check_frame(frame,&geometry,&qualified_stacks,width,&mut heldout_receipt,b)?;}
+        if limits.heldout{held_out.check_frame(frame,&geometry,&qualified_stacks,width,&original_crops,original_backing.as_ref(),
+            proposal,frames,local,limits.composite,limits.difference,&mut heldout_receipt,b)?;}
     }
     let entries=atlas.into_iter().map(|(key,value)|json!({"region":key.region,"originalOccluder":key.occluder,
         "sourceCoordinate":key.position.map(f64::from_bits),"firstFrame":value.first,"lastFrame":value.last,
@@ -1631,6 +1923,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
             "verifiedInCommittedWindow":heldout_receipt.rays,"verifiedThroughCommittedFrontier":verified_held_out,
             "reobservedLayers":heldout_receipt.layers,
             "independentlyVerifiedRequiredStackRays":heldout_receipt.stack_rays,
+            "independentlyReopenedOriginalStackRays":heldout_receipt.original_stack_rays,
             "maximumDirectedMaterialCoordinateError":heldout_receipt.largest,
             "coverage":"exact protected held-out raster rays only; not a claim about unsampled frames or canonical hidden appearance"});
     }
@@ -1673,6 +1966,34 @@ fn retain_observation(atlas:&mut BTreeMap<Key,Entry>,id:Key,frame:usize,observed
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn heldout_original_plate_crops_independently_recompose_true_two_layer_output(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<25,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let geometry=[[-0.5,-0.5],[1.5,-0.5],[-0.5,1.5]];
+        let far=RayCell{region:"raw far",layer:1,points:geometry,original:geometry,flow:[0.;2],opacity:1.,pigment:0,laws:None};
+        let near=RayCell{region:"raw near",layer:2,points:geometry,original:geometry,flow:[0.;2],opacity:1.,pigment:0,laws:None};
+        let cells=[far,near];
+        let ray=complete_ray(&cells,[0.,0.],2,&mut b).unwrap();
+        let crops=[
+            OriginalCrop{region:"raw far",layer:1,full:[0,0,1,1],crop:Some(([0,0,1,1],b"0000ffff"))},
+            OriginalCrop{region:"raw near",layer:2,full:[0,0,1,1],crop:Some(([0,0,1,1],b"ff000080"))},
+        ];
+        let flattened=[json!(1./255.),json!(-1.),json!(-1./255.),json!(1.)];
+        let original=OriginalBacking{cells:&cells,values:&flattened,width:1,height:1};
+        let constraints=CompositeLimits{visible:0.01,uncertainty:0.01,laws:4,linear:None,alpha_nodes:None};
+        let output=flattened.each_ref();
+        assert!(verify_original_crop_composite(&crops,&ray,[0.,0.],0,&original,output,constraints,0.0001,&mut b).is_ok());
+        let bad=[json!(1./255.),json!(0.5),json!(-1./255.),json!(1.)];
+        assert!(verify_original_crop_composite(&crops,&ray,[0.,0.],0,&original,bad.each_ref(),constraints,0.0001,&mut b).is_err());
+        let foreign=[
+            OriginalCrop{region:"raw far",layer:1,full:[0,0,1,1],crop:Some(([0,0,1,1],b"0000ffff"))},
+            OriginalCrop{region:"opaque unrelated",layer:2,full:[0,0,1,1],crop:Some(([0,0,1,1],b"ff0000ff"))},
+        ];
+        assert!(verify_original_crop_composite(&foreign,&ray,[0.,0.],0,&original,output,constraints,0.0001,&mut b).is_err());
+    }
 
     #[test]
     fn actual_material_reappears_after_gap_and_inconsistent_completion_fails(){
@@ -2019,7 +2340,7 @@ mod compositor_tests{
         // 9/64 respectively. Colors use independent rational evaluation.
         let actual=json!([(19./74.),(-2./37.),(17./74.),0.15625]);
         let (frontier,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).unwrap();
-        assert_eq!(frontier["policySha256"],policy_identity(&policy,&mut b).unwrap());
+        assert_eq!(frontier["policySha256"],policy_identity(&policy,None,&mut b).unwrap());
         assert!(frontier.get("policy").is_none(),"retained windows must not duplicate independent tile pixels");
         let mut later=input.clone();
         let mut new_frame=later["frames"][0].clone();
@@ -2287,8 +2608,8 @@ mod mixed_original_backing_source_fixtures{
         let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
             memory_bytes:32<<20,depth:64,branches:10_000},&c);
         let original=[[0.,0.],[2.,0.],[0.,2.]];
-        let still=RayCell{region:"ribbon",layer:1,points:original,original,flow:[0.;2],opacity:1.,pigment:0};
-        let moved=RayCell{region:"ribbon",layer:1,points:[[0.,0.],[4.,0.],[0.,4.]],original,flow:[0.;2],opacity:0.5,pigment:0};
+        let still=RayCell{region:"ribbon",layer:1,points:original,original,flow:[0.;2],opacity:1.,pigment:0,laws:None};
+        let moved=RayCell{region:"ribbon",layer:1,points:[[0.,0.],[4.,0.],[0.,4.]],original,flow:[0.;2],opacity:0.5,pigment:0,laws:None};
         let rgba=json!([-1.,1.,0.,-1.,1.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,
             0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,
             1.,1.,1.,1.,1.,1.,1.,1.,1.]);
@@ -2298,8 +2619,8 @@ mod mixed_original_backing_source_fixtures{
         let context=OriginalBacking{cells:&cells,values:rgba.as_array().unwrap(),width:3,height:3};
         let (sample,subpixel)=context.sample(&moved,&proof,[1.,1.],4,&mut b).unwrap();
         assert!(subpixel&&contains(sample[0],0.)&&contains(sample[2],0.25)&&contains(sample[3],0.));
-        let cover=RayCell{region:"front",layer:5,points:original,original,flow:[0.;2],opacity:0.5,pigment:0};
-        let conflicting=[RayCell{region:"ribbon",layer:1,points:original,original,flow:[0.;2],opacity:1.,pigment:0},cover];
+        let cover=RayCell{region:"front",layer:5,points:original,original,flow:[0.;2],opacity:0.5,pigment:0,laws:None};
+        let conflicting=[RayCell{region:"ribbon",layer:1,points:original,original,flow:[0.;2],opacity:1.,pigment:0,laws:None},cover];
         let context=OriginalBacking{cells:&conflicting,values:rgba.as_array().unwrap(),width:3,height:3};
         assert!(context.sample(&moved,&proof,[1.,1.],4,&mut b).is_err());
         proof["sourceCoordinate"]=json!([0.75,0.5]);
@@ -2315,8 +2636,8 @@ mod mixed_original_backing_source_fixtures{
         let original=[[0.,0.],[2.,0.],[0.,2.]];
         let original_cover=[[0.,0.],[1.5,0.],[0.,1.5]];
         let pixel_values=vec![json!(0.);36];
-        let policy=|region:&'static str,layer,points|RayCell{region,layer,points,original:points,flow:[0.;2],opacity:1.,pigment:0};
-        let moved=RayCell{region:"ribbon",layer:1,points:[[0.,0.],[4.,0.],[0.,4.]],original,flow:[0.;2],opacity:0.5,pigment:0};
+        let policy=|region:&'static str,layer,points|RayCell{region,layer,points,original:points,flow:[0.;2],opacity:1.,pigment:0,laws:None};
+        let moved=RayCell{region:"ribbon",layer:1,points:[[0.,0.],[4.,0.],[0.,4.]],original,flow:[0.;2],opacity:0.5,pigment:0,laws:None};
         let proof=json!({"region":"ribbon","originalOccluder":"cover","originalCoverLayer":4,
             "currentLayer":1,"surfaceOpacity":0.5,"sourceCoordinate":[0.5,0.5]});
         let full=[policy("ribbon",1,original),policy("cover",4,original)];
@@ -2335,7 +2656,7 @@ mod mixed_original_backing_source_fixtures{
             memory_bytes:32<<20,depth:64,branches:10_000},&c);
         let still=[[0.,0.],[2.,0.],[0.,2.]];
         let points=[[0.,0.],[4.,0.],[0.,4.]];
-        let cell=|region:&'static str,layer,opacity,points|RayCell{region,layer,points,original:still,flow:[0.;2],opacity,pigment:0};
+        let cell=|region:&'static str,layer,opacity,points|RayCell{region,layer,points,original:still,flow:[0.;2],opacity,pigment:0,laws:None};
         let original=[cell("near",2,1.,still)];
         let rgba=vec![json!(1.);36];
         let sources=OriginalBacking{cells:&original,values:&rgba,width:3,height:3};

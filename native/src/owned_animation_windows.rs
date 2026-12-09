@@ -718,7 +718,14 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     if material_policy.is_none()&&(!material_samples.is_null()||!prior_material.is_null()){
         return Err("E_SCOPE: actual artwork material samples need acquired continuity authority".into());
     }
-    let material_workspace=material_policy.map(|policy|material_continuity::workspace(policy,material_samples,prior_material,b)).transpose()?.unwrap_or(0);
+    let original_crop_spec=program.get("heldOutOriginalLayerCrops");
+    if original_crop_spec.is_some()&&material_policy.is_none(){
+        return Err("E_SCOPE: separately retained original crops require independent material ray authority".into());
+    }
+    let crop_workspace=original_crop_spec.map(|value|crate::native_program::value_bytes(value,b.limits.memory_bytes,0))
+        .transpose()?.unwrap_or(0);
+    let material_workspace=material_policy.map(|policy|material_continuity::workspace(policy,material_samples,prior_material,b))
+        .transpose()?.unwrap_or(0).checked_add(crop_workspace).ok_or("E_LIMIT: independent original crop observation workspace")?;
     let feature_policy=program.get("committedFeatureTracking");
     let feature_workspace=feature_policy.map(|policy|feature_track::workspace(policy,channels,append,b)).transpose()?.unwrap_or(0);
     let layer_policy=program.get("learnedLayerCompletion");
@@ -776,8 +783,8 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                 return Err("E_CLOCK: held-out artwork is bound to the exact committed animation sequence".into());
             }
         }
-        material_continuity::observe(policy,material_samples,prior_material,proposal,&input["originalArtworkPixels"],
-            [channels,frames,width,height],[offset,skip,append],b)?
+        material_continuity::observe_with_original_crops(policy,material_samples,prior_material,proposal,&input["originalArtworkPixels"],
+            [channels,frames,width,height],[offset,skip,append],original_crop_spec,b)?
     }else{(Value::Null,Value::Null)};
     let (layer_frontier,layer_observation)=if let Some(policy)=layer_policy{
         learned_layers::observe(policy,layer_packet,prior_layer,layer_shape,[offset,skip,append,total],b)?

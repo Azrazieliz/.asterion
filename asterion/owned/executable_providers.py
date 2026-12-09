@@ -717,6 +717,11 @@ class ExecutableNativeConstructor:
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
                             artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
                         if "long_animation" in profile:
+                            if plane_sources and "revealedMaterialContinuity" in window_policy:
+                                from .animation_original_layers import heldout_original_plane_crops
+                                raw_crops=heldout_original_plane_crops(observed_layers,window_policy["revealedMaterialContinuity"],budget)
+                                if raw_crops:
+                                    window_codec["program"]["heldOutOriginalLayerCrops"]=raw_crops
                             if plane_sources and "learnedLayerCompletion" not in window_policy:
                                 from .animation_original_layers import recomposition_inventory
                                 window_codec["program"]["authorizedOriginalRecompositions"]=recomposition_inventory(observed_layers)

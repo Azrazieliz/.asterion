@@ -1169,6 +1169,8 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
                 directly_observed=T(Q("eq",Len(G(lower,"/cell/pigment")),C(0)),
                     call("observed-ray-layer",lower,V("point"),V("originalCells"),V("source")),C(None))
                 eligible=L([("measured",directly_observed)],T(Both(Q("ne",V("measured"),C(None)),
+                    Q("eq",G(V("measured"),"/originalPlaneSha256",C(None)),C(None)),
+                    Q("eq",G(V("measured"),"/calibratedDerivedPlaneSha256",C(None)),C(None)),
                     Q("gt",G(V("measured"),"/coverage",C(0.)),C(0.))),
                     R(values=effective,separateMedia=C(None),proof=R(sourceKind=C("visible-original-footprint"),
                         region=G(lower,"/cell/region"),currentLayer=G(lower,"/cell/layer"),
@@ -1626,7 +1628,10 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
     def ray_cells_for(cells):
         return Map(cells,R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),
             points=G(V("item"),"/points"),original=G(V("item"),"/original"),flow=G(V("item"),"/flow"),
-            surfaceOpacity=G(V("item"),"/opacity"),pigmentCount=Len(G(V("item"),"/pigment"))))
+            surfaceOpacity=G(V("item"),"/opacity"),pigmentCount=Len(G(V("item"),"/pigment")),
+            **({"pigmentLaws":Map(G(V("item"),"/pigment"),R(value=G(V("law"),"/value"),units=G(V("law"),"/units"),
+                operator=G(V("law"),"/operator"),boundary=G(V("law"),"/boundary"),composition=G(V("law"),"/composition")),"law")}
+                if retained_planes and mixed_original else {})))
     ray_cells=ray_cells_for(G(V("actualFrame"),"/cells"))
     current_frame=Z("add",V("origin"),V("local"))
     heldout=[] if material_policy is None else [

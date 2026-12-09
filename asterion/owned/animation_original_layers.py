@@ -425,7 +425,7 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                             _fail("Composited plate, independent layer renders and scope calibration cannot be aliases")
                         source_roots.add(direct["root"]);source_digests.add(direct["sha256"])
                         pixels,live=_read_capture(direct,value["maximumOriginalBytes"],value["maximumPixels"],budget)
-                        plane_identity={"sourceSha256":direct["sha256"]}
+                        plane_identity={"sourceSha256":direct["sha256"],"originalEvidence":_pin(direct)}
                         appearance_evidence=direct["sha256"]
                     try:
                         if pixels.shape[:2]!=(height,width):
@@ -633,6 +633,65 @@ def recomposition_inventory(layouts):
             all("sourceSha256" in plane for plane in row["observedRenderPlanes"])]
 
 
+def heldout_original_plane_crops(layouts,policy,budget):
+    """Retainer-only capsule; never gives held-out material targets to the solver."""
+    if policy.get("schema")!="asterion.native-revealed-material-continuity-policy/11":
+        return []
+    contacts={}
+    for ray in policy["heldOutRayTraces"]:
+        if ray["requireVerifiedStack"]:
+            contacts.setdefault(ray["artworkSha256"],[]).append(ray)
+    shared_limit=policy["maximumIsolatedBackingSamples"]
+    used=sum(len(row["samples"]) for row in policy["isolatedBackings"])
+    capsules=[];live=0
+    try:
+        for layout in layouts:
+            plane_rows=layout["observedRenderPlanes"]
+            rays=contacts.get(layout["artworkSha256"],())
+            if not rays or not plane_rows or any("sourceSha256" not in p for p in plane_rows):
+                continue
+            by_key={(p["region"],p["layer"]):p for p in plane_rows}
+            reviewed=[]
+            for ray in rays:
+                crops=[]
+                for layer in ray["layers"]:
+                    budget.charge(work=64)
+                    target=by_key.get((layer["region"],layer["layer"]))
+                    if target is None:
+                        _fail("Held-out native ray lacks its exact independent observed layer original")
+                    x,y=layer["materialCoordinate"];error=layer["maximumSourceCoordinateError"]
+                    x0,y0,w,h=target["rect"]
+                    left=max(x0,math.floor(x-error)-1);top=max(y0,math.floor(y-error)-1)
+                    right=min(x0+w,math.ceil(x+error)+2);bottom=min(y0+h,math.ceil(y+error)+2)
+                    crop={"region":target["region"],"layer":target["layer"],"sourceRect":target["rect"],
+                        "sourceSha256":target["sourceSha256"],"sourceEvidence":target["originalEvidence"]}
+                    if target.get("borrowVerifiedDisjointComposite"):
+                        crop["borrowVerifiedDisjointComposite"]=True
+                        budget.charge(reserve=2048)
+                        live+=2048
+                    else:
+                        width=max(0,right-left);height=max(0,bottom-top)
+                        span=width*height*4
+                        used+=span
+                        if used>shared_limit:
+                            _fail("Original held-out material crops and registered backings exceed their combined signed sample bound")
+                        reservation=span*4+2048
+                        budget.charge(reserve=reservation,work=span*2)
+                        live+=reservation
+                        packed=target["rgbaHex"]
+                        crop.update(availableRect=[left,top,width,height],
+                            rgbaHex="".join(packed[((row-y0)*w+left-x0)*8:((row-y0)*w+right-x0)*8]
+                                for row in range(top,bottom)) if width and height else "")
+                    crops.append(crop)
+                reviewed.append({"id":ray["id"],"planes":crops})
+            capsules.append({"schema":"asterion.native-heldout-original-layer-crops/1","artworkSha256":layout["artworkSha256"],
+                "sourceAuthority":layout["sourceAuthority"],"rays":reviewed})
+        return capsules
+    except BaseException:
+        budget.release(live)
+        raise
+
+
 def original_plane_terms(layouts, define, call):
     """Compile bounded exact plate reads for the calibrated material ray path."""
     from ..knowledge_providers import A, At, Both, C, Filter, G, L, Len, List, Map, Merge, Q, R, T, V, Z
@@ -641,7 +700,7 @@ def original_plane_terms(layouts, define, call):
     for layout in layouts:
         rows=[]
         for plane in layout["observedRenderPlanes"]:
-            meta={k:v for k,v in plane.items() if k not in ("rgbaHex","inverseCompositing")}
+            meta={k:v for k,v in plane.items() if k not in ("rgbaHex","inverseCompositing","originalEvidence")}
             if "inverseCompositing" in plane:
                 proof=plane["inverseCompositing"]
                 meta["inverseCalibration"]={"fitComposites":[row["composite"]["mediaSha256"] for row in proof["fitEvidence"]],
