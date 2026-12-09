@@ -15,6 +15,9 @@ pub(super) fn stitch_overlay(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Val
 
 fn exact_point(point:MetricPosition)->[f64;3]{point.map(f64::from_bits)}
 fn shell(faces:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    shell_support(faces,vertices,false,b,c)
+}
+fn shell_support(faces:&[[usize;3]],vertices:usize,allow_closed:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
     let mut edges=BTreeMap::<[usize;2],Vec<(usize,bool)>>::new();
     let mut links=vec![Vec::<[usize;2]>::new();vertices];
     for (fi,tri) in faces.iter().enumerate(){
@@ -37,7 +40,7 @@ fn shell(faces:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<
             _=>return Ok(None),
         }
     }
-    if boundaries<3{return Ok(None);}
+    if boundaries<3&&(!allow_closed||boundaries!=0){return Ok(None);}
     let mut visited=BTreeSet::new();let mut queue=vec![0];
     while let Some(at)=queue.pop(){
         b.charge(24,c)?;
@@ -147,8 +150,11 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             }
             faces.push(face);
         }
-        let Some(boundary)=shell(&faces,vertices.len(),b,c)?else{return Ok(None);};
+        let Some(boundary)=shell_support(&faces,vertices.len(),true,b,c)?else{return Ok(None);};
         let metric=faces.iter().map(|f|f.map(|i|vertices[i])).collect::<Vec<_>>();
+        if boundary==0&&crate::native_geometry::shell_orientation(&metric,b,c)?!=std::cmp::Ordering::Greater{
+            return Ok(None);
+        }
         let tree=Bvh::build(metric.len(),8,|i|Ok(metric[i]),b,c)?;
         let remaining=threshold.checked_sub(probes).ok_or("E_LIMIT: exact partial chart proof pair trace")?;
         if remaining==0{return Ok(None);}
@@ -175,11 +181,12 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             face_provenance.push(json!(actual));
         }
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","geometry":{"vertices":vertices,"triangles":faces,
-            "frame":first.frame,"units":"m","closed":false},"originalRegionSeed":first.region,"actualIndependentFaceSources":face_provenance,
+            "frame":first.frame,"units":"m","closed":boundary==0},"originalRegionSeed":first.region,"actualIndependentFaceSources":face_provenance,
             "exactSharedOrientedFaces":exact_shared,"independentlyRetessellatedPrimaryFaces":refinements,
             "actualUniqueExtensionFaces":extensions,"boundaryEdges":boundary,
             "actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
             "allOrientedSupportCandidatesSpatiallyEnumerated":true,
+            "closedByComplementaryOriginalsWithoutSynthesis":boundary==0,
             "actualCombinedProofPairWork":probes.checked_add(tested).ok_or("E_LIMIT: actual partial chart total work")?,
             "averagedCount":0,"inventedFaces":0,"retainsBothOriginalCharts":true})))
     })?;
@@ -290,10 +297,14 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             }
             faces.push(face);
         }
-        let Some(boundary)=shell(&faces,vertices.len(),b,c)?else{return Ok(None)};
+        let Some(boundary)=shell_support(&faces,vertices.len(),true,b,c)?else{return Ok(None)};
         let remaining=threshold-probes;
         if remaining==0{return Ok(None);}
-        let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
+        let metric=faces.iter().map(|f|f.map(|v|vertices[v])).collect::<Vec<_>>();
+        if boundary==0&&crate::native_geometry::shell_orientation(&metric,b,c)?!=std::cmp::Ordering::Greater{
+            return Ok(None);
+        }
+        let tree=Bvh::build(metric.len(),8,|i|Ok(metric[i]),b,c)?;
         let (tested,hits)=match tree.surface_intersections(&faces,remaining,1,b,c){
             Ok(v)=>v,
             Err(e) if e.to_string().starts_with("E_LIMIT: complete surface intersection proof exceeds its admitted pair bound")=>return Ok(None),
@@ -316,11 +327,12 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             provenance.push(actual);
         }
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface",
-            "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
+            "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":boundary==0},
             "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,
             "exactSharedOrientedFaces":shared,"independentlyRetessellatedSourceDomains":refinements,"actualUniqueExtensionFaces":extension,
             "boundaryEdges":boundary,"actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
             "allOrientedSupportCandidatesSpatiallyEnumerated":true,
+            "closedByComplementaryOriginalsWithoutSynthesis":boundary==0,
             "actualCombinedProofPairWork":probes.checked_add(tested).ok_or("E_LIMIT: multi-chart total geometric proof")?,
             "averagedCount":0,"inventedFaces":0,"retainsAllOriginalCharts":true,"originalChartCount":charts.len()})))
     })?;

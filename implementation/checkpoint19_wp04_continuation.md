@@ -4941,3 +4941,14 @@ count the actual narrow-phase relations; BVH traversal itself is
 separately metered and releases its stack on a short circuit or error.
 The authored sparse large-domain case checks no false negative,
 reports a genuine broad-phase false positive, and exercises unwind.
+
+Complementary exact open Character charts may now close an observed
+region when every oriented face belongs to an original and their
+independent overlap supports the join. The producer rules out folded
+links, intersections and a nonpositive winding. The body consumer
+reopens exact face provenance, separately rebuilds closed topology,
+orientation and nonintersection, and carries the result only on a
+retained untrimmed component. Nothing caps missing coverage, and closed
+measured regional geometry is not whole-body/canonical completeness.
+The staged end-to-end source fixture uses two original partial domains
+and rejects a manufactured-face receipt; it was not executed.

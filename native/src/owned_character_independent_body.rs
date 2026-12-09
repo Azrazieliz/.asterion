@@ -28,6 +28,7 @@ struct Piece{
     family:&'static str,region:usize,source_object_index:usize,
     vertices:Vec<Point>,faces:Vec<[usize;3]>,vertex_source:Vec<usize>,face_source:Vec<usize>,
     bare_patch_incidence:Option<Value>,partial_face_incidence:Option<Vec<Value>>,rational_refinement:Option<RationalChart>,
+    closed_measured_topology:Option<[usize;3]>,
 }
 impl Piece{
     fn read(family:&'static str,ordinal:usize,region:usize,native:&Value,vertex_map:Option<&Value>,face_source:Vec<usize>,frame:&Value,
@@ -61,8 +62,33 @@ impl Piece{
             let rows=source.as_array().filter(|v|v.len()==positions.len()).ok_or("E_INTEGRITY: body source vertex provenance")?;
             rows.iter().map(|value|{b.charge(16,c)?;count(value)}).collect::<Result<Vec<_>>>()?
         }else{(0..positions.len()).collect()};
-        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None,partial_face_incidence:None,rational_refinement:None})
+        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None,partial_face_incidence:None,rational_refinement:None,closed_measured_topology:None})
     }
+}
+fn verify_closed_measured_piece(piece:&Piece,evidence:&Value,pair_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<[usize;3]>>{
+    if evidence["geometry"]["closed"]!=true{
+        if evidence["closedByComplementaryOriginalsWithoutSynthesis"]==true||evidence["boundaryEdges"]==0{
+            return Err("E_BINDING: measured closure status and exact boundary evidence disagree".into());
+        }
+        return Ok(None);
+    }
+    if evidence["closedByComplementaryOriginalsWithoutSynthesis"]!=true||evidence["boundaryEdges"]!=0||evidence["inventedFaces"]!=0||
+        evidence["averagedCount"]!=0||!evidence["commonRefinement"].is_null()||!evidence["reciprocalPartialMatch"].is_null(){
+        return Err("E_BINDING: closed measured geometry must preserve the exact original charts and add no synthetic boundary caps".into());
+    }
+    b.with_live_scope(|b|{
+        let topology=crate::owned_surface_edit::inspect_closed_topology(&piece.faces,b,c)?;
+        if topology[0]!=1||topology[1]!=0{return Err("E_EVIDENCE: reopened measured closed region has invalid connected topology".into());}
+        b.reserve(u64::try_from(piece.faces.len())?.checked_mul(96).ok_or("E_LIMIT: actual reopened measured closed triangles")?)?;
+        let triangles=piece.faces.iter().map(|face|face.map(|v|piece.vertices[v])).collect::<Vec<_>>();
+        if crate::native_geometry::shell_orientation(&triangles,b,c)?!=std::cmp::Ordering::Greater{
+            return Err("E_EVIDENCE: actual reopened measured closure must preserve outward winding".into());
+        }
+        let tree=Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
+        let (_,issues)=tree.surface_intersections(&piece.faces,pair_limit,1,b,c)?;
+        if !issues.is_empty(){return Err("E_EVIDENCE: reopened closed measured source intersects itself".into());}
+        Ok(Some(topology))
+    })
 }
 #[derive(Clone,Copy)]
 struct Ref{domain:usize,face:usize}
@@ -510,6 +536,7 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,maximum_rational_e
                 let (indices,observations,rational)=rebind_partial(receipt,&stages,maximum_rational_error,s.pairs,b,c)?;
                 let mut piece=Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,
                     &receipt["evidence"]["geometry"],None,indices,frame,&mut vertices,&mut faces,b,c)?;
+                piece.closed_measured_topology=verify_closed_measured_piece(&piece,&receipt["evidence"],s.pairs,b,c)?;
                 piece.partial_face_incidence=Some(observations);piece.rational_refinement=rational;piece
             }else{
                 let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
@@ -993,6 +1020,12 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
                 "triangles":part.faces,"sourceAuthority":{"kind":source.family,"patch":source.source_object_index,
                     "regionSeed":source.region}});
             if let Some(authority)=rational{component["sourceAuthority"]["rationalRefinement"]=authority;}
+            if let Some(topology)=source.closed_measured_topology.filter(|_|part.boundary.is_empty()&&part.source_local_faces.len()==source.faces.len()){
+                component["closed"]=json!(true);
+                component["sourceAuthority"]["reopenedMeasuredClosure"]=json!({"connectedShells":topology[0],
+                    "boundaryLoops":topology[1],"totalGenus":topology[2],"syntheticCaps":false,
+                    "outwardExactVolumeSign":true,"independentSurfaceIntersectionCheck":true});
+            }
             components.push(component);
             receipts.push(json!({"component":part.name,"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,
                 "sourceRegionSeed":source.region,"barePatchIncidence":source.bare_patch_incidence,

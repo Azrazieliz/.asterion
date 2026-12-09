@@ -997,6 +997,46 @@ mod tests{
     }
 
     #[test]
+    fn complementary_open_originals_can_close_one_outward_measured_component_without_caps(){
+        let a=verified_patch(0.,2,"fit-a",'a',false);
+        let z=verified_patch(0.,2,"fit-z",'b',false);
+        let source=|mut row:Value,faces:Vec<[usize;3]>,offset:usize|{
+            row["geometry"]["vertices"]=json!([[0.,0.,1.],[1.,0.,1.],[0.,1.,1.],[0.,0.,2.]]);
+            row["actualSourceVertexRays"]=Value::Array(vec![json!({"worldCoordinateL1UncertaintyMetres":0.001});4]);
+            row["actualFaceEvidence"]=json!((0..faces.len()).map(|n|json!({"fitRayComparisons":8,
+                "independentHeldoutPairs":1,"sourceCandidateFace":offset+n})).collect::<Vec<_>>());
+            row["geometry"]["triangles"]=json!(faces);
+            row
+        };
+        let primary=json!([source(a,vec![[0,2,1],[0,1,3]],10)]);
+        let alternate=[json!({"sourceFitPair":"fit-z","sourceFitBareSha256":"b".repeat(64),
+            "patches":[source(z,vec![[0,2,1],[1,2,3],[2,0,3]],20)]})];
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<29);
+        let support=select_supplement(&primary,&alternate,64,256,0.001,None,true,0,0.,&mut b,&c).unwrap();
+        let evidence=&support["partialExactSupportMerges"][0]["evidence"];
+        assert_eq!(evidence["geometry"]["closed"],true);
+        assert_eq!(evidence["exactSharedOrientedFaces"],1);
+        assert_eq!(evidence["boundaryEdges"],0);
+        let observed=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
+            "alternateFitCharts":alternate,"multiViewSupplement":support});
+        let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":16});
+        let compose=|candidate:&Value,b:&mut Budget|super::super::super::independent_body::compose(&json!([]),candidate,
+            &json!({"frame":"body"}),&json!({"characterForm":"observed"}),&policy,b,&c);
+        let result=compose(&observed,&mut b).unwrap();
+        let native=&result["nativeBody"]["components"][0];
+        assert_eq!(native["triangles"].as_array().unwrap().len(),4);
+        assert_eq!(native["closed"],true);
+        assert_eq!(native["sourceAuthority"]["reopenedMeasuredClosure"]["totalGenus"],0);
+        assert_eq!(native["sourceAuthority"]["reopenedMeasuredClosure"]["syntheticCaps"],false);
+        assert_eq!(result["wholeBodyCoverageCertified"],false);
+        let mut tampered=observed;
+        tampered["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["inventedFaces"]=json!(1);
+        assert!(compose(&tampered,&mut b).is_err());
+    }
+
+    #[test]
     fn exact_partial_bare_chart_extends_actual_native_body_and_retains_each_original_face(){
         let mut a=verified_patch(0.,2,"primary",'a',false);
         a["actualFaceEvidence"][0]["sourceCandidateFace"]=json!(7);
