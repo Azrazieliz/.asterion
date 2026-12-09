@@ -1117,6 +1117,11 @@ fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicB
 pub(super) fn export_equipment_geometry(mesh:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let s=Settings::read_kind(policy,"asterion.character-independent-equipment-composition-policy/1")?;
     let (artifact,mut proof)=export_stitched(mesh,&s,&policy["glb"],b,c)?;
+    if let Some(state)=proof["state"].as_str(){
+        let state=if state=="geometry-only-body-glb-independently-reopened"{"geometry-only-equipment-glb-independently-reopened".to_string()}
+            else{state.replace("unavailable-body-glb","unavailable-equipment-glb")};
+        proof["state"]=json!(state);
+    }
     proof["sourceSurface"]=json!("independently-measured-equipment");
     proof["wholeElementCoverageCertified"]=json!(false);
     Ok((artifact,proof))

@@ -91,7 +91,7 @@ impl Mesh{
             let k=f.map(|v|&self.keys[v]);let area=chart_area(k,original_triangle)?;
             match receipt["kind"].as_str(){
                 Some("measured-child")=>{
-                    let id=(original,count(&receipt["subcell"])?);let mut actual=k.map(|v|v.clone());actual.sort();
+                    let id=(original,count(&receipt["subcell"])?);let mut actual=k.map(|v|(*v).clone());actual.sort();
                     if area!=1||self.child_keys.insert(id,actual).is_some(){return Err("E_EVIDENCE: duplicate or changed exact source child incidence".into());}
                 },
                 Some("exact-whole-face-refinement"|"whole-face")=>{
@@ -117,7 +117,7 @@ pub(super) fn compose(regions:&Value,partial:&Value,vertices:&[Point],triangles:
     let result=b.with_live_scope(|b|->Result<Value>{
         if policy["schema"]!="asterion.character-independent-equipment-composition-policy/1"{return Err("E_SCOPE: enrolled independent equipment geometry and resource authority".into());}
         let owner=&membership["existingEquipment"]["elementIdentity"];
-        if owner.as_str().is_none_or(str::is_empty)||n==0||n>1<<20{return Err("E_SCOPE: existing named equipment and exact source chart".into());}
+        if owner.as_str().is_none_or(|v|v.is_empty()||v.len()>256)||n==0||n>1<<20{return Err("E_SCOPE: existing named equipment and exact source chart".into());}
         let frame=&request["frame"];let limits=[size(&policy["maximumSourceParts"])?,size(&policy["maximumSourceVertices"])?,size(&policy["maximumSourceFaces"])?];
         let pairs=size(&policy["maximumCrossIntersectionPairs"])?;
         let conflicts=size(&policy["maximumConflictPairs"])?;
@@ -149,12 +149,12 @@ pub(super) fn compose(regions:&Value,partial:&Value,vertices:&[Point],triangles:
         let used=assemblies.get("actualIndependentIntersectionPairs").map(count).transpose()?.unwrap_or(0);
         let remaining=pairs.checked_sub(used).ok_or("E_LIMIT: cumulative equipment geometry proof grant")?;
         let mut mesh=Mesh::new();let mut replaced=BTreeSet::new();
+        if assemblies["patches"].as_array().is_some_and(|patches|patches.iter().any(|patch|patch["attachment"]["state"]!="independently-verified-measured-source-region")){
+            return Ok(unresolved("unresolved-measured-equipment-source-region-assembly",assemblies));
+        }
         if let Some(patches)=assemblies["patches"].as_array(){
             for patch in patches{
                 let surface=&patch["attachment"];
-                if surface["state"]!="independently-verified-measured-source-region"{
-                    return Ok(unresolved("unresolved-measured-equipment-source-region-assembly",assemblies.clone()));
-                }
                 if surface["role"]!="separable-equipment"||surface["existingEquipmentIdentity"]!=*owner||count(&surface["sourceVertexAuthorityDenominator"])?!=n{
                     return Err("E_BINDING: actual independent named element source region".into());
                 }
@@ -176,7 +176,7 @@ pub(super) fn compose(regions:&Value,partial:&Value,vertices:&[Point],triangles:
             let keys=ids.iter().map(|id|json!([[id,n]])).collect::<Vec<_>>();
             let authority=fs.iter().map(|id|json!({"kind":"whole-face","face":id,"region":i})).collect::<Vec<_>>();
             mesh.append(&region["native"],&keys,&authority,vertices,triangles,n,frame,owner,limits,b,c)?;
-            b.release(retained);
+            drop(keys);drop(authority);b.release(retained);
         }
         let total=(n as i128)*(n as i128);
         if mesh.whole_area.len()!=expected_whole.len()||expected_whole.iter().any(|id|mesh.whole_area.get(id)!=Some(&total))||mesh.child_keys!=expected_children{
@@ -192,6 +192,10 @@ pub(super) fn compose(regions:&Value,partial:&Value,vertices:&[Point],triangles:
             result["conflicts"]=json!(hits);result["actualIndependentIntersectionPairs"]=json!(used+tested);return Ok(result);
         }
         let resident=tree.resident_bytes();drop(tree);b.release(resident);
+        let native_staging=u64::try_from(mesh.vertices.len())?.checked_mul(768)
+            .and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(1024)?))
+            .ok_or("E_LIMIT: actual independent element serialization")?;
+        b.reserve(native_staging)?;
         let source_faces=mesh.authority.iter().map(|v|&v["face"]).collect::<Vec<_>>();
         let mut native=json!({"name":"observed-equipment","frame":frame,"units":"m","space":"world","deformation":"final",
             "vertices":mesh.vertices,"triangles":mesh.faces,"sourceFaces":source_faces,"sourceVertexWeights":mesh.keys,
@@ -200,23 +204,27 @@ pub(super) fn compose(regions:&Value,partial:&Value,vertices:&[Point],triangles:
         for field in ["vertices","triangles","sourceFaces","sourceVertexWeights","faceOwnership"]{
             if reopened[field]!=native[field]{return Err("E_EVIDENCE: native element consumer changed actual original geometry or authority".into());}
         }
-        native=reopened;
+        native=reopened;b.release(native_staging);
         let (glb,proof)=if request["includeIndependentEquipmentGlb"]==true{
             if policy["glb"].is_null(){return Err("E_SCOPE: independently enrolled conventional element conversion".into());}
+            let staging=crate::native_program::value_bytes(&native,b.max_bytes.saturating_sub(b.live_bytes),0)?
+                .checked_add(4096).ok_or("E_LIMIT: actual portable equipment adapter")?;
+            b.reserve(staging)?;
             let scene=json!({"schema":"asterion.character-independent-observed-equipment-mesh/1","frame":frame,"units":"m","space":"world","deformation":"final",
                 "materials":[],"components":[{"id":"observed-equipment","vertices":native["vertices"],"triangles":native["triangles"]}]});
-            super::independent_body::export_equipment_geometry(&scene,policy,b,c)?
+            let result=super::independent_body::export_equipment_geometry(&scene,policy,b,c)?;
+            drop(scene);b.release(staging);result
         }else{(Value::Null,Value::Null)};
-        Ok(json!({"schema":"asterion.character-independent-equipment-representation/1",
+        let mut result=json!({"schema":"asterion.character-independent-equipment-representation/1",
             "state":"independently-verified-observed-element-geometry","existingEquipmentIdentity":owner,
             "characterForm":membership["characterForm"],"registeredPoseSha256":membership["registeredPoseSha256"],
-            "equippedConfigurationSha256":membership["equippedConfigurationSha256"],
-            "nativeEquipment":native,"sourceVertexAuthorityDenominator":n,"sourceFaceAuthority":mesh.authority,
-            "measuredRegionAssemblies":assemblies,"remainingOpenBoundary":boundary,"allBoundaryEdgesClosed":boundary.is_empty(),
+            "equippedConfigurationSha256":membership["equippedConfigurationSha256"],"sourceVertexAuthorityDenominator":n,
+            "remainingOpenBoundary":boundary,"allBoundaryEdgesClosed":boundary.is_empty(),
             "actualIndependentIntersectionPairs":used+tested,"qualifiedOriginalWholeFaces":expected_whole.len(),
             "qualifiedOriginalChildren":expected_children.len(),"exactNativeElementIsolationReopened":true,
-            "unobservedCapsAdded":false,"wholeElementCoverageCertified":false,"actualRigOrMaterialsAcquired":false,
-            "glb":glb,"glbVerification":proof,"canonicalMutation":false}))
+            "unobservedCapsAdded":false,"wholeElementCoverageCertified":false,"actualRigOrMaterialsAcquired":false,"canonicalMutation":false});
+        result["nativeEquipment"]=native;result["sourceFaceAuthority"]=Value::Array(mesh.authority);
+        result["measuredRegionAssemblies"]=assemblies;result["glb"]=glb;result["glbVerification"]=proof;Ok(result)
     })?;
     b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(result)
 }
@@ -224,6 +232,45 @@ pub(super) fn compose(regions:&Value,partial:&Value,vertices:&[Point],triangles:
 #[cfg(test)]
 mod fixtures{
     use super::*;
+    #[test]
+    fn measured_element_child_and_refined_whole_face_share_original_seam_without_duplicate_or_body(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let points=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.],[-1.,1.,0.],[-2.,0.,0.],[0.,0.,1.]];
+        let faces=[[0,1,5],[0,1,2],[0,2,3],[0,3,4]];
+        let owner=json!("existing-equipment");
+        let regions=json!([{"hypothesis":"separable-equipment","existingEquipmentIdentity":owner,
+            "sourceVertexIndices":[0,2,3,4],"sourceFaceIndices":[2,3],
+            "surfaceBoundary":[{"localEdge":[0,1],"sourceFace":2,"adjacentSourceFace":1}],
+            "native":{"frame":"world","units":"m","vertices":[points[0],points[2],points[3],points[4]],
+                "triangles":[[0,1,2],[0,2,3]],"faceOwnership":[[owner],[owner]]}},
+            {"hypothesis":"body","sourceVertexIndices":[0,1,5],"sourceFaceIndices":[0],
+                "native":{"frame":"world","units":"m","vertices":[points[0],points[1],points[5]],"triangles":[[0,1,2]]}}]);
+        let partial=json!({"nativeConnectedSubregions":[{"role":"separable-equipment",
+            "nativeIndependentSurface":{"frame":"world","units":"m","vertices":[[0.,2.,0.],[0.,1.,0.],[1.,1.,0.]],
+                "triangles":[[0,1,2]],"sourceFaces":[1],"sourceSubcells":[0],"faceOwnership":[[owner]],
+                "weightedOriginalVertexKeys":[[[2,2]],[[0,1],[2,1]],[[1,1],[2,1]]]},
+            "boundary":[{"edge":[0,1],"sourceFace":1,"sourceSubcell":0}],
+            "exactSameRoleWholeBoundaryLinks":[{"mixedBoundaryIndex":0,"wholeRegionIndex":0,"wholeBoundaryIndex":0,
+                "wholeDirectedOriginalVertices":[0,2],"wholeParameterNumerators":[2,1],"wholeParameterDenominator":2}]}]});
+        let request=json!({"frame":"world","composeIndependentEquipment":true,"includeIndependentEquipmentGlb":true});
+        let membership=json!({"existingEquipment":{"elementIdentity":owner},"characterForm":"fixture"});
+        let policy=json!({"schema":"asterion.character-independent-equipment-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":64,"maximumSourceFaces":64,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":8,"glb":{"maximumCoordinateShiftMetres":0.0001,"maximumReopenedIntersectionPairs":128,"maximumEncodedBytes":1048576}});
+        let out=compose(&regions,&partial,&points,&faces,2,&request,&membership,&policy,&mut b,&c).unwrap();
+        assert_eq!(out["state"],"independently-verified-observed-element-geometry");
+        assert_eq!(out["qualifiedOriginalWholeFaces"],2);
+        assert_eq!(out["qualifiedOriginalChildren"],1);
+        assert_eq!(out["nativeEquipment"]["sourceFaces"],json!([1,2,2,3]));
+        assert_eq!(out["glbVerification"]["state"],"geometry-only-equipment-glb-independently-reopened");
+        assert_eq!(out["unobservedCapsAdded"],false);
+        assert_eq!(out["wholeElementCoverageCertified"],false);
+        let mut changed=partial.clone();
+        changed["nativeConnectedSubregions"][0]["nativeIndependentSurface"]["vertices"][2]=json!([1.,1.,0.25]);
+        let rejected=compose(&regions,&changed,&points,&faces,2,&request,&membership,&policy,&mut b,&c);
+        assert!(rejected.is_err()||rejected.unwrap()["nativeEquipment"].is_null());
+    }
+
     #[test]
     fn actual_element_composes_whole_originals_without_body_and_independently_reopens(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
