@@ -4510,3 +4510,9 @@ open mesh boundaries remain distinct. The actual indexed topology
 rejects surplus or inconsistently oriented edge uses and does not
 turn a vertex touch into anatomy. Selected regions can be queried
 directly by their native seeds; no canonical fact is invented.
+
+Selected observed semantic regions can also materialize actual native
+3D studies with original vertex/face maps and independently reopened
+directed edges. A study preserves known fitted diffuse assignments and
+explicitly distinguishes neutral diagnostics from unknown appearance.
+No unobserved cap, atlas registration or complete anatomy is claimed.

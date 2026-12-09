@@ -71,6 +71,107 @@ fn region_boundaries(edges:&BTreeMap<[usize;2],EdgeUses>,vertices:&[[f64;3]],fea
         "vertexOnlyTouchesNotPromoted":true,"doesNotAssignUnobservedFeatures":true,"canonicalMutation":false}))
 }
 
+pub(super) fn surface_studies(request:&Value,field:&Value,diffuse:&Value,vertices:&[[f64;3]],triangles:&[[usize;3]],
+    frame:&str,component:&str,limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let selected=request.as_array().filter(|rows|rows.len()<=limit).ok_or("E_LIMIT: exact native Character semantic surface selection")?;
+    if selected.is_empty(){return Ok(Value::Null);}
+    if field.is_null(){return Ok(json!({"state":"unresolved-no-independently-qualified-native-semantic-surface","regions":[]}));}
+    let qualified=field["faceAssignments"].as_array().filter(|rows|rows.len()==triangles.len())
+        .ok_or("E_BINDING: exact measured Character semantic face population")?;
+    let regions=field["regions"].as_array().ok_or("E_BINDING: measured native Character component regions")?;
+    b.reserve(u64::try_from(regions.len())?.checked_mul(160).ok_or("E_LIMIT: actual measured region source catalog")?)?;
+    let mut region_by_seed=BTreeMap::new();
+    let ordinal=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_BINDING: exact original semantic source face")?)?)};
+    for region in regions{
+        b.charge(32,c)?;
+        if region_by_seed.insert(ordinal(&region["regionSeedFace"])?,region).is_some(){
+            return Err("E_BINDING: duplicate actual Character semantic seed".into());
+        }
+    }
+    let mut selected_once=BTreeSet::new();let mut out=Vec::new();
+    for wanted in selected{
+        b.charge(48,c)?;b.reserve(256)?;
+        let seed=ordinal(wanted)?;
+        if seed>=triangles.len()||!selected_once.insert(seed){
+            return Err("E_BINDING: select each original Character semantic region at most once".into());
+        }
+        let Some(region)=region_by_seed.get(&seed)else{
+            out.push(json!({"regionSeedFace":seed,"state":"unresolved-no-observed-semantic-region","mesh":null}));
+            continue;
+        };
+        let feature=label(&region["feature"])?;
+        let faces=region["faces"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: nonempty original Character semantic face domain")?;
+        let color=diffuse["faceMaterials"].as_array().filter(|v|v.len()==triangles.len());
+        if color.is_some()&&diffuse["colorSpace"]!="linear-srgb"{return Err("E_SCOPE: actual independently fitted native linear diffuse appearance".into());}
+        let mut local=BTreeMap::new();let mut points=Vec::new();let mut source_vertices=Vec::new();let mut source_faces=Vec::new();
+        let mut indices=Vec::new();let mut materials=vec![json!({"baseColor":[0.5,0.5,0.5,1.],"unlit":true})];
+        let mut material_ordinal=BTreeMap::new();let mut face_material=Vec::new();let mut fitted=Vec::new();
+        for source in faces{
+            b.charge(192,c)?;b.reserve(960)?;
+            let face=ordinal(source)?;
+            if face>=triangles.len()||source_faces.last().is_some_and(|previous|*previous>=face)
+                ||qualified[face]["feature"]!=feature||qualified[face]["regionSeedFace"]!=json!(seed){
+                return Err("E_BINDING: exact independently observed semantic source face incidence".into());
+            }
+            source_faces.push(face);
+            let mut ids=[0;3];
+            for (i,vertex) in triangles[face].into_iter().enumerate(){
+                if vertex>=vertices.len(){return Err("E_BINDING: semantic study must use actual original indexed vertices".into());}
+                ids[i]=*local.entry(vertex).or_insert_with(||{
+                    let id=points.len();points.push(vertices[vertex]);source_vertices.push(vertex);id
+                });
+            }
+            indices.push(ids);
+            let material=color.map(|rows|&rows[face]).filter(|v|!v.is_null())
+                .map(ordinal).transpose()?;
+            if let Some(material)=material{
+                let actual=diffuse["materials"].as_array().and_then(|v|v.get(material))
+                    .filter(|v|v["model"]=="piecewise-constant-diffuse-albedo").ok_or("E_BINDING: exact independent semantic study diffuse source")?;
+                let rgb=actual["linearRgb"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual native linear diffuse channels")?;
+                let values=[unit(&rgb[0])?,unit(&rgb[1])?,unit(&rgb[2])?];
+                let current=*material_ordinal.entry(material).or_insert_with(||{
+                    let at=materials.len();materials.push(json!({"baseColor":[values[0],values[1],values[2],1.],"unlit":true}));at
+                });
+                face_material.push(current);fitted.push(Some(material));
+            }else{face_material.push(0);fitted.push(None);}
+        }
+        b.with_live_scope(|b|{
+            let (reopened,_)=original_edge_incidence(&indices,points.len(),b,c)?;
+            let expected=field["regionBoundaryGraph"]["indexedByRegionSeedFace"][seed]["originalIndexedBoundary"].as_array()
+                .ok_or("E_BINDING: independently checked original native region boundaries")?;
+            b.reserve(u64::try_from(expected.len())?.checked_mul(128).ok_or("E_LIMIT: actual semantic selection edge proof")?)?;
+            let mut directed=BTreeSet::new();
+            for row in expected{
+                b.charge(96,c)?;
+                let pair=row["originalOrientedEdge"].as_array().filter(|v|v.len()==2)
+                    .ok_or("E_BINDING: actual original directed semantic edge")?;
+                if !directed.insert([ordinal(&pair[0])?,ordinal(&pair[1])?]){
+                    return Err("E_BINDING: duplicate independently checked native region boundary".into());
+                }
+            }
+            for (edge,_,peer) in reopened.values(){
+                if peer.is_some(){continue;}
+                b.charge(48,c)?;
+                if !directed.remove(&edge.map(|index|source_vertices[index])){
+                    return Err("E_BINDING: measured semantic study changes original boundary winding or incidence".into());
+                }
+            }
+            if !directed.is_empty(){return Err("E_BINDING: measured semantic study omits an original boundary".into());}
+            Ok(())
+        })?;
+        let id=format!("measured-feature-{seed}");
+        b.reserve(1536)?;
+        out.push(json!({"regionSeedFace":seed,"feature":feature,"state":"native-measured-character-semantic-surface",
+            "frame":frame,"units":"m","originalComponent":component,"originalNativeVertices":source_vertices,"originalNativeFaces":source_faces,
+            "originalIndependentlyFittedDiffuseMaterials":fitted,"unknownAppearanceUsesNeutralDiagnosticOnly":true,
+            "mesh":{"schema":"asterion.native-model/1","materials":materials,"components":[{
+                "id":id,"vertices":points,"triangles":indices,"material":0,"faceMaterials":face_material}]},
+            "noUnobservedGeometryAdded":true,"canonicalMutation":false}));
+    }
+    Ok(json!({"schema":"asterion.character-observed-semantic-surface-studies/1",
+        "state":"actual-selected-native-character-surface-studies","regions":out,"canonicalMutation":false}))
+}
+
 const MAX_LABEL:usize=256;
 fn label(value:&Value)->Result<&str>{
     value.as_str().filter(|v|!v.is_empty()&&v.len()<=MAX_LABEL)
@@ -542,5 +643,13 @@ mod tests{
         assert!(links.iter().any(|v|v["relation"]=="borders-unresolved-native-face"&&v["otherNativeFace"]==3));
         assert!(!links.iter().any(|v|v["otherRegionSeedFace"]==2));
         assert_eq!(result["canonicalMutation"],false);
+        let diffuse=json!({"colorSpace":"linear-srgb","faceMaterials":[0,null,null,null],
+            "materials":[{"model":"piecewise-constant-diffuse-albedo","linearRgb":[0.1,0.2,0.3]}]});
+        let study=surface_studies(&json!([0]),&result,&diffuse,&positions,&triangles,"observed-pose","source-shell",4,&mut b,&c).unwrap();
+        let measured=&study["regions"][0];
+        assert_eq!(measured["originalNativeFaces"],json!([0,1]));
+        assert_eq!(measured["mesh"]["components"][0]["triangles"],json!([[0,1,2],[2,1,3]]));
+        assert_eq!(measured["originalIndependentlyFittedDiffuseMaterials"],json!([0,null]));
+        assert_eq!(measured["mesh"]["components"][0]["faceMaterials"],json!([1,0]));
     }
 }

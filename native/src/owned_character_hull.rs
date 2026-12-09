@@ -530,6 +530,11 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             &policy["appearance"]["texture"]["preview"],b,c)?}
     };
     let diffuse=if infer_color{first_hit}else{Value::Null};
+    let semantic_studies=if request["semanticSurfaceRegions"].is_null(){Value::Null}else{
+        if semantic_layer.is_null(){return Err("E_SCOPE: choose an independently enrolled semantic layer for native region studies".into());}
+        appearance::semantic_surface_studies(&request["semanticSurfaceRegions"],&semantics,&diffuse,&vertices,&triangles,
+            frame,component,count(&policy["maximumFaces"])?,b,c)?
+    };
     b.reserve(u64::try_from(views.len())?.checked_mul(3072).and_then(|n|n.checked_add(4096))
         .ok_or("E_LIMIT: retained calibrated Character mask provenance")?)?;
     let originals=views.iter().filter(|v|!v.mask_provenance.is_null()).map(|v|json!({
@@ -542,7 +547,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
             "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
-            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,"texturePreview":preview,"regionalReflectance":reflectance,"regionalReflectanceView":reflectance_result,
+            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"semanticSurfaceStudies":semantic_studies,"texture":texture,"texturePreview":preview,"regionalReflectance":reflectance,"regionalReflectanceView":reflectance_result,
             "shellVerification":{"state":if qualified_mesh{"closed-oriented-manifold-grid-shell"}else{"unresolved-nonmanifold-grid-shell"},
                 "firstCounterexample":defect,"scope":"directed edge pairs and connected simple vertex links"},
             "qualification":"heldout conservative projection, not material or physical-solid certification"}});
