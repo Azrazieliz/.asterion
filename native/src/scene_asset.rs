@@ -1273,6 +1273,12 @@ impl NativeRendered{
     /// positive infinity and have face ID u32::MAX; they are never fake depth.
     pub fn depth(&self)->&[f32]{&self.rendered.depth}
     pub fn face_ids(&self)->&[u32]{&self.rendered.ids}
+    pub(crate) fn rendered_surface_count(&self)->usize{self.rendered.faces.len()}
+    pub(crate) fn rendered_surface(&self,i:usize)->Option<(u32,usize,usize,&str)>{
+        let &(first,index)=self.rendered.faces.get(i)?;
+        let instance=self.evaluated.instances.get(index)?;
+        Some((first,instance.geometry.triangles.len(),instance.node,&instance.node_name))
+    }
     pub fn fragment_work(&self)->u64{self.rendered.work}
     pub fn width(&self)->u32{self.rendered.width}
     pub fn height(&self)->u32{self.rendered.height}

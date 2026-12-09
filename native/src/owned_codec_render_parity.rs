@@ -4,11 +4,11 @@
 use super::{mechanical_glb,number,Budget,Result,Value};
 use crate::{owned_mechanics::interval::Range,scene_asset::{NativeAsset,NativeView,RenderBudget,SceneRaster}};
 use serde_json::json;
-use std::{cell::Cell,collections::BTreeSet,cmp::Ordering,sync::atomic::AtomicBool};
+use std::{cell::Cell,collections::{BTreeMap,BTreeSet},cmp::Ordering,sync::atomic::AtomicBool};
 
 struct Limits{
     width:u32,height:u32,maximum_color:u8,maximum_depth:f64,maximum_mismatch:usize,minimum_foreground:usize,
-    require_all:bool,maximum_clock_shift:f64,budget:RenderBudget,
+    require_all:bool,require_component:bool,maximum_clock_shift:f64,budget:RenderBudget,
 }
 impl Limits{
     fn from(value:&Value)->Result<Self>{
@@ -20,6 +20,8 @@ impl Limits{
         let maximum_mismatch=usize::try_from(whole("maximumCoverageMismatchPixels")?)?;
         let minimum_foreground=usize::try_from(whole("minimumJointForegroundPixels")?)?;
         let require_all=value["requireParityForAlternate"].as_bool().ok_or("E_TYPE: explicit policy on a rendered alternate disagreement")?;
+        let require_component=value.get("requireForegroundComponentAgreement").map(|v|
+            v.as_bool().ok_or("E_TYPE: explicit foreground component agreement policy")).transpose()?.unwrap_or(false);
         let maximum_clock_shift=value.get("maximumClockDisplacementSeconds").map(number).transpose()?.unwrap_or(0.);
         let budget=RenderBudget::from_value(value.get("renderBudget"))?;
         if !(8..=1024).contains(&width)||!(8..=1024).contains(&height)||maximum_depth<0.||maximum_depth>0.01||
@@ -27,7 +29,7 @@ impl Limits{
             ||maximum_mismatch>width as usize*height as usize/100{
             return Err("E_SCOPE: independently bounded visible parity resolution and error admission".into());
         }
-        Ok(Self{width,height,maximum_color,maximum_depth,maximum_mismatch,minimum_foreground,require_all,maximum_clock_shift,budget})
+        Ok(Self{width,height,maximum_color,maximum_depth,maximum_mismatch,minimum_foreground,require_all,require_component,maximum_clock_shift,budget})
     }
 }
 fn time(value:&Value)->Result<(u64,u64)>{
@@ -214,7 +216,34 @@ fn clock_shift(clock:&Value,exact:(u64,u64),projected:f32,b:&mut Budget,c:&Atomi
     Ok(distance.defined.then(||distance.low.abs().max(distance.high.abs())))
 }
 
-fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+struct SurfaceOwners<'a>(Vec<(u32,u32,&'a str)>);
+impl<'a> SurfaceOwners<'a>{
+    fn read(count:usize,mut owner:impl FnMut(usize)->Result<(u32,usize,usize,&'a str)>,
+        b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        b.reserve(u64::try_from(count)?.checked_mul(192).ok_or("E_LIMIT: sampled visible component index")?)?;
+        let mut spans=Vec::new();spans.try_reserve_exact(count)?;
+        let mut nodes=BTreeMap::new();let mut end=0;
+        for i in 0..count{
+            let (first,count,node,name)=owner(i)?;
+            b.charge(u64::try_from(name.len())?.checked_add(96).ok_or("E_LIMIT: exact foreground component identity")?,c)?;
+            if first!=end||count==0||name.is_empty()||nodes.insert(name,node).is_some_and(|prior|prior!=node){
+                return Err("E_CAPABILITY: sampled face identity needs unambiguous active named component incidence".into());
+            }
+            end=first.checked_add(u32::try_from(count)?).ok_or("E_LIMIT: sampled foreground face range")?;
+            spans.push((first,end,name));
+        }
+        Ok(Self(spans))
+    }
+    fn name(&self,id:u32,b:&mut Budget,c:&AtomicBool)->Result<&str>{
+        b.charge(16+u64::from(usize::BITS-self.0.len().leading_zeros())*8,c)?;
+        let i=self.0.partition_point(|(start,_,_)|*start<=id);
+        let (_,end,name)=self.0.get(i.checked_sub(1).ok_or("E_BINDING: rendered foreground lacks active face incidence")?)
+            .ok_or("E_BINDING: rendered foreground lacks active face incidence")?;
+        if id>=*end{return Err("E_BINDING: rendered foreground identifies a face outside its active owner".into());}
+        Ok(name)
+    }
+}
+fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],profile:&Limits,owners:Option<(&SurfaceOwners<'_>,&SurfaceOwners<'_>)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let n=profile.width as usize*profile.height as usize;
     if first.width!=profile.width||first.height!=profile.height||
         [depth.len(),ids.len(),first.depth.len(),first.face_ids.len()].into_iter().any(|count|count!=n)
@@ -222,7 +251,7 @@ fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],profile:&Limits
         return Err("E_INTEGRITY: actual independently reopened raster extent".into());
     }
     let(mut coverage_mismatch,mut jointly_visible,mut color,mut metric)=(0usize,0usize,0u8,0.0f64);
-    let mut first_disagreement=None;
+    let(mut first_disagreement,mut component_mismatch)=(None,0usize);
     for i in 0..n{
         if i%1024==0{b.charge(u64::try_from((n-i).min(1024))?.checked_mul(24).ok_or("E_LIMIT: bounded raster comparison work")?,c)?;}
         let a=first.face_ids[i]!=u32::MAX;let z=ids[i]!=u32::MAX;
@@ -230,18 +259,27 @@ fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],profile:&Limits
             return Err("E_BINDING: reopened surface coverage and metric depth disagree".into());
         }
         if a!=z{coverage_mismatch+=1;}
-        if a&&z{jointly_visible+=1;}
+        let mut owner_mismatch=false;
+        if a&&z{
+            jointly_visible+=1;
+            if let Some((original,decoded))=owners{
+                let p=original.name(first.face_ids[i],b,c)?;let q=decoded.name(ids[i],b,c)?;
+                b.charge(u64::try_from(p.len().min(q.len()))?+8,c)?;
+                owner_mismatch=p!=q;
+                component_mismatch+=usize::from(owner_mismatch);
+            }
+        }
         let channel=first.rgba[i*4..i*4+4].iter().zip(&rgba[i*4..i*4+4]).map(|(&p,&q)|p.abs_diff(q)).max().unwrap_or(0);
         let displacement=if a&&z{(f64::from(first.depth[i])-f64::from(depth[i])).abs()}else{0.};
         color=color.max(channel);metric=metric.max(displacement);
-        if first_disagreement.is_none()&&(a!=z||channel>profile.maximum_color||displacement>profile.maximum_depth){
+        if first_disagreement.is_none()&&(a!=z||owner_mismatch||channel>profile.maximum_color||displacement>profile.maximum_depth){
             first_disagreement=Some([i%profile.width as usize,i/profile.width as usize]);
         }
     }
     let matched=jointly_visible>=profile.minimum_foreground&&coverage_mismatch<=profile.maximum_mismatch
-        &&color<=profile.maximum_color&&metric<=profile.maximum_depth;
+        &&component_mismatch==0&&color<=profile.maximum_color&&metric<=profile.maximum_depth;
     Ok(json!({"matched":matched,"jointForegroundPixels":jointly_visible,"coverageMismatchPixels":coverage_mismatch,
-        "maximumRgbaChannelError8Bit":color,"maximumForegroundDepthDisplacementMetres":metric,"firstDisagreeingPixel":first_disagreement}))
+        "foregroundComponentMismatchPixels":owners.map(|_|component_mismatch),"maximumRgbaChannelError8Bit":color,"maximumForegroundDepthDisplacementMetres":metric,"firstDisagreeingPixel":first_disagreement}))
 }
 
 pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -329,14 +367,30 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 ||actual_view["lighting"]["directional"].as_array().is_none_or(Vec::is_empty){
                 return Err("E_BINDING: reopened raster did not actually select its portable authored camera and lights".into());
             }
-            let mut receipt=compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),&profile,b,c)?;
+            let mut receipt=b.with_live_scope(|b|{
+                let mut owners=None;
+                if profile.require_component{
+                    let original=reference.metadata["faces"].as_array().ok_or("E_BINDING: actual native raster face catalog")?;
+                    let first=SurfaceOwners::read(original.len(),|i|{
+                        let row=&original[i];
+                        let integer=|key:&str|row[key].as_u64().ok_or("E_BINDING: actual native raster face range");
+                        Ok((u32::try_from(integer("first")?)?,usize::try_from(integer("count")?)?,
+                            usize::try_from(integer("node")?)?,row["component"].as_str().ok_or("E_BINDING: actual rendered native component name")?))
+                    },b,c)?;
+                    let second=SurfaceOwners::read(reopened.rendered_surface_count(),|i|reopened.rendered_surface(i)
+                        .ok_or_else(||"E_BINDING: actual reopened raster face range".into()),b,c)?;
+                    owners=Some((first,second));
+                }
+                compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),&profile,
+                    owners.as_ref().map(|(a,z)|(a,z)),b,c)
+            })?;
             all&=receipt["matched"]==true;
             receipt["sourceClock"]=clock.clone();receipt["reopenedClockSecondsBinary32"]=json!(projected);
             receipt["clockDisplacementUpperSeconds"]=json!(displacement);records.push(receipt);
         }
         Ok(json!({"state":if all{"sampled-native-and-reopened-conventional-raster-parity"}else{"observed-conventional-raster-disagreement"},
             "width":profile.width,"height":profile.height,"samples":records,"requiredForAlternate":profile.require_all,
-            "actualOriginalCameraAndLightsReopened":true,"sharedInspectionBackground":cameras["background"],
+            "actualOriginalCameraAndLightsReopened":true,"foregroundNamedComponentAgreementRequired":profile.require_component,"sharedInspectionBackground":cameras["background"],
             "allAuthoredStepBoundariesAndPrecedingCellsSampled":policy.get("maximumStepParitySamples").is_some(),
             "scope":"same owned raster comparison of independently decoded GLB and original native scene at signed source samples with independently bounded presentation clock displacement",
             "crossViewerEquivalence":false,"continuousPixelEquivalence":false,"shadowOrIlluminationEquivalence":false}))
@@ -415,13 +469,25 @@ mod future_raster_parity_source{
             }}});
         let policy=json!({"schema":"asterion.native-conventional-scene-sample-parity/1","width":32,"height":32,
             "maximumChannelError8Bit":3,"maximumDepthDisplacementMetres":0.0001,"maximumCoverageMismatchPixels":0,
-            "minimumJointForegroundPixels":16,"requireParityForAlternate":true,"samples":[a,m,z],
+            "minimumJointForegroundPixels":16,"requireParityForAlternate":true,"requireForegroundComponentAgreement":true,"samples":[a,m,z],
             "renderBudget":{"decodedBytes":67108864,"fragmentWork":50000000}});
         let (portable,_)=super::super::glb(&source,&mut b,&c).unwrap();
         let report=observe(&source,&portable,&policy,&mut b,&c).unwrap();
         assert_eq!(report["state"],"sampled-native-and-reopened-conventional-raster-parity");
         assert_eq!(report["samples"][1]["sourceClock"],m);
         assert_eq!(report["crossViewerEquivalence"],false);
+        assert_eq!(report["samples"][1]["foregroundComponentMismatchPixels"],0);
+        let mut substituted=source.clone();
+        substituted["components"][0]["id"]=json!("anonymous-replacement");
+        for binding in substituted["timeline"]["coordinatePath"]["bindings"].as_array_mut().unwrap(){
+            binding["id"]=json!("anonymous-replacement");
+        }
+        let (substituted_bytes,_)=super::super::glb(&substituted,&mut b,&c).unwrap();
+        let mismatched_ownership=observe(&source,&substituted_bytes,&policy,&mut b,&c).unwrap();
+        assert_eq!(mismatched_ownership["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(mismatched_ownership["samples"][1]["coverageMismatchPixels"],0);
+        assert_eq!(mismatched_ownership["samples"][1]["maximumRgbaChannelError8Bit"],0);
+        assert!(mismatched_ownership["samples"][1]["foregroundComponentMismatchPixels"].as_u64().unwrap()>0);
         let mut stepped=source.clone();
         stepped["explicitNativeViewCamera"]["dolly"]=json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",
             "times":[a,z],"positions":[[0.,0.,3.],[0.125,0.,3.]],"interpolation":"step"});
