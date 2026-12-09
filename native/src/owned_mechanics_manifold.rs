@@ -459,7 +459,8 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     if fixed_world_normal!=law_direction{return Ok(None);}
     let rotating=seat.and_then(|value|value.rotating_scope);
     let rotor=seat.and_then(|value|value.body_local_rotor);
-    if rotor!=model.frame.cartesian_face.and_then(|face|face.body_local_rotor()){return Ok(None);}
+    if rotor!=model.frame.cartesian_face.and_then(|face|face.body_local_rotor())||
+        seat.is_some_and(|value|value.configuration_rotor)!=model.frame.cartesian_face.is_some_and(|face|face.solved_rotor()){return Ok(None);}
     let independent_body=seat.and_then(|value|value.independent_body_rotation);
     if independent_body!=model.frame.cartesian_face.and_then(|face|face.independent_body_rotation()){return Ok(None);}
     if rotating!=model.frame.cartesian_face.and_then(|face|face.rotating_scope()){return Ok(None);}
@@ -1278,6 +1279,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                             "actualFixedWorldNormalDirection":seat.fixed_world_normal_direction,
                             "actualCoRotatingMaterialAxes":seat.rotating_scope,"actualIndependentWorldBodyRotationAxis":seat.independent_body_rotation.flatten(),
                             "actualIndependentPrescribedProperSpatialBody":seat.independent_body_rotation==Some(None),"actualBodyLocalRotorAxis":seat.body_local_rotor,
+                            "actualConfigurationDrivenLocalRotor":seat.configuration_rotor,
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,

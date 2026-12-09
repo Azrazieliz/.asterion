@@ -202,7 +202,14 @@ impl<'a> Carrier<'a>{
             let (rotor_matrix,rotor_origin,offset)=parts(locals[point+focal],b,c)?;
             let rotor_angle=super::collision::exact_contact_rotation_angle(rotor_matrix,rotor_axis,b,c)?
                 .ok_or("E_BINDING: actual local off-pivot body point must follow its own proper rotor")?;
-            valid_angle(rotor_angle,program,b,c)?;
+            if chart.solved_rotor(){
+                let limits=[super::size(&program["maximumExpressionDepth"])?,super::size(&program["maximumExpressionNodes"])?];
+                let mut nodes=0;
+                let dependencies=super::friction::dependencies(rotor_angle,limits,0,&mut nodes,b,c)?;
+                if dependencies&1==0||dependencies&2!=0{
+                    return Err("E_SCOPE: actual force-coupled local rotor angle must depend on signed configuration coordinates, not velocity".into());
+                }
+            }else{valid_angle(rotor_angle,program,b,c)?;}
             let mut anchor=[0.;3];
             for (i,term) in offset.into_iter().enumerate(){
                 anchor[i]=if term["op"]=="constant"{super::real(&term["value"])?}else{super::real(term)?};

@@ -2788,6 +2788,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_,_))|margins.map(|v|[v.low,v.high])),
             "actualIndependentBodyMaterialAnchorMetres":body.map(|(_,(_,_,anchor))|anchor),
             "bodyLocalRotorAxis":rotor.map(|value|value.0),
+            "actualConfigurationDrivenLocalRotor":rotor.is_some()&&law.and_then(|law|law.moving_cartesian_face).is_some_and(|chart|chart.solved_rotor()),
             "actualRotorAnchorFromAxisOriginMetres":rotor.map(|(_,(_,_,anchor))|anchor),
             "actualRotorAngularRateRadiansPerSecond":rotor.map(|(_,(_,rate,_))|[rate.low,rate.high]),
             "actualRotorTangentMaterialVelocityMetresPerSecond":rotor.map(|(_,(tangent,_,_))|tangent.map(|v|[v.low,v.high])),
@@ -3622,6 +3623,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
             }
         }else if spatial_body||!body.is_null()||!body_rate.is_null()||!body_margins.is_null()||!body_anchor.is_null(){return Ok(false);}
         let rotor=&frame["bodyLocalRotorAxis"];
+        let solved_rotor=frame["actualConfigurationDrivenLocalRotor"]==true;
         let rotor_rate=&frame["actualRotorAngularRateRadiansPerSecond"];
         let rotor_anchor=&frame["actualRotorAnchorFromAxisOriginMetres"];
         let rotor_slip=&frame["actualRotorTangentMaterialVelocityMetresPerSecond"];
@@ -3640,7 +3642,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
                 let [lo,hi]=[real(&bound[0])?,real(&bound[1])?];
                 if lo>hi{return Ok(false);}
             }
-        }else if !rotor.is_null()||!rotor_rate.is_null()||!rotor_anchor.is_null()||!rotor_slip.is_null(){return Ok(false);}
+        }else if solved_rotor||!rotor.is_null()||!rotor_rate.is_null()||!rotor_anchor.is_null()||!rotor_slip.is_null(){return Ok(false);}
 
 
     }

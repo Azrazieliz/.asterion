@@ -10,10 +10,11 @@ const INDEPENDENT_PROPER_SPATIAL_SCHEMA:&str="asterion.native-independent-proper
 const PROPER_SPATIAL_SCHEMA:&str="asterion.native-prescribed-proper-spatial-face-coulomb/1";
 const ROTATING_SCHEMA:&str="asterion.native-co-rotating-face-material-coulomb/1";
 const INDEPENDENT_ROTATING_SCHEMA:&str="asterion.native-independent-rotating-pivot-face-coulomb/1";
+const SOLVED_OFF_PIVOT_ROTOR_SCHEMA:&str="asterion.native-solved-off-pivot-rotor-finite-face-coulomb/1";
 const OFF_PIVOT_ROTOR_SCHEMA:&str="asterion.native-off-pivot-rotor-finite-face-coulomb/1";
 const TRANSPORT:&str="reopen-actual-support-material-point";
 #[derive(Clone,Copy,Debug)]
-pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,pub rotation_axis:Option<usize>,pub body_rotation_axis:Option<usize>,pub body_local_rotor_axis:Option<usize>,pub impact_pivot_corner:Option<usize>,axial_impact:bool,proper_spatial:bool,independent_body_spatial:bool,reference_axis:Option<usize>}
+pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,pub rotation_axis:Option<usize>,pub body_rotation_axis:Option<usize>,pub body_local_rotor_axis:Option<usize>,pub impact_pivot_corner:Option<usize>,axial_impact:bool,proper_spatial:bool,independent_body_spatial:bool,solved_rotor:bool,reference_axis:Option<usize>}
 impl Chart{
     pub fn direction(self)->[f64;3]{self.direction.unwrap_or_else(||std::array::from_fn(|i|if i==self.axis{self.sign}else{0.}))}
     fn tangent(self)->[usize;2]{[(self.axis+1)%3,(self.axis+2)%3]}
@@ -37,7 +38,7 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
         if reference_axis.is_some_and(|i|i>=3||(direction[(i+1)%3]==0.&&direction[(i+2)%3]==0.)){
             return Err("E_BINDING: world axis used for a signed tangent chart cannot be parallel to its normal".into());
         }
-        return Ok(Some(Chart{axis,sign:direction[axis].signum(),direction:Some(direction),rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,reference_axis}));
+        return Ok(Some(Chart{axis,sign:direction[axis].signum(),direction:Some(direction),rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,solved_rotor:false,reference_axis}));
     }
     if matches!(frame["schema"].as_str(),Some(PROPER_SPATIAL_SCHEMA|INDEPENDENT_PROPER_SPATIAL_SCHEMA)){
         let axis=size(&frame["localNormalAxis"])?;let sign=real(&frame["localNormalSign"])?;
@@ -45,9 +46,9 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
             return Err("E_BINDING: proper spatial carrier declares its actual local normal, not a fictional world rotation axis".into());
         }
         return Ok(Some(Chart{axis,sign,direction:None,rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,
-            impact_pivot_corner:None,axial_impact:false,proper_spatial:true,independent_body_spatial:frame["schema"]==INDEPENDENT_PROPER_SPATIAL_SCHEMA,reference_axis:None}));
+            impact_pivot_corner:None,axial_impact:false,proper_spatial:true,independent_body_spatial:frame["schema"]==INDEPENDENT_PROPER_SPATIAL_SCHEMA,solved_rotor:false,reference_axis:None}));
     }
-    if matches!(frame["schema"].as_str(),Some(ROTATING_SCHEMA|INDEPENDENT_ROTATING_SCHEMA|OFF_PIVOT_ROTOR_SCHEMA)){
+    if matches!(frame["schema"].as_str(),Some(ROTATING_SCHEMA|INDEPENDENT_ROTATING_SCHEMA|OFF_PIVOT_ROTOR_SCHEMA|SOLVED_OFF_PIVOT_ROTOR_SCHEMA)){
         let axis=size(&frame["localNormalAxis"])?;let sign=real(&frame["localNormalSign"])?;
         let rotation=size(&frame["worldRotationAxis"])?;
         // Axial support spin preserves the normal, not the material tangent
@@ -57,18 +58,18 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
         }
         let body_rotation_axis=if frame["schema"]==INDEPENDENT_ROTATING_SCHEMA{Some(size(&frame["bodyWorldRotationAxis"])?)}
             else{None};
-        let body_local_rotor_axis=if frame["schema"]==OFF_PIVOT_ROTOR_SCHEMA{Some(size(&frame["bodyLocalRotorAxis"])?)}
+        let body_local_rotor_axis=if matches!(frame["schema"].as_str(),Some(OFF_PIVOT_ROTOR_SCHEMA|SOLVED_OFF_PIVOT_ROTOR_SCHEMA)){Some(size(&frame["bodyLocalRotorAxis"])?)}
             else{None};
         if body_rotation_axis.is_some_and(|i|i>=3)||body_local_rotor_axis.is_some_and(|i|i>=3){
             return Err("E_BINDING: actual independent or local body rotation axis".into());
         }
-        return Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis,body_local_rotor_axis,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,reference_axis:None}));
+        return Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis,body_local_rotor_axis,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,solved_rotor:frame["schema"]==SOLVED_OFF_PIVOT_ROTOR_SCHEMA,reference_axis:None}));
     }
     let axis=size(&frame["worldNormalAxis"])?;let sign=real(&frame["worldNormalSign"])?;
     if axis>2||!matches!(sign,1.|-1.){
         return Err("E_BINDING: signed Cartesian world face normal".into());
     }
-    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,reference_axis:None}))
+    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,solved_rotor:false,reference_axis:None}))
 }
 /// Instantaneous original finite impact only; never a sustained force.
 pub(super) fn impact_chart(source:&Value)->Result<Option<Chart>>{
@@ -91,7 +92,7 @@ pub(super) fn impact_chart(source:&Value)->Result<Option<Chart>>{
         return Err("E_BINDING: original rotating finite impact chart and calibrated material evidence".into());
     }
     Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis,
-        body_local_rotor_axis:None,impact_pivot_corner,axial_impact:independent,proper_spatial:false,independent_body_spatial:false,reference_axis:None}))
+        body_local_rotor_axis:None,impact_pivot_corner,axial_impact:independent,proper_spatial:false,independent_body_spatial:false,solved_rotor:false,reference_axis:None}))
 }
 /// A whole original smooth bearing region, not a labelled focal seat.
 pub(super) fn bearing_chart(source:&Value)->Result<Option<Chart>>{
@@ -104,12 +105,13 @@ pub(super) fn bearing_chart(source:&Value)->Result<Option<Chart>>{
             e.iter().any(|v|v.as_str().is_none_or(str::is_empty))){
         return Err("E_BINDING: signed frictionless original deforming bearing and varying proper world normal".into());
     }
-    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,reference_axis:None}))
+    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,independent_body_spatial:false,solved_rotor:false,reference_axis:None}))
 }
 
 impl Chart{
     pub(super) fn material_carrier(self)->bool{self.rotation_axis.is_some()||self.proper_spatial}
     pub(super) fn proper_spatial(self)->bool{self.proper_spatial}
+    pub(super) fn solved_rotor(self)->bool{self.solved_rotor}
     pub(super) fn independent_body(self)->bool{self.body_rotation_axis.is_some()||self.independent_body_spatial}
     pub(super) fn independent_spatial_body(self)->bool{self.independent_body_spatial}
     pub(super) fn independent_body_scope(self)->Option<Option<usize>>{self.independent_body().then_some(self.body_rotation_axis)}
@@ -124,7 +126,7 @@ impl Chart{
     }
 }
 pub(super) fn uses(source:&Value)->bool{
-    matches!(source["frame"]["schema"].as_str(),Some(SCHEMA|OBLIQUE_SCHEMA|ROTATING_SCHEMA|INDEPENDENT_ROTATING_SCHEMA|OFF_PIVOT_ROTOR_SCHEMA|PROPER_SPATIAL_SCHEMA|INDEPENDENT_PROPER_SPATIAL_SCHEMA))
+    matches!(source["frame"]["schema"].as_str(),Some(SCHEMA|OBLIQUE_SCHEMA|ROTATING_SCHEMA|INDEPENDENT_ROTATING_SCHEMA|OFF_PIVOT_ROTOR_SCHEMA|SOLVED_OFF_PIVOT_ROTOR_SCHEMA|PROPER_SPATIAL_SCHEMA|INDEPENDENT_PROPER_SPATIAL_SCHEMA))
 }
 pub(super) fn uses_fixed(source:&Value)->bool{matches!(source["frame"]["schema"].as_str(),Some(SCHEMA|OBLIQUE_SCHEMA))}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -442,6 +444,7 @@ impl<'a> Feature<'a>{
     pub fn rotating_scope(self)->Option<[Option<usize>;2]>{self.chart.carrier_scope()}
     pub fn independent_body_rotation(self)->Option<Option<usize>>{self.chart.independent_body_scope()}
     pub fn body_local_rotor(self)->Option<usize>{self.chart.body_local_rotor_axis}
+    pub fn solved_rotor(self)->bool{self.chart.solved_rotor()}
     fn numerical_weights(self,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
         let [i,j]=self.chart.tangent();
         let delta=|terms:[&Value;3],b:&mut Budget|->Result<[f64;3]>{
@@ -638,7 +641,7 @@ mod future_sustained_friction{
     use super::*;
     use serde_json::json;
     #[derive(Clone, Copy)]
-    enum CarrierClock { Steady, Reversing, AxialReversing, Spatial, ReflectedSpatial }
+    enum CarrierClock { Steady, Reversing, AxialReversing, Spatial, ReflectedSpatial, SolvedRotor }
     fn scene_with_carrier(tilted:bool,oblique:bool,rotating:bool,independent:bool,off_pivot:bool)->(Value,Value){
         scene_with_carrier_clock(tilted,oblique,rotating,independent,off_pivot,CarrierClock::Steady)
     }
@@ -658,8 +661,8 @@ mod future_sustained_friction{
         let profile=|rate:f64,offset:f64|{
             let linear=e("mul",vec![c(rate),time.clone()]);
             match clock{
-                CarrierClock::Steady|CarrierClock::Spatial|CarrierClock::ReflectedSpatial if offset==0.=>linear,
-                CarrierClock::Steady|CarrierClock::Spatial|CarrierClock::ReflectedSpatial=>e("add",vec![c(offset),linear]),
+                CarrierClock::Steady|CarrierClock::Spatial|CarrierClock::ReflectedSpatial|CarrierClock::SolvedRotor if offset==0.=>linear,
+                CarrierClock::Steady|CarrierClock::Spatial|CarrierClock::ReflectedSpatial|CarrierClock::SolvedRotor=>e("add",vec![c(offset),linear]),
                 // θ(t) = offset + rate·t·(1−4t), so θ′ changes
                 // sign at the exact interior source time t=1/8 s.
                 _=>e("add",vec![c(offset),e("mul",vec![linear,e("sub",vec![c(1.),e("mul",vec![c(4.),time.clone()])])])]),
@@ -705,7 +708,10 @@ mod future_sustained_friction{
                 e("add",terms)
             }))
         }else{body_carrier};
-        let rotor_angle=profile(0.375,0.0625);
+        let solved_rotor=matches!(clock,CarrierClock::SolvedRotor);
+        // Original generalized angular arc length, explicitly scaled here
+        // by one radian per metre rather than a fictitious external pose.
+        let rotor_angle=if solved_rotor{e("mul",vec![c(1.),q(4)])}else{profile(0.375,0.0625)};
         let rotor_sine=e("sin",vec![rotor_angle.clone()]);let rotor_cosine=e("cos",vec![rotor_angle]);
         let local_rotor=[[rotor_cosine.clone(),c(0.),rotor_sine.clone()],[c(0.),c(1.),c(0.)],
             [e("neg",vec![rotor_sine]),c(0.),rotor_cosine]];
@@ -804,7 +810,8 @@ mod future_sustained_friction{
             let length=e("sqrt",vec![e("add",raw.iter().map(|v|e("mul",vec![v.clone(),v.clone()])).collect())]);
             let normal=raw.into_iter().map(|v|e("div",vec![v,length.clone()])).collect::<Vec<_>>();
             let project=|basis:&[Value]|e("add",(0..3).map(|k|e("mul",vec![basis[k].clone(),delta[k].clone()])).collect());
-            let frame=if off_pivot{json!({"schema":OFF_PIVOT_ROTOR_SCHEMA,"transport":TRANSPORT,"id":ground,
+            let frame=if off_pivot{json!({"schema":if solved_rotor{SOLVED_OFF_PIVOT_ROTOR_SCHEMA}else{OFF_PIVOT_ROTOR_SCHEMA},
+                "transport":TRANSPORT,"id":ground,
                 "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":carrier_axis,"bodyLocalRotorAxis":1,
                 "parameterEvidence":["calibrated actual driven rotor translation and material contact"]})}
             else if independent&&spatial{json!({"schema":INDEPENDENT_PROPER_SPATIAL_SCHEMA,"transport":TRANSPORT,"id":ground,
@@ -1104,6 +1111,56 @@ mod future_sustained_friction{
         assert_eq!(staged["solution"]["continuousVerification"],direct["continuousVerification"]);
         let (unsolved,without_normal_placement)=scene_with_carrier(true,false,true,false,true);
         assert!(!matches!(super::super::execute(&unsolved,&without_normal_placement,&mut b,&c),Ok(v) if v["converged"]==true));
+        Ok(())
+    }
+
+    #[test]
+    fn actual_solved_rotor_reopens_generalized_angular_work_from_selected_material_radius()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<35);
+        let (mut program,mut input)=scene_with_carrier_clock(false,false,true,false,true,CarrierClock::SolvedRotor);
+        program["frictionSolve"]["allowSolvedOffPivotRotorFaceTransport"]=json!(true);
+        program["continuous"]["forceBalance"]["maximumCoordinates"]=json!(5);
+        program["continuous"]["maximumIntervals"]=json!(1024);
+        input["coordinateUnits"]=json!(["m","m","m","m","m"]);
+        input["forceUnits"]=json!(["N","N","N","N","N"]);
+        input["inverseMass"]["diagonal"]=json!([1.,1.,1.,1.,1.]);
+        input["forces"]=json!([1.,-2.,-1.5,-3.,0.]);
+        // Independently known steady path. A separate calibrated actuator
+        // counteracts the net friction torque in the fifth virtual-work
+        // channel: ((-1)+1.5)*.25*cos(q), not a prescribed actual angle.
+        input["forceExpressions"]=json!([0.,0.,0.,0.,{"op":"mul","args":[-0.125,{"op":"cos","args":[{"op":"coordinate","index":4}]}]}]);
+        let q0=[0.5,0.,4.75,0.,0.0625];let q1=[0.5625,0.,4.71875,0.,0.09375];
+        let velocity=[0.25,0.,-0.125,0.,0.125];
+        input["state"]["coordinates"]=json!(q0);input["state"]["velocity"]=json!(velocity);
+        let start=expression::State{coordinates:&q0,velocity:&velocity,time:Some(0.)};
+        let end=expression::State{coordinates:&q1,velocity:&velocity,time:Some(0.25)};
+        let body=Feature::read(&input["constraints"][0]["friction"])?.unwrap();
+        let (_,gradient)=body.incremental(0,end,start,true,&program,&mut b,&cancel)?;
+        let angular=gradient.iter().find_map(|&(i,value)|(i==4).then_some(value)).unwrap();
+        assert!((angular-0.25*libm::cos(0.09375)).abs()<1e-12);
+        let proof=super::super::continuous::verify(&program,&input,&q0,&velocity,&q1,&velocity,&mut b,&cancel)?;
+        assert_eq!(proof["state"],"proved");
+        let observer=&proof["continuousManifoldForceBalance"];
+        assert_eq!(observer["loadedFiniteCoulombProved"],true);
+        assert_eq!(observer["solverMultipliersUsed"],false);
+        for cell in observer["intervals"].as_array().unwrap(){
+            let lanes=cell["actualFiniteLoadSupport"].as_array().unwrap();
+            assert_eq!(lanes.len(),2);
+            assert!(lanes.iter().all(|lane|lane["actualConfigurationDrivenLocalRotor"]==true));
+        }
+        let body_frames=proof["geometry"]["pairs"].as_array().unwrap().iter().flat_map(|p|p["intervals"].as_array().unwrap())
+            .map(|cell|&cell["exactFiniteLoadSupport"]["actualCoRotatingMaterialFrame"])
+            .filter(|value|value["actualConfigurationDrivenLocalRotor"]==true).collect::<Vec<_>>();
+        assert!(!body_frames.is_empty());
+        assert!(body_frames.iter().all(|frame|{
+            let rate=&frame["actualRotorAngularRateRadiansPerSecond"];
+            rate[0].as_f64().zip(rate[1].as_f64()).is_some_and(|(lo,hi)|lo<=0.125&&0.125<=hi)
+        }));
+        input["forceExpressions"][4]=json!(0.);
+        let missing=super::super::continuous::verify(&program,&input,&q0,&velocity,&q1,&velocity,&mut b,&cancel)?;
+        assert_ne!(missing["state"],"proved");
+        program["frictionSolve"]["allowSolvedOffPivotRotorFaceTransport"]=json!(false);
+        assert!(super::super::continuous::verify(&program,&input,&q0,&velocity,&q1,&velocity,&mut b,&cancel).is_err());
         Ok(())
     }
 
