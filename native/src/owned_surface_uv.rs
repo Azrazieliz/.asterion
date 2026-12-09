@@ -222,12 +222,17 @@ fn map_chart(mesh:&Mesh,t:&Topology,faces:Vec<usize>,p:&Policy,b:&mut Budget,c:&
     let local=vertices.iter().enumerate().map(|(i,v)|(*v,i)).collect::<BTreeMap<_,_>>();
     let mut triangles=faces.iter().map(|i|mesh.faces[*i].vertices.map(|v|local[&v])).collect::<Vec<_>>();
     let Some((mut loops,chi))=seams::boundaries(vertices.len(),&triangles,b,c)?else{return Ok(None);};
-    if loops.is_empty()||chi!=2-(loops.len()as i128){return Ok(None);}
+    let twice_genus=2-loops.len()as i128-chi;
+    if twice_genus<0||twice_genus%2!=0{return Ok(None);}
     let mut points=vertices.iter().map(|&i|mesh.vertices[i].position).collect::<Vec<_>>();
     let mut internal_seams=Vec::new();
-    if loops.len()>1{
-        let Some((seam_vertices,seam_triangles,source_edges))=seams::open_rings(&points,&triangles,&loops,p,b,c)?
-        else{return Ok(None);};
+    if loops.len()!=1||twice_genus!=0{
+        let proposal=if twice_genus==0&&loops.len()>1{
+            seams::open_rings(&points,&triangles,&loops,p,b,c)?
+        }else{
+            seams::open_handles(&points,&triangles,&loops,usize::try_from(twice_genus)?,p,b,c)?
+        };
+        let Some((seam_vertices,seam_triangles,source_edges))=proposal else{return Ok(None);};
         internal_seams=source_edges.into_iter().map(|[a,z]|edge(vertices[a],vertices[z])).collect();
         vertices=seam_vertices.iter().map(|&v|vertices[v]).collect();
         points=seam_vertices.iter().map(|&v|points[v]).collect();
@@ -543,6 +548,44 @@ mod developed_atlas_fixtures{
         assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
             .unwrap_err().to_string().contains("exceeds signed source seam extent"));
         assert!(super::super::prepare(&source,&requirements,&policy,&mut b,&cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn primal_dual_handle_cut_decodes_one_chart_without_dropping_torus_faces()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let ring=[[1.,0.],[0.,1.],[-1.,0.],[0.,-1.]];
+        let mut positions=Vec::new();let mut faces=Vec::new();
+        for [x,y] in ring{
+            for [radius,height] in ring{positions.push([(3.+radius)*x,(3.+radius)*y,height]);}
+        }
+        let vertex=|i:usize,j:usize|4*(i%4)+(j%4);
+        for i in 0..4{for j in 0..4{
+            let [a,z,q,w]=[vertex(i,j),vertex(i+1,j),vertex(i+1,j+1),vertex(i,j+1)];
+            faces.push([a,z,q]);faces.push([a,q,w]);
+        }}
+        let source=json!({"joints":[],"frame":"metered","lengthUnit":"m","materials":[{"id":"shell","base_color":[1.,1.,1.,1.]}],
+            "components":[{"id":"closed-handle","material":0,"vertices":positions,"triangles":faces,"weights":[],"joint_indices":[]}]});
+        let requirements=json!({"components":[{
+            "component":"closed-handle","targetEdgeLength":3.,"connectedComponents":1,"boundaryLoops":0,"genusSum":1,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":vec!["side";32],"uvMode":"recover"}]});
+        let mut policy=policy();
+        policy["maximumFaces"]=json!(48);policy["maximumChartFaces"]=json!(48);policy["maximumPairChecks"]=json!(4096);
+        policy["maximumSeamLength"]=json!(128.);policy["maximumSeamEdges"]=json!(64);
+        policy["maximumConformalStretch"]=json!(256.);policy["maximumAreaRatio"]=json!(256.);policy["creaseCosine"]=json!(-1.);
+        let prepared=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];let atlas=&prepared["components"][0]["atlas"];
+        assert_eq!(atlas["charts"].as_array().unwrap().len(),1);
+        assert!(atlas["charts"][0]["withinChartSourceCutEdges"].as_array().unwrap().len()>2);
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        let component=&proof["components"][0];
+        assert_eq!(component["topology"]["genusSum"],1);
+        assert!(component["topology"]["boundaryLoops"].as_array().unwrap().is_empty());
+        assert_eq!(component["decodedUvDistortion"]["charts"][0]["actualFaceCount"],32);
+        assert_eq!(component["decodedUvDistortion"]["actualDecodedSeamEdges"],atlas["seamEdges"]);
         Ok(())
     }
 
