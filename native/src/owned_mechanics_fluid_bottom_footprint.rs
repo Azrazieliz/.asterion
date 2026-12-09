@@ -71,7 +71,8 @@ pub(super) fn may_touch_corridor(mut points:Triangle,corridor:Rect,b:&mut Budget
     }
     Ok(true)
 }
-pub(super) fn reject_extra(covered:&[Triangle],mut actual:Triangle,b:&mut Budget,c:&AtomicBool)->Result<()>{
+#[cfg(test)]
+fn reject_extra(covered:&[Triangle],mut actual:Triangle,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let box_actual=bounds(&actual);
     match orientation_2d(actual,b,c)?{
         Ordering::Equal=>return Ok(()),
@@ -174,6 +175,43 @@ impl Grid{
     fn rect(&self,cell:usize)->Rect{[self.axis[0][cell%self.columns],self.axis[1][cell/self.columns]]}
     fn domain(&self)->Rect{[[self.axis[0][0][0],self.axis[0][self.columns-1][1]],
         [self.axis[1][0][0],self.axis[1][self.rows-1][1]]]}
+}
+/// A single translating body may retain discrete terraces. Bijections
+/// between original and represented moving planes prevent contact eligibility
+/// from changing silently when two close datums round to the same height.
+pub(super) fn prove_terraces(faces:&[(Triangle,f64)],cells:&[(usize,f64,f64)],total:usize,columns:usize,
+    origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use std::collections::BTreeMap;
+    if faces.is_empty()||cells.is_empty(){return Err("E_BINDING: actual moving pressure terraces are absent".into());}
+    let key=|v:f64|if v==0.{0}else{v.to_bits()};
+    b.with_live_scope(|b|{
+        b.reserve(bytes(cells.len(),160)?.checked_add(bytes(faces.len(),112)?).ok_or("E_LIMIT: actual pressure terrace partition")?)?;
+        let mut current=BTreeMap::<u64,(u64,Vec<usize>,Vec<Triangle>)>::new();
+        let mut originals=BTreeMap::new();
+        for &(id,datum,pose) in cells{
+            b.charge(54,c)?;
+            if !datum.is_finite()||!pose.is_finite(){return Err("E_NUMERIC: finite actual pressure terraces".into());}
+            let native=key(datum);let moved=key(pose);
+            if originals.insert(native,moved).is_some_and(|prior|prior!=moved){
+                return Err("E_BINDING: one authored hydraulic datum moved to multiple represented terraces".into());
+            }
+            let row=current.entry(moved).or_insert_with(||(native,vec![],vec![]));
+            if row.0!=native{return Err("E_UNIDENTIFIED: distinct original hydraulic terraces collapse in the actual translated geometry".into());}
+            row.1.push(id);
+        }
+        for &(triangle,pose) in faces{
+            b.charge(48,c)?;
+            if !pose.is_finite(){return Err("E_NUMERIC: finite actual pressure facet height".into());}
+            current.get_mut(&key(pose)).ok_or("E_BINDING: a moving pressure facet occupies no admitted hydraulic terrace")?.2.push(triangle);
+        }
+        for (_,owned,triangles) in current.values(){
+            b.charge(28,c)?;
+            // Independently verify open-area exclusivity and exact complete
+            // coverage for the actual original cell union at each datum.
+            prove(triangles,owned,total,columns,origin,spacing,b,c)?;
+        }
+        Ok(())
+    })
 }
 /// All input triangles are actual source-geometry XY (projected through
 /// the chosen hydraulic vertical axis). Coplanarity and source incidence
@@ -294,6 +332,21 @@ mod fixtures{
 #[cfg(test)]
 mod future_unassigned_bed_fixtures{
     use super::*;
+    #[test]
+    fn actual_discrete_terraces_keep_independent_full_cell_unions(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<25);
+        let p=[[0.,0.],[1.,0.],[1.,1.]];
+        let q=[[0.,0.],[1.,1.],[0.,1.]];
+        let r=[[1.,0.],[2.,0.],[2.,1.]];
+        let s=[[1.,0.],[2.,1.],[1.,1.]];
+        let shape=[(p,0.25),(q,0.25),(r,0.75),(s,0.75)];
+        let cells=[(0,0.,0.25),(1,0.5,0.75)];
+        assert!(prove_terraces(&shape,&cells,2,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
+        let crossed=[(p,0.75),(q,0.75),(r,0.25),(s,0.25)];
+        assert!(prove_terraces(&crossed,&cells,2,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+        assert!(prove_terraces(&shape,&[(0,0.,0.25),(1,0.5,0.25)],2,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+    }
     #[test]
     fn actual_bed_ownership_includes_omitted_neighbour_but_not_edge_contact_or_other_heights(){
         let c=AtomicBool::new(false);

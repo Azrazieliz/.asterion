@@ -265,34 +265,23 @@ impl Plan{
                     b.with_live_scope(|b|{
                         b.reserve(bytes(selected.len(),160)?.checked_add(bytes(body.faces.len(),24)?).ok_or("E_LIMIT: actual planar moving footprint vertices")?)?;
                         let full=||body.faces.iter().filter(|(cell,_)|!self.partial_fractions.contains_key(cell));
-                        let first=full().next().ok_or("E_BINDING: an actual moving mesh footprint has no full hydraulic cell")?.0;
-                        let plane=self.base[first]+body.entry.offset;
-                        if !plane.is_finite(){return Err("E_NUMERIC: original moving mesh footprint plane".into());}
                         let mut cells=Vec::with_capacity(body.faces.len());
                         for &(cell,_) in full(){
                             b.charge(24,c)?;
-                            if self.base[cell]+body.entry.offset!=plane{
-                                return Err("E_UNIDENTIFIED: a planar moving footprint must coincide with all its actual original bed cells".into());
-                            }
-                            cells.push(cell);
+                            let current=self.base[cell]+body.entry.offset;
+                            if !current.is_finite(){return Err("E_NUMERIC: original moving mesh footprint plane".into());}
+                            cells.push((cell,self.base[cell],current));
                         }
                         let mut coverage=Vec::with_capacity(selected.len());
                         for &identity in selected{
                             let face=triangle_map.get(&(body.name.as_str(),identity)).ok_or("E_BINDING: actual original moving footprint face missing")?;
                             if real(&face["thickness"])?!=0.{return Err("E_UNIDENTIFIED: plane-bound impermeable moving footprint".into());}
-                            coverage.push(project_footprint(body,face,source_vertices,q,[axes[0],axes[1]],self.axis,b,c)?
-                                .filter(|v|v.1==[plane;3]).ok_or("E_BINDING: source moving footprint leaves its admitted bed plane")?.0);
+                            let (projection,heights)=project_footprint(body,face,source_vertices,q,[axes[0],axes[1]],self.axis,b,c)?
+                                .ok_or("E_BINDING: original moving mesh footprint projection")?;
+                            if heights!=[heights[0];3]{return Err("E_BINDING: a moving floor pressure facet must lie on an actual horizontal cell datum".into());}
+                            coverage.push((projection,heights[0]));
                         }
-                        footprint::prove(&coverage,&cells,self.base.len(),columns,origin,spacing,b,c)?;
-                        // Separately inspect the actual source component,
-                        // not merely the author-selected subset of its mesh.
-                        let selected=selected.iter().copied().collect::<BTreeSet<_>>();
-                        for (&(name,index),&face) in &triangle_map{
-                            b.charge(19,c)?;
-                            if name!=body.name||selected.contains(&index){continue;}
-                            let Some((projected,elevations))=project_footprint(body,face,source_vertices,q,[axes[0],axes[1]],self.axis,b,c)?else{continue;};
-                            if elevations==[plane;3]{footprint::reject_extra(&coverage,projected,b,c)?;}
-                        }
+                        footprint::prove_terraces(&coverage,&cells,self.base.len(),columns,origin,spacing,b,c)?;
                         Ok(())
                     })?;
                     continue;

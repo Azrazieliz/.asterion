@@ -463,6 +463,47 @@ mod future_source_window_fixtures{
         let mut forged=initial["frontier"].clone();
         forged["conservation"]["movingBottomExchange"]["verifiedMeshFootprints"][0]["triangles"]=json!([0,2]);
         assert!(stage(&program,&json!({"source":coarse,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut terraced=source.clone();
+        let mut coordinates=source["initial"]["coordinates"].as_array().unwrap()[..12].to_vec();
+        let mut bindings=source["bindings"].as_array().unwrap()[..12].to_vec();
+        let mut vertices=source["collisionGeometry"]["vertices"].as_array().unwrap()[..4].to_vec();
+        let mut faces=source["collisionGeometry"]["triangles"].as_array().unwrap().iter()
+            .filter(|row|row["source"]["component"]=="water").cloned().collect::<Vec<_>>();
+        for (i,(x,y,z)) in [(0.,0.,0.),(1.,0.,0.),(1.,0.,1.),(0.,0.,1.),
+            (1.,0.125,0.),(2.,0.125,0.),(2.,0.125,1.),(1.,0.125,1.)].into_iter().enumerate(){
+            let at=coordinates.len();
+            for (axis,coordinate) in [x,y,z].into_iter().enumerate(){
+                coordinates.push(json!(coordinate));
+                bindings.push(json!({"kind":"component","id":"floor","vertex":i,"axis":axis,"frame":"world","unit":"m"}));
+            }
+            vertices.push(json!({"id":{"component":"floor","vertex":i},"source":{"component":"floor","vertex":i},
+                "position":(0..3).map(|k|json!({"op":"coordinate","index":at+k})).collect::<Vec<_>>()}));
+        }
+        for (i,ids) in [[4,5,6],[4,6,7],[8,9,10],[8,10,11]].into_iter().enumerate(){
+            faces.push(json!({"id":{"component":"floor","triangle":i},"source":{"component":"floor","triangle":i},
+                "vertices":ids,"sourceMaterial":i,"thickness":0.}));
+        }
+        terraced["coordinates"]=json!(coordinates.len());
+        terraced["initial"]["velocity"]=json!(vec![0.;coordinates.len()]);
+        terraced["initial"]["coordinates"]=json!(coordinates);
+        terraced["bindings"]=json!(bindings);
+        terraced["collisionGeometry"]["sourceBindings"]=json!(bindings);
+        terraced["collisionGeometry"]["vertices"]=json!(vertices);
+        terraced["collisionGeometry"]["triangles"]=json!(faces);
+        terraced["channel"]["coordinateTargets"][1]["bedLevelMetres"]=json!(0.125);
+        terraced["channel"]["initialState"][1][0]=json!(0.375);
+        terraced["channel"]["movingBottomCoupling"]["bodies"][0]=json!({"component":"floor","massKg":2.,"externalForceNewtons":7.5,
+            "meshFootprint":{"cells":[0,1],"triangles":[0,1,2,3]}});
+        let full=animate(&program,&terraced,&mut budget(),&c).unwrap();
+        let result=&full["conservation"];
+        let terminal=&result["frames"][1];
+        let motion=real(&terminal["movingBottomStates"][0]["offsetMetres"]).unwrap();
+        assert!(motion>0.);
+        assert_eq!(terminal["actualBedLevelsMetres"][0],json!(motion));
+        assert_eq!(terminal["actualBedLevelsMetres"][1],json!(0.125+motion));
+        let initial=stage(&program,&json!({"source":terraced,"frontier":null}),&mut budget(),&c).unwrap();
+        let reopened=stage(&program,&json!({"source":terraced,"frontier":initial["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(reopened["conservation"]["frames"],result["frames"]);
         let mut subcell=source.clone();
         let mut geometry=source["collisionGeometry"]["triangles"].as_array().unwrap().iter()
             .filter(|r|r["source"]["component"]!="floor").cloned().collect::<Vec<_>>();
