@@ -26,6 +26,8 @@ def _enrollment():
     truth=dict(wp04PaintedTrack=dict(surfaceRole="dye"),wp04PeriodicDynamics=dict(maximumScaledSeam=.0001),
                wp04ContinuousModeCalibration=dict(maximumPositionMetres=.00002,maximumRateMetresPerSecond=.002),
                wp04ContinuousMaterialContact=dict(policy=dict(pairs=[dict(identity="fixed-stitch")])),
+               wp04ContinuousClearance=dict(timeline="/scene/timeline",geometry="/geometry",
+                    policy=dict(pairs=[dict(negative="head",positive="hair",axis=[0.,0.,1.],minimumClearance=.002)])),
                wp04DecodedPlaybackAgreement=dict(comparisonTimes=[[i,1] for i in range(6)],
                     regions=[dict(identity="swatch",rectangle=[0,0,10,10],maximumVideoPixel=8),
                              dict(identity="locked",rectangle=[20,0,24,8],maximumVideoPixel=4)]),
@@ -43,6 +45,9 @@ def test_d10_enrollment_uses_actual_worked_outputs_for_native_signed_metric_cons
     assert rows["D10/brightness_endpoint_state"]["actual"].endswith("/brightness_endpoint_state")
     assert rows["G06/D10/between_sample_contact"]["checks"][0]["actual"].endswith("/observations/0/contact")
     assert compiled["truth"]["wp04D10Admission"]["regions"][0]["pixels"]==600
+    assert compiled["truth"]["wp04D10Admission"]["obstructions"]==[["head","hair"]]
+    assert any("/actualContinuousClearance/" in row["actual"]
+               for row in rows["G06/D10/between_sample_contact"]["checks"])
     assert all(row["actual"].startswith("/conventional/wp04-worked-observation") for row in rows.values())
 
 
@@ -54,6 +59,10 @@ def test_d10_enrollment_refuses_unbounded_reader_and_missing_independent_contact
     case=_enrollment()
     case["truth"]["wp04ContinuousMaterialContact"]["policy"]["pairs"]=[]
     with pytest.raises(OwnedFault,match="continuous material pair"):
+        compile_d10_qualification(**case)
+    case=_enrollment()
+    case["truth"]["wp04ContinuousClearance"]["policy"]["pairs"]=[]
+    with pytest.raises(OwnedFault,match="hazards outside"):
         compile_d10_qualification(**case)
 
 

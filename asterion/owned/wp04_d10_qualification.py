@@ -115,7 +115,7 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
     """Return concrete native instruments plus the immutable candidate trial."""
     from .wp04_d10_frame_projection import MODE,OUTPUTS
     required={"wp04PaintedTrack","wp04PeriodicDynamics","wp04ContinuousModeCalibration","wp04ContinuousMaterialContact",
-              "wp04DecodedPlaybackAgreement","wp04BrightnessMaterial"}
+              "wp04DecodedPlaybackAgreement","wp04BrightnessMaterial","wp04ContinuousClearance"}
     if not isinstance(truth,dict) or not required<=set(truth) or "wp04D10Admission" in truth or "worked" in truth:
         _fail("D10 normal qualification needs independent raw playback/contact/material truth before enrollment")
     if not isinstance(readers,dict) or set(readers)!=set(OUTPUTS) or any(
@@ -135,6 +135,16 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
     identities=[x["identity"] for x in roster]
     if len(set(identities))!=len(identities):
         _fail("D10 independently enrolled contact scopes must be distinct")
+    separation=truth["wp04ContinuousClearance"]
+    exclusions=separation.get("policy",{}).get("pairs") if isinstance(separation,dict) else None
+    if not isinstance(exclusions,list) or not exclusions or any(not isinstance(row,dict)
+            or not isinstance(row.get("negative"),str) or not row["negative"]
+            or not isinstance(row.get("positive"),str) or not row["positive"]
+            or row["negative"]==row["positive"] for row in exclusions):
+        _fail("D10 normal trial must independently reconcile hazards outside its persistent material contacts")
+    excluded=[[r["negative"],r["positive"]] for r in exclusions]
+    if len({frozenset(pair) for pair in excluded})!=len(excluded):
+        _fail("D10 independent continuous obstruction roster repeats a source pair")
     schedules=points.get("comparisonTimes")
     regions=points.get("regions")
     if not isinstance(schedules,list) or not isinstance(regions,list) or len(regions)<2 or any(
@@ -144,7 +154,7 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
     for entry in schedules:
         phase=rational(entry)
         times.append([phase.numerator,phase.denominator])
-    admitted={"times":times,"regions":[],"contacts":identities,
+    admitted={"times":times,"regions":[],"contacts":identities,"obstructions":excluded,
               "seamTolerance":truth["wp04PeriodicDynamics"]["maximumScaledSeam"],
               "modePositionTolerance":truth["wp04ContinuousModeCalibration"]["maximumPositionMetres"],
               "modeRateTolerance":truth["wp04ContinuousModeCalibration"]["maximumRateMetresPerSecond"]}
@@ -153,6 +163,11 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
         at=f"/actualNativePeriodicDynamics/actualContinuousMaterialContact/observations/{i}"
         contact_checks.extend((_assert(at+"/contact","equal",truth=f"/wp04D10Admission/contacts/{i}"),
                                _assert(at+"/verifiedCells","greater-or-equal",literal=1)))
+    for i,_ in enumerate(excluded):
+        at=f"/actualNativePeriodicDynamics/actualContinuousClearance/pairs/{i}"
+        contact_checks.extend((_assert(at+"/negative","equal",truth=f"/wp04D10Admission/obstructions/{i}/0"),
+                               _assert(at+"/positive","equal",truth=f"/wp04D10Admission/obstructions/{i}/1"),
+                               _assert(at+"/actualCellsProved","greater-or-equal",literal=1)))
     loop_root="/actualNativePeriodicDynamics"
     loop=[_assert(loop_root+"/actualCoupledMaximumScaledSeam","less-or-equal",truth="/wp04D10Admission/seamTolerance")]
     for model in ("Mode","Breathing"):

@@ -228,7 +228,7 @@ def observe_spatial_separation(geometry, clock, states, bindings, policy, budget
             # Exact unnormalized projected separation is the certified value.
             # Do not round it into a portable distance or use a solver flag.
             observed.append({"negative":left,"positive":right,"actualCellsProved":accepted,
-                "projectedGapLower":[min_projection.numerator,min_projection.denominator],
+                "actualRetainedIntervals":len(clock)-1,"projectedGapLower":[min_projection.numerator,min_projection.denominator],
                 "directionNormSquared":[norm.numerator,norm.denominator]})
     return {"scope":"actual-affine-facets-over-every-retained-cubic-interval","pairs":observed,"visitedCells":cells}
 
