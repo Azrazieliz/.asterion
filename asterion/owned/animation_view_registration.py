@@ -35,7 +35,7 @@ def validate_discovery(policy):
     return policy
 
 
-def _features(pixels,rect,maximum,budget):
+def _features(pixels,rect,maximum,budget,visibility=None):
     import numpy as np
     x0,y0,w,h=rect
     if min(w,h)<20 or x0+w>pixels.shape[1] or y0+h>pixels.shape[0]:
@@ -46,6 +46,9 @@ def _features(pixels,rect,maximum,budget):
         # Keep detector state in the actual isolated capture coordinate space.
         raw=pixels[y0:y0+h,x0:x0+w]
         opacity=raw[:,:,3].astype(np.float64)/255.
+        if visibility is not None:
+            measured=np.frombuffer(visibility,dtype=np.uint8).reshape((h,w))
+            opacity*=measured
         light=(raw[:,:,0]*0.2126+raw[:,:,1]*0.7152+raw[:,:,2]*0.0722)*opacity
         gx=(light[1:-1,2:]-light[1:-1,:-2])*0.5
         gy=(light[2:,1:-1]-light[:-2,1:-1])*0.5
@@ -91,6 +94,8 @@ def _features(pixels,rect,maximum,budget):
                     if view.flat[i]<=1.0:
                         continue
                     py=first_y+i//view.shape[1]; px=first_x+i%view.shape[1]
+                    if opacity[py-3:py+4,px-3:px+4].min()<0.5:
+                        continue
                     xg,yg=px-1,py-1
                     local_x=gx[yg-2:yg+3,xg-2:xg+3]
                     local_y=gy[yg-2:yg+3,xg-2:xg+3]
@@ -230,10 +235,10 @@ def _hull(points):
     return result,area
 
 
-def auto_register_views(reference,reference_rect,capture,capture_rect,source_rect,policy,budget):
+def auto_register_views(reference,reference_rect,capture,capture_rect,source_rect,policy,budget,*,visibility=None):
     import numpy as np
     maximum=policy["maximumFeatures"]
-    first=_features(reference,reference_rect,maximum,budget)
+    first=_features(reference,reference_rect,maximum,budget,visibility)
     second=None
     scratch=0
     try:

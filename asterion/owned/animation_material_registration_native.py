@@ -347,15 +347,19 @@ def calibrated_paint_pins(calibration, actual, authorized, evaluation_pins):
     """Resolve the separate conditioning, evaluation and geometric authorities."""
     witness=calibration.get("native",{}).get("inferredMaterialViewCalibration")
     version=witness.get("schema") if isinstance(witness,dict) else None
-    discovered=version=="asterion.native-inferred-material-view-calibration/2"
+    composite=version=="asterion.native-inferred-material-view-calibration/3"
+    discovered=composite or version=="asterion.native-inferred-material-view-calibration/2"
     fields={"schema","derivative","partition","observationKind","captureOriginal","heldOutOriginal",
         "artworkSha256","chartId","region","originalOccluder","captureRect","sourceRect","heldOutRect",
         "channels","maximumTapContrast","maximumHeldOutDifference","minimumCoverage"}
     fields|={"registrationOriginal","registrationRect","registrationPolicy"} if discovered else {"landmarks"}
+    if composite:
+        fields.add("visibilityOriginal")
     if (calibration.get("mime")!="application/asterion-native+json" or not isinstance(witness,dict)
             or set(witness)!=fields
             or version not in ("asterion.native-inferred-material-view-calibration/1",
-                               "asterion.native-inferred-material-view-calibration/2") or witness["derivative"]!="E04"
+                               "asterion.native-inferred-material-view-calibration/2",
+                               "asterion.native-inferred-material-view-calibration/3") or witness["derivative"]!="E04"
             or witness["partition"]!="protected-independent" or witness["observationKind"]!="separately-observed-isolated-srgb-views"
             or not _digest(witness["artworkSha256"]) or any(not _rect(witness[k]) for k in ("captureRect","sourceRect","heldOutRect"))
             or witness["heldOutRect"][2:]!=witness["sourceRect"][2:]
@@ -382,16 +386,32 @@ def calibrated_paint_pins(calibration, actual, authorized, evaluation_pins):
     calibration_pin=_pin(calibration)
     pins={"capture":capture_pin,"heldOut":check_pin,"calibration":calibration_pin}
     registration=None
+    visibility=None
     if discovered:
         from .animation_view_registration import validate_discovery
         if not _rect(witness["registrationRect"]) or witness["registrationRect"][2:]!=witness["sourceRect"][2:]:
             _fail("The registration original must provide a directly measured target-coordinate layer crop")
         validate_discovery(witness["registrationPolicy"])
         registration,pins["registration"]=admit("registrationOriginal")
+    if composite:
+        if pins["registration"]["mediaSha256"]!=witness["artworkSha256"] or witness["registrationRect"]!=witness["sourceRect"]:
+            _fail("Masked composite registration must use the exact original chart coordinates")
+        visibility,pins["visibility"]=admit("visibilityOriginal")
+        native=visibility.get("native")
+        field=native.get("visibleMaterialChart") if isinstance(native,dict) else None
+        if (visibility.get("mime")!="application/asterion-native+json" or not isinstance(field,dict)
+                or set(field)!={"schema","derivative","partition","observationKind","artworkSha256","region","sourceRect","runs"}
+                or field["schema"]!="asterion.native-visible-material-chart/1" or field["derivative"]!="E04"
+                or field["partition"]!="protected-independent"
+                or field["observationKind"]!="measured-opaque-visible-material-ownership"
+                or any(field[key]!=witness[key] for key in ("artworkSha256","region","sourceRect"))):
+            _fail("Composite fit may only use independently witnessed visible ownership of the exact source layer")
+    all_digests={witness["artworkSha256"],*(p["mediaSha256"] for p in pins.values())}
     if (len({p["evidenceRoot"] for p in pins.values()})!=len(pins)
-            or len({witness["artworkSha256"],*(p["mediaSha256"] for p in pins.values())})!=len(pins)+1):
+            or len({p["mediaSha256"] for p in pins.values()})!=len(pins)
+            or len(all_digests)!=len(pins)+(0 if composite else 1)):
         _fail("Calibration, color holdout, active artwork and construction captures must not alias")
-    return witness,capture,check,pins,registration
+    return witness,capture,check,pins,registration,visibility
 
 
 def _premultiplied(byte,channels):
@@ -422,8 +442,44 @@ def _filtered_paint(pixels,p,crop,channels,contrast):
     return tuple(sum(w*c[i] for w,c in taps) for i in range(4))
 
 
+def _visible_mask(evidence,pixels,rect,budget):
+    """Expand only bounded observed membership, without inspecting hidden pixels."""
+    x0,y0,width,height=rect
+    rows=evidence["native"]["visibleMaterialChart"]["runs"]
+    if (x0+width>pixels.shape[1] or y0+height>pixels.shape[0]
+            or not isinstance(rows,list) or not 1<=len(rows)<=min(width*height,65536)):
+        _fail("Visible-layer crop or actual run population lies outside its admitted original")
+    amount=width*height
+    budget.charge(reserve=amount+width)
+    try:
+        # Raster runs are exact right-open intervals in native original
+        # coordinates; overlapping runs cannot inflate coverage.
+        mask=bytearray(amount)
+        previous_row=y0;end=x0; supported=0
+        for row in rows:
+            budget.charge(work=1)
+            if (not isinstance(row,list) or len(row)!=3 or any(type(v) is not int for v in row)
+                    or not y0<=row[0]<y0+height or not x0<=row[1]<row[2]<=x0+width
+                    or row[0]<previous_row or row[0]==previous_row and row[1]<end):
+                _fail("Original visibility lacks ordered exact non-overlapping measured pixel runs")
+            y,start,stop=row
+            budget.charge(work=stop-start)
+            if any(alpha!=255 for alpha in pixels[y,start:stop,3]):
+                _fail("A masked opaque ownership run contradicts original alpha")
+            first=(y-y0)*width+start-x0
+            mask[first:first+stop-start]=b"\x01"*(stop-start)
+            supported+=stop-start
+            previous_row=y;end=stop
+        if not supported:
+            _fail("Composite registration has no independently observed material")
+        return mask,amount+width
+    except BaseException:
+        budget.release(amount+width)
+        raise
+
+
 def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_samples,budget):
-    witness,capture,check,pins,registration=admission
+    witness,capture,check,pins,registration,visibility=admission
     sx,sy,sw,sh=witness["sourceRect"]; cx,cy,cw,ch=witness["captureRect"]; hx,hy,hw,hh=witness["heldOutRect"]
     channels=witness["channels"]; plane=sw*sh; count=plane*(channels+1)
     if count>maximum_samples:
@@ -436,12 +492,19 @@ def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_sa
         else:
             from .animation_view_registration import auto_register_views
             reference,reference_bytes=_read_capture(registration,maximum_bytes,maximum_pixels,budget)
+            mask=None
+            occupied=0
             try:
+                if visibility is not None:
+                    mask,occupied=_visible_mask(visibility,reference,witness["registrationRect"],budget)
                 transform,lattice=auto_register_views(reference,witness["registrationRect"],pixels,
-                    witness["captureRect"],witness["sourceRect"],witness["registrationPolicy"],budget)
+                    witness["captureRect"],witness["sourceRect"],witness["registrationPolicy"],budget,visibility=mask)
+                if mask is not None:
+                    budget.charge(work=len(mask))
+                    lattice["measuredVisibleReferenceTexels"]=sum(mask)
             finally:
-                del reference
-                budget.release(reference_bytes)
+                del reference,mask
+                budget.release(reference_bytes+occupied)
         # Reopen holdout only after correspondence selection is irrevocably
         # complete, so its colors never affect matching or fit selection.
         targets,holdout_bytes=_read_capture(check,maximum_bytes,maximum_pixels,budget)

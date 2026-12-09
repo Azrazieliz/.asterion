@@ -399,3 +399,92 @@ class PlanarRegisteredMaterialRoster(unittest.TestCase):
             calibration["heldOutOriginal"]=calibration["registrationOriginal"]
             with self.assertRaises(OwnedFault):
                 enroll()
+
+    def test_composite_registration_ignores_occluding_pixels_in_the_actual_source(self):
+        from hashlib import sha256
+        from pathlib import Path
+        import struct
+        from tempfile import TemporaryDirectory
+        import zlib
+
+        from asterion.owned.contracts import Budget
+
+        def png(rows):
+            def chunk(name,body):
+                return struct.pack(">I",len(body))+name+body+struct.pack(">I",zlib.crc32(name+body))
+            lines=b"".join(b"\0"+bytes(v for color in row for v in color) for row in rows)
+            return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",len(rows[0]),len(rows),8,6,0,0,0))+
+                    chunk(b"IDAT",zlib.compress(lines))+chunk(b"IEND",b""))
+
+        width=64;height=64
+        def distinctive(x,y):
+            seed=sha256(bytes((x,y))).digest()
+            return (*seed[:3],255)
+        layer=[[distinctive(x,y) for x in range(width)] for y in range(height)]
+        layer[32][32]=(183,77,41,255)
+        raw=[[(0,0,0,0)]*(width+6) for _ in range(height+4)]
+        for y in range(height):
+            raw[y+3][4:4+width]=layer[y]
+        composite=[list(row) for row in layer]
+        runs=[]
+        for y in range(height):
+            if 23<=y<41:
+                composite[y][23:41]=[(255,0,255,255)]*18
+                runs.extend(([y,0,23],[y,41,width]))
+            else:
+                runs.append([y,0,width])
+
+        with TemporaryDirectory() as path:
+            def original(name,rows):
+                source=Path(path)/(name+".png")
+                content=png(rows)
+                source.write_bytes(content)
+                digest=sha256(content).hexdigest()
+                self.records[name]={"root":name,"mime":"image/png","sha256":digest,"bytes":len(content),
+                                    "source":{"revision":"exact-capture-revision"},"path":str(source)}
+                return {"evidenceRoot":name,"mediaSha256":digest,"revision":"exact-capture-revision"}
+            active=original("active-composite",composite)
+            original_digest=active["mediaSha256"]
+            self.ray["artworkSha256"]=original_digest
+            self.records["eval"]["native"]["heldOutSolvedArtworkRayCalibration"]["rays"][0]["artworkSha256"]=original_digest
+            mask_record={"schema":"asterion.native-visible-material-chart/1","derivative":"E04",
+                "partition":"protected-independent","observationKind":"measured-opaque-visible-material-ownership",
+                "artworkSha256":original_digest,"region":"rear","sourceRect":[0,0,width,height],"runs":runs}
+            self.records["measured-visibility"]={"root":"measured-visibility","mime":"application/asterion-native+json",
+                **self.record("e",{"visibleMaterialChart":mask_record})}
+            registration={"schema":"asterion.native-inferred-material-view-calibration/3","derivative":"E04",
+                "partition":"protected-independent","observationKind":"separately-observed-isolated-srgb-views",
+                "captureOriginal":original("raw",raw),"heldOutOriginal":original("color-validation",layer),
+                "registrationOriginal":active,"visibilityOriginal":{"evidenceRoot":"measured-visibility",
+                    "mediaSha256":"e"*64,"revision":"exact-capture-revision"},
+                "artworkSha256":original_digest,"chartId":"view-inferred-rear","region":"rear","originalOccluder":"mask",
+                "captureRect":[4,3,width,height],"sourceRect":[0,0,width,height],"heldOutRect":[0,0,width,height],
+                "registrationRect":[0,0,width,height],"channels":4,"maximumTapContrast":0.4,
+                "maximumHeldOutDifference":0.025,"minimumCoverage":0.18,
+                "registrationPolicy":{"geometry":"affine","maximumFeatures":100,"maximumHypotheses":64,
+                    "maximumDescriptorDistance":0.25,"descriptorRatio":0.7,"maximumPixelResidual":0.125,
+                    "minimumFitInliers":12,"minimumCheckInliers":4,"minimumHullFraction":0.18}}
+            self.records["measurements"]={"root":"measurements","mime":"application/asterion-native+json",
+                **self.record("f",{"inferredMaterialViewCalibration":registration})}
+            auth=["raw","color-validation","active-composite","measured-visibility","measurements","eval"]
+            self.profile["registeredMaterialRoster"].update(schema="asterion.native-registered-material-roster/3",
+                maximumEvidenceRoots=6,maximumOriginalBytes=32_768,maximumCapturePixels=8192,maximumInferredViewSamples=width*height*5)
+            def enroll():
+                cache={}
+                budget=Budget(1<<24,1<<28,1<<20)
+                policy=animation_window_policy(self.profile,(2,height,width),1,actual=self.records,authorized=auth,
+                    budget=budget,registrations=cache)
+                pin_material_charts(policy,self.records,auth,registrations=cache)
+                return policy["registeredInferredPaint"]["tiles"][0],budget
+            tile,budget=enroll()
+            model=tile["sourceTransform"]
+            center=32*width+32
+            assert model["measuredVisibleReferenceTexels"]==width*height-18*18
+            assert tile["support"][center]
+            assert tile["values"][center]==layer[32][32][0]/127.5-1.
+            assert tile["values"][center]!=composite[32][32][0]/127.5-1.
+            assert tile["pins"]["visibility"]["evidenceRoot"]=="measured-visibility"
+            assert budget.reservations==width*height*5*40
+            mask_record["runs"]=[runs[0],runs[0],*runs[1:]]
+            with self.assertRaises(OwnedFault):
+                enroll()
