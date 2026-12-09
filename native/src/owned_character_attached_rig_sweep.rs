@@ -123,7 +123,13 @@ impl<'a> Sweep<'a>{
     }
     fn normalized(&self,lo:u64,hi:u64)->Range{
         let d=Range::exact((self.end-self.start) as f64);
-        Range::interval((lo-self.start) as f64,(hi-self.start) as f64).div(d)
+        // The admitted original clock is closed; outward arithmetic must
+        // not manufacture times before its first or beyond its last key.
+        // Endpoint identity is exact even with non-dyadic duration.
+        if lo==hi&&lo==self.start{return Range::exact(0.);}
+        if lo==hi&&hi==self.end{return Range::exact(1.);}
+        let r=Range::interval((lo-self.start) as f64,(hi-self.start) as f64).div(d);
+        if r.defined{Range::interval(r.low.max(0.),r.high.min(1.))}else{r}
     }
     pub(super) fn is_rigid(&self)->bool{matches!(self.law,PathLaw::PrincipalAxisCayley{..})}
     pub(super) fn is_articulated(&self)->bool{matches!(self.law,PathLaw::ArticulatedTrs)}
