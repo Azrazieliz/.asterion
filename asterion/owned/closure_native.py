@@ -273,7 +273,8 @@ def full_file_program(namespace, plan, operations):
                 locator=record(kind=const("triangle-barycentric"),triangle=get(link,"/triangle"),barycentric=get(link,"/barycentric"))),
             record(**base,representation=metric_element_ref(item,":illustration"),
                 locator=record(kind=const("point"),point=get(link,"/point"),coordinateSpace=const("pixels"),tolerance=const(2),
-                    path=get(link,"/path"),id=get(link,"/pathId"),index=get(link,"/pointIndex"),swatch=get(link,"/swatch"))))
+                    path=get(link,"/path"),id=get(link,"/pathId"),index=get(link,"/pointIndex"),swatch=get(link,"/swatch"),
+                    curveParameter=get(link,"/curveParameter",None))))
     element_links=lambda item: get(item,"/illustration/links",[])
     native_element=lambda item: branch(compare("gt",length(element_links(item)),const(0)),
         merge(get(item,"/native"),record(semanticBindings=map_(element_links(item),"measured_element_link",

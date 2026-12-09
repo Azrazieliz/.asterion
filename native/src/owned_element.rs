@@ -88,12 +88,73 @@ pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut
             result[i]=v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: finite equipment registration coordinate")?;
         }Ok(result)
     }
+    fn visible(value:&Value)->Result<()>{
+        if value["included"]==false||value["visible"]==false||
+            value.get("opacity").is_some_and(|v|v.as_f64().is_none_or(|v|!v.is_finite()||v<=0.||v>1.)){
+            return Err("E_EVIDENCE: original registration does not address a visible authored plate path".into());
+        }
+        Ok(())
+    }
+    fn transform(value:&Value,p:[f64;2])->Result<[f64;2]>{
+        let Some(t)=value.get("transform") else{return Ok(p);};
+        // These are the six actual layer affine coefficients of paint_layer;
+        // use their admitted f32 values, not the pre-conversion source JSON.
+        let [a,b,d,e,x,y]=vector::<6>(t)?.map(|v|f64::from(v as f32));
+        let next=[a*p[0]+d*p[1]+x,b*p[0]+e*p[1]+y];
+        if next.iter().any(|v|!v.is_finite())||a*e==b*d{
+            return Err("E_EVIDENCE: non-singular calibrated plate layer transform required".into());
+        }
+        Ok(next)
+    }
+    fn authored_point(path:&Value, link:&Value,b:&mut Budget,c:&AtomicBool)->Result<([f64;2],usize)>{
+        if let Some(commands)=path.get("commands"){
+            let commands=rows(commands)?;
+            let target=index(&link["pointIndex"],commands.len())?;
+            let parameter=link.get("curveParameter").map(|v|v.as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<=1.)
+                .ok_or("E_EVIDENCE: the original path parameter lies outside its curve")).transpose()?;
+            let mut last=None; let mut start=None;
+            for (i,cmd) in commands.iter().enumerate().take(target+1){
+                b.charge(12,c)?;
+                let movement=cmd["op"].as_str().ok_or("E_TYPE: registered curve command")?;
+                if matches!(movement,"close"|"Z"){
+                    if i==target{return Err("E_EVIDENCE: use an explicitly authored path endpoint for closure".into());}
+                    last=start;continue;
+                }
+                let p=vector::<2>(&cmd["point"])?;
+                let p=p.map(|v|f64::from(v as f32));
+                if matches!(movement,"move"|"M"){start=Some(p);}
+                if i==target{
+                    let Some(t)=parameter else{return Ok((p,target));};
+                    let source=last.ok_or("E_EVIDENCE: native curve has no preceding authored point")?;
+                    let mix=|a:[f64;2],b:[f64;2]|std::array::from_fn(|k|(1.-t)*a[k]+t*b[k]);
+                    let control=|name:&str| -> Result<[f64;2]>{
+                        Ok(vector::<2>(&cmd[name])?.map(|v|f64::from(v as f32)))
+                    };
+                    let p=match movement{
+                        "line"|"L"=>mix(source,p),
+                        "quadratic"|"Q"=>{let e=control("control")?;mix(mix(source,e),mix(e,p))},
+                        "cubic"|"C"=>{let e=control("control1")?;let f=control("control2")?;
+                            let a=mix(source,e);let b=mix(e,f);let d=mix(f,p);mix(mix(a,b),mix(b,d))},
+                        _=>return Err("E_EVIDENCE: explicit curve parameter must address an actual native segment".into()),
+                    };
+                    return Ok((p,target));
+                }
+                last=Some(p);
+            }
+            return Err("E_EVIDENCE: original authored path command disappeared".into());
+        }
+        if link.get("curveParameter").is_some(){
+            return Err("E_EVIDENCE: a calibrated curve parameter needs an actual editable command path".into());
+        }
+        let points=rows(path.get("points").unwrap_or(&path["polygon"]))?;
+        let i=index(&link["pointIndex"],points.len())?;
+        Ok((vector::<2>(&points[i])?.map(|v|f64::from(v as f32)),i))
+    }
     let links=rows(&request["links"])?;
     if links.is_empty(){return Ok(json!([]));}
     if mesh["isolation"]["bodyGeometryIncluded"]!=false||mesh["units"]!="m"||
         !matches!(mesh["space"].as_str(),Some("world"|"rig-bind-world"))||
-        mesh.get("transform").is_some_and(|t|t!=&json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]))||
-        plate.get("transform").is_some(){
+        mesh.get("transform").is_some_and(|t|t!=&json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]])){
         return Err("E_EVIDENCE: exact common world's calibrated independent equipment rest geometry".into());
     }
     let camera=rows(&request["camera"])?;
@@ -106,7 +167,6 @@ pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut
     }
     let epsilon=request["maximumPixelError"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v<=0.5)
         .ok_or("E_EVIDENCE: point-registration requires its signed subpixel tolerance")?;
-    let paths=rows(&plate["paths"])?;
     let vertices=rows(&mesh["vertices"])?;let faces=rows(&mesh["faces"])?;
     let swatches=plate["palette"].as_array().or_else(||plate["palette"]["swatches"].as_array())
         .or_else(||plate["palette"]["colors"].as_array()).ok_or("E_EVIDENCE: actual landmark colour palette")?;
@@ -120,7 +180,23 @@ pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut
         b.charge(96,c)?;
         let name=link["name"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=256).ok_or("E_TYPE: independent measured feature name")?;
         let triangle=index(&link["triangle"],faces.len())?;
+        let mut ancestor=[plate;33];
+        let mut depth=1usize;
+        let mut scope=plate;
+        let mut pointer=String::new();
+        visible(scope)?;
+        if let Some(route)=link.get("layerIndices"){
+            for part in rows(route)?{
+                b.charge(12,c)?;
+                if depth>=ancestor.len(){return Err("E_LIMIT: calibrated plate layer ancestry".into());}
+                let children=rows(&scope["layers"])?;let i=index(part,children.len())?;
+                scope=&children[i];visible(scope)?;ancestor[depth]=scope;depth+=1;
+                use std::fmt::Write;write!(&mut pointer,"/layers/{i}")?;
+            }
+        }
+        let paths=rows(&scope["paths"])?;
         let path_index=index(&link["pathIndex"],paths.len())?;
+        use std::fmt::Write;write!(&mut pointer,"/paths/{path_index}")?;
         let palette_index=index(&link["paletteIndex"],swatches.len())?;
         let swatch=swatches[palette_index]["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: exact source swatch identity")?;
         if !identities.insert(name)||!triangles.insert(triangle)||!swatch_ids.insert(swatch){
@@ -131,12 +207,12 @@ pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut
         if count!=1{return Err("E_AMBIGUOUS: equipment plate repeats a measured source swatch".into());}
         let path=&paths[path_index];
         let path_id=path["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: actual editable element path identity")?;
-        if path["included"]==false||path["visible"]==false||path["opacity"].as_f64()==Some(0.)||
-            path.get("commands").is_some()||path.get("transform").is_some(){
-            return Err("E_EVIDENCE: source link in this chart needs an actual untransformed visible polyline".into());
-        }
-        let points=rows(&path["points"])?;let point_index=index(&link["pointIndex"],points.len())?;
-        let p=vector::<2>(&points[point_index])?;
+        visible(path)?;
+        let (mut p,point_index)=authored_point(path,link,b,c)?;
+        // Vector element drawing itself uses identity; the enclosing actual
+        // group transforms are applied inside-out, as in paint_layer.
+        if path.get("transform").is_some(){return Err("E_EVIDENCE: retained path-local transform is not rendered by the native plate".into());}
+        for layer in ancestor[..depth].iter().rev(){b.charge(6,c)?;p=transform(layer,p)?;}
         if p[0]<0.||p[1]<0.||p[0]>=width as f64||p[1]>=height as f64{return Err("E_EVIDENCE: measured original element point outside plate".into());}
         let weights=vector::<3>(&link["barycentric"])?;
         if weights.iter().any(|v|*v<0.||*v>1.)||((weights[0]+weights[1]+weights[2])-1.).abs()>1e-12{
@@ -154,7 +230,8 @@ pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut
             return Err("E_EVIDENCE: actual rest-mesh anchor does not project to the measured editable plate point".into());
         }
         observed.push(json!({"name":name,"triangle":triangle,"barycentric":weights,"worldPosition":[world[0],world[1],world[2]],
-            "path":format!("/paths/{path_index}"),"pathId":path_id,"pointIndex":point_index,"point":p,"swatch":swatch,
+            "path":pointer,"pathId":path_id,"pointIndex":point_index,"point":p,"swatch":swatch,
+            "curveParameter":link.get("curveParameter"),
             "projectedPixel":q,"errorPixels":error,"maximumErrorPixels":epsilon}));
     }
     Ok(Value::Array(observed))
@@ -628,6 +705,20 @@ mod independent_equipment_registration_tests {
         assert!(observe_plate_links(&mesh,&wrong,&request,&mut b,&c).is_err());
         let mut wrong=mesh.clone();wrong["vertices"][0][2]=json!(2);
         assert!(observe_plate_links(&wrong,&plate,&request,&mut b,&c).is_err());
+        let layered=json!({"extent":[24,24],"palette":plate["palette"],"layers":[
+            {"id":"engraving","transform":[1,0,0,1,4,2],"paths":[{"id":"trim-path","commands":[
+                {"op":"move","point":[0,0]},{"op":"cubic","control1":[4,4],"control2":[8,8],"point":[12,12]}]}]}]});
+        let mut registered=request;
+        registered["camera"]=json!([[24,0,0,4],[0,24,0,2],[0,0,1,0]]);
+        registered["links"][0]["layerIndices"]=json!([0]);
+        registered["links"][0]["pointIndex"]=json!(1);
+        registered["links"][0]["curveParameter"]=json!(0.5);
+        let source=observe_plate_links(&mesh,&layered,&registered,&mut b,&c)?;
+        assert_eq!(source[0]["projectedPixel"],json!([10.,8.]));
+        assert_eq!(source[0]["path"],"/layers/0/paths/0");
+        let mut hidden=layered;
+        hidden["layers"][0]["visible"]=json!(false);
+        assert!(observe_plate_links(&mesh,&hidden,&registered,&mut b,&c).is_err());
         Ok(())
     }
 }
