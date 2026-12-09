@@ -3860,3 +3860,11 @@ curve controls stays within those admitted footprints. A future
 right-angle fixture also rejects rotation beyond the signed limit.
 No reflection, projective extrapolation or unobserved feature is
 inferred.
+
+K01 also supports an independently enrolled proper affine plane law
+where disjoint original landmarks justify unequal principal
+stretches and shear. Its signed calibration independently encloses
+the determinant and stretch ratio and transforms native curve
+controls using the same linear map. This admits no mirror or
+perspective extrapolation and can abstain at an unproved stretch
+boundary.
