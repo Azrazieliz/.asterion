@@ -276,41 +276,41 @@ pub(super) fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             "sampleRate":48000,"sampleOffset":offset,"state":state}),&mut budget,&AtomicBool::new(false))
     }
     #[test]fn delayed_feedback_is_actual_continuous_recurrence()->Result<()>{
-        let g=graph(json!({"kind":"sum"}),vec![edge("x","signal",0,1.),edge("bus","signal",1,.5)]);
+        let g=graph(json!({"kind":"sum"}),vec![edge("x","signal",0,1.),edge("bus","signal",1,0.5)]);
         let whole=run(g.clone(),vec![source("x",&[1.,0.,0.,0.,0.,0.])],6,0,Value::Null)?;
-        assert_eq!(whole["signal"]["values"],json!([1.,.5,.25,.125,.0625,.03125]));
+        assert_eq!(whole["signal"]["values"],json!([1.,0.5,0.25,0.125,0.0625,0.03125]));
         let first=run(g.clone(),vec![source("x",&[1.,0.,0.])],3,0,Value::Null)?;
         let last=run(g,vec![source("x",&[0.,0.,0.])],3,3,first["state"].clone())?;
-        assert_eq!(last["signal"]["values"],json!([.125,.0625,.03125]));assert_eq!(last["state"],whole["state"]);Ok(())
+        assert_eq!(last["signal"]["values"],json!([0.125,0.0625,0.03125]));assert_eq!(last["state"],whole["state"]);Ok(())
     }
     #[test]fn actual_state_cannot_move_to_changed_graph_or_clock()->Result<()>{
-        let mut g=graph(json!({"kind":"sum"}),vec![edge("x","signal",0,1.),edge("bus","signal",1,.5)]);
+        let mut g=graph(json!({"kind":"sum"}),vec![edge("x","signal",0,1.),edge("bus","signal",1,0.5)]);
         let first=run(g.clone(),vec![source("x",&[1.])],1,0,Value::Null)?;
         assert!(run(g.clone(),vec![source("x",&[0.])],1,2,first["state"].clone()).is_err());
-        g["nodes"][0]["inputs"][1]["gain"]=json!(.25);
+        g["nodes"][0]["inputs"][1]["gain"]=json!(0.25);
         assert!(run(g,vec![source("x",&[0.])],1,1,first["state"].clone()).is_err());Ok(())
     }
     #[test]fn zero_delay_and_unstable_feedback_are_rejected(){
-        for(delay,gain)in[(0,.5),(1,1.01)]{let g=graph(json!({"kind":"sum"}),vec![edge("x","signal",0,1.),edge("bus","signal",delay,gain)]);
+        for(delay,gain)in[(0,0.5),(1,1.01)]{let g=graph(json!({"kind":"sum"}),vec![edge("x","signal",0,1.),edge("bus","signal",delay,gain)]);
             assert!(run(g,vec![source("x",&[1.,0.])],2,0,Value::Null).is_err());}
     }
     #[test]fn actual_sidechain_controls_compression()->Result<()>{
-        let g=graph(json!({"kind":"compressor","threshold":.5,"ratio":2.,"attackSeconds":0.,"releaseSeconds":0.,"makeupGain":1.,"sidechain":true}),
+        let g=graph(json!({"kind":"compressor","threshold":0.5,"ratio":2.,"attackSeconds":0.,"releaseSeconds":0.,"makeupGain":1.,"sidechain":true}),
             vec![edge("x","signal",0,1.),edge("control","sidechain",0,1.)]);
         let result=run(g,vec![source("x",&[1.,1.]),source("control",&[0.,1.])],2,0,Value::Null)?;
-        assert_eq!(result["signal"]["values"][0],1.);assert!((number(&result["signal"]["values"][1])?-libm::sqrt(.5)).abs()<1e-14);Ok(())
+        assert_eq!(result["signal"]["values"][0],1.);assert!((number(&result["signal"]["values"][1])?-libm::sqrt(0.5)).abs()<1e-14);Ok(())
     }
     #[test]fn nonlinear_filter_and_detector_memory_survive_block_boundaries()->Result<()>{
-        for effect in [json!({"kind":"tanh","drive":3.,"ceiling":.8,"oversampling":2,"lowpass":[.125,.25,.25,.25,.125]}),
-            json!({"kind":"biquad","coefficients":{"a":[1.,-.5,0.],"b":[.5,0.,0.]}}),
-            json!({"kind":"compressor","threshold":.4,"ratio":3.,"attackSeconds":.001,"releaseSeconds":.02,"makeupGain":1.,"sidechain":false})]{
-            let g=graph(effect,vec![edge("x","signal",0,1.)]);let whole=run(g.clone(),vec![source("x",&[1.,-.5,.2,0.,.9,-1.])],6,0,Value::Null)?;
-            let first=run(g.clone(),vec![source("x",&[1.,-.5,.2])],3,0,Value::Null)?;let last=run(g,vec![source("x",&[0.,.9,-1.])],3,3,first["state"].clone())?;
+        for effect in [json!({"kind":"tanh","drive":3.,"ceiling":0.8,"oversampling":2,"lowpass":[0.125,0.25,0.25,0.25,0.125]}),
+            json!({"kind":"biquad","coefficients":{"a":[1.,-0.5,0.],"b":[0.5,0.,0.]}}),
+            json!({"kind":"compressor","threshold":0.4,"ratio":3.,"attackSeconds":0.001,"releaseSeconds":0.02,"makeupGain":1.,"sidechain":false})]{
+            let g=graph(effect,vec![edge("x","signal",0,1.)]);let whole=run(g.clone(),vec![source("x",&[1.,-0.5,0.2,0.,0.9,-1.])],6,0,Value::Null)?;
+            let first=run(g.clone(),vec![source("x",&[1.,-0.5,0.2])],3,0,Value::Null)?;let last=run(g,vec![source("x",&[0.,0.9,-1.])],3,3,first["state"].clone())?;
             assert_eq!(last["signal"]["values"],Value::Array(whole["signal"]["values"].as_array().unwrap()[3..].to_vec()));assert_eq!(last["state"],whole["state"]);
         }Ok(())
     }
     #[test]fn conditional_signal_branch_changes_actual_samples()->Result<()>{
-        let g=graph(json!({"kind":"switch","threshold":.5,"transitionSeconds":0.,"sidechain":true}),vec![
+        let g=graph(json!({"kind":"switch","threshold":0.5,"transitionSeconds":0.,"sidechain":true}),vec![
             edge("a","signal",0,1.),edge("b","alternate",0,1.),edge("control","sidechain",0,1.)]);
         let result=run(g,vec![source("a",&[1.,1.]),source("b",&[-1.,-1.]),source("control",&[0.,1.])],2,0,Value::Null)?;
         assert_eq!(result["signal"]["values"],json!([-1.,1.]));Ok(())

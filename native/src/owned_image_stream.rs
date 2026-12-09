@@ -53,14 +53,14 @@ impl<'a> Source<'a>{
             Cached{tile,start,bytes:self.binding.read(&row.id,start as u64,(start+CACHE+32).min(row.bytes)as u64,b)?}};
         let mut result=[0.,0.,0.,1.];for(channel,value)in result.iter_mut().enumerate().take(row.channels){let at=offset-entry.start+channel*row.scalar_bytes;
             let actual=if row.scalar_bytes==8{f64::from_le_bytes(entry.bytes.get(at..at+8).ok_or("E_INTEGRITY: actual f64 tile channel bytes")?.try_into()?)}else{f64::from(f32::from_le_bytes(entry.bytes.get(at..at+4).ok_or("E_INTEGRITY: actual f32 tile channel bytes")?.try_into()?))};
-            if !actual.is_finite()||!(-1.0..=1.0).contains(&actual){return Err("E_NUMERIC: actual retained tile sample domain".into());}*value=(actual+1.)*.5;}
+            if !actual.is_finite()||!(-1.0..=1.0).contains(&actual){return Err("E_NUMERIC: actual retained tile sample domain".into());}*value=(actual+1.)*0.5;}
         if self.cache.len()==self.slots{self.cache.pop_back();}self.cache.push_front(entry);Ok(result)
     }
     fn contributors(&self,x:usize,y:usize)->Vec<(usize,f64)>{let cx=(x/self.stride[0]).min(self.columns-1);let cy=(y/self.stride[1]).min(self.rows-1);let mut out=Vec::new();
         let nx=self.overlap.div_ceil(self.stride[0])+1;let ny=self.overlap.div_ceil(self.stride[1])+1;
         for row in cy.saturating_sub(ny)..=cy{for column in cx.saturating_sub(nx)..=cx{let i=row*self.columns+column;let t=&self.tiles[i];if x<t.x||y<t.y||x>=t.x+t.width||y>=t.y+t.height{continue;}
-            let axis=|p:usize,start:usize,width:usize,total:usize|{let local=p-start;let mut w=1f64;if start>0&&local<self.overlap{w*= (local as f64+.5)/self.overlap as f64;}
-                if start+width<total&&local>=width-self.overlap{w*= (width as f64-local as f64-.5)/self.overlap as f64;}w};
+            let axis=|p:usize,start:usize,width:usize,total:usize|{let local=p-start;let mut w=1f64;if start>0&&local<self.overlap{w*= (local as f64+0.5)/self.overlap as f64;}
+                if start+width<total&&local>=width-self.overlap{w*= (width as f64-local as f64-0.5)/self.overlap as f64;}w};
             out.push((i,axis(x,t.x,t.width,self.extent[0])*axis(y,t.y,t.height,self.extent[1])));}}
         out
     }

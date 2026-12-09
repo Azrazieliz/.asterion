@@ -5174,3 +5174,9 @@ uses the actual decoded ancestor matrices and independently derived
 rim axis, not copied metadata. This does not infer a fully hidden
 hinge, authorize changes to descendant frames, or qualify motion
 through a continuous contact envelope.
+
+Static inspection found pre-existing leading-dot Rust numeric
+literals in compiling native image/audio paths and authored skin
+fixtures. Corrected their syntax without changing the values or
+reworking those packages. These are source prerequisites for the
+single integrated native runtime; no compiler or tests were run.

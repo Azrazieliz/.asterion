@@ -486,15 +486,15 @@ mod future_native_skin_regressions{
     use super::*;
     fn policy()->Policy{Policy{vertices:32,faces:32,joints:4,influences:4,components:4,poses:4,iterations:100,pairs:1000,polar_iterations:64,
         minimum_edge:1e-12,minimum_area:1e-12,minimum_scale:1e-9,maximum_scale:100.,weight_tolerance:1e-9,quaternion_tolerance:1e-9,
-        matrix_tolerance:1e-9,inverse_tolerance:1e-12,polar_tolerance:1e-12,solver_tolerance:1e-10,minimum_edge_ratio:.01,maximum_edge_ratio:100.,
-        minimum_area_ratio:.0001,maximum_area_ratio:10000.,maximum_skin_difference:100.}}
+        matrix_tolerance:1e-9,inverse_tolerance:1e-12,polar_tolerance:1e-12,solver_tolerance:1e-10,minimum_edge_ratio:0.01,maximum_edge_ratio:100.,
+        minimum_area_ratio:0.0001,maximum_area_ratio:10000.,maximum_skin_difference:100.}}
     #[test]
     fn actual_harmonic_solution_matches_the_independent_symmetric_boundary_problem()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(8<<20,1_000_000);let p=policy();
         let m=mesh(&json!({"vertices":[[-1.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]]}),&p,&mut b,&c)?;
         let request=json!({"support":[[0],[1],[0,1]],"seeds":[{"vertex":0,"joints":[0],"weights":[1.]},{"vertex":1,"joints":[1],"weights":[1.]}]});
         let(actual,witness)=weights(&m,&request,2,&p,&mut b,&c)?;
-        assert_eq!(actual[0],vec![1.,0.]);assert_eq!(actual[1],vec![0.,1.]);assert!((actual[2][0]-.5).abs()<1e-12);assert!((actual[2][1]-.5).abs()<1e-12);
+        assert_eq!(actual[0],vec![1.,0.]);assert_eq!(actual[1],vec![0.,1.]);assert!((actual[2][0]-0.5).abs()<1e-12);assert!((actual[2][1]-0.5).abs()<1e-12);
         assert!(witness["projectedKktResidual"].as_f64().unwrap()<=p.solver_tolerance);assert_eq!(witness["heldoutPosesUsedForFitting"],false);Ok(())
     }
     #[test]
@@ -507,7 +507,7 @@ mod future_native_skin_regressions{
     #[test]
     fn polar_skinning_preserves_actual_stretch_and_translation()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(8<<20,1_000_000);let p=policy();
-        let matrix=[[2.,.25,0.,4.],[0.,1.,0.,-2.],[0.,0.,.5,3.],[0.,0.,0.,1.]];
+        let matrix=[[2.,0.25,0.,4.],[0.,1.,0.,-2.],[0.,0.,0.5,3.],[0.,0.,0.,1.]];
         let dual=polar_dual(matrix,&p,&mut b,&c)?;let(actual,linear)=blend(&[0],&[1.],&[matrix],&[dual],&p,&mut b,&c)?;
         for point in [[0.,0.,0.],[1.,2.,3.],[-3.,1.,2.]]{let expected=affine(matrix,point);for result in [affine(actual,point),affine(linear,point)]{
             for axis in 0..3{assert!((result[axis]-expected[axis]).abs()<1e-9);}}}Ok(())
