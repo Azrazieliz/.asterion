@@ -7,10 +7,25 @@ use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 struct CaptureGroup<'a>{
     lo:Point,hi:Point,spacing:Vec<f64>,fit:Vec<&'a str>,check:Vec<&'a str>,indices:Vec<usize>,
+    open:Option<Open<'a>>,
 }
 impl CaptureGroup<'_>{
     fn new()->Self{Self{lo:[f64::INFINITY;3],hi:[f64::NEG_INFINITY;3],spacing:Vec::new(),
-        fit:Vec::new(),check:Vec::new(),indices:Vec::new()}}
+        fit:Vec::new(),check:Vec::new(),indices:Vec::new(),open:None}}
+}
+
+struct Open<'a>{source:usize,pin:&'a str,components:usize,boundaries:usize,genus:usize,maximum_edge:f64}
+impl<'a> Open<'a>{
+    fn read(value:&Value,source:usize,pin:&'a str)->Result<Self>{
+        if value["schema"]!="asterion.registered-original-open-surface/1"||value.as_object().is_none_or(|v|v.len()!=5){
+            return Err("E_EVIDENCE: exact registered original open surface and boundary scope".into());
+        }
+        let components=count(&value["connectedComponents"])?;
+        let boundaries=count(&value["boundaryLoops"])?;
+        let genus=count(&value["genusSum"])?;
+        if components==0||boundaries==0{return Err("E_EVIDENCE: identified open-surface components and boundaries".into());}
+        Ok(Self{source,pin,components,boundaries,genus,maximum_edge:positive(&value["maximumPatchEdgeMetres"])?})
+    }
 }
 
 pub(crate) fn plan(sources:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -46,7 +61,15 @@ pub(crate) fn plan(sources:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Re
             let width=count(&original["width"])?;let height=count(&original["height"])?;
             let n=width.checked_mul(height).filter(|_|width>=3&&height>=3).ok_or("E_LIMIT: actual RGB-D plan raster extent")?;
             remaining=remaining.checked_sub(n).ok_or("E_LIMIT: aggregate original fitting and heldout raster budget")?;
-            if heldout[index]{group.check.push(pin);continue;}
+            let scope=original.get("registeredOpenSurfaceScope").filter(|v|!v.is_null());
+            if heldout[index]{
+                if scope.is_some(){return Err("E_EVIDENCE: held-out depth cannot select the original topology source".into());}
+                group.check.push(pin);continue;
+            }
+            if let Some(scope)=scope{
+                if group.open.is_some(){return Err("E_EVIDENCE: select one original owned topology source for each open measured component".into());}
+                group.open=Some(Open::read(scope,index,pin)?);
+            }
             let [depth,sigma,confidence,valid]=[array(&original["depth"])?,array(&original["sigma"])?,
                 array(&original["confidence"])?,array(&original["valid"])?];
             if [depth.len(),sigma.len(),confidence.len(),valid.len()].into_iter().any(|k|k!=n){
@@ -86,7 +109,7 @@ pub(crate) fn plan(sources:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Re
             return Err("E_EVIDENCE: distinguish all registered source groups before composing a multi-component scene".into());
         }
         for (group,record) in groups{
-            let CaptureGroup{lo,hi,mut spacing,fit,check,indices}=record;
+            let CaptureGroup{lo,hi,mut spacing,fit,check,indices,open}=record;
             if spacing.len()<p.minimum_fit||check.is_empty(){
                 return Err("E_EVIDENCE: every measured scene component needs actual fitting coverage and independently held-out originals".into());
             }
@@ -106,11 +129,20 @@ pub(crate) fn plan(sources:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Re
                 return Err("E_NUMERIC: measurable source extent cannot fit an open metric source domain".into());
             }
             let component=match group{Some(name)=>name,None=>label(&json!("reconstructed-surface"),&p)?};
-            components.push(json!({"component":&component,"surfaceRole":"observed-subject","depthSources":indices,
+            let mut request=json!({"component":&component,"surfaceRole":"observed-subject","depthSources":indices,
                 "domain":{"origin":origin,"size":size},"targetCellSize":cell,"targetEdgeLength":cell,
-                "connectedComponents":null,"genusSum":null}));
-            capture_plan.push(json!({"component":component,"fittingCaptureSha256":fit,"heldoutCaptureSha256":check,
-                "fitSampleCount":spacing.len(),"measuredMedianRaySamplingOrUncertaintyMetres":representative}));
+                "connectedComponents":null,"genusSum":null});
+            let mut source_report=json!({"component":component,"fittingCaptureSha256":fit,"heldoutCaptureSha256":check,
+                "fitSampleCount":spacing.len(),"measuredMedianRaySamplingOrUncertaintyMetres":representative});
+            if let Some(scope)=open{
+                request["mode"]=json!("open-depth-patch");request["topologySource"]=json!(scope.source);
+                request["connectedComponents"]=json!(scope.components);request["boundaryLoops"]=json!(scope.boundaries);
+                request["genusSum"]=json!(scope.genus);request["maximumPatchEdgeMetres"]=json!(scope.maximum_edge);
+                request["maximumHeldoutRayErrorSigma"]=json!(p.closed_heldout_first_hit_sigma.ok_or("E_INVARIANT: measured original ray gate")?);
+                source_report["originalOpenTopologySha256"]=json!(scope.pin);
+            }
+            components.push(request);
+            capture_plan.push(source_report);
         }
         Ok(json!({
             "scope":{"schema":"asterion.direct-original-depth-construction/1","frame":frame},
@@ -158,6 +190,14 @@ pub(crate) fn plan(sources:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Re
             build("fit",'c',3.,"second"),build("heldout",'d',3.,"second")]),&policy,&mut b,&c)?;
         assert_eq!(scene["solidReconstruction"]["components"][1]["depthSources"],json!([2,3]));
         assert_ne!(scene["solidReconstruction"]["components"][0]["domain"],scene["solidReconstruction"]["components"][1]["domain"]);
+        let scope=json!({"schema":"asterion.registered-original-open-surface/1","connectedComponents":1,
+            "boundaryLoops":1,"genusSum":0,"maximumPatchEdgeMetres":0.5});
+        let mut opened=fitting.clone();opened["value"]["registeredOpenSurfaceScope"]=scope.clone();
+        let actual=plan(&json!([&opened,original("heldout",'b',2.)]),&policy,&mut b,&c)?;
+        assert_eq!(actual["solidReconstruction"]["components"][0]["mode"],"open-depth-patch");
+        assert_eq!(actual["solidReconstruction"]["components"][0]["topologySource"],0);
+        let mut not_fit=original("heldout",'b',2.);not_fit["value"]["registeredOpenSurfaceScope"]=scope;
+        assert!(plan(&json!([&fitting,not_fit]),&policy,&mut b,&c).is_err());
         Ok(())
     }
 }
