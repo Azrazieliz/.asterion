@@ -586,10 +586,13 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     // update. Prove the pre-bed limit; during each linear bed
                     // sweep both head and occupied floor are monotone in the
                     // panel offset for a fixed liquid volume.
-                    if let (Some(p),Some(s),Some(t))=(bottom,&bottom_state,particle){
+                    if let (Some(p),Some(s),Some(t),Some(pose))=(bottom,&bottom_state,particle,tracer_state){
+                        let at=interval::Range::exact(pose.displacement);
                         for &cell in t.support_cells(){
+                            b.charge(13,c)?;
+                            if !p.particle_occupies_partial_cell(t,cell,at)?{continue;}
                             let depth=water.get(cell).ok_or("E_BINDING: original tracer-support cell")?[0];
-                            if let Some((head,floor))=p.particle_clearance(s,t,cell,depth,b,c)?{
+                            if let Some((head,floor))=p.particle_clearance(s,t,cell,depth,at,b,c)?{
                                 t.verify_clearance(head,floor,vertical_axis)?;
                             }
                         }
@@ -675,8 +678,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?;
                     }
                     if let (Some(plan),Some(previous))=(particle,tracer_state){
-                        let moving_clearance=|cell:usize,depth:f64,b:&mut Budget,c:&AtomicBool|match (bottom,&bottom_state){
-                            (Some(p),Some(s))=>p.particle_clearance(s,plan,cell,depth,b,c),_=>Ok(None),
+                        let moving_clearance=|cell:usize,depth:f64,path:interval::Range,b:&mut Budget,c:&AtomicBool|match (bottom,&bottom_state){
+                            (Some(p),Some(s))=>p.particle_clearance(s,plan,cell,depth,path,b,c),_=>Ok(None),
                         };
                         let (next,impulse,energy)=if plan.has_distributed_support(){
                             let (result,cells)=plan.exchange_pair_with_clearance(previous,&mut updated,&water,bed,&moving_clearance,vertical_axis,area,dt,b,c)?;
@@ -687,8 +690,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }else{
                             let old=water.get(plan.cell).ok_or("E_BINDING: original immersed tracer cell")?[0];
                             let output=updated.get_mut(plan.cell).ok_or("E_BINDING: actual updated immersed tracer cell")?;
-                            let proof=moving_clearance(plan.cell,old.min(output[0]),b,c)?;
-                            let result=plan.exchange_with_clearance(previous,output,old,bed[plan.cell],proof,vertical_axis,area,dt,b,c)?;
+                            let proof=|depth,path,b:&mut Budget,c:&AtomicBool|moving_clearance(plan.cell,depth,path,b,c);
+                            let result=plan.exchange_path(previous,output,old,bed[plan.cell],&proof,vertical_axis,area,dt,b,c)?;
                             primitive(axis(*output,0),gravity,floor)?;primitive(axis(*output,1),gravity,floor)?;
                             result
                         };
@@ -699,15 +702,18 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     let end_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
                         let check=|s:&[bottom::State],b:&mut Budget|->Result<bool>{
                             let mut observed=false;
-                            if let Some(t)=particle{
+                            if let (Some(t),Some(end))=(particle,tracer_state){
+                                let at=interval::Range::exact(end.displacement);
                                 for &cell in t.support_cells(){
-                                    // The transport path uses the smaller
-                                    // endpoint depth; head at fixed floor is
-                                    // monotone in actual cell liquid volume.
-                                    let d=updated.get(cell).ok_or("E_BINDING: actual tracer wet corridor cell")?[0].min(water[cell][0]);
-                                    if let Some((head,floor))=p.particle_clearance(s,t,cell,d,b,c)?{
+                                    b.charge(13,c)?;
+                                    observed|=p.contains_partial_support(cell);
+                                    if !p.particle_occupies_partial_cell(t,cell,at)?{continue;}
+                                    // Transport is complete at this split:
+                                    // only the terminal pose and its actual
+                                    // fixed-volume bed sweep still matter.
+                                    let d=updated.get(cell).ok_or("E_BINDING: actual terminal tracer wet corridor cell")?[0];
+                                    if let Some((head,floor))=p.particle_clearance(s,t,cell,d,at,b,c)?{
                                         t.verify_clearance(head,floor,vertical_axis)?;
-                                        observed=true;
                                     }
                                 }
                             }

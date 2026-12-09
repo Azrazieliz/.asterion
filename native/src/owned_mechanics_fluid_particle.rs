@@ -4,7 +4,7 @@
 use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
-pub(super) const PARTIAL_FLOOR_LAW:&str="independently proved original projected corridor beneath the two-subarea liquid head and above all relevant moving-floor bounds";
+pub(super) const PARTIAL_FLOOR_LAW:&str="independently proved actual continuous swept tracer support beneath the two-subarea liquid head and above every reached original moving-floor patch";
 pub(super) fn bind_partial_support(config:&Value,exchange:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let particle=&config["immersedParticle"];
     let proof=&exchange["partialMovingFloorSupport"];
@@ -105,6 +105,45 @@ fn certify_residence(bounds:[f64;2],origin:Range,initial:Range,steady:Range,rate
         }else{break;}
     }
     Err("E_EVIDENCE: complete physical tracer path can leave its signed cell clearance".into())
+}
+fn swept_displacement(origin:Range,initial:Range,steady:Range,rate:Range,dt:f64,depth:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let e=Range::exact;
+    let mut time=[0.,dt];let mut first=origin;
+    let mut last=displacement_at(origin,initial,steady,rate,dt,b,c)?;
+    let mut v_first=initial;let mut v_last=speed_at(initial,steady,rate,dt,b,c)?;
+    if [first,last,v_first,v_last].iter().any(|r|!r.defined){return Err("E_NUMERIC: valid continuous tracer sweep endpoints".into());}
+    let mut low=first.low.min(last.low);let mut high=first.high.max(last.high);
+    for level in 0..=depth.min(12){
+        b.charge(42,c)?;
+        let speeds=Range::interval(v_first.low.min(v_last.low),v_first.high.max(v_last.high));
+        if speeds.low>=0.||speeds.high<=0.{return Ok(Range::interval(low,high));}
+        let mid=time[0]+0.5*(time[1]-time[0]);
+        if level<depth.min(12)&&time[0]<mid&&mid<time[1]{
+            let vm=speed_at(initial,steady,rate,mid,b,c)?;
+            let x=displacement_at(origin,initial,steady,rate,mid,b,c)?;
+            if vm.defined&&x.defined{
+                low=low.min(x.low);high=high.max(x.high);
+                // Only one possible reversal under fixed passive drag.
+                // Slices whose endpoint speeds share a sign are bounded
+                // by their already retained position endpoints.
+                if (vm.low>=0.&&v_first.low>=0.)||(vm.high<=0.&&v_first.high<=0.){
+                    time[0]=mid;first=x;v_first=vm;continue;
+                }
+                if (vm.low>=0.&&v_last.low>=0.)||(vm.high<=0.&&v_last.high<=0.){
+                    time[1]=mid;last=x;v_last=vm;continue;
+                }
+            }
+        }
+        let span=e(time[1]).sub(e(time[0]));
+        let live=first.add(speeds.mul(Range::interval(0.,span.high)));
+        let reverse=last.sub(speeds.mul(Range::interval(0.,span.high)));
+        if !span.defined||!live.defined||!reverse.defined{return Err("E_NUMERIC: bounded actual interior tracer reversal".into());}
+        let cross=Range::interval(live.low.max(reverse.low),live.high.min(reverse.high));
+        if !cross.defined{return Err("E_NUMERIC: inconsistent independent tracer sweep enclosures".into());}
+        return Ok(Range::interval(low.min(cross.low),high.max(cross.high)));
+    }
+    Err("E_LIMIT: actual tracer wet corridor sweep".into())
 }
 
 #[derive(Clone,Copy)]
@@ -246,13 +285,13 @@ impl<'a> Plan<'a>{
     pub(super) fn has_distributed_support(&self)->bool{self.pair.is_some()}
     pub(super) fn adjacent_receipt(&self)->Option<Value>{self.pair.as_ref().map(|plan|plan.receipt())}
     pub(super) fn support_cells(&self)->&[usize]{self.pair.as_ref().map_or(std::slice::from_ref(&self.cell),|p|p.cells())}
-    pub(super) fn corridor(&self,vertical:usize)->Result<[Range;2]>{
+    pub(super) fn corridor(&self,vertical:usize,displacement:Range)->Result<[Range;2]>{
         let mut out=[Range::exact(0.);2];let mut k=0;
         if vertical>=3{return Err("E_TYPE: actual tracer corridor world axes".into());}
         for axis in 0..3{
             if axis==vertical{continue;}
             let body=Range::interval(self.lower[axis],self.upper[axis]);
-            out[k]=if axis==self.world_axis{body.add(Range::interval(self.residence[0],self.residence[1]))}else{body};
+            out[k]=if axis==self.world_axis{body.add(displacement)}else{body};
             if !out[k].defined{return Err("E_NUMERIC: valid original immersed body corridor".into());}
             k+=1;
         }
@@ -275,7 +314,7 @@ impl<'a> Plan<'a>{
             .exchange(self,before,water,old,bed,vertical,area,dt,b,c)
     }
     pub(super) fn exchange_pair_with_clearance(&self,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
-        clearance:&dyn Fn(usize,f64,&mut Budget,&AtomicBool)->Result<Option<(Range,Range)>>,
+        clearance:&dyn Fn(usize,f64,Range,&mut Budget,&AtomicBool)->Result<Option<(Range,Range)>>,
         vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<((State,Range,Range),[usize;2])>{
         self.pair.as_ref().ok_or("E_INVARIANT: actual admitted adjacent wet tracer pair")?
             .exchange_with_clearance(self,before,water,old,bed,clearance,vertical,area,dt,b,c)
@@ -287,10 +326,13 @@ impl<'a> Plan<'a>{
     }
     pub(super) fn exchange_with_clearance(&self,before:State,cell:&mut [f64;4],old_depth:f64,bed:f64,
         proof:Option<(Range,Range)>,vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(State,Range,Range)>{
+        self.exchange_path(before,cell,old_depth,bed,&|_,_,_,_|Ok(proof),vertical,area,dt,b,c)
+    }
+    pub(super) fn exchange_path(&self,before:State,cell:&mut [f64;4],old_depth:f64,bed:f64,
+        proof:&dyn Fn(f64,Range,&mut Budget,&AtomicBool)->Result<Option<(Range,Range)>>,
+        vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(State,Range,Range)>{
         b.charge(384,c)?;
         if cell[0]<=0.{return Err("E_EVIDENCE: actual coupled tracer has no liquid reservoir".into());}
-        let (head,floor)=proof.unwrap_or_else(||(Range::exact(bed).add(Range::exact(old_depth.min(cell[0]))),Range::exact(bed)));
-        self.verify_clearance(head,floor,vertical)?;
         let axis=if self.lane==0{1}else{3};
         let m=self.density*area*cell[0];
         let u=cell[axis]/cell[0];let v=before.velocity;
@@ -303,20 +345,20 @@ impl<'a> Plan<'a>{
         let attenuation= -libm::expm1(-x);
         let change=m*(self.mass/total)*(u-v)*attenuation;
         let prior_discharge=cell[axis];
-        cell[axis]-=change/(self.density*area);
+        let next_discharge=cell[axis]-change/(self.density*area);
         let new_velocity=v+change/self.mass;
         let mean=(m*u+self.mass*v)/total;
         let drift=(mean*dt)+(v-mean)*(attenuation/rate);
         let updated=State{displacement:before.displacement+drift,velocity:new_velocity};
         if updated.displacement<=self.residence[0]||updated.displacement>=self.residence[1]||
-            ![updated.velocity,updated.displacement,cell[axis]].iter().all(|v|v.is_finite()){
+            ![updated.velocity,updated.displacement,next_discharge].iter().all(|v|v.is_finite()){
             return Err("E_EVIDENCE: actual native tracer trajectory exits its independently admitted submerged cell".into());
         }
         let s=Range::exact;
         let water_mass=s(self.density).mul(s(area)).mul(s(cell[0]));
         let native_rate=s(self.drag).mul(s(1.).div(water_mass).add(s(1.).div(s(self.mass))));
         let decayed=interval::exp_range(native_rate.mul(s(dt)).neg(),b,c)?;
-        let u_before=s(prior_discharge).div(s(cell[0]));let u_after=s(cell[axis]).div(s(cell[0]));
+        let u_before=s(prior_discharge).div(s(cell[0]));let u_after=s(next_discharge).div(s(cell[0]));
         let independent_mean=water_mass.mul(u_before).add(s(self.mass).mul(s(v))).div(water_mass.add(s(self.mass)));
         // Fast convex velocity hull for ordinary well-inside motion. Near a
         // boundary, independently refine the actual monotone exponential
@@ -327,6 +369,11 @@ impl<'a> Plan<'a>{
             certify_residence(self.residence,s(before.displacement),s(v),independent_mean,native_rate,dt,self.residence_depth,b,c)?;
         }
         let expected_position=displacement_at(s(before.displacement),s(v),independent_mean,native_rate,dt,b,c)?;
+        let bounds=swept_displacement(s(before.displacement),s(v),independent_mean,native_rate,dt,self.residence_depth,b,c)?;
+        let swept=Range::interval(bounds.low.min(updated.displacement),bounds.high.max(updated.displacement));
+        let depth=old_depth.min(cell[0]);
+        let (head,floor)=proof(depth,swept,b,c)?.unwrap_or_else(||(s(bed).add(s(depth)),s(bed)));
+        self.verify_clearance(head,floor,vertical)?;
         let position_defect=s(updated.displacement).sub(expected_position);
         if !position_defect.defined||position_defect.low< -self.maximum_position||position_defect.high>self.maximum_position{
             return Err("E_EVIDENCE: independent immersed tracer drift from original coupled law".into());
@@ -349,6 +396,7 @@ impl<'a> Plan<'a>{
         if !defect.defined||observed.low< -self.maximum_energy||defect.low< -self.maximum_energy||defect.high>self.maximum_energy{
             return Err("E_EVIDENCE: independently observed actual immersed drag is not energy dissipating".into());
         }
+        cell[axis]=next_discharge;
         Ok((updated,solid_impulse,observed))
     }
 }
@@ -365,6 +413,9 @@ mod reversal_fixture{
         // near t=ln(3)/4 at ~0.1127 m; endpoints stay below 0.1 m.
         assert!(certify_residence([-0.2,0.12],s(0.),s(1.),s(-0.5),s(4.),1.,24,&mut b,&c).is_ok());
         assert!(certify_residence([-0.2,0.10],s(0.),s(1.),s(-0.5),s(4.),1.,24,&mut b,&c).is_err());
+        let actual=swept_displacement(s(0.),s(1.),s(-0.5),s(4.),1.,20,&mut b,&c).unwrap();
+        let maximum=0.25-0.125*3f64.ln();
+        assert!(actual.low<=0.&&actual.high>=maximum&&actual.high<0.12);
         let weak=mean_relaxation(s(1e-14),1.,&mut b,&c).unwrap();
         assert!(weak.defined&&weak.low>0.99999999999999&&weak.high<1.);
     }

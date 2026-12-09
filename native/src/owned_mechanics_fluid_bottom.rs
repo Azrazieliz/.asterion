@@ -44,6 +44,7 @@ pub(super) struct Plan{
     total_work_limit:f64,axis:usize,base:Vec<f64>,area:f64,
     links:Vec<links::Link>,partial_fractions:BTreeMap<usize,f64>,volume_limit:f64,wetting:BTreeMap<usize,usize>,
     partial_support:BTreeMap<usize,Vec<[[f64;2];3]>>,partial_body:BTreeMap<usize,usize>,
+    partial_grid:Option<([f64;2],[f64;2],usize)>,
 }
 impl Plan{
     pub(super) fn read(input:&Value,axis:usize,bindings:&[Value],q:&[f64],v:&[f64],
@@ -180,13 +181,14 @@ impl Plan{
         let volume_limit=if partial_fractions.is_empty(){0.}else{real(&config["maximumVolumeResidualCubicMetres"])?};
         if !partial_fractions.is_empty()&&volume_limit<=0.{return Err("E_SCOPE: positive partial-cell conserved volume grant".into());}
         Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.,links,
-            partial_fractions,volume_limit,wetting,partial_support:BTreeMap::new(),partial_body}))
+            partial_fractions,volume_limit,wetting,partial_support:BTreeMap::new(),partial_body,partial_grid:None}))
     }
     pub(super) fn owns(&self,id:&Value)->bool{self.bodies.iter().any(|p|id==p.name)}
     pub(super) fn locate(&mut self,geometry:&Value,q:&[f64],origin:[f64;2],spacing:[f64;2],columns:usize,
         b:&mut Budget,c:&AtomicBool)->Result<()>{
         self.area=spacing[0]*spacing[1];
         if !self.area.is_finite()||self.area<=0.||columns==0{return Err("E_NUMERIC: moving bottom actual cell area".into());}
+        if !self.partial_fractions.is_empty(){self.partial_grid=Some((origin,spacing,columns));}
         let axes=(0..3).filter(|k|*k!=self.axis).collect::<Vec<_>>();
         let source_vertices=array(&geometry["vertices"])?;let source_triangles=array(&geometry["triangles"])?;
         for body in &self.bodies{for patch in &body.partial_faces{
@@ -305,11 +307,22 @@ impl Plan{
     pub(super) fn wet_geometry(&self,states:&[State],cell:usize)->Option<(f64,f64,f64)>{
         self.wetting.get(&cell).map(|&body|(self.base[cell],self.base[cell]+states[body].offset,self.fraction(cell)))
     }
+    pub(super) fn contains_partial_support(&self,cell:usize)->bool{self.partial_body.contains_key(&cell)}
+    pub(super) fn particle_occupies_partial_cell(&self,particle:&super::particle::Plan<'_>,cell:usize,d:Range)->Result<bool>{
+        if !self.contains_partial_support(cell){return Ok(false);}
+        let (origin,spacing,columns)=self.partial_grid.ok_or("E_BINDING: proven physical partial-floor tracer grid")?;
+        let corridor=particle.corridor(self.axis,d)?;
+        let column=[cell%columns,cell/columns];
+        Ok((0..2).all(|i|{
+            let centre=origin[i]+column[i] as f64*spacing[i];
+            corridor[i].low<=centre+0.5*spacing[i]&&corridor[i].high>=centre-0.5*spacing[i]
+        }))
+    }
     pub(super) fn particle_clearance(&self,states:&[State],particle:&super::particle::Plan<'_>,cell:usize,
-        depth:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<(Range,Range)>>{
+        depth:f64,displacement:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<(Range,Range)>>{
         let Some(&body)=self.partial_body.get(&cell)else{return Ok(None);};
         let region=self.partial_support.get(&cell).ok_or("E_BINDING: actual verified original moving patch support geometry missing")?;
-        let corridor=particle.corridor(self.axis)?.map(|axis|[axis.low,axis.high]);
+        let corridor=particle.corridor(self.axis,displacement)?.map(|axis|[axis.low,axis.high]);
         let mut under_patch=false;
         for &r in region{
             if footprint::may_touch_corridor(r,corridor,b,c)?{
@@ -624,7 +637,7 @@ mod fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
         let p=Plan{bodies:vec![Body{name:"floor".into(),mass:2.,force:8.,entry:State{offset:0.,velocity:0.},coordinates:vec![],
             faces:vec![(0,Some([0,1]))],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:vec![]}],density:1.,step:0.125,travel:0.125,impulse_limit:1e-8,work_limit:1e-8,
-            total_work_limit:1e-6,axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::new(),volume_limit:0.,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new()};
+            total_work_limit:1e-6,axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::new(),volume_limit:0.,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new(),partial_grid:None};
         let water=[[0.5,0.,0.25,0.]];
         let mut state=p.entry();let mut ledger=Ledger::new();
         p.half(&mut state,&water,8.,0.125,&mut ledger,&mut b,&c).unwrap();
@@ -646,7 +659,7 @@ mod fixtures{
                 "dampingNewtonSecondsPerMetre":1.,"restOffsetDifferenceMetres":0.}]});
         let actual_links=links::read(&policy["suspensionLinks"],&bodies,&[],None,1,&mut b,&c).unwrap();
         let p=Plan{bodies,density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,
-            total_work_limit:1e-6,axis:1,base:vec![0.,0.],area:1.,links:actual_links,partial_fractions:BTreeMap::new(),volume_limit:0.,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new()};
+            total_work_limit:1e-6,axis:1,base:vec![0.,0.],area:1.,links:actual_links,partial_fractions:BTreeMap::new(),volume_limit:0.,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new(),partial_grid:None};
         let water=[[1.,0.,0.25,0.];2];
         let mut state=p.entry();let mut ledger=Ledger::new();
         let dt=0.125;
@@ -684,7 +697,7 @@ mod fixtures{
         let original=[1.,0.25,2.,1.,0.75,2.];
         let links=links::read(&raw,&bodies,&original,None,1,&mut b,&c).unwrap();
         let p=Plan{bodies,density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,
-            total_work_limit:1e-6,axis:1,base:vec![0.25,0.75],area:1.,links,partial_fractions:BTreeMap::new(),volume_limit:0.,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new()};
+            total_work_limit:1e-6,axis:1,base:vec![0.25,0.75],area:1.,links,partial_fractions:BTreeMap::new(),volume_limit:0.,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new(),partial_grid:None};
         let dt=0.125;
         let mut state=p.entry();let mut ledger=Ledger::new();
         p.half(&mut state,&[[1.,0.,0.,0.];2],8.,dt,&mut ledger,&mut b,&c).unwrap();
@@ -714,7 +727,7 @@ mod fixtures{
         let p=Plan{bodies:vec![Body{name:"floor".into(),mass:2.,force:4.,entry:State{offset:0.,velocity:0.},
             coordinates:vec![],faces:vec![(0,None)],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:patches}],
             density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,total_work_limit:1e-6,
-            axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new()};
+            axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8,wetting:BTreeMap::new(),partial_support:BTreeMap::new(),partial_body:BTreeMap::new(),partial_grid:None};
         let dt=0.125;
         let mut state=p.entry();let mut ledger=Ledger::new();
         p.half(&mut state,&[[0.5,0.,0.,0.]],8.,dt,&mut ledger,&mut b,&c).unwrap();
@@ -740,7 +753,7 @@ mod fixtures{
             coordinates:vec![],faces:vec![(0,None)],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:patches}],
             density:1.,step:0.125,travel:0.75,impulse_limit:1e-8,work_limit:1e-8,total_work_limit:1e-6,
             axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8,
-            wetting:BTreeMap::from([(0,0)]),partial_support:BTreeMap::new(),partial_body:BTreeMap::new()};
+            wetting:BTreeMap::from([(0,0)]),partial_support:BTreeMap::new(),partial_body:BTreeMap::new(),partial_grid:None};
         let dt=0.125;
         let mut observed=partial::Ledger::new();
         let lo=State{offset:0.25,velocity:4.};let hi=State{offset:0.75,velocity:4.};
@@ -780,7 +793,7 @@ mod fixtures{
         let links=links::read(&raw,&bodies,&[],None,1,&mut b,&c).unwrap();
         let p=Plan{bodies,density:1.,step:0.125,travel:0.75,impulse_limit:1e-8,work_limit:1e-8,total_work_limit:1e-6,
             axis:1,base:vec![0.,0.],area:1.,links,partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8,
-            wetting:BTreeMap::from([(0,0)]),partial_support:BTreeMap::new(),partial_body:BTreeMap::new()};
+            wetting:BTreeMap::from([(0,0)]),partial_support:BTreeMap::new(),partial_body:BTreeMap::new(),partial_grid:None};
         let dt=0.125;
         let mut state=p.entry();let mut ledger=Ledger::new();
         p.half(&mut state,&[[0.25,0.,0.,0.];2],8.,dt,&mut ledger,&mut b,&c).unwrap();
@@ -812,10 +825,10 @@ mod fixtures{
         runner.locate(&source["channel"]["grid"],[0.5,0.5],[1.,1.],[0,2],&mut b,&c).unwrap();
         let mut floor=Plan{bodies:vec![],density:1.,step:0.1,travel:1.,impulse_limit:1e-8,work_limit:1e-8,total_work_limit:1e-6,
             axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8,
-            wetting:BTreeMap::from([(0,0)]),partial_body:BTreeMap::from([(0,0)]),
+            wetting:BTreeMap::from([(0,0)]),partial_body:BTreeMap::from([(0,0)]),partial_grid:None,
             partial_support:BTreeMap::from([(0,vec![[[0.,0.5],[1.,0.5],[1.,1.]]])])};
         let upper=[State{offset:0.75,velocity:0.}];
-        let observed=floor.particle_clearance(&upper,&runner,0,0.25,&mut b,&c).unwrap().unwrap();
+        let observed=floor.particle_clearance(&upper,&runner,0,0.25,Range::exact(0.),&mut b,&c).unwrap().unwrap();
         assert!(observed.0.low<=0.5&&observed.0.high>=0.5);
         assert_eq!(observed.1.high,0.);
         runner.verify_clearance(observed.0,observed.1,1).unwrap();
@@ -826,7 +839,7 @@ mod fixtures{
         assert!((water[1]+next.velocity-0.125).abs()<1e-9);
         assert!(impulse.low>0.);
         floor.partial_support.insert(0,vec![[[0.,0.],[1.,0.],[0.,0.5]]]);
-        let blocked=floor.particle_clearance(&upper,&runner,0,0.25,&mut b,&c).unwrap().unwrap();
+        let blocked=floor.particle_clearance(&upper,&runner,0,0.25,Range::exact(0.),&mut b,&c).unwrap().unwrap();
         assert!(runner.verify_clearance(blocked.0,blocked.1,1).is_err());
     }
 }

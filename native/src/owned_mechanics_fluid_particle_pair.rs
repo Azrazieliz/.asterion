@@ -130,26 +130,21 @@ impl Support{
 
     pub(super) fn exchange(&self,plan:&Plan<'_>,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
         vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<((State,Range,Range),[usize;2])>{
-        self.exchange_with_clearance(plan,before,water,old,bed,&|_,_,_,_|Ok(None),vertical,area,dt,b,c)
+        self.exchange_with_clearance(plan,before,water,old,bed,&|_,_,_,_,_|Ok(None),vertical,area,dt,b,c)
     }
     pub(super) fn exchange_with_clearance(&self,plan:&Plan<'_>,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
-        clearance:&dyn Fn(usize,f64,&mut Budget,&AtomicBool)->Result<Option<(Range,Range)>>,
+        clearance:&dyn Fn(usize,f64,Range,&mut Budget,&AtomicBool)->Result<Option<(Range,Range)>>,
         vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<((State,Range,Range),[usize;2])>{
         b.charge(1024,c)?;
         let s=Range::exact;
         let(cells,position)=self.active_pair(before.displacement,b,c)?;
         let [left,right]=cells;
-        let depth_at=|id:usize,b:&mut Budget|->Result<[f64;4]>{
+        let depth_at=|id:usize|->Result<[f64;4]>{
             let q=water.get(id).ok_or("E_BINDING: actual neighbouring wet reservoir")?;
-            let old=old.get(id).ok_or("E_BINDING: actual earlier liquid stage")?;
-            let bed=*bed.get(id).ok_or("E_BINDING: actual neighbouring liquid bed")?;
             if q[0]<=0.{return Err("E_EVIDENCE: actual wet-lane drag needs a positive reservoir".into());}
-            let depth=old[0].min(q[0]);
-            let (head,floor)=clearance(id,depth,b,c)?.unwrap_or_else(||(s(bed).add(s(depth)),s(bed)));
-            plan.verify_clearance(head,floor,vertical)?;
             Ok(*q)
         };
-        let mut stages=[depth_at(left,b)?,depth_at(right,b)?];
+        let mut stages=[depth_at(left)?,depth_at(right)?];
         let w=position.low*0.5+position.high*0.5;
         let weights=[1.-w,w];
         let directed_weights=[s(1.).sub(position),position];
@@ -209,13 +204,24 @@ impl Support{
         // Prove submersion for every original footprint that the entire
         // certified displacement envelope might intersect, not just the two
         // source centres that supplied the initially sampled drag velocity.
+        let directed=swept_displacement(s(before.displacement),velocity,steady,decay_rate,dt,plan.residence_depth,b,c)?;
+        let swept=Range::interval(directed.low.min(displacement).max(safety[0]),directed.high.max(displacement).min(safety[1]));
+        if !swept.defined{return Err("E_EVIDENCE: actual liquid lane tracer has no resolved swept corridor".into());}
         let w=plan.world_axis;
-        let potential_footprint=[s(plan.lower[w]).add(s(safety[0])),s(plan.upper[w]).add(s(safety[1]))]
+        let potential_footprint=[s(plan.lower[w]).add(s(swept.low)),s(plan.upper[w]).add(s(swept.high))]
             .map(|x|x.sub(self.left_center).div(s(self.spacing)).add(s(0.5)));
         if potential_footprint.iter().any(|r|!r.defined){return Err("E_NUMERIC: actual wet-lane body footprint".into());}
-        let first=potential_footprint[0].low.max(0.).floor() as usize;
+        let lower=potential_footprint[0].low.max(0.);
+        let first=(lower.floor() as usize).saturating_sub(usize::from(lower==lower.floor()));
         let last=(potential_footprint[1].high.max(0.).floor() as usize).min(self.cells.len()-1);
-        for i in first..=last{b.charge(64,c)?;depth_at(self.cells[i],b)?;}
+        for i in first..=last{
+            b.charge(64,c)?;
+            let cell=self.cells[i];
+            let depth=depth_at(cell)?[0].min(old.get(cell).ok_or("E_BINDING: actual earlier liquid stage")?[0]);
+            let local=*bed.get(cell).ok_or("E_BINDING: actual neighbouring liquid bed")?;
+            let (head,floor)=clearance(cell,depth,swept,b,c)?.unwrap_or_else(||(s(local).add(s(depth)),s(local)));
+            plan.verify_clearance(head,floor,vertical)?;
+        }
         let energy_before=solid.mul(velocity.square()).add(mw[0].mul(u0[0].square())).add(mw[1].mul(u0[1].square())).mul(s(0.5));
         let energy_after=solid.mul(s(new_velocity).square()).add(mw[0].mul(u1[0].square())).add(mw[1].mul(u1[1].square())).mul(s(0.5));
         let dissipated=energy_before.sub(energy_after);
@@ -231,6 +237,39 @@ impl Support{
 #[cfg(test)]
 mod future_signed_wet_lane_fixtures{
     use super::*;
+    #[test]
+    fn actual_tracer_body_crosses_a_cell_boundary_before_entering_a_raised_patch()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let mut plan=Plan{name:"boundary-tracer",cell:0,lane:0,world_axis:0,
+            entry:State{displacement:0.,velocity:0.6},coordinates:vec![],lower:[0.85,0.12,0.35],upper:[0.95,0.22,0.45],
+            residence:[0.;2],mass:1.,density:1.,drag:1.,maximum_residual:1e-8,maximum_energy:1e-8,
+            maximum_position:1e-8,minimum_submersion:0.1,residence_depth:20,pair:Some(Support::read(
+                &json!({"schema":"asterion.native-two-cell-immersed-drag-support/1","neighbourCell":1,"maximumWeightSweepPerSubstep":0.4}),
+                0,4,&mut b,&c)?)};
+        plan.locate(&json!({"rows":2,"columns":2}),[0.5,0.5],[1.,1.],[0,2],&mut b,&c)?;
+        let mut water=[[0.25,0.,0.,0.];4];let original=water;
+        let touched=std::cell::Cell::new(0u8);
+        let probe=|cell:usize,_:f64,swept:Range,_:&mut Budget,_:&AtomicBool|->Result<Option<(Range,Range)>>{
+            touched.set(touched.get()|(1<<cell));
+            let x=plan.corridor(1,swept)?[0];
+            // Actual raised half-cell starts at x=1.25 in the right cell.
+            // The directed body enters x>=1 without reaching that patch.
+            let floor=if cell==1&&x.high>=1.25{0.75}else{0.};
+            Ok(Some((Range::exact(0.5),Range::exact(floor))))
+        };
+        let ((end,impulse,energy),cells)=plan.exchange_pair_with_clearance(plan.entry,&mut water,&original,&[0.;4],&probe,1,1.,0.28,&mut b,&c)?;
+        assert_eq!(cells,[0,1]);assert_eq!(touched.get(),3);
+        assert!(plan.upper[0]+end.displacement>1.&&plan.upper[0]+end.displacement<1.25);
+        assert!(energy.low>0.&&impulse.high<0.);
+        assert!((end.velocity+water[0][1]+water[1][1]-0.6).abs()<1e-9);
+        let old=water;
+        let blocking=|cell:usize,_:f64,_:Range,_:&mut Budget,_:&AtomicBool|->Result<Option<(Range,Range)>>{
+            Ok(Some((Range::exact(0.5),Range::exact(if cell==1{0.75}else{0.}))))
+        };
+        assert!(plan.exchange_pair_with_clearance(plan.entry,&mut water,&old,&[0.;4],&blocking,1,1.,0.28,&mut b,&c).is_err());
+        assert_eq!(water,old);
+        Ok(())
+    }
     #[test]
     fn actual_middle_centre_switches_native_liquid_reservoirs_without_losing_momentum()->Result<()>{
         let c=AtomicBool::new(false);
