@@ -150,7 +150,7 @@ def mechanical_schema(limits):
     schema["properties"]["liquidChannel"]["properties"]["grid"]["properties"]["stationaryBaffles"]["items"]["properties"][
         "drivenTop"]=object_schema({"schema":{"const":"asterion.native-prescribed-shallow-liquid-crest/1"},
         "coordinates":arr(integer_,2,2),"heightsMetres":arr(number,limits["steps"]+1,2),
-        "minimumHeightAboveBottomMetres":positive})
+        "minimumHeightAboveBottomMetres":positive,"maximumHydraulicSweepMetresPerSubstep":positive})
     schema["properties"]["liquidChannel"]["properties"]["energyVerification"]=object_schema({
         "schema":{"const":"asterion.native-shallow-liquid-energy-policy/1"},
         "maximumAdvectionEnergyIncreasePerDensityPerSubstep":positive,

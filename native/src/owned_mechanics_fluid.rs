@@ -652,7 +652,8 @@ mod future_liquid_source_fixtures{
                     "maximumPlanarCellBindingErrorMetres":0.0625,"accelerationAcrossMetresPerSecondSquared":[0.,0.],
                     "stationaryBaffles":[{"axis":0,"lowerCell":0,"component":"glass","triangles":[0,1],"allowOvertopping":true,
                         "drivenTop":{"schema":"asterion.native-prescribed-shallow-liquid-crest/1","coordinates":[top,top+1],
-                        "heightsMetres":[1.5,1.5,0.5],"minimumHeightAboveBottomMetres":0.25}}]},
+                        "heightsMetres":[1.5,1.5,0.5],"minimumHeightAboveBottomMetres":0.25,
+                        "maximumHydraulicSweepMetresPerSubstep":0.25}}]},
                 "boundary":"reflecting","minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,
                 "linearDragPerSecond":0.,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.,0.],
                 "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
@@ -669,8 +670,26 @@ mod future_liquid_source_fixtures{
         assert_eq!(produced["frames"][1]["state"]["coordinates"][top],json!(0.5));
         assert!(produced["conservation"]["frames"][1]["state"][1][2].as_f64().unwrap()>0.);
         assert_eq!(produced["conservation"]["actualPrescribedMovingCrests"],1);
-        let mut invalid=input;invalid["collisionGeometry"]["vertices"][first+2]["source"]["vertex"]=json!(3);
-        assert!(animate(&program,&invalid,&mut b,&c).unwrap_err().to_string().contains("different source vertex"));
+        assert!(real(&produced["conservation"]["maximumObservedMovingCrestSweepPerSubstepMetres"]).unwrap()<=0.25);
+        assert!(produced["conservation"]["verifiedSubsteps"].as_u64().unwrap()>=5);
+        let mut window_budget=Budget::new(1<<28,1<<31);
+        let opening=stage::stage(&program,&json!({"source":input,"frontier":null}),&mut window_budget,&c).unwrap();
+        assert_eq!(opening["complete"],false);
+        assert_eq!(opening["frame"],produced["frames"][0]);
+        assert_eq!(opening["frontier"]["conservation"]["maximumObservedMovingCrestSweepPerSubstepMetres"],0.);
+        let mut reopened_budget=Budget::new(1<<28,1<<31);
+        let reopened=stage::stage(&program,&json!({"source":input,"frontier":opening["frontier"]}),&mut reopened_budget,&c).unwrap();
+        assert_eq!(reopened["complete"],true);
+        assert_eq!(reopened["frame"],produced["frames"][1]);
+        for key in ["frames","exactSourceClock","verifiedSubsteps","maximumObservedMovingCrestSweepPerSubstepMetres"]{
+            assert_eq!(reopened["conservation"][key],produced["conservation"][key]);
+        }
+        let mut changed=input.clone();
+        changed["channel"]["grid"]["stationaryBaffles"][0]["drivenTop"]["heightsMetres"][2]=json!(0.625);
+        assert!(stage::stage(&program,&json!({"source":changed,"frontier":opening["frontier"]}),&mut b,&c)
+            .unwrap_err().to_string().contains("stale or incomplete"));
+        changed=input;changed["collisionGeometry"]["vertices"][first+2]["source"]["vertex"]=json!(3);
+        assert!(animate(&program,&changed,&mut b,&c).unwrap_err().to_string().contains("different source vertex"));
     }
 
     #[test]

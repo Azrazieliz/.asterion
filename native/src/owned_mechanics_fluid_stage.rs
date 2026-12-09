@@ -18,6 +18,10 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
             before[key][i]=json!(real(&before[key][i])?.max(real(&win[key][i])?));
         }
     }
+    let sweep="maximumObservedMovingCrestSweepPerSubstepMetres";
+    if !(before[sweep].is_null()&&win[sweep].is_null()){
+        before[sweep]=json!(real(&before[sweep])?.max(real(&win[sweep])?));
+    }
     let merge_interval=|old:&Value,new:&Value,absolute:bool|->Result<Value>{
         let read=|v:&Value|->Result<interval::Range>{
             let lo=real(&v[0])?;let hi=real(&v[1])?;

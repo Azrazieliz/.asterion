@@ -7,7 +7,7 @@ use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 pub(super) struct Track<'a>{
     pub(super) component:&'a str,pub(super) coordinates:[usize;2],
-    pub(super) key:&'a[Value],minimum_height:f64,
+    pub(super) key:&'a[Value],minimum_height:f64,maximum_sweep:f64,
 }
 pub(super) struct Crests<'a>{rows:BTreeMap<(usize,usize),Track<'a>>,controls:BTreeMap<usize,(&'a str,u64,&'a[Value])>}
 impl<'a>Crests<'a>{
@@ -17,7 +17,7 @@ impl<'a>Crests<'a>{
         for row in input["channel"]["grid"]["stationaryBaffles"].as_array().into_iter().flatten(){
             let Some(v)=row.get("drivenTop")else{continue;};
             b.charge(128,c)?;b.reserve(640)?;
-            if v["schema"]!="asterion.native-prescribed-shallow-liquid-crest/1"||v.as_object().is_none_or(|m|m.len()!=4)
+            if v["schema"]!="asterion.native-prescribed-shallow-liquid-crest/1"||v.as_object().is_none_or(|m|m.len()!=5)
                 ||row["allowOvertopping"]!=true{
                 return Err("E_SCOPE: an actual prescribed zero-thickness crest deliberately admits hydrostatic overtopping".into());
             }
@@ -28,7 +28,8 @@ impl<'a>Crests<'a>{
             let key=v["heightsMetres"].as_array().filter(|v|v.len()==times.len()&&!v.is_empty())
                 .ok_or("E_CLOCK: actual driven crest source keys cover the complete exact time schedule")?;
             let minimum_height=real(&v["minimumHeightAboveBottomMetres"])?;
-            if minimum_height<=0.||coordinates[0]>=coordinates[1]{return Err("E_SCOPE: actual ordered distinct crest coordinates and positive clearance".into());}
+            let maximum_sweep=real(&v["maximumHydraulicSweepMetresPerSubstep"])?;
+            if minimum_height<=0.||maximum_sweep<=0.||coordinates[0]>=coordinates[1]{return Err("E_SCOPE: actual ordered distinct crest coordinates and positive clearance".into());}
             for height in key{b.charge(32,c)?;real(height)?;}
             if input["periodic"]==true&&key.first()!=key.last(){
                 return Err("E_CLOCK: a repeating liquid crest must return to its original exact source height".into());
@@ -46,7 +47,7 @@ impl<'a>Crests<'a>{
                     }
                 }else{result.controls.insert(coord,(component,vertex,key.as_slice()));}
             }
-            if result.rows.insert(index,Track{component,coordinates,key,minimum_height}).is_some(){
+            if result.rows.insert(index,Track{component,coordinates,key,minimum_height,maximum_sweep}).is_some(){
                 return Err("E_BINDING: two prescribed heights do not control the same actual grid face".into());
             }
         }
@@ -90,19 +91,59 @@ impl<'a>Crests<'a>{
         }
         Ok(())
     }
-    pub(super) fn sample(&self,step:usize,phase:f64,out:&mut super::grid::BarrierMap,b:&mut Budget,c:&AtomicBool)->Result<()>{
-        if !phase.is_finite()||!(0. ..=1.).contains(&phase){return Err("E_CLOCK: actual local centre of finite-volume crest substep".into());}
+    fn span(track:&Track<'_>,step:usize)->Result<(f64,f64,super::interval::Range)>{
+        let a=real(track.key.get(step).ok_or("E_CLOCK: actual moving crest source start")?)?;
+        let z=real(track.key.get(step+1).ok_or("E_CLOCK: actual moving crest source end")?)?;
+        let delta=if z==a{super::interval::Range::exact(0.)}else{
+            super::interval::Range::exact(z).sub(super::interval::Range::exact(a))
+        };
+        if !delta.defined{return Err("E_NUMERIC: actual moving crest source displacement interval".into());}
+        Ok((a,z,delta))
+    }
+    pub(super) fn substep_bound(&self,step:usize,duration:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        use super::interval::Range;
+        let mut admitted=duration;
+        for track in self.rows.values(){
+            b.charge(96,c)?;
+            let (_,_,change)=Self::span(track,step)?;
+            let travel=change.low.abs().max(change.high.abs());
+            if travel==0.{continue;}
+            let limit=Range::exact(track.maximum_sweep).mul(Range::exact(duration)).div(Range::exact(travel));
+            if !limit.defined||limit.low<=0.{return Err("E_NUMERIC: actual hydraulic crest motion substep bound".into());}
+            // Account for conversion of elapsed substep times to the bounded
+            // normalized source coordinate in the independent sweep check.
+            let clock_error=Range::exact(duration).mul(Range::exact(16.*f64::EPSILON));
+            let safe=limit.sub(clock_error);
+            if !safe.defined||safe.low<=0.{return Err("E_NUMERIC: moving crest sweep is narrower than the resolved finite-volume clock".into());}
+            admitted=admitted.min(safe.low);
+        }
+        Ok(admitted)
+    }
+    pub(super) fn sample(&self,step:usize,phase:[f64;2],out:&mut super::grid::BarrierMap,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        use super::interval::Range;
+        if phase.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v))||phase[0]>=phase[1]{
+            return Err("E_CLOCK: actual finite-volume moving crest source subinterval".into());
+        }
+        let mut observed=0f64;
         for (&key,track) in &self.rows{
-            b.charge(128,c)?;
+            b.charge(192,c)?;
             let barrier=out.get_mut(&key).ok_or("E_BINDING: actual numerical driven crest geometry")?;
-            let a=real(track.key.get(step).ok_or("E_CLOCK: actual moving crest source start")?)?;
-            let z=real(track.key.get(step+1).ok_or("E_CLOCK: actual moving crest source end")?)?;
-            let top=a+(z-a)*phase;
+            let (a,z,change)=Self::span(track,step)?;
+            let portion=Range::exact(phase[1]).sub(Range::exact(phase[0]));
+            let sweep=portion.mul(change);
+            let maximum=sweep.low.abs().max(sweep.high.abs());
+            if !sweep.defined||maximum>track.maximum_sweep{
+                return Err("E_EVIDENCE: actual signed moving crest hydraulic sweep exceeds its finite-volume substep grant".into());
+            }
+            observed=observed.max(maximum);
+            let center=phase[0]*0.5+phase[1]*0.5;
+            let top=a+(z-a)*center;
             if !top.is_finite()||top<=barrier.bottom{return Err("E_EVIDENCE: actual sampled moving crest left its vertical source domain".into());}
             barrier.top=top;
         }
-        Ok(())
+        Ok(observed)
     }
+
 }
 pub(super) fn slice_for_stage(source:&mut Value,step:usize)->Result<()>{
     if let Some(rows)=source.get_mut("channel").and_then(|v|v.get_mut("grid"))

@@ -4323,3 +4323,12 @@ fixed and independently checked, and the receipt keeps the exact
 scope separate from general moving-body coupling or backreaction.
 The authored source checks actual dye flow and moved native crest
 coordinates and rejects a substituted vertex.
+
+Each prescribed crest also contributes a separately signed hydraulic
+step limit to the actual finite-volume CFL clock. The solver subdivides
+rapid motion before updating water; the independent directed observer
+checks travel across each actual substep. Cumulative stage output
+retains the largest measured sweep rather than hiding it on restart.
+Future native source independently compares the actual resumed frame,
+fluid state, exact clock, substep count and sweep against uninterrupted
+production; a changed crest key must invalidate the original frontier.

@@ -351,7 +351,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
         b.reserve(bytes(baffles.len(),224)?)?;Some(baffles.clone())
     }else{None};
     loop{
-        let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy,momentum)=b.with_live_scope(|b|->Result<_>{
+        let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy,momentum,maximum_crest_sweep)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
@@ -362,10 +362,12 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
             let mut crest_reaction=[interval::Range::exact(0.);2];
             let mut crest_transport=[[interval::Range::exact(0.);2];2];
             let mut partition_residual=[0f64;2];
+            let mut maximum_crest_sweep=0f64;
             for (i,times) in clock.windows(2).enumerate(){
                 let (_,duration)=cycle::clock_projection(&times[0],&times[1])?;
                 let ax=real(config["accelerationMetresPerSecondSquared"].get(i).ok_or("E_CLOCK: actual longitudinal liquid acceleration")?)?;
                 let az=real(&cross[i])?;
+                let driven_step=crests.map(|scope|scope.substep_bound(i,duration,b,c)).transpose()?.unwrap_or(duration);
                 let mut elapsed=0.;
                 while elapsed<duration{
                     if total_steps==max_steps{return Err("E_LIMIT: actual bounded rectangular liquid substep work".into());}
@@ -377,10 +379,12 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                     }
                     let remaining=duration-elapsed;
                     let rate=(speed[0]+ax.abs()*remaining)/dx+(speed[1]+az.abs()*remaining)/dz;
-                    let dt=(cfl/rate).min(remaining);
+                    let dt=(cfl/rate).min(remaining).min(driven_step);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
-                        scope.sample(i,((elapsed+0.5*dt)/duration).min(1.),sample,b,c)?;
+                        let source_end=if dt==remaining{duration}else{elapsed+dt};
+                        let amount=scope.sample(i,[elapsed/duration,(source_end/duration).min(1.)],sample,b,c)?;
+                        maximum_crest_sweep=maximum_crest_sweep.max(amount);
                         &*sample
                     }else{baffles};
                     for row in 0..rows{
@@ -468,7 +472,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 seam[k]=seam[k].max(error.low.abs().max(error.high.abs()));
             }}
             Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt),
-                momentum.map_or(Value::Null,momentum::Ledger::receipt)))
+                momentum.map_or(Value::Null,momentum::Ledger::receipt),maximum_crest_sweep))
         })?;
         if !periodic||(0..4).all(|k|seam[k]<=tolerance[k]){
             for frame in &frames{let size=super::super::held(frame,b,c)?;b.reserve(size)?;}
@@ -476,6 +480,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
                 "mechanicalEnergy":energy,"independentMomentum":momentum,
                 "stationaryOriginalBaffleFaces":stationary,"actualPrescribedMovingCrests":moving_crests,
+                "maximumObservedMovingCrestSweepPerSubstepMetres":(moving_crests>0).then_some(maximum_crest_sweep),
                 "prescribedCrestKinematics":(moving_crests>0).then_some("actual native world top edge and midpoint hydrostatic face; no horizontal body motion or backreaction"),"independentlyRecountedLiquidCompartments":groups,
                 "observedCompartmentVolumeAndTracerResidualCubicMetres":partition_residual,
                 "stationaryBaffleReactionImpulsePerDensity":[[reaction[0].low,reaction[0].high],[reaction[1].low,reaction[1].high]],
