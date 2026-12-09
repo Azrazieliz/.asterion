@@ -55,12 +55,27 @@ impl<'a> Observation<'a>{
         }
         // Do not admit a re-labeled source already used to complete or
         // validate this patch, even when it has a new evidence root.
-        for acquisition in request["vertices"].as_array().into_iter().flatten(){
+        let pose_lineage=record["captureLineage"].as_str().ok_or("E_EVIDENCE: exact alternate pose capture lineage")?;
+        let original_inputs=request["vertices"].as_array().into_iter().flatten()
+            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|key|request.get(key)).filter(|v|!v.is_null()));
+        for acquisition in original_inputs{
             b.charge(32,c)?;
-            if ["evidenceRoot","sourceWork","captureLineage","sourceMediaSha256"].iter()
+            if ["evidenceRoot","sourceWork","sourceMediaSha256"].iter()
                 .any(|k|!acquisition[*k].is_null()&&acquisition[*k]==record[*k])||
                 acquisition["evidence"]==record["evidenceRoot"]{
                 return Err("E_EVIDENCE: alternate pose reuses a hidden patch reconstruction observation".into());
+            }
+            if let Some(lineage)=acquisition.get("captureLineage").filter(|v|!v.is_null()){
+                // Metric and occlusion records carry arrays of ancestor pins.
+                // Comparing the array to a string would miss all shared roots.
+                let lineage=lineage.as_array().ok_or("E_EVIDENCE: source capture lineage must contain actual ancestor pins")?;
+                for original in lineage{
+                    let original=original.as_str().ok_or("E_EVIDENCE: invalid source capture ancestor pin")?;
+                    b.charge(u64::try_from(original.len().min(pose_lineage.len()))?+32,c)?;
+                    if original==pose_lineage{
+                        return Err("E_EVIDENCE: alternate pose reuses a hidden patch capture ancestor".into());
+                    }
+                }
             }
         }
         let max_error=positive(&permit["maximumPositionErrorMetres"])?;

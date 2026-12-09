@@ -1591,6 +1591,11 @@ mod tests{
         sample_request["retainedBodyAttachment"]["poseObservation"]=pose_record.clone();
         sample_request["attachedBodySamples"].as_array_mut().unwrap().push(
             json!({"component":name,"face":inferred,"barycentric":[0.5,0.5,0.]}));
+        sample_request["vertices"]=json!([{"evidence":"different-derived-observation","sourceWork":"different-derived-work",
+            "sourceMediaSha256":"f".repeat(64),"captureLineage":["earlier-disjoint","alternate-camera-group"]}]);
+        let shared=attach_hidden_completion(&completed,&sample_request,&pose_grant,&mut b,&c).unwrap_err();
+        assert!(shared.to_string().contains("reuses a hidden patch capture ancestor"));
+        sample_request["vertices"][0]["captureLineage"][1]=json!("actual-independent-capture-group");
         let posed=attach_hidden_completion(&completed,&sample_request,&pose_grant,&mut b,&c).unwrap();
         let posed_rows=posed["attachedBodySamples"].as_array().unwrap();
         assert_eq!(posed_rows[0]["alternatePose"]["state"],"unresolved-inferred-interior-or-unmeasured-seam-pose");
