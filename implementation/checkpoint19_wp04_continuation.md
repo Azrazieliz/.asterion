@@ -3890,3 +3890,9 @@ after fusion rather than shrinking as independent sample noise.
 The native source index is built once across all enrolled views and
 released before geometry construction; held-out first-hit and
 free-space checks are unchanged.
+
+Open-depth evidence now preserves capture authority at both native
+construction and decoded export reopening. An inferred primary may
+still seed an ordinary hypothesis, but cannot vote as a measured
+multiview contributor. Independent free-space replay does not treat
+inferred or unclassified fitting rays as direct observations.

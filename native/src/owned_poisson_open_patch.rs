@@ -123,6 +123,14 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     if count(&request["boundaryLoops"])?==0{return Err("E_TYPE: open depth reconstruction requires an admitted boundary".into());}
     let selected=evidence.reports.iter().find(|r|r["source"].as_u64()==Some(primary as u64)&&r["partition"]=="fit")
         .ok_or("E_EVIDENCE: exact primary fitting view for a native open depth patch")?;
+    let fit_state=selected["state"].as_str().filter(|state|matches!(*state,"source-asserted-measured"|"owned-inferred"))
+        .ok_or("E_BINDING: exact primary fitting source measurement authority")?;
+    b.reserve(u64::try_from(evidence.reports.len())?.checked_mul(96).ok_or("E_LIMIT: exact measured original depth scope")?)?;
+    let mut measured=BTreeSet::new();
+    for row in &evidence.reports{
+        b.charge(16,c)?;
+        if row["state"]=="source-asserted-measured"{measured.insert(count(&row["source"])?);}
+    }
     let width=count(&selected["width"])?;let height=count(&selected["height"])?;
     let sources=array(sources)?;
     let mut holding=BTreeMap::new();
@@ -140,6 +148,9 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     let fusion=request.get("fitViewFusion").filter(|v|!v.is_null()).map(FitPolicy::read).transpose()?;
     let mut fused=BTreeMap::new();
     if let Some(fusion)=fusion.as_ref(){
+        if fit_state!="source-asserted-measured"{
+            return Err("E_EVIDENCE: inferred primary depth is an original hypothesis, not a measured multiview fit contributor".into());
+        }
         let scratch=b.live_bytes;
         let mut views=Vec::new();let mut view_index=BTreeMap::new();
         let primary_group=selected["sourceGroup"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact primary fitting view capture group")?;
@@ -291,8 +302,10 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         if checks.iter().any(|v|*v==0){
             return Err("E_UNACCEPTED: not every explicit open triangle is independently visible and verified".into());
         }
+        let mut non_measured_free=0usize;
         for ray in &evidence.rays{
             b.charge(64,c)?;
+            if !measured.contains(&ray.source){non_measured_free+=1;continue;}
             let origin=domain.world(ray.origin)?;let end=domain.world(ray.end)?;
             let direction=sub(end,origin);
             free.push(json!({"origin":origin,"direction":direction,"originalSource":ray.source,"originalPixel":ray.pixel}));
@@ -301,26 +314,28 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 return Err("E_UNACCEPTED: actual open surface intrudes into measured free space".into());
             }
         }
-        Ok((pairs,checks,no_coverage,boundary_only,max_error,samples,free))
+        Ok((pairs,checks,no_coverage,boundary_only,max_error,samples,free,non_measured_free))
     })();
     let held=bvh.resident_bytes();drop(bvh);b.release(held);
-    let(pairs,checks,no_coverage,boundary_only,max_error,samples,free)=verdict?;
+    let(pairs,checks,no_coverage,boundary_only,max_error,samples,free,non_measured_free)=verdict?;
+    let measured_free=free.len();
     let uv=fit_pixels.iter().map(|pixel|[(*pixel%width)as f64/(width-1)as f64,(*pixel/width)as f64/(height-1)as f64]).collect::<Vec<_>>();
     let component=json!({"id":original["id"],"vertices":vertices,"triangles":faces,"normals":normals,"uv":uv,
         "material":original["material"],"weights":[],"joint_indices":[],"faceLabels":vec![role;checks.len()],
         "reconstructionEvidence":{"schema":"asterion.open-depth-sheet-kept-observations/1","fittingView":primary,
-            "fitPixels":fit_pixels,"multiViewPerVertex":multi_view_support,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
+            "fitMeasurementAuthority":fit_state,"fitPixels":fit_pixels,"multiViewPerVertex":multi_view_support,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
             "faceIndexSpace":"original world patch; subsequent sourceFaces preserve lineage",
             "canonicalFact":false,"unobservedRegionAuthority":"not constructed by this open depth operation"}});
     Ok(json!({"component":component,"exportEvidence":{"component":original["id"],"maximumHeldoutRayErrorSigma":max_sigma,
             "minimumFacingCosine":p.min_normal,"heldout":samples,"free":free,
             "pinnedCaptures":evidence.reports.iter().map(|report|json!({"source":report["source"],"partition":report["partition"],
-                "resourcePin":report["resourcePin"]})).collect::<Vec<_>>()},
+                "resourcePin":report["resourcePin"],"measurementState":report["state"]})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"boundaryEdges":boundary_edges,
         "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,
         "multiViewFitRequested":fusion.is_some(),"multiViewFitJointRaySupport":fusion.is_some(),
         "sharedOriginalCalibrationSigmaMetres":fusion.as_ref().map(|v|v.shared_sigma),"supportedFittingVerticesBeforeMeshing":if fusion.is_some(){Some(fused.len())}else{None},"boundaryOnlyHoldoutRays":boundary_only,
-        "eachTriangleIndependentlyObserved":true,"freeSpaceRayChecks":evidence.rays.len(),
+        "eachTriangleIndependentlyObserved":true,"freeSpaceRayChecks":measured_free,
+        "freeSpaceHypothesesNotUsedForIndependentProof":non_measured_free,
         "maximumHeldoutRayErrorSigma":max_error,"independentAcceptance":"pending"}}))
 }
 
@@ -339,10 +354,17 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
         let index=count(&row["source"])?;
         let pin=&row["resourcePin"];
         digest(&pin["sha256"])?;
+        let heldout=row["partition"]=="heldout";
+        let measured=match row["measurementState"].as_str(){
+            Some("source-asserted-measured")=>true,
+            Some("owned-inferred") if !heldout=>false,
+            None if row["measurementState"].is_null()=>heldout, // Prior signed writer only admitted measured held-out rows.
+            _=>return Err("E_BINDING: exact reopened original depth measurement role".into()),
+        };
         if pin["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")||
             pin["namespace"].as_str().is_none_or(str::is_empty)||pin["object"].as_str().is_none_or(str::is_empty)||
             !matches!(row["partition"].as_str(),Some("fit"|"heldout"))||
-            capture.insert(index,row["partition"]=="heldout").is_some(){
+            capture.insert(index,(heldout,measured)).is_some(){
             return Err("E_BINDING: exact independent original open-depth capture identity".into());
         }
     }
@@ -353,7 +375,7 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
         let mut covered=vec![0usize;faces.len()];let mut edge_only=0usize;let mut outside=0usize;let mut error=0f64;
         for row in array(&witness["heldout"])?{
             b.charge(128,c)?;
-            if capture.get(&count(&row["originalSource"])?)!=Some(&true){
+            if capture.get(&count(&row["originalSource"])?)!=Some(&(true,true)){
                 return Err("E_BINDING: only original measured held-out captures may qualify final open faces".into());
             }
             let origin=vector(&row["origin"])?;let direction=vector(&row["direction"])?;
@@ -378,12 +400,12 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
         if covered.iter().any(|v|*v==0){
             return Err("E_UNACCEPTED: some final decoded open-surface faces lack a strictly interior independent measured first hit".into());
         }
-        let mut free_count=0usize;
+        let mut free_count=0usize;let mut skipped_unproved_free=0usize;
         for row in array(&witness["free"])?{
             b.charge(64,c)?;
-            if !capture.contains_key(&count(&row["originalSource"])?){
-                return Err("E_BINDING: actual open-surface free-space measurement is not from its original captures".into());
-            }
+            let &(_,measured)=capture.get(&count(&row["originalSource"])?)
+                .ok_or("E_BINDING: actual open-surface free-space measurement is not from its original captures")?;
+            if !measured{skipped_unproved_free+=1;continue;}
             let origin=vector(&row["origin"])?;let direction=vector(&row["direction"])?;
             if norm(direction)<=0.||tree.closest(GeometricRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){
                 return Err("E_UNACCEPTED: actual decoded open surface contradicts signed measured free space".into());
@@ -392,6 +414,7 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
         }
         Ok(json!({"state":"verified-reopened-open-depth-surface","decodedTriangles":faces.len(),
             "strictInteriorHeldoutHitsPerDecodedFace":covered,"maximumHeldoutRayErrorSigma":error,"checkedFreeSpaceRays":free_count,
+            "freeSpaceHypothesesNotUsedForIndependentProof":skipped_unproved_free,
             "boundaryOnlyHoldoutRays":edge_only,"outsideHoldoutRays":outside,
             "scope":"original calibrated held-out first-hit replay against actual decoded world geometry"}))
     })();
@@ -413,7 +436,7 @@ mod tests{
         let make=|row|FitView{projection:[[100.,0.,0.,-20.],[0.,100.,0.,-20.],[0.,0.,1.,0.]],
             width:3,height:3,by_pixel:BTreeMap::from([(0,row)])};
         let domain=Domain{origin:[0.,0.,0.],size:1.};
-        let policy=FitPolicy{maximum_pixels:1.25,maximum_disagreement:1.5,minimum_views:1};
+        let policy=FitPolicy{maximum_pixels:1.25,maximum_disagreement:1.5,minimum_views:1,shared_sigma:0.};
         let fitted=fitting_depth(primary.point,&primary,[0.;3],&[make(&observed)],domain,&policy,0.05,&mut b,&c).unwrap().unwrap();
         assert_eq!(fitted.1,1);
         assert!(fitted.0[2]>0.5&&fitted.0[2]<0.51);
@@ -429,7 +452,7 @@ mod tests{
             sample([0.32,0.23,0.5],0,1,true),sample([0.23,0.32,0.5],1,1,true),
             sample([0.36,0.33,0.5],2,1,true),sample([0.26,0.37,0.5],3,1,true),
         ],rays:vec![Ray{origin:[0.,0.,0.],end:[0.24,0.23,0.44],source:1,pixel:2,heldout:true}],
-            reports:vec![json!({"source":0,"partition":"fit","width":3,"height":3,
+            reports:vec![json!({"source":0,"partition":"fit","width":3,"height":3,"state":"source-asserted-measured",
                     "resourcePin":{"namespace":"fixture","object":"fitting","revision":"exact-fit","sha256":"a".repeat(64)}}),
                 json!({"source":1,"partition":"heldout","width":3,"height":3,"state":"source-asserted-measured",
                     "resourcePin":{"namespace":"fixture","object":"checking","revision":"exact-check","sha256":"b".repeat(64)}})]};
@@ -445,6 +468,9 @@ mod tests{
         let indices=serde_json::from_value::<Vec<[usize;3]>>(result["component"]["triangles"].clone()).unwrap();
         let retained=&result["exportEvidence"];
         assert_eq!(observe_reopened(retained,&world,&indices,&mut b,&c).unwrap()["state"],"verified-reopened-open-depth-surface");
+        let mut forged=retained.clone();
+        forged["pinnedCaptures"][1]["measurementState"]=json!("owned-inferred");
+        assert!(observe_reopened(&forged,&world,&indices,&mut b,&c).is_err());
         for point in &mut world{point[2]+=0.12;}
         assert!(observe_reopened(retained,&world,&indices,&mut b,&c).is_err());
         let mut edge_only=evidence.samples[..4].to_vec();
