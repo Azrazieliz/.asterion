@@ -53,8 +53,19 @@ fn totals(water:&[Cell],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval:
 }
 
 #[derive(Clone, Copy,Debug)]
-pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64, pub allows_overflow:bool }
+pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64, pub allows_overflow:bool,
+    pub bypass:Option<Lateral> }
+#[derive(Clone,Copy,Debug)]
+pub(super) struct Lateral{pub blocked:[f64;2],pub face_width:f64}
+impl Lateral{
+    fn open(self)->f64{1.-(self.blocked[1]-self.blocked[0])/self.face_width}
+    pub(super) fn directed(self)->interval::Range{
+        let e=interval::Range::exact;
+        e(1.).sub(e(self.blocked[1]).sub(e(self.blocked[0])).div(e(self.face_width)))
+    }
+}
 pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
+const BYPASS:&str="asterion.native-original-lateral-baffle-bypass/1";
 
 // If the rounded head and the original crest differ, the rounding bin
 // cannot cross that representable crest. At equality, the residual of
@@ -80,13 +91,21 @@ fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,
         strictly_below&=!overtops;
     }
     let normal=if solid.axis==0{1}else{3};
-    let flux=if solid.allows_overflow&&!strictly_below{
+    let solid_flux=||->Result<_>{Ok([wall(a,beds[0],solid.axis,true,g,floor)?[0],wall(z,beds[1],solid.axis,false,g,floor)?[1]])};
+    let mut blocked_flux=None;
+    let flux=if let Some(bypass)=solid.bypass{
+        let opening=bypass.open();
+        let moving=face(a,z,beds,solid.axis,g,floor)?;
+        let fixed=solid_flux()?;
+        blocked_flux=Some(fixed);
+        std::array::from_fn(|side|std::array::from_fn(|k|opening*moving[side][k]+(1.-opening)*fixed[side][k]))
+    }else if solid.allows_overflow&&!strictly_below{
         // The real original crest elevates the common hydrostatic face
         // datum but does not alter cell bathymetry or fabricate water.
         let crown=beds[0].max(beds[1]).max(solid.top);
         crest_face(a,z,beds,crown,solid.axis,g,floor)?
     }else{
-        [wall(a,beds[0],solid.axis,true,g,floor)?[0],wall(z,beds[1],solid.axis,false,g,floor)?[1]]
+        solid_flux()?
     };
     let [l,r]=flux;
     if l[0]!=r[0]||l[2]!=r[2]{return Err("E_INVARIANT: liquid crest must have one shared water and tracer flux".into());}
@@ -98,6 +117,12 @@ fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,
             if l[k]!=0.{transport[slot]=transport[slot].add(integrate(interval::Range::exact(l[k].abs())));}
             if !transport[slot].defined{return Err("E_NUMERIC: measured liquid and tracer transfer over crest".into());}
         }
+    }else if let Some(bypass)=solid.bypass{
+        // Report only the actual reflecting blocked-width contribution as
+        // a wall load, never the bed jump on the unblocked opening.
+        let [a,z]=blocked_flux.ok_or("E_INVARIANT: actual weighted lateral wall flux")?;
+        let amount=interval::Range::exact(1.).sub(bypass.directed());
+        *reaction=reaction.add(integrate(amount.mul(interval::Range::exact(a[normal]).sub(interval::Range::exact(z[normal])))));
     }else{*reaction=reaction.add(signed);}
     if !reaction.defined||!crest_reaction.defined{return Err("E_NUMERIC: bounded hydrodynamic face reaction".into());}
     Ok(flux)
@@ -141,9 +166,10 @@ fn constant_baffle_point(row:&Value,program:&Value,tolerance:f64,vertical:usize,
     Ok((point,bounds,controlled))
 }
 
-/// Admit only two real, static original triangles making one complete grid-face
-/// rectangle. The actual world surface is the source; the signed request only
-/// selects original component/triangle identifiers and a metric grid tolerance.
+/// Bind an original complete rectangular barrier to one grid-face plane.
+/// Full-face wall/crest and partial-width pier/obstacle permissions are
+/// distinct. For a partial face, the geometry, not a scalar input, supplies
+/// the lateral aperture.
 pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_axes:[usize;2],vertical:usize,origin:[f64;2],
     spacing:[f64;2],driven:Option<(&crest::Crests<'_>,&[f64])>,b:&mut Budget,c:&AtomicBool)->Result<BarrierMap>{
     let domain=&config["grid"];
@@ -248,13 +274,27 @@ pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_a
             }
             Ok(())
         };
+        let partial=row.get("allowLateralBypass").is_some();
         for (row,bounds) in points.iter().zip(&point_bounds){for (point,bound) in row.iter().zip(bounds){
             pin(bound[k],axis,location[axis]+0.5)?;
-            pin(bound[t],1-axis,location[1-axis]+if point[t]==across[0]{-0.5}else{0.5})?;
+            if !partial{pin(bound[t],1-axis,location[1-axis]+if point[t]==across[0]{-0.5}else{0.5})?;}
         }}
         let allows_overflow=row.get("allowOvertopping").map(|v|v.as_bool()
             .ok_or("E_TYPE: explicit original crest overtopping law")).transpose()?.unwrap_or(false);
-        if result.insert((axis,lower),Barrier{axis,lower,bottom:height[0],top:height[1],allows_overflow}).is_some(){
+        let bypass=if let Some(mode)=row.get("allowLateralBypass"){
+            if mode!=&Value::Bool(true)||program["fluid"]["allowOriginalStationaryLateralBypass"]!=true||allows_overflow||track.is_some(){
+                return Err("E_PERMISSION: signed static partial-face obstacle cannot compete with another overtopping or moving law".into());
+            }
+            let width=spacing[1-axis];let start=origin[1-axis]+(location[1-axis]-0.5)*width;
+            let end=origin[1-axis]+(location[1-axis]+0.5)*width;
+            let shape=Lateral{blocked:across,face_width:width};let bound=shape.directed();
+            if !bound.defined||bound.low<=0.||bound.high>=1.||across[0]<start||across[1]>end||
+                point_bounds.iter().flatten().any(|p|!p[t].defined||p[t].low<start||p[t].high>end){
+                return Err("E_BINDING: actual partial original baffle must leave positive water width inside the one original face".into());
+            }
+            Some(shape)
+        }else{None};
+        if result.insert((axis,lower),Barrier{axis,lower,bottom:height[0],top:height[1],allows_overflow,bypass}).is_some(){
             return Err("E_BINDING: multiple baffles for one grid face".into());
         }
     }
@@ -268,7 +308,7 @@ fn compartments(rows:usize,columns:usize,wrapped:bool,baffles:&BarrierMap,b:&mut
     ->Result<(Vec<usize>,usize)>{
     if baffles.is_empty(){return Ok((Vec::new(),0));}
     let n=rows*columns;
-    let is_open=|key|baffles.get(&key).is_none_or(|barrier|barrier.allows_overflow);
+    let is_open=|key|baffles.get(&key).is_none_or(|barrier|barrier.allows_overflow||barrier.bypass.is_some());
     b.reserve(bytes(n,32)?)?;
     let mut labels=vec![usize::MAX;n];let mut stack=Vec::with_capacity(n);
     let mut groups=0;
@@ -313,6 +353,60 @@ fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]]
 struct HydraulicLedger{
     steps:usize,maximum_components:usize,maximum_closed:usize,wettings:usize,dryings:usize,
     maximum_partition:[f64;2],maximum_cell:[f64;2],
+    bypass:BypassLedger,
+}
+struct BypassLedger{count:usize,absolute:[interval::Range;2],error:[f64;2]}
+impl Default for BypassLedger{
+    fn default()->Self{Self{count:0,absolute:[interval::Range::exact(0.);2],error:[0.;2]}}
+}
+impl BypassLedger{
+    fn observe(&mut self,a:Cell,z:Cell,beds:[f64;2],axis:usize,shape:Lateral,flux:Cell,g:f64,dt:f64,limits:[f64;2],
+        b:&mut Budget,c:&AtomicBool)->Result<()>{
+        use interval::Range;
+        let e=Range::exact;let crown=beds[0].max(beds[1]);
+        let lane=|state:Cell,bed:f64,b:&mut Budget|->Result<([Range;2],[Range;2],Range)>{
+            b.charge(190,c)?;
+            if state[0]==0.{return Ok(([e(0.);2],[e(0.);2],e(0.)));}
+            let uncut=e(state[0]).add(e(bed).sub(e(crown)));
+            let h=Range::interval(uncut.low.max(0.),uncut.high.max(0.));
+            if !h.defined{return Err("E_EVIDENCE: original lateral opening hydrostatic depth enclosure".into());}
+            if h.high==0.{return Ok(([e(0.);2],[e(0.);2],e(0.)));}
+            let v=e(state[if axis==0{1}else{3}]).div(e(state[0]));
+            let nonnegative=|r:Range|Range::interval(if r.low<=0.&&r.high>=0.{0.}else{r.low.abs().min(r.high.abs())},
+                r.low.abs().max(r.high.abs()));
+            let capacity=h.mul(e(state[2])).div(e(state[0]));
+            let wave0=nonnegative(v).add(interval::sqrt_range(e(g).mul(h).max(e(0.)),b,c)?);
+            let wave=if h.low==0. {Range::interval(0.,wave0.high)}else{wave0};
+            Ok(([h,capacity],[h.mul(v),capacity.mul(v)],wave))
+        };
+        let (left,adv_l,vl)=lane(a,beds[0],b)?;
+        let (right,adv_r,vr)=lane(z,beds[1],b)?;
+        let speed=vl.max(vr);let scale=e(dt).mul(e(shape.face_width));
+        for (slot,k) in [0usize,2].into_iter().enumerate(){
+            let reopened=adv_l[slot].add(adv_r[slot]).sub(speed.mul(right[slot].sub(left[slot])))
+                .mul(e(0.5)).mul(shape.directed()).mul(scale);
+            let observed=e(flux[k]).mul(scale);
+            let residual=observed.sub(reopened);
+            if !residual.defined||residual.low< -limits[slot]||residual.high>limits[slot]{
+                return Err("E_EVIDENCE: actual original lateral opening transfer differs from independent width, hydrostatic water and tracer flux".into());
+            }
+            self.error[slot]=self.error[slot].max(residual.low.abs().max(residual.high.abs()));
+            self.absolute[slot]=self.absolute[slot].add(e(flux[k].abs()).mul(scale).max(e(0.)));
+            if !self.absolute[slot].defined{return Err("E_NUMERIC: actual cumulative lateral discharge".into());}
+        }
+        self.count=self.count.checked_add(1).ok_or("E_LIMIT: verified actual lateral face-substep population")?;
+        Ok(())
+    }
+    fn receipt(self,barriers:&BarrierMap)->Option<Value>{
+        if self.count==0{return None;}
+        let faces=barriers.values().filter_map(|barrier|barrier.bypass.map(|shape|json!({
+            "axis":barrier.axis,"lowerCell":barrier.lower,"originalBlockedLateralMetres":shape.blocked,
+            "fullFaceWidthMetres":shape.face_width,"stationaryWallHeightMetres":[barrier.bottom,barrier.top],
+            "measuredOpenFraction":shape.open()}))).collect::<Vec<_>>();
+        Some(json!({"schema":BYPASS,"faces":faces,"verifiedFaceSubsteps":self.count,"maximumTransferResidualCubicMetres":self.error,
+            "absoluteSharedTransferCubicMetres":self.absolute.map(|r|[r.low,r.high]),
+            "scope":"original stationary blocked width and complementary lateral aperture; no sub-cell jet or mixed overtopping claim"}))
+    }
 }
 fn root(parent:&mut [usize],mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     while parent[i]!=i{
@@ -323,7 +417,7 @@ fn root(parent:&mut [usize],mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usi
 impl HydraulicLedger{
     fn observe(&mut self,water:&[Cell],updated:&[Cell],bed:&[f64],barriers:&BarrierMap,
         xflux:&[[Cell;2]],zflux:&[[Cell;2]],rows:usize,columns:usize,wrapped:bool,
-        dt:f64,spacing:[f64;2],area:f64,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        dt:f64,spacing:[f64;2],area:f64,gravity:f64,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
         use interval::Range;
         let n=rows.checked_mul(columns).ok_or("E_LIMIT: hydraulic cell incidence")?;
         if water.len()!=n||updated.len()!=n||bed.len()!=n||rows<2||columns<2||
@@ -342,7 +436,11 @@ impl HydraulicLedger{
                     }
                     let mut crown=bed[a].max(bed[z]);
                     if let Some(wall)=solid{crown=crown.max(wall.top);}
-                    let blocked=solid.is_some_and(|wall|!wall.allows_overflow)||
+                    if let Some((wall,shape))=solid.and_then(|wall|wall.bypass.map(|shape|(wall,shape))){
+                        self.bypass.observe(water[a],water[z],[bed[a],bed[z]],wall.axis,
+                            shape,flux[0],gravity,dt,limits,b,c)?;
+                    }
+                    let blocked=solid.is_some_and(|wall|!wall.allows_overflow&&wall.bypass.is_none())||
                         !head_above(bed[a],water[a][0],crown)?&&!head_above(bed[z],water[z][0],crown)?;
                     if blocked{
                         if flux.iter().any(|side|side[0]!=0.||side[2]!=0.){
@@ -433,13 +531,14 @@ impl HydraulicLedger{
         for k in 0..2{self.maximum_partition[k]=self.maximum_partition[k].max(partition[k]);self.maximum_cell[k]=self.maximum_cell[k].max(cell_error[k]);}
         Ok(())
     }
-    fn receipt(self)->Value{
+    fn receipt(self,barriers:&BarrierMap)->Value{
         json!({"schema":"asterion.native-grid-hydraulic-topology-observation/1",
             "scope":"published actual finite-volume face-time substeps, including dry cells; no continuous wet-front or moving-solid sweep claim",
             "observedSubsteps":self.steps,"maximumHydraulicComponents":self.maximum_components,
             "maximumClosedInternalFaces":self.maximum_closed,"observedCellWettings":self.wettings,"observedCellDryings":self.dryings,
             "maximumComponentVolumeAndTracerResidualCubicMetres":self.maximum_partition,
-            "maximumCellFluxResidualCubicMetres":self.maximum_cell})
+            "maximumCellFluxResidualCubicMetres":self.maximum_cell,
+            "stationaryLateralBypass":self.bypass.receipt(barriers)})
     }
 }
 pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
@@ -460,6 +559,72 @@ pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
     }
     for key in ["maximumComponentVolumeAndTracerResidualCubicMetres","maximumCellFluxResidualCubicMetres"]{
         for k in 0..2{before[key][k]=json!(real(&before[key][k])?.max(real(&after[key][k])?));}
+    }
+    let old=&mut before["stationaryLateralBypass"];let next=&after["stationaryLateralBypass"];
+    if !old.is_null()||!next.is_null(){
+        if old["schema"]!=BYPASS||next["schema"]!=BYPASS||old["faces"]!=next["faces"]||old["scope"]!=next["scope"]{
+            return Err("E_BINDING: recovered original lateral aperture geometry differs from the actual resumed native face".into());
+        }
+        let count=size(&old["verifiedFaceSubsteps"])?.checked_add(size(&next["verifiedFaceSubsteps"])?)
+            .ok_or("E_LIMIT: recovered complete lateral opening observations")?;
+        old["verifiedFaceSubsteps"]=json!(count);
+        for i in 0..2{
+            use interval::Range;
+            let read=|x:&Value|->Result<Range>{
+                let r=Range::interval(real(&x[i][0])?,real(&x[i][1])?);
+                if !r.defined||r.low<0.{return Err("E_EVIDENCE: recovered actual lateral water/tracer transfer interval".into());}
+                Ok(r)
+            };
+            let before=read(&old["absoluteSharedTransferCubicMetres"])?;
+            let after=read(&next["absoluteSharedTransferCubicMetres"])?;
+            let total=before.add(after);
+            if !total.defined{return Err("E_EVIDENCE: recovered cumulative lateral aperture transfer".into());}
+            old["absoluteSharedTransferCubicMetres"][i]=json!([total.low,total.high]);
+            let error=real(&old["maximumTransferResidualCubicMetres"][i])?.max(real(&next["maximumTransferResidualCubicMetres"][i])?);
+            old["maximumTransferResidualCubicMetres"][i]=json!(error);
+        }
+    }
+    Ok(())
+}
+pub(super) fn bind_lateral_hydraulic(config:&Value,receipt:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let mut original=std::collections::BTreeSet::new();
+    if let Some(faces)=config["grid"]["stationaryBaffles"].as_array(){
+        for row in faces{
+            b.charge(40,c)?;
+            if row["allowLateralBypass"]==true{
+                b.reserve(96)?;
+                original.insert((size(&row["axis"])?,size(&row["lowerCell"])?));
+            }
+        }
+    }
+    let evidence=&receipt["stationaryLateralBypass"];
+    if original.is_empty(){
+        return if evidence.is_null(){Ok(())}else{Err("E_BINDING: unexpected native lateral bypass evidence".into())};
+    }
+    let rows=array(&evidence["faces"])?;
+    let count=rows.len().checked_mul(steps).ok_or("E_LIMIT: exact original lateral face-substeps")?;
+    if evidence["schema"]!=BYPASS||rows.len()!=original.len()||size(&evidence["verifiedFaceSubsteps"])?!=count{
+        return Err("E_BINDING: complete recovered original lateral obstacle observations".into());
+    }
+    for v in rows{
+        b.charge(120,c)?;
+        if !original.remove(&(size(&v["axis"])?,size(&v["lowerCell"])?)){
+            return Err("E_BINDING: recovered lateral face is not in the signed source".into());
+        }
+        let blocked=[real(&v["originalBlockedLateralMetres"][0])?,real(&v["originalBlockedLateralMetres"][1])?];
+        let shape=Lateral{blocked,face_width:real(&v["fullFaceWidthMetres"])?};
+        if shape.face_width<=0.||blocked[0]>=blocked[1]||real(&v["measuredOpenFraction"])?!=shape.open()||
+            !(0.<shape.open()&&shape.open()<1.){
+            return Err("E_BINDING: recovered lateral aperture geometry and measured opening disagree".into());
+        }
+    }
+    for (i,k) in ["maximumVolumeResidualCubicMetres","maximumTracerResidualCubicMetres"].into_iter().enumerate(){
+        let lower=real(&evidence["absoluteSharedTransferCubicMetres"][i][0])?;
+        let upper=real(&evidence["absoluteSharedTransferCubicMetres"][i][1])?;
+        let residual=real(&evidence["maximumTransferResidualCubicMetres"][i])?;
+        if lower<0.||upper<lower||residual<0.||residual>real(&config[k])?{
+            return Err("E_EVIDENCE: recovered native lateral transport is outside signed numerical evidence bounds".into());
+        }
     }
     Ok(())
 }
@@ -515,6 +680,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
     let original=totals(reference,area,b,c)?;
     let (partitions,groups)=compartments(rows,columns,wrapped,baffles,b,c)?;
     let admitted_crests=baffles.values().filter(|v|v.allows_overflow).count();
+    let lateral_bypasses=baffles.values().filter(|v|v.bypass.is_some()).count();
+    b.reserve(bytes(lateral_bypasses,640)?)?;
     let moving_crests=crests.map_or(0,crest::Crests::count);
     let stationary=baffles.len().checked_sub(moving_crests).ok_or("E_BINDING: actual fixed and moving crest count")?;
     b.reserve(bytes(groups,128)?)?;
@@ -567,6 +734,9 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut tracer_impulse=interval::Range::exact(0.);let mut tracer_energy=interval::Range::exact(0.);
             if moving_crests>0&&momentum.is_none(){
                 return Err("E_EVIDENCE: actual moving crest needs independent signed liquid momentum verification".into());
+            }
+            if lateral_bypasses>0&&momentum.is_none(){
+                return Err("E_EVIDENCE: original lateral obstacle requires signed independent liquid momentum verification".into());
             }
             b.reserve(bytes(moving_crests,32)?)?;
             let mut imposed_face_impulse=vec![interval::Range::exact(0.);moving_crests];
@@ -798,7 +968,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         tracer_state=Some(next);tracer_impulse=tracer_impulse.add(impulse);tracer_energy=tracer_energy.add(energy);
                         if !tracer_impulse.defined||!tracer_energy.defined{return Err("E_NUMERIC: aggregate reciprocal drag observations".into());}
                     }
-                    hydraulic.observe(&water,&updated,bed,active_baffles,&xflux,&zflux,rows,columns,wrapped,dt,[dx,dz],area,conservation,b,c)?;
+                    hydraulic.observe(&water,&updated,bed,active_baffles,&xflux,&zflux,rows,columns,wrapped,dt,[dx,dz],area,gravity,conservation,b,c)?;
                     let end_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
                         let check=|s:&[bottom::State],b:&mut Budget|->Result<bool>{
                             let mut observed=false;
@@ -969,6 +1139,9 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 if !error.defined{return Err("E_NUMERIC: closed rectangular grid liquid seam".into());}
                 seam[k]=seam[k].max(error.low.abs().max(error.high.abs()));
             }}
+            if (total_steps-before).checked_mul(lateral_bypasses)!=Some(hydraulic.bypass.count){
+                return Err("E_INVARIANT: every original lateral blockage must be observed on every finite-volume substep".into());
+            }
             Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt),
                 momentum.map_or(Value::Null,momentum::Ledger::receipt),maximum_crest_sweep,
                 particle.map(|plan|->Result<Value>{
@@ -1005,7 +1178,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     plan.receipt(ledgers,total_steps-before,b,c)?
                 }else{Value::Null},
                 planar.map(|p|p.receipt(planar_ledger,total_steps-before,b,c)).transpose()?.unwrap_or(Value::Null),
-                bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt()))
+                bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt(baffles)))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
         run.add(advanced,&energy,&momentum,b,c)?;
@@ -1023,7 +1196,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 "prescribedCrestKinematics":(moving_crests>0).then_some("actual native world top edge and midpoint hydrostatic face; no horizontal body motion or backreaction"),"independentlyRecountedLiquidCompartments":groups,
                 "observedCompartmentVolumeAndTracerResidualCubicMetres":partition_residual,
                 "stationaryBaffleReactionImpulsePerDensity":[[reaction[0].low,reaction[0].high],[reaction[1].low,reaction[1].high]],
-                "baffleReactionScope":"published cycle only; fixed no-through-flow faces only",
+                "baffleReactionScope":"published cycle only; fixed no-through-flow face regions only",
                 "admittedOvertoppingCrests":(admitted_crests!=0).then_some(admitted_crests),
                 "crestAndBedReactionImpulsePerDensity":(admitted_crests!=0).then(||crest_reaction.map(|x|[x.low,x.high])),
                 "absoluteCrestTransferCubicMetres":(admitted_crests!=0).then(||crest_transport.map(|x|x.map(|v|[v.low.max(0.),v.high]))),
@@ -1181,7 +1354,7 @@ mod future_grid_channel_fixtures{
 
     #[test]
     fn admitted_crest_remains_a_reflecting_wall_when_both_actual_heads_are_below_it(){
-        let crest=Barrier{axis:0,lower:0,bottom:0.,top:1.,allows_overflow:true};
+        let crest=Barrier{axis:0,lower:0,bottom:0.,top:1.,allows_overflow:true,bypass:None};
         let left=[0.25,0.125,0.125,0.];let right=[0.125,-0.0625,0.,0.];
         let zero=interval::Range::exact(0.);
         let mut sealed=zero;let mut led=zero;let mut cross=[zero;2];

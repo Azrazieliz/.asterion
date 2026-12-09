@@ -2030,8 +2030,55 @@ mod future_liquid_source_fixtures{
         changed["channel"]["grid"]["stationaryBaffles"][0]["drivenTop"]["heightsMetres"][2]=json!(0.625);
         assert!(stage(&program,&json!({"source":changed,"frontier":opening["frontier"]}),&mut b,&c)
             .unwrap_err().to_string().contains("stale or incomplete"));
-        changed=input;changed["collisionGeometry"]["vertices"][first+2]["source"]["vertex"]=json!(3);
+        changed=input.clone();changed["collisionGeometry"]["vertices"][first+2]["source"]["vertex"]=json!(3);
         assert!(animate(&program,&changed,&mut b,&c).unwrap_err().to_string().contains("different source vertex"));
+
+        // The same original grid now retains a stationary partial-width
+        // pier, not a driven top. The two downstream cells start dry.
+        let mut lateral=input;
+        lateral["coordinates"]=json!(top);
+        for key in ["coordinates","velocity"]{lateral["initial"][key].as_array_mut().unwrap().truncate(top);}
+        lateral["bindings"].as_array_mut().unwrap().truncate(top);
+        let original=lateral["bindings"].clone();
+        lateral["collisionGeometry"]["sourceBindings"]=original;
+        for vertex in 0..4{
+            let y=if vertex>=2{1.5}else{0.};
+            let z=if vertex%2==0{0.}else{0.5};
+            lateral["collisionGeometry"]["vertices"][first+vertex]["position"]=json!([0.5,y,z]);
+        }
+        lateral["channel"]["grid"]["stationaryBaffles"][0]=json!({"axis":0,"lowerCell":0,
+            "component":"glass","triangles":[0,1],"allowLateralBypass":true});
+        lateral["channel"]["allowDryCells"]=json!(true);
+        lateral["channel"]["initialState"]=json!([[1.25,0.,0.625,0.],[0.,0.,0.,0.],[1.25,0.,0.625,0.],[0.,0.,0.,0.]]);
+        lateral["channel"]["wetnessMaterialTargets"]=json!((0..4).map(|cell|json!({"cell":cell,"material":cell})).collect::<Vec<_>>());
+        lateral["channel"]["materialIncidence"]=json!({"schema":"asterion.native-liquid-material-incidence/1","maximumNeighbourCellSteps":0});
+        for cell in 0..4{
+            lateral["collisionGeometry"]["triangles"][cell]["sourceMaterial"]=json!(cell);
+            if cell%2==1{
+                for vertex in 0..3{lateral["initial"]["coordinates"][cell*9+vertex*3+1]=json!(0.);}
+            }
+        }
+        let mut open_program=program.clone();
+        assert!(animate(&open_program,&lateral,&mut b,&c).is_err());
+        open_program["fluid"]["allowOriginalStationaryLateralBypass"]=json!(true);
+        let direct=animate(&open_program,&lateral,&mut b,&c).unwrap();
+        let receipt=&direct["conservation"]["hydraulicTopology"]["stationaryLateralBypass"];
+        assert_eq!(receipt["faces"][0]["measuredOpenFraction"],0.5);
+        let x=real(&direct["conservation"]["frames"][0]["state"][1][0]).unwrap();
+        let mathematical=1./64.*0.5*0.5*libm::sqrt(10.)*1.25;
+        assert!((x-mathematical).abs()<1e-14);
+        assert!((real(&direct["conservation"]["frames"][0]["state"][1][2]).unwrap()-0.5*x).abs()<1e-14);
+        let mesh_vertex=1*9+1;
+        assert_eq!(direct["frames"][0]["state"]["coordinates"][mesh_vertex],json!(x));
+        assert_eq!(direct["conservation"]["dyeMaterialChannels"]["channels"][1]["values"][0],json!([0.]));
+        assert_eq!(direct["conservation"]["dyeMaterialChannels"]["channels"][1]["values"][1],json!([1.]));
+        let first=stage(&open_program,&json!({"source":lateral,"frontier":null}),&mut b,&c).unwrap();
+        let last=stage(&open_program,&json!({"source":lateral,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(last["frame"],direct["frames"][1]);
+        assert_eq!(last["conservation"]["hydraulicTopology"]["stationaryLateralBypass"]["faces"],receipt["faces"]);
+        let mut bad=first["frontier"].clone();
+        bad["conservation"]["hydraulicTopology"]["stationaryLateralBypass"]["faces"][0]["measuredOpenFraction"]=json!(0.625);
+        assert!(stage(&open_program,&json!({"source":lateral,"frontier":bad}),&mut b,&c).is_err());
     }
 
     #[test]

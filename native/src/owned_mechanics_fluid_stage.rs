@@ -336,6 +336,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         if axes==2&&prior["conservation"]["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(used)?){
             return Err("E_BINDING: retained actual hydraulic substep coverage".into());
         }
+        grid::bind_lateral_hydraulic(&source["channel"],&prior["conservation"]["hydraulicTopology"],used,b,c)?;
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
         particle::bind_partial_support(&source["channel"],&prior["conservation"]["immersedParticleExchange"],used,b,c)?;
@@ -397,6 +398,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     if axes==2&&conservation["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(total)?){
         return Err("E_BINDING: complete actual staged hydraulic substep coverage".into());
     }
+    grid::bind_lateral_hydraulic(&source["channel"],&conservation["hydraulicTopology"],total,b,c)?;
     energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
     bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
     particle::bind_partial_support(&source["channel"],&conservation["immersedParticleExchange"],total,b,c)?;

@@ -169,6 +169,10 @@ fn barrier_net<const N:usize>(a:[f64;N],z:[f64;N],beds:[f64;2],solid:super::grid
     let wall=|b:&mut Budget|->Result<Range>{
         Ok(reflected_pressure(z[0],z[q],g,false,b,c)?.sub(reflected_pressure(a[0],a[q],g,true,b,c)?))
     };
+    if let Some(shape)=solid.bypass{
+        let free=shape.directed();let fixed=scalar(1.).sub(free);
+        return Ok(free.mul(hydrostatic_net(a[0],z[0],beds,beds[0].max(beds[1]),g)).add(fixed.mul(wall(b)?)));
+    }
     if !solid.allows_overflow{return wall(b);}
     if independently_above_crest(beds[0],a[0],solid.top,b,c)?
         ||independently_above_crest(beds[1],z[0],solid.top,b,c)?{
@@ -307,7 +311,7 @@ mod tests{
         let policy=json!({"momentumVerification":{"schema":POLICY,"maximumMomentumResidualPerDensityPerSubstep":1e-10}});
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
         let observer=Ledger::read(&policy,2).unwrap().unwrap();
-        let wall=super::super::grid::Barrier{axis:0,lower:0,bottom:0.,top:2.,allows_overflow:true};
+        let wall=super::super::grid::Barrier{axis:0,lower:0,bottom:0.,top:2.,allows_overflow:true,bypass:None};
         let states=[[1.,0.,0.,0.],[0.5,0.,0.,0.]];
         assert!(!independently_above_crest(0.5,0.5,1.,&mut b,&c).unwrap());
         assert!(independently_above_crest(1.,f64::from_bits(1),1.,&mut b,&c).unwrap());
