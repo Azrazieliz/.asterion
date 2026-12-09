@@ -1389,7 +1389,7 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
         }
         let complete=qualified==face_count&&face_count!=0;
         let field_digest_value=field["retainedFieldDigest"].clone();
-        let original_rig=&request["retainedBodyAttachment"]["rigPoseReadback"]["fit"]["nativeRiggedBody"];
+        let original_rig=rig_proof.get("nativeRiggedBody").unwrap_or(&request["retainedBodyAttachment"]["rigPoseReadback"]["fit"]["nativeRiggedBody"]);
         if super::body_rig::body_geometry_digest(original_rig,b,c)?!=geometry{
             return Err("E_INTEGRITY: retained reusable rig no longer binds actual material rest geometry".into());
         }

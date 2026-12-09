@@ -13,6 +13,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 #[path="owned_character_registration_collar.rs"]mod registration_collar;
 #[path="owned_character_attached_rig.rs"]mod attached_rig;
 #[path="owned_character_editable_completion.rs"]mod editable_completion;
+#[path="owned_character_reconstructed_rig.rs"]mod reconstructed_rig;
 
 fn prior_completion_captures(request:&Value)->impl Iterator<Item=&Value>{
     request["retainedBodyAttachment"]["priorHiddenCompletions"].as_array().into_iter().flatten()
@@ -1482,7 +1483,22 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
                 "originalMeasuredOrInferredAuthorityUnchanged":true,"poseVerificationClaimed":false,"canonicalMutation":false});
         }
         if request["verifyAttachedBodyRig"]==true{
-            let verified=attached_rig::verify(&assembled,request,grant,b,c)?;
+            let verified=if !grant["rigPoseReadback"]["measuredRigExtension"].is_null(){
+                match reconstructed_rig::extend(&assembled,mesh,&pieces,request,grant,b,c)?{
+                    Some((rig,proof))=>{
+                        let available=b.max_bytes.saturating_sub(b.live_bytes);
+                        let resident=crate::native_program::value_bytes(&rig,available,0)?
+                            .checked_add(crate::native_program::value_bytes(&proof,available,0)?)
+                            .ok_or("E_LIMIT: measured original and proposed inferred rig coexistence")?;
+                        b.reserve(resident)?;
+                        let checked=attached_rig::verify_with_extension(&assembled,request,grant,Some((&rig,&proof)),b,c);
+                        drop((rig,proof));b.release(resident);
+                        checked?
+                    },
+                    None=>json!({"state":"unresolved-inferred-rig-without-complete-independent-measured-support",
+                        "nativePosedBody":null,"nativeRiggedBody":null,"canonicalMutation":false,"heldoutUsedForFitting":false})
+                }
+            }else{attached_rig::verify(&assembled,request,grant,b,c)?};
             b.reserve(crate::native_program::value_bytes(&verified,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             assembled["combinedRigPoseVerification"]=verified;
         }
@@ -1504,6 +1520,11 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             })?;
             b.reserve(crate::native_program::value_bytes(&editable,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             assembled["editableBody"]=editable;
+        }
+        if request["verifyAttachedBodyRig"]==true{
+            let native=reconstructed_rig::ready_scene(&assembled,b,c)?;
+            b.reserve(crate::native_program::value_bytes(&native,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            assembled["reconstructedRiggedScene"]=native;
         }
         assembled["measuredIdentityAuthorityUnchanged"]=json!(true);
         Ok(assembled)
@@ -1746,6 +1767,103 @@ mod tests{
         assert!(edit_hidden_completion(&edit,&policy,&mut b,&c).is_err());
         edit["candidate"]["asset"]["components"][0]["vertices"][0]=json!([0.1,0.,0.]);
         assert!(edit_hidden_completion(&edit,&policy,&mut b,&c).is_err());
+
+        // A measured source rig stays tied to the measured body, not the
+        // new inferred atlas. The combined pose sources contain original
+        // metric observations of every final point and both sides of seams,
+        // never the weight field that this operation must derive.
+        let digest=|domain:&str,v:&Value,b:&mut Budget|super::super::body_rig::digest(domain,v,b,&c).unwrap();
+        let geometry=&editable["nativeBody"];
+        let geometry_digest=super::super::body_rig::body_geometry_digest(geometry,&mut b,&c).unwrap();
+        let correspondence=attached_rig::original_attachment_digest(&editable,&mut b,&c).unwrap();
+        let joint=|z:f64|json!({"id":"root","parent":null,"translation":[0.,0.,z],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]});
+        let matrix=json!([[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]]);
+        let catalog=digest("K01-measured-body-rig-catalog/v1",&json!({"joints":[joint(0.)],
+            "inverse_bind_matrices":matrix,"matrixConvention":"row-major"}),&mut b);
+        let mut measured_rig=native.clone();
+        measured_rig["space"]=json!("rig-bind-world");
+        measured_rig["matrixConvention"]=json!("row-major");
+        measured_rig["restPoseSha256"]=json!(pose);
+        measured_rig["joints"]=json!([joint(0.)]);
+        measured_rig["inverse_bind_matrices"]=matrix;
+        measured_rig["components"][0]["weights"]=json!([[1.],[1.],[1.],[1.]]);
+        measured_rig["components"][0]["joint_indices"]=json!([[0],[0],[0],[0]]);
+        let measured_geom=super::super::body_rig::body_geometry_digest(&native,&mut b,&c).unwrap();
+        let recorded=json!({"state":"exact-body-rig-bound-to-independently-measured-alternate-poses",
+            "canonicalMutation":false,"heldoutUsedForFitting":false,"rigAltered":false,"frame":"world",
+            "characterForm":form,"restPoseSha256":pose,"bareConfigurationSha256":bare,"bindingGeometryDigest":measured_geom,
+            "actualRigCatalogDigest":catalog,"nativeRiggedBody":measured_rig,"sourceRigCapturePins":["rest-fit-original","rest-heldout-original"]});
+        let rig_pin=digest("K01-measured-rig-extension-source/v1",&recorded,&mut b);
+        let observed_pose=|z:f64,b:&mut Budget|{
+            let joints=json!([joint(z)]);
+            let pose_pin=digest("K01-measured-body-alternate-local-pose/v1",&joints,b);
+            let mut proof=Vec::new();
+            for (part,map) in geometry["components"].as_array().unwrap().iter().zip(editable["sourceMaps"].as_array().unwrap()){
+                let positions=part["vertices"].as_array().unwrap().iter().map(|p|{
+                    let [x,y,a]=tuple::<3>(p).unwrap();
+                    json!({"state":"observed-registered-metric","position":[x,y,a+z],"maximumPositionErrorMetres":1e-5})
+                }).collect::<Vec<_>>();
+                let mut ownership=vec![BTreeMap::<usize,usize>::new();positions.len()];
+                for (face,row) in part["triangles"].as_array().unwrap().iter().zip(map["faceSources"].as_array().unwrap()){
+                    let patch=count(&row["sourcePatchIndex"]).unwrap();let f=count(&row["sourceFace"]).unwrap();
+                    for point in face.as_array().unwrap(){ownership[count(point).unwrap()].entry(patch).or_insert(f);}
+                }
+                let mut seams=serde_json::Map::new();
+                for (i,sides) in ownership.into_iter().enumerate().filter(|(_,r)|r.len()>1){
+                    let rows=sides.into_iter().map(|(patch,face)|{
+                        let mut row=positions[i].clone();row["sourcePatchIndex"]=json!(patch);row["sourceFace"]=json!(face);row
+                    }).collect::<Vec<_>>();
+                    seams.insert(i.to_string(),json!(rows));
+                }
+                proof.push(json!({"component":part["id"],"triangles":part["triangles"],"vertices":positions,"seamVertices":seams}));
+            }
+            json!({"registeredPoseSha256":pose_pin,"joints":joints,"components":proof})
+        };
+        let signed=|label:&str,work:&str,media:&str|json!({"evidenceRoot":label,"sourceWork":work,"sourceMediaSha256":media,
+            "captureLineage":[work],"registeredRestPoseSha256":pose,"registeredTargetStateSha256":target,
+            "characterForm":form,"component":"body","frame":"world","units":"m","bareConfigurationSha256":bare,
+            "attachedRestGeometryDigest":geometry_digest,"attachedSourceCorrespondenceDigest":correspondence});
+        let mut fit=signed("new-rig-fit","new-rig-fit-work",&"e".repeat(64));
+        fit["schema"]=json!("asterion.character-retained-combined-body-rig-fit/1");
+        fit["partition"]=json!("fit");fit["heldoutUsedForFitting"]=json!(false);
+        fit["observedFitPose"]=observed_pose(0.25,&mut b);
+        let mut withheld=signed("new-rig-heldout","new-rig-heldout-work",&"f".repeat(64));
+        withheld["schema"]=json!("asterion.character-observed-combined-body-pose/1");
+        withheld["partition"]=json!("heldout");withheld["epistemic"]=json!("measured-metric-native-correspondence");
+        withheld["observedHeldoutPose"]=observed_pose(0.5,&mut b);
+        let mut normal_request=editable_request.clone();normal_request["verifyAttachedBodyRig"]=json!(true);
+        normal_request["retainedBodyAttachment"]["rigPoseReadback"]=json!({"fit":fit,"heldout":withheld,"measuredRigExtension":recorded});
+        let mut normal_grant=editable_grant.clone();
+        normal_grant["rigPoseReadback"]=json!({"schema":"asterion.character-separately-enrolled-combined-rig-pose-policy/1",
+            "maximumCoordinateErrorMetres":0.001,"maximumPosePairs":4096,
+            "skinPolicy":{"maximumVertices":128,"maximumFaces":128,"maximumJoints":2,"maximumInfluences":2,
+                "maximumComponents":4,"maximumPoses":3,"maximumIterations":64,"maximumPairChecks":4096,"maximumPolarIterations":32,
+                "minimumEdgeLength":0.0001,"minimumDoubleArea":0.0001,"minimumScale":0.1,"maximumScale":2.,
+                "weightTolerance":1e-8,"quaternionTolerance":1e-8,"matrixTolerance":1e-8,"inverseTolerance":1e-12,
+                "polarTolerance":1e-10,"solverTolerance":1e-10,"minimumEdgeRatio":0.8,"maximumEdgeRatio":1.2,
+                "minimumAreaRatio":0.8,"maximumAreaRatio":1.2,"maximumDualLinearDifference":0.0001},
+            "fit":{"evidenceRoot":fit["evidenceRoot"],"sourceMediaSha256":fit["sourceMediaSha256"],
+                "recordDigest":digest("K01-retained-combined-rig-fit/v1",&fit,&mut b)},
+            "heldout":{"evidenceRoot":withheld["evidenceRoot"],"sourceMediaSha256":withheld["sourceMediaSha256"],
+                "recordDigest":digest("K01-independent-combined-posed-original/v1",&withheld,&mut b)},
+            "measuredRigExtension":{"schema":"asterion.character-retained-measured-rig-extension/1","evidenceRoot":"prior-measured-rig",
+                "resultDigest":rig_pin,"rigCatalogDigest":catalog,"maximumIterations":64,"maximumSharedMeasuredWeightDifference":1e-8,
+                "maximumExtensionResidual":1e-9}});
+        let bound=attach_hidden_completion(&interior,&normal_request,&normal_grant,&mut b,&c).unwrap();
+        let scene=&bound["reconstructedRiggedScene"];
+        assert_eq!(scene["state"],"native-reconstructed-body-rig-independently-replayed");
+        assert_eq!(scene["bindingGeometryDigest"],geometry_digest);
+        assert_eq!(scene["measuredRigExtension"]["inferredVertexWeights"],1);
+        assert_eq!(scene["heldoutUsedForFitting"],false);
+        assert_eq!(scene["materialAuthority"],"original-bound-rest-diffuse-not-future-pose-observation");
+        assert_eq!(scene["nativeRiggedAppearanceBody"]["joints"],json!([joint(0.)]));
+        assert!(bound["combinedRigPoseVerification"]["actualOriginalSourceSideSeamChecks"].as_u64().unwrap()>0);
+        let bad=&mut normal_request["retainedBodyAttachment"]["rigPoseReadback"]["heldout"];
+        bad["observedHeldoutPose"]["components"][0]["vertices"][0]["position"][2]=json!(100.);
+        normal_grant["rigPoseReadback"]["heldout"]["recordDigest"]=json!(digest("K01-independent-combined-posed-original/v1",bad,&mut b));
+        let blocked=attach_hidden_completion(&interior,&normal_request,&normal_grant,&mut b,&c).unwrap();
+        assert!(blocked["reconstructedRiggedScene"].is_null());
+        assert_eq!(blocked["nativeBody"],geometry.clone());
 
         let alternate="d".repeat(64);let alternate_source="e".repeat(64);
         let pose_points=[[10.,1.,0.],[11.,1.,0.],[10.,2.,0.],[10.,1.,1.]].map(|position|

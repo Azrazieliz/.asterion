@@ -102,6 +102,31 @@ fn independent(source:&Value,request:&Value,attached:&Value,b:&mut Budget,c:&Ato
     }
     Ok(())
 }
+pub(super) fn check_extension_originals(source:&Value,request:&Value,grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.with_live_scope(|b|{
+        let p=&grant["rigPoseReadback"]["measuredRigExtension"];
+        let prior=array(&source["sourceRigCapturePins"])?;
+        if prior.is_empty(){return Err("E_EVIDENCE: exact original measured rig fit and heldout ancestry must be retained".into());}
+        let mut identities_seen=BTreeSet::new();
+        for row in prior{
+            b.charge(32,c)?;
+            let id=row.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact retained measured rig ancestor root")?;
+            if !identities_seen.insert(id){return Err("E_EVIDENCE: repeated measured rig ancestor root".into());}
+            b.reserve(96)?;
+        }
+        let root=p["evidenceRoot"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: independently enrolled measured rig result source root")?;
+        identities_seen.insert(root);
+        let source=&request["retainedBodyAttachment"]["rigPoseReadback"];
+        for record in [&source["fit"],&source["heldout"],&source["sweep"]].into_iter().filter(|v|!v.is_null()){
+            let independent=identities(record,b,c)?;
+            if independent.iter().any(|ids|!ids.is_disjoint(&identities_seen)){
+                return Err("E_EVIDENCE: combined original-pose fit or heldout shares measured-rig capture ancestry".into());
+            }
+        }
+        Ok(())
+    })
+}
+
 fn scoped(record:&Value,pin:&Value,grant:&Value,request:&Value,geometry_digest:&str,authority_digest:&str,domain:&str,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     let _=super::super::digest_pin(&record["sourceMediaSha256"])?;
@@ -248,6 +273,11 @@ fn endpoint_agreement(first:Box3,last:Box3,tolerance:f64,worst:&mut f64)->bool{
     })
 }
 pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    verify_with_extension(assembled,request,grant,None,b,c)
+}
+
+pub(super) fn verify_with_extension(assembled:&Value,request:&Value,grant:&Value,derived:Option<(&Value,&Value)>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let p=&grant["rigPoseReadback"];
         let attached=&request["retainedBodyAttachment"];
@@ -295,7 +325,10 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             })?{return Err("E_EVIDENCE: withheld timed pose record shares endpoint registration or reconstruction ancestry".into());}
             Some(sweep::Sweep::read(segment_record,&request["attachedRigSampleTimesMicroseconds"],&p["sweep"],fit,fit_pose,held_pose,b,c)?)
         }else{None};
-        let rig=&fit["nativeRiggedBody"];
+        if derived.is_some()!=!p["measuredRigExtension"].is_null()||derived.is_some()&&!fit["nativeRiggedBody"].is_null(){
+            return Err("E_SCOPE: choose the bound measured-origin extension or a separately retained complete original fit, never both".into());
+        }
+        let rig=derived.map(|(rig,_)|rig).unwrap_or(&fit["nativeRiggedBody"]);
         if rig["space"]!="rig-bind-world"||rig["frame"]!=rest["frame"]||rig["units"]!="m"||rig["characterForm"]!=rest["characterForm"]||
             rig["restPoseSha256"]!=grant["registeredPoseSha256"]||
             super::super::body_rig::body_geometry_digest(rig,b,c)?!=geometry{
@@ -531,7 +564,10 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             result
         }else{Value::Null};
+        let rig_extent=crate::native_program::value_bytes(rig,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(rig_extent.checked_add(2048).ok_or("E_LIMIT: retained independently posed combined rig authority")?)?;
         Ok(json!({"schema":"asterion.character-verified-combined-body-pose/1","state":"retained-combined-rig-replayed-and-independently-measured",
+            "nativeRiggedBody":rig,"measuredRigExtension":derived.map(|(_,proof)|proof),
             "nativePosedBody":{"frame":rest["frame"],"units":"m","space":"world","deformation":"final","components":output},
             "continuousPoseVerification":sweep,"carriedEquipmentVerification":equipment_verification,
             "actualOriginalSourceSideSeamChecks":seam_checks,"actualDirectedShellPairsChecked":max_pairs-remaining,
@@ -541,7 +577,7 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             "registeredPoseSha256":held_pose["registeredPoseSha256"],
             "actualFitCoordinateErrorUpperMetres":worst,"actualHeldoutCoordinateErrorUpperMetres":heldout_worst,
             "fitEvidenceRoot":fit["evidenceRoot"],"heldoutEvidenceRoot":heldout["evidenceRoot"],
-            "retainedRigReplayedWithoutRefitting":true,"heldoutUsedForFitting":false,
+            "retainedRigReplayedWithoutRefitting":derived.is_none(),"originalJointCatalogRefitted":false,"heldoutUsedForFitting":false,
             "poseLaw":"retained-linear-blend-actual-native-joint-transforms",
             "materialOrFuturePoseCoverageCertified":false,"canonicalMutation":false}))
     })

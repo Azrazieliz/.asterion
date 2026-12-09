@@ -630,8 +630,10 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             }
         };
         let mut output=json!({"state":"exact-body-rig-bound-to-independently-measured-alternate-poses",
-            "characterForm":membership["characterForm"],"frame":request["frame"],"restPoseSha256":policy["restPoseSha256"],
+             "characterForm":membership["characterForm"],"frame":request["frame"],"restPoseSha256":policy["restPoseSha256"],
+            "bareConfigurationSha256":membership["bareConfigurationSha256"],
             "bindingGeometryDigest":policy["bindingGeometryDigest"],"actualRigCatalogDigest":policy["rigCatalogDigest"],
+            "sourceRigCapturePins":seen,
             "bodyComponentReceipts":receipts,"actualHeldoutSurfaceObservations":observations,"actualWeightInferenceIntervals":uncertainties,
             "bindingProfile":if sources.iter().any(|part|part.binding.iter().any(|row|row.count>2)){
                 "bounded independently conditioned multi-joint blend from measured original fit and withheld pose; exact retained rig"

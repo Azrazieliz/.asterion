@@ -143,3 +143,28 @@ def test_editable_character_read_reopens_same_record_for_native_choice_and_adjus
     grant["candidate"]["revision"]="self"
     with pytest.raises(OwnedFault,match="exact immutable"):
         install_editable_reconstructed_body(operations,form,{"original-attached-result"})
+
+
+def test_reconstructed_rig_uses_ordinary_exact_E04_clip_without_requiring_posed_material():
+    from asterion.knowledge_character_surface_completion import (
+        RECONSTRUCTED_RIG_DIGEST_DOMAIN, RECONSTRUCTED_RIG_POINTER, install_retained_reconstructed_rig)
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.motion_native import character_scene_function
+
+    operations=InstalledCharacterOperations()
+    grant={"schema":"asterion.character-retained-verified-reconstructed-rig/1",
+        "candidate":{"namespace":"body-scope","revision":"exact-signed-revision","object":"body-scope:reconstruction"},
+        "evidenceRoot":"verified-reconstructed-rig","candidateDigest":"a"*64,"bindingGeometryDigest":"b"*64,
+        "attachmentCorrespondenceDigest":"c"*64,"restPoseSha256":"d"*64,"rigCatalogDigest":"e"*64}
+    character={"identity":{"canonicalForm":"actual-form"},"nativeReconstructedRig":grant}
+    install_retained_reconstructed_rig(operations,character,{"verified-reconstructed-rig"})
+    operation,contract=operations.operations["character.surface.read-reconstructed-rig"]
+    reader=character_scene_function()
+    for executable in (operation,{"schema":"asterion.program/1","body":reader["body"],"functions":{}}):
+        _validate_program(executable,set())
+        terms=list(nodes(executable))
+        assert terms.count(RECONSTRUCTED_RIG_POINTER)==1
+        assert any(isinstance(x,dict) and x.get("domain")==RECONSTRUCTED_RIG_DIGEST_DOMAIN for x in terms)
+        assert "asterion.character-reconstructed-rig-spatial-source/1" in terms
+        assert not any(isinstance(x,dict) and x.get("op") in ("geometry.fit-skin","geometry.infer-character-hull") for x in terms)
+    assert contract["id"]=="asterion.character.surface-read-matched-rig-appearance/1"

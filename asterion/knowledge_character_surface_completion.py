@@ -203,6 +203,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             equipment_observations=C(None)
             roster_observations=T(equipment_requested,List(*[equipment_record(pins) for pins in roster]),C(None))
         rig_observations=R(fit=rig_record("fit"),heldout=rig_record("heldout"),
+            measuredRigExtension=rig_record("measuredRigExtension") if "measuredRigExtension" in combined_rig else C(None),
             sweep=T(sweep_requested,Require(C("sweep" in combined_rig),
                 rig_record("sweep") if "sweep" in combined_rig else C(None),
                 "enrolled-original-time-resolved-combined-rig-observations"),C(None)),
@@ -399,6 +400,61 @@ def install_retained_composed_body(assembly, character, authorized):
              "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
 
 
+RECONSTRUCTED_RIG_POINTER = "/payload/diagnostics/independentBodyCompletionCandidate/reconstructedRiggedScene"
+RECONSTRUCTED_RIG_DIGEST_DOMAIN = "K01-retained-verified-reconstructed-rig/v1"
+
+
+def install_retained_reconstructed_rig(assembly,character,authorized):
+    grant=character.get("nativeReconstructedRig")
+    if grant is None:
+        return
+    fault="unscoped_character_reconstructed_rig"
+    if not isinstance(grant,dict) or grant.get("schema")!="asterion.character-retained-verified-reconstructed-rig/1":
+        fail(fault,"An ordinary reconstructed Character needs an exact signed, independently replayed combined rig")
+    source,root=grant.get("candidate"),grant.get("evidenceRoot")
+    fields=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    pins=("candidateDigest","bindingGeometryDigest","rigCatalogDigest","attachmentCorrespondenceDigest","restPoseSha256")
+    form=character.get("identity",{}).get("canonicalForm")
+    if (not isinstance(source,dict) or not isinstance(root,str) or root not in authorized
+            or any(not isinstance(source.get(k),str) or not source[k] for k in fields)
+            or source["revision"]=="self" or not source["object"].startswith(source["namespace"]+":")
+            or any(not isinstance(grant.get(k),str) or len(grant[k])!=64 or any(c not in "0123456789abcdef" for c in grant[k]) for k in pins)
+            or not isinstance(form,str) or not form):
+        fail(fault,"Exact original rig, rest geometry, canonical form and withheld measured attachment scope are required")
+    handle={k:source[k] for k in fields+optional if source.get(k) is not None}
+    candidate=V("candidate")
+    program=Program(L([
+        ("query",{"op":"native.query","request":scoped_request(C(handle),operation=const("get"),kind=const("objects"),
+            id=C(handle["object"]),pointer=C(RECONSTRUCTED_RIG_POINTER))}),
+        ("candidate",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"actual-pinned-reconstructed-Character-rig"),C(0)),"/value")),
+        ("body",Require(Both(Q("eq",G(candidate,"/schema"),C("asterion.character-verified-reconstructed-rig-binding/1")),
+            Q("eq",G(candidate,"/state"),C("native-reconstructed-body-rig-independently-replayed")),
+            Q("eq",G(candidate,"/canonicalMutation"),C(False)),Q("eq",G(candidate,"/receiverTrainingRequired"),C(False)),
+            Q("eq",G(candidate,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",G(candidate,"/bindingGeometryDigest"),C(grant["bindingGeometryDigest"])),
+            Q("eq",G(candidate,"/actualRigCatalogDigest"),C(grant["rigCatalogDigest"])),
+            Q("eq",G(candidate,"/attachmentCorrespondenceDigest"),C(grant["attachmentCorrespondenceDigest"])),
+            Q("eq",G(candidate,"/nativeRiggedAppearanceBody/characterForm"),C(form)),
+            Q("eq",G(candidate,"/nativeRiggedAppearanceBody/restPoseSha256"),C(grant["restPoseSha256"])),
+            Q("eq",{"op":"digest","domain":RECONSTRUCTED_RIG_DIGEST_DOMAIN,"value":candidate},C(grant["candidateDigest"]))),
+            G(candidate,"/nativeRiggedAppearanceBody"),"exact-original-body-reconstructed-rig-and-withheld-pose-proof")),
+    ],R(state=G(candidate,"/state"),nativeMesh=V("body"),
+        bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),rigCatalogDigest=G(candidate,"/actualRigCatalogDigest"),
+        supportedNativeFaces=G(candidate,"/supportedNativeFaces"),unresolvedNativeFaces=G(candidate,"/unresolvedNativeFaces"),
+        spatialSceneSource=R(schema=C("asterion.character-reconstructed-rig-spatial-source/1"),handle=C(handle),
+            candidateDigest=C(grant["candidateDigest"]),bindingGeometryDigest=C(grant["bindingGeometryDigest"]),
+            rigCatalogDigest=C(grant["rigCatalogDigest"]),attachmentCorrespondenceDigest=C(grant["attachmentCorrespondenceDigest"]),
+            characterForm=C(form),restPoseSha256=C(grant["restPoseSha256"])),
+        source=R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+    assembly.program("character.surface.read-reconstructed-rig",program,
+        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
+            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
+             "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+
+
 EDITABLE_BODY_POINTER = "/payload/diagnostics/independentBodyCompletionCandidate/editableBody"
 EDITABLE_BODY_RECORD_DOMAIN = "K01-retained-editable-reconstructed-body/v1"
 
@@ -483,6 +539,7 @@ def install_editable_reconstructed_body(assembly, character, authorized):
 
 def install_surface_completion(assembly, character, authorized):
     install_retained_composed_body(assembly, character, authorized)
+    install_retained_reconstructed_rig(assembly, character, authorized)
     install_editable_reconstructed_body(assembly, character, authorized)
     source = character.get("nativeSurfaceCompletion")
     if source is None:
@@ -872,6 +929,28 @@ def install_surface_completion(assembly, character, authorized):
             roles=("fit","heldout")+(("sweep",) if sweep is not None else ())
             for role in roles:
                 enroll_original(combined.get(role),role,combined_handles,fitted)
+            prior_rig=combined.get("measuredRigExtension")
+            if prior_rig is not None:
+                root_name=prior_rig.get("evidenceRoot") if isinstance(prior_rig,dict) else None
+                witness=prior_rig.get("witness") if isinstance(prior_rig,dict) else None
+                pins=("resultDigest","rigCatalogDigest")
+                if (not isinstance(prior_rig,dict) or prior_rig.get("schema")!="asterion.character-retained-measured-rig-extension/1"
+                        or not isinstance(root_name,str) or root_name not in authorized or root_name in prior_roots
+                        or any(not isinstance(prior_rig.get(k),str) or len(prior_rig[k])!=64
+                            or any(ch not in "0123456789abcdef" for ch in prior_rig[k]) for k in pins)
+                        or not isinstance(witness,dict) or any(not isinstance(witness.get(k),str) or not witness[k] for k in required)
+                        or witness["revision"]=="self" or not witness["object"].startswith(witness["namespace"]+":")
+                        or tuple(witness[k] for k in required) in witness_ids
+                        or type(prior_rig.get("maximumIterations")) is not int or not 1<=prior_rig["maximumIterations"]<=65536):
+                    fail("unscoped_character_inferred_rig_extension","Bind the exact separately retained original measured body rig and its catalog")
+                seam_error=finite(prior_rig.get("maximumSharedMeasuredWeightDifference"))
+                residual=finite(prior_rig.get("maximumExtensionResidual"))
+                if not 0<seam_error<=geometry_limits["weightTolerance"] or not 0<residual<=0.01:
+                    fail("invalid_character_inferred_rig_extension","Set original seam agreement and bounded inferred weight residual")
+                fitted["measuredRigExtension"]={key:prior_rig[key] for key in ("schema","evidenceRoot",*pins,"maximumIterations")}
+                fitted["measuredRigExtension"].update(maximumSharedMeasuredWeightDifference=seam_error,maximumExtensionResidual=residual)
+                combined_handles["measuredRigExtension"]={k:witness[k] for k in required+optional if witness.get(k) is not None}
+                prior_roots.add(root_name);witness_ids.add(tuple(witness[k] for k in required))
             if sweep is not None:
                 fitted["sweep"].update({k:sweep[k] for k in sweep_limits})
             if equipment is not None:

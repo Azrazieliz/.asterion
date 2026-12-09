@@ -317,6 +317,11 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         !combined_rig&&!request["retainedBodyAttachment"]["rigPoseReadback"].is_null(){
         return Err("E_SCOPE: separately enrolled combined rig fit and heldout originals".into());
     }
+    let extension=&request["retainedBodyAttachment"]["rigPoseReadback"]["measuredRigExtension"];
+    let extension_requested=combined_rig&&attachment.is_some_and(|v|!v["rigPoseReadback"]["measuredRigExtension"].is_null());
+    if extension_requested==extension.is_null(){
+        return Err("E_SCOPE: measured rig extension needs the exact separately enrolled original body rig result".into());
+    }
     let material=request["verifyAttachedBodyMaterial"]==true;
     let material_records=&request["retainedBodyAttachment"]["materialReplay"];
     if material&&(!combined_rig||attachment.is_none_or(|v|v["materialReplay"].is_null())||material_records.is_null())||
