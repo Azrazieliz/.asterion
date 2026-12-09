@@ -18,6 +18,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_spatial_animation_interface.rs"]mod spatial_animation_interface;
 #[path="native_surface_interface.rs"]mod surface_interface;
 #[path="native_task_cache.rs"]mod task_cache;
+#[path="native_candidate_postings.rs"]mod candidate_postings;
 #[path="native_memory.rs"]mod memory;
 #[path="native_registration.rs"]mod registration;
 #[path="native_input_store.rs"]pub(super) mod input_store;
@@ -340,6 +341,7 @@ pub struct NativeSession {
     embedded_library:Option<library_port::EmbeddedLibrary>,
     acceleration_qualifications:Arc<Value>,
     inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
+    projection_cache:Option<Arc<candidate_postings::ProjectionCache>>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
@@ -374,6 +376,10 @@ impl NativeSession {
         let inference_scratch=options.get("inferenceScratch").filter(|v|!v.is_null()).map(|v|{
             if inspect||options["compute"]!=true{return Err("E_AUTHORITY: inference scratch belongs to a trusted compute host".into());}
             acquisition_storage::InferenceScratchGrant::new(v).map(Arc::new)
+        }).transpose()?;
+        let projection_cache=options.get("projectionCache").filter(|v|!v.is_null()).map(|v|{
+            if inspect||options["compute"]!=true{return Err("E_AUTHORITY: disposable projections belong to a trusted compute host".into());}
+            candidate_postings::ProjectionCache::new(v).map(Arc::new)
         }).transpose()?;
         let task_runtime=if let Some(configuration)=options.get("taskRuntime").filter(|value|!value.is_null()){
             if inspect||!configuration.is_object(){return Err("E_AUTHORITY: durable task configuration belongs to a trusted opening host".into());}
@@ -463,7 +469,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,embedded_library:None,
+            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -1015,12 +1021,17 @@ impl NativeSession {
             "nativeCanonicalObserved"=>self.external_canonical_observed(&q,&mut b),
             "nativeCanonicalSync"=>self.synchronize_external_canonical(&q,&mut b),
             "nativeCanonicalMigrate"=>self.migrate_legacy_canonical(&q,&mut b),
+            "projectionCache"=>{
+                let cache=self.projection_cache.as_deref().ok_or("E_PERMISSION: no host-granted disposable projection cache")?;
+                let remove=match q["operation"].as_str(){Some("state")=>false,Some("evict")=>true,_=>return Err("E_TYPE: disposable cache operation".into())};
+                cache.state(remove,&mut b)
+            }
             "nativeQuery"|"query"=>{
                 let foreign=self.foreign_request(&q);
                 if !foreign&&q["operation"]=="resourceInfo"{
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     Ok(json!({"info":self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?,"namespace":self.source.namespace(),"revision":self.source.revision()}))
-                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"acquisitionCorpus")){
+                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let projection=operative::Projection::new(&self.snapshot(&cancel)?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
@@ -1155,7 +1166,7 @@ impl NativeSession {
         let mut transients=BTreeMap::new();transients.insert((self.source.namespace().into(),self.source.revision().into()),TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()});
         for(pin,view)in &self.output_views{transients.insert(pin.clone(),TaskObjects{records:view.generated.clone(),buffers:view.artifacts.clone()});}
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
-            caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),
+            caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),projection_cache:self.projection_cache.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
             consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,mechanism_continuations:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None,embedded_library:self.embedded_library.clone()}
     }
@@ -1378,7 +1389,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn retained_output_right(&self,id:&str,body:&Value,retention:&str)->Result<()>{
         if self.generated.contains_key(id)&&!body["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode==retention)){
@@ -1746,6 +1757,7 @@ struct NativeRouter {
     trust:Arc<TrustedKeys>,leases:Arc<Mutex<operative::leases::LeaseBook>>,
     acceleration_qualifications:Arc<Value>,
     inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
+    projection_cache:Option<Arc<candidate_postings::ProjectionCache>>,
     mechanism:Option<String>,cancel:Arc<AtomicBool>,
     clips:Arc<Mutex<BTreeMap<(String,String,String,String),Value>>>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
@@ -1984,6 +1996,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }else if q["operation"]=="characterGraphMatch"{self.graph_query(&snapshot,&q,&lease,&mut b)?}
                 else if q["operation"]=="canonicalSeries"{
                     crate::canonical_series::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
+                }
+                else if q["operation"]=="candidatePostings"{
+                    candidate_postings::project(&snapshot,&q,&lease,self.now,self.projection_cache.as_deref(),&mut b)?
                 }
                 else if q["operation"]=="canonicalCatalog"{
                     crate::canonical_catalog::query(&snapshot.reader,&q,&lease,self.now,&mut b)?

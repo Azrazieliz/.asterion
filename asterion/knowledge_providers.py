@@ -2773,7 +2773,7 @@ def compile_taxonomy(taxonomy, profile_id=None):
         order = T(G(I(), "/sceneryOnly", C(False)), G(live, "/sceneryOrder"), ordinary)
     row = L([("family", At(G(live, "/families") if live is not None else C(families), V("familyID"))),
              ("observation", T(Q("in", V("familyID"), {"op": "keys", "value": I("/observations")}),
-                               At(I("/observations"), V("familyID")), C({"status": "missing-evidence"})))],
+                               At(I("/observations"), V("familyID")), R(status=C("missing-evidence"),family=V("familyID"),subject=I("/subject"),values=C([]))))],
         Require(_taxonomy_observation_guard(families, terms, V("familyID"), V("observation"), I("/subject"), live=live),
                 R(family=V("familyID"), authority=V("family"), observation=V("observation"), subject=I("/subject")),
                 "canonical-family-observation-evidence"))
@@ -2814,7 +2814,7 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
     live = V("liveTaxonomy") if profile_id is not None else None
     family_ids = Filter(G(live, "/subjectOrder"), Q("eq", G(At(G(live, "/families"), V("item")), "/scope"), C("subject"))) if live is not None else C(families)
     row = L([
-        ("observed", T(Q("in", V("family"), {"op": "keys", "value": I("/observations")}), At(I("/observations"), V("family")), C({"status": "missing-evidence"}))),
+        ("observed", T(Q("in", V("family"), {"op": "keys", "value": I("/observations")}), At(I("/observations"), V("family")), R(status=C("missing-evidence"),family=V("family"),subject=I("/subject"),values=C([])))),
         ("canonical", T(Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))}),
                         At(G(V("candidate"), "/attributes"), V("family")), C({"status": "unknown"})))],
         Require(_taxonomy_observation_guard(family_records, terms, V("family"), V("observed"), I("/subject"), live=live),
@@ -2823,14 +2823,21 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
                            Q("eq", G(V("canonical"), "/status"), C("known"))),
                       T(Q("gt", Len(Filter(G(V("observed"), "/values"), Q("in", V("item"), G(V("canonical"), "/values")))), C(0)),
                         C("supported-alternative"), C("unresolved-disagreement")), C("unknown-preserved"))), "no-cross-subject-comparison"))
-    return Program(_with_live_taxonomy(Require(Both(Q("ne", I("/subject"), C(None)),
+    compared=Require(Both(Q("ne", I("/subject"), C(None)),
         Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), family_ids))),
           Len({"op": "keys", "value": I("/observations")}))),
         R(subject=I("/subject"), candidates=Map(I("/candidates"),
           R(identity=G(V("candidate"), "/identity"), character=G(V("candidate"), "/character", C(None)),
             evidence=Map(family_ids, row, "family"), state=C("possible"), graphComparisonRequired=C(True)), "candidate"),
           eliminated=C([]), identity=C(None), completion=C("page-comparison"),
-          unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope"), profile_id))
+          unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope")
+    if live is not None:
+        frontier={"op":"native.query","request":R(operation=C("candidatePostings"),revision=C("self"),
+            subject=I("/subject"),observations=I("/observations"),candidates=I("/candidates"))}
+        compared=L([("compared",compared),("frontier",frontier)],Merge(V("compared"),R(
+            candidates=Filter(G(V("compared"),"/candidates"),Q("in",G(V("item"),"/identity"),G(V("frontier"),"/frontier"))),
+            eliminated=G(V("frontier"),"/eliminated"),postingAudit=V("frontier"))))
+    return Program(_with_live_taxonomy(compared,profile_id))
 
 
 def compile_taxonomy_update(taxonomy, namespace, authority):
@@ -4697,6 +4704,27 @@ class KnowledgeProvider:
             # revision of its independently authoritative Character file.
             entry_state["revision"] = digest(entry_state)
             assembly.object("taxonomy/candidate/" + name, "taxonomy:candidate", entry_state)
+        # Optional exact comparator evidence must be separately allocated in
+        # the owner's acquired source. Perception confidence never supplies it.
+        exact_constraints={}
+        for name, constraint in keyed(taxonomy.pop("exactConstraints", {})).items():
+            family=constraint.get("family")
+            observation=constraint.get("observation")
+            roots=constraint.get("evidence")
+            if (family not in families or families[family].get("scope")!="subject" or
+                    families[family].get("comparability", {}).get("exactDiscreteDisjoint") is not True or
+                    constraint.get("predicate")!="exact-discrete-disjoint" or not constraint.get("subject") or
+                    not isinstance(observation,dict) or observation.get("subject")!=constraint["subject"] or
+                    observation.get("family")!=family or observation.get("status")!="accepted" or
+                    observation.get("visibility")!="visible" or observation.get("applicability")!="applicable" or
+                    not observation.get("source") or not observation.get("support") or
+                    not isinstance(observation.get("values"),list) or not observation["values"] or
+                    any(value not in terms or terms[value]["family"]!=family for value in observation["values"]) or
+                    not isinstance(roots,list) or not roots or any(root not in item.evidence_roots for root in roots)):
+                fail("unacquired_exact_candidate_constraint","Exact pruning requires enrolled evidence, signed comparability, and the complete actual observation",constraint=name)
+            exact_constraints.setdefault(family,[]).append(assembly.object("taxonomy/exact-constraint/"+name,
+                "taxonomy:exact-candidate-constraint",constraint))
+        taxonomy["exactConstraintObjects"]=exact_constraints
         taxonomy["families"], taxonomy["terms"] = families, terms
         taxonomy["candidateObjects"] = {"table": "objects", "nativeType": "taxonomy:candidate", "count": len(candidates),
                                         "index": "canonical-semantic-map", "graphAuthority": "independent-Character-files"}
@@ -4713,7 +4741,7 @@ class KnowledgeProvider:
             ordinary_contract("taxonomy", "collection-page", ["revision", "limit", "cursor"],
                 ["entries", "next_cursor", "revision", "complete", "count", "canonical_order"], nullable=["cursor"]), dependencies=[profile_id])
         assembly.program("taxonomy.compare-page", compile_taxonomy_compare(taxonomy, profile_id), ordinary_contract("taxonomy", "compare-page", ["subject", "observations", "candidates"],
-            ["subject", "candidates", "eliminated", "identity", "completion", "unknownKnowledgeDoesNotEliminate"]), dependencies=[profile_id])
+            ["subject", "candidates", "eliminated", "identity", "completion", "unknownKnowledgeDoesNotEliminate", "postingAudit"]), dependencies=[profile_id, *[identity for ids in exact_constraints.values() for identity in ids]])
         assembly.program("taxonomy.update", compile_taxonomy_update(taxonomy, assembly.namespace, item.authority),
             ordinary_contract("taxonomy", "update", ["revision", "object", "expectedEntryRevision", "changes", "evidence", "retention", "intent"],
                 ["state", "entry", "patch", "published", "characterAuthorityUnchanged", "candidateRevision"]),
