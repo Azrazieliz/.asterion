@@ -185,7 +185,7 @@ impl<'a> Textures<'a>{
             "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
-        for key in ["nativeRayTransmission","nativeDiffuseReflectance","nativeMirrorReflectance","nativeRoughConductorReflectance"]{
+        for key in ["nativeRayTransmission","nativeDiffuseReflectance","nativeMirrorReflectance","nativeRoughConductorReflectance","nativeVolumeAbsorption"]{
             if let Some(law)=value.get(key){normalized[key]=law.clone();}
         }
         let mut material=self.material(&normalized,geometry_bytes,c)?;
@@ -278,8 +278,21 @@ impl<'a> Textures<'a>{
             }
             Ok(super::RoughAxes{world,alpha})
         }).transpose()?;
+        let volume_absorption=value.get("nativeVolumeAbsorption").map(|law|->Result<V3>{
+            if law["schema"]!="asterion.native-homogeneous-absorption-coefficient/1"||law.as_object().is_none_or(|m|m.len()!=2){
+                return Err("E_SCOPE: actual typed homogeneous native absorption coefficient".into());
+            }
+            let rgb=super::vector3(&law["inverseMetresLinearRGB"])?;
+            if rgb.iter().any(|v|*v<0.)||rgb==[0.;3]||base[3]!=0.||!blend||unlit||emissive!=[0.;3]
+                ||ray_transmission.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||diffuse_reflectance.is_some()
+                ||base_texture.is_some()||normal_texture.is_some()||metal_texture.is_some()||occlusion_texture.is_some()||emissive_texture.is_some()
+                ||mask.is_some(){
+                return Err("E_SCOPE: homogeneous absorption needs a passive clear geometric boundary with no competing surface laws".into());
+            }
+            Ok(rgb)
+        }).transpose()?;
         Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
-            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes})
+            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption})
     }
 }

@@ -4281,3 +4281,16 @@ complex response with the existing native linear pivot solver. An
 unforced coordinate responds through actual coupling in the authored
 fixture; singular candidates and fixed-phase conflicts cannot alter
 the original requested solve.
+
+### Native absorption from actual closed posed material volumes
+
+An explicitly signed homogeneous clear material now attenuates
+light and visible camera-surface paths according to actual metric
+length inside its native posed shell. Exact edge closure, oriented
+incidence, nondegenerate facets and independently checked intersections
+gate the shell. Backward parity from the exterior handles rays
+starting inside; separate RGB coefficients, finite camera cutoffs
+and secondary emission/reflection all consume actual bounded geometry.
+The authored fixture distinguishes absorption over two metres from
+one metre and rejects an open shell. This does not claim scattering,
+refraction, background compositing, or conventional viewer parity.
