@@ -1762,7 +1762,31 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }else{operative::query(&RuntimeSnapshot{source:&snapshot,transient:self.transients.get(&(namespace.clone(),revision.clone()))},&q,&lease,self.now,&mut b)?}
             }
             1=>{
-                if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operative::field(&q,"operation")?,lease,&mut b)?;}
+                let operation=operative::field(&q,"operation")?;
+                // File-authored expectations narrow an existing signed clip. In
+                // particular, a same-shaped export of another derivative cannot
+                // stand in for the pinned receiver's actual K04 requirement.
+                let expected_profile=q.get("expectedProfile");
+                let expected_requirement=q.get("expectedRequiredContract");
+                if (expected_profile.is_some()||expected_requirement.is_some())&&foreign.is_none(){
+                    return Err("E_SCOPE: a scoped derivative invocation requires independent clipped authority".into());
+                }
+                if let Some(expected)=expected_profile{
+                    let actual=snapshot.reader.manifest().manifest.profile.ok_or("E_INCOMPATIBLE: clipped derivative profile missing")?.to_string();
+                    if expected.as_str()!=Some(actual.as_str()){return Err("E_INCOMPATIBLE: signed clipped derivative profile differs from required profile".into());}
+                }
+                if let Some(lease)=&foreign{
+                    let binding=self.bind_foreign(&namespace,&revision,operation,lease,&mut b)?;
+                    if let Some(expected)=expected_requirement{
+                        let extent=crate::native_program::value_bytes(expected,available/8,0)?;
+                        b.charge(extent.checked_mul(8).ok_or("E_LIMIT: exact caller conformance requirement work")?,0)?;
+                        let required:operative::contracts::Contract=serde_json::from_value(expected.clone())?;
+                        let fingerprint=required.fingerprint()?;
+                        if binding["requirement"].as_str()!=Some(fingerprint.as_str()){
+                            return Err("E_INCOMPATIBLE: actual lease conformance differs from required receiver contract".into());
+                        }
+                    }
+                }
                 let work=maximum_work.saturating_sub(b.work);
                 self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
                     self.cancel.clone(),work,available,&mut b)?

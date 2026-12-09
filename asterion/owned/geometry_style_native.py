@@ -4,12 +4,15 @@ from .production_native import scoped_request
 from .resolver_native import bind, compare, const, function, get, record, require, var
 
 
-def style_slot():
+def style_contract():
     from ..knowledge_providers import ordinary_contract
+    return ordinary_contract("style","apply",["native","protectedFeatures","seed"],
+        ["native","protectedFeatures","receiverModified"],nullable=["seed"])
+
+
+def style_slot():
     return {"id":"styleSource","label":"3D-compatible Art Style","semanticRole":"asterion:style/native",
-        "multiple":False,"required":False,
-        "requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
-            ["native","protectedFeatures","receiverModified"],nullable=["seed"])}
+        "multiple":False,"required":False,"requiredContract":style_contract()}
 
 
 def style_functions(namespace, preparation):
@@ -20,10 +23,12 @@ def style_functions(namespace, preparation):
     capacity=preparation["maximumComponents"]*8
     return {"geometry.style.construct":function(["style","asset","requirements","seed"],bind([
         ("admitted",require(and_(compare("ne",get(style,"/namespace"),const(namespace)),
-            compare("ne",get(style,"/revision"),const("self"))),const(True),"exact independently owned K04 scope")),
+            compare("ne",get(style,"/revision"),const("self")),
+            compare("eq",get(style,"/operation"),const("style.apply"))),const(True),"exact independently owned K04 scope")),
         ("projection",{"op":"geometry.prepare-style-cage","asset":asset,"native":requirements,
             "argument":const({"maximumStyleControls":capacity})}),
-        ("reply",{"op":"native.invoke","request":scoped_request(style,operation=get(style,"/operation"),
+        ("reply",{"op":"native.invoke","request":scoped_request(style,operation=const("style.apply"),
+            expectedProfile=const("K04"),expectedRequiredContract=const(style_contract()),
             inputs=record(native=get(projection,"/native"),protectedFeatures=get(projection,"/protected"),seed=seed))}),
         ("witness",require(and_(compare("eq",get(reply,"/namespace"),get(style,"/namespace")),
             compare("eq",get(reply,"/revision"),get(style,"/revision")),
