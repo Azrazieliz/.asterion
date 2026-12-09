@@ -1287,6 +1287,10 @@ impl NativeRendered{
         let instance=self.evaluated.instances.get(index)?;
         Some((first,instance.geometry.triangles.len(),instance.mesh,instance.primitive))
     }
+    pub(crate) fn rendered_surface_triangle(&self,draw:usize,face:usize)->Option<[u32;3]>{
+        let &(_,index)=self.rendered.faces.get(draw)?;
+        self.evaluated.instances.get(index)?.geometry.triangles.get(face).copied()
+    }
     pub fn fragment_work(&self)->u64{self.rendered.work}
     pub fn width(&self)->u32{self.rendered.width}
     pub fn height(&self)->u32{self.rendered.height}

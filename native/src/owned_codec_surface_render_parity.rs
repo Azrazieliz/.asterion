@@ -18,7 +18,7 @@ fn face(value:&[Value])->Result<[usize;3]>{
 }
 
 #[derive(Clone,Copy)]
-struct DrawFace{primitive:usize,face:usize,count:usize}
+struct DrawFace{primitive:usize,face:usize,count:usize,vertices:[usize;3]}
 struct Target<'a>{name:&'a str,source_mesh:usize,source_face:usize,source_count:usize,mesh:usize,children:[DrawFace;3]}
 fn target<'a>(original:&Value,revised:&Value,decoded:&Value,structure:&Value,request:&'a Value,
     b:&mut Budget,c:&AtomicBool)->Result<Target<'a>>{
@@ -82,7 +82,7 @@ fn target<'a>(original:&Value,revised:&Value,decoded:&Value,structure:&Value,req
             let wire=face(row)?;
             if let Some(i)=triangles.iter().position(|v|*v==wire){
                 if &part["material"]!=material{return Err("E_BINDING: protected GLB child draw changed the actual original material".into());}
-                if found[i].replace(DrawFace{primitive,face:local,count:indices.len()/3}).is_some(){
+                if found[i].replace(DrawFace{primitive,face:local,count:indices.len()/3,vertices:wire}).is_some(){
                     return Err("E_BINDING: duplicate active GLB child of the protected source triangle".into());
                 }
             }
@@ -112,8 +112,11 @@ fn child_ids(target:&Target<'_>,raster:&crate::scene_asset::NativeRendered,b:&mu
         if mesh!=target.mesh{continue;}
         for (out,child) in ids.iter_mut().zip(target.children){
             if primitive!=child.primitive{continue;}
-            if count!=child.count||out.replace(first.checked_add(u32::try_from(child.face)?).ok_or("E_LIMIT: actual GLB face ID")?).is_some(){
-                return Err("E_BINDING: rendered GLB child primitive does not match the actual decoded incidence".into());
+            let tri=raster.rendered_surface_triangle(i,child.face)
+                .ok_or("E_BINDING: actual posed renderer omitted protected GLB triangle indices")?;
+            if count!=child.count||tri.map(|v|v as usize)!=child.vertices||
+                out.replace(first.checked_add(u32::try_from(child.face)?).ok_or("E_LIMIT: actual GLB face ID")?).is_some(){
+                return Err("E_BINDING: rendered GLB child primitive does not match the actual decoded oriented incidence".into());
             }
         }
     }
