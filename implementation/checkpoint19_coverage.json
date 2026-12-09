@@ -21368,7 +21368,11 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "cbf17abe4f1049f448be05d2c8c2552cfff66598",
+      "current_verified_checkpoint_before_source_update": "7772a2d67d856543ada094cf74b821358d12778b",
+      "independent_coupled_character_palette_exclusion": "23ef4518e94d3ea7726e2e4b8fd396ec01c26277",
+      "native_exact_fractional_e03_topology_subdivision": "f11bbcd48cc5696f7a970ec6afc546dbcd811ee5",
+      "independent_conventional_subdivision_field_comparison": "7772a2d67d856543ada094cf74b821358d12778b",
+      "independent_native_window_transition_observation": "Actual adjacent retained native sample increments are separately compared on the unwrapped overlap clock before advancing the journal. A discrete source gate, not continuous or creative acceptance.",
       "signed_animation_exact_production_transition_independence": "f4c618451b1fd9c9af7d4b768b605988f706b0e5",
       "actual_fit_induced_character_joint_palettes": "cbf17abe4f1049f448be05d2c8c2552cfff66598",
       "independent_character_palette_exclusion": "A failed or weakly excited fit does not rule out alternative positive support. An independently reconstructed convex range must disprove unresolved alternatives before freezing a unique palette.",
@@ -21468,6 +21472,8 @@
       "asterion/knowledge_character_membership.py",
       "native/src/scene_asset.rs",
       "native/src/owned_surface_plane_boolean.rs",
+      "native/src/owned_surface_attribute_refinement.rs",
+      "native/src/owned_animation_windows.rs",
       "native/src/owned_surface_boolean_appearance.rs",
       "native/src/owned_mechanics_thickness_support.rs",
       "native/src/owned_mechanics_manifold.rs",

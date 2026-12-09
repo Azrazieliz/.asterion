@@ -28,6 +28,43 @@ fn validate_overlap(proposal:&[Value],previous:&[Value],channels:usize,frames:us
     Ok((rms,max))
 }
 
+fn observe_overlap_transitions(proposal:&[Value],prior:&[Value],channels:usize,frames:usize,overlap:usize,plane:usize,
+    first_frame:i64,limits:[f64;2],b:&mut Budget<'_>)->Result<Value>{
+    if overlap<2||overlap>frames||plane==0||channels==0||
+        prior.len()!=product(&[channels,overlap,plane])?||proposal.len()!=product(&[channels,frames,plane])?
+        ||limits.iter().any(|v|!v.is_finite()||!(0. ..=4.).contains(v)){
+        return Err("E_SCOPE: actual adjacent shared frame comparisons need an enrolled source clock and error bounds".into());
+    }
+    let mut worst_rms=0f64;let mut largest=0f64;let mut witness=first_frame;
+    let total=product(&[channels,plane])?;
+    for t in 0..overlap-1{
+        let mut square=0f64;
+        for ch in 0..channels{
+            let base_new=(ch*frames+t)*plane;
+            let base_old=(ch*overlap+t)*plane;
+            for pixel in 0..plane{
+                if pixel%1024==0{b.charge(u64::try_from((plane-pixel).min(1024))?*32,0)?;}
+                let newer=finite(&proposal[base_new+plane+pixel])?-finite(&proposal[base_new+pixel])?;
+                let older=finite(&prior[base_old+plane+pixel])?-finite(&prior[base_old+pixel])?;
+                let residual=(newer-older).abs();
+                if residual>largest{
+                    largest=residual;witness=first_frame.checked_add(i64::try_from(t)?).ok_or("E_LIMIT: original overlap transition address")?;
+                }
+                square+=residual*residual;
+            }
+        }
+        let rms=(square/(total as f64)).sqrt();
+        if !rms.is_finite()||rms>limits[0]||largest>limits[1]{
+            return Err("E_UNACCEPTED: actual shared-window frame transitions disagree beyond the acquired motion bounds".into());
+        }
+        worst_rms=worst_rms.max(rms);
+    }
+    Ok(json!({"schema":"asterion.native-overlap-transition-observation/1","actualComparedAdjacentFramePairs":overlap-1,
+        "firstSharedFrame":first_frame,"maximumPerTransitionRms":worst_rms,"maximumAbsolute":largest,
+        "maximumAbsoluteTransitionStartsAtFrame":witness,"signedRmsAndAbsoluteLimits":limits,
+        "basis":"actual native per-pixel frame increments on common source samples; no interpolated velocity claim"}))
+}
+
 // Phase bands remain actual unquantized samples from the same NCTHW proposal
 // that the authenticated window stage emits. Select contiguous channel
 // blocks once; the symbolic VM must not clone the full decoder tensor for
@@ -386,6 +423,15 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let offset=count(&input["offset"])?;let total=count(&input["totalFrames"])?;
     let deferred=match input.get("deferFrameProjection"){None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: explicit durable frame projection switch")?};
     let phase=program["cyclicFirstWindow"]==true;
+    let transition_limits=match (program.get("maximumOverlapTransitionRms"),program.get("maximumOverlapTransitionAbsolute")){
+        (None,None)=>None,
+        (Some(rms),Some(maximum)) if overlap>=2=>{
+            let result=[finite(rms)?,finite(maximum)?];
+            if result.iter().any(|v|!(0. ..=4.).contains(v)){return Err("E_RANGE: actual calibrated signed overlap transition bounds".into());}
+            Some(result)
+        },
+        _=>return Err("E_SCOPE: enroll both overlap transition limits and actual adjacent shared frames".into()),
+    };
     if total==0||total>count(&program["maximumFrames"])?||offset>=total||!phase&&offset!=0&&offset<overlap
         ||phase&&!input["correction"].is_null(){
         return Err("E_SCOPE: actual global animation window extent".into());
@@ -441,7 +487,11 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         if rms>finite(&program["maximumOverlapRms"])?||max>finite(&program["maximumOverlapAbsolute"])?{
             return Err("E_UNACCEPTED: independently observed native frame-window overlap exceeds its acquired bounds".into());
         }
-        json!({"rms":rms,"maximum":max,"samples":prior.len(),"policy":"compare-actual-overlap; never-blend-to-hide-disagreement"})
+        let transitions=if let Some(limits)=transition_limits{
+            observe_overlap_transitions(proposal,prior,channels,frames,overlap,plane,origin,limits,b)?
+        }else{Value::Null};
+        json!({"rms":rms,"maximum":max,"samples":prior.len(),"transitionObservation":transitions,
+            "policy":"compare-actual-overlap; never-blend-to-hide-disagreement"})
     };
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     // Keep editable native samples independently of playable quantized PNG.
@@ -892,6 +942,24 @@ mod tests{
         // still invalidates the signed native antecedent.
         input["correction"]["priorProposal"]["values"][4]=json!(0.500000000001);
         assert!(verify_correction(&input,&values,None,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("signed prior"));
+    }
+
+    #[test]
+    fn shared_windows_with_acceptable_pixels_can_still_reverse_actual_motion_at_a_join(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let previous=[json!(0.),json!(0.08)];
+        let reversed=[json!(0.08),json!(0.),json!(-0.08)];
+        let correct=[json!(0.01),json!(0.09),json!(0.16)];
+        let (rms,absolute)=validate_overlap(&reversed,&previous,1,3,2,1,&mut b).unwrap();
+        assert!(rms<=0.09&&absolute<=0.09);
+        assert!(observe_overlap_transitions(&reversed,&previous,1,3,2,1,18,[0.05,0.1],&mut b).is_err());
+        let receipt=observe_overlap_transitions(&correct,&previous,1,3,2,1,18,[0.05,0.1],&mut b).unwrap();
+        assert_eq!(receipt["firstSharedFrame"],18);
+        assert_eq!(receipt["actualComparedAdjacentFramePairs"],1);
+        let wrapped=observe_overlap_transitions(&correct,&previous,1,3,2,1,-1,[0.05,0.1],&mut b).unwrap();
+        assert_eq!(wrapped["firstSharedFrame"],-1);
     }
 
     #[test]

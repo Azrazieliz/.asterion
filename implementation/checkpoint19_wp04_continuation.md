@@ -4208,3 +4208,13 @@ effective skin endpoints from the actual decoded vertex arrays.
 Emitter receipts cannot replace this comparison. The added fixture
 changes a secondary UV set or a color while leaving the visible
 geometry and primary UV intact, and requires rejection.
+
+### Long native E04 windows can independently reject contradictory motion
+
+In addition to comparison of repeated pixel samples, a separately signed
+profile now compares native frame-to-frame increments at every actual
+shared adjacent pair. Worst per-transition and pixel residuals are retained
+on the global clock before a window checkpoint can be published.
+The authored fixture has close enough pixel samples but reversed motion,
+which the new gate rejects. This is discrete observed motion, not a
+continuous inferred velocity or a new source of appearance evidence.

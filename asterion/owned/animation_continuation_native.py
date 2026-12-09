@@ -12,13 +12,19 @@ from .visual_tiling_native import _request
 def animation_window_policy(value, extent, factor):
     sizes = ("maximumFrames","overlapFrames","maximumEncodedFrameBytes")
     errors = ("maximumOverlapRms","maximumOverlapAbsolute")
-    if not isinstance(value,dict) or set(value)!=set(sizes+errors) or any(type(value[k]) is not int or value[k]<=0 for k in sizes):
+    transitions=("maximumOverlapTransitionRms","maximumOverlapTransitionAbsolute")
+    required=set(sizes+errors)
+    if (not isinstance(value,dict) or set(value) not in (required,required|set(transitions))
+            or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
         raise OwnedFault("invalid_resource_profile","Long planar animation needs actual window, overlap and output limits")
     if (value["maximumFrames"]<extent[0] or value["maximumFrames"]>=2**32-1
             or not 0<value["overlapFrames"]<extent[0] or any(n%factor for n in (extent[0],value["overlapFrames"]))):
         raise OwnedFault("invalid_resource_profile","The temporal overlap must coincide with the owned codec's latent clock")
     if any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or not 0<=value[k]<=2 for k in errors):
         raise OwnedFault("invalid_resource_profile","Actual frame overlap error needs calibrated signed-unit bounds")
+    if transitions[0] in value and (value["overlapFrames"]<2 or
+            any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or not 0<=value[k]<=4 for k in transitions)):
+        raise OwnedFault("invalid_resource_profile","Actual adjacent shared frames need both calibrated motion consistency bounds")
     return dict(value)
 
 
