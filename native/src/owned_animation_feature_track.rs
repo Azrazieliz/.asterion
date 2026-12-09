@@ -3,10 +3,11 @@
 use super::*;
 use crate::owned_mechanics::interval::Range;
 use std::collections::BTreeSet;
+#[path="owned_animation_feature_gap.rs"]mod gap;
 
 type Pixel=[usize;2];
 type Affine=[i64;4];
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 struct Pose{center:Pixel,transform:Affine}
 fn affine(v:&Value)->Result<Affine>{
     let a=v.as_array().filter(|x|x.len()==4).ok_or("E_TYPE: exact signed affine feature matrix")?;
@@ -244,7 +245,9 @@ pub(super) fn workspace(policy:&Value,channels:usize,append:usize,b:&mut Budget<
         let r=count(&row["patchRadius"])?;
         let side=r.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: tracked feature patch size")?;
         let transforms=row.get("affineTransforms").map(|v|v.as_array().map(Vec::len).ok_or("E_TYPE: affine feature hypotheses")).transpose()?.unwrap_or(1);
+        let gap_workspace=gap::workspace(row,append)?;
         let bytes=u64::try_from(product(&[side,side,channels.min(3),384])?)?
+            .checked_add(gap_workspace).ok_or("E_LIMIT: retained feature hypotheses")?
             .checked_add(u64::try_from(transforms)?.checked_mul(192).ok_or("E_LIMIT: retained affine hypotheses")?).ok_or("E_LIMIT: affine feature workspace")?
             .checked_add(u64::try_from(append)?.checked_mul(192).ok_or("E_LIMIT: local feature simultaneous frame cross-checks")?)
             .ok_or("E_LIMIT: local feature buffers")?;
@@ -289,6 +292,11 @@ pub(super) fn observe(
         }
         if !ids.insert(t.label){return Err("E_EVIDENCE: duplicate calibrated local feature role".into());}
         let anchor=template(row,channels.min(3),&t,b)?;
+        if let Some(limits)=gap::Limits::read(row)?{
+            let (next,receipt)=gap::observe(&raster,&t,&anchor,prior_rows.map(|rows|&rows[index]),
+                [offset,skip,append],&limits,&mut occupied,b)?;
+            frontier.push(next);receipts.push(receipt);continue;
+        }
         let (mut older,mut last,from)=if let Some(previous)=prior_rows{
             let previous=&previous[index];
             if previous["role"]!=t.label||previous["feature"]!=*t.feature||previous["independentCalibration"]!=*t.pin
@@ -341,11 +349,12 @@ pub(super) fn observe(
         }
         frontier.push(next);receipts.push(receipt);
     }
+    let reacquired=receipts.iter().any(|r|r["observedReacquisitions"].as_array().is_some_and(|v|!v.is_empty()));
     Ok((json!({"schema":"asterion.native-committed-feature-frontier/2","nextFrame":offset.checked_add(append).ok_or("E_LIMIT: feature clock")?,
         "features":frontier}),json!({"schema":"asterion.native-committed-local-feature-observation/1",
         "firstFrame":offset,"frameCount":append,"features":receipts,
         "reading":"actual published raster continuity over an exact dyadic position lattice with directed bilinear image reads",
-        "canonicalIdentityProved":false,"crossOcclusionRecoveryProved":false})))
+        "canonicalIdentityProved":false,"crossOcclusionRecoveryProved":false,"calibratedAppearanceReacquisitionObserved":reacquired})))
 }
 
 pub(super) fn observe_phase_cut(policy:&Value,values:&[Value],request:&Value,shape:[usize;4],start:usize,period:usize,
@@ -367,7 +376,8 @@ pub(super) fn observe_phase_cut(policy:&Value,values:&[Value],request:&Value,sha
     let frontier=json!({"schema":"asterion.native-committed-feature-frontier/2","nextFrame":period,"features":rows.iter().map(|row|{
         let mut state=json!({"role":row["role"],"feature":row["feature"],"independentCalibration":row["independentCalibration"],
             "pixelSubdivisions":row["pixelSubdivisions"],"olderLattice":row["penultimateLattice"],"lastLattice":row["lastLattice"]});
-        if row.get("lastAffine").is_some(){state["lastAffine"]=row["lastAffine"].clone();state["olderAffine"]=row["penultimateAffine"].clone();}state
+        if row.get("lastAffine").is_some(){state["lastAffine"]=row["lastAffine"].clone();state["olderAffine"]=row["penultimateAffine"].clone();}
+        if let Some(retained)=row.get("retainedGapFrontier"){state=retained.clone();}state
     }).collect::<Vec<_>>()});
     let (_,actual)=observe(policy,values,&frontier,shape,[period,start,2],b)?;
     let actual=actual["features"].as_array().filter(|v|v.len()==beginning.len()).ok_or("E_INTEGRITY: actual readback of cut features")?;
@@ -377,7 +387,8 @@ pub(super) fn observe_phase_cut(policy:&Value,values:&[Value],request:&Value,sha
         b.charge(128,0)?;
         let same_identity=["role","feature","independentCalibration","pixelSubdivisions"].into_iter().all(|field|begin[field]==decoded[field]);
         let close=["firstCommittedLattice","secondCommittedLattice","firstCommittedAffine","secondCommittedAffine"].into_iter().all(|field|begin[field]==decoded[field]);
-        let exact=same_identity&&close&&!begin["secondCommittedLattice"].is_null();
+        let exact=same_identity&&close&&!begin["firstCommittedLattice"].is_null()&&!begin["secondCommittedLattice"].is_null()
+            &&!decoded["firstCommittedLattice"].is_null()&&!decoded["secondCommittedLattice"].is_null();
         complete&=exact;
         matched.push(json!({"role":begin["role"],"actualCutPosition":decoded["firstCommittedLattice"],
             "independentlyReadNextPosition":decoded["secondCommittedLattice"],"actualCutAffine":decoded["firstCommittedAffine"],
@@ -434,6 +445,29 @@ mod future_local_feature_fixtures{
         let lost=generated(&[4,5,12,7],None);
         assert!(observe(&policy,&lost,&frontier,[1,4,15,9],[3,2,2],&mut b).is_err());
         assert!(observe(&policy,&resumed,&frontier,[1,4,15,9],[4,2,2],&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn actual_feature_reacquisition_across_an_interrupted_missing_raster_window_retains_hidden_uncertainty()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:1<<28,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000},&cancel);
+        let mut p=policy();p[0]["visibilityRecovery"]=json!({"maximumUnobservedFrames":2,"maximumReachableHypotheses":20000});
+        let mut initial=generated(&[3,4,5],None);
+        for value in &mut initial[2*15*9..]{*value=json!(-1.);}
+        let(frontier,first)=observe(&p,&initial,&Value::Null,[1,3,15,9],[0,0,3],&mut b)?;
+        assert!(frontier["features"][0]["lastLattice"].is_null());
+        assert_eq!(frontier["features"][0]["visibilityRecovery"]["unobservedFrames"],1);
+        assert!(first["features"][0]["observedReacquisitions"].as_array().unwrap().is_empty());
+        let next=generated(&[6,7],None);
+        let(end,receipt)=observe(&p,&next,&frontier,[1,2,15,9],[3,0,2],&mut b)?;
+        assert_eq!(end["features"][0]["lastLattice"],json!([7,4]));
+        assert_eq!(receipt["calibratedAppearanceReacquisitionObserved"],true);
+        assert_eq!(receipt["crossOcclusionRecoveryProved"],false);
+        assert_eq!(receipt["features"][0]["observedReacquisitions"][0]["hiddenTrajectoryProved"],false);
+        assert_eq!(receipt["features"][0]["observedReacquisitions"][0]["unobservedFrames"],1);
+        let mut forged=frontier.clone();forged["features"][0]["lastLattice"]=json!([5,4]);
+        assert!(observe(&p,&next,&forged,[1,2,15,9],[3,0,2],&mut b).is_err());
         Ok(())
     }
 

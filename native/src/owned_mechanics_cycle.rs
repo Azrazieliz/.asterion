@@ -413,7 +413,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
                 if allow_boundary&&!frontier["multipleShooting"].is_null(){
                     let receipt=&frontier["multipleShooting"];
                     if receipt["state"]!="independent-hybrid-periodic-boundary-seed-found"||
-                        receipt["seedBits"]!=*candidate||
+                        receipt["seedBits"].as_array()!=Some(candidate)||
                         schedule.fixed.iter().any(|&(index,pin)|index==i&&pin.to_bits()!=decoded.to_bits()){
                         return Err("E_BINDING: hybrid boundary seed no longer matches the retained phase and signed gauges".into());
                     }

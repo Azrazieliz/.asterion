@@ -19,7 +19,7 @@ def checked_feature_tracks(rows, extent):
     """The bounds describe locally observed visible support, not canonical identity."""
     _, height, width = extent
     valid = (isinstance(rows, list) and bool(rows)
-             and all(isinstance(row, dict) and _FIELDS <= set(row) <= _FIELDS | {"pixelSubdivisions", "affineTransforms", "maximumAffineCoefficientStepTicks"} for row in rows))
+             and all(isinstance(row, dict) and _FIELDS <= set(row) <= _FIELDS | {"pixelSubdivisions", "affineTransforms", "maximumAffineCoefficientStepTicks", "visibilityRecovery"} for row in rows))
     if not valid:
         raise OwnedFault("invalid_planar_feature_tracking", "Actual typed local feature calibration roster is required")
     seen=set()
@@ -56,6 +56,11 @@ def checked_feature_tracks(rows, extent):
                         or 2*r*(abs(c)+abs(d))>(height-1)*q):
                     raise OwnedFault("invalid_planar_feature_tracking", "Distinct nonsingular affine hypotheses require complete possible original patch support")
                 seen_matrices.add(tuple(matrix))
+        if "visibilityRecovery" in row:
+            recovery=row["visibilityRecovery"]
+            if (not isinstance(recovery,dict) or set(recovery)!={"maximumUnobservedFrames","maximumReachableHypotheses"}
+                    or any(type(v) is not int or not 0<v<=2**53 for v in recovery.values())):
+                raise OwnedFault("invalid_planar_feature_tracking", "Visibility recovery needs an independently calibrated gap duration and reachable-state resource grant")
         vals=[row[key] for key in _NUMERIC]
         if (any(type(v) not in (int,float) or not isfinite(v) for v in vals)
                 or min(vals[:3])<=0 or not 0<=vals[3]<=1):
