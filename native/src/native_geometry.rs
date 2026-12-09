@@ -11,7 +11,7 @@ use num_bigint::{BigInt,Sign};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::BTreeMap,sync::atomic::AtomicBool};
 #[path="native_geometry_exact_planes.rs"]mod exact_planes;
-pub(crate) use exact_planes::{RationalVertex,RationalPlane};
+pub(crate) use exact_planes::{RationalVertex,RationalPlane,exact_calibrated_mass_tensor};
 #[path="native_geometry_predicates.rs"]mod predicates;
 #[path="native_geometry_planar_chart.rs"]mod planar_chart;
 pub(crate) use planar_chart::exact_planar_chart_segment;

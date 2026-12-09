@@ -42,6 +42,54 @@ fn work<T>(b:&mut Budget,c:&AtomicBool,f:impl FnOnce(&mut Arithmetic<'_>)->Resul
     let result=f(&mut Arithmetic{budget:b,cancel:c});
     b.release(EXACT_SCRATCH);result
 }
+/// Independent exact dyadic mass, centre and body inertia of positive
+/// material mass sites. Verify the total and centre algebraically, then
+/// retain a directed physical mass tensor without rounding its products.
+pub(crate) fn exact_calibrated_mass_tensor(sites:&[(Point,f64)],centre:Point,total:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<[[[f64;2];3];3]>{
+    if sites.is_empty()||!total.is_finite()||total<=0.||centre.iter().any(|v|!v.is_finite())||
+        sites.iter().any(|(p,m)|!m.is_finite()||*m<=0.||p.iter().any(|v|!v.is_finite())){
+        return Err("E_TYPE: finite positive original material mass sites and reference centre".into());
+    }
+    work(b,c,|m|{
+        let pe=exponent(sites.iter().flat_map(|(p,_)|p.iter().copied()).chain(centre).chain([1.]));
+        let me=exponent(sites.iter().map(|(_,m)|*m).chain([total,1.]));
+        let centre=m.vector(centre,pe)?;
+        let mut count=BigInt::from(0u8);
+        let mut first=std::array::from_fn::<_,3,_>(|_|BigInt::from(0u8));
+        let mut second=std::array::from_fn::<_,3,_>(|_|std::array::from_fn::<_,3,_>(|_|BigInt::from(0u8)));
+        for &(p,w) in sites{
+            m.work(96)?;
+            let w=m.scaled(w,me)?;count=m.add(&count,&w)?;
+            let p=m.vector(p,pe)?;
+            let arm=[m.sub(&p[0],&centre[0])?,m.sub(&p[1],&centre[1])?,m.sub(&p[2],&centre[2])?];
+            let weighted=[m.mul(&w,&arm[0])?,m.mul(&w,&arm[1])?,m.mul(&w,&arm[2])?];
+            for i in 0..3{
+                first[i]=m.add(&first[i],&weighted[i])?;
+                for j in i..3{
+                    let amount=m.mul(&weighted[i],&arm[j])?;
+                    second[i][j]=m.add(&second[i][j],&amount)?;
+                }
+            }
+        }
+        if count!=m.scaled(total,me)?||first.iter().any(|v|v.sign()!=Sign::NoSign){
+            return Err("E_EVIDENCE: original exact material mass or centre of mass does not match signed body".into());
+        }
+        let exponent=pe.checked_mul(2).and_then(|i|i.checked_add(me)).ok_or("E_LIMIT: exact original calibrated tensor scale")?;
+        let denominator=m.shift(&BigInt::from(1u8),exponent.unsigned_abs()as usize)?;
+        let mut tensor=[[[0.;2];3];3];
+        for i in 0..3{
+            let diagonal=m.add(&second[(i+1)%3][(i+1)%3],&second[(i+2)%3][(i+2)%3])?;
+            tensor[i][i]=m.display(&diagonal,&denominator)?.bounds();
+            for j in i+1..3{
+                let opposite=m.sub(&BigInt::from(0u8),&second[i][j])?;
+                tensor[i][j]=m.display(&opposite,&denominator)?.bounds();
+                tensor[j][i]=tensor[i][j];
+            }
+        }
+        Ok(tensor)
+    })
+}
 /// Twice the oriented projected area with an actual homogeneous
 /// denominator. All input coordinates remain exact rationals.
 fn projected_det(row:[&RationalVertex;3],axis:usize,m:&mut Arithmetic<'_>)->Result<(BigInt,BigInt)>{

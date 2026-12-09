@@ -1,11 +1,14 @@
 //! Six-degree-of-freedom fully submerged inviscid rigid motion with
-//! calibrated isotropic inertia. All three translations and arbitrary
+//! calibrated isotropic or independently realized full material-site inertia.
+//! All three translations and arbitrary
 //! world angular axes respond to shared hydrostatic columns. Closed-shell
 //! cut moments supply the solver, original exterior traction independently
 //! verifies it, and real water gravity potential pays the whole body work.
 use super::*;
 use crate::native_geometry::{orientation_3d,RationalVertex};
 use std::cmp::Ordering;
+#[path="owned_mechanics_fluid_planar_mass.rs"]mod mass;
+use mass::{Inertia,Site};
 
 const SCHEMA:&str="asterion.native-spatial-hydrostatic-rigid-body/1";
 const RECEIPT:&str="asterion.independent-spatial-hydrostatic-rigid-body/1";
@@ -34,28 +37,35 @@ impl Phase{
 }
 #[derive(Clone,Copy)]
 pub(super) struct Policy{
-    centre:[f64;3],inertia:f64,omega:f64,projection:f64,chart:f64,impulse:f64,work:f64,
+    centre:[f64;3],inertia:Inertia,omega:f64,projection:f64,chart:f64,impulse:f64,work:f64,
 }
 impl Policy{
-    pub(super) fn read(value:&Value,grants:&Value)->Result<Option<Self>>{
+    pub(super) fn read(value:&Value,grants:&Value,total:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         if value.is_null(){return Ok(None);}
-        let grant=&grants["spatialHydrostaticRigidBody"];
-        if value["schema"]!=SCHEMA||grant["schema"]!=SCHEMA||value.as_object().is_none_or(|v|v.len()!=8){
-            return Err("E_SCOPE: original signed calibrated isotropic spatial rigid response".into());
+        let calibrated=value["schema"]==mass::SCHEMA;
+        let (grant,schema,arity)=if calibrated{(&grants["spatialAnisotropicHydrostaticRigidBody"],mass::SCHEMA,13)}
+            else{(&grants["spatialHydrostaticRigidBody"],SCHEMA,8)};
+        if value["schema"]!=schema||grant["schema"]!=schema||value.as_object().is_none_or(|v|v.len()!=arity){
+            return Err("E_SCOPE: original signed calibrated isotropic or realizable full tensor spatial rigid response".into());
         }
         let signed=|key:&str|->Result<f64>{
             let v=real(&value[key])?;
             if v<=0.||v>real(&grant[key])?{return Err("E_SCOPE: original spatial rigid body tolerance or speed exceeds signed grant".into());}
             Ok(v)
         };
-        let p=Self{centre:triplet(&value["centreOfMassMetres"])?,inertia:real(&value["isotropicMomentOfInertiaKgMetresSquared"])?,
-            omega:signed("maximumAngularSpeedRadiansPerSecond")?,projection:signed("maximumRigidProjectionErrorMetres")?,
+        let centre=triplet(&value["centreOfMassMetres"])?;
+        let inertia=if calibrated{Inertia::Calibrated(mass::Calibrated::read(value,grant,centre,total,b,c)?)}
+            else{
+                let i=real(&value["isotropicMomentOfInertiaKgMetresSquared"])?;
+                if i<=0.||i<real(&grant["minimumIsotropicMomentOfInertiaKgMetresSquared"])?||
+                    i>real(&grant["maximumIsotropicMomentOfInertiaKgMetresSquared"])?{
+                    return Err("E_SCOPE: finite positive originally calibrated isotropic inertia".into());
+                }
+                Inertia::Isotropic(i)
+            };
+        let p=Self{centre,inertia,omega:signed("maximumAngularSpeedRadiansPerSecond")?,projection:signed("maximumRigidProjectionErrorMetres")?,
             chart:signed("maximumOrientationChartResidual")?,impulse:signed("maximumAngularImpulseErrorNewtonMetreSeconds")?,
             work:signed("maximumCoupledWorkResidualJoules")?};
-        if p.inertia<=0.||p.inertia<real(&grant["minimumIsotropicMomentOfInertiaKgMetresSquared"])?||
-            p.inertia>real(&grant["maximumIsotropicMomentOfInertiaKgMetresSquared"])?{
-            return Err("E_SCOPE: finite positive originally calibrated isotropic inertia".into());
-        }
         Ok(Some(p))
     }
     pub(super) fn check(self,p:Phase)->Result<()>{
@@ -83,16 +93,16 @@ fn advance(chart:[f64;3],half_step_omega:V,limit:f64)->Result<[f64;3]>{
     }
     Ok(result)
 }
-pub(super) struct Binding{policy:Policy,points:Vec<([usize;3],[f64;3])>,radius:f64}
+pub(super) struct Binding{policy:Policy,points:Vec<([usize;3],[f64;3])>,radius:f64,sites:Vec<Site>}
 impl Binding{
     pub(super) fn read(policy:Policy,name:&str,bindings:&[Value],positions:&[f64],originals:Option<&[Value]>,
-        velocity:&[f64],h_axes:[usize;2],vertical:usize,phase:State,source:&[Triangle],mass:f64,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        velocity:&[f64],h_axes:[usize;2],vertical:usize,phase:State,source:&[Triangle],body_mass:f64,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let rigid=phase.rigid.ok_or("E_BINDING: original spatial hull state")?;
         policy.check(rigid)?;
         let mut shift=[0.;3];shift[vertical]=rigid.vertical;
         for i in 0..2{shift[h_axes[i]]=phase.position[i];}
         let pose=occupancy::RigidPose{centre:policy.centre,chart:rigid.chart,shift};
-        let result=b.with_live_scope(|b|{
+        let result=b.with_live_scope(|b|->Result<Self>{
             for face in source{
                 b.charge(42,c)?;
                 if orientation_3d([face[0],face[1],face[2],policy.centre],b,c)?==Ordering::Greater{
@@ -137,16 +147,23 @@ impl Binding{
                 }
                 points.push((ids,point));
             }
-            for maximum in inertia_radius{
-                let upper=e(mass).mul(e(maximum));
-                if !upper.defined||policy.inertia>upper.high{
-                    return Err("E_EVIDENCE: calibrated isotropic inertia exceeds what any original bounded body mass can realise".into());
+            let sites=match policy.inertia{
+                Inertia::Calibrated(tensor)=>tensor.verify_sites(&authority["calibratedMassSites"],policy.centre,body_mass,source,b,c)?,
+                Inertia::Isotropic(inertia)=>{
+                    for maximum in inertia_radius{
+                        let upper=e(body_mass).mul(e(maximum));
+                        if !upper.defined||inertia>upper.high{
+                            return Err("E_EVIDENCE: calibrated isotropic inertia exceeds what any original bounded body mass can realise".into());
+                        }
+                    }
+                    Vec::new()
                 }
-            }
+            };
             if points.len()<4||radius<=0.{return Err("E_BINDING: actual original spatial rigid shape needs nonzero enclosing radius".into());}
-            Ok(Self{policy,radius,points})
+            Ok(Self{policy,radius,points,sites})
         })?;
-        b.reserve(bytes(result.points.len(),128)?)?;
+        b.reserve(bytes(result.points.len(),128)?.checked_add(bytes(result.sites.len(),128)?)
+            .ok_or("E_LIMIT: retained original spatial source geometry and calibrated material mass witnesses")?)?;
         Ok(result)
     }
     fn pose(&self,h:&Hull<'_>,state:State)->Result<occupancy::RigidPose>{
@@ -303,7 +320,7 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
     let original_moment=original_volume_moment(source,p.centre,b,c)?;
     let [mut velocity,mut omega]=[v0,old.angular];
     for _ in 0..s.pressure.iterations{
-        let (solved,next_v,next_w)=b.with_live_scope(|b|{
+        let (solved,next_v,next_w)=b.with_live_scope(|b|->Result<(Option<State>,[f64;3],[f64;3])>{
             b.charge(425,c)?;
             let sample=|fraction:f64,b:&mut Budget|->Result<State>{
                 let t=e(dt).mul(e(fraction));
@@ -328,15 +345,19 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
             let expected=cap_load(h,pose,&fluid,rho_g,whole,original_moment,b,c)?.mul(e(dt));
             let mut linear=expected.force;linear[h.vertical]=linear[h.vertical].add(weight);
             let dv=std::array::from_fn::<_,3,_>(|k|e(s.mass).mul(e(velocity[k]).sub(e(v0[k]))));
-            let dw=std::array::from_fn::<_,3,_>(|k|e(p.inertia).mul(e(omega[k]).sub(e(old.angular[k]))));
+            let proposed=if p.inertia.scalar().is_some(){None}else{Some(sample(1.,b)?)};
+            let end_phase=if let Some(prediction)=proposed{
+                prediction.rigid.ok_or("E_BINDING: attempted terminal world angular-momentum phase")?
+            }else{Phase{angular:omega,..old}};
+            let dw=p.inertia.change(old,end_phase);
             let er=std::array::from_fn::<_,3,_>(|k|dv[k].sub(linear[k]));
             let err=std::array::from_fn::<_,3,_>(|k|dw[k].sub(expected.moment[k]));
             if er.iter().any(|r|!inside(*r,s.pressure.impulse_error))||err.iter().any(|r|!inside(*r,p.impulse)){
                 let v=std::array::from_fn(|k|v0[k]+mid(linear[k])/s.mass);
-                let w=std::array::from_fn(|k|old.angular[k]+mid(expected.moment[k])/p.inertia);
+                let w=p.inertia.candidate(old,end_phase,expected.moment,b,c)?;
                 return Ok((None,v,w));
             }
-            let next=sample(1.,b)?;
+            let next=if let Some(proposed)=proposed{proposed}else{sample(1.,b)?};
             let end=route.pose(h,next)?;
             let sweep=std::array::from_fn(|k|{
                 let r=e(old_pose.shift[k]).add(Range::interval(0.,dt).mul(Range::interval(v0[k].min(velocity[k]),v0[k].max(velocity[k]))));
@@ -367,9 +388,20 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
                 r.add(Range::interval(moved.low.max(0.),moved.high.max(0.)))
             });
             let work_linear=dot(dv,std::array::from_fn(|k|e(velocity[k]).add(e(v0[k])).mul(e(0.5))));
-            let work_angular=dot(dw,std::array::from_fn(|k|e(omega[k]).add(e(old.angular[k])).mul(e(0.5))));
+            let work_angular=p.inertia.kinetic_change(old,end_phase);
+            let sample=if p.inertia.angular_work_limit().is_some(){
+                let (l0,t0)=mass::measure_points(&route.sites,p.centre,old,b,c)?;
+                let (l1,t1)=mass::measure_points(&route.sites,p.centre,end_phase,b,c)?;
+                let observed=add(l1,l0.map(Range::neg));
+                if (0..3).any(|k|!inside(observed[k].sub(dw[k]),p.impulse)||!inside(observed[k].sub(torque[k]),p.impulse)){
+                    return Err("E_EVIDENCE: independent positive mass-site kinematics contradict calibrated inertial angular momentum or original exterior torque".into());
+                }
+                let actual=t1.sub(t0);
+                let power=dot(torque,std::array::from_fn(|k|e(old.angular[k]).add(e(omega[k])).mul(e(0.5))));
+                Some((actual.sub(work_angular),actual.sub(power)))
+            }else{None};
             let work_gravity=e(s.mass).mul(e(gravity)).mul(e(end.shift[h.vertical]).sub(e(old_pose.shift[h.vertical])));
-            ledger.rigid.observe(dv,dw,torque,centre_arm,[work_linear,work_angular,work_gravity,delta],weight,moment_error,err,p)?;
+            ledger.rigid.observe(dv,dw,torque,centre_arm,[work_linear,work_angular,work_gravity,delta],weight,moment_error,err,sample,p)?;
             ledger.observe(h.axes.map(|k|dv[k]),measured,expected.force[h.vertical],[e(0.),e(0.),moved],h.axes.map(|k|er[k]),discrepancy,s.work)?;
             Ok((Some(next),velocity,omega))
         })?;
@@ -384,11 +416,24 @@ const VECTORS:[&str;4]=["appliedLinearImpulseNewtonSeconds","appliedAngularImpul
 const WORK:[&str;5]=["translationalKineticWorkJoules","angularKineticWorkJoules",
     "bodyGravitationalPotentialWorkJoules","reciprocalActualWaterPotentialWorkJoules","bodyWeightImpulseNewtonSeconds"];
 #[derive(Clone,Copy)]
-pub(super) struct Ledger{n:usize,vectors:[V;4],work:[Range;5],absolute:Range,implicit:f64,actual:f64}
+pub(super) struct Ledger{n:usize,vectors:[V;4],work:[Range;5],absolute:Range,implicit:f64,actual:f64,point_checks:usize,point_work:Range,point_power:Range}
 impl Ledger{
-    pub(super) fn new()->Self{Self{n:0,vectors:[zeros();4],work:[e(0.);5],absolute:e(0.),implicit:0.,actual:0.}}
-    fn observe(&mut self,linear:V,angular:V,torque:V,centre_arm:V,terms:[Range;4],weight:Range,real_error:V,nominal:V,p:Policy)->Result<()>{
+    pub(super) fn new()->Self{Self{n:0,vectors:[zeros();4],work:[e(0.);5],absolute:e(0.),implicit:0.,actual:0.,point_checks:0,point_work:e(0.),point_power:e(0.)}}
+    fn observe(&mut self,linear:V,angular:V,torque:V,centre_arm:V,terms:[Range;4],weight:Range,real_error:V,nominal:V,point:Option<(Range,Range)>,p:Policy)->Result<()>{
         self.n=self.n.checked_add(1).ok_or("E_LIMIT: observed original six-DOF pressure holds")?;
+        match (point,p.inertia.angular_work_limit()){
+            (Some((work,power)),Some(limit))=>{
+                self.point_checks=self.point_checks.checked_add(1).ok_or("E_LIMIT: actual independent material site angular observations")?;
+                self.point_work=self.point_work.add(e(magnitude(work)));
+                self.point_power=self.point_power.add(e(magnitude(power)));
+                if !work.defined||!power.defined||!self.point_work.defined||!self.point_power.defined||
+                    self.point_work.high>limit||self.point_power.high>limit{
+                    return Err("E_EVIDENCE: independent material site energy or actual exterior angular work exceeds calibrated grant".into());
+                }
+            }
+            (None,None)=>{},
+            _=>return Err("E_BINDING: anisotropic rigid response omitted or substituted independent material-site kinematic checks".into()),
+        }
         self.implicit=self.implicit.max(nominal.into_iter().map(magnitude).fold(0.,f64::max));
         self.actual=self.actual.max(real_error.into_iter().map(magnitude).fold(0.,f64::max));
         for (u,z) in self.vectors.iter_mut().zip([linear,angular,torque,centre_arm]){*u=add(*u,z);}
@@ -403,11 +448,18 @@ impl Ledger{
     }
     pub(super) fn receipt(self,policy:Policy)->Value{
         let mut v=json!({"schema":RECEIPT,"originalCentreOfMassMetres":policy.centre,
-            "isotropicMomentOfInertiaKgMetresSquared":policy.inertia,"observedPressureHalfSteps":self.n,
+            "observedPressureHalfSteps":self.n,
             "maximumAngularImpulseErrorNewtonMetreSeconds":policy.impulse,"maximumCoupledWorkResidualJoules":policy.work,
             "absoluteCoupledWorkResidualJoules":row(self.absolute),"maximumObservedImplicitAngularImpulseError":self.implicit,
             "maximumObservedExteriorAngularImpulseError":self.actual,"legacyPlanarWorkFieldsNotApplicable":true,
             "linearAndAngularLiquidMomentumClosureClaimed":false,"interKeyRigidbodyRendererEquivalenceClaimed":false});
+        if let Some(i)=policy.inertia.scalar(){v["isotropicMomentOfInertiaKgMetresSquared"]=json!(i);}
+        else{
+            v["calibratedTensor"]=policy.inertia.evidence();
+            v["independentMassSiteAngularWork"]=json!({"observedPressureHalfSteps":self.point_checks,
+                "absoluteSiteVersusTensorKineticResidualJoules":row(self.point_work),
+                "absoluteSiteVersusOriginalExteriorPowerResidualJoules":row(self.point_power)});
+        }
         for (name,values) in VECTORS.into_iter().zip(self.vectors){v[name]=json!(values.map(row));}
         for (name,value) in WORK.into_iter().zip(self.work){v[name]=json!(row(value));}
         v
@@ -416,7 +468,7 @@ impl Ledger{
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
     if before["schema"]!=RECEIPT||after["schema"]!=RECEIPT||
-        ["originalCentreOfMassMetres","isotropicMomentOfInertiaKgMetresSquared","maximumAngularImpulseErrorNewtonMetreSeconds",
+        ["originalCentreOfMassMetres","isotropicMomentOfInertiaKgMetresSquared","calibratedTensor","maximumAngularImpulseErrorNewtonMetreSeconds",
             "maximumCoupledWorkResidualJoules","legacyPlanarWorkFieldsNotApplicable","linearAndAngularLiquidMomentumClosureClaimed",
             "interKeyRigidbodyRendererEquivalenceClaimed"].into_iter().any(|k|before[k]!=after[k]){
         return Err("E_BINDING: original independently admitted spatial rigid authority changed at recovery".into());
@@ -429,18 +481,27 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     };
     for key in VECTORS{for k in 0..3{before[key][k]=sum(&before[key][k],&after[key][k])?;}}
     for key in WORK.into_iter().chain(["absoluteCoupledWorkResidualJoules"]){before[key]=sum(&before[key],&after[key])?;}
+    let after_point=&after["independentMassSiteAngularWork"];
+    if !before["independentMassSiteAngularWork"].is_null()||!after_point.is_null(){
+        let a=before.get_mut("independentMassSiteAngularWork").ok_or("E_BINDING: missing staged calibrated mass-site observation")?;
+        a["observedPressureHalfSteps"]=json!(add_count(&a["observedPressureHalfSteps"],&after_point["observedPressureHalfSteps"])?);
+        for key in ["absoluteSiteVersusTensorKineticResidualJoules","absoluteSiteVersusOriginalExteriorPowerResidualJoules"]{
+            a[key]=sum(&a[key],&after_point[key])?;
+        }
+    }
     for key in ["maximumObservedImplicitAngularImpulseError","maximumObservedExteriorAngularImpulseError"]{
         before[key]=json!(real(&before[key])?.max(real(&after[key])?));
     }
     Ok(())
 }
 pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;2],vertical:usize,
-    exterior:&[Value],moment:&[Value],gravity:f64,elapsed:f64,steps:usize)->Result<()>{
+    exterior:&[Value],moment:&[Value],gravity:f64,elapsed:f64,steps:usize,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let pa=old.rigid.ok_or("E_BINDING: exact original spatial rigid starting phase")?;
     let pz=end.rigid.ok_or("E_BINDING: exact terminal spatial rigid phase")?;
     p.check(pa)?;p.check(pz)?;
     if value["schema"]!=RECEIPT||size(&value["observedPressureHalfSteps"])?!=steps||
-        value["originalCentreOfMassMetres"]!=json!(p.centre)||real(&value["isotropicMomentOfInertiaKgMetresSquared"])?!=p.inertia||
+        value["originalCentreOfMassMetres"]!=json!(p.centre)||
+        value["isotropicMomentOfInertiaKgMetresSquared"]!=json!(p.inertia.scalar())||value["calibratedTensor"]!=p.inertia.evidence()||
         real(&value["maximumAngularImpulseErrorNewtonMetreSeconds"])?!=p.impulse||real(&value["maximumCoupledWorkResidualJoules"])?!=p.work||
         value["legacyPlanarWorkFieldsNotApplicable"]!=true||value["linearAndAngularLiquidMomentumClosureClaimed"]!=false||
         value["interKeyRigidbodyRendererEquivalenceClaimed"]!=false{
@@ -458,7 +519,7 @@ pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;
     for (i,&k) in axes.iter().enumerate(){before[k]=old.velocity[i];after[k]=end.velocity[i];}
     before[vertical]=pa.vertical_speed;after[vertical]=pz.vertical_speed;
     let lin_rhs=std::array::from_fn::<_,3,_>(|k|e(s.mass).mul(e(after[k]).sub(e(before[k]))));
-    let ang_rhs=std::array::from_fn::<_,3,_>(|k|e(p.inertia).mul(e(pz.angular[k]).sub(e(pa.angular[k]))));
+    let ang_rhs=p.inertia.change(pa,pz);
     let lin_e=e(s.pressure.impulse_error).mul(e(steps as f64));
     let ang_e=e(p.impulse).mul(e(steps as f64));
     let overlaps=|a:Range,z:Range|a.defined&&z.defined&&a.low<=z.high&&z.low<=a.high;
@@ -473,7 +534,27 @@ pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;
         }
     }
     let body=dot(lin_rhs,std::array::from_fn(|k|e(0.5).mul(e(after[k]).add(e(before[k])))));
-    let spin=dot(ang_rhs,std::array::from_fn(|k|e(0.5).mul(e(pz.angular[k]).add(e(pa.angular[k])))));
+    let spin=p.inertia.kinetic_change(pa,pz);
+    if let Some(limit)=p.inertia.angular_work_limit(){
+        let owned=&value["independentMassSiteAngularWork"];
+        let work=directed(&owned["absoluteSiteVersusTensorKineticResidualJoules"])?;
+        let power=directed(&owned["absoluteSiteVersusOriginalExteriorPowerResidualJoules"])?;
+        if size(&owned["observedPressureHalfSteps"])?!=steps||work.low<0.||power.low<0.||work.high>limit||power.high>limit{
+            return Err("E_BINDING: original staged independent angular-work scope, count or numerical grant changed".into());
+        }
+        b.with_live_scope(|b|->Result<()>{
+            let samples=mass::sites(&source["calibratedMassSites"],size(&value["calibratedTensor"]["siteCount"])?,b,c)?;
+            let (a,t)=mass::measure_points(&samples,p.centre,pa,b,c)?;
+            let (z,q)=mass::measure_points(&samples,p.centre,pz,b,c)?;
+            if (0..3).any(|k|!inside(z[k].sub(a[k]).sub(ang_rhs[k]),ang_e.high))||
+                !inside(q.sub(t).sub(spin),limit){
+                return Err("E_EVIDENCE: restored spatial angular motion differs from independent original material mass-site kinematics".into());
+            }
+            Ok(())
+        })?;
+    }else if !value["independentMassSiteAngularWork"].is_null(){
+        return Err("E_BINDING: isotropic rigid path has no calibrated material mass-site work authority".into());
+    }
     let height=load.neg().mul(e(pz.vertical).sub(e(pa.vertical)));
     let [l,a,g,u]=[directed(&value[WORK[0]])?,directed(&value[WORK[1]])?,directed(&value[WORK[2]])?,directed(&value[WORK[3]])?];
     let net=l.add(a).add(g).add(u);

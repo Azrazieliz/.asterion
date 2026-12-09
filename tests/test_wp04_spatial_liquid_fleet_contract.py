@@ -83,5 +83,14 @@ def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
     assert validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":rigid},scope)
     assert not validate({**native,"spatialRigidResponse":rigid},scope)
     assert not validate({**native,"dragKgPerSecond":0,"angularResponse":bearing,"spatialRigidResponse":rigid},scope)
+    calibrated={key:val for key,val in rigid.items() if key!="isotropicMomentOfInertiaKgMetresSquared"}
+    calibrated.update(schema="asterion.native-spatial-hydrostatic-calibrated-tensor-body/1",
+        calibratedMassSites=[{"originalPositionMetres":[i,0,0],"massKg":.25} for i in range(4)],
+        calibrationEvidenceSha256="a"*64,calibratedMassSitesSha256="b"*64,
+        minimumPrincipalInertiaKgMetresSquared=1e-8,maximumPrincipalInertiaKgMetresSquared=1.,
+        maximumIndependentAngularWorkResidualJoules=1e-9)
+    assert validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":calibrated},scope)
+    assert not validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":{
+        **calibrated,"calibrationEvidenceSha256":"a"*63}},scope)
     limits["coordinates"]=3
     assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]

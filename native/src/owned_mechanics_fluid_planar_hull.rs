@@ -58,16 +58,17 @@ pub(super) struct Resume<'a>{pub state:&'a Value,pub originals:&'a [Value]}
 struct Spec{mass:f64,density:f64,drag:f64,minimum:f64,speed:f64,volume_error:f64,work:f64,
     pressure:cross::pressure::Policy,drag_momentum:f64,drag_energy:f64,position_error:f64,vertical:Option<buoyancy::Policy>,yaw:Option<bearing::Policy>,rigid:Option<rigid::Policy>}
 impl Spec{
-    fn read(value:&Value,program:&Value)->Result<Self>{
+    fn read(value:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let p=&program["fluid"]["immersedParticlePolicy"];
         let vertical=buoyancy::Policy::read(&value["verticalResponse"],p)?;
         let yaw=bearing::Policy::read(&value["angularResponse"],p)?;
-        let rigid=rigid::Policy::read(&value["spatialRigidResponse"],p)?;
+        let body_mass=real(&value["massKg"])?;
+        let rigid=rigid::Policy::read(&value["spatialRigidResponse"],p,body_mass,b,c)?;
         if value["schema"]!=SCHEMA||value.as_object().is_none_or(|v|v.len()!=12+usize::from(vertical.is_some())+usize::from(yaw.is_some())+usize::from(rigid.is_some()))||
             p["allowReciprocalPlanarSolid"]!=true||p["allowReciprocalCrossColumn"]!=true{
             return Err("E_SCOPE: signed genuine planar submerged-solid computation grant".into());
         }
-        let s=Self{mass:real(&value["massKg"])?,density:real(&value["liquidDensityKgPerCubicMetre"])?,
+        let s=Self{mass:body_mass,density:real(&value["liquidDensityKgPerCubicMetre"])?,
             drag:real(&value["dragKgPerSecond"])?,minimum:real(&value["minimumSubmersionMetres"])?,
             speed:real(&value["maximumSpeedMetresPerSecond"])?,volume_error:real(&value["maximumPartitionErrorCubicMetres"])?,
             work:real(&value["maximumUnresolvedPressureWorkJoules"])?,
@@ -110,7 +111,7 @@ impl<'a> Hull<'a>{
             !channel["immersedFleet"].is_null()||!channel["immersedParticle"].is_null()||!channel["movingBottomCoupling"].is_null(){
             return Err("E_SCOPE: planar immersed solid needs one independent original shared unbaffled liquid domain".into());
         }
-        let spec=Spec::read(raw,program)?;
+        let spec=Spec::read(raw,program,b,c)?;
         let policy=&program["fluid"]["immersedParticlePolicy"];
         let name=raw["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: actual planar hull surface identity")?;
         let liquid=channel["component"].as_str().ok_or("E_BINDING: actual planar hull liquid surface identity")?;
@@ -191,7 +192,7 @@ impl<'a> Hull<'a>{
         }else{None};
         let rigid=if let Some(p)=spec.rigid{
             Some(rigid::Binding::read(p,name,bindings,positions,baseline,velocity,axes,vertical,entry,
-                geometry.cross_column_authority().0,spec.mass,b,c)?)
+                geometry.cross_column_authority().0,spec.mass,&raw["spatialRigidResponse"],b,c)?)
         }else{None};
         Ok(Some(Self{name,entry,axes,vertical,cells,columns:Vec::new(),faces:Vec::new(),geometry,bindings:route,
             extent,limits:[[0.;2];2],area:0.,spec,spacing:[0.;2],bearing,rigid}))
@@ -653,7 +654,7 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
 pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let source=&config["immersedPlanarSolid"];let proof=&result["immersedPlanarSolidExchange"];
     if source.is_null(){return if proof.is_null(){Ok(())}else{Err("E_BINDING: unauthored planar hull exchange".into())};}
-    let s=Spec::read(source,program)?;
+    let s=Spec::read(source,program,b,c)?;
     let vertical=size(&config["verticalAxis"])?;
     if vertical>=3{return Err("E_BINDING: actual original planar hull vertical axis".into());}
     let mut axes=(0..3).filter(|v|*v!=vertical);
@@ -734,7 +735,8 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
         clock.last().ok_or("E_CLOCK: actual planar interval terminal key")?)?;
     let gravity=real(&config["gravityMetresPerSecondSquared"])?;
     if let Some(policy)=s.rigid{
-        rigid::bind(&proof["spatialRigidResponse"],policy,s,start,terminal,axes,vertical,exterior,torque,gravity,seconds,count)?;
+        rigid::bind(&proof["spatialRigidResponse"],policy,s,start,terminal,axes,vertical,exterior,torque,gravity,seconds,count,
+            &source["spatialRigidResponse"],b,c)?;
     }else if !proof["spatialRigidResponse"].is_null()||start.rigid.is_some()||terminal.rigid.is_some(){
         return Err("E_BINDING: unauthorised spatial rigid hull response on original planar source".into());
     }

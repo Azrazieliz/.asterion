@@ -1530,6 +1530,71 @@ mod future_liquid_source_fixtures{
         let mut impossible=free.clone();
         impossible["channel"]["immersedPlanarSolid"]["spatialRigidResponse"]["isotropicMomentOfInertiaKgMetresSquared"]=json!(0.1);
         assert!(animate(&free_program,&impossible,&mut budget(),&c).unwrap_err().to_string().contains("exceeds what any"));
+        // A physically realizable non-diagonal mass tensor, not a
+        // scalar relabel: positive calibrated sites are symmetrically
+        // paired in the original tetrahedron around its admitted COM.
+        let mut tensor=free.clone();
+        let body=&mut tensor["channel"]["immersedPlanarSolid"];
+        let mass:f64=0.00390625;
+        body["massKg"]=json!(mass);
+        let centre:[f64;3]=[0.4921875,0.265625,0.4921875];
+        let site_mass=mass/8.;
+        let arms=[[0.00390625,0.,0.],[0.,0.0078125,0.],[0.,0.,0.001953125],[0.001953125,0.,0.001953125]];
+        let sites=arms.into_iter().flat_map(|arm|[-1.,1.].map(|sign|
+            std::array::from_fn::<_,3,_>(|k|centre[k]+sign*arm[k]))).collect::<Vec<_>>();
+        let source_proof="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let digest=|sites:&[[f64;3]]|{
+            use sha2::{Digest,Sha256};
+            let mut s=Sha256::new();
+            s.update(b"ASTERION hydrostatic calibrated material mass sites v1\0");
+            s.update((sites.len()as u64).to_le_bytes());
+            for v in centre.into_iter().chain([mass]){s.update(v.to_bits().to_le_bytes());}
+            for p in sites{for v in p.iter().copied().chain([site_mass]){s.update(v.to_bits().to_le_bytes());}}
+            format!("{:x}",s.finalize())
+        };
+        let observed_at=|sites:&[[f64;3]]|sites.iter().map(|p|json!({
+            "originalPositionMetres":p,"massKg":site_mass})).collect::<Vec<_>>();
+        let sample_proof=digest(&sites);
+        body["spatialRigidResponse"]=json!({"schema":"asterion.native-spatial-hydrostatic-calibrated-tensor-body/1",
+            "centreOfMassMetres":centre,"calibratedMassSites":observed_at(&sites),"calibrationEvidenceSha256":source_proof,
+            "calibratedMassSitesSha256":sample_proof,"minimumPrincipalInertiaKgMetresSquared":1e-10,
+            "maximumPrincipalInertiaKgMetresSquared":0.001,"maximumIndependentAngularWorkResidualJoules":1e-6,
+            "maximumAngularSpeedRadiansPerSecond":40.,"maximumRigidProjectionErrorMetres":1e-9,
+            "maximumOrientationChartResidual":1e-11,"maximumAngularImpulseErrorNewtonMetreSeconds":1e-11,
+            "maximumCoupledWorkResidualJoules":1e-6});
+        let mut tensor_program=free_program.clone();
+        let key="spatialAnisotropicHydrostaticRigidBody";
+        tensor_program["fluid"]["immersedParticlePolicy"][key]=json!({
+            "schema":"asterion.native-spatial-hydrostatic-calibrated-tensor-body/1","maximumCalibratedMassSites":16,
+            "calibrationEvidenceSha256":source_proof,"calibratedMassSitesSha256":sample_proof,
+            "minimumPrincipalInertiaKgMetresSquared":1e-11,"maximumPrincipalInertiaKgMetresSquared":0.001,
+            "maximumIndependentAngularWorkResidualJoules":1e-5,"maximumAngularSpeedRadiansPerSecond":50.,
+            "maximumRigidProjectionErrorMetres":1e-8,"maximumOrientationChartResidual":1e-10,
+            "maximumAngularImpulseErrorNewtonMetreSeconds":1e-10,"maximumCoupledWorkResidualJoules":1e-5});
+        let full=animate(&tensor_program,&tensor,&mut budget(),&c).unwrap();
+        let observed=&full["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"];
+        let calibrated=&observed["calibratedTensor"];
+        assert!(real(&calibrated["originalBodyInertiaTensorKgMetresSquared"][0][2][1]).unwrap()<0.);
+        assert_ne!(calibrated["originalBodyInertiaTensorKgMetresSquared"][0][0],calibrated["originalBodyInertiaTensorKgMetresSquared"][1][1]);
+        assert_eq!(observed["independentMassSiteAngularWork"]["observedPressureHalfSteps"],observed["observedPressureHalfSteps"]);
+        assert_ne!(full["conservation"]["frames"][1]["immersedPlanarSolid"],native["conservation"]["frames"][1]["immersedPlanarSolid"]);
+        let first=stage(&tensor_program,&json!({"source":tensor,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&tensor_program,&json!({"source":tensor,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],full["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],full["conservation"]["frames"]);
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["calibratedTensor"]
+            ["originalBodyInertiaTensorKgMetresSquared"][0][2]=json!([0.,0.]);
+        assert!(stage(&tensor_program,&json!({"source":tensor,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut moved=tensor.clone();
+        moved["channel"]["immersedPlanarSolid"]["spatialRigidResponse"]["calibratedMassSites"][0]["massKg"]=json!(site_mass*2.);
+        assert!(animate(&tensor_program,&moved,&mut budget(),&c).is_err());
+        let mut outside=sites.clone();outside[0][0]=centre[0]-0.125;outside[1][0]=centre[0]+0.125;
+        let new_proof=digest(&outside);let info=&mut moved["channel"]["immersedPlanarSolid"]["spatialRigidResponse"];
+        info["calibratedMassSites"]=json!(observed_at(&outside));info["calibratedMassSitesSha256"]=json!(new_proof);
+        let mut matched=tensor_program.clone();
+        matched["fluid"]["immersedParticlePolicy"][key]["calibratedMassSitesSha256"]=json!(new_proof);
+        assert!(animate(&matched,&moved,&mut budget(),&c).unwrap_err().to_string().contains("outside the actual original closed body"));
         let mut translating=diagonal.clone();
         translating["channel"]["immersedPlanarSolid"]["verticalResponse"]=json!({
             "schema":"asterion.native-fully-submerged-vertical-buoyancy/1","maximumVerticalWorkResidualJoules":1e-8});
