@@ -75,6 +75,8 @@ def _value(law, phase, budget):
 
 
 def _pin_matches(source, expected):
+    if isinstance(expected,dict) and expected.get("kind")=="supplied-native-state":
+        return source==expected and set(expected)=={"kind","digest"} and isinstance(expected["digest"],str)
     return (isinstance(source,dict) and isinstance(expected,dict)
             and all(isinstance(expected.get(key),str) and expected[key] and source.get(key)==expected[key]
                     for key in ("namespace","revision","object")))

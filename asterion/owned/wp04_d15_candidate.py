@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import os
+import math
+import unicodedata
 
 from .contracts import OwnedFault
 from .independent_package import IndependentPackageReader, Limits
@@ -170,3 +172,58 @@ def observe_prepared_d15(native,fit,motion_source,enrollment,budget):
     return {"actualCreatorSessionRetired":True,"actualCreatorRequiredByReceivers":False,
             "actualCandidateManifest":signed["signedManifestChunk"],"actualCandidateClosure":signed["closureDigest"],
             "actualFitEnvelopeDigest":enrollment["fitEnvelopeDigest"],"actualCreatorRevision":source["revision"]}
+
+
+def observe_independent_receiver_state(step,pointer,identity,receiver,budget):
+    """Check the supplied-state identity against the exact independently queried signed object.
+
+    This D15 physical calibration uses normal-scale metric positions and
+    canonical JSON scalars. It does not mint a foreign lease or identify a
+    scoped task-local digest as a package identity.
+    """
+    from .native_experiments import exact_pointer
+    from .contracts import canonical
+    from .conformance import reserved
+    from .ownership import inventory
+    actual=step.get("result")
+    if (not isinstance(actual,dict) or step.get("observation",{}).get("operation")!="nativeQuery"
+            or any(actual.get(k)!=receiver[k] for k in ("namespace","revision"))
+            or not isinstance(actual.get("records"),list) or len(actual["records"])!=1
+            or not isinstance(pointer,str)
+            or not any(pointer==base or pointer.startswith(base+"/") for base in ("/records/0/value","/records/0/payload"))):
+        _fail("D15 clean receiver state did not come from the independently signed receiver package")
+    state=exact_pointer(actual,pointer)
+    if not isinstance(state,dict) or state.get("schema")!="asterion.motion-receiver-state/1":
+        _fail("D15 signed receiver object does not supply the actual native receiving-state schema")
+
+    def inspect(value,depth=0):
+        budget.charge(work=1)
+        if depth>64:
+            _fail("D15 separately calibrated receiver state exceeds its measuring depth")
+        if isinstance(value,dict):
+            for key,child in value.items():
+                inspect(key,depth+1)
+                inspect(child,depth+1)
+        elif isinstance(value,list):
+            for child in value:
+                inspect(child,depth+1)
+        elif isinstance(value,str):
+            budget.charge(work=len(value))
+            if not unicodedata.is_normalized("NFC",value):
+                _fail("D15 independent metric receiver must retain its declared canonical scalar strings")
+        elif type(value) is float:
+            if (not math.isfinite(value) or (value==0 and math.copysign(1.,value)<0) or "e" in repr(value)):
+                _fail("D15 independent signed normal-scale metric fixture cannot substitute differently encoded float scalars")
+        elif type(value) is int and not -(1<<63)<=value<(1<<64):
+            _fail("D15 independent signed receiver exceeds the normal integer carrier")
+    extent=sum(inventory(state).values())
+    with reserved(budget,extent*4+4096):
+        inspect(state)
+        octets=canonical(state)
+        domain=b"motion-receiver-state/v1"
+        verify=sha256()
+        for prefix in (b"ASTERION/request/v1\0",len(domain).to_bytes(8,"little"),domain,len(octets).to_bytes(8,"little"),octets):
+            budget.charge(work=len(prefix))
+            verify.update(prefix)
+        if identity!={"kind":"supplied-native-state","digest":verify.hexdigest()}:
+            _fail("D15 actual receiving solver substituted the signed measured receiver state")

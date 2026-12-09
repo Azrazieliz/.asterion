@@ -1413,7 +1413,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
     if fixture == "D15":
         from .wp04_motion_fit_observation import observe_motion_acquisition
         return observe_motion_acquisition(native_state,(truth or {}).get("wp04MotionAcquisition"),budget,
-                                          enrollment=(truth or {}).get("wp04PreparedD15Motion"))
+                                          enrollment=(truth or {}).get("wp04PreparedD15Motion"),
+                                          receiving_state_pointer=(truth or {}).get("wp04D15ReceiverStatePointer"))
     if fixture == "D19":
         from .wp04_replacement_observation import observe_motion_replacement
         report=observe_motion_replacement(native_state,(truth or {}).get("wp04MotionReplacement"),budget)

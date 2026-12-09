@@ -80,7 +80,7 @@ def _capture(native,item,budget,maxbytes):
     return work,phases
 
 
-def observe_motion_acquisition(native,reference,budget,*,enrollment=None):
+def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receiving_state_pointer=None):
     """Original stereo fits, off-grid independent selection, and actual K06 retargeting."""
     keys={"fitViews","heldoutViews","frame","maximumBytes","maximumRayError","maximumLengthError",
           "maximumAngleError","maximumPositionError","maximumVelocityError","fitPointer","samplePointer","retargetPointer","driver","receiverPoints"}
@@ -242,13 +242,19 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None):
         fail("D15 actual retargeted native channel did not preserve the source hinge law")
     bound=receiver_port.get("receiver",{})
     receiver=native["files"]["receiver"]
-    if not isinstance(bound,dict) or not all(bound.get(k)==receiver.get(k) for k in ("namespace","revision")):
-        fail("D15 actual measured segment was not bound to the independent receiver")
+    if enrollment is None:
+        if not isinstance(bound,dict) or not all(bound.get(k)==receiver.get(k) for k in ("namespace","revision")):
+            fail("D15 actual measured segment was not bound to the independent receiver")
+    else:
+        from .wp04_d15_candidate import observe_independent_receiver_state
+        observe_independent_receiver_state(steps["receiver"],receiving_state_pointer,bound,receiver,budget)
     pointers=reference["receiverPoints"]
     if not isinstance(pointers,dict) or set(pointers)!={"hinge","tip"}:
         fail("D15 independent observer needs the actual enrolled receiver segment points")
     receiver_result=steps["receiver"]["result"]
     hinge,tip=(vec(exact_pointer(receiver_result,pointers[name]),3) for name in ("hinge","tip"))
+    if enrollment is not None and not all(pointers[k].startswith(receiving_state_pointer+"/native/") for k in pointers):
+        fail("D15 the independently measured receiving arm must come from the exact bound state, not unrelated receiver metadata")
     segment=math.sqrt(float(dot(sub(tip,hinge),sub(tip,hinge))))
     lateral=segment*math.sin(band[0])
     if abs(segment-.4)>length_error or abs(lateral-.4*math.sin(.1/math.sqrt(2)))>position_error:

@@ -158,7 +158,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
                                   owner_policy,max_input_bytes,maximum_elements=4096,maximum_checks=64,
                                   prepared_motion=None,d09_attachment=None):
     if (fixture not in SCHEMAS or not isinstance(truth,dict)
-            or set(truth)&{"worked","wp04SpatialAdmission","wp04PreparedD15Motion"}):
+            or set(truth)&{"worked","wp04SpatialAdmission","wp04PreparedD15Motion","wp04D15ReceiverStatePointer"}):
         _fail("Only real D09/D15 scoped G06 instruments are supported")
     motion=None
     if prepared_motion is not None:
@@ -171,7 +171,22 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
     request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers,admitted_motion=motion,d09_attachment=d09_attachment)
     request["wp04Qualification"]=SCHEMAS[fixture]
     admitted,groups=_d09(truth,readers) if fixture=="D09" else _d15(truth)
+    receiving_state_pointer=None
     if motion is not None:
+        receiver=stages["receiver"][-1]["request"]
+        retarget=stages["retarget-motion"][-1]["request"].get("inputs",{})
+        source=retarget.get("receiverState") if isinstance(retarget,dict) else None
+        correspondence=retarget.get("correspondenceState") if isinstance(retarget,dict) else None
+        if (receiver.get("method")!="nativeQuery" or receiver.get("operation")!="get" or receiver.get("kind")!="objects"
+                or not isinstance(source,dict) or set(source)!={"observedStep","pointer"} or source["observedStep"]!="receiver"
+                or not isinstance(source["pointer"],str)
+                or not any(source["pointer"]==base or source["pointer"].startswith(base+"/")
+                           for base in ("/records/0/value","/records/0/payload"))
+                or not isinstance(correspondence,dict)
+                or correspondence.get("source")!={"observedStep":"sample-motion","pointer":truth["wp04MotionAcquisition"]["samplePointer"]+"/source"}
+                or any(retarget.get(key) is not None for key in ("receiver","correspondence"))):
+            _fail("D15 clean native retarget must consume the actual exact signed receiver object and the observed new K06 source pin")
+        receiving_state_pointer=source["pointer"]
         partition=truth["wp04MotionAcquisition"]
         if (sorted(row["sha256"] for row in partition["fitViews"])!=motion["fitRoots"] or
                 sorted(row["sha256"] for row in partition["heldoutViews"])!=motion["heldoutRoots"]):
@@ -212,7 +227,8 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
     return {"schema":SCHEMAS[fixture],"fixture":fixture,
             "independent_measurements":[*independent,*equations["independent_measurements"]],
             "request":request,"truth":{**deepcopy(truth),**equations["protectedTruth"],"wp04SpatialAdmission":admitted,
-                                       **({"wp04PreparedD15Motion":deepcopy(motion)} if motion is not None else {})}}
+                                       **({"wp04PreparedD15Motion":deepcopy(motion),
+                                           "wp04D15ReceiverStatePointer":receiving_state_pointer} if motion is not None else {})}}
 
 
 def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
