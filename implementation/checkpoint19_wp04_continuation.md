@@ -4218,3 +4218,13 @@ on the global clock before a window checkpoint can be published.
 The authored fixture has close enough pixel samples but reversed motion,
 which the new gate rejects. This is discrete observed motion, not a
 continuous inferred velocity or a new source of appearance evidence.
+
+### Character rig fitting no longer truncates measured influence domains
+
+The native weight solver and evidence records scale to the signed skin
+support and the actual rank of the measured fit poses, rather than a
+four-joint storage assumption. Dynamic inverse and interval checks,
+palette search, frozen held-out verification and actual retained
+weights carry their resource extents explicitly. The authored
+fixture distinguishes a fully identified five-joint result from
+an insufficient signed support grant and a rank-deficient source.

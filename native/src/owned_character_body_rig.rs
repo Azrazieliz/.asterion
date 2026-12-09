@@ -82,10 +82,17 @@ type Samples=Vec<Option<Observation>>;
 #[derive(Clone,Copy)]
 struct Pose<'a>{scope:&'a Value,bank:&'a[Matrix],samples:&'a[Option<Observation>],heldout:bool}
 struct Acquired{
-    ids:[usize;4],weights:[f64;4],count:usize,weight_enclosure:[f64;2],per_joint_enclosure:[[f64;2];4],
+    ids:Vec<usize>,weights:Vec<f64>,count:usize,weight_enclosure:[f64;2],per_joint_enclosure:Vec<[f64;2]>,
     max_fit:f64,max_check:f64,
 }
 impl Acquired{
+    fn retained_bytes(&self)->Result<u64>{
+        [self.ids.capacity().checked_mul(std::mem::size_of::<usize>()),self.weights.capacity().checked_mul(8),
+            self.per_joint_enclosure.capacity().checked_mul(16)].into_iter().try_fold(128u64,|total,size|{
+                let size=size.ok_or("E_LIMIT: retained measured skin vectors")?;
+                total.checked_add(u64::try_from(size)?).ok_or_else(||"E_LIMIT: retained measured skin vectors".into())
+            })
+    }
     fn deformed(&self,p:Point,bank:&[Matrix])->Point{
         let a=transform(&bank[self.ids[0]],p);if self.count==1{return a;}
         let mut result=a.map(|x|x*self.weights[0]);
@@ -108,21 +115,26 @@ fn outward(x:f64,up:bool)->f64{
 }
 fn fit_vertex(p:Point,id:usize,support:&Value,poses:&[Pose<'_>],s:&Settings,maximum_influences:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
     if support.is_null(){return Ok(None);}
-    let declared=support.as_array().filter(|v|(1..=4).contains(&v.len()))
-        .ok_or("E_EVIDENCE: exact authorized retained joint palette, absent support must remain null")?;
-    let count_joints=declared.len();if count_joints>maximum_influences{return Ok(None);}
-    let mut palette=[0usize;4];
-    for (i,joint) in declared.iter().enumerate(){
-        b.charge(20,c)?;
-        let joint=count(joint)?;
-        if palette[..i].contains(&joint)||poses.iter().any(|pose|joint>=pose.bank.len()){
-            return Err("E_EVIDENCE: unambiguous actual native joint palette".into());
+    let declared=support.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact authorized retained joint palette, absent support must remain null")?;
+    if declared.len()>maximum_influences||poses.first().is_none_or(|pose|declared.len()>pose.bank.len()){return Ok(None);}
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(declared.len())?.checked_mul(32).ok_or("E_LIMIT: exact authored joint identity vector")?)?;
+        let mut palette=Vec::new();palette.try_reserve_exact(declared.len())?;
+        for joint in declared{
+            b.charge(20+u64::try_from(palette.len())?*8,c)?;
+            let joint=count(joint)?;
+            if palette.contains(&joint)||poses.iter().any(|pose|joint>=pose.bank.len()){
+                return Err("E_EVIDENCE: unambiguous actual native joint palette".into());
+            }
+            palette.push(joint);
         }
-        palette[i]=joint;
-    }
-    fit_palette(p,id,&palette[..count_joints],poses,s,b,c)
+        fit_palette(p,id,&palette,poses,s,b,c)
+    })
 }
 fn fit_palette(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
+    b.with_live_scope(|b|fit_palette_scoped(p,id,palette,poses,s,b,c))
+}
+fn fit_palette_scoped(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
     let count_joints=palette.len();
     if count_joints>2{return multi::fit(p,id,palette,poses,s,b,c);}
     let one=palette[0];let two=if count_joints>1{palette[1]}else{one};
@@ -154,8 +166,9 @@ fn fit_palette(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Settings,b
         (numerator/denominator).clamp(lo,hi)
     };
     let primary=if count_joints==1{[1.;2]}else{[outward(1.-hi,false).max(0.),outward(1.-lo,true).min(1.)]};
-    let mut out=Acquired{ids:[one,two,0,0],weights:[1.-w,w,0.,0.],count:count_joints,weight_enclosure:[lo,hi],
-        per_joint_enclosure:[primary,[lo,hi],[0.,0.],[0.,0.]],max_fit:0.,max_check:0.};
+    b.reserve(256)?;
+    let mut out=Acquired{ids:palette.to_vec(),weights:[1.-w,w][..count_joints].to_vec(),count:count_joints,weight_enclosure:[lo,hi],
+        per_joint_enclosure:[primary,[lo,hi]][..count_joints].to_vec(),max_fit:0.,max_check:0.};
     for pose in poses{
         b.charge(128,c)?;
         let Some(sample)=pose.samples[id].as_ref()else{return Ok(None);};
@@ -209,18 +222,22 @@ impl PaletteSearch{
             b.charge(u64::try_from(choices.len())?*u64::from(usize::BITS-choices.len().leading_zeros())*12,c)?;
             choices.sort_unstable();
             let mut tested=0usize;let mut selected=None;let mut indeterminate=false;
-            for n in 1..=maximum_influences.min(4).min(choices.len()){
-                let mut indices=[0,1,2,3];
+            let maximum=maximum_influences.min(choices.len());
+            b.reserve(u64::try_from(maximum)?.checked_mul(32).ok_or("E_LIMIT: actual joint combination frontier")?)?;
+            let mut indices=Vec::new();indices.try_reserve_exact(maximum)?;
+            let mut joint=vec![0;maximum];
+            for n in 1..=maximum{
+                indices.clear();indices.extend(0..n);
                 loop{
-                    b.charge(64,c)?;
+                    b.charge(64+u64::try_from(n)?*12,c)?;
                     tested=tested.checked_add(1).filter(|value|*value<=self.subsets)
                         .ok_or("E_LIMIT: complete authorized joint-subset comparison exceeds its source grant")?;
-                    let mut joint=[0;4];
                     for k in 0..n{joint[k]=choices[indices[k]];}
                     let candidate=fit_palette(p,vertex,&joint[..n],fit,s,b,c)?.filter(|candidate|
                         candidate.per_joint_enclosure[..n].iter().all(|range|range[0]>=self.minimum_weight));
                     if let Some(candidate)=candidate{
                         if selected.is_some(){return Ok(None);}
+                        b.reserve(candidate.retained_bytes()?)?;
                         selected=Some(candidate);
                     }else if !multi::support_excluded(p,vertex,&joint[..n],fit,self.minimum_weight,s,b,c)?
                         &&!multi::joint_fit_separation(p,vertex,&joint[..n],fit,self.minimum_weight,self.alternative_iterations,s,b,c)?{
@@ -263,7 +280,7 @@ fn measured_collision(parts:&[Part],pose:&Pose<'_>,s:&Settings,b:&mut Budget,c:&
             let mut points=Vec::new();
             b.reserve(u64::try_from(part.vertices.len())?.checked_mul(48).ok_or("E_LIMIT: actual alternative posed native vertices")?)?;
             for (&p,bind) in part.vertices.iter().zip(&part.binding){
-                b.charge(96,c)?;points.push(bind.deformed(p,pose.bank));
+                b.charge(96+u64::try_from(bind.count)?*96,c)?;points.push(bind.deformed(p,pose.bank));
             }
             for &tri in &part.faces{
                 b.charge(32,c)?;
@@ -352,8 +369,8 @@ fn independently_sweep(parts:&[Part],records:&[Value],bank:&[Vec<Matrix>],rig:&V
             for part in parts{
                 let offset=a.len();
                 for (&p,bind) in part.vertices.iter().zip(&part.binding){
-                    b.charge(192,c)?;a.push(bind.deformed(p,&bank[first]));z.push(bind.deformed(p,&bank[last]));
-                    if trs{rest.push(p);indices.push(json!(&bind.ids[..bind.count]));weights.push(json!(&bind.weights[..bind.count]));}
+                    b.charge(192+u64::try_from(bind.count)?*192,c)?;a.push(bind.deformed(p,&bank[first]));z.push(bind.deformed(p,&bank[last]));
+                    if trs{b.reserve(u64::try_from(bind.count)?*128)?;rest.push(p);indices.push(json!(&bind.ids[..bind.count]));weights.push(json!(&bind.weights[..bind.count]));}
                 }
                 for face in &part.faces{b.charge(24,c)?;incidence.push(face.map(|i|offset+i));}
             }
@@ -493,7 +510,7 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
                         search.ok_or("E_SCOPE: authored candidate joints need separately signed palette induction")?
                             .infer(point,i,&supports[i],&fits,&checks,maximum_influences,&s,b,c)?
                     }else{fit_vertex(point,i,&supports[i],&poses,&s,maximum_influences,b,c)?};
-                    if let Some(weight)=weight{binding.push(weight);if automatic{learned_palettes+=1;}}
+                    if let Some(weight)=weight{b.reserve(weight.retained_bytes()?)?;binding.push(weight);if automatic{learned_palettes+=1;}}
                     else{lost.push(i);}
                 }
                 if !lost.is_empty(){
@@ -518,6 +535,7 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             b.reserve(bytes.checked_add(256).ok_or("E_LIMIT: actual native body rig candidate observation")?)?;
             receipts.push(report);
             if let Some(part)=candidate{
+                for weight in &part.binding{b.reserve(weight.retained_bytes()?)?;}
                 b.reserve(u64::try_from(part.vertices.capacity())?.checked_mul(24)
                     .and_then(|v|v.checked_add(u64::try_from(part.binding.capacity()).ok()?.checked_mul(u64::try_from(std::mem::size_of::<Acquired>()).ok()?)?))
                     .and_then(|v|v.checked_add(u64::try_from(part.faces.capacity()).ok()?.checked_mul(24)?))
@@ -547,6 +565,7 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
         let mut requirements=Vec::new();
         let mut uncertainties=Vec::new();
         for part in &sources{
+            for row in &part.binding{b.reserve(u64::try_from(row.count)?.checked_mul(512).ok_or("E_LIMIT: persistent complete measured influence wire extent")?)?;}
             b.reserve(u64::try_from(part.vertices.len())?.checked_mul(1152).and_then(|n|n.checked_add(u64::try_from(part.faces.len()).ok()?.checked_mul(288)?))
                 .ok_or("E_LIMIT: retained measured body skin incidence and numerical support")?)?;
             let ids=part.binding.iter().map(|row|&row.ids[..row.count]).collect::<Vec<_>>();
@@ -809,8 +828,8 @@ mod tests{
             "schema":"asterion.character-retained-heldout-translation-spans/1","maximumPairTemporalCells":48,"maximumDepth":8,
             "spans":[{"firstEvidenceRoot":"actual-original-a","lastEvidenceRoot":"actual-original-b"}]}});
         let s=Settings{excitation:0.1,measurement:1e-5,fit:1e-4,heldout:1e-4,width:0.01,vertices:16,samples:24,pairs:16};
-        let binding=|id|Acquired{ids:[id,0,0,0],weights:[1.,0.,0.,0.],count:1,weight_enclosure:[0.,0.],
-            per_joint_enclosure:[[1.,1.],[0.,0.],[0.,0.],[0.,0.]],max_fit:0.,max_check:0.};
+        let binding=|id|Acquired{ids:vec![id],weights:vec![1.],count:1,weight_enclosure:[0.,0.],
+            per_joint_enclosure:vec![[1.,1.]],max_fit:0.,max_check:0.};
         let fixed=Part{label:"fixed".into(),vertices:vec![[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]],faces:vec![[0,1,2]],
             binding:(0..3).map(|_|binding(0)).collect()};
         let moving=Part{label:"moving".into(),vertices:vec![[0.25,0.25,1.],[1.,0.25,1.],[0.25,1.,1.]],faces:vec![[0,1,2]],

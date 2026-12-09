@@ -1,4 +1,4 @@
-//! Independently bounded 3/4-influence shape from real registered native
+//! Independently bounded multi-influence shape from real registered native
 //! poses. Held-out data cannot influence normal equations or weight choices.
 use super::*;
 use crate::owned_mechanics::interval::Range;
@@ -21,96 +21,100 @@ fn verified_sqrt_upper(value:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64
 fn center(x:Range)->f64{0.5*x.low+0.5*x.high}
 fn upper_abs(x:Range)->f64{x.low.abs().max(x.high.abs())}
 
-fn nominal_inverse(mut left:[[f64;3];3],n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<[[f64;3];3]>>{
-    let mut right=[[0.;3];3];
-    for i in 0..n{right[i][i]=1.;}
+fn nominal_inverse(mut left:Vec<f64>,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
+    let cells=left.len();
+    let mut right=vec![0.;cells];
+    for i in 0..n{right[i*n+i]=1.;}
     for k in 0..n{
-        b.charge(256,c)?;
-        let pivot=(k..n).max_by(|&a,&z|left[a][k].abs().total_cmp(&left[z][k].abs())).unwrap_or(k);
-        left.swap(k,pivot);right.swap(k,pivot);
-        let value=left[k][k];
+        b.charge(u64::try_from(n)?.checked_mul(u64::try_from(n)?).and_then(|v|v.checked_mul(36))
+            .ok_or("E_LIMIT: admitted multi-joint numerical inverse work")?,c)?;
+        let pivot=(k..n).max_by(|&a,&z|left[a*n+k].abs().total_cmp(&left[z*n+k].abs())).unwrap_or(k);
+        for j in 0..n{left.swap(k*n+j,pivot*n+j);right.swap(k*n+j,pivot*n+j);}
+        let value=left[k*n+k];
         if !value.is_finite()||value==0.{return Ok(None);}
-        for j in 0..n{left[k][j]/=value;right[k][j]/=value;}
-        let la=left[k];let ra=right[k];
+        for j in 0..n{left[k*n+j]/=value;right[k*n+j]/=value;}
         for i in 0..n{
             if i==k{continue;}
-            let scale=left[i][k];
-            for j in 0..n{left[i][j]-=scale*la[j];right[i][j]-=scale*ra[j];}
-        }
-    }
-    Ok(right.iter().flatten().all(|v|v.is_finite()).then_some(right))
-}
-fn data(sample:&Observation,actual:&[[Range;3];4],n:usize,axis:usize)->([Range;3],Range){
-    let one=actual[0][axis];
-    let mut a=[Range::exact(0.);3];
-    for i in 1..=n{a[i-1]=actual[i][axis].sub(one);}
-    let z=Range::exact(sample.point[axis]).add(Range::interval(-sample.error,sample.error)).sub(one);
-    (a,z)
-}
-
-pub(super) fn fit(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
-    let n=palette.len()-1;
-    let mut gram=[[Range::exact(0.);3];3];let mut rhs=[Range::exact(0.);3];
-    // Work only on the enrolled true fit poses. Their metrology uncertainty
-    // bounds every data row in the linear coordinate law after eliminating
-    // the first weight with the exact unity constraint.
-    for pose in poses.iter().filter(|v|!v.heldout){
-        let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(None);};
-        b.charge(1024,c)?;
-        let actual=std::array::from_fn(|i|if i<palette.len(){world(&pose.bank[palette[i]],p)}else{[Range::exact(0.);3]});
-        for axis in 0..3{
-            b.charge(384,c)?;
-            let (a,z)=data(sample,&actual,n,axis);
-            for i in 0..n{
-                rhs[i]=rhs[i].add(a[i].mul(z));
-                for j in 0..n{
-                    gram[i][j]=gram[i][j].add(if i==j{a[i].square()}else{a[i].mul(a[j])});
-                }
+            let scale=left[i*n+k];
+            for j in 0..n{
+                let a=left[k*n+j];let z=right[k*n+j];
+                left[i*n+j]-=scale*a;right[i*n+j]-=scale*z;
             }
         }
     }
-    if gram.iter().flatten().chain(&rhs).any(|x|!x.defined){return Ok(None);}
-    let Some(preconditioner)=nominal_inverse(gram.map(|row|row.map(center)),n,b,c)?else{return Ok(None);};
-    let mut nominal=[0f64;3];
+    Ok(right.iter().all(|v|v.is_finite()).then_some(right))
+}
+
+pub(super) fn fit(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
+    let n=palette.len().checked_sub(1).ok_or("E_BINDING: actual multi-joint palette")?;
+    let fit_poses=poses.iter().filter(|v|!v.heldout).count();
+    let maximum_rank=fit_poses.checked_mul(3).ok_or("E_LIMIT: actual alternate pose equations")?;
+    if n<2||n>maximum_rank{return Ok(None);}
+    let cells=n.checked_mul(n).ok_or("E_LIMIT: directed multi-joint Gram matrix extent")?;
+    b.reserve(u64::try_from(cells)?.checked_mul(96).and_then(|v|v.checked_add(u64::try_from(n).ok()?.checked_mul(416)?))
+        .ok_or("E_LIMIT: actual directed multi-joint fit, preconditioner and interval support memory")?)?;
+    let mut gram=vec![Range::exact(0.);cells];let mut rhs=vec![Range::exact(0.);n];
+    let mut probed=vec![[Range::exact(0.);3];palette.len()];
+    let mut a=vec![Range::exact(0.);n];
+    let row_work=u64::try_from(cells)?.checked_mul(64).and_then(|v|v.checked_add(u64::try_from(n).ok()?.checked_mul(96)?))
+        .ok_or("E_LIMIT: actual measured multi-joint normal-equation row work")?;
+    for pose in poses.iter().filter(|v|!v.heldout){
+        let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(None);};
+        b.charge(u64::try_from(palette.len())?.checked_mul(256).ok_or("E_LIMIT: actual multi-joint source transforms")?,c)?;
+        for (i,&joint) in palette.iter().enumerate(){probed[i]=world(&pose.bank[joint],p);}
+        for axis in 0..3{
+            b.charge(row_work,c)?;
+            let one=probed[0][axis];
+            for i in 0..n{a[i]=probed[i+1][axis].sub(one);}
+            let z=Range::exact(sample.point[axis]).add(Range::interval(-sample.error,sample.error)).sub(one);
+            for i in 0..n{
+                rhs[i]=rhs[i].add(a[i].mul(z));
+                for j in 0..n{gram[i*n+j]=gram[i*n+j].add(if i==j{a[i].square()}else{a[i].mul(a[j])});}
+            }
+        }
+    }
+    if gram.iter().chain(&rhs).any(|x|!x.defined){return Ok(None);}
+    let Some(preconditioner)=nominal_inverse(gram.iter().copied().map(center).collect(),n,b,c)?else{return Ok(None);};
+    let mut nominal=vec![0f64;n];
     for i in 0..n{
-        nominal[i]=(0..n).map(|j|preconditioner[i][j]*center(rhs[j])).sum::<f64>();
+        b.charge(u64::try_from(n)?*18,c)?;
+        nominal[i]=(0..n).map(|j|preconditioner[i*n+j]*center(rhs[j])).sum::<f64>();
         if !nominal[i].is_finite(){return Ok(None);}
         nominal[i]=nominal[i].max(0.);
     }
-    let denominator=nominal.iter().take(n).copied().sum::<f64>().max(1.);
+    let denominator=nominal.iter().copied().sum::<f64>().max(1.);
     if !denominator.is_finite(){return Ok(None);}
-    for value in nominal.iter_mut().take(n){*value/=denominator;}
+    for value in &mut nominal{*value/=denominator;}
 
     let mut contraction=0f64;let mut inv_bound=0f64;
     for i in 0..n{
-        b.charge(256,c)?;
+        b.charge(row_work,c)?;
         let mut row=Range::exact(0.);let mut inv=Range::exact(0.);
         for k in 0..n{
-            inv=inv.add(Range::exact(preconditioner[i][k].abs()));
-            let product=(0..n).fold(Range::exact(0.),|v,j|v.add(Range::exact(preconditioner[i][j]).mul(gram[j][k])));
+            inv=inv.add(Range::exact(preconditioner[i*n+k].abs()));
+            let product=(0..n).fold(Range::exact(0.),|v,j|v.add(Range::exact(preconditioner[i*n+j]).mul(gram[j*n+k])));
             let mismatch=Range::exact(f64::from(u8::from(i==k))).sub(product);
             if !mismatch.defined{return Ok(None);}
             row=row.add(Range::exact(upper_abs(mismatch)));
         }
         if !row.defined||!inv.defined{return Ok(None);}
-        contraction=contraction.max(row.high);
-        inv_bound=inv_bound.max(inv.high);
+        contraction=contraction.max(row.high);inv_bound=inv_bound.max(inv.high);
     }
     if contraction>=1.||inv_bound<=0.{return Ok(None);}
     let stability=Range::exact(1.).sub(Range::exact(contraction));
-    // Since G is symmetric, its inverse infinity norm bounds the inverse
-    // spectral norm. A low-excitation fit may not claim precise support
-    // merely by hiding uncertainty through its numerical preconditioner.
+    // Symmetry of the original Gram matrix makes the inverse infinity
+    // norm a valid upper bound on its inverse spectral norm.
     let excitation=stability.div(Range::exact(inv_bound));
     if !excitation.defined||excitation.low<Range::exact(s.excitation).square().high{return Ok(None);}
 
-    let mut residual=[Range::exact(0.);3];
+    let mut residual=vec![Range::exact(0.);n];
     for i in 0..n{
-        residual[i]=rhs[i].sub((0..n).fold(Range::exact(0.),|v,j|v.add(gram[i][j].mul(Range::exact(nominal[j])))));
+        b.charge(u64::try_from(n)?*48,c)?;
+        residual[i]=rhs[i].sub((0..n).fold(Range::exact(0.),|v,j|v.add(gram[i*n+j].mul(Range::exact(nominal[j])))));
     }
     let mut bound=0f64;
-    for row in preconditioner.iter().take(n){
-        b.charge(112,c)?;
+    for row in preconditioner.chunks_exact(n){
+        b.charge(u64::try_from(n)?*48,c)?;
         let delta=(0..n).fold(Range::exact(0.),|v,j|v.add(Range::exact(row[j]).mul(residual[j])));
         if !delta.defined{return Ok(None);}
         bound=bound.max(upper_abs(delta));
@@ -118,26 +122,26 @@ pub(super) fn fit(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Setting
     let enclosure=Range::exact(bound).div(stability);
     if !enclosure.defined{return Ok(None);}
     let radius=enclosure.high;
-    let mut weights=[0f64;4];let mut intervals=[[0f64;2];4];
+    let mut weights=vec![0f64;palette.len()];let mut intervals=vec![[0f64;2];palette.len()];
     let mut sum=Range::exact(0.);
     for i in 0..n{
+        b.charge(96,c)?;
         weights[i+1]=nominal[i];
         let fitted=Range::exact(nominal[i]).add(Range::interval(-radius,radius));
         if !fitted.defined{return Ok(None);}
         intervals[i+1]=[fitted.low.max(0.),fitted.high.min(1.)];
         sum=sum.add(fitted);
     }
-    weights[0]=1.-nominal.iter().take(n).sum::<f64>();
+    weights[0]=1.-nominal.iter().sum::<f64>();
     if weights[0]<0.{return Ok(None);}
     let base=Range::exact(1.).sub(sum);
     if !base.defined{return Ok(None);}
     intervals[0]=[base.low.max(0.),base.high.min(1.)];
-    if intervals[..palette.len()].iter().any(|i|i[0]>i[1]||Range::exact(i[1]).sub(Range::exact(i[0])).high>s.width){
+    if intervals.iter().any(|i|i[0]>i[1]||Range::exact(i[1]).sub(Range::exact(i[0])).high>s.width){
         return Ok(None);
     }
-    let mut out=Acquired{ids:[0;4],weights,count:palette.len(),weight_enclosure:intervals[1],
+    let mut out=Acquired{ids:palette.to_vec(),weights,count:palette.len(),weight_enclosure:intervals[1],
         per_joint_enclosure:intervals,max_fit:0.,max_check:0.};
-    out.ids[..palette.len()].copy_from_slice(palette);
     if !verify(p,id,&mut out,poses,s,b,c)?{return Ok(None);}
     Ok(Some(out))
 }
@@ -146,7 +150,7 @@ pub(super) fn fit(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Setting
 // only withheld poses after selecting an identifiable fit-only palette.
 pub(super) fn verify(p:Point,id:usize,out:&mut Acquired,poses:&[Pose<'_>],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     for pose in poses{
-        b.charge(1280,c)?;
+        b.charge(256+u64::try_from(out.count)?.checked_mul(256).ok_or("E_LIMIT: actual heldout weight application work")?,c)?;
         let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(false);};
         let mut predicted=[Range::exact(0.);3];
         for (k,&joint) in out.ids[..out.count].iter().enumerate(){
@@ -211,7 +215,7 @@ pub(super) fn joint_fit_separation(p:Point,id:usize,palette:&[usize],poses:&[Pos
     if iterations==0{return Ok(false);}
     let dimensions=poses.len().checked_mul(3).ok_or("E_LIMIT: complete registered pose fit space")?;
     let corner_count=palette.len();
-    if !(2..=4).contains(&corner_count)||dimensions==0{return Ok(false);}
+    if corner_count<2||dimensions==0{return Ok(false);}
     let lower=Range::exact(minimum);
     let rest=Range::exact(1.).sub(lower.mul(Range::exact(corner_count as f64)));
     if !rest.defined{return Ok(false);}
@@ -223,15 +227,15 @@ pub(super) fn joint_fit_separation(p:Point,id:usize,palette:&[usize],poses:&[Pos
         let mut corners=(0..corner_count).map(|_|Vec::<Range>::with_capacity(dimensions)).collect::<Vec<_>>();
         let mut observations=Vec::with_capacity(dimensions);let mut centers=Vec::with_capacity(dimensions);
         for pose in poses{
-            b.charge(1536,c)?;
+            b.charge(u64::try_from(corner_count)?.checked_mul(384).ok_or("E_LIMIT: actual coupled source fit transforms")?,c)?;
             let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(false);};
             let margin=Range::exact(s.fit).add(Range::exact(sample.error));
             if !margin.defined{return Ok(false);}
             // Nominal values are not used as certificate endpoints.
-            let beam:[[Range;3];4]=std::array::from_fn(|j|if j<corner_count{world(&pose.bank[palette[j]],p)}else{[Range::exact(0.);3]});
+            let beam=palette.iter().map(|&joint|world(&pose.bank[joint],p)).collect::<Vec<_>>();
             if beam.iter().flatten().any(|n|!n.defined){return Ok(false);}
             for k in 0..3{
-                let base=beam[..corner_count].iter().fold(Range::exact(0.),|v,row|v.add(lower.mul(row[k])));
+                let base=beam.iter().fold(Range::exact(0.),|v,row|v.add(lower.mul(row[k])));
                 for (j,corner) in corners.iter_mut().enumerate(){corner.push(base.add(remaining.mul(beam[j][k])));}
                 observations.push(Range::exact(sample.point[k]).add(Range::interval(-margin.high,margin.high)));
                 centers.push(sample.point[k]);
@@ -285,6 +289,36 @@ mod future_original_multi_joint_rig_fixtures{
     use super::*;
     fn transform_by(v:Point)->Matrix{
         [[1.,0.,0.,v[0]],[0.,1.,0.,v[1]],[0.,0.,1.,v[2]],[0.,0.,0.,1.]]
+    }
+
+    #[test]
+    fn measured_joint_catalog_with_five_influences_is_bounded_by_rank_and_signed_scope_not_four(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<27);
+        let p=[0.25,0.5,0.75];
+        let weights=[0.125,0.125,0.25,0.125,0.375];
+        let mut offsets=[
+            [[0.;3],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[0.;3]],
+            [[0.;3],[0.,1.,0.],[0.,0.,1.],[1.,0.,0.],[0.,0.,1.]],
+            [[0.;3],[0.25,0.125,0.],[0.,0.375,0.],[0.125,0.,1.],[0.,0.75,0.25]],
+        ];
+        let scope=json!("independently captured five-joint poses");
+        let s=Settings{excitation:0.1,measurement:1e-5,fit:1e-4,heldout:1e-4,width:0.01,vertices:8,samples:20,pairs:32};
+        let observe=|offsets:[[Point;5];3],limit:usize,b:&mut Budget|{
+            let transforms=offsets.map(|row|row.map(transform_by));
+            let records=offsets.map(|q|[Some(Observation{point:std::array::from_fn(|axis|
+                p[axis]+(0..5).map(|joint|weights[joint]*q[joint][axis]).sum::<f64>()),error:1e-7})]);
+            let poses=(0..3).map(|i|Pose{scope:&scope,bank:&transforms[i],samples:&records[i],heldout:i==2}).collect::<Vec<_>>();
+            fit_vertex(p,0,&json!([0,1,2,3,4]),&poses,&s,limit,b,&c)
+        };
+        let result=observe(offsets,5,&mut b).unwrap().unwrap();
+        assert_eq!(result.count,5);
+        for (i,expected) in weights.into_iter().enumerate(){
+            assert!((result.weights[i]-expected).abs()<1e-8);
+            assert!(result.per_joint_enclosure[i][0]<=expected&&expected<=result.per_joint_enclosure[i][1]);
+        }
+        assert!(observe(offsets,4,&mut b).unwrap().is_none());
+        for row in &mut offsets{row[4]=row[3];}
+        assert!(observe(offsets,5,&mut b).unwrap().is_none());
     }
 
     #[test]
