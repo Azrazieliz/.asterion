@@ -54,6 +54,23 @@ fn log_chain(base:[f32;4],deltas:[[f64;3];2],radii:[f64;2])->Result<[f32;4]>{
     let first=quaternion_product(base.map(f64::from),chart_increment(deltas[0],radii[0])?)?;
     Ok(quaternion_product(first,chart_increment(deltas[1],radii[1])?)?.map(|v|v as f32))
 }
+#[cfg(test)]
+#[test]
+fn retained_terminal_impact_requires_its_actual_clock_and_both_one_sided_states(){
+    let clock=serde_json::json!({"numerator":1,"denominator":1});
+    let before=serde_json::json!([-2.]);let after=serde_json::json!([2.]);
+    let impulse=serde_json::json!({"state":"independently-observed-native-initial-normal-impulse",
+        "trajectoryStartsWithPostImpactState":false,"terminalFlightBoundary":true,
+        "originalClock":clock,"originalVelocity":before,"actualPostImpactVelocity":after});
+    assert!(exact_terminal_impulse(&impulse,&clock,&before,&after));
+    assert!(!exact_terminal_impulse(&impulse,&clock,&after,&after));
+}
+fn exact_terminal_impulse(value:&Value,clock:&Value,incoming:&Value,outgoing:&Value)->bool{
+    value["state"]=="independently-observed-native-initial-normal-impulse"&&
+        value["trajectoryStartsWithPostImpactState"]==false&&value["terminalFlightBoundary"]==true&&
+        value["originalClock"]==*clock&&value["originalVelocity"]==*incoming&&
+        value["actualPostImpactVelocity"]==*outgoing
+}
 impl Track{
     pub fn load(value:&Value,times:&[f64],exact_times:&Value,parts:&[&Value],instances:&[Instance],native_joints:&[Value],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Self>{
         if value["schema"]!="asterion.mechanical-coordinate-trajectory/1"{return Err("E_TYPE: actual native coordinate trajectory schema".into());}
@@ -97,14 +114,21 @@ impl Track{
             }
             let previous_material=i.checked_sub(1).map(|p|&segments[p]["terminalMaterialFriction"]);
             let has_material=previous_material.is_some_and(|v|!v.is_null());
+            let previous_terminal=i.checked_sub(1).map(|p|&segments[p]["terminalContactImpulse"]);
+            let has_terminal=previous_terminal.is_some_and(|v|!v.is_null());
+            if has_terminal&&(has_material||!impact.is_null()){
+                return Err("E_BINDING: retained clock cannot apply its terminal event twice".into());
+            }
             let changed=states[i].get("outgoingVelocity");
             if let Some(raw)=changed{
                 let material=previous_material.is_some_and(|v|impact.is_null()&&
                     crate::owned_mechanics::matches_material_friction_phase(v,&segment["sourceClock"]["start"],&states[i]["velocity"],raw));
-                let kinetic=i>0&&!has_material&&impact["state"]=="independently-observed-native-initial-normal-impulse"&&
+                let terminal=previous_terminal.is_some_and(|v|exact_terminal_impulse(v,&segment["sourceClock"]["start"],
+                    &states[i]["velocity"],raw));
+                let kinetic=i>0&&!has_material&&!has_terminal&&impact["state"]=="independently-observed-native-initial-normal-impulse"&&
                     impact["originalClock"]==segment["sourceClock"]["start"]&&impact["originalVelocity"]==states[i]["velocity"]&&
                     raw==&impact["actualPostImpactVelocity"];
-                if !material&&!kinetic{
+                if !material&&!terminal&&!kinetic{
                     return Err("E_BINDING: one-sided native tangent requires its actual retained impact and original phase state".into());
                 }
                 let row=raw.as_array().filter(|v|v.len()==dimension).ok_or("E_SHAPE: actual native one-sided phase tangent")?;
@@ -113,20 +137,27 @@ impl Track{
                 for v in row{admit(16)?;acquired.push(v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: finite retained outgoing tangent")?);}
                 outgoing.push(Some(acquired));
             }else{
-                if has_material||i>0&&!impact.is_null()||i==0&&!impact.is_null()&&impact["actualPostImpactVelocity"]!=states[i]["velocity"]{
+                if has_material||has_terminal||i>0&&!impact.is_null()||i==0&&!impact.is_null()&&impact["actualPostImpactVelocity"]!=states[i]["velocity"]{
                     return Err("E_BINDING: native track cannot hide an authored impulse from the outgoing tangent".into());
                 }
                 outgoing.push(None);
             }
         }
         if let (Some(last),Some(segment))=(states.last(),segments.last()){
-            let terminal=&segment["terminalMaterialFriction"];
+            let material=&segment["terminalMaterialFriction"];
+            let impulse=&segment["terminalContactImpulse"];
             let changed=last.get("outgoingVelocity");
-            if changed.is_some()||!terminal.is_null(){
-                if changed.is_none()||!crate::owned_mechanics::matches_material_friction_phase(terminal,&segment["sourceClock"]["end"],
-                    &last["velocity"],&last["outgoingVelocity"]){
-                    return Err("E_BINDING: terminal derivative requires its actual measured material boundary".into());
-                }
+            if changed.is_some()||!material.is_null()||!impulse.is_null(){
+                let key=&segment["sourceClock"]["end"];
+                let original=&last["velocity"];
+                let admitted=changed.is_some_and(|value|{
+                    (impulse.is_null()&&crate::owned_mechanics::matches_material_friction_phase(material,key,original,value))||
+                    (material.is_null()&&exact_terminal_impulse(impulse,key,original,value))
+                });
+                if !admitted{return Err("E_BINDING: terminal derivative requires its one actual original boundary impulse".into());}
+                let row=last["outgoingVelocity"].as_array().filter(|v|v.len()==dimension)
+                    .ok_or("E_SHAPE: actual final outgoing event tangent")?;
+                for v in row{admit(16)?;real(v)?;}
             }
         }
 

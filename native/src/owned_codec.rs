@@ -701,6 +701,11 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }
 fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if !mesh["timeline"]["retainedExpressionPoseGeometry"].is_null()||
+        !mesh["timeline"]["coordinateProofBinding"]["expressionPoseComponents"].is_null(){
+        b.charge(32,c)?;
+        return Err(mechanical_glb::Unavailable("ordinary GLB cannot preserve this verified native world-expression surface trajectory").into());
+    }
     // Ordinary KHR punctual lights have no measured ambient field. Do not
     // emit a different GLB scene as an equivalent of this captured appearance.
     let measured_lights=&mesh["explicitNativeViewLighting"];

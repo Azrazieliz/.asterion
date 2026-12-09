@@ -833,6 +833,11 @@ def realization_functions(namespace,plan,entries):
     actual_initial=branch(compare("eq",source_impact,const(None)),get(var("solved"),"/initial"),
         merge(get(var("solved"),"/initial"),record(velocity=get(source_impact,"/actualPostImpactVelocity"))))
     frames=get(var("solved"),"/frames")
+    expression_geometry=branch(compare("ne",get(var("solved"),"/collisionGeometry/expressionPoseComponents",None),const(None)),
+        get(var("solved"),"/collisionGeometry"),const(None))
+    expression_position_policy=branch(compare("ne",expression_geometry,const(None)),const({
+        "maximumExpressionNodes":mechanics["maximumExpressionNodes"],"maximumExpressionDepth":mechanics["maximumExpressionDepth"],
+        "absoluteMetres":1e-5,"relative":4e-6}),const(None))
     outgoing=bind([("next",integer("add",var("i"),const(1))),
         ("original",get(at(frames,var("i")),"/state")),
         ("terminal",get(at(frames,var("i")),"/integration/terminalContactImpact",None)),
@@ -861,6 +866,7 @@ def realization_functions(namespace,plan,entries):
             get(var("frame"),"/integration/sourceClock/end"))),
         units=const({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),timeUnit=const("s"),encoding=const("rational"),channels=const([]),cloth=const([]),periodic=get(motion,"/periodic"),
         coordinatePath=record(schema=const("asterion.mechanical-coordinate-trajectory/1"),interpolation=get(motion,"/trajectory/interpolation"),bindings=get(motion,"/bindings"),states=var("states"),
+            retainedExpressionPositionPolicy=expression_position_policy,
             segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),
                 sourceClock=get(var("frame"),"/integration/sourceClock"),immersedRotorWindow=get(var("frame"),"/integration/immersedRotorWindow",None),
                 spatialRigidWindow=get(var("frame"),"/integration/spatialRigidWindow",None),contactImpulse=get(var("frame"),"/integration/initialContactImpact",None),
@@ -877,7 +883,8 @@ def realization_functions(namespace,plan,entries):
         branch(compare("eq",var("effectiveMaterials"),const(None)),const({}),record(materialChannels=var("effectiveMaterials"))))),
         ("proof_binding",{"op":"geometry.bind-render-trajectory","timeline":var("timeline"),"verified":get(var("solved"),"/frames"),
             "geometry":get(var("solved"),"/collisionGeometry")})],
-        merge(scene,record(timeline=merge(var("timeline"),record(coordinateProofBinding=var("proof_binding")))))))
+        merge(scene,record(timeline=merge(var("timeline"),merge(record(coordinateProofBinding=var("proof_binding")),
+            branch(compare("ne",expression_geometry,const(None)),record(retainedExpressionPoseGeometry=expression_geometry),const({}))))))))
     return functions
 
 

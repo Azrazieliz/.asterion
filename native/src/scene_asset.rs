@@ -1687,7 +1687,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
 
 /// Same native GLB parser, material renderer and topology used by the legacy
 /// host, supplied with verified neutral-file bytes and actual semantic bindings.
-pub struct NativeAsset{asset:Arc<Asset>,source:String}
+pub struct NativeAsset{asset:Arc<Asset>,source:String,retained_expression:Option<expression_surface::Retained>}
 pub struct NativeRendered{rendered:Rendered,source:String,view:NativeView,evaluated:Arc<Asset>}
 impl NativeRendered{
     pub fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64+64);retained.text(&self.source)?;
@@ -1758,7 +1758,12 @@ impl NativeRendered{
     pub fn view(&self)->Value{self.view.value()}
 }
 impl NativeAsset{
-    pub fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64+64);retained.text(&self.source)?;retained.asset(&self.asset)?;Ok(retained.0)}
+    pub fn resident_bytes(&self)->Result<u64>{
+        let mut total=RetainedScene(std::mem::size_of::<Self>()as u64+64);
+        total.text(&self.source)?;total.asset(&self.asset)?;
+        total.0.checked_add(u64::try_from(self.retained_expression.as_ref().map_or(0,|v|v.bytes))?)
+            .ok_or_else(||"E_LIMIT: cached native expression pose residency".into())
+    }
     /// Deterministic host admission units for actual decoded image/mip work.
     /// These are declared conservative units, never measured CPU timings.
     pub fn media_decode_work(&self)->u64{self.asset.description["mediaDecodeWork"].as_u64().unwrap_or(0)}
@@ -2016,7 +2021,28 @@ impl NativeAsset{
             directional_shadow::Policy::read(&light["directionalShadow"])?;
             description["measuredNativeConductorPreview"]=light.clone();
         }
-        Ok(Self{asset:Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig}),source})
+        let rig_bytes=usize::try_from(description["animation"]["decodedBytes"].as_u64().unwrap_or(0))?;
+        let mut asset=Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig});
+        let retained_expression=if let Some((original,_))=expression_surface::retained_parts(value)?{
+            let used=bytes.checked_add(textures.bytes).and_then(|n|n.checked_add(rig_bytes))
+                .ok_or("E_LIMIT: simultaneous native asset and expression packet")?;
+            let remaining=budget.decoded_bytes.checked_sub(used).ok_or("E_LIMIT: reopened expression pose memory")?;
+            let prior=work.get();
+            let mut meter=crate::owned_inference::Budget::new(u64::try_from(remaining)?,
+                budget.fragment_work.checked_sub(prior).ok_or("E_LIMIT: retained expression pose preparation work")?);
+            let captured=(||->Result<_>{
+                meter.charge(checked_expression_topology_work(&asset)?,c)?;
+                bind_rendered_topology(value,&asset,original,c)?;
+                bind_rendered_joint_authority(value,original,&mut meter,c)?;
+                expression_surface::Retained::capture(value,&asset,&mut meter,c)
+            })();
+            work.set(prior.checked_add(meter.work).ok_or("E_LIMIT: actual retained expression pose preparation work")?);
+            let retained=captured?;
+            Arc::get_mut(&mut asset).ok_or("E_INVARIANT: unique actual native asset before cache publication")?
+                .description["preparationWork"]=json!(work.get());
+            retained
+        }else{None};
+        Ok(Self{asset,source,retained_expression})
     }
     pub fn load(raw:&[u8],descriptor:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
         Self::load_observed(raw,descriptor,origin,budget,c,&Cell::new(0))
@@ -2038,7 +2064,7 @@ impl NativeAsset{
         }
         asset.description["inspection"] = json!({"orbit":"yaw and pitch","zoom":true,"isolation":"authored node/primitive",
             "topology":"actual triangle boundaries","material":"unlit inspection of actual base textures, vertex color or native reflectance; not computed illumination","uv":"native UV coordinates","crossSection":"fragment clip at a selected native plane; no source geometry mutation"});
-        Ok(Self{asset:Arc::new(asset),source})
+        Ok(Self{asset:Arc::new(asset),source,retained_expression:None})
     }
     fn load_geometry_witness(raw:&[u8],scene:usize,budget:&RenderBudget,c:&AtomicBool,work:&Cell<u64>)->Result<Self>{
         check(c)?;
@@ -2048,7 +2074,7 @@ impl NativeAsset{
         work.set(hash_cost);let source=hash(raw);
         let origin=json!({"binary":{"byteLength":raw.len(),"sha256":source,"source":"independent original geometry witness"}});
         let asset=Asset::from_glb(raw,&json!({"scene":scene}),origin,&bounded,c,true,true,work)?;
-        Ok(Self{asset:Arc::new(asset),source})
+        Ok(Self{asset:Arc::new(asset),source,retained_expression:None})
     }
     pub fn describe(&self)->&Value{&self.asset.description}
     pub fn render(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<NativeRendered>{
@@ -2056,7 +2082,46 @@ impl NativeAsset{
         self.render_observed(width,height,view,budget,c,1,&mut work)
     }
     pub(crate) fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
-        self.render_observed_expression(width,height,view,budget,c,fragment_cost,work,None)
+        let Some(retained)=&self.retained_expression else{
+            return self.render_observed_expression(width,height,view,budget,c,fragment_cost,work,None);
+        };
+        if view.animation.is_some_and(|slot|slot!=0){
+            return Err("E_BINDING: reopened expression pose must select its original retained clip".into());
+        }
+        // Ordinary open/thumbnail rendering has no explicit animation
+        // slot yet. Present the real first phase, never the rest mesh.
+        // Native expression preservation is source-clock playback, not
+        // an assertion that user preference can create a valid loop.
+        let mut retained_view=view.clone();
+        retained_view.animation=Some(0);retained_view.loop_animation=false;
+        let view=&retained_view;
+        let mut bounded=budget.clone();
+        bounded.decoded_bytes=bounded.decoded_bytes.checked_sub(retained.bytes)
+            .ok_or("E_LIMIT: retained original expression authority and renderer memory")?;
+        let observer_memory=bounded.decoded_bytes/8;bounded.decoded_bytes-=observer_memory;
+        let mut meter=crate::owned_inference::Budget::new(u64::try_from(observer_memory)?,bounded.fragment_work);
+        let binding=expression_surface::Bound::read(&retained.authority,&retained.geometry,retained.policy(),&self.asset,&mut meter,c);
+        *work=meter.work;
+        let binding=binding?.ok_or("E_BINDING: missing reopened original expression geometry")?;
+        let topology_work=checked_expression_topology_work(&self.asset)?;
+        meter.charge(topology_work.checked_mul(2).ok_or("E_LIMIT: reopened original expression topology checks")?,c)?;
+        *work=meter.work;
+        bind_rendered_topology(&retained.authority,&self.asset,&retained.geometry,c)?;
+        bounded.fragment_work=bounded.fragment_work.checked_sub(meter.work).ok_or("E_LIMIT: retained expression admission work")?;
+        let mut projected=0;
+        let rendered=self.render_observed_expression(width,height,view,&bounded,c,fragment_cost,&mut projected,Some(&binding));
+        *work=meter.work.checked_add(projected).ok_or("E_LIMIT: retained expression raster work")?;
+        let rendered=rendered?;
+        meter.charge(projected,c)?;
+        bind_rendered_topology(&retained.authority,&rendered.evaluated,&retained.geometry,c)?;
+        let mut points=rendered.evaluated.instances.iter().flat_map(|instance|
+            instance.geometry.positions.iter().map(move |vertex|position(instance.world,*vertex)));
+        let observed=crate::owned_mechanics::pose_binding::verify(&retained.authority,&retained.geometry,view.time,retained.policy(),|_|{
+            points.next().ok_or_else(||"E_BINDING: missing reopened evaluated expression vertex".into())
+        },&mut meter,c);
+        *work=meter.work;observed?;
+        if points.next().is_some(){return Err("E_BINDING: extra unverified reopened original expression vertex".into());}
+        Ok(rendered)
     }
     fn render_observed_expression(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64,
         expressions:Option<&expression_surface::Bound<'_>>)->Result<NativeRendered>{
@@ -2290,6 +2355,12 @@ pub(crate) fn rasterize_native_scene_observed(native:&Value,settings:&Value,widt
 // visible fragment IDs (which cannot witness occluded/offscreen surfaces).
 // The collision compiler and renderer can accept different geometry aliases;
 // equality of an upstream scene identifier cannot replace these comparisons.
+fn checked_expression_topology_work(asset:&Asset)->Result<u64>{
+    asset.instances.iter().try_fold(0u64,|sum,instance|
+        sum.checked_add(128)?.checked_add((instance.geometry.positions.len()as u64).checked_mul(64)?)?
+            .checked_add((instance.geometry.triangles.len()as u64).checked_mul(128)?))
+        .ok_or_else(||"E_LIMIT: reopened original expression topology work".into())
+}
 fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBool)->Result<()>{
     if proof["schema"]!="asterion.mechanical-collision-geometry/1"||proof["frame"]!="world"||proof["positionUnit"]!="m"{
         return Err("E_BINDING: rendered collision geometry schema or frame".into());
@@ -2366,6 +2437,20 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
 fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>,normal_control:Option<usize>)->Result<SceneRaster>{
     check(cancel)?;
+    let reopened=expression_surface::retained_parts(native)?;
+    let collision=match (collision,reopened){
+        (Some((actual,policy)),Some((_,retained_policy)))=>{
+            if policy!=retained_policy{
+                return Err("E_BINDING: live E04 policy differs from its immutable retained native pose".into());
+            }
+            // Both immutable persisted and external geometry are checked
+            // against the same metered full-content pin. Do not duplicate
+            // work with an unmetered deep JSON comparison here.
+            Some((actual,policy))
+        },
+        (Some(explicit),None)=>Some(explicit),
+        (None,embedded)=>embedded,
+    };
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let mut view=NativeView::from_value(settings)?;
     if let Some(slot)=normal_control{view=view.without_observed_normal_map(slot);}
@@ -2447,6 +2532,10 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
     let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
     *observed=preparation.get().checked_add(camera_work).ok_or("E_LIMIT: admitted production camera and scene parse work")?;
     let asset=asset?;
+    if let Some(retained)=asset.retained_expression.as_ref(){
+        bounded.decoded_bytes=bounded.decoded_bytes.checked_sub(retained.bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: retained expression packet plus E04 rendering")?;
+    }
     let binding_work=if collision.is_some(){asset.asset.instances.iter().try_fold(0u64,|sum,instance|{
         sum.checked_add(256)?.checked_add((instance.geometry.positions.len()as u64).checked_mul(96)?)?
             .checked_add((instance.geometry.triangles.len()as u64).checked_mul(192)?)
@@ -2725,6 +2814,77 @@ mod tests{
         source["semanticBindings"][0]["triangle"]=json!(99);
         assert!(NativeAsset::from_mesh(&source,json!({}),&budget,&c).is_err());
     }
+    #[test]
+    fn independently_verified_expression_scene_saves_and_reopens_native_pose_without_sidecar(){
+        let cancel=AtomicBool::new(false);let render=RenderBudget::default();
+        let mut numeric=crate::owned_inference::Budget::new(1<<28,1<<31);
+        let key=|n|json!({"numerator":n,"denominator":1});
+        let a=key(0);let z=key(1);
+        let driver=[[-1.,-1.,0.],[0.,-1.,0.],[-1.,0.,0.]];
+        let moving=[[2.,0.,0.],[3.,0.,0.],[2.,1.,0.]];
+        let bindings=(0..3).flat_map(|vertex|(0..3).map(move |axis|
+            json!({"kind":"component","id":"driver","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))).collect::<Vec<_>>();
+        let n=driver.into_iter().flatten().collect::<Vec<_>>();
+        let pose=json!({"coordinates":n,"velocity":(vec![0.;9])});
+        let mut positions=Vec::new();
+        for vertex in 0..3{
+            let p=(0..3).map(|axis|json!({"op":"coordinate","index":3*vertex+axis})).collect::<Vec<_>>();
+            positions.push(json!({"id":vertex,"position":p,"source":{"component":"driver","vertex":vertex}}));
+        }
+        for (vertex,p) in moving.iter().enumerate(){
+            let h=json!({"op":"mul","args":[0.5,{"op":"sin","args":[{"op":"time"}]}]});
+            positions.push(json!({"id":vertex+3,"position":[json!(p[0]),json!(p[1]),h],
+                "source":{"component":"panel","vertex":vertex}}));
+        }
+        let original=json!({"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
+            "sourceBindings":bindings,"jointEnvelopes":[],"expressionPoseComponents":["panel"],"vertices":positions,
+            "triangles":[{"id":0,"vertices":[0,1,2],"thickness":0.,"source":{"component":"driver","triangle":0}},
+                {"id":1,"vertices":[3,4,5],"thickness":0.,"source":{"component":"panel","triangle":0}}],
+            "surfacePhysics":{"driver":{"domain":"surface","thickness":0.},"panel":{"domain":"surface","thickness":0.}}});
+        let clock=json!({"start":a,"end":z,"units":"s"});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"constrained-step",
+            "warmStart":false,"residualTolerance":1e-8,"maximumIterations":4,"maximumExpressionNodes":128,"maximumExpressionDepth":16,
+            "continuous":{"maximumIntervals":16,"maximumDepth":5,"minimumParameterWidth":0.001,"scaledTolerance":1e-8},
+            "collision":{"maximumVertices":6,"maximumTriangles":2,"maximumPairs":1,"maximumCoverageCells":4,"leafTriangles":2,
+                "maximumIntervals":16,"maximumDepth":5,"minimumParameterWidth":0.001}});
+        let values=json!({"time":0.,"dt":1.,"clock":clock,"damping":0.,"trajectory":{"interpolation":"linear"},
+            "state":pose,"inverseMass":{"diagonal":(vec![1.;9])},"forces":(vec![0.;9]),"coordinateUnits":(vec!["m";9]),"forceUnits":(vec!["N";9]),
+            "constraints":[],"collisionGeometry":original});
+        let solved=crate::owned_mechanics::execute(&program,&values,&mut numeric,&cancel).unwrap();
+        assert_eq!(solved["converged"],true);
+        let position_policy=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":16,"absoluteMetres":1e-5,"relative":4e-6});
+        let mut timeline=json!({"channels":[],"cloth":[],"times":[a,z],"duration":z,"periodic":false,
+            "coordinatePath":{"schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear","bindings":bindings,
+                "retainedExpressionPositionPolicy":position_policy,"states":[pose,solved["state"]],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":clock}]}});
+        let witness=crate::owned_mechanics::pose_binding::verify_continuous_binding(
+            &timeline,&json!([solved]),&original,&mut numeric,&cancel).unwrap();
+        timeline["coordinateProofBinding"]=witness;
+        timeline["retainedExpressionPoseGeometry"]=original;
+        let scene=json!({"components":[{"id":"driver","vertices":driver,"triangles":[[0,1,2]],"material":0},
+                {"id":"panel","vertices":moving,"triangles":[[0,1,2]],"material":0}],
+            "joints":[],"frame":"world","lengthUnit":"m","matrixConvention":"row-major",
+            "skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "materials":[{"id":"solid","base_color":[0.2,0.6,0.4,1.],"metallic":0.,"roughness":0.8}],"timeline":timeline});
+        let bytes=serde_json::to_vec(&scene).unwrap();
+        let reopen:Value=serde_json::from_slice(&bytes).unwrap();
+        let view=NativeView::from_value(&json!({"animation":0,"time":0.5,"loopAnimation":false})).unwrap();
+        let asset=NativeAsset::from_mesh(&reopen,Value::Null,&render,&cancel).unwrap();
+        let first=asset.render(32,32,&NativeView::default(),&render,&cancel).unwrap();
+        assert_eq!(first.evaluated.instances[1].geometry.positions[0][2],0.);
+        let actual=asset.render(32,32,&view,&render,&cancel).unwrap();
+        let panel=&actual.evaluated.instances[1];
+        assert_eq!(panel.world,IDENTITY);
+        assert!((f64::from(panel.geometry.positions[0][2])-0.5*libm::sin(0.5)).abs()<1e-6);
+        assert_eq!(panel.geometry.triangles,vec![[0,1,2]]);
+        let mut changed=reopen.clone();
+        changed["timeline"]["retainedExpressionPoseGeometry"]["vertices"][3]["position"][2]=json!(0.);
+        assert!(NativeAsset::from_mesh(&changed,Value::Null,&render,&cancel).is_err());
+        let mut changed=reopen;
+        changed["timeline"]["coordinatePath"]["retainedExpressionPositionPolicy"]["absoluteMetres"]=json!(1.);
+        assert!(NativeAsset::from_mesh(&changed,Value::Null,&render,&cancel).is_err());
+    }
+
     #[test]
     fn exact_observed_face_scope_reopens_in_native_and_conventional_viewports(){
         let c=AtomicBool::new(false);let render=RenderBudget::default();
