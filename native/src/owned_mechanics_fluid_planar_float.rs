@@ -6,6 +6,7 @@
 //! displaced first moment. This is a reduced hydrostatic/heave law, not
 //! free-surface vortex dynamics or vertical liquid momentum.
 use super::*;
+#[path="owned_mechanics_fluid_planar_float_columns.rs"]mod columns;
 
 pub(super) const AUTHORITY:&str="asterion.native-free-surface-hull-buoyancy/1";
 const RECEIPT:&str="asterion.independent-original-free-surface-hull/1";
@@ -28,21 +29,35 @@ impl Policy{
 }
 #[derive(Clone,Copy)]
 pub(super) struct Wet{head:Range,volume:Range,moment:Range,potential_per_density_and_gravity:Range,residual:Range}
-fn footprint(h:&Hull<'_>)->Range{
+fn footprint(h:&Hull<'_>,limit:[f64;2])->Range{
     (0..2).fold(e(1.),|r,k|{
         let [a,z]=h.extent[h.axes[k]];
-        r.mul(e(z).sub(e(a)))
+        let width=e(z).sub(e(a));
+        r.mul(Range::interval(width.low.min(limit[k]),width.high.min(limit[k])))
     })
 }
 fn wet(h:&Hull<'_>,rise:f64,p:WaterColumn,surface:Policy,b:&mut Budget,c:&AtomicBool)->Result<Wet>{
+    wet_at(h,State{position:[0.;2],velocity:[0.;2],vertical:Some(buoyancy::Phase{displacement:rise,speed:0.})},0,p,surface,b,c)
+}
+fn wet_at(h:&Hull<'_>,state:State,index:usize,p:WaterColumn,surface:Policy,b:&mut Budget,c:&AtomicBool)->Result<Wet>{
+    let rise=state.height();
     let (source,volume,_)=h.geometry.cross_column_authority();
+    let spatial=h.cells.len()>1;
+    let dry=|head:Range|Wet{head,volume:e(0.),moment:e(0.),potential_per_density_and_gravity:e(p.area).mul(e(0.5)).mul(head.sub(e(p.original_floor)).square()),residual:e(0.)};
+    if spatial{
+        let col=h.columns[index];
+        if (0..2).any(|k|{
+            let [a,z]=h.extent[h.axes[k]].map(|v|e(v).add(e(state.position[k])));
+            z.high<=col.extents[k][0]||a.low>=col.extents[k][1]
+        }){return Ok(dry(e(p.original_floor).add(e(p.water_depth))));}
+    }
     let bounds=h.extent[h.vertical].map(|p|e(p).add(e(rise)));
     if bounds.iter().any(|r|!r.defined)||bounds[0].low<=p.original_floor{
         return Err("E_EVIDENCE: original floating solid touches the physical floor at proposed free-surface phase".into());
     }
     let area=e(p.area);
     let demand=area.mul(e(p.water_depth));
-    let slope=area.sub(footprint(h));
+    let slope=area.sub(footprint(h,if spatial{h.spacing}else{[f64::INFINITY;2]}));
     if !demand.defined||!slope.defined||slope.low<=0.||p.water_depth<0.{
         return Err("E_EVIDENCE: free-surface equilibrium requires an independently positive actual open water column".into());
     }
@@ -53,17 +68,21 @@ fn wet(h:&Hull<'_>,rise:f64,p:WaterColumn,surface:Policy,b:&mut Budget,c:&Atomic
     // positive lower slope of the wet-capacity function. This prevents
     // non-unique plug/wall solutions.
     let bare=e(p.original_floor).add(e(p.water_depth));
+    if spatial&&bare.high<=bounds[0].low{return Ok(dry(bare));}
     let mut lo=bare.low.max(p.original_floor);let mut hi=bare.add(volume.div(area)).high;
     if ![lo,hi].iter().all(|v|v.is_finite())||hi<lo{return Err("E_NUMERIC: valid original free-surface head bracket".into());}
     let sample=|head:f64,b:&mut Budget|->Result<[Range;2]>{
         if head<=bounds[0].low{return Ok([e(0.);2]);}
-        occupancy::wet_volume_moment(source,h.vertical,head,rise,p.original_floor,b,c)
+        if spatial{
+            let mut shift=h.translate(state.position);shift[h.vertical]=rise;
+            occupancy::wet_spatial_volume_moment(source,h.columns[index],h.vertical,head,shift,p.original_floor,b,c)
+        }else{occupancy::wet_volume_moment(source,h.vertical,head,rise,p.original_floor,b,c)}
     };
     let residual=|at:f64,covered:Range|area.mul(e(at).sub(e(p.original_floor))).sub(covered).sub(demand);
     for _ in 0..surface.iterations{
         b.charge(96,c)?;
         let span=e(hi).sub(e(lo));
-        if span.defined&&span.high<=surface.error{break;}
+        if span.defined&&span.high<=surface.error&&!spatial{break;}
         let middle=lo+0.5*(hi-lo);
         if !(lo<middle&&middle<hi){break;}
         let lost=sample(middle,b)?[0];
@@ -100,10 +119,13 @@ fn wet(h:&Hull<'_>,rise:f64,p:WaterColumn,surface:Policy,b:&mut Budget,c:&Atomic
 }
 fn representative(r:Range)->f64{r.low*0.5+r.high*0.5}
 fn actual_exterior(h:&Hull<'_>,state:State,support:WaterColumn,observed:Wet,gravity:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    exterior_at(h,state,0,support,observed,gravity,b,c)
+}
+fn exterior_at(h:&Hull<'_>,state:State,index:usize,support:WaterColumn,observed:Wet,gravity:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     let (original,_,_)=h.geometry.cross_column_authority();
     let mut shift=h.translate(state.position);shift[h.vertical]=state.height();
     let q=representative(observed.head);
-    let centre=occupancy::wet_exterior_wrench(original,h.columns[0],h.vertical,shift,q,support.original_floor,b,c)?;
+    let centre=occupancy::wet_exterior_wrench(original,h.columns[index],h.vertical,shift,q,support.original_floor,b,c)?;
     let spread=observed.head.sub(e(q));
     let mut surface=e(0.);
     let mut max_arm=0f64;
@@ -133,6 +155,7 @@ fn actual_exterior(h:&Hull<'_>,state:State,support:WaterColumn,observed:Wet,grav
     Ok(actual.mul(e(h.spec.density).mul(e(gravity))))
 }
 pub(super) fn occupied(h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
+    if h.cells.len()>1{return columns::occupied(h,state,water,bed,policy,b,c);}
     b.reserve(bytes(1,std::mem::size_of::<Range>())?)?;
     Ok(vec![wet(h,state.height(),h.water_column(0,water,bed)?,policy,b,c)?.volume])
 }
@@ -147,10 +170,12 @@ fn projected_bed(h:&Hull<'_>,bed:&[f64],p:WaterColumn,x:Wet,policy:Policy,b:&mut
     h.bed_for(&[represented],bed,b,c)
 }
 pub(super) fn beds(h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    if h.cells.len()>1{return columns::render(h,state,water,bed,policy,false,b,c).map(|p|p.0);}
     let p=h.water_column(0,water,bed)?;let x=wet(h,state.height(),p,policy,b,c)?;
     projected_bed(h,bed,p,x,policy,b,c)
 }
 pub(super) fn render_wet(h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Value)>{
+    if h.cells.len()>1{return columns::render(h,state,water,bed,policy,true,b,c);}
     let p=h.water_column(0,water,bed)?;
     let x=wet(h,state.height(),p,policy,b,c)?;
     b.reserve(8192)?;
@@ -175,7 +200,7 @@ pub(super) fn verify_wet(rendered:&Value,water:&Value,beds:&Value,original:&[Val
     if rendered["schema"]!="asterion.native-floating-hull-wet-state/1"||size(&rendered["originalCell"])?!=support||
         real(&rendered["verticalDisplacementMetres"])?!=height||real(&rendered["actualWaterOnlyDepthMetres"])?!=q||
         head.low<base||e(head.high).sub(e(head.low)).high>policy.error||volume.low<0.||volume.high>whole.high+allowed.high||
-        moment.low<0.||!inside(reported,allowed.high)||!geometric.defined||geometric.low>0.||geometric.high<0.||
+        moment.low<0.||moment.low>volume.mul(head.sub(e(base))).high||!inside(reported,allowed.high)||!geometric.defined||geometric.low>0.||geometric.high<0.||
         geometric.low>reported.high||geometric.high<reported.low||
         !inside(represented.sub(head),policy.error+projection)||
         !inside(wet_projection,area.mul(e(projection)).high){
@@ -183,8 +208,29 @@ pub(super) fn verify_wet(rendered:&Value,water:&Value,beds:&Value,original:&[Val
     }
     Ok(())
 }
+pub(super) fn verify_columns(rendered:&Value,water:&Value,beds:&Value,original:&[Value],cells:&[Value],
+    state:State,area:Range,whole:Range,policy:Policy,projection:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if rendered["schema"]!="asterion.native-floating-hull-wet-column-partition/1"||rendered.as_object().is_none_or(|r|r.len()!=3)||
+        real(&rendered["verticalDisplacementMetres"])?!=state.height(){
+        return Err("E_BINDING: exact recovered floating hull wet column partition".into());
+    }
+    let rows=array(&rendered["actualOriginalColumns"])?;
+    if rows.len()!=cells.len(){return Err("E_BINDING: all original floating hull columns required on reopen".into());}
+    let mut total=e(0.);
+    for (wire,cell) in rows.iter().zip(cells){
+        b.charge(368,c)?;
+        verify_wet(wire,water,beds,original,size(cell)?,state,area,whole,policy,projection)?;
+        total=total.add(directed(&wire["wetOriginalVolumeCubicMetres"])?);
+    }
+    let allowed=area.mul(e(policy.error)).mul(e(2.)).mul(e(cells.len() as f64));
+    if total.low<0.||!total.defined||!allowed.defined||total.high>whole.high+allowed.high{
+        return Err("E_EVIDENCE: restored whole hull wet volume overcounts original geometric solid".into());
+    }
+    Ok(())
+}
 pub(super) fn pressure(h:&Hull<'_>,before:State,water:&[[f64;4]],bed:&[f64],gravity:f64,dt:f64,reconstruct:bool,
     ledger:&mut super::Ledger,authority:buoyancy::Policy,policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<(State,Option<Vec<f64>>)>{
+    if h.cells.len()>1{return columns::pressure(h,before,water,bed,gravity,dt,reconstruct,ledger,authority,policy,b,c);}
     let original=before.vertical.ok_or("E_BINDING: actual finite-mass floating hull vertical phase")?;
     let (_,full,_)=h.geometry.cross_column_authority();let s=h.spec;
     let support=h.water_column(0,water,bed)?;
@@ -196,7 +242,7 @@ pub(super) fn pressure(h:&Hull<'_>,before:State,water:&[[f64;4]],bed:&[f64],grav
         return Err("E_NUMERIC: finite physical free-surface buoyancy/weight velocity bracket".into());
     }
     let mut bounds=[low.low,high.high];
-    let projected=footprint(h);let area=e(support.area);
+    let projected=footprint(h,[f64::INFINITY;2]);let area=e(support.area);
     let response_slope=projected.mul(area).div(area.sub(projected));
     let residual_slope=e(s.mass).add(pressure_force.mul(response_slope).mul(e(dt).square()).mul(e(0.125)));
     if !residual_slope.defined||residual_slope.low<=0.{
@@ -295,19 +341,20 @@ impl Ledger{
         }
         Ok(())
     }
-    pub(super) fn receipt(self,authority:buoyancy::Policy,policy:Policy)->Value{
+    pub(super) fn receipt(self,authority:buoyancy::Policy,policy:Policy,multi:bool)->Value{
         let mut v=json!({"schema":RECEIPT,"scope":SCOPE,"observedPressureHalfSteps":self.steps,
             "maximumFreeSurfaceHeadErrorMetres":policy.error,"maximumVerticalWorkResidualJoules":authority.work_limit,
             "maximumObservedHeadIntervalMetres":self.head_error,"maximumObservedWaterVolumeResidualCubicMetres":self.maximum_volume,
             "maximumObservedImpulseResidualNewtonSeconds":self.maximum_impulse,"dryPartialAndFullObservedPhaseCounts":self.phases,
             "absoluteVerticalWorkResidualJoules":row(self.absolute),"verticalFluidMomentumClosureClaimed":false,"verticalDragApplied":false});
+        if multi{v["reciprocalHorizontalWetColumns"]=json!(true);}
         for (name,value) in TERMS.into_iter().zip(self.terms){v[name]=json!(row(value));}
         v
     }
 }
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before["schema"]!=RECEIPT||after["schema"]!=RECEIPT||before["scope"]!=SCOPE||after["scope"]!=SCOPE||
-        ["maximumFreeSurfaceHeadErrorMetres","maximumVerticalWorkResidualJoules","verticalFluidMomentumClosureClaimed","verticalDragApplied"]
+        ["maximumFreeSurfaceHeadErrorMetres","maximumVerticalWorkResidualJoules","verticalFluidMomentumClosureClaimed","verticalDragApplied","reciprocalHorizontalWetColumns"]
             .into_iter().any(|key|before[key]!=after[key]){
         return Err("E_BINDING: recovered original free-surface authority changed".into());
     }
@@ -327,7 +374,7 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     Ok(())
 }
 pub(super) fn bind(value:&Value,s:Spec,h:buoyancy::Policy,p:Policy,old:Option<buoyancy::Phase>,end:Option<buoyancy::Phase>,
-    volume:Range,gravity:f64,elapsed:f64,exterior:Range,area:Range,steps:usize)->Result<()>{
+    volume:Range,gravity:f64,elapsed:f64,exterior:Range,area:Range,steps:usize,cells:usize)->Result<()>{
     let old=old.ok_or("E_BINDING: actual original free-surface hull world phase")?;
     let end=end.ok_or("E_BINDING: actual final free-surface hull world phase")?;
     let phase=array(&value["dryPartialAndFullObservedPhaseCounts"])?;
@@ -335,7 +382,8 @@ pub(super) fn bind(value:&Value,s:Spec,h:buoyancy::Policy,p:Policy,old:Option<bu
     for cell in phase{observed=observed.checked_add(size(cell)?).ok_or("E_LIMIT: exact staged free-surface phase counts")?;}
     let wanted=steps.checked_mul(3).ok_or("E_LIMIT: complete original wet phase population")?;
     if value["schema"]!=RECEIPT||value["scope"]!=SCOPE||value["verticalFluidMomentumClosureClaimed"]!=false||
-        value["verticalDragApplied"]!=false||size(&value["observedPressureHalfSteps"])?!=steps||phase.len()!=3||
+        value["verticalDragApplied"]!=false||(if cells>1{value["reciprocalHorizontalWetColumns"]!=true}
+            else{!value["reciprocalHorizontalWetColumns"].is_null()})||size(&value["observedPressureHalfSteps"])?!=steps||phase.len()!=3||
         observed!=wanted||
         real(&value["maximumVerticalWorkResidualJoules"])?!=h.work_limit||
         real(&value["maximumFreeSurfaceHeadErrorMetres"])?!=p.error{

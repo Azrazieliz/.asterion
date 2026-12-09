@@ -1537,6 +1537,46 @@ mod future_liquid_source_fixtures{
         assert!(real(&phase["velocityMetresPerSecond"]).unwrap().abs()<2e-6);
         let wet=&last["floatingHullWetState"]["wetOriginalVolumeCubicMetres"];
         assert!((real(&wet[0]).unwrap()-7.*expected/8.).abs()<1e-8);
+        // Original tetra crosses the x=1/2 grid plane by half its
+        // width. The left head leaves a measured 1/8 dry cap; the
+        // higher right head submerges the entire 1/8 right shard.
+        let mut crossing=floater.clone();
+        let body=&mut crossing["channel"]["immersedPlanarSolid"];
+        body["cells"]=json!([0,1]);body["massKg"]=json!(0.003);
+        for at in (base-9..base+1).step_by(3){
+            let x=real(&crossing["initial"]["coordinates"][at]).unwrap();
+            crossing["initial"]["coordinates"][at]=json!(x+0.484375);
+            crossing["initial"]["velocity"][at+1]=json!(0.);
+        }
+        for (i,(level,share)) in [(0.3125,0.75),(0.375,0.125),(0.3125,0.),(0.375,0.)].into_iter().enumerate(){
+            crossing["channel"]["initialState"][i][0]=json!(level-share*expected);
+            for j in 0..3{crossing["initial"]["coordinates"][9*i+3*j+1]=json!(level);}
+        }
+        let direct=animate(&float_program,&crossing,&mut budget(),&c).unwrap();
+        let conservation=&direct["conservation"];
+        let partition=&conservation["initialFloatingHullWetState"]["actualOriginalColumns"];
+        assert_eq!(array(partition).unwrap().len(),2);
+        for (i,share) in [0.75,0.125].into_iter().enumerate(){
+            let q=&partition[i]["wetOriginalVolumeCubicMetres"];
+            assert!(real(&q[0]).unwrap()-1e-14<=share*expected&&share*expected<=real(&q[1]).unwrap()+1e-14);
+        }
+        let proof=&conservation["immersedPlanarSolidExchange"];
+        assert_eq!(proof["verticalResponse"]["reciprocalHorizontalWetColumns"],true);
+        assert!(real(&proof["horizontalPressureImpulseNewtonSeconds"][0][1]).unwrap()<0.);
+        assert!(real(&proof["dissipatedDragEnergyJoules"][0][0]).unwrap()>0.);
+        let drag=real(&proof["bodyDragImpulseNewtonSeconds"][0][0]).unwrap();
+        let reciprocal=real(&proof["liquidDragImpulseNewtonSeconds"][0][0]).unwrap();
+        assert!((drag+reciprocal).abs()<1e-8);
+        assert!(real(&proof["originalSolidBuoyancyImpulseNewtonSeconds"][0]).unwrap()>0.);
+        let first=stage(&float_program,&json!({"source":crossing,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&float_program,&json!({"source":crossing,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],direct["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],conservation["frames"]);
+        let walls=&direct["frames"][0]["continuousVerification"]["geometry"]["originalNonrigidFloatingInterface"];
+        assert_eq!(walls["exactCrossComponentPairsOnly"],true);
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["frames"][0]["floatingHullWetState"]["actualOriginalColumns"].as_array_mut().unwrap().swap(0,1);
+        assert!(stage(&float_program,&json!({"source":crossing,"frontier":forged}),&mut budget(),&c).is_err());
         let mut pretend=floater.clone();
         pretend["floatingHullInterface"]=json!({"liquid":"water","hull":"tracer"});
         // An external request field cannot manufacture an internal generic

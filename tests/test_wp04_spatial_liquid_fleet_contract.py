@@ -64,7 +64,9 @@ def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
               "maximumFreeSurfaceHeadErrorMetres":1.e-6,"maximumFreeSurfaceHeadIterations":32}
     assert validate({**native,"cells":[0],"verticalResponse":floating},scope)
     assert not validate({**native,"cells":[0],"verticalResponse":vertical},scope)
-    assert not validate({**native,"verticalResponse":floating},scope)
+    assert validate({**native,"cells":[0,1],"verticalResponse":floating},scope)
+    assert validate({**native,"verticalResponse":floating},scope)
+    assert not validate({**native,"cells":[],"verticalResponse":floating},scope)
     assert not validate({**native,"cells":[0],"verticalResponse":{**floating,"maximumFreeSurfaceHeadIterations":0}},scope)
     limits["coordinates"]=3
     assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]

@@ -206,7 +206,7 @@ def mechanical_schema(limits):
             "schema":{"const":"asterion.native-fully-submerged-vertical-buoyancy/1"},
             "maximumVerticalWorkResidualJoules":positive,
         })
-        floating=object_schema({**planar_fields,"cells":arr(integer_,1,1),"verticalResponse":object_schema({
+        floating=object_schema({**planar_fields,"cells":arr(integer_,limits["coordinates"],1),"verticalResponse":object_schema({
             "schema":{"const":"asterion.native-free-surface-hull-buoyancy/1"},
             "maximumVerticalWorkResidualJoules":positive,"maximumFreeSurfaceHeadErrorMetres":positive,
             "maximumFreeSurfaceHeadIterations":{**integer_,"minimum":1},

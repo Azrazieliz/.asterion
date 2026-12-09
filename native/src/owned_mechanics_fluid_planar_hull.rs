@@ -104,7 +104,7 @@ impl<'a> Hull<'a>{
         let axes=[horizontal.next().ok_or("E_BINDING: original horizontal axes")?,horizontal.next().ok_or("E_BINDING: original horizontal axes")?];
         let raw_cells=array(&raw["cells"])?;
         let floating=spec.vertical.is_some_and(|s|s.floating.is_some());
-        if (if floating{raw_cells.len()!=1}else{raw_cells.len()<4})||raw_cells.len()>size(&policy["maximumPlanarSolidCells"])?{
+        if (if floating{raw_cells.is_empty()}else{raw_cells.len()<4})||raw_cells.len()>size(&policy["maximumPlanarSolidCells"])?{
             return Err("E_LIMIT: signed native planar hull grid support".into());
         }
         b.reserve(bytes(raw_cells.len(),384)?)?;
@@ -231,7 +231,7 @@ impl<'a> Hull<'a>{
         let mut target=std::collections::BTreeSet::new();
         for row in array(&channel["coordinateTargets"])?{
             b.charge(42,c)?;
-            if size(&row["cell"])?==self.cells[0]{
+            if self.cells.binary_search(&size(&row["cell"])?).is_ok(){
                 b.reserve(64)?;
                 target.insert(size(&row["coordinate"])?);
             }
@@ -258,7 +258,7 @@ impl<'a> Hull<'a>{
             if inside{b.reserve(24)?;permitted.push(i);}
         }
         if permitted.is_empty(){
-            return Err("E_BINDING: no original direct water surface triangles belong to the independently observed float support cell".into());
+            return Err("E_BINDING: no original direct water surface triangles belong to the independently observed float support rectangle".into());
         }
         Ok(permitted)
     }
@@ -399,7 +399,7 @@ impl<'a> Hull<'a>{
         let float_policy=s.vertical.and_then(|v|v.floating);
         let occupancy=if let Some(policy)=float_policy{floating::occupied(self,before,water,bed,policy,b,c)?}
             else{self.occupied(source,volume,before.position,b,c)?};
-        if float_policy.is_some()&&occupancy[0].high==0.{
+        if float_policy.is_some()&&occupancy.iter().all(|w|w.high==0.){
             b.release(bytes(occupancy.len(),std::mem::size_of::<Range>())?)?;
             return Ok(before);
         }
@@ -519,7 +519,7 @@ impl<'a> Hull<'a>{
             "verticalResponseApplied":self.spec.vertical.is_some(),"angularResponseApplied":false,"freeSurfaceCrossingAllowed":self.spec.vertical.and_then(|v|v.floating).is_some()});
 
         if let Some(plan)=self.spec.vertical{
-            value["verticalResponse"]=if let Some(policy)=plan.floating{ledger.float.receipt(plan,policy)}
+            value["verticalResponse"]=if let Some(policy)=plan.floating{ledger.float.receipt(plan,policy,self.cells.len()>1)}
                 else{ledger.vertical.receipt(plan)};
         }
         Ok(value)
@@ -671,7 +671,7 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
     let gravity=real(&config["gravityMetresPerSecondSquared"])?;
     if let (Some(authority),Some(policy))=(s.vertical,floating){
         floating::bind(&proof["verticalResponse"],s,authority,policy,start.vertical,terminal.vertical,solid,gravity,seconds,
-            directed(&exterior[vertical])?,area,count)?;
+            directed(&exterior[vertical])?,area,count,cells.len())?;
     }else{
         buoyancy::bind(&proof["verticalResponse"],s,start.vertical,terminal.vertical,solid,gravity,seconds,directed(&exterior[vertical])?,count)?;
     }
@@ -705,8 +705,9 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
             }
             let sensible=if let Some(policy)=floating{
                 let support=*ids.first().ok_or("E_BINDING: original floating hull resident hydraulic column")?;
-                if ids.len()!=1{return Err("E_BINDING: actual single resident floating hull cell must not be changed".into());}
-                floating::verify_wet(witness,water,bed_wire,base,support,phase,area,solid,policy,head_error)?;
+                if cells.len()==1{
+                    floating::verify_wet(witness,water,bed_wire,base,support,phase,area,solid,policy,head_error)?;
+                }else{floating::verify_columns(witness,water,bed_wire,base,cells,phase,area,solid,policy,head_error,b,c)?;}
                 total.defined&&total.low>=0.&&total.high<=solid.high+allowed.low
             }else{witness.is_null()&&inside(total.sub(solid),allowed.low)};
             if !sensible{

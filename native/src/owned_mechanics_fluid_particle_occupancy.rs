@@ -165,6 +165,18 @@ fn observed_moments(shell:&Shell,vertical:Option<(usize,f64,f64)>,b:&mut Budget,
 /// volume and first moment about that cell's stationary physical floor.
 pub(in super::super::super) fn wet_volume_moment(triangles:&[Triangle],vertical:usize,level:f64,shift:f64,floor:f64,
     b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
+    wet_column_volume_moment(triangles,None,vertical,level,[0.;3],shift,floor,b,c)
+}
+pub(in super::super::super) fn wet_spatial_volume_moment(triangles:&[Triangle],column:Column,vertical:usize,
+    level:f64,shift:[f64;3],floor:f64,b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
+    column.check()?;
+    if column.axes.contains(&vertical)||vertical>=3||shift.iter().any(|v|!v.is_finite()){
+        return Err("E_BINDING: original spatial wet-column pullback axes".into());
+    }
+    wet_column_volume_moment(triangles,Some(column),vertical,level,shift,shift[vertical],floor,b,c)
+}
+fn wet_column_volume_moment(triangles:&[Triangle],column:Option<Column>,vertical:usize,level:f64,
+    world_shift:[f64;3],shift:f64,floor:f64,b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
     if vertical>=3||[level,shift,floor].iter().any(|v|!v.is_finite())||level<floor||triangles.len()<4{
         return Err("E_BINDING: original closed resident shell and finite liquid head cut".into());
     }
@@ -184,7 +196,15 @@ pub(in super::super::super) fn wet_volume_moment(triangles:&[Triangle],vertical:
             shell.push(polygon);
         }
         if !submerged{return Ok([Range::exact(0.);2]);}
-        let shell=clip(shell,vertical,level,shift,Ordering::Less,b,c)?;
+        let mut shell=clip(shell,vertical,level,shift,Ordering::Less,b,c)?;
+        if let Some(column)=column{
+            for (i,&axis) in column.axes.iter().enumerate(){
+                shell=clip(shell,axis,column.extents[i][0],world_shift[axis],Ordering::Greater,b,c)?;
+                if shell.is_empty(){return Ok([Range::exact(0.);2]);}
+                shell=clip(shell,axis,column.extents[i][1],world_shift[axis],Ordering::Less,b,c)?;
+                if shell.is_empty(){return Ok([Range::exact(0.);2]);}
+            }
+        }
         observed_moments(&shell,Some((vertical,shift,floor)),b,c)
     })
 }
@@ -307,6 +327,25 @@ pub(in super::super::super) fn section(triangles:&[Triangle],axis:usize,level:f6
 }
 pub(in super::super::super) fn section_strip(triangles:&[Triangle],axis:usize,level:f64,offset:f64,
     strip:Option<(usize,[f64;2],f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    section_measure(triangles,axis,level,offset,strip,None,b,c)
+}
+/// Independent cap integral of max(head-y,0) over the actual rigid
+/// section, in the floor-independent world vertical datum. Opposite
+/// columns have independent surface cuts; whole area times head
+/// difference would incorrectly include any dry portion.
+pub(in super::super::super) fn wet_section_pressure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,
+    strip:(usize,[f64;2],f64),vertical:usize,head:Range,rise:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if vertical>=3||vertical==axis||vertical==strip.0||!head.defined||!rise.is_finite(){
+        return Err("E_BINDING: original wet strip vertical ordinate".into());
+    }
+    let low=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.low,rise)),b,c)?;
+    let high=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.high,rise)),b,c)?;
+    let bounds=Range::interval(low.low,high.high);
+    if !bounds.defined{return Err("E_EVIDENCE: inconsistent actual wet strip cap pressure enclosure".into());}
+    Ok(bounds)
+}
+fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:Option<(usize,[f64;2],f64)>,
+    wet:Option<(usize,f64,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.with_live_scope(|b|{
         let plane=RationalPlane::axis_pullback(axis,level,offset,b,c)?;
         b.reserve(plane.resident_bytes()?)?;
@@ -361,13 +400,31 @@ pub(in super::super::super) fn section_strip(triangles:&[Triangle],axis:usize,le
             ring=clip_open_face(ring,&upper,Ordering::Less,true,b,c)?;
             if ring.len()<3{return Ok(Range::exact(0.));}
         }
+        if let Some((vertical,head,rise))=wet{
+            let surface=RationalPlane::axis_pullback(vertical,head,rise,b,c)?;
+            b.reserve(surface.resident_bytes()?)?;
+            ring=clip_open_face(ring,&surface,Ordering::Less,true,b,c)?;
+            if ring.len()<3{return Ok(Range::exact(0.));}
+        }
         let mut area=Range::exact(0.);
         for i in 1..ring.len()-1{
             let [lo,hi]=RationalVertex::projected_area_bounds([&ring[0],&ring[i],&ring[i+1]],axis,b,c)?;
-            area=area.add(Range::interval(lo,hi));
+            let mut measure=Range::interval(lo,hi);
+            if let Some((vertical,head,rise))=wet{
+                let mut sum=Range::exact(0.);
+                for p in [&ring[0],&ring[i],&ring[i+1]]{
+                    b.charge(42,c)?;
+                    let (_,r)=p.presentation(b,c)?;
+                    let q=Range::exact(head).sub(Range::interval(r[vertical][0],r[vertical][1]).add(Range::exact(rise)));
+                    if !q.defined||q.high<0.{return Err("E_EVIDENCE: dry original cap vertex retained in wet pressure integral".into());}
+                    sum=sum.add(Range::interval(q.low.max(0.),q.high));
+                }
+                measure=measure.mul(sum.div(Range::exact(3.)));
+            }
+            area=area.add(measure);
         }
         if !area.defined||area.high<0.{return Err("E_NUMERIC: valid exact native submerged section area".into());}
-        Ok(Range::interval(if strip.is_some()||inside&&outside{area.low.max(0.)}else{0.},area.high))
+        Ok(Range::interval(if (strip.is_some()&&wet.is_none())||inside&&outside{area.low.max(0.)}else{0.},area.high))
     })
 }
 
@@ -729,6 +786,30 @@ mod planar_strip_fixtures{
 #[cfg(test)]
 mod free_surface_moment_fixtures{
     use super::*;
+    #[test]
+    fn actual_partially_wet_neighbours_have_distinct_truncated_cap_pressure_and_conserve_original_volume(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let left=Column{axes:[0,2],extents:[[-1.,0.5],[-1.,2.]]};
+        let right=Column{axes:[0,2],extents:[[0.5,2.],[-1.,2.]]};
+        let r=Range::exact;
+        let low=wet_spatial_volume_moment(&original,left,1,0.25,[0.;3],-1.,&mut b,&c).unwrap();
+        let high=wet_spatial_volume_moment(&original,right,1,0.5,[0.;3],-1.,&mut b,&c).unwrap();
+        let encloses=|a:Range,z:f64|a.low<=z&&z<=a.high;
+        assert!(encloses(low[0],5./64.)&&encloses(high[0],1./48.));
+        let strip=(2,[-1.,2.],0.);
+        let cap_l=wet_section_pressure(&original,0,0.5,0.,strip,1,r(0.25),0.,&mut b,&c).unwrap();
+        let cap_r=wet_section_pressure(&original,0,0.5,0.,strip,1,r(0.5),0.,&mut b,&c).unwrap();
+        assert!(encloses(cap_l,5./384.)&&encloses(cap_r,1./24.));
+        let full=wet_exterior_wrench(&original,left,1,[0.;3],0.25,-1.,&mut b,&c).unwrap()
+            .add(wet_exterior_wrench(&original,right,1,[0.;3],0.5,-1.,&mut b,&c).unwrap());
+        assert!(encloses(full.force[0],-11./384.)&&encloses(full.force[1],19./192.)&&encloses(full.force[2],0.));
+        assert!(encloses(cap_l.sub(cap_r),-11./384.));
+        // A whole submerged cross-section times head difference would
+        // incorrectly report -1/32 in the same source geometry.
+        assert!(!encloses(cap_l.sub(cap_r),-1./32.));
+    }
     #[test]
     fn exact_tetra_wet_volume_first_moment_and_original_surface_force_agree(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
