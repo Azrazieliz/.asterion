@@ -4073,3 +4073,12 @@ bare-state originals and signed geometry/field bindings are still
 required. A requested but unresolved sewn body never falls back to
 the unstitched representation. An authored retained-field fixture
 covers the exact-body path and mismatched or absent geometry.
+
+### Independent Character GLB validation checks the actual active scene
+
+The export inspector now rejects missing, repeated or foreign scene
+roots independently of its accessor checks. Each expected body part
+must be placed exactly once as an unskinned identity world root.
+The inspector releases parsed per-part buffers and drops the decoded
+catalog before constructing its separately retained triangle hierarchy.
+Future negative cases keep the mesh catalog but break scene bindings.

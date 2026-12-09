@@ -21368,7 +21368,13 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "eb4c89370621e927842637ba3e4c3a54b3c169ff",
+      "current_verified_checkpoint_before_source_update": "08920dc5e29ac7bad0267178760dd0812e2e7f5d",
+      "anisotropic_native_rough_conductor": "621626c22bfab225775bfb41db84db168b19082a",
+      "exact_indexed_planar_native_transmission": "9dd4e72cb6a6d001832801bc5523567896bfe923",
+      "consistent_camera_and_bounce_lambertian_law": "4e556a5c6301eda84f643e9331b0bdfb58d7c774",
+      "checked_multi_chart_body_seam_junctions": "20b376f1746411454ac9fcedf9ae9086d9ba8362",
+      "signed_independent_stitched_body_appearance": "08920dc5e29ac7bad0267178760dd0812e2e7f5d",
+      "independent_character_glb_active_world_roots": "Independently inspect decoded active scene placement, matrix and absence of skin, then check actual triangular geometry. Retire scoped parsed buffers before BVH traversal. Future source fixtures authored but not executed.",
       "independent_stiffness_actuator_work_observation": "eb4c89370621e927842637ba3e4c3a54b3c169ff",
       "native_time_prescribed_compliance_and_independent_force_comparison": "65553e71cc205722a831dd15787eebec33db2a8a",
       "bounded_native_period_candidate_selection_workspace": "bbcddd288bdc7ce381b442a026536892ed559213",
@@ -21442,6 +21448,10 @@
     "source_witnesses": [
       "native/src/owned_character_bare_counterpart.rs",
       "native/src/owned_character_independent_body.rs",
+      "native/src/owned_character_exact_body_seam.rs",
+      "native/src/owned_character_independent_body_appearance.rs",
+      "asterion/knowledge_character_membership.py",
+      "native/src/scene_asset.rs",
       "native/src/owned_surface_plane_boolean.rs",
       "native/src/owned_surface_boolean_appearance.rs",
       "native/src/owned_mechanics_thickness_support.rs",
@@ -21479,7 +21489,7 @@
     "remaining_source": [
       "K01: unverified and poorly constrained nonmatching seams, crossings without an admissible exact or signed rational projection, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
       "E03: arbitrary protected retessellation, general nonlinear cap interiors, multi-stage fit and continuous agreement beyond admitted decoded hierarchical TRS and verified source skin",
-      "E04: nonlinear gaps beyond admitted degree-four polynomial scope, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, spectral/volumetric transmission and general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
+      "E04: nonlinear gaps beyond the admitted exact polynomial profiles through degree six, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, spectral/volumetric transmission and general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."
     ],
     "deferred_integration": [

@@ -644,6 +644,25 @@ fn retains_orientation(before:[Point;3],after:[Point;3],b:&mut Budget,c:&AtomicB
     Err("E_INTEGRITY: already admitted body source orientation is degenerate".into())
 }
 
+fn active_body_roots(decoded:&Value,count_expected:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let doc=&decoded["document"];
+    let selector=count(&doc["scene"])?;
+    let active=doc["scenes"].as_array().and_then(|v|v.get(selector)).ok_or("E_EXPORT: actual active independent body scene")?;
+    let roots=active["nodes"].as_array().filter(|v|v.len()==count_expected)
+        .ok_or("E_EXPORT: active scene does not place every independent body component")?;
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(count_expected)?.checked_add(64).ok_or("E_LIMIT: reopened body root incidence")?)?;
+        let mut seen=vec![false;count_expected];
+        for root in roots{
+            b.charge(24,c)?;
+            let prior=seen.get_mut(count(root)?).ok_or("E_EXPORT: foreign root in independent body scene")?;
+            if std::mem::replace(prior,true){return Err("E_EXPORT: repeated independent body scene root".into());}
+        }
+        if seen.contains(&false){return Err("E_EXPORT: independent body node is not an active scene root".into());}
+        Ok(())
+    })
+}
+
 fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let threshold=positive(&scope["maximumCoordinateShiftMetres"])?;
     let maximum_pairs=size(&scope["maximumReopenedIntersectionPairs"])?;
@@ -685,22 +704,29 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
         if n>max_encoded{
             return Ok((Value::Null,json!({"state":"unavailable-body-glb-exceeds-admitted-encoded-bytes","actualBytes":n})));
         }
+        let before_decode=b.live_bytes;
         let decoded=owned_codec::decode(&json!({"schema":"asterion.codec/1","format":"glb"}),&artifact,b,c)?;
+        let retained_decode=b.live_bytes.checked_sub(before_decode).ok_or("E_INVARIANT: independent body codec residency")?;
         if decoded["sourceSha256"]!=artifact["sha256"]||decoded["skins"].as_array().is_none_or(|v|!v.is_empty())
             ||decoded["images"].as_array().is_none_or(|v|!v.is_empty())||decoded["animations"].as_array().is_none_or(|v|!v.is_empty()){
             return Err("E_INTEGRITY: reopened body export must be identical-byte geometry-only content".into());
         }
         let geometry=decoded["parts"].as_array().filter(|rows|rows.len()==parts.len()).ok_or("E_INTEGRITY: exact reopened body primitive population")?;
         let nodes=decoded["nodes"].as_array().filter(|rows|rows.len()==parts.len()).ok_or("E_INTEGRITY: exact reopened body node population")?;
+        active_body_roots(&decoded,parts.len(),b,c)?;
         let mut all_positions=Vec::<[Point;3]>::new();let mut topology=Vec::<[usize;3]>::new();
         let mut source_topology=BTreeMap::new();let mut worst=0f64;
-        b.reserve(u64::try_from(parts.iter().map(|v|v.faces.len()).sum::<usize>())?.checked_mul(256)
+        let total_faces=parts.iter().try_fold(0usize,|n,part|n.checked_add(part.faces.len()).ok_or("E_LIMIT: reopened body faces"))?;
+        b.reserve(u64::try_from(total_faces)?.checked_mul(256)
             .ok_or("E_LIMIT: full reopened body triangle geometry and original topology")?)?;
+        all_positions.try_reserve_exact(total_faces)?;topology.try_reserve_exact(total_faces)?;
         for (ordinal,part) in parts.iter().enumerate(){
             b.charge(64,c)?;
             let source=&sources[part.piece];let actual=&geometry[ordinal];let node=&nodes[ordinal];
             if count(&actual["mesh"])?!=ordinal||count(&actual["primitive"])?!=0||actual["mode"]!="Triangles"
-                ||count(&node["mesh"])?!=ordinal||node["name"]!=part.name||node["children"].as_array().is_none_or(|v|!v.is_empty())
+                ||count(&node["index"])?!=ordinal||count(&node["mesh"])?!=ordinal||node["name"]!=part.name
+                ||!node["skin"].is_null()||node["children"].as_array().is_none_or(|v|!v.is_empty())
+                ||node["matrix"]!=json!([[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]])
                 ||tuple::<3>(&node["translation"])?!=[0.;3]||tuple::<3>(&node["scale"])?!=[1.;3]
                 ||tuple::<4>(&node["rotation"])?!=[0.,0.,0.,1.]{
                 return Err("E_INTEGRITY: reopened independent body geometry topology and world transform exactly prescribed".into());
@@ -708,8 +734,9 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
             let points=actual["vertices"].as_array().filter(|v|v.len()==part.vertices.len()).ok_or("E_INTEGRITY: complete reopened body vertex set")?;
             let indices=actual["indices"].as_array().filter(|v|v.len()==part.faces.len().saturating_mul(3))
                 .ok_or("E_INTEGRITY: complete reopened oriented body incidence")?;
-            b.reserve(u64::try_from(points.len())?.checked_mul(96).ok_or("E_LIMIT: actual reopened body part vertex workspace")?)?;
-            let mut reopened=Vec::new();
+            let point_work=u64::try_from(points.len())?.checked_mul(96).ok_or("E_LIMIT: actual reopened body part vertex workspace")?;
+            b.reserve(point_work)?;
+            let mut reopened=Vec::new();reopened.try_reserve_exact(points.len())?;
             for (p,&old) in points.iter().zip(&part.vertices){
                 b.charge(48,c)?;
                 let measured=tuple::<3>(p)?;let original=source.vertices[old];
@@ -737,7 +764,9 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
                 }
                 all_positions.push(body_after);topology.push(top);
             }
+            drop(reopened);b.release(point_work);
         }
+        drop(decoded);b.release(retained_decode);
         if worst>predicted_shift{return Err("E_INTEGRITY: checked conventional displacement exceeded its preflight world-coordinate bound".into());}
         let tree=Bvh::build(all_positions.len(),4,|i|Ok(all_positions[i]),b,c)?;
         let (tested,found)=tree.surface_intersections(&topology,maximum_pairs,1,b,c)?;
@@ -746,7 +775,8 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
         }
         Ok((artifact,json!({"state":"geometry-only-body-glb-independently-reopened","actualComponents":parts.len(),
             "actualReopenedTrianglePairsChecked":tested,"maximumWorldCoordinateShiftUpperMetres":worst,
-            "preservesActualTriangleOrderAndMetricWorldPositions":true,"certifiesAppearanceOrPhysicalClearance":false})))
+            "preservesActualTriangleOrderAndMetricWorldPositions":true,"verifiedActiveWorldRoots":parts.len(),
+            "certifiesAppearanceOrPhysicalClearance":false})))
     })?;
     let ext=crate::native_program::value_bytes(&result.0,b.max_bytes.saturating_sub(b.live_bytes),0)?
         .checked_add(crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)
@@ -900,6 +930,20 @@ mod tests{
         compose(visible,bare,request,&json!({"characterForm":"fixture","registeredPoseSha256":"a".repeat(64),"bareConfigurationSha256":"b".repeat(64)}),
             &policy(),&mut Budget::new(1<<28,1<<28),&AtomicBool::new(false))
     }
+    #[test]
+    fn body_geometry_catalog_does_not_make_omitted_or_repeated_active_scene_instances_valid(){
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<16,1<<16);
+        let mut decoded=json!({"document":{"scene":1,"scenes":[{"nodes":[0,1]},{"nodes":[1,0]}]},
+            "nodes":[{"index":0,"mesh":0},{"index":1,"mesh":1}]});
+        active_body_roots(&decoded,2,&mut budget,&c).unwrap();
+        assert_eq!(budget.live_bytes,0);
+        for invalid in [json!([0]),json!([0,0]),json!([0,2])]{
+            decoded["document"]["scenes"][1]["nodes"]=invalid;
+            assert!(active_body_roots(&decoded,2,&mut budget,&c).is_err());
+            assert_eq!(budget.live_bytes,0);
+        }
+    }
+
     #[test]
     fn coincident_cross_domain_pairs_veto_both_source_triangles_while_preserving_original_alternatives(){
         let coincident=[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]];
