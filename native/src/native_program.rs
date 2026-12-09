@@ -203,7 +203,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -892,7 +892,7 @@ impl Machine<'_,'_,'_>{
                 let result=crate::owned_skin::execute(&asset,&requirements,&policy,e["op"]=="geometry.fit-skin",&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
-            "geometry.prepare-surface"|"geometry.verify-export"=>{
+            "geometry.prepare-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
                 let policy=self.eval(&e["policy"],scope,depth+1)?;
                 let decoded=if e["op"]=="geometry.verify-export"{self.eval(&e["decoded"],scope,depth+1)?}else{Value::Null};
@@ -904,6 +904,7 @@ impl Machine<'_,'_,'_>{
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: editable surface live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=if e["op"]=="geometry.prepare-surface"{crate::owned_surface::prepare(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
+                    else if e["op"]=="geometry.verify-radial-interfaces"{crate::owned_surface::verify_radial_interfaces(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
                     else{crate::owned_surface::verify_export_with_evidence(&asset,&decoded,&requirements,&policy,&open_depth,&closed_depth,&trim,&decoded_cap,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }

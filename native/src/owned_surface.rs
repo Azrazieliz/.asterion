@@ -7,6 +7,11 @@ use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::atomic::AtomicBool};
 #[path="owned_surface_remesh.rs"]mod remesh;
 #[path="owned_surface_uv.rs"]mod uv;
 #[path="owned_surface_export.rs"]mod export;
+#[path="owned_surface_radial_interface.rs"]mod radial_interface;
+
+pub(crate) fn verify_radial_interfaces(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    radial_interface::native(asset,requirements,policy,b,c)
+}
 pub use export::verify_export;
 
 type Point=[f64;3];

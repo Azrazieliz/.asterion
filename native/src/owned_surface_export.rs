@@ -664,12 +664,23 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         if !required_measured_caps.is_empty()&&decoded_poses.is_null(){
             return Err("E_EVIDENCE: requested held-out cap deformation measurements did not bind to a decoded cap and pose bank".into());
         }
+        let radial=super::radial_interface::observe(&requirements["radialInterfaces"],components,p.pairs,
+            |component,observe,b|{
+                let domain=scene_domains.get(component).ok_or("E_EXPORT: distinct actual world-root radial interface domains")?;
+                let rows=scene_triangles.get(domain.first..domain.end).ok_or("E_EXPORT: actual decoded radial interface triangles")?;
+                for row in rows{
+                    if row.2!=component{return Err("E_EXPORT: exact component identity of decoded radial interface".into());}
+                    observe(row.0,b)?;
+                }
+                Ok(())
+            },b,c)?;
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         let containment=if active_instances>1{decoded_containment(&scene_triangles,&scene_domains,&interaction,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,
-            "crossComponentContainmentObservation":containment,"independentDecodedCapPoseObservation":decoded_poses,"explicitGeometryReopened":true,"materialObservation":material_observation,
+            "crossComponentContainmentObservation":containment,"independentDecodedCapPoseObservation":decoded_poses,
+            "independentDecodedRadialInterfaceObservation":radial,"explicitGeometryReopened":true,"materialObservation":material_observation,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
 }

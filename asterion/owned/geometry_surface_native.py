@@ -54,6 +54,10 @@ def surface_schema(base,policy,limits):
         "boundaryLoops":optional_count,"genusSum":optional_count,"uvMode":{"enum":["recover","preserve"]}})
     result=deepcopy(base)
     result["properties"]["surfaceConstruction"]=object_schema({"components":array(component,limits["components"],1)})
+    scalar={"type":"number","maxDigits":24}
+    radial=object_schema({"outerComponent":label,"innerComponent":label,"axisOriginMetres":array(scalar,3,3),
+        "axisDirection":array(scalar,3,3),"minimumRadialClearanceMetres":{**scalar,"exclusiveMinimum":0}})
+    result["properties"]["surfaceConstruction"]["properties"]["radialInterfaces"]=array(radial,p["maximumPairChecks"])
     result["required"]=sorted([*result["required"],"surfaceConstruction"])
     return result
 

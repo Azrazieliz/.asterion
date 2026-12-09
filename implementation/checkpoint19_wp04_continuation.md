@@ -5140,3 +5140,14 @@ relations from the actual independently verified new velocity.
 Insufficient proof grants, invalid authority and earlier
 unrepresentable contacts still fail closed. No algebraic impact was
 rounded onto the source clock.
+
+D09 static metric fit has a connected, optional radial-interface
+predicate. E03 verifies the actual native inner/outer mesh
+triangles before encoding, retains the requirement across scoped
+edits, then independently repeats it on the active reopened GLB
+world-root triangles. The bore bound examines complete projected
+faces, not just corner radii; the inner bound includes every decoded
+face. Authored future instruments compare the .014m/.012m bore cases
+and reject a face whose interior crosses the axis. This predicate
+does not infer the original hidden hinge axis or prove motion over
+a joint envelope.
