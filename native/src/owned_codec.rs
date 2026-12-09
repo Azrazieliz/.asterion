@@ -1103,19 +1103,21 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let material_rows=input["materials"].as_array().into_iter().flatten();
     let named_components=input["components"].as_array().into_iter().flatten().map(|p|&p["material"]);
     let parts=input["parts"].as_array().into_iter().flatten().map(|p|&p["material"]);
-    let mut transmits=false;let mut reflects=false;
+    let mut transmits=false;let mut reflects=false;let mut mirror=false;
     for material in material_rows.chain(named_components).chain(parts).chain(std::iter::once(&input["material"])){
         b.charge(48,c)?;
         transmits|=!material["nativeRayTransmission"].is_null();
         reflects|=!material["nativeDiffuseReflectance"].is_null();
+        mirror|=!material["nativeMirrorReflectance"].is_null();
     }
     let view=&input["explicitNativeViewLighting"]["directionalShadow"];
     let sampled_environment=!view["diffuseEnvironment"].is_null();
     let area=view["includeEmissiveSurfaces"]==true;
     let bounce=view["diffuseReflectionSamples"].as_u64().is_some_and(|v|v>0);
-    if !transmits&&!reflects&&view.is_null(){return Ok(Value::Null);}
+    if !transmits&&!reflects&&!mirror&&view.is_null(){return Ok(Value::Null);}
     b.reserve(2048)?;
     Ok(json!({"nativeRGBInterfaceLawDeclared":transmits,"nativeDiffuseReflectorDeclared":reflects,
+        "nativeIdealMirrorDeclared":mirror,"nativeIdealMirrorTransportRequested":view["allowIdealMirrorTransport"]==true,
         "nativeDirectionalVisibilityRequested":!view.is_null(),"nativeDiffuseEnvironmentRequested":sampled_environment,
         "nativeAreaEmissionTransportRequested":area,"nativeReflectedLightRequested":bounce,
         "nativeMaximumDiffuseBounces":bounce.then_some(view["maximumDiffuseBounces"].as_u64().unwrap_or(1)),

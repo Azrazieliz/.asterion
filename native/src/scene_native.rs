@@ -185,7 +185,7 @@ impl<'a> Textures<'a>{
             "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
-        for key in ["nativeRayTransmission","nativeDiffuseReflectance"]{
+        for key in ["nativeRayTransmission","nativeDiffuseReflectance","nativeMirrorReflectance"]{
             if let Some(law)=value.get(key){normalized[key]=law.clone();}
         }
         let mut material=self.material(&normalized,geometry_bytes,c)?;
@@ -241,8 +241,20 @@ impl<'a> Textures<'a>{
             }
             Ok(rgb)
         }).transpose()?;
+        let mirror_reflectance=value.get("nativeMirrorReflectance").map(|law|->Result<V3>{
+            if law["schema"]!="asterion.native-ideal-mirror-reflectance/1"||law.as_object().is_none_or(|v|v.len()!=2){
+                return Err("E_SCOPE: actual authored ideal native mirror interface".into());
+            }
+            let rgb=super::vector3(&law["linearRGB"])?;
+            if rgb.iter().any(|v|!(0. ..=1.).contains(v))||unlit||blend||mask.is_some()||ray_transmission.is_some()
+                ||diffuse_reflectance.is_some()||base_texture.is_some()||occlusion_texture.is_some()
+                ||normal_texture.is_some()||metal_texture.is_some(){
+                return Err("E_SCOPE: ideal native mirror needs a passive opaque geometric interface without competing reflection laws".into());
+            }
+            Ok(rgb)
+        }).transpose()?;
         Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
-            ray_transmission,diffuse_reflectance})
+            ray_transmission,diffuse_reflectance,mirror_reflectance})
     }
 }

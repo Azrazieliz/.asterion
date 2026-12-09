@@ -3989,3 +3989,15 @@ throughput. Existing one-bounce behavior is preserved. The future
 two-wall fixture distinguishes one and two reflected contributions
 with analytically separate expected values. Conventional geometry
 does not claim these native optical effects are portable.
+
+### Native view-dependent geometric mirror reflection
+
+An explicitly signed passive ideal mirror now traces the actual
+perspective or orthographic camera reflection through original
+posed geometry and visible emissive surfaces/transmitting interfaces.
+It does not reuse diffuse background shading or add the ordinary
+rough specular lobe to the ideal material. The future source fixture
+requires the correct displayed RGB from an emitter outside the
+camera frustum and rejects missing native transport admission.
+Repeated ideal mirrors, rough reflection and conventional viewer
+equivalence are not claimed by this profile.
