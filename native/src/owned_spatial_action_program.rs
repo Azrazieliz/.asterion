@@ -58,6 +58,14 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
             shape(scope,&["schema","constraints","minimumNewtons"])&&scope["constraints"].as_array().is_some_and(|rows|
                 (2..=64).contains(&rows.len())&&rows.iter().all(|id|id.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=256))
                 &&rows.windows(2).all(|pair|pair[0].as_str()<pair[1].as_str()))
+        }else if scope["schema"]=="asterion.native-aggregate-load-bearing-hold/1"{
+            shape(scope,&["schema","supports","minimumNewtons"])&&scope["supports"].as_array().is_some_and(|rows|
+                (2..=64).contains(&rows.len())&&rows.iter().all(|row|shape(row,&["constraint","target"])
+                    &&row["constraint"].as_str().is_some_and(|v|!v.is_empty()&&v.len()<=256)
+                    &&shape(&row["target"],&["component","triangle"])
+                    &&row["target"]["component"].as_str().is_some_and(|v|!v.is_empty()&&v.len()<=256)
+                    &&row["target"]["triangle"].as_u64().is_some())
+                &&rows.windows(2).all(|pair|pair[0]["constraint"].as_str()<pair[1]["constraint"].as_str()))
         }else{false};
         if action["kind"]!="hold"||!valid||super::real(&scope["minimumNewtons"])?<=0.{
             return Err("E_SCOPE: mechanically load-bearing hold requires exact signed finite support constraints".into());
@@ -128,7 +136,95 @@ fn handoff_support(scope:&Value,pair:[usize;2],certified:&[Value],start:usize,en
         "checkedContinuousForceCells":checked,"solverMultipliersUsed":false,
         "scope":"at least one enrolled and independently recovered normal support on this actual face pair throughout every force cell; no force sum, grasp or torque inferred"}))
 }
+// A combined solver receipt is indivisible: its exact member roster
+// must match the independently enrolled actor/support pairs throughout
+// the interval. An action can claim a total but never an individual load.
+fn aggregate_support(scope:&Value,action:&Value,geometry:&Value,certified:&[Value],start:usize,end:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let minimum=super::real(&scope["minimumNewtons"])?;
+        let roster=scope["supports"].as_array().filter(|v|(2..=64).contains(&v.len()))
+            .ok_or("E_SCOPE: closed finite aggregate support roster")?;
+        let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: actual held-face universe")?;
+        let locate=|anchor:&Value,b:&mut Budget|->Result<usize>{
+            let mut selected=None;
+            for (i,t) in triangles.iter().enumerate(){
+                b.charge(96,c)?;
+                if t["source"]["component"]==anchor["component"]&&t["source"]["triangle"]==anchor["triangle"]&&selected.replace(i).is_some(){
+                    return Err("E_BINDING: duplicate active aggregate support face".into());
+                }
+            }
+            selected.ok_or_else(||"E_BINDING: missing enrolled aggregate support face".into())
+        };
+        let actor=locate(&action["actor"],b)?;
+        let primary=locate(&action["target"],b)?;
+        b.reserve(8192)?;
+        let mut pairs=BTreeMap::new();let mut targets=BTreeSet::new();
+        for row in roster{
+            let target=locate(&row["target"],b)?;
+            let id=row["constraint"].as_str().ok_or("E_BINDING: actual enrolled aggregate constraint name")?;
+            if !targets.insert(target)||target==actor||pairs.insert(id,[target.min(actor),target.max(actor)]).is_some(){
+                return Err("E_BINDING: each aggregate support must bind a distinct opposing triangle".into());
+            }
+        }
+        if !targets.contains(&primary){return Err("E_SCOPE: aggregate omits the action's actual primary support".into());}
+        let mut observed=f64::INFINITY;let mut checked=0usize;let mut all=true;
+        for frame in certified.get(start..end).ok_or("E_BINDING: aggregate support proof frame extent")?{
+            b.charge(96,c)?;
+            let proof=&frame["continuousVerification"]["continuousManifoldForceBalance"];
+            let Some(rows)=proof["intervals"].as_array().filter(|v|!v.is_empty())else{all=false;break;};
+            if proof["state"]!="proved"||proof["coverageComplete"]!=true||proof["solverMultipliersUsed"]!=false||
+                proof["finiteSupportClockConstrained"]!=true{all=false;break;}
+            let mut cursor=0.;
+            for row in rows{
+                b.charge(96,c)?;
+                let (Some(left),Some(right))=(row["parameter"][0].as_f64(),row["parameter"][1].as_f64())else{all=false;break;};
+                if left!=cursor||!right.is_finite()||right<=left||right>1.||row["state"]!="proved"{all=false;break;}
+                cursor=right;
+                let Some(groups)=row["combinedFiniteNormalReaction"].as_array()else{all=false;break;};
+                let Some(seats)=row["actualFiniteLoadSupport"].as_array()else{all=false;break;};
+                let mut hit=None;
+                for group in groups{
+                    b.charge(96,c)?;
+                    if group["individualAllocation"]!="indeterminate"||group["basis"]!="identical exact affine generalized normal columns"{continue;}
+                    let (Some(ids),Some(actual))=(group["constraints"].as_array(),group["actualTriangles"].as_array())else{continue;};
+                    if ids.len()!=pairs.len()||actual.len()!=pairs.len(){continue;}
+                    let mut examined=BTreeSet::new();let mut valid=true;
+                    for (id,face) in ids.iter().zip(actual){
+                        b.charge(160,c)?;b.reserve(64)?;
+                        let Some(id)=id.as_str()else{valid=false;break;};
+                        if pairs.get(id).is_none_or(|pair|*face!=json!(pair))||!examined.insert(id){valid=false;break;}
+                        let mut matches=0usize;
+                        for seat in seats{
+                            b.charge(48,c)?;
+                            if seat["constraint"]==id&&seat["actualTriangles"]==*face&&seat["combinedNormalReactionGroup"]==group["group"]
+                                &&seat["normalLoadNewtons"].is_null()&&seat["sourceParameter"][0].as_f64().is_some_and(|v|v.is_finite()&&v<=left)
+                                &&seat["sourceParameter"][1].as_f64().is_some_and(|v|v.is_finite()&&v>=right){matches+=1;}
+                        }
+                        if matches!=1{valid=false;break;}
+                    }
+                    if !valid{continue;}
+                    let (Some(lo),Some(hi))=(group["totalNormalLoadNewtons"][0].as_f64(),group["totalNormalLoadNewtons"][1].as_f64())else{continue;};
+                    if lo.is_finite()&&hi.is_finite()&&hi>=lo&&lo>=minimum&&hit.replace(lo).is_some(){all=false;break;}
+                }
+                let Some(lower)=hit else{all=false;break;};
+                if !all{break;}
+                observed=observed.min(lower);checked+=1;
+            }
+            if cursor!=1.{all=false;}
+            if !all{break;}
+        }
+        Ok(json!({"complete":all&&checked>0,"minimumRequestedNormalSupportNewtons":minimum,
+            "minimumIndependentlyRecoveredSupportNewtons":(all&&checked>0).then_some(observed),
+            "signedCombinedSupport":roster,"individualAllocation":"indeterminate",
+            "checkedContinuousForceCells":checked,"solverMultipliersUsed":false,
+            "scope":"one independently recovered total normal reaction at a time; no named individual support load, force sum, grasp or torque inferred"}))
+    })
+}
 fn support(scope:&Value,action:&Value,geometry:&Value,certified:&[Value],start:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if scope["schema"]=="asterion.native-aggregate-load-bearing-hold/1"{
+        return aggregate_support(scope,action,geometry,certified,start,end,b,c);
+    }
     let law=&scope["constraint"];let minimum=super::real(&scope["minimumNewtons"])?;
     let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: signed load-bearing triangle universe")?;
     let mut pair=[usize::MAX;2];
@@ -429,6 +525,35 @@ mod future_schedule_fixtures{
         request[0]["precedence"].as_array_mut().unwrap().push(json!({"before":"retreat","after":"approach"}));
         assert!(schedule(&request,&times,16,&mut b,&c).is_err());
     }
+    #[test]
+    fn aggregate_hold_binds_every_signed_face_and_does_not_claim_member_load(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let actor=json!({"component":"panel","triangle":0});let one=json!({"component":"floor","triangle":0});
+        let two=json!({"component":"floor","triangle":1});
+        let geometry=json!({"triangles":[{"source":actor},{"source":one},{"source":two}]});
+        let action=json!({"actor":actor,"target":one});
+        let scope=json!({"schema":"asterion.native-aggregate-load-bearing-hold/1","minimumNewtons":3.,
+            "supports":[{"constraint":"one","target":one},{"constraint":"two","target":two}]});
+        let frame=json!({"continuousVerification":{"continuousManifoldForceBalance":{"state":"proved","coverageComplete":true,
+            "solverMultipliersUsed":false,"finiteSupportClockConstrained":true,"intervals":[{"parameter":[0.,1.],"state":"proved",
+                "combinedFiniteNormalReaction":[{"group":0,"basis":"identical exact affine generalized normal columns",
+                    "constraints":["one","two"],"actualTriangles":[[0,1],[0,2]],"individualAllocation":"indeterminate",
+                    "totalNormalLoadNewtons":[4.,5.]}],
+                "actualFiniteLoadSupport":[{"combinedNormalReactionGroup":0,"constraint":"one","actualTriangles":[0,1],"sourceParameter":[0.,1.],"normalLoadNewtons":null},
+                    {"combinedNormalReactionGroup":0,"constraint":"two","actualTriangles":[0,2],"sourceParameter":[0.,1.],"normalLoadNewtons":null}]}]}}});
+        let observed=support(&scope,&action,&geometry,&[frame.clone()],0,1,&mut b,&c).unwrap();
+        assert_eq!(observed["complete"],true);
+        assert_eq!(observed["minimumIndependentlyRecoveredSupportNewtons"],4.);
+        assert_eq!(observed["individualAllocation"],"indeterminate");
+        let mut incomplete=frame.clone();
+        let row=&mut incomplete["continuousVerification"]["continuousManifoldForceBalance"]["intervals"][0];
+        row["actualFiniteLoadSupport"][1]["sourceParameter"]=json!([0.25,1.]);
+        assert_eq!(support(&scope,&action,&geometry,&[incomplete],0,1,&mut b,&c).unwrap()["complete"],false);
+        let mut inflated=frame;
+        inflated["continuousVerification"]["continuousManifoldForceBalance"]["intervals"][0]["combinedFiniteNormalReaction"][0]["constraints"][1]=json!("outside-action");
+        assert_eq!(support(&scope,&action,&geometry,&[inflated],0,1,&mut b,&c).unwrap()["complete"],false);
+    }
+
     #[test]
     fn finite_support_changes_at_handoff_without_claiming_unbound_force(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
