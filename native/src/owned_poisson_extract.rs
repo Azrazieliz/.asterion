@@ -17,9 +17,9 @@ fn clear_segment(tree:&Tree,grid:&Grid,solution:&Solution,ray:&Ray,p:&Policy,b:&
 }
 
 // Cast against emitted triangles, never against the fitted potential.
-enum DepthHit{Miss,Outside,Exact{hit:crate::native_geometry::Hit,error:f64}}
+pub(super) enum DepthHit{Miss,Outside,Exact{hit:crate::native_geometry::Hit,error:f64}}
 
-fn checked_depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
+pub(super) fn checked_depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
     b:&mut Budget,c:&AtomicBool)->Result<DepthHit>{
     use crate::native_geometry::{Interval,Ray};
     b.charge(64,c)?;

@@ -15,6 +15,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_tree.rs"]mod tree;
 #[path="owned_poisson_solve.rs"]mod solve;
 #[path="owned_poisson_extract.rs"]mod extract;
+#[path="owned_poisson_completion.rs"]mod completion;
 #[path="owned_poisson_depth.rs"]mod depth;
 #[path="owned_poisson_frame.rs"]mod frame_registration;
 #[path="owned_poisson_open_patch.rs"]mod open_patch;
@@ -345,6 +346,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
     let result=(||->Result<Value>{let sources_catalog=array(sources)?;
         let admitted=admitted_depth_partitions(sources_catalog,&p,b,c)?;
         let mut output=asset.clone();let mut reports=Vec::new();let mut open_evidence=Vec::new();let mut closed_evidence=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
+        let mut completion_studies=Vec::new();let mut provisional=false;
         for row in rows{b.charge(1,c)?;let component=label(&row["component"],&p)?;if !used.insert(component.clone()){return Err("E_SCOPE: solid component was requested twice".into());}
             let selected=originals.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: solid replacement requires one actual named native component".into());}
             let(index,original)=selected[0];if !array(&original["weights"])?.is_empty()||!array(&original["joint_indices"])?.is_empty(){return Err("E_UNSUPPORTED: reconstructing an already bound skin requires its explicit skin-transfer fit".into());}
@@ -358,10 +360,16 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 if !open{return Err("E_SCOPE: one-sided measured normals only apply to explicitly registered open-sheet geometry".into());}
                 positive(&spec["minimumTangentSignalSigma"])
             }).transpose()?;
-            let evidence=selected_evidence(&row["depthSources"],sources_catalog,domain,&remaining,one_sided,&admitted,b,c)?;
+            let mut evidence=selected_evidence(&row["depthSources"],sources_catalog,domain,&remaining,one_sided,&admitted,b,c)?;
+            let completion_spec=row.get("hiddenCompletions").filter(|v|!v.is_null());
+            let selection=if let Some(spec)=completion_spec{
+                if open{return Err("E_SCOPE: hidden wall completion is a scoped closed native solid operation".into());}
+                Some(completion::split(&mut evidence,spec,&remaining,b,c)?)
+            }else{None};
             for source in array(&row["depthSources"])?{consumed.insert(count(source)?);}
             if evidence.reports[0]["frame"]!=asset["frame"]{return Err("E_FRAME: original depth and native asset frames require an explicit transformation".into());}
-            if !open&&p.closed_heldout_first_hit_sigma.is_some()&&evidence.reports.iter().any(|r|
+            if !open&&p.closed_heldout_first_hit_sigma.is_some()&&evidence.reports.iter()
+                .chain(selection.iter().flat_map(|x|x.reports.iter())).any(|r|
                 r["resourcePin"]["sha256"]!=r["sha256"]||r["resourcePin"]["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")){
                 return Err("E_EVIDENCE: independent first-hit depth needs exact pinned originals".into());
             }
@@ -410,7 +418,22 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 let retained=solution.retained(&grid);
                 (extracted,json!({"octree":hierarchy.report(),"solve":solution.report,"field":retained}))
             };
-            remaining.samples=remaining.samples.checked_sub(evidence.samples.len().max(evidence.rays.len())).ok_or("E_LIMIT: retained depth evidence rows")?;
+            if let (Some(spec),Some(selected))=(completion_spec,&selection){
+                let study=completion::apply(&mut extracted,spec,&evidence,selected,domain,&remaining,b,c)?;
+                let ambiguous=study["selectedOffsetMetres"].is_null();
+                provisional|=ambiguous;
+                let disputed=if ambiguous{
+                    // Explicit native base and recipe are inspectable study
+                    // state, never silently promoted to chosen geometry.
+                    let component=extracted["component"].as_object().ok_or("E_INVARIANT: actual completion study base")?;
+                    json!({"vertices":component.get("vertices"),"triangles":component.get("triangles"),
+                        "vertexFaceEvidence":component.get("reconstructionEvidence")})
+                }else{Value::Null};
+                completion_studies.push(json!({"component":component,"study":study,"unselectedBaseline":disputed}));
+            }
+            let total_samples=evidence.samples.len().checked_add(selection.as_ref().map_or(0,|v|v.samples.len())).ok_or("E_LIMIT: retained depth sample rows")?;
+            let total_rays=evidence.rays.len().checked_add(selection.as_ref().map_or(0,|v|v.rays.len())).ok_or("E_LIMIT: retained depth free-space rows")?;
+            remaining.samples=remaining.samples.checked_sub(total_samples.max(total_rays)).ok_or("E_LIMIT: retained depth evidence rows")?;
             remaining.vertices=remaining.vertices.checked_sub(array(&extracted["component"]["vertices"])?.len()).ok_or("E_LIMIT: retained explicit depth surface vertices")?;
             remaining.faces=remaining.faces.checked_sub(array(&extracted["component"]["triangles"])?.len()).ok_or("E_LIMIT: retained explicit depth surface faces")?;
             let keep_registered_uv=open&&!extracted["exportEvidence"]["registeredSourceAppearance"].is_null();
@@ -449,11 +472,11 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             reports.push(report);
         }
         let unconsumed=(0..array(sources)?.len()).filter(|i|!consumed.contains(i)).collect::<Vec<_>>();
-        let mut result=json!({"state":"reconstructed","asset":null,"components":null,"method":if open_only{"registered-open-depth-patches"}else if rows.iter().any(|v|v["mode"]=="open-depth-patch"){
+        let mut result=json!({"state":if provisional{"provisional-hidden-completion"}else{"reconstructed"},"asset":null,"components":null,"method":if open_only{"registered-open-depth-patches"}else if rows.iter().any(|v|v["mode"]=="open-depth-patch"){
                 "per-component-closed-solid-or-open-depth-patch"}else{"weighted-screened-poisson-conforming-FEM"},"unconsumedDepthSources":unconsumed,
-            "openDepthEvidence":null,"closedDepthEvidence":null,
+            "openDepthEvidence":null,"closedDepthEvidence":null,"hiddenCompletionStudies":completion_studies,
             "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"});
-        result["asset"]=output;
+        if !provisional{result["asset"]=output;}
         result["components"]=Value::Array(reports);
         if !open_evidence.is_empty(){
             let mut witness=json!({"schema":"asterion.open-depth-export-evidence/1","components":null});

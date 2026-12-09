@@ -78,6 +78,7 @@
         "native/src/scene_asset.rs",
         "native/src/owned_mechanics_pose_binding.rs",
         "native/src/owned_mechanics_joints.rs",
+        "native/src/owned_poisson_completion.rs",
         "native/src/owned_mechanics_fluid_drive.rs",
         "native/src/owned_mechanics_fluid_stage.rs",
         "asterion/owned/motion_native.py"

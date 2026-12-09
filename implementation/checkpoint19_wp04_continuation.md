@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current native marking-chart batch:
-`380c0c2463ccd9a11e718d6738b4ffaaa9ee5923`.
+WP04 remains source-open. Latest verified remote parent before the hidden-wall reconstruction batch:
+`68f0fb55388d132897eeb250e9dd24bbbb331399`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5528,3 +5528,23 @@ cannot carry an inferred load. The existing discrete constraint
 solver remains the producer; multi-contact friction and transient
 impact are separate scopes. Future partition and authority fixtures
 were authored, not run.
+
+### D09 explicitly unresolved hidden wall alternatives
+
+E03's actual screened-Poisson reconstruction now accepts a scoped family of
+hidden-wall offsets with fixed measured face vertices and a bounded local rim.
+The changed native meshes, not the baseline Poisson potential, undergo complete
+closed-topology-preserving geometric checks, actual source free-space checks,
+and frontmost measurements. Selection-only calibrated originals are excluded
+from reconstruction and must have separate original work and capture lineage.
+The selected mesh rejoins surface preparation and conventional verification.
+When no candidate is uniquely supported, the attainable alternatives and
+native baseline remain inspectable study state; the unresolved branch does
+not construct or export a final mesh. An explicit compatible design assumption
+without selection evidence is labeled as design, not recovered original.
+A future analytic thickness fixture was authored, not run. This does not imply
+general hidden anatomy or geometry recovery, arbitrary topology changes, or
+an original worked D09 capture and accepted export. Next D09 work: verify
+selective edit replay preserves this provenance and complete the genuine
+original reconstruction/export fixture without regressing measured-hinge
+and radial-clearance checks.

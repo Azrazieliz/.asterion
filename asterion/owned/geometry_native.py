@@ -145,6 +145,8 @@ def surface_program(namespace,plan,operations):
             {"op":"geometry.reconstruct-solid","asset":var("proposed_asset"),"request":var("solid_request"),"sources":var("depth_sources"),"policy":const(solid_policy)})),
         ("direct_depth_complete",require(branch(direct_active,compare("eq",length(get(var("solid_reconstruction"),"/unconsumedDepthSources")),const(0)),
             const(True)),const(True),"direct-depth-reconstruction-must-consume-every-selected-original")),
+    ]
+    preparation_values=[
         ("proposed_asset",branch(compare("eq",var("solid_reconstruction"),const(None)),var("proposed_asset"),require(compare("eq",get(var("solid_reconstruction"),"/state"),const("reconstructed")),get(var("solid_reconstruction"),"/asset"),"actual-explicit-screened-poisson-surface-required"))),
         ("reference_acquisition",branch(compare("eq",var("view_count"),const(0)),const(None),bind([
             ("asset_context",call("construction.context",record(nativeConstruction=var("proposed_asset"),sourcePins=var("handles")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
@@ -289,8 +291,16 @@ def surface_program(namespace,plan,operations):
         directOriginalDepthConstruction=direct_active,learnedProposalUsed=compare("eq",or_(edited,direct_active),const(False)),
         openDepthEvidence=var("open_depth_evidence"),
         importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
-    body=bind(values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),
+    final=bind(preparation_values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),
         independentGeometryVerification=const("pending"))),
         construction=construction,encoded=var("encoded_output"),format_="glb",medium="media:mesh",
         acquisition_state=branch(direct_active,const("original_depth_reconstructed_candidate"),const("trained_candidate"))))
+    provisional=native_result("E03",namespace,plan,
+        payload=record(nativeStateRetained=const(True),reconstructionStatus=const("provisional-hidden-completion"),
+            hiddenCompletionStudies=get(var("solid_reconstruction"),"/hiddenCompletionStudies"),
+            independentGeometryVerification=const("pending"),exportAvailable=const(False)),
+        construction=record(solidReconstruction=var("solid_reconstruction"),depthSources=var("depth_sources"),
+            seed=get(inputs,"/seed"),epistemic=const("unresolved-hidden-original"),empiricalAcceptance=const("pending")),
+        acquisition_state=const("provisional-hidden-completion"))
+    body=bind(values,branch(compare("eq",get(var("solid_reconstruction"),"/state",None),const("provisional-hidden-completion")),provisional,final))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}

@@ -70,6 +70,17 @@ def solid_schema(base,policy):
         "domain":object_schema({"origin":array(scalar,3,3),"size":positive}),"targetEdgeLength":positive,
         "connectedComponents":{**count,"minimum":1},"genusSum":{"oneOf":[{"type":"null"},count]}}
     closed=object_schema({**shared,"targetCellSize":positive})
+    if p.get("maximumClosedHeldoutFirstHitSigma") is not None:
+        # Candidate counts have no semantic ceiling: native work and memory
+        # grants, request limits, and physical support bound the search.
+        closed["properties"]["hiddenCompletions"]=object_schema({
+            "schema":{"const":"asterion.hidden-solid-completions/1"},
+            "centreMetres":array(scalar,3,3),"wallDirection":array(scalar,3,3),
+            "fullOffsetRadiusMetres":positive,"fixedRimRadiusMetres":positive,
+            "offsetsMetres":{"type":"array","items":scalar,"minItems":2},
+            "selectionDepthSources":array({**count,"maximum":p["maximumSources"]-1},p["maximumSources"])})
+        closed["properties"]["hiddenCompletions"]["properties"]["designAssumption"]=object_schema({
+            "offsetMetres":scalar,"reason":label})
     open_patch=object_schema({**shared,"mode":{"const":"open-depth-patch"},"boundaryLoops":{**count,"minimum":1},
         "topologySource":{**count,"maximum":p["maximumSources"]-1},"maximumPatchEdgeMetres":positive,"maximumHeldoutRayErrorSigma":positive})
     open_patch["properties"]["allowTriangularObservedCells"]={"type":"boolean"}
