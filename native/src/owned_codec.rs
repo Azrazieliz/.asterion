@@ -1667,9 +1667,11 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     }
                 }
                 let roles=stereo_roles::reopen(&document,mesh.index(),primitive.index(),&vertices,indices.as_deref(),b,c)?;
-                parts.push(json!({"mesh":mesh.index(),"primitive":primitive.index(),"stereoSemanticAttachment":roles,"vertices":vertices,"indices":indices,"normals":normals,"tangents":tangents,
+                let mut part=json!({"mesh":mesh.index(),"primitive":primitive.index(),"vertices":vertices,"indices":indices,"normals":normals,"tangents":tangents,
                     "uv":uv,"texcoords":texcoords,"colors":colors,"joints":joints,"weights":weights,"jointSets":joint_sets,"weightSets":weight_sets,
-                    "morphTargets":morphs,"morphWeights":mesh.weights(),"mode":format!("{:?}",primitive.mode()),"material":primitive.material().index()}));
+                    "morphTargets":morphs,"morphWeights":mesh.weights(),"mode":format!("{:?}",primitive.mode()),"material":primitive.material().index()});
+                if let Some(roles)=roles{part["stereoSemanticAttachment"]=roles;}
+                parts.push(part);
             }}
             let nodes=parsed.nodes().map(|node|{let(translation,rotation,scale)=node.transform().decomposed();json!({
                 "index":node.index(),"name":node.name(),"matrix":node.transform().matrix(),"matrixLayout":"column-major",

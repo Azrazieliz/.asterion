@@ -86,9 +86,10 @@ pub(super) fn stamp(document:&mut Value,binary:&[u8],b:&mut Budget,c:&AtomicBool
 
 pub(super) fn reopen(document:&Value,mesh:usize,part:usize,vertices:&[[f32;3]],indices:Option<&[u32]>,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    let Some((active,_))=primitive(document)else{return Ok(None);};
     let scope=&document["extras"][NAME];
-    if scope.is_null()||active!=mesh||part!=0{return Ok(None);}
+    if scope.is_null()||part!=0{return Ok(None);}
+    let Some((active,_))=primitive(document)else{return Ok(None);};
+    if active!=mesh{return Ok(None);}
     let Some(indices)=indices.filter(|x|!x.is_empty()&&x.len()%3==0)else{return Ok(None);};
     let Some(roles)=labels(scope,indices.len()/3)else{return Ok(None);};
     let mut sha=start(vertices.len(),indices.len());
