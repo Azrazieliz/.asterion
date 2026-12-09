@@ -123,6 +123,29 @@ def source_functions(*, allow_native_optical=False):
             C(True),"actual separately replayed native mirror, original radiometry and immutable receiving scope")),
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-mirror-scope/v1",
         "value":R(save=closure,mirror=mirror)}))
+    conductor=V("conductorProof")
+    conductor_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-uv-conductor/1"))
+    conductor_unavailable=C("not-claimed-for-native-uv-conductor-law")
+    conductor_verification=L([
+        ("conductorProof",field("/payload/measuredNativeDirectionalConductor")),
+        ("qualified",Require(Both(
+            Q("eq",G(closure,"/state"),C("reopened-native-structure-and-original-radiance")),
+            Q("eq",G(closure,"/mechanism"),C("isolated-resource-free-native-conductor-view-replay")),
+            Q("ge",G(closure,"/fitOriginalsReopened"),C(3)),
+            Q("gt",G(closure,"/heldoutOriginalsReopened"),C(0)),
+            Q("eq",G(closure,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",G(closure,"/conventionalExportAvailable"),C(False)),
+            Q("eq",G(closure,"/sealedReplayDigest"),G(conductor,"/sealedReplayDigest")),
+            Q("eq",G(closure,"/actualUvTangentWorld"),G(conductor,"/actualUvTangentWorld")),
+            Q("eq",G(conductor,"/schema"),C("asterion.observed-native-directional-conductor/1")),
+            Q("eq",G(conductor,"/nativeRenderedOriginalRadianceVerified"),C(True)),
+            Q("eq",G(conductor,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",field("/payload/asset/extras/asterionMeasuredDirectionalConductor"),conductor),
+            Q("eq",field("/payload/conventionalExport/state"),C("unavailable")),
+            Q("eq",field("/payload/conventionalExport/reason"),conductor_unavailable)),
+            C(True),"actual separately replayed world-tangent conductor, metered originals and immutable receiver scope")),
+    ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-conductor-scope/v1",
+        "value":R(save=closure,conductor=conductor)}))
     native_verification=L([
         ("saveProof",Call("retained-scene.optional-field",handle,selected,C("/payload/nativeSaveVerification"))),
     ],T(independently_reopened,L([
@@ -141,7 +164,8 @@ def source_functions(*, allow_native_optical=False):
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-optical-scope/v1",
         "value":R(save=closure,absorption=absorption)})),
         T(affine_reopened,affine_verification,T(mirror_reopened,mirror_verification,
-            Require(C(False),C(None),"exact native-only optical/save verification is missing")))))
+            T(conductor_reopened,conductor_verification,
+             Require(C(False),C(None),"exact native-only optical/save verification is missing"))))))
     verified=L([
         ("conventionalState",Call("retained-scene.optional-field",handle,selected,C("/payload/exportVerification/state"))),
     ],T(Q("eq",V("conventionalState"),C("verified-structure")),

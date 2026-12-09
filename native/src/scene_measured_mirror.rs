@@ -149,7 +149,8 @@ fn fit_enclosures<'a>(captures:&'a [Capture],b:&mut Budget,c:&AtomicBool)->Resul
     if constrained.iter().any(|v|v.high-v.low>0.04){
         return Err("E_UNIDENTIFIED: independently calibrated reflected rays do not constrain actual RGB mirror throughput".into());
     }
-    Ok((constrained,&withheld[0].lighting))
+    let preview=*withheld.first().ok_or("E_EVIDENCE: separate original mirror preview observation")?;
+    Ok((constrained,&preview.lighting))
 }
 
 fn replay(live:&NativeAsset,original:&Capture,b:&mut Budget,c:&AtomicBool)->Result<[f32;3]>{

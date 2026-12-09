@@ -274,6 +274,27 @@ impl Shadow{
                 return Err("E_SCOPE: preserve the exact calibrated world-affine volume transport and camera attenuation in the retained scene".into());
             }
         }
+        if let Some(retained)=asset.description.get("measuredNativeConductorFrame"){
+            // This measured anisotropy has a world-tangent contract. A new
+            // camera or independent actor is allowed; do not silently pivot
+            // the measured coupon while keeping its old world tangent.
+            meter.charge(u64::try_from(asset.instances.len())?.checked_mul(16).ok_or("E_LIMIT: measured conductor target lookup")?,c)?;
+            let mut matching=asset.instances.iter().filter(|part|view.includes(part)&&
+                retained["node"].as_u64()==Some(part.node as u64)&&retained["primitive"].as_u64()==Some(part.primitive as u64));
+            let part=matching.next().ok_or("E_SCOPE: native playback must admit the actual measured world-UV surface")?;
+            meter.charge((part.geometry.positions.len()as u64).checked_add(part.geometry.triangles.len()as u64)
+                .and_then(|n|n.checked_mul(112)).ok_or("E_LIMIT: exact posed world-UV conductor surface")?,c)?;
+            let boundary=volume_absorption::posed_boundary_digest(part,c)?;
+            let tangent=vector3(&retained["worldTangent"])?;let fresnel=vector3(&retained["normalFresnelLinearRgb"])?;
+            let alpha=serde_json::from_value::<[f32;2]>(retained["alpha"].clone())?;
+            if matching.next().is_some()||retained["boundarySha256"]!=boundary.as_str()||
+                part.geometry.triangles.iter().enumerate().any(|(face,_)|{
+                    let material=&asset.materials[part.face_material(face)];
+                    material.rough_conductor!=Some(fresnel)||material.rough_axes.is_none_or(|p|p.world!=tangent||p.alpha!=alpha)
+                }){
+                return Err("E_SCOPE: original world-UV conductor cannot silently follow unmeasured moving geometry or a different material law".into());
+            }
+        }
         let extent=asset.instances.iter().filter(|i|view.includes(i)).try_fold(0usize,|sum,instance|{
             sum.checked_add(instance.geometry.triangles.len()).ok_or("E_LIMIT: all actual posed shadow triangles")
         })?;

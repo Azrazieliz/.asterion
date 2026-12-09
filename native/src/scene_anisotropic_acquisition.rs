@@ -354,6 +354,15 @@ mod fixtures{
         assert!((axes[0]-0.2).abs()<0.02&&(axes[1]-0.48).abs()<0.02);
         let reopened=NativeAsset::from_mesh(&fit["asset"],Value::Null,&RenderBudget::default(),&c)?;
         assert!(reopened.describe()["measuredNativeConductorPreview"].is_object());
+        let lighting=&fit["independentObservation"]["renderLighting"];
+        let view=NativeView::from_value(&json!({"lighting":lighting}))?;
+        let policy=view.directional_shadow.ok_or("fixture native conductor ray law")?;
+        let mut shown=(*reopened.asset).clone();let mut work=0;
+        assert!(directional_shadow::Shadow::new(&shown,&view,policy,64<<20,&mut work,1<<29,&c).is_ok());
+        shown.instances[0].world[3][0]+=0.01;
+        let error=directional_shadow::Shadow::new(&shown,&view,policy,64<<20,&mut work,1<<29,&c).err()
+            .ok_or("must not silently move a calibrated world-UV surface")?;
+        assert!(error.to_string().contains("original world-UV conductor"));
         let mut replay_budget=Budget::new(64<<20,200_000_000);
         let restored=verify_saved(&fit["asset"],&reopened,&mut replay_budget,&c)?;
         assert_eq!(restored["state"],"reopened-native-structure-and-original-radiance");

@@ -2026,6 +2026,13 @@ impl NativeAsset{
             }
             let light=&measured["renderLighting"];NativeLighting::from_value(light)?;
             directional_shadow::Policy::read(&light["directionalShadow"])?;
+            let geometry_work=(part.geometry.positions.len() as u64).checked_add(part.geometry.triangles.len()as u64)
+                .and_then(|n|n.checked_mul(80)).ok_or("E_LIMIT: retained world-UV material boundary observation")?;
+            work.set(work.get().checked_add(geometry_work).filter(|n|*n<=budget.fragment_work)
+                .ok_or("E_RESOURCE_EXHAUSTED: actual retained world-UV material boundary observation")?);
+            let surface=volume_absorption::posed_boundary_digest(part,c)?;
+            description["measuredNativeConductorFrame"]=json!({"node":part.node,"primitive":part.primitive,"boundarySha256":surface,
+                "worldTangent":tangent,"alpha":alpha,"normalFresnelLinearRgb":f0});
             description["measuredNativeConductorPreview"]=light.clone();
         }
         if let Some(measured)=value.pointer("/extras/asterionMeasuredIdealMirror"){

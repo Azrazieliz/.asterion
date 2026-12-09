@@ -42,6 +42,19 @@ def test_mirror_receiver_requires_independent_saved_native_radiance_but_never_gl
         assert any(n.get("domain")=="E03-to-E04-native-measured-mirror-scope/v1" for n in nodes)
 
 
+def test_world_tangent_conductor_is_a_distinct_native_only_cooperation_scope():
+    from asterion.owned.spatial_retained_scene_native import source_functions
+
+    offered=source_functions(allow_native_optical=True)
+    for name in ("retained-scene.read","retained-scene.renew"):
+        nodes=list(_walk(offered[name]["body"]))
+        for literal in ("asterion.e03-native-saved-uv-conductor/1","/payload/asset/extras/asterionMeasuredDirectionalConductor",
+                        "isolated-resource-free-native-conductor-view-replay","not-claimed-for-native-uv-conductor-law"):
+            assert any(n.get("value")==literal for n in nodes)
+        assert any(n.get("path")=="/actualUvTangentWorld" for n in nodes)
+        assert any(n.get("domain")=="E03-to-E04-native-measured-conductor-scope/v1" for n in nodes)
+
+
 def test_future_signed_e04_native_mirror_renders_actual_reflection_from_saved_e03():
     """Requires separately signed saved E03, receiver, original pixels and optical clip grant."""
     from hashlib import sha256
