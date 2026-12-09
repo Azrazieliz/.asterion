@@ -17,12 +17,13 @@ from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,Nat
 from asterion.owned.spatial_finite_motion_native import defaults
 
 
-@pytest.mark.parametrize(("environment","angular","multiple","joint","child"),[
-    ("ASTERION_WP04_FINITE_E04_CASE",False,False,False,False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True,False,False,False),
-    ("ASTERION_WP04_FINITE_CONCURRENT_E04_CASE",True,True,False,False),
-    ("ASTERION_WP04_FINITE_SKIN_HINGE_E04_CASE",True,False,True,False),
-    ("ASTERION_WP04_FINITE_CHILD_HINGE_E04_CASE",True,False,True,True)])
-def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular,multiple,joint,child):
+@pytest.mark.parametrize(("environment","angular","multiple","joint","child","relative"),[
+    ("ASTERION_WP04_FINITE_E04_CASE",False,False,False,False,False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True,False,False,False,False),
+    ("ASTERION_WP04_FINITE_CONCURRENT_E04_CASE",True,True,False,False,False),
+    ("ASTERION_WP04_FINITE_SKIN_HINGE_E04_CASE",True,False,True,False,False),
+    ("ASTERION_WP04_FINITE_CHILD_HINGE_E04_CASE",True,False,True,True,False),
+    ("ASTERION_WP04_FINITE_RELATIVE_JOINT_E04_CASE",True,True,True,True,True)])
+def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular,multiple,joint,child,relative):
     path=os.environ.get(environment)
     if not path:
         raise OwnedFault("unacquired_acceptance_case","Enroll independently the owned nonperiodic K06 and ordinary E04 playback files.")
@@ -116,19 +117,34 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             assert lane["path"]==("rotation" if angular else "translation")
             assert [rational(key) for key in lane.get("times",timeline["times"])]==[rational(key) for key in case["measuredKnots"]]
             if multiple:
-                assert authored["motionInterpretation"]=="kinematic-concurrent-independent-components"
+                assert authored["motionInterpretation"]==("kinematic-concurrent-independent-rig-and-object-targets"
+                    if relative else "kinematic-concurrent-independent-components")
                 assert rows["same-target-twice"]["observation"]["actualNativeDispatch"]
                 secondary=timeline["channels"][1]
-                assert secondary["target"]=={"kind":"component","id":case["secondComponent"]}
-                assert secondary["path"]=="translation"
-                assert all(math.dist(a,b)<=case["secondMaximumErrorMetres"] for a,b in
-                    zip(secondary["samples"],case["secondOriginalTranslations"],strict=True))
+                if relative:
+                    assert secondary["target"]=={"kind":"joint","id":case["movingParentJoint"]}
+                    assert secondary["path"]=="rotation" and secondary["nativeBinding"]=="observed-root-joint-skin"
+                    assert len({tuple(q) for q in secondary["samples"]})>=2
+                    assert authored["cooperatingFiniteMotions"][0]["kind"]=="kinematic-measured-parent-relative-joint-hinge"
+                    scene_joints={row["id"]:row for row in authored["scene"]["joints"]}
+                    assert scene_joints[case["joint"]]["parent"]==case["movingParentJoint"]
+                else:
+                    assert secondary["target"]=={"kind":"component","id":case["secondComponent"]}
+                    assert secondary["path"]=="translation"
+                    assert all(math.dist(a,b)<=case["secondMaximumErrorMetres"] for a,b in
+                        zip(secondary["samples"],case["secondOriginalTranslations"],strict=True))
                 assert [rational(t) for t in secondary["times"]]==[rational(t) for t in case["secondMotionKnots"]]
                 assert (timeline["sourcePins"][1]["namespace"],timeline["sourcePins"][1]["revision"])==(
                     case["secondMotion"]["namespace"],case["secondMotion"]["revision"])
             if joint:
-                assert lane["nativeBinding"]==("observed-stationary-joint-skin" if child else "observed-root-joint-skin")
-                assert authored["motionInterpretation"]==("kinematic-stationary-chain-joint-hinge" if child else "kinematic-fixed-root-joint-hinge")
+                assert lane["nativeBinding"]==("observed-relative-joint-skin" if relative else
+                    "observed-stationary-joint-skin" if child else "observed-root-joint-skin")
+                if not relative:
+                    assert authored["motionInterpretation"]==("kinematic-stationary-chain-joint-hinge"
+                        if child else "kinematic-fixed-root-joint-hinge")
+                else:
+                    assert authored["measuredFiniteMotion"]["domain"]["quantity"]=="relative-joint-hinge-angle"
+                    assert {rational(t) for t in lane["times"]}!={rational(t) for t in timeline["channels"][1]["times"]}
                 if child:
                     assert rows["nonrigid-original-parent"]["observation"]["actualNativeDispatch"]
                 assert authored["scene"]["joints"]==inputs["nativeScene"]["joints"]
@@ -138,7 +154,7 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
                     assert rows[key]["observation"]["actualNativeDispatch"]
                 observations=authored["renderMetadata"]
                 times=[rational(t) for t in authored["samples"]]
-                keys={rational(t) for t in timeline["times"]}
+                keys={rational(t) for t in lane.get("times",timeline["times"])}
                 truth={rational(row["time"]):row for row in independent["observations"]}
                 assert len(truth)>=3 and set(truth)<=set(times) and set(truth)-keys
                 points=[]
