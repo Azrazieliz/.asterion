@@ -53,6 +53,15 @@ _RECIPES = {
         ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("solve",)),
         ("video", "animation", _PRODUCE + ("nativeExport",), ("solve",)),
     ),
+    "D19": (
+        ("clip", "motion", _QUERY, ()),
+        ("before", "predecessor", _PRODUCE, ("clip",)),
+        ("after", "animation", _PRODUCE, ("clip",)),
+        ("other-clip", "unfamiliar", _QUERY, ()),
+        ("unfamiliar", "animation", _PRODUCE, ("other-clip",)),
+        ("adverse", "animation", _PRODUCE + ("clipAttach",), ("clip",)),
+        ("history", "predecessor", _PRODUCE, ("clip",)),
+    ),
     "D24": (
         ("plate", "original", _QUERY, ()),
         ("mask", "original", _QUERY, ()),
@@ -68,11 +77,12 @@ _RECIPES = {
         ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
     ),
 }
-_PRIMARY = {"D08": "character", "D09": "surface", "D10": "animation", "D24": "animation"}
+_PRIMARY = {"D08": "character", "D09": "surface", "D10": "animation", "D19": "animation", "D24": "animation"}
 _FIXED = {
     "D08": (),
     "D09": ("original", "surface"),
     "D10": ("breathing", "wind", "animation", "art-style"),
+    "D19": ("motion", "unfamiliar", "predecessor", "animation"),
     "D24": ("original", "hair", "ribbon", "character", "theme", "art-style", "artwork", "animation"),
 }
 _PNG = ("image/png",)
@@ -85,6 +95,7 @@ _OUTPUTS = {
     "D08": {},
     "D09": {"constructed-glb": ("construct", _GLB), "reconstructed-glb": ("reconstruct", _GLB)},
     "D10": {"apng": ("apng", _APNG), "ugoira": ("ugoira", _UGOIRA), "video": ("video", _VIDEO)},
+    "D19": {},
     "D24": {"original-plate": ("plate", _PNG), "editable-mask": ("mask", _PNG),
             "semantic-mark-mask": ("mark", _PNG), "motion-mask": ("motion-mask", _PNG),
             "new-flat": ("new-flat", _PNG), "unclipped-flat": ("unclipped-flat", _PNG),
@@ -176,8 +187,10 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                     fail("Negative rejection must bind an actual error code", stage=stage)
             if stage == "mirror" and index == len(rows)-1 and "expectedError" not in row:
                 fail("D08 needs the actual native rejection of the staged mirrored correction")
-            if stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
+            if fixture == "D09" and stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
                 fail("D09 must actually reject the independently specified under-clearance candidate before export")
+            if fixture == "D19" and stage == "adverse" and index == len(rows)-1 and not row.get("expectedError"):
+                fail("D19 needs an actual independently selected incompatibility rejection")
             identity = stage if index == len(rows)-1 else f"{stage}:{index}"
             refs = _references(request, available)
             # Retain dependencies across multi-step task workflows, including
@@ -265,7 +278,7 @@ def validate_worked_request(request, frozen):
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
-    profiles = {"D08": "K01", "D09": "E03", "D10": "E04", "D24": "E04"}
+    profiles = {"D08": "K01", "D09": "E03", "D10": "E04", "D19": "E04", "D24": "E04"}
     if fixture not in frozen.get("fixtures", ()) or frozen.get("profile") != profiles[fixture]:
         fail("Worked scenario is not allocated to the actual derivative/fixture", fixture=fixture)
     if (compiled["experiment"] != request.get("experiments", {}).get("candidate")
@@ -1086,6 +1099,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                 exact_pointer(actual,contact["geometry"]),clocks,states,bindings,contact["policy"],budget)
         return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
                 "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics}
+    if fixture == "D19":
+        from .wp04_replacement_observation import observe_motion_replacement
+        return observe_motion_replacement(native_state,(truth or {}).get("wp04MotionReplacement"),budget)
     extent = (1600, 2400)
     originals = {}
     for name in ("original-plate", "editable-mask", "semantic-mark-mask", "motion-mask", "edited-plate"):
