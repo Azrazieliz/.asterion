@@ -129,7 +129,7 @@ def axis_assembly_program(namespace,plan,operations):
         construction=R(asset=V("asset"),surfaceSourceAsset=V("source"),surfaceProducer=C(plan["operation"]),
             surfacePreparation=G(V("prepared"),"/observations"),surfaceRequirements=V("requirements"),
             rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),nativeAssembly=V("request"),
-            radialInterfaceVerification=V("clearance"),exportVerification=V("verified"),depthSources=C([]),
+            radialInterfaceVerification=V("clearance"),portPlacement=G(V("construction"),"/portPlacement"),exportVerification=V("verified"),depthSources=C([]),
             canonicalWrite=C(False),learnedProposalUsed=C(False),empiricalAcceptance=C("pending")),
         encoded=V("encoded"),format_="glb",medium="media:mesh",acquisition_state=C("authored_native_assembly_candidate")))
     return Program(body,uuid_functions())

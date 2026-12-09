@@ -19,11 +19,13 @@ fn dot(a:V3,b:V3)->f64{(0..3).map(|i|a[i]*b[i]).sum()}
 fn cross(a:V3,b:V3)->V3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
 fn length(a:V3)->f64{a[0].hypot(a[1]).hypot(a[2])}
 fn unit(v:V3)->Result<V3>{let n=length(v);if n<=0.||!n.is_finite(){return Err("E_GEOMETRY: nonsingular metric part frame normal".into());}Ok(scale(v,1./n))}
+#[derive(Clone,Copy)]
 struct Frame{origin:V3,u:V3,v:V3,axis:V3}
 impl Frame{
     fn apply(&self,p:V3)->V3{add(self.origin,add(scale(self.u,p[0]),add(scale(self.v,p[1]),scale(self.axis,p[2]))))}
 }
 #[path="owned_rational_profile_loft.rs"]mod rational_loft;
+#[path="owned_axis_assembly_ports.rs"]mod ports;
 struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,accuracy:Value}
 struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>,profile:Option<PathChart>}
 fn quad(part:&mut MetricPart,a:usize,z:usize,q:usize,w:usize,label:&'static str){
@@ -168,6 +170,7 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
         let max_faces=cap(limits,"maximumFaces")?.min(cap(limits,"maximumVertices")?/3);
         let max_segments=cap(limits,"maximumRingSegments")?;
         let mut counters=0usize;let mut assets=Vec::with_capacity(parts.len());let mut ids=BTreeSet::new();
+        let mut definitions=Vec::with_capacity(parts.len());
         let mut attached_count=0usize;
         for row in parts{
             b.charge(1,c)?;
@@ -194,7 +197,13 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
                 _=>return Err("E_TYPE: unsupported typed native axis assembly shape".into()),
             };
             counters=counters.checked_add(part.faces.len()).filter(|n|*n<=max_faces).ok_or("E_LIMIT: complete editable assembly face budget")?;
-            assets.push(output_part(part,id,&frame,material,attached,b,c)?);
+            definitions.push((id,row,part,material,attached));
+        }
+        let assembly=definitions.iter().map(|(id,row,part,_,_)|(*id,*row,part)).collect::<Vec<_>>();
+        let (poses,attachment_proof)=ports::resolve(&assembly,&frame,b,c)?;
+        drop(assembly);
+        for ((id,_,part,material,attached),pose) in definitions.into_iter().zip(&poses){
+            assets.push(output_part(part,id,pose,material,attached,b,c)?);
         }
         let hinge=request["hinge"].as_str().filter(|s|!s.is_empty());
         if (attached_count>0)!=hinge.is_some(){return Err("E_BINDING: declared articulation and actual attached part disagree".into());}
@@ -217,9 +226,9 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
         }).collect::<Result<Vec<_>>>()?;
         Ok(json!({"asset":{"frame":scene_frame,"lengthUnit":"m","matrixConvention":"row-major","materials":materials,"components":assets,
             "joints":joint_rows,"inverse_bind_matrices":inverse,"extras":{"asterionAxisAssembly":{"frame":scene_frame,"axis":frame.axis,
-                "origin":frame.origin,"radialReference":frame.u,"inputSchema":request["schema"],"nativeInputs":request,
+                "origin":frame.origin,"radialReference":frame.u,"inputSchema":request["schema"],"nativeInputs":request,"portPlacement":attachment_proof,
                 "manifestScope":"authored explicit primitive construction, not inferred original anatomy"}}},
-            "radialInterfaces":interfaces,"canonicalWrite":false,"actualFaces":counters}))
+            "radialInterfaces":interfaces,"portPlacement":attachment_proof,"canonicalWrite":false,"actualFaces":counters}))
     })?;
     let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(out)
@@ -228,6 +237,33 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
 #[cfg(test)]
 mod authored_fixture {
     use super::*;
+    #[test]
+    fn actual_named_triangular_ports_place_parts_even_when_child_is_authored_first(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let limits=json!({"maximumFaces":8192,"maximumVertices":32768,"maximumComponents":5,
+            "maximumMaterials":4,"maximumRingSegments":256});
+        let mut scene=json!({"schema":"asterion.native-axis-assembly/1","frame":"bench-metric","axisDirection":[0,0,1],
+            "radialReference":[1,0,0],"axisOriginMetres":[0.,0.,0.],
+            "materials":[{"id":"steel","base_color":[0.3,0.3,0.34,1],"roughness":0.4,"metallic":0.9}],
+            "components":[
+                {"id":"child","shape":"box","dimensionsMetres":[0.1,0.1,0.02],"centerMetres":[0.,0.,0.],"material":0,"attachedToHinge":false,
+                    "surfacePorts":[{"id":"base","face":0,"tangentEdge":0,"barycentric":[0.25,0.5,0.25]}],
+                    "attach":{"component":"parent","parentPort":"top","ownPort":"base","separationMetres":0.03,
+                        "twistRadians":0.3,"maximumResidualMetres":1e-5}},
+                {"id":"parent","shape":"box","dimensionsMetres":[0.2,0.2,0.02],"centerMetres":[0.,0.,0.],"material":0,"attachedToHinge":false,
+                    "surfacePorts":[{"id":"top","face":2,"tangentEdge":0,"barycentric":[0.25,0.5,0.25]}]}],
+            "radialInterfaces":[]});
+        let output=construct(&scene,&limits,&mut b,&c).unwrap();
+        let proof=&output["portPlacement"][0];
+        let before=vector(&proof["parentPort"]["worldPositionMetres"]).unwrap();
+        let after=vector(&proof["ownPort"]["worldPositionMetres"]).unwrap();
+        assert!(length(sub(sub(after,before),[0.,0.,0.03]))<1e-12);
+        assert!(after[2]>before[2]);
+        assert_eq!(output["asset"]["extras"]["asterionAxisAssembly"]["portPlacement"],output["portPlacement"]);
+        scene["components"][1]["attach"]=json!({"component":"child","parentPort":"base","ownPort":"top",
+            "separationMetres":0.03,"twistRadians":0.0,"maximumResidualMetres":1e-5});
+        assert!(construct(&scene,&limits,&mut b,&c).unwrap_err().to_string().contains("attachment graph contains a cycle"));
+    }
     #[test]
     fn actual_bearing_triangles_establish_clearance_and_preserve_distinct_editable_parts() {
         let c=AtomicBool::new(false);

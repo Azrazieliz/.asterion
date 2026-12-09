@@ -621,6 +621,7 @@ fn active_scene_instances(decoded:&Value,components:&[Value],joint_count:usize,b
 }
 
 type SceneTriangle=([[f64;3];3],[usize;3],usize,usize);
+#[path="owned_surface_port_observation.rs"]mod assembly_ports;
 
 fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(rows.len()as u64,c)?;
@@ -1183,13 +1184,14 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 Ok(())
             },b,c)?;
         let hinge=super::radial_interface::reopened_hinges(&radial,decoded,joints,coordinate_error,b,c)?;
+        let ports=assembly_ports::observe(expected,decoded,components,&scene_triangles,&scene_domains,b,c)?;
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         let containment=if active_instances>1{decoded_containment(&scene_triangles,&scene_domains,&interaction,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":instance_frames.world_roots,"activeMeshInstances":active_instances,"crossComponentBoundaryObservation":interaction,
             "crossComponentContainmentObservation":containment,"independentDecodedCapPoseObservation":decoded_poses,
-            "independentDecodedRadialInterfaceObservation":radial,"independentDecodedHingeObservation":hinge,"explicitGeometryReopened":true,"materialObservation":material_observation,
+            "independentDecodedRadialInterfaceObservation":radial,"independentDecodedHingeObservation":hinge,"independentDecodedPortPlacement":ports,"explicitGeometryReopened":true,"materialObservation":material_observation,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
 }
