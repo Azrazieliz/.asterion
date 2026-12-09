@@ -1,13 +1,16 @@
 """Exact original phase evidence for conventional E04 vector pigment."""
-from ..knowledge_providers import A,At,Both,C,Call,Either,Filter,G,L,Len,Map,Q,R,Require,T,V
+from ..knowledge_providers import A,At,Both,C,Call,Concat,Either,Filter,Fold,G,L,Len,List,Map,Q,R,Require,T,V
 from .animation_temporal_flow import observation_expression
 from .contracts import OwnedFault
 from .production_native import scoped_request
 
 
 def pigmented(motions):
-    return Map(Filter(motions,Q("eq",G(V("item"),"/effect"),C("pigment"))),
+    laws=Map(Filter(motions,Q("eq",G(V("item"),"/effect"),C("pigment"))),
         R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),nativeLawDigest=G(V("item"),"/nativeLawDigest")))
+    # One signed field can affect several exact source layers; original
+    # pigment calibration still names that source law once in roster order.
+    return Fold(laws,C([]),T(Q("in",V("item"),V("acc")),V("acc"),Concat(V("acc"),List(V("item")))))
 
 
 def enroll_vector_paint(flow, actual, extent):

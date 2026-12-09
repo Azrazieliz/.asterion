@@ -37,8 +37,11 @@ def vector_motion_functions(policy):
         Filter(all_curves(layer),matches(V("item"),V("selector")))))
     select=Filter(G(source,"/layers"),Both(G(layer,"/independentPlanar",C(False)),
         Q("gt",Len(Call("vector.motion.curves",layer,target)),C(0))),"layer")
-    define("layer",["source","field"],At(Require(Q("eq",Len(select),C(1)),select,
-        "one-actual-original-vector-layer-for-the-clipped-Motion-role"),C(0)))
+    exact=Filter(V("admitted"),Q("eq",G(V("item"),"/id"),target))
+    define("layers",["source","field"],L([("admitted",select),("exact",exact)],
+        Require(Q("gt",Len(V("admitted")),C(0)),T(Q("eq",Len(V("exact")),C(0)),V("admitted"),
+            Require(Q("eq",Len(V("exact")),C(1)),V("exact"),"unique-original-layer-identity-for-exact-K06-target")),
+            "actual-original-vector-layers-for-the-clipped-Motion-role")))
     pigment=Q("eq",mode,C("pigment"))
     sample_value=G(V("item"),"/value")
     dim=T(Q("eq",mode,C("opacity")),C(1),C(2))
@@ -68,20 +71,17 @@ def vector_motion_functions(policy):
         every(G(field,"/samples"),Both(
             T(pigment,Q("in",Len(sample_value),C([1,3])),Q("eq",Len(sample_value),dim)),
             Q("eq",Len(G(V("item"),"/derivative")),Len(sample_value)))))
-    collect=L([
-        ("layer",Call("vector.motion.layer",source,field)),
-        ("rows",G(field,"/samples")),
-    ],Require(compatible,
-        Merge(R(layer=G(layer,"/id"),effect=mode,driver=G(field,"/id"),source=V("pin"),
-            targetRole=target,frame=G(field,"/frame"),composition=G(driver,"/composition",C("exclusive")),
-            weightKnots=G(driver,"/weightKnots",C(None)),samples=V("rows"),
-            nativeLawDigest={"op":"digest","domain":"owned-live-vector-Motion/1","value":driver},
-            period=G(driver,"/period"),periodChoice=At(V("choices"),G(field,"/id")),
-            correspondenceDigest=T(mapped_field,{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
-                "value":G(field,"/transfer")},C(None))),
-            T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
-                        appearanceBoundary=G(driver,"/appearanceBoundary")),R())),
-        "vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law"))
+    target_track=Merge(R(layer=G(layer,"/id"),effect=mode,driver=G(field,"/id"),source=V("pin"),
+        targetRole=target,frame=G(field,"/frame"),composition=G(driver,"/composition",C("exclusive")),
+        weightKnots=G(driver,"/weightKnots",C(None)),samples=V("rows"),
+        nativeLawDigest={"op":"digest","domain":"owned-live-vector-Motion/1","value":driver},
+        period=G(driver,"/period"),periodChoice=At(V("choices"),G(field,"/id")),
+        correspondenceDigest=T(mapped_field,{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
+            "value":G(field,"/transfer")},C(None))),
+        T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
+                    appearanceBoundary=G(driver,"/appearanceBoundary")),R()))
+    collect=Require(compatible,L([("rows",G(field,"/samples")),("layers",Call("vector.motion.layers",source,field))],
+        Map(V("layers"),target_track,"layer")),"vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law")
     initial=V("initial")
     ids=lambda rows:Map(rows,G(V("item"),"/id"))
     dependencies=lambda value:G(value,"/nativeDriver/dependencies",C([]))
@@ -147,7 +147,7 @@ def vector_motion_functions(policy):
         ("sampled",Concat(sample_partition(transfer_ids,mapping),sample_partition(V("directIDs"),C(None)))),
         ("byID",Obj(Map(sampled,List(G(V("item"),"/id"),V("item"))))),
         ("admitted",Map(ids(population),At(V("byID"),V("item")))),
-    ],Map(V("admitted"),collect,"field")))
+    ],Fold(Map(V("admitted"),collect,"field"),C([]),Concat(V("acc"),V("item")))))
     clips=V("clips")
     all_fields=Fold(Map(clips,Call("vector.motion.clip",V("item"),source,V("sourcePin"),samples,V("duration"))),
         C([]),Concat(V("acc"),V("item")))

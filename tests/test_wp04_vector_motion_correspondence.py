@@ -98,6 +98,29 @@ class VectorMotionCorrespondence(unittest.TestCase):
         assert abs(coverage["samples"][1]["value"][0]-0.9)<1e-12
         assert [row["time"] for row in coverage["samples"]]==clock
 
+        # Exact semantic membership is not ambiguous: the same K06 source
+        # can act on complementary authored layers. Distinct signed charts
+        # are a conflict only when that field actually needs a frame map.
+        mosaic=deepcopy(packed)
+        second_ribbon=deepcopy(selected)
+        second_ribbon["id"]="ribbon-other-paint"
+        second_ribbon["commands"][2]["point"]=[0.,8.]
+        more_mark={"id":"extra-lettered-mark","feature":"untouched-mark",
+            "commands":[{"op":"move","point":[18.,3.]},{"op":"line","point":[21.,3.]},
+                {"op":"line","point":[21.,5.]},{"op":"close"}]}
+        mosaic["layers"].append({"id":"complementary-ink","independentPlanar":True,
+            "regions":[second_ribbon,more_mark]})
+        shared=self.invoke(p,{"drawing":mosaic},["fields"],setup=setup,data={"motion":motion})["fields"]
+        assert {(row["driver"],row["layer"]) for row in shared}=={
+            (field_id,layer_id) for field_id in ("ribbon-swing","native-mark-coverage")
+                for layer_id in ("two-curve-layer","complementary-ink")}
+        assert all(row["samples"]==by_id[row["driver"]]["samples"] for row in shared)
+        assert len({row["correspondenceDigest"] for row in shared if row["driver"]=="ribbon-swing"})==1
+        bad=deepcopy(mosaic)
+        bad["layers"][1]["regions"][0]["commands"][0]["point"]=[3.,2.]
+        with self.assertRaisesRegex(Exception,"one-actual-shared-signed-material-chart"):
+            self.invoke(p,{"drawing":bad},["fields"],setup=setup,data={"motion":motion})
+
         # Do not silently drop a source-owned dependency by partitioning.
         # The next archive cannot bind the same-frame field as part of the
         # retargeted component because it did not supply a real prototype.
