@@ -46,7 +46,7 @@ def motion_source_functions(namespace,plan,operations):
             C(True),"Ugoira-clock-original-shares-the-actual-work-and-byte-pin")),
         ("read",Call("read_bounded_animation_original",G(V("original"),"/native/nativeResource/source"),C(policy["maximumNativeSourceBytes"]))),
         ("same",Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("descriptor"),"/size")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("clock"),"/sha256"))),C(True),"original-Ugoira-timing-bytes-unchanged")),
+            Q("eq",{"op":"bytes.sha256","bytes":G(V("read"),"/bytes")},G(V("clock"),"/sha256"))),C(True),"original-Ugoira-timing-bytes-unchanged")),
         ("value",G(invoke("json_decode",R(bytes=G(V("read"),"/bytes"))),"/value"))],
         Require(Q("gt",Len(G(V("value"),"/frames")),C(0)),V("value"),"actual-original-Ugoira-frame-clock"))
     define("clock",["row","source","pin"],L([("clock",G(V("source"),"/native/clockEvidence",None))],
@@ -62,7 +62,7 @@ def motion_source_functions(namespace,plan,operations):
         ("read",Call("read_bounded_animation_original",G(V("source"),"/native/nativeResource/source"),C(policy["maximumNativeSourceBytes"])))],
         Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("source"),"/bytes")),
             Q("eq",G(V("read"),"/resourcePin/sha256"),G(V("source"),"/sha256")),
-            Q("eq",{"op":"bytes.sha256","value":raw},G(V("source"),"/sha256"))),raw,"unchanged-original-Motion-bytes"))
+            Q("eq",{"op":"bytes.sha256","bytes":raw},G(V("source"),"/sha256"))),raw,"unchanged-original-Motion-bytes"))
     define("original-bytes",["source"],original)
     native=G(G(V("source"),"/native",{}),"/payload",G(V("source"),"/native",{}))
     source_for_row=L([("source",call("root",V("row")))],
