@@ -753,8 +753,8 @@ def window_program(namespace, plan, entries, functions):
     defer=V("captured")
     declared_flow=G(defer,"/temporalFlowWitness",C("none"))
     flow_choice=T(Either(Q("eq",declared_flow,C("none")),Q("eq",declared_flow,C(None))),C(None),declared_flow)
-    flow_preflight=C([] if phased else [{k:row[k] for k in ("id","conditioningSha256","frameCount","frameDelay")}
-        for row in policy.get("heldOutTemporalFlow",[])])
+    flow_preflight=C([] if phased else [{**{k:row[k] for k in ("id","conditioningSha256","frameCount","frameDelay","original")},
+            "transitionCount":len(row["witnesses"])} for row in policy.get("heldOutTemporalFlow",[])])
     progressive=G(state,"/checkpointFrameProjection",C(False))
     pending_projection=G(state,"/pendingProjection",C(None))
     subframe=phase_plan.get("subframe")
@@ -1445,6 +1445,7 @@ def window_program(namespace, plan, entries, functions):
     result=native_result("E04",namespace,plan,payload=R(width=C(width),height=C(height),frameCount=G(state,"/total"),
         native2D=C(True),complete=C(True),loop=G(V("loop"),"/repeat"),**replay_action),
         construction=R(frameJournal=G(state,"/journal"),nativeWindows=G(state,"/nativeWindows"),overlaps=G(state,"/overlaps"),
+            independentOriginalTemporalMotion=V("temporalRelease"),
             **({"phaseRasterReplay":replay_index} if phased else {}),
             **subframe_construction,
             extent=C([width,height]),delay=G(state,"/delay"),
@@ -1473,7 +1474,28 @@ def window_program(namespace, plan, entries, functions):
                     mode=T(composed,C("standalone-appearance-splice"),C("native-Motion-retarget"))))),
             bounds=C(policy),temporalAcceptance=C("pending"),playback=V("loop"),checkpointedFrameProjection=progressive),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
+    # Reconcile the actual native receipts over the whole recoverable result.
+    # A frame digest or a successful export alone is not held-out evidence.
+    flow_id=G(state,"/temporalFlowWitness",C(None))
+    flow_receipts=G(V("item"),"/committedLocalFeatureObservation/heldOutTemporalFlow",C(None))
     define("finish",["state","captured","taskContext"],L([
+        ("temporalRelease",T(Q("eq",flow_id,C(None)),C(None),L([
+            ("flowPins",Filter(flow_preflight,Q("eq",G(V("item"),"/id"),flow_id))),
+            ("flowPin",At(Require(Q("eq",Len(V("flowPins")),C(1)),V("flowPins"),
+                "same-immutable-original-motion-selection-at-release"),C(0))),
+            ("allWindows",G(state,"/nativeWindows")),
+            ("sameWitness",Filter(V("allWindows"),Both(
+                Q("eq",G(flow_receipts,"/id",C(None)),flow_id),
+                Q("eq",G(flow_receipts,"/original",C(None)),G(V("flowPin"),"/original")),
+                Q("eq",G(flow_receipts,"/conditioningSha256",C(None)),G(V("flowPin"),"/conditioningSha256")),
+                Q("eq",G(flow_receipts,"/expectedTransitions",C(None)),G(flow_receipts,"/observedTransitions",C(None)))))),
+            ("transitionCount",G({"op":"numeric.sum","values":Map(V("sameWitness"),G(flow_receipts,"/observedTransitions"))},"/value")),
+        ],Require(Both(Q("gt",Len(V("allWindows")),C(0)),Q("eq",Len(V("sameWitness")),Len(V("allWindows"))),
+                Q("eq",V("transitionCount"),G(V("flowPin"),"/transitionCount"))),
+            R(id=flow_id,original=G(V("flowPin"),"/original"),conditioningSha256=G(V("flowPin"),"/conditioningSha256"),
+                observedTransitions=V("transitionCount"),observedWindows=Len(V("sameWitness")),
+                scope=C("exact signed sparse original local displacement across all retained windows; not empirical qualification")),
+            "all-enrolled-original-transitions-covered-by-the-actual-signed-native-windows")))),
         ("projectionCoverage",T(progressive,Require(Both(Q("eq",pending_projection,C(None)),
             Q("eq",Len(Filter(G(state,"/journal"),Q("eq",G(V("item"),"/projection/verifiedBlocks",C(None)),C(blocks_per_frame)))),
                 G(state,"/total"))),C(True),"exact-verified-projection-for-every-output-frame"),C(True))),
