@@ -3848,3 +3848,15 @@ impact phase or independently solves the original inverse-mass
 equations with directed elimination. A separate future fixture
 checks distinct known direct and inverse cross-coordinate couplings.
 Unproved pivots fail closed rather than trusting the producer factor.
+
+### Native Character plate identity with independently supported rotation
+
+K01 can now enroll a proper planar similarity between observed and
+prototype landmark frames instead of requiring the subjects to share
+an exact upright orientation. The measured complex similarity fits
+only authorized fit landmarks; separate held-out original locations
+still bound usable influence, and real motion of native paths and
+curve controls stays within those admitted footprints. A future
+right-angle fixture also rejects rotation beyond the signed limit.
+No reflection, projective extrapolation or unobserved feature is
+inferred.

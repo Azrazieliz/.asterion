@@ -29,15 +29,20 @@ fn positive(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&*v>0.).ok
 fn strkey(v:&Value)->Result<&str>{v.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or_else(||"E_EVIDENCE: exact registration landmark or provenance identity".into())}
 fn inside_extent(point:Point,extent:Point)->bool{(0..2).all(|k|point[k]>=0.&&point[k]<=extent[k])}
 #[derive(Clone,Copy)]struct Landmark{prototype:Point,target:Point,error:f64}
-struct Calibration{scale:f64,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
+struct Calibration{scale:f64,linear:Point,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
 impl Calibration{
     fn payload(&self,catalog:&Value)->Value{
-        json!({"model":"positive uniform-scale and translation; no mirror, rotation, perspective or hidden resolution",
-            "scale":self.scale,"offsetPixels":self.offset,"admittedHoldoutConvexHull":self.held_hull,"envelopePixels":self.uncertainty,
+        json!({"model":if self.rotation.is_some(){"proper planar similarity; no mirror, shear, perspective or hidden resolution"}
+                else{"positive uniform-scale and translation; no mirror, rotation, perspective or hidden resolution"},
+            "scale":self.scale,"rotationRadians":self.rotation,"linearSimilarity":[[self.linear[0],-self.linear[1]],[self.linear[1],self.linear[0]]],
+            "offsetPixels":self.offset,"admittedHoldoutConvexHull":self.held_hull,"envelopePixels":self.uncertainty,
             "rasterUncertaintyPaddingPixels":self.pad,"maximumFittingResidualWithUncertainty":self.fit,
             "maximumHeldoutResidualWithUncertainty":self.holdout,"calibrationEvidence":catalog["geometricRegistration"]["calibrationEvidence"],
             "calibrationSource":catalog["calibrationHandle"],"prototypeFrame":catalog["geometricRegistration"]["prototypeFrame"],"targetFrame":catalog["frame"]})
     }
+}
+fn transform(point:Point,linear:Point,offset:Point)->Point{
+    [linear[0]*point[0]-linear[1]*point[1]+offset[0],linear[1]*point[0]+linear[0]*point[1]+offset[1]]
 }
 fn convex_hull(mut points:Vec<Point>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Point>>{
     points.sort_by(|a,z|a[0].total_cmp(&z[0]).then_with(||a[1].total_cmp(&z[1])));
@@ -55,7 +60,7 @@ fn convex_hull(mut points:Vec<Point>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Po
     }
     lower.pop();upper.pop();lower.extend(upper);Ok(lower)
 }
-fn spread(rows:&[Landmark],weighted:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<(Point,Point,f64,f64,f64)>>{
+fn spread(rows:&[Landmark],weighted:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<(Point,Point,f64,Point,f64)>>{
     let weight=|row:&Landmark|if weighted{1./row.error.max(1e-6).powi(2)}else{1.};
     let mut proto=[0.;2];let mut target=[0.;2];let mut total=0.;
     for sample in rows{
@@ -64,20 +69,31 @@ fn spread(rows:&[Landmark],weighted:bool,b:&mut Budget,c:&AtomicBool)->Result<Op
     }
     if !total.is_finite()||total<=0.{return Ok(None);}
     proto=proto.map(|v|v/total);target=target.map(|v|v/total);
-    let(mut xx,mut xy,mut yy,mut covariance)=(0.,0.,0.,0.);
+    let(mut xx,mut xy,mut yy)=(0.,0.,0.);let mut covariance=[0.;2];
     for s in rows{
         b.charge(32,c)?;let w=weight(s)/total;
         let x=s.prototype[0]-proto[0];let y=s.prototype[1]-proto[1];
         xx+=w*x*x;xy+=w*x*y;yy+=w*y*y;
-        covariance+=w*(x*(s.target[0]-target[0])+y*(s.target[1]-target[1]));
+        let x2=s.target[0]-target[0];let y2=s.target[1]-target[1];
+        covariance[0]+=w*(x*x2+y*y2);
+        covariance[1]+=w*(x*y2-y*x2);
     }
     let trace=xx+yy;
-    if !trace.is_finite()||trace<=1e-10||!covariance.is_finite(){return Ok(None);}
+    if !trace.is_finite()||trace<=1e-10||covariance.iter().any(|v|!v.is_finite()){return Ok(None);}
     Ok(Some((proto,target,trace,covariance,(xx*yy-xy*xy)/(trace*trace))))
 }
 fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibration>>{
     let policy=&catalog["geometricRegistration"];let witness=&catalog["verifiedCalibration"];
-    if policy["mode"]!="bounded-positive-scale-plus-translation"||witness["schema"]!="asterion.character-controlled-plate-landmarks/1"
+    let rotation_bound=match policy["mode"].as_str(){
+        Some("bounded-positive-scale-plus-translation") if policy["maximumRotationRadians"].is_null()=>None,
+        Some("bounded-proper-planar-similarity")=>{
+            let max=positive(&policy["maximumRotationRadians"])?;
+            if max>std::f64::consts::PI{return Err("E_SCOPE: actual maximum principal planar rotation".into());}
+            Some(max)
+        },
+        _=>return Err("E_SCOPE: independently signed Character plate transformation class".into()),
+    };
+    if witness["schema"]!="asterion.character-controlled-plate-landmarks/1"
         ||witness["measurementBasis"]!="independently-reviewed-visible-landmark-locations"
         ||witness["sampleConvention"]!="top-left-pixel-centres"
         ||policy["targetFrame"]!=catalog["frame"]||policy["targetExtent"]!=catalog["extent"]
@@ -144,14 +160,21 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     let Some((origin,destination,var,cov,fit_spread))=spread(&partitions[0],true,b,c)?else{return Ok(None);};
     let Some((_,_,_,_,check_spread))=spread(&partitions[1],false,b,c)?else{return Ok(None);};
     if fit_spread<minimum_spread||check_spread<minimum_spread{return Ok(None);}
-    let scale=cov/var;
+    let linear=[cov[0]/var,if rotation_bound.is_some(){cov[1]/var}else{0.}];
+    let scale=if rotation_bound.is_some(){linear[0].hypot(linear[1])}else{linear[0]};
     if !(positive(&policy["minimumScale"])?..=positive(&policy["maximumScale"])?).contains(&scale){return Ok(None);}
-    let offset=std::array::from_fn(|k|destination[k]-scale*origin[k]);
+    let rotation=rotation_bound.map(|_|libm::atan2(linear[1],linear[0]));
+    if rotation.zip(rotation_bound).is_some_and(|(value,bound)|!value.is_finite()||value.abs()>bound){
+        return Ok(None);
+    }
+    let rotated_origin=transform(origin,linear,[0.;2]);
+    let offset=std::array::from_fn(|k|destination[k]-rotated_origin[k]);
     let worst=|landmarks:&[Landmark],b:&mut Budget|->Result<f64>{
         let mut worst=0f64;
         for s in landmarks{
             b.charge(32,c)?;
-            let residual=(0..2).map(|k|(s.prototype[k]*scale+offset[k]-s.target[k]).abs()).fold(0.,f64::max);
+            let predicted=transform(s.prototype,linear,offset);
+            let residual=(0..2).map(|k|(predicted[k]-s.target[k]).abs()).fold(0.,f64::max);
             worst=worst.max(residual+s.error+(1.+proto[0]+proto[1]+target[0]+target[1])*128.*f64::EPSILON);
         }
         Ok(worst)
@@ -164,14 +187,14 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     let padding=(displacement+(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
     let pad=padding.checked_add(1).ok_or("E_LIMIT: calibrated raster guard")?;
     if pad>count(&policy["maximumRasterPaddingPixels"])?{return Ok(None);}
-    Ok(Some(Calibration{scale,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
+    Ok(Some(Calibration{scale,linear,rotation,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
 }
 fn position_registered(raw:&Value,model:&Calibration,canvas:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let point=coordinate(raw)?;b.charge(32,c)?;
     for (&a,&z) in model.held_hull.iter().zip(model.held_hull.iter().cycle().skip(1)).take(model.held_hull.len()){
         if crate::native_geometry::orientation_2d([a,z,point],b,c)?==Ordering::Less{return Ok(None);}
     }
-    let q:Point=std::array::from_fn(|k|point[k]*model.scale+model.offset[k]);
+    let q=transform(point,model.linear,model.offset);
     let margin=model.pad as f64;
     if q.iter().enumerate().any(|(k,&value)|!value.is_finite()||value-margin<0.||value+margin>canvas[k]){
         return Ok(None);
@@ -654,6 +677,23 @@ mod tests{
         assert!((received["offsetPixels"][1].as_f64().unwrap()-6.).abs()<1e-10);
         assert!((received["scale"].as_f64().unwrap()-2.).abs()<1e-10);
         assert_eq!(good["geometricRegistration"]["rasterUncertaintyPaddingPixels"],2);
+
+        let mut rotated=catalog.clone();
+        rotated["geometricRegistration"]["mode"]=json!("bounded-proper-planar-similarity");
+        rotated["geometricRegistration"]["maximumRotationRadians"]=json!(2.);
+        for part in ["fit","heldout"]{
+            for row in rotated["verifiedCalibration"][part].as_array_mut().unwrap(){
+                let [x,y]=coordinate(&row["prototypePoint"]).unwrap();
+                row["observedPoint"]=json!([94.-2.*y,4.+2.*x]);
+            }
+        }
+        let calibration=calibrate(&rotated,&mut b,&c).unwrap().unwrap();
+        assert!((calibration.rotation.unwrap()-std::f64::consts::FRAC_PI_2).abs()<1e-10);
+        let actual=position_registered(&json!([10.,20.]),&calibration,[96.,96.],&mut b,&c).unwrap().unwrap();
+        let actual=coordinate(&actual).unwrap();
+        assert!((actual[0]-54.).abs()<1e-8&&(actual[1]-24.).abs()<1e-8);
+        rotated["geometricRegistration"]["maximumRotationRadians"]=json!(1.);
+        assert!(calibrate(&rotated,&mut b,&c).unwrap().is_none());
 
         let mut rejected=catalog.clone();
         rejected["verifiedCalibration"]["heldout"][0]["observedPoint"]=json!([15,20]);
