@@ -1,4 +1,4 @@
-"""G06: exact signed measured K01 + acquired K06 root articulation in ordinary E04.
+"""G06: exact signed measured K01 + acquired K06 original articulation in ordinary E04.
 
 Read back an actual editable skin, independent stereo marker pixels, and the
 conventional APNG. A software-reported joint transform is not accepted as a
@@ -37,8 +37,9 @@ def fail(message):
     raise OwnedFault("incomplete_worked_fixture", "G06 independent signed Character skin: " + message)
 
 
-def _metric(key):
-    return "G06/E04/signed-finite-root-rig/" + key
+def _metric(key, mode="fixed-root"):
+    scope = "root" if mode == "fixed-root" else "stationary-chain"
+    return "G06/E04/signed-finite-"+scope+"-rig/" + key
 
 
 def _owned(identity, pin):
@@ -85,7 +86,9 @@ def recipe(b):
     if (not isinstance(char, dict) or set(char) != {"attachment", "profileObject", "candidateDigest", "constructionRoots"}
             or not _owned(char["profileObject"], sources["character"]) or not _sha(char["candidateDigest"])
             or not _roots(char["constructionRoots"], 2) or not _attachment(char["attachment"], sources["character"], METRIC_SCENE_OPERATION)
-            or not isinstance(motion, dict) or set(motion) != {"attachment", "profileObject", "system", "joint", "constructionRoots"}
+            or not isinstance(motion, dict)
+            or set(motion)-{"mode"} != {"attachment", "profileObject", "system", "joint", "constructionRoots"}
+            or motion.get("mode","fixed-root") not in ("fixed-root","stationary-world")
             or not _owned(motion["profileObject"], sources["motion"]) or not _token(motion["system"]) or not _token(motion["joint"])
             or not _roots(motion["constructionRoots"], 4) or not _attachment(motion["attachment"], sources["motion"], SAMPLE)):
         fail("ordinary producer requires exact live Character and finite original Motion grants, never inline rig data")
@@ -285,6 +288,43 @@ def _rotate(q, p):
     return a+w*tx+y*tz-z*ty, b+w*ty+z*tx-x*tz, c+w*tz+x*ty-y*tx
 
 
+
+def _stationary_world_binding(scene, driven, domain, budget):
+    """Independently map the unchanged rigid parent frame into the measured world."""
+    joints = scene["joints"]
+    with reserved(budget,4096+256*len(joints)):
+        names = {row["id"]: i for i,row in enumerate(joints)}
+        if len(names)!=len(joints):
+            fail("stationary world frame cannot guess the owner of a duplicated joint id")
+        row = joints[driven]
+        pivot,axis = row.get("translation",[0,0,0]),row["axis"]
+        if not _numerical(pivot,3) or not _numerical(axis,3) or not _numerical(domain["pivot"],3) or not _numerical(domain["axis"],3):
+            fail("stationary world hinge frame needs finite source-local and source-world coordinates")
+        parent = row.get("parent")
+        seen, nonidentity = {driven}, False
+        while parent is not None:
+            budget.charge(work=384)
+            i = names.get(parent,-1) if isinstance(parent,str) else parent
+            if type(i) is not int or not 0<=i<len(joints) or i in seen:
+                fail("the original stationary parent chain is dangling or cyclic")
+            seen.add(i)
+            row = joints[i]
+            offset = row.get("translation",[0,0,0])
+            if not _numerical(offset,3) or row.get("scale",[1,1,1]) != [1,1,1]:
+                fail("measured world hinge requires an unchanged rigid parent chain")
+            orientation = row.get("rotation")
+            if orientation is None:
+                orientation = _quat(row["axis"],row["angle"]) if "angle" in row else [0,0,0,1]
+            axis = _rotate(orientation,axis)
+            pivot = [a+b for a,b in zip(_rotate(orientation,pivot),offset,strict=True)]
+            nonidentity |= (math.hypot(*offset)>1e-6 or
+                min(math.dist(orientation,[0,0,0,1]),math.dist(orientation,[0,0,0,-1]))>1e-6)
+            parent = row.get("parent")
+        maximum = domain.get("maximumPivotErrorMetres")
+        if (len(seen)<2 or not nonidentity or not _numerical([maximum],1) or maximum<=0
+                or math.dist(pivot,domain["pivot"])>maximum or max(abs(a-z) for a,z in zip(axis,domain["axis"],strict=True))>1e-8):
+            fail("real stationary-world signed hinge must independently resolve through a nontrivial retained parent transform")
+
 def _desired_angle(row, root, reference):
     if row["state"] != "supported-finite-observation" or not _numerical(row["value"],1):
         fail("interpolated skin must be grounded in genuine observed finite source support")
@@ -396,15 +436,19 @@ def observe(native, records, budget, b):
     pin, = timeline["sourcePins"]
     track, = construction["cooperatingFiniteMotions"]
     target = {"kind": "joint", "id": motion["joint"]}
+    mode = motion.get("mode","fixed-root")
+    stationary = mode=="stationary-world"
+    kind = "kinematic-stationary-chain-joint-hinge" if stationary else "kinematic-fixed-root-joint-hinge"
+    native_binding = "observed-stationary-joint-skin" if stationary else "observed-root-joint-skin"
     actual_motion = steps["exact-motion"]["result"]
     off_knot = steps["off-knot-motion"]["result"]
     law = actual_motion["result"]
     prefix = {k: sources["motion"][k] for k in ("namespace","revision")}
     authored_pin = {**prefix, "operation": SAMPLE, "system": motion["system"]}
     if (pin != authored_pin or construction["sourcePins"] != [pin] or construction["characterSource"] is None
-            or construction["motionInterpretation"]!="kinematic-fixed-root-joint-hinge"
-            or track != {"source": pin, "component": None, "target": target, "kind": "kinematic-fixed-root-joint-hinge"}
-            or lane["target"]!=target or lane["nativeBinding"]!="observed-root-joint-skin" or lane["path"]!="rotation"
+            or construction["motionInterpretation"]!=kind
+            or track != {"source": pin, "component": None, "target": target, "kind": kind}
+            or lane["target"]!=target or lane["nativeBinding"]!=native_binding or lane["path"]!="rotation"
             or lane["interpolation"]!="LINEAR" or construction["measuredFiniteMotion"]!=law
             or timeline["periodic"] is not False or timeline["duplicateEndpointFrame"] is not False
             or construction["playback"]["repeat"] is not False or construction["collisionClaimed"] is not False
@@ -419,7 +463,11 @@ def observe(native, records, budget, b):
     root_index, = (i for i,joint in enumerate(scene["joints"]) if joint["id"]==motion["joint"])
     root = scene["joints"][root_index]
     domain = law["domain"]
-    if root.get("parent") is not None or root.get("rotation") is not None or math.dist(root["axis"],domain["axis"])>1e-8 or root["translation"]!=domain["pivot"]:
+    if root.get("rotation") is not None:
+        fail("the original native joint must retain its exact authored angle/axis law")
+    if stationary:
+        _stationary_world_binding(scene,root_index,domain,budget)
+    elif root.get("parent") is not None or math.dist(root["axis"],domain["axis"])>1e-8 or root["translation"]!=domain["pivot"]:
         fail("actual acquired root hinge pivot and direction must match the preserved Character hierarchy")
     reference = domain["referenceAngleRadians"]
     if not _numerical([reference],1):
@@ -438,7 +486,7 @@ def observe(native, records, budget, b):
     for sample, row in zip(lane["samples"], law["samples"], strict=True):
         budget.charge(work=256)
         angle = _desired_angle(row,root,reference)
-        q = _quat(domain["axis"],angle)
+        q = _quat(root["axis"],angle)
         if (previous is not None and abs(angle-previous)>=math.pi) or not _numerical(sample,4) or min(
                 math.dist(sample,q),math.dist(sample,[-v for v in q]))>1e-8:
             fail("actual unwrapped arc cannot be replaced by a lossy or incorrect editable quaternion lane")
@@ -533,22 +581,24 @@ def compile_finite_rig(*, binding, owner_policy, max_input_bytes):
         ],
     }
     instruments = []
+    mode = binding["motion"].get("mode","fixed-root")
     for key in OBSERVABLES:
-        metric = _metric(key)
+        metric = _metric(key,mode)
         instrument = {"operation": "evaluation.measure/"+metric, "export_policy": deepcopy(owner_policy), "max_input_bytes": max_input_bytes,
             "specification": {"schema": "asterion.independent-measurement/1", "metric": metric, "measure": "assertions", "kind": "exact",
                 "actual": "/conventional/"+OUTPUT, "truth": "/"+ADMISSION, "maximumElements": 4096, "maximumChecks": len(checks[key]),
                 "maximumLoss": 0, "checks": checks[key],
-                "observationScope": "Signed K01 skin and separately acquired native K06 root articulation at actual held-out stereo and APNG samples."}}
+                "observationScope": "Signed K01 skin and separately acquired native K06 "+("root" if mode=="fixed-root" else mode)
+                +" articulation at actual held-out stereo and APNG samples."}}
         compile_instrument(instrument)
         instruments.append(instrument)
     return {"schema": SCHEMA, "request": request, "truth": {BIND: deepcopy(binding), ADMISSION: limits}, "independent_measurements": instruments}
 
 
-def _scope(frozen):
+def _scope(frozen,mode):
     return (frozen.get("profile") == "E04" and frozen.get("gate") == "G06" and frozen.get("fixtures") == []
             and frozen.get("observables") == list(OBSERVABLES) and set(frozen.get("instruments",{})) == set(OBSERVABLES)
-            and all(frozen["instruments"][key].get("identity") == _metric(key) for key in OBSERVABLES))
+            and all(frozen["instruments"][key].get("identity") == _metric(key,mode) for key in OBSERVABLES))
 
 
 def validate_request(request, frozen, truth):
@@ -558,7 +608,7 @@ def validate_request(request, frozen, truth):
             fail("retain the original signed owner and untouched physical observation allocation")
         return None
     expected, admission = recipe(binding)
-    if (not _scope(frozen) or binding != truth.get(BIND) or admission != truth.get(ADMISSION)
+    if (not _scope(frozen,binding["motion"].get("mode","fixed-root")) or binding != truth.get(BIND) or admission != truth.get(ADMISSION)
             or any(request.get(k) != v for k,v in expected.items())):
         fail("trial must run the same real producer, sources and independent captured original allocation")
     return binding
@@ -567,7 +617,8 @@ def validate_request(request, frozen, truth):
 def seal(compiled, *, identity, evidence, independent_group, stratum, annex_clauses, instruments, budget):
     from .wp04_instrument_enrollment import seal_verified_wp04_request
 
-    if (compiled["schema"]!=SCHEMA or set(instruments)!={_metric(k) for k in OBSERVABLES}
+    mode = compiled["truth"][BIND]["motion"].get("mode","fixed-root")
+    if (compiled["schema"]!=SCHEMA or set(instruments)!={_metric(k,mode) for k in OBSERVABLES}
             or any(not isinstance(i,NativeIndependentInstrument) or i.metric!=k for k,i in instruments.items())
             or not all(map(_token,(identity,evidence,independent_group,stratum)))):
         fail("all specific exact independently owned and reopened instruments must be selected")
@@ -575,7 +626,7 @@ def seal(compiled, *, identity, evidence, independent_group, stratum, annex_clau
             "request":seal_verified_wp04_request(compiled,instruments,budget), "truth":compiled["truth"]}
     row = {k:task[k] for k in ("identity","evidence","independent_group","stratum","profile")}
     frozen = {key:{"identity":i.metric,"owner":i.owner,"revision":i.revision,"kind":"exact"}
-              for key,i in ((key,instruments[_metric(key)]) for key in OBSERVABLES)}
+              for key,i in ((key,instruments[_metric(key,mode)]) for key in OBSERVABLES)}
     row.update(gate="G06",fixtures=[],observables=list(OBSERVABLES),annexClauses=list(annex_clauses),instruments=frozen,
                requestDigest=observed_fingerprint(task["request"],budget),truthDigest=observed_fingerprint(task["truth"],budget))
     return row,task
@@ -583,7 +634,8 @@ def seal(compiled, *, identity, evidence, independent_group, stratum, annex_clau
 
 def measurement_input(task, frozen, observed):
     item = observed.conventional.get(OUTPUT)
-    if task["request"].get("wp04Qualification") != SCHEMA or not _scope(frozen) or not isinstance(item,dict):
+    mode = task["truth"][BIND]["motion"].get("mode","fixed-root")
+    if task["request"].get("wp04Qualification") != SCHEMA or not _scope(frozen,mode) or not isinstance(item,dict):
         fail("actual finite root-skin measurements must not stand in for all of G06")
     return {**task,"truth":{ADMISSION:task["truth"][ADMISSION]},
             "request":{"qualification":SCHEMA,"fullRequestDigest":frozen["requestDigest"],"fullTruthDigest":frozen["truthDigest"]}}, replace(

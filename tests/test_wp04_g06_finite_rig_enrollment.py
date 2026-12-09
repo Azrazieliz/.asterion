@@ -27,8 +27,12 @@ from asterion.owned.wp04_finite_rig_qualification import (
 from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 
 
-def test_future_actual_finite_k06_root_poses_independent_k01_skin_under_untouched_stereo():
-    enrollment = os.environ.get("ASTERION_WP04_G06_SIGNED_FINITE_RIG_ENROLLMENT")
+@pytest.mark.parametrize(("environment","mode"),[
+    ("ASTERION_WP04_G06_SIGNED_FINITE_RIG_ENROLLMENT","fixed-root"),
+    ("ASTERION_WP04_G06_SIGNED_STATIONARY_CHAIN_ENROLLMENT","stationary-world"),
+])
+def test_future_actual_finite_k06_hinge_poses_independent_k01_skin_under_untouched_stereo(environment,mode):
+    enrollment = os.environ.get(environment)
     if not enrollment:
         raise OwnedFault("unacquired_acceptance_case",
             "Enroll signed independently fitted K01, independent original K06 root Motion, ordinary E04 and untouched calibrated stereo PNGs.")
@@ -39,6 +43,7 @@ def test_future_actual_finite_k06_root_poses_independent_k01_skin_under_untouche
     library = NativeLibrary(case["nativeLibrary"])
     budget = Budget(**case["observationBudget"])
     compiled = compile_finite_rig(**case["recipe"])
+    assert compiled["truth"][BIND]["motion"].get("mode","fixed-root")==mode
     frozen, evaluator = case["files"], case["instrumentFile"]
     assert set(frozen)==set(compiled["request"][BIND]["sources"])
     assert len({row["namespace"] for row in [*frozen.values(),evaluator]})==len(frozen)+1
@@ -75,7 +80,7 @@ def test_future_actual_finite_k06_root_poses_independent_k01_skin_under_untouche
                 product = ObservedProduct(actual.profile,actual.native_state,actual.outputs,actual.receipts,{OUTPUT:summary})
                 task_input,readback = measurement_input(task,row,product)
                 for key in OBSERVABLES:
-                    decision = instruments[_metric(key)].measure(task_input,None,readback,budget)
+                    decision = instruments[_metric(key,mode)].measure(task_input,None,readback,budget)
                     assert decision["verdict"]=="true" and decision["receipt"]
 
                 # A plausible animator pose and unchanged PNG byte digests
@@ -102,3 +107,13 @@ def test_future_actual_finite_k06_root_poses_independent_k01_skin_under_untouche
                 original["payload"]["capture"]["projection"][0][3] += 0.125
                 with pytest.raises(OwnedFault,match="calibration, lineage"):
                     observe(forged,decoded.records,budget,binding)
+
+
+                if mode=="stationary-world":
+                    forged = deepcopy(actual.native_state)
+                    result = forged["steps"]["playback"]["result"]["result"]
+                    construction, = (r["payload"] for r in result["objects"] if r["id"]==result["construction"])
+                    driven, = (j for j in construction["scene"]["joints"] if j["id"]==binding["motion"]["joint"])
+                    driven["parent"] = None
+                    with pytest.raises(OwnedFault,match="original K01-signed skin"):
+                        observe(forged,decoded.records,budget,binding)
