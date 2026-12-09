@@ -361,6 +361,10 @@ class ExecutableNativeConstructor:
                             "maximumPixels":math.prod(extent),"maximumPointSamples":min(64,drawing["maximumVisiblePieces"])},
                             "kernel":"media.decode","max_input_bytes":maximum_input,
                             "contract":contract(pixel_reader,["bytes","points"],["width","height","samples","sourceSha256"])})
+                        from .animation_vector_native import SOURCE_OPERATION as vector_source_operation, source_contract as vector_source_contract
+                        if not any(candidate["operation"]==vector_source_operation for candidate in plans):
+                            plans.append({**plan,"operation":vector_source_operation,"kind":"native-vector-source","entries":{},
+                                "mode":"deterministic","input_defaults":{"object":None},"contract":vector_source_contract()})
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
                             "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":None}
@@ -411,6 +415,32 @@ class ExecutableNativeConstructor:
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit",
                             ugoiraClock=plan["ugoira_clock"])
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        if extent[0]>=2:
+                            from .animation_vector_native import ROLE as vector_source_role, source_contract as vector_source_contract, vector_controls, vector_defaults
+                            vector_kernel=prefix+"render-native-vector-timeline"
+                            vector_operation="produce/planar-vector/"+label
+                            vector_parameters=vector_controls(profile["duration"],artwork["numerics"]["maximumDisplacement"])
+                            vector_input_defaults=vector_defaults(vector_parameters)
+                            vector_outputs=["artifacts","objects","outputs","construction","state"]
+                            vector_entries={role:native_entries[role] for role in ("export","export_gif","export_ugoira","export_mov")}
+                            vector_entries["vector_raster"]=vector_kernel
+                            codecs.append({"operation":vector_kernel,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
+                                "format":"png","frames":extent[0],"height":extent[1],"width":extent[2],
+                                "maximumActions":artwork["limits"]["drivers"],"maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
+                                "kernel":"media.encode","max_input_bytes":maximum_input,
+                                "contract":contract(vector_kernel,["source","actions"],["media","timeline","observation"])})
+                            plans.append({**plan,"operation":vector_operation,"kind":"native-vector-animation","entries":vector_entries,
+                                "input_defaults":vector_input_defaults,
+                                "contract":contract(vector_operation,["seed","revision",*vector_input_defaults],vector_outputs,
+                                    nullable=set(vector_input_defaults)-{"drawingSource"})})
+                            assembly.object("production/planar-vector/"+label,"owned:production-interface",{
+                                "title":"Animate editable artwork","description":"Move chosen vector layers of an authorized saved drawing without flattening the original paths.",
+                                "actions":{"produce":{"operation":vector_operation,"mode":"creative"}},
+                                "actionLabels":{"produce":"Animate vector layers"},"inputSlots":[],"hideInstruction":True,
+                                "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
+                                    "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True}],
+                                "parameterControls":vector_parameters,"inputDefaults":vector_input_defaults,
+                                "nativeStateRetained":True},role="executable.production")
                         phase_long=None
                         if "long_animation" in profile:
                             from .animation_continuation_native import (animation_window_policy, pin_material_charts,

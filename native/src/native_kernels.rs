@@ -398,6 +398,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 _=>Err("E_UNSUPPORTED: native learned subframe numerical instrument".into()),
             };
         }
+        if q["kernel"]=="media.encode"&&program["layout"]=="animation-editable-vector"{
+            return crate::owned_animation_vector::run(program,&q["inputs"],&mut numeric,cancelled);
+        }
         if q["kernel"]=="media.encode"&&program["layout"]=="native-illustration"{
             if program["format"]!="png"{return Err("E_UNSUPPORTED: native illustration export format".into());}
             let port=program["input"].as_str().unwrap_or("illustration");let native=&q["inputs"][port];

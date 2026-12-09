@@ -645,6 +645,12 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-tiled-image-task":
         from .visual_tiling_native import tiled_program
         return tiled_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-vector-source":
+        from .animation_vector_native import source_program
+        return source_program(namespace)
+    if plan.get("kind") == "native-vector-animation":
+        from .animation_vector_native import vector_program
+        return vector_program(namespace,plan,operations)
     if plan.get("kind") == "native-analytic-drawing":
         from .illustration_native import drawing_program
         return drawing_program(namespace,plan,operations)

@@ -52,6 +52,7 @@ pub mod owned_poisson;
 mod owned_skin;
 mod owned_element;
 mod owned_image_stream;
+mod owned_animation_vector;
 pub mod native_geometry;
 pub mod neutral_view;
 pub mod component;
