@@ -687,7 +687,8 @@ mod future_directional_shadow_source{
             "triangles":[[0,1,2]],"material":0});
         let layer=|id:&str,z|json!({"id":id,"vertices":[[-1.,-1.,z],[1.,-1.,z],[1.,1.,z],[-1.,1.,z]],
             "triangles":[[0,1,2],[0,2,3]],"material":1});
-        let view=NativeView::from_value(&json!({"lighting":{"directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+        let view=NativeView::from_value(&json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+            "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
             "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":3,
                 "maximumIntersectionsPerRay":6,"surfaceBiasMetres":0.,"allowRGBSurfaceTransmission":true}}})).unwrap();
         let asset=NativeAsset::from_mesh(&json!({"components":[receiver,layer("first",1.),layer("independent",1.000001)],
@@ -818,6 +819,26 @@ mod future_directional_shadow_source{
         assert_eq!(wide_surface_normal([0.,1e-30,0.],[0.,0.,1e-30],true).unwrap(),[1.,0.,0.]);
         assert_eq!(wide_surface_normal([0.,1e30,0.],[0.,0.,1e30],false).unwrap(),[-1.,0.,0.]);
         assert!(wide_surface_normal([0.,0.,1.],[0.,0.,1.],true).is_err());
+    }
+
+    #[test]
+    fn visible_lambertian_boundary_uses_the_same_signed_albedo_as_secondary_rays(){
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let albedo=json!({"schema":"asterion.native-lambertian-reflectance/1","linearRGB":[0.5,0.25,0.125]});
+        let mesh=json!({"components":[{"id":"surface","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],
+            "triangles":[[0,1,2]],"material":0}],"materials":[{"nativeDiffuseReflectance":albedo,
+                "metallic":1.,"baseColor":[0.,1.,0.,1.]}]});
+        let asset=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
+        let half_pi=std::f64::consts::FRAC_PI_2;
+        let profile=NativeView::from_value(&json!({"camera":{"position":[0.,0.,1.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+            "projection":"orthographic","height":2.,"near":0.01,"far":4.},
+            "lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[half_pi,half_pi,half_pi]}]}})).unwrap();
+        let frame=asset.render(32,32,&profile,&budget,&c).unwrap();
+        let index=16*32+16;
+        assert_eq!(frame.rendered.ids[index],0);
+        // Independent n·L=1, L=π/2 reference, then IEC sRGB bytes at [1/4,1/8,1/16].
+        assert_eq!(&frame.rendered.rgba[index*4..index*4+4],&[137,99,71,255]);
     }
 
     #[test]

@@ -643,6 +643,40 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         });
         return Ok(Some([channels[0],channels[1],channels[2],255]));
     }
+    if let Some(albedo)=material.diffuse_reflectance.filter(|_|mirror_surface){
+        // The same actual signed opaque boundary governs camera and bounce
+        // paths. Conventional fallback base/metal values are not a second
+        // lobe. Use the posed geometric plane, as on independent hit replay.
+        let world=std::array::from_fn(|k|(0..3).map(|i|triangle.screen[i].world[k]*weights[i]).sum());
+        let [a,b,d]=triangle.screen.map(|corner|corner.world.map(f64::from));
+        let delta=|p:[f64;3]|std::array::from_fn(|i|p[i]-a[i]);
+        let outgoing=orthographic_outgoing.unwrap_or_else(||norm(sub(eye,world)));
+        let mut geometric=directional_shadow::wide_surface_normal(delta(b),delta(d),true)?;
+        if dot(geometric,outgoing)<0.{geometric=mul(geometric,-1.);}
+        let mut irradiance:[f64;3]=std::array::from_fn(|i|f64::from(lighting.ambient[i])
+            +f64::from(lighting.hemisphere[i])*f64::from(geometric[1]*0.5+0.5));
+        if environment{
+            let sample=light_sample(world,LightingSample::DiffuseEnvironment{shading:geometric,geometric})?;
+            for i in 0..3{irradiance[i]+=f64::from(sample[i]);}
+        }
+        for (direction,source) in &lighting.directional{
+            let cosine=f64::from(dot(geometric,*direction).clamp(0.,1.));
+            if cosine==0.||*source==[0.;3]{continue;}
+            let visible=light_sample(world,LightingSample::Direct(*direction))?;
+            for i in 0..3{irradiance[i]+=f64::from(source[i])*f64::from(visible[i])*cosine/std::f64::consts::PI;}
+        }
+        let mut emission=material.emissive;
+        if let Some(texture)=&material.emissive_texture{
+            let t=tex(texture,true);for i in 0..3{emission[i]*=t[i];}
+        }
+        let channels:[u8;3]=std::array::from_fn(|i|{
+            let value=((f64::from(albedo[i])*irradiance[i]+f64::from(emission[i]))*f64::from(lighting.exposure)).max(0.);
+            let tone=if lighting.aces{((value*(2.51*value+0.03))/(value*(2.43*value+0.59)+0.14)).clamp(0.,1.)}else{value.clamp(0.,1.)};
+            (srgb_encode(tone as f32).clamp(0.,1.)*255.).round()as u8
+        });
+        return Ok(Some([channels[0],channels[1],channels[2],255]));
+    }
+
     let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
     if !triangle.front{normal=mul(normal,-1.);}
     let pre_bump=normal;
@@ -1685,6 +1719,7 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         "nativeLightTransportReceipt":frame.rendered.light_transport.map(directional_shadow::Observation::value),
         "authoredNativeRGBSurfaceTransmission":frame.evaluated.materials.iter().any(|v|v.ray_transmission.is_some()),
         "authoredNativeGeometricMirror":frame.evaluated.materials.iter().any(|v|v.mirror_reflectance.is_some()),
+        "authoredNativeLambertianBoundary":frame.evaluated.materials.iter().any(|v|v.diffuse_reflectance.is_some()),
         "authoredNativeGgxConductor":frame.evaluated.materials.iter().any(|v|v.rough_conductor.is_some()),
         "authoredNativeAnisotropicConductor":frame.evaluated.materials.iter().any(|v|v.rough_axes.is_some()),
         "posedVisibleLightTransportOnly":true,

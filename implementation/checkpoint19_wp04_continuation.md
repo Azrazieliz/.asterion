@@ -4039,3 +4039,13 @@ scratch to the ray grant. No distance epsilon merges distinct thin
 layers, folded edges or independently authored surfaces. The future
 fixture compares the exact seam and neighboring ray across two layers.
 General vertex and nonmanifold light-path interpretation is not claimed.
+
+### Native Lambertian law now governs the primary camera path too
+
+The posed native surface renderer uses the same signed diffuse albedo
+and geometric plane as the actual secondary ray path. The signed law
+does not acquire a second, conventional GGX lobe from fallback color
+or metallic values. Real directional visibility, admitted sampled
+indirect illumination, and explicit emission remain connected. The
+future raster fixture distinguishes the exact expected linear albedo
+response from a deliberately different conventional fallback.

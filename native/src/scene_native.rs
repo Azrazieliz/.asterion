@@ -237,7 +237,7 @@ impl<'a> Textures<'a>{
             }
             let rgb=super::vector3(&law["linearRGB"])?;
             if rgb.iter().any(|v|!(0. ..=1.).contains(v))||unlit||blend||mask.is_some()||ray_transmission.is_some(){
-                return Err("E_SCOPE: native indirect Lambertian reflector must be passively opaque".into());
+                return Err("E_SCOPE: native Lambertian boundary must be passively opaque".into());
             }
             Ok(rgb)
         }).transpose()?;
