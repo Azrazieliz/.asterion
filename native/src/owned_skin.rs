@@ -30,7 +30,7 @@ pub(crate) fn bind_radial_hinges(asset:&Value,requirements:&Value,surface:&Value
 #[path = "owned_skin_cap_arc.rs"] mod cap_arc;
 #[path = "owned_skin_cap_nested.rs"] mod cap_nested;
 #[path = "owned_skin_cap_direct.rs"] mod cap_direct;
-pub(crate) use cap_direct::RetainedJointPath;
+pub(crate) use cap_direct::{RetainedJointPath,RotationArc};
 #[path = "owned_cap_corrective.rs"] pub(crate) mod cap_corrective;
 use math::*;
 
