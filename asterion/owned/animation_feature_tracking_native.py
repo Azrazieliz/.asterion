@@ -19,15 +19,20 @@ def checked_feature_tracks(rows, extent):
     """The bounds describe locally observed visible support, not canonical identity."""
     _, height, width = extent
     valid = (isinstance(rows, list) and bool(rows)
-             and all(isinstance(row, dict) and set(row) == _FIELDS for row in rows))
+             and all(isinstance(row, dict) and _FIELDS <= set(row) <= _FIELDS | {"pixelSubdivisions"} for row in rows))
     if not valid:
         raise OwnedFault("invalid_planar_feature_tracking", "Actual typed local feature calibration roster is required")
     seen=set()
+    grids=set()
     for row in rows:
         role, feature = row["role"], row["feature"]
         if not isinstance(role,str) or not role or role in seen or not isinstance(feature,str) or not feature:
             raise OwnedFault("invalid_planar_feature_tracking", "Each independently enrolled local feature needs a distinct role")
         seen.add(role)
+        q=row.get("pixelSubdivisions",1)
+        if (type(q) is not int or q<=0 or q & (q-1) or 2*q*max(width,height)>2**53):
+            raise OwnedFault("invalid_planar_feature_tracking", "Actual feature lattice needs positive dyadic subdivisions and exact physical extent")
+        grids.add(q)
         xy=row["firstFramePixel"]
         r,step,second=(row[name] for name in ("patchRadius","maximumStepPixels","maximumSecondDifferencePixels"))
         if (not isinstance(xy,list) or len(xy)!=2 or any(type(v) is not int for v in [*xy,r,step,second])
@@ -53,6 +58,8 @@ def checked_feature_tracks(rows, extent):
                 or not isinstance(pin["mediaSha256"],str) or len(pin["mediaSha256"])!=64
                 or any(c not in "0123456789abcdef" for c in pin["mediaSha256"])):
             raise OwnedFault("unacquired_planar_feature_tracking", "Local feature limits must pin exact independent original calibration")
+    if len(grids)!=1:
+        raise OwnedFault("invalid_planar_feature_tracking", "All local features in one raster use the same enrolled exact position lattice")
     return deepcopy(rows)
 
 

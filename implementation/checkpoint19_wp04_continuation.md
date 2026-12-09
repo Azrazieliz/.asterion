@@ -5579,3 +5579,12 @@ It has not run. General appearance changes/deformation, genuine occlusion and
 reacquisition, and distinct phase-profile feature calibration remain open.
 This is not canonical Character identification or independent artistic
 qualification.
+
+The same feature observer now supports signed exact dyadic subpixel
+coordinates. It checks all admitted lattice points, uses directed bilinear
+samples of actual committed native rasters (including opacity), keeps exact
+lattice positions across resume, and checks competing feature claims in the
+same coordinate system. The independently authored translated two-axis
+radiance fixture measures quarter-pixel motion that integer matching misses.
+This is source instrumentation for calibrated visible local features, not
+general occlusion, arbitrary shape change, or a continuous animation proof.
