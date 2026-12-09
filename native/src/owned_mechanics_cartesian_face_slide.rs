@@ -1044,7 +1044,7 @@ mod future_sustained_friction{
         Ok(())
     }
 
-    fn simultaneous_finite_edge_inputs(alias:bool,penetration:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    fn simultaneous_finite_edge_inputs(alias:bool,penetration:bool,coefficient:f64,opposed:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
         let (mut program,mut input)=scene(false,false);
         input["collisionGeometry"]["vertices"].as_array_mut().unwrap().truncate(6);
         input["collisionGeometry"]["triangles"].as_array_mut().unwrap().truncate(2);
@@ -1057,8 +1057,19 @@ mod future_sustained_friction{
         input["coordinateUnits"]=json!(["m","m","m"]);input["forceUnits"]=json!(["N","N","N"]);
         input["state"]["coordinates"]=json!([0.5,0.,0.]);input["state"]["velocity"]=json!([0.25,0.,0.]);
         input["inverseMass"]["diagonal"]=json!([1.,1.,1.]);
+        if coefficient>0.{
+            input["forces"]=json!([coefficient*5.,-2.,-3.]);
+            if opposed{
+                input["collisionGeometry"]["vertices"][1]["position"][0]=json!({"op":"coordinate","index":3});
+                input["coordinateUnits"]=json!(["m","m","m","m"]);input["forceUnits"]=json!(["N","N","N","N"]);
+                input["inverseMass"]["diagonal"]=json!([1.,1.,1.,1.]);
+                input["forces"]=json!([coefficient*2.,-2.,-3.,-coefficient*3.]);
+                input["state"]["coordinates"]=json!([0.5,0.,0.,0.875]);
+                input["state"]["velocity"]=json!([0.25,0.,0.,-0.25]);
+            }
+        }
         let mut template=input["constraints"][0].clone();
-        template["friction"]["coefficient"]=json!(0.);
+        template["friction"]["coefficient"]=json!(coefficient);
         let geometry=&input["collisionGeometry"];
         let source=super::super::affine_impact::original_signed_finite_corners(geometry,&template["friction"]["geometryBinding"],b,c)?;
         let mut rows=Vec::new();
@@ -1073,12 +1084,13 @@ mod future_sustained_friction{
         let windows=program["collision"]["contactLawWindows"].as_array_mut().unwrap();
         windows[0]["constraint"]=json!("original-edge-A");windows[1]["constraint"]=json!("original-edge-B");
         program["collision"]["allowSignedSimultaneousFiniteEdgeSeats"]=json!(true);
+        program["collision"]["allowSignedSimultaneousFiniteEdgeTraction"]=json!(coefficient>0.);
         Ok((program,input))
     }
     #[test]
     fn actual_moving_edge_maintains_two_independently_actuated_finite_loads()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<32);
-        let (mut program,input)=simultaneous_finite_edge_inputs(false,false,&mut b,&cancel)?;
+        let (mut program,input)=simultaneous_finite_edge_inputs(false,false,0.,false,&mut b,&cancel)?;
         let direct=super::super::execute(&program,&input,&mut b,&cancel)?;
         assert_eq!(direct["converged"],true);
         assert_eq!(direct["state"]["coordinates"],json!([0.5625,0.,0.]));
@@ -1114,9 +1126,43 @@ mod future_sustained_friction{
         assert_eq!(stage["state"],"completed");
         assert_eq!(stage["solution"]["continuousVerification"],*checked);
         for (alias,penetration) in [(true,false),(false,true)]{
-            let (program,input)=simultaneous_finite_edge_inputs(alias,penetration,&mut b,&cancel)?;
+            let (program,input)=simultaneous_finite_edge_inputs(alias,penetration,0.,false,&mut b,&cancel)?;
             assert!(!matches!(super::super::execute(&program,&input,&mut b,&cancel),Ok(v) if v["converged"]==true));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_edge_traction_requires_one_consistent_relative_material_slip_field()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<32);
+        let (mut program,input)=simultaneous_finite_edge_inputs(false,false,0.5,false,&mut b,&cancel)?;
+        let direct=super::super::execute(&program,&input,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        let checked=&direct["continuousVerification"];
+        let observer=&checked["continuousManifoldForceBalance"];
+        assert_eq!(observer["state"],"proved");
+        assert_eq!(observer["solverMultipliersUsed"],false);
+        assert_eq!(observer["loadedFiniteCoulombProved"],true);
+        for cell in observer["intervals"].as_array().unwrap(){
+            let seats=cell["actualFiniteLoadSupport"].as_array().unwrap();
+            assert_eq!(seats.len(),2);
+            for (lane,(force,friction)) in seats.iter().zip([(2.,-1.),(3.,-1.5)]){
+                assert_eq!(lane["kind"],super::super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND);
+                let contains=|v:&Value,x:f64|v[0].as_f64().zip(v[1].as_f64()).is_some_and(|(lo,hi)|lo<=x&&x<=hi);
+                assert!(contains(&lane["normalLoadNewtons"],force));
+                assert!(contains(&lane["tangentLoadNewtons"][0],friction));
+                assert!(lane["certifiedGeometricOverlapAreaSquareMetres"].is_null());
+            }
+        }
+        program["operation"]=json!("constrained-step-stage");
+        let stage=super::super::execute(&program,&input,&mut b,&cancel)?;
+        assert_eq!(stage["state"],"completed");
+        assert_eq!(stage["solution"]["continuousVerification"],*checked);
+        let (program,opposed)=simultaneous_finite_edge_inputs(false,false,0.5,true,&mut b,&cancel)?;
+        assert!(!matches!(super::super::execute(&program,&opposed,&mut b,&cancel),Ok(v) if v["converged"]==true));
+        let (program,mut different)=simultaneous_finite_edge_inputs(false,false,0.5,false,&mut b,&cancel)?;
+        different["constraints"][1]["friction"]["coefficient"]=json!(0.25);
+        assert!(!matches!(super::super::execute(&program,&different,&mut b,&cancel),Ok(v) if v["converged"]==true));
         Ok(())
     }
 

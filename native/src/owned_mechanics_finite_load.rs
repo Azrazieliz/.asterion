@@ -95,7 +95,8 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                     !super::super::super::collision::rotating_bearing_receipt_matches_cell(proof,cell,b,c)?{
                     return Err("E_INVARIANT: rotating distributed load must consume its actual finite metric footprint and uniform work".into());
                 }
-                let coupled_edge=kind==super::super::super::collision::FINITE_COUPLED_EDGE_NORMAL_KIND;
+                let coupled_edge=matches!(kind,super::super::super::collision::FINITE_COUPLED_EDGE_NORMAL_KIND|
+                    super::super::super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND);
                 let cartesian_face_weights=if coupled_edge||matches!(kind,super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|
                     super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
                     super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
@@ -108,7 +109,7 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                     Some(row)
                 }else{None};
                 let deforming_edge_weights=super::super::super::collision::deforming_edge_weights(proof,cell,b,c)?;
-                let fixed_world_normal_direction=if coupled_edge||kind==super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND{
+                let fixed_world_normal_direction=if coupled_edge&&proof["lawUsesExplicitWorldNormalDirection"]==true||kind==super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND{
                     let d=proof["actualFixedWorldNormalDirection"].as_array().filter(|v|v.len()==3)
                         .ok_or("E_INVARIANT: actual signed material face direction extent")?;
                     Some([real(&d[0])?,real(&d[1])?,real(&d[2])?])

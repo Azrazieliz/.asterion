@@ -6,11 +6,13 @@ use super::{BoundaryLaw,Budget,Path,Point,Range,Result,Segment,TimedLaw,Triangle
 use std::sync::atomic::AtomicBool;
 
 pub(in crate::owned_mechanics) const FINITE_COUPLED_EDGE_NORMAL_KIND:&str="exact-two-lane-original-edge-normal-resultant";
+pub(in crate::owned_mechanics) const FINITE_COUPLED_EDGE_COULOMB_KIND:&str="exact-two-lane-original-edge-coulomb-resultant";
 const SCOPE:&str="two distinct original corner resultants; intermediate geometric edge contact does not identify a pressure distribution";
 
 pub(super) struct Bearing<'a>{
     chart:super::super::cartesian_face_slide::Chart,
     side:usize,
+    coulomb:bool,
     lanes:[(&'a str,usize);2],
 }
 pub(super) fn admitted<'a>(program:&Value,laws:&[TimedLaw<'a>])->Option<Bearing<'a>>{
@@ -20,7 +22,7 @@ pub(super) fn admitted<'a>(program:&Value,laws:&[TimedLaw<'a>])->Option<Bearing<
     if first.law.id==second.law.id{return None;}
     let read=|row:&TimedLaw<'a>|->Option<(BoundaryLaw<'a>,super::super::cartesian_face_slide::Chart,usize,usize)>{
         let law=row.law;
-        if row.range!=[0.,1.]||!law.frictionless_finite_patch||law.transition_endpoint.is_some()||
+        if row.range!=[0.,1.]||law.transition_endpoint.is_some()||
             law.impact_rotation_chart.is_some()||law.rotating_deforming_bearing.is_some()||law.moving_edge_event.is_some(){
             return None;
         }
@@ -31,10 +33,13 @@ pub(super) fn admitted<'a>(program:&Value,laws:&[TimedLaw<'a>])->Option<Bearing<
     };
     let (a,chart,side,p)=read(first)?;
     let (z,other,z_side,q)=read(second)?;
-    if p==q||side!=z_side||chart.axis!=other.axis||chart.sign!=other.sign||chart.direction()!=other.direction(){return None;}
+    if p==q||side!=z_side||chart.axis!=other.axis||chart.sign!=other.sign||chart.direction!=other.direction||
+        a.frictionless_finite_patch!=z.frictionless_finite_patch{return None;}
+    let coulomb=!a.frictionless_finite_patch;
+    if coulomb&&program["collision"]["allowSignedSimultaneousFiniteEdgeTraction"]!=true{return None;}
     let mut lanes=[(a.id,p),(z.id,q)];
     lanes.sort_unstable_by_key(|lane|lane.1);
-    Some(Bearing{chart,side,lanes})
+    Some(Bearing{chart,side,coulomb,lanes})
 }
 
 struct Seat{weights:[Range;3],gradient:Vec<Range>}
@@ -80,11 +85,12 @@ fn witness(proof:Proof,bearing:&Bearing<'_>,ordered:[usize;2],window:[f64;2],dep
     b.reserve(bytes(proof.rows[0].gradient.len(),256)?.checked_add(8192).ok_or("E_LIMIT: actual coupled edge certificate")?)?;
     let [body,support]=[ordered[bearing.side],ordered[1-bearing.side]];
     let lanes=proof.rows.into_iter().zip(bearing.lanes).map(|(row,(id,corner))|json!({
-        "kind":FINITE_COUPLED_EDGE_NORMAL_KIND,"constraint":id,"actualTriangles":ordered,"parameter":window,
+        "kind":if bearing.coulomb{FINITE_COUPLED_EDGE_COULOMB_KIND}else{FINITE_COUPLED_EDGE_NORMAL_KIND},"constraint":id,"actualTriangles":ordered,"parameter":window,
         "vertexTriangle":body,"faceTriangle":support,"vertexCorner":corner,
         "actualSourceClockFocalCoincidence":true,
         "actualSlidingFaceMaterialWeights":row.weights.map(bounds),
         "actualFixedWorldNormalDirection":bearing.chart.direction(),
+        "lawUsesExplicitWorldNormalDirection":bearing.chart.direction.is_some(),
         "focalNormalGradientBounds":row.gradient.into_iter().map(bounds).collect::<Vec<_>>(),
         "forceNotYetProved":true
     })).collect::<Vec<_>>();
@@ -95,7 +101,8 @@ fn witness(proof:Proof,bearing:&Bearing<'_>,ordered:[usize;2],window:[f64;2],dep
             "remainingCornerPositiveNormalClearanceMetres":bounds(proof.clear),
             "contactEdgeLengthMetres":bounds(proof.edge),"independentNormalWorkMinor":{
                 "coordinates":proof.minor.0,"determinant":bounds(proof.minor.1)},
-            "scope":SCOPE,"pressureDistributionIdentified":false,"lanes":lanes
+            "scope":SCOPE,"pressureDistributionIdentified":false,
+            "requiresCommonCoulombMaterialAndSlipReopening":bearing.coulomb,"lanes":lanes
         }}))
 }
 
@@ -173,6 +180,11 @@ pub(in crate::owned_mechanics) fn coupled_lanes<'a>(cell:&'a Value,pair:&Value,b
         patch["actualTriangles"]!=pair["triangles"]||patch["scope"]!=SCOPE||patch["pressureDistributionIdentified"]!=false{
         return Err("E_INVARIANT: actual coupled edge provenance and independent collision cell".into());
     }
+    let kind=match patch["requiresCommonCoulombMaterialAndSlipReopening"].as_bool(){
+        Some(true)=>FINITE_COUPLED_EDGE_COULOMB_KIND,
+        Some(false)=>FINITE_COUPLED_EDGE_NORMAL_KIND,
+        None=>return Err("E_INVARIANT: actual two-lane material law kind".into()),
+    };
     let body=&patch["bodyTriangle"];let support=&patch["supportTriangle"];
     if body==support||[body,support].into_iter().any(|v|v!=&pair["triangles"][0]&&v!=&pair["triangles"][1]){
         return Err("E_INVARIANT: actual paired finite body and support for both seats".into());
@@ -189,11 +201,11 @@ pub(in crate::owned_mechanics) fn coupled_lanes<'a>(cell:&'a Value,pair:&Value,b
     let minor=&patch["independentNormalWorkMinor"];
     let [i,j]=[size(&minor["coordinates"][0])?,size(&minor["coordinates"][1])?];
     let mut columns=[[Range::exact(0.);2];2];
-    let mut direction=None;let mut n=None;
+    let mut direction=None;let mut explicit=None;let mut n=None;
     for (k,lane) in lanes.iter().enumerate(){
         let gradient=lane["focalNormalGradientBounds"].as_array().filter(|v|i<j&&j<v.len()).ok_or("E_INVARIANT: two actual source work covectors")?;
         if n.replace(gradient.len()).is_some_and(|prior|prior!=gradient.len())||
-            size(&lane["vertexCorner"])?!=[p,q][k]||lane["kind"]!=FINITE_COUPLED_EDGE_NORMAL_KIND||
+            size(&lane["vertexCorner"])?!=[p,q][k]||lane["kind"]!=kind||
             &lane["vertexTriangle"]!=body||&lane["faceTriangle"]!=support||lane["actualTriangles"]!=pair["triangles"]||
             lane["parameter"]!=cell["parameter"]||lane["actualSourceClockFocalCoincidence"]!=true||lane["forceNotYetProved"]!=true||
             lane["constraint"].as_str().is_none_or(str::is_empty){
@@ -201,7 +213,9 @@ pub(in crate::owned_mechanics) fn coupled_lanes<'a>(cell:&'a Value,pair:&Value,b
         }
         let world=lane["actualFixedWorldNormalDirection"].as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: exact shared finite support direction")?;
         let current=[real(&world[0])?,real(&world[1])?,real(&world[2])?];
-        if current==[0.;3]||direction.replace(current).is_some_and(|value|value!=current){
+        let mode=lane["lawUsesExplicitWorldNormalDirection"].as_bool().ok_or("E_INVARIANT: actual exact support normal law chart")?;
+        if current==[0.;3]||direction.replace(current).is_some_and(|value|value!=current)||
+            explicit.replace(mode).is_some_and(|value|value!=mode){
             return Err("E_INVARIANT: both genuine edge normal lanes require the same nonzero original support orientation".into());
         }
         let weights=lane["actualSlidingFaceMaterialWeights"].as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: finite edge corner directed face material weights")?;

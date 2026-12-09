@@ -569,6 +569,33 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
         else if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
         else{"slide-in-prescribed-moving-material-frame"}}))
 }
+fn shared_edge_slip_ray(a:[Range;2],z:[Range;2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if a.into_iter().any(|v|!v.defined)||z.into_iter().any(|v|!v.defined){return Ok(false);}
+    if a.into_iter().all(zero)&&z.into_iter().all(zero){return Ok(true);}
+    for axis in 0..2{
+        if zero(a[1-axis])&&zero(z[1-axis])&&
+            (a[axis].low>0.&&z[axis].low>0.||a[axis].high<0.&&z[axis].high<0.){return Ok(true);}
+    }
+    if a.into_iter().chain(z).any(|v|v.low!=v.high){return Ok(false);}
+    // Each observed endpoint can have a different slip magnitude. The
+    // direction may be any exactly identified common ray, not only an
+    // authored coordinate axis. Outward bounds must prove it, not snap it.
+    let a=a.map(|v|v.low);let z=z.map(|v|v.low);
+    let zero_cross=crate::native_geometry::exact_affine_enclosure(&a,&[z[1],-z[0]],0.,b,c)?==[0.,0.];
+    Ok(zero_cross&&crate::native_geometry::exact_affine_enclosure(&a,&z,0.,b,c)?[0]>0.)
+}
+fn same_edge_tangent_gauge(a:&MovingTangent<'_>,z:&MovingTangent<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if a.frame.coefficient!=z.frame.coefficient{return Ok(false);}
+    for (row,other) in a.frame.basis[..2].iter().zip(&z.frame.basis[..2]){
+        for (one,two) in row.iter().zip(other.iter()){
+            let cost=super::super::held(one,b,c)?.checked_add(super::super::held(two,b,c)?)
+                .ok_or("E_LIMIT: actual common finite edge tangent gauge")?;
+            b.charge(cost,c)?;
+            if one!=two{return Ok(false);}
+        }
+    }
+    Ok(true)
+}
 enum Column<'a>{Fixed(&'a [f64]),Moving(&'a[Range])}
 impl Column<'_>{
     fn at(&self,index:usize)->Range{match self{Self::Fixed(values)=>exact(values[index]),Self::Moving(values)=>values[index]}}
@@ -742,6 +769,7 @@ impl Problem<'_,'_>{
         let mut moving_rigid_slip=BTreeMap::new();
         let mut nonlinear_rigid=BTreeMap::new();
         let (combined,aliases)=self.combine_normal_columns(u,&gaps,b,c)?;
+        let mut edge_material_lanes=BTreeMap::<[usize;2],(usize,[Range;2],bool)>::new();
         for (i,law) in self.laws.iter().enumerate(){
             if aliases.get(i)==Some(&true){continue;}
             let (finite,seat)=if let Some(support)=self.finite.as_ref().filter(|v|v.contains(law.id)){
@@ -766,6 +794,28 @@ impl Problem<'_,'_>{
                 let Some(observation)=moving_coulomb_chart(moving,&state,n,seat,program,b,c)?else{
                     return Ok(Local::early(Status::Unknown,gaps));
                 };
+                if let Some(seat)=seat.filter(|seat|seat.kind==super::super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND){
+                    let widths=match &observation{
+                        MovingReaction::Slip{velocities,..}=>*velocities,
+                        MovingReaction::Stick(_)=>[exact(0.);2],
+                    };
+                    if let Some((old,rates,complete))=edge_material_lanes.get_mut(&seat.pair){
+                        let original=self.laws[*old].moving_tangent.as_ref().ok_or("E_INVARIANT: actual first finite edge material law")?;
+                        if *complete||!same_edge_tangent_gauge(original,moving,b,c)?||
+                            !shared_edge_slip_ray(*rates,widths,b,c)?{
+                            return Ok(Local::early(Status::Unknown,gaps));
+                        }
+                        // With independently observed straight incidence,
+                        // shared affine material charts and a common Coulomb
+                        // direction, endpoint resultants extend to a valid
+                        // compressive resultant over the actual edge. An
+                        // opposed-slip distribution is not determined here.
+                        *complete=true;
+                    }else{
+                        b.reserve(192)?;
+                        edge_material_lanes.insert(seat.pair,(i,widths,false));
+                    }
+                }
                 match observation{
                     MovingReaction::Slip{per_newton,columns,velocities,regime}=>{
                         friction_rates[i]=Some(velocities);
@@ -795,6 +845,7 @@ impl Problem<'_,'_>{
                 }
             }
         }
+        if edge_material_lanes.values().any(|entry|!entry.2){return Ok(Local::early(Status::Unknown,gaps));}
         if combined.is_empty()&&remaining.iter().all(|&v|residual(v,self.tolerance)==Status::Bound){
             let mut admissible=true;
             for (i,law) in self.laws.iter().enumerate(){
@@ -1229,6 +1280,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,
+                            "wholeEdgeCompatibleCoulombProved":proved&&seat.kind==super::super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND,
                             "actualLoadedAreaIdentified":false,"combinedNormalReactionGroup":membership[i],
                             "certifiedGeometricOverlapAreaSquareMetres":seat.bearing_area,
                             "equivalentMeanNormalTractionPascals":footprint_mean,
