@@ -34,8 +34,13 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
         if not sha(digest) or type(count) is not int or not 2<=count<=maximum_frames or not isinstance(delay,dict) or set(delay)!={"numerator","denominator"} or any(type(n) is not int or not 0<n<2**53 for n in delay.values()) or gcd(delay["numerator"],delay["denominator"])!=1:
             raise OwnedFault("invalid_planar_temporal_flow","The held-out motion must bind the exact original raster and canonical playback clock")
         pin=row["original"]
-        if not isinstance(pin,dict) or set(pin)!={"evidenceRoot","namespace","revision","mediaSha256","partition"} or pin["partition"]!="protected-independent" or not sha(pin["mediaSha256"]) or any(not label(pin[n]) for n in ("evidenceRoot","namespace","revision")) or pin["namespace"]==namespace or pin["mediaSha256"]==digest:
+        pin_fields={"evidenceRoot","namespace","revision","mediaSha256","partition"}
+        if not isinstance(pin,dict) or set(pin) not in (pin_fields,pin_fields|{"resource"},pin_fields|{"resource","track"}) or pin["partition"]!="protected-independent" or not sha(pin["mediaSha256"]) or any(not label(pin[n]) for n in ("evidenceRoot","namespace","revision")) or pin["namespace"]==namespace or pin["mediaSha256"]==digest:
             raise OwnedFault("unacquired_planar_temporal_flow","Temporal targets require a separately owned original recording, not the inference source itself")
+        resource=pin.get("resource");track_index=pin.get("track")
+        if ("resource" in pin and not label(resource) or "track" in pin and
+                (type(track_index) is not int or not 0<=track_index<2**32)):
+            raise OwnedFault("invalid_planar_temporal_flow","Exact original capture resource and optional track identity are required")
         root=pin["evidenceRoot"]
         admitted=actual.get(root)
         owner=admitted.get("source") if isinstance(admitted,dict) else None
@@ -46,6 +51,7 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
                 or calibration.get("schema")!=CALIBRATION or calibration.get("partition")!="protected-independent"
                 or calibration.get("derivative")!="E04" or calibration.get("width")!=width or calibration.get("height")!=height
                 or calibration.get("sourceSha256")!=pin["mediaSha256"]
+                or calibration.get("originalResource")!=(None if resource is None else {"object":resource,"track":track_index})
                 or calibration.get("comparison")!={key:row[key] for key in ("conditioningSha256","frameCount","frameDelay","witnesses")}):
             raise OwnedFault("unacquired_planar_temporal_flow","No actually authorized held-out original binds the precise signed temporal witness set")
         if row["id"] in draft_ids or (digest,count,delay["numerator"],delay["denominator"],pin["mediaSha256"]) in tested_inputs:
@@ -91,39 +97,46 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
         raise
 
 
-def observation_program(namespace,plan,operations):
-    """Reopen the exact independently owned capture and read actual endpoints."""
-    from ..knowledge_providers import At, Both, C, Call, Filter, G, I, L, Len, Program, Q, R, Require, V
-    from .production_native import native_invocation, resource_functions
-    raw=I()
-    source=V("source")
-    expected=V("witness")
-    resource=V("resource")
+def observation_expression(namespace,entry,bounded,expected,source,track):
+    """Read and measure through the same authority and kernel in both callers."""
+    from ..knowledge_providers import Both, C, Call, G, L, Q, R, Require, T, V
+    from .production_native import native_invocation
+    resource=V("temporalCaptureResource")
     pin=G(resource,"/resourcePin")
     mime=G(resource,"/metadata/mime")
     sha=G(expected,"/original/mediaSha256")
-    row=V("item")
-    bounded=plan["original_flow_maximum_input"]
-    body=L([
-        ("source",G(raw,"/source")),
-        ("roster",Filter(C(plan["original_flow_roster"]),Q("eq",G(row,"/id"),G(raw,"/witnessId")))),
-        ("witness",At(Require(Q("eq",Len(V("roster")),C(1)),V("roster"),
-            "one-admitted-protected-independent-original-temporal-witness"),C(0))),
-        ("sameAuthority",Require(Both(
+    declared=G(expected,"/original/resource",C(None))
+    requested_track=G(expected,"/original/track",C(None))
+    observed=V("temporalCaptureObservation")
+    return L([
+        ("temporalCaptureAuthority",Require(Both(
             Q("eq",G(source,"/namespace"),G(expected,"/original/namespace")),
             Q("eq",G(source,"/revision"),G(expected,"/original/revision")),
-            Q("ne",G(source,"/revision"),C("self"))),source,
-            "exact-independent-temporal-capture-owner-and-immutable-revision")),
-        ("resource",Call("read_bounded_animation_original",V("sameAuthority"),C(bounded))),
-        ("verifiedBytes",Require(Both(Q("eq",G(pin,"/sha256"),sha),
+            Q("ne",G(source,"/revision"),C("self")),
+            T(Q("eq",declared,C(None)),C(True),Both(Q("eq",G(source,"/object"),declared),
+               Q("eq",track,requested_track)))),source,
+            "exact-independent-temporal-capture-owner-revision-and-declared-resource")),
+        ("temporalCaptureResource",Call("read_bounded_animation_original",V("temporalCaptureAuthority"),C(bounded))),
+        ("temporalCaptureBytes",Require(Both(Q("eq",G(pin,"/sha256"),sha),
             Q("eq",{"op":"bytes.sha256","value":G(resource,"/bytes")},sha),
             Q("in",mime,C(["video/quicktime","video/mp4","video/webm","video/x-ivf"]))),
             G(resource,"/bytes"),"actual-reopened-original-video-digest-and-packet-timed-mime")),
-        ("observation",G(native_invocation(namespace,operations[plan["entries"]["observe_temporal_capture"]],
-            R(bytes=V("verifiedBytes"),track=G(raw,"/track",C(None)),witnessId=G(raw,"/witnessId"),mime=mime)),"/result/observation")),
-    ],Require(Both(Q("eq",G(V("observation"),"/sourceSha256"),sha),
-        Q("eq",G(V("observation"),"/witnessId"),G(expected,"/id"))),
-        R(observation=V("observation"),sourcePin=pin,
-            independentEvidenceRoot=G(expected,"/original/evidenceRoot"),calibrationCreated=C(False)),
+        ("temporalCaptureObservation",G(native_invocation(namespace,entry,
+            R(bytes=V("temporalCaptureBytes"),track=track,witnessId=G(expected,"/id"),mime=mime)),"/result/observation")),
+    ],Require(Both(Q("eq",G(observed,"/sourceSha256"),sha),Q("eq",G(observed,"/witnessId"),G(expected,"/id"))),
+        R(observation=observed,sourcePin=pin,independentEvidenceRoot=G(expected,"/original/evidenceRoot"),
+            calibrationCreated=C(False)),
         "actual-independent-original-motion-readback-kept-separate-from-calibration-authority"))
+
+
+def observation_program(namespace,plan,operations):
+    from ..knowledge_providers import At, C, Filter, G, I, L, Len, Program, Q, Require, V
+    from .production_native import resource_functions
+    raw=I()
+    body=L([
+        ("captureRoster",Filter(C(plan["original_flow_roster"]),Q("eq",G(V("item"),"/id"),G(raw,"/witnessId")))),
+        ("captureWitness",At(Require(Q("eq",Len(V("captureRoster")),C(1)),V("captureRoster"),
+            "one-admitted-protected-independent-original-temporal-witness"),C(0))),
+    ],observation_expression(namespace,operations[plan["entries"]["observe_temporal_capture"]],
+        plan["original_flow_maximum_input"],V("captureWitness"),G(raw,"/source"),G(raw,"/track",C(None))))
     return Program(body,resource_functions())

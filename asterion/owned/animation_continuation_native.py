@@ -755,6 +755,15 @@ def window_program(namespace, plan, entries, functions):
     flow_choice=T(Either(Q("eq",declared_flow,C("none")),Q("eq",declared_flow,C(None))),C(None),declared_flow)
     flow_preflight=C([] if phased else [{**{k:row[k] for k in ("id","conditioningSha256","frameCount","frameDelay","original")},
             "transitionCount":len(row["witnesses"])} for row in policy.get("heldOutTemporalFlow",[])])
+    from .animation_temporal_flow import observation_expression
+    flow_enrollment=V("flowEnrollment")
+    flow_resource=G(flow_enrollment,"/original/resource",C(None))
+    flow_track=G(flow_enrollment,"/original/track",C(None))
+    flow_access=R(namespace=G(flow_enrollment,"/original/namespace"),revision=G(flow_enrollment,"/original/revision"),
+        object=flow_resource)
+    flow_raw_capture=(T(Q("eq",flow_resource,C(None)),C(None),
+        observation_expression(namespace,entries["observe_temporal_capture"],plan["max_input_bytes"],
+            flow_enrollment,flow_access,flow_track)) if "observe_temporal_capture" in entries and not phased else C(None))
     progressive=G(state,"/checkpointFrameProjection",C(False))
     pending_projection=G(state,"/pendingProjection",C(None))
     subframe=phase_plan.get("subframe")
@@ -1049,11 +1058,14 @@ def window_program(namespace, plan, entries, functions):
             ("locality",Call("visual.locality",V("local"),G(defer,"/nativeProtection",C(None))))],
             R(pixels=G(V("decoded"),"/pixels"),sha256=G(V("decoded"),"/sourceSha256"),locality=V("locality"),source=V("handle"),
                 handle=V("handle"),resourcePin=V("resourcePin"),sourceSha256=G(V("decoded"),"/sourceSha256"))))),
-        ("flowWitness",T(Q("eq",flow_choice,C(None)),C(None),Require(
-            Q("eq",Len(Filter(flow_preflight,Both(Q("eq",G(V("item"),"/id"),flow_choice),
+        ("flowEnrollment",T(Q("eq",flow_choice,C(None)),C(None),L([
+            ("flowEligible",Filter(flow_preflight,Both(Q("eq",G(V("item"),"/id"),flow_choice),
                 Q("eq",G(V("item"),"/conditioningSha256"),G(V("artwork"),"/sourceSha256",C(None))),
-                Q("eq",G(V("item"),"/frameCount"),V("total")),Q("eq",G(V("item"),"/frameDelay"),V("time"))))),C(1)),
-            flow_choice,"independent-temporal-flow-comparison-requires-the-enrolled-original-and-exact-frame-clock"))),
+                Q("eq",G(V("item"),"/frameCount"),V("total")),Q("eq",G(V("item"),"/frameDelay"),V("time"))))),
+        ],At(Require(Q("eq",Len(V("flowEligible")),C(1)),V("flowEligible"),
+            "independent-temporal-flow-comparison-requires-the-enrolled-original-and-exact-frame-clock"),C(0))))),
+        ("flowReadback",T(Q("eq",flow_enrollment,C(None)),C(None),flow_raw_capture)),
+        ("flowWitness",G(flow_enrollment,"/id",C(None))),
         ("edit",G(defer,"/nativeAnimationCorrection",C(None))),
         ("liveMotion",Q("gt",Len(G(defer,"/motionSources",C([]))),C(0))),
         ("submittedActions",Call("artwork.free.request",defer,V("total"))),
@@ -1101,7 +1113,7 @@ def window_program(namespace, plan, entries, functions):
                 G(V("pendingMotion"),"/receiver"),C(None)),C(None))),
     ],R(schema=state_schema,total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
-        temporalFlowWitness=V("flowWitness"),
+        temporalFlowWitness=V("flowWitness"),temporalFlowReadback=V("flowReadback"),
         originalRecomposition=V("originalRecomposition"),ownerPlanarActions=V("authoredActions"),
         learnedLayerCompletion=T(Both(V("hasMotion"),C(learned_layer_policy is not None)),
             T(Q("ne",parent,C(None)),G(parent,"/learnedLayerCompletion"),
@@ -1477,12 +1489,29 @@ def window_program(namespace, plan, entries, functions):
     # Reconcile the actual native receipts over the whole recoverable result.
     # A frame digest or a successful export alone is not held-out evidence.
     flow_id=G(state,"/temporalFlowWitness",C(None))
+    flow_readback=G(state,"/temporalFlowReadback",C(None))
+    retained_flow_source=G(flow_readback,"/sourcePin",C(None))
     flow_receipts=G(V("item"),"/committedLocalFeatureObservation/heldOutTemporalFlow",C(None))
     define("finish",["state","captured","taskContext"],L([
         ("temporalRelease",T(Q("eq",flow_id,C(None)),C(None),L([
             ("flowPins",Filter(flow_preflight,Q("eq",G(V("item"),"/id"),flow_id))),
             ("flowPin",At(Require(Q("eq",Len(V("flowPins")),C(1)),V("flowPins"),
                 "same-immutable-original-motion-selection-at-release"),C(0))),
+            ("hasRawCapture",Q("ne",G(V("flowPin"),"/original/resource",C(None)),C(None))),
+            ("rawCaptureRelease",T(V("hasRawCapture"),L([
+                # Recheck live read permission and exact original at release;
+                # resumption needs no second pass over the same video bytes.
+                ("flowLive",{"op":"native.query","request":scoped_request(retained_flow_source,operation=C("resourceInfo"),
+                    id=G(retained_flow_source,"/object"))}),
+            ],Require(Both(Q("eq",G(V("flowLive"),"/namespace"),G(V("flowPin"),"/original/namespace")),
+                Q("eq",G(V("flowLive"),"/revision"),G(V("flowPin"),"/original/revision")),
+                Q("eq",G(retained_flow_source,"/object"),G(V("flowPin"),"/original/resource")),
+                Q("eq",G(V("flowLive"),"/info/sha256"),G(V("flowPin"),"/original/mediaSha256")),
+                Q("eq",G(flow_readback,"/independentEvidenceRoot"),G(V("flowPin"),"/original/evidenceRoot")),
+                Q("eq",G(flow_readback,"/observation/sourceSha256"),G(V("flowPin"),"/original/mediaSha256")),
+                Q("eq",G(flow_readback,"/observation/witnessId"),flow_id),
+                Q("eq",G(flow_readback,"/observation/actualSourceEndpointObservation/observedTransitions"),G(V("flowPin"),"/transitionCount"))),
+                flow_readback,"reopen-live-authority-for-the-previously-pixel-verified-original-motion-source")),C(None))),
             ("allWindows",G(state,"/nativeWindows")),
             ("sameWitness",Filter(V("allWindows"),Both(
                 Q("eq",G(flow_receipts,"/id",C(None)),flow_id),
@@ -1496,6 +1525,8 @@ def window_program(namespace, plan, entries, functions):
                 Q("eq",V("transitionComparison"),C(0))),
             R(id=flow_id,original=G(V("flowPin"),"/original"),conditioningSha256=G(V("flowPin"),"/conditioningSha256"),
                 observedTransitions=G(V("flowPin"),"/transitionCount"),observedWindows=Len(V("sameWitness")),
+                originalCaptureReadback=V("rawCaptureRelease"),
+                sourceEvidenceKind=T(V("hasRawCapture"),C("raw-pixels-reobserved"),C("legacy-signed-calibration-only")),
                 scope=C("exact signed sparse original local displacement across all retained windows; not empirical qualification")),
             "all-enrolled-original-transitions-covered-by-the-actual-signed-native-windows")))),
         ("projectionCoverage",T(progressive,Require(Both(Q("eq",pending_projection,C(None)),

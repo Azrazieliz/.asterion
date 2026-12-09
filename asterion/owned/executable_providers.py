@@ -474,6 +474,8 @@ class ExecutableNativeConstructor:
                                 window_policy["heldOutTemporalFlow"]=enrolled_temporal_flow(window_policy["heldOutTemporalFlow"],
                                     window_policy.get("committedFeatureTracking"),actual,evidence["evidence"],extent=extent,
                                     maximum_frames=window_policy["maximumFrames"],namespace=assembly.namespace,budget=budget)
+                                if spec.input_channels not in (3,4) and any("resource" in row["original"] for row in window_policy["heldOutTemporalFlow"]):
+                                    raise OwnedFault("invalid_planar_temporal_flow","An exact raw-video locator needs compatible signed RGB(A) raster patch observability")
                             temporal_flow_controls=[]
                             if "heldOutTemporalFlow" in window_policy:
                                 temporal_flow_controls=[{"id":"temporalFlowWitness","label":"Compare actual motion to an original recording",
@@ -571,6 +573,7 @@ class ExecutableNativeConstructor:
                                 capture_frames=max(row["frameCount"] for row in flow_roster)
                                 capture_pixels=math.prod(extent[1:])
                                 flow_capture=prefix+"reopen-exact-original-planar-flow-capture"
+                                native_entries["observe_temporal_capture"]=flow_capture
                                 flow_operation="observe/planar-original-flow/"+label
                                 codecs.append({"operation":flow_capture,"program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
                                     "layout":"animation-original-temporal-flow","maximumFrames":capture_frames,"maximumPixels":capture_frames*capture_pixels,
