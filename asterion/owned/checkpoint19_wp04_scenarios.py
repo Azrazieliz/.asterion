@@ -652,6 +652,150 @@ def _hinge_edit(decoded, before, after, truth, budget):
     return {"maximumDecodedPoseErrorMetres":maximum_error,"actualPinMovementMetres":maximum_movement,"protectedPlateUnchanged":True}
 
 
+def _d08_unchanged_except(left, right, editable, budget, path=(), depth=0):
+    """Compare actual native media while admitting only explicit control coordinates."""
+    budget.charge(work=1)
+    if path in editable:
+        return
+    if depth > 64 or type(left) is not type(right):
+        fail("D08 editable native study structure or protected data changed", path=list(path))
+    if isinstance(left, dict):
+        if left.keys() != right.keys():
+            fail("D08 protected native study fields changed", path=list(path))
+        for key in left:
+            _d08_unchanged_except(left[key],right[key],editable,budget,(*path,key),depth+1)
+    elif isinstance(left, list):
+        if len(left) != len(right):
+            fail("D08 protected native study topology changed", path=list(path))
+        for index,(a,b) in enumerate(zip(left,right,strict=True)):
+            _d08_unchanged_except(a,b,editable,budget,(*path,index),depth+1)
+    elif left != right:
+        fail("D08 protected native study value changed", path=list(path))
+
+
+def _d08_cubic_x(native, path_index, command_index, parameter):
+    try:
+        path = native["paths"][path_index]
+        commands = path["commands"]
+        command = commands[command_index]
+        start = commands[command_index-1]
+        controls = [start["point"], command["control1"], command["control2"], command["point"]]
+    except (KeyError,IndexError,TypeError):
+        fail("D08 has no actual independently editable cubic")
+    if command.get("op") not in ("C","cubic") or start.get("op") in ("close","Z"):
+        fail("D08 frozen clinical locator does not address the actual cubic")
+    if any(not isinstance(point,list) or len(point)!=2 or
+           any(type(value) not in (int,float) or not math.isfinite(value) for value in point) for point in controls):
+        fail("D08 actual clinical curve contains an invalid control")
+    a,b,c,d = (point[0] for point in controls)
+    t = parameter
+    z = 1.-t
+    return path.get("id"), math.fsum((z**3*a,3*z*z*t*b,3*z*t*t*c,t**3*d))
+
+
+def _d08_observe_media(before, after, reference, budget):
+    """Resolve actual query records, never values written into the proposal."""
+    selectors = ("featureId","coordinate","uncertainty","side","orientation","chartFrame",
+                 "attachment","attachmentPolicy","mesh","clinical","clothed","occlusion")
+    if (not isinstance(reference,dict) or set(reference)!={"pointers","clinicalPath","clinicalCommand",
+            "clinicalParameter","tolerance"} or not isinstance(reference["pointers"],dict)
+            or set(reference["pointers"])!=set(selectors)):
+        fail("D08 needs independently frozen actual Character feature, mesh and study selectors")
+    paths = reference["pointers"]
+    # Fingerprints of digested snapshots or caller-authored summaries cannot
+    # stand in for these actual selected query records.
+    for field in selectors:
+        location = paths[field]
+        if not isinstance(location,str) or not location.startswith("/records/"):
+            fail("D08 selection must address an actual native query record", field=field)
+    old = lambda field: exact_pointer(before,paths[field])
+    new = lambda field: exact_pointer(after,paths[field])
+    epsilon = _number(reference["tolerance"],"D08 independent chart tolerance",positive=True)
+    if epsilon > 1e-4:
+        fail("D08 frozen tolerance does not resolve the actual worked edit")
+    def near(value, expected):
+        return type(value) in (int,float) and math.isfinite(value) and math.isclose(value, expected, rel_tol=0.,abs_tol=epsilon)
+    for field in ("featureId","orientation","chartFrame"):
+        if not isinstance(old(field),str) or not old(field) or old(field)!=new(field):
+            fail("D08 exact feature identity, anatomical frame or orientation changed", field=field)
+    if (old("side")!="left" or new("side")!="left" or not near(old("coordinate"),.20)
+            or not near(new("coordinate"),.32) or not all(near(getter("uncertainty"),.03) for getter in (old,new))):
+        fail("D08 visible and occluded correspondences must use the authorized left-shoulder chart edit")
+    policy = old("attachmentPolicy")
+    _d08_unchanged_except(policy,new("attachmentPolicy"),set(),budget)
+    if not isinstance(policy,dict):
+        fail("D08 original native chart attachment policy unavailable")
+    endpoints,corners = policy.get("endpointChartCoordinates"),policy.get("orderedEdgeCorners")
+    if (not isinstance(endpoints,list) or len(endpoints)!=2 or not all(near(a,b) for a,b in zip(endpoints,(.1,.5),strict=True))
+            or not isinstance(corners,list) or len(corners)!=2 or not all(type(c) is int and 0<=c<3 for c in corners)
+            or corners[0]==corners[1] or policy.get("feature")!=old("featureId")):
+        fail("D08 actual independent attachment uses a different original chart")
+    mesh = old("mesh")
+    _d08_unchanged_except(mesh,new("mesh"),set(),budget)
+    triangle = policy.get("triangle")
+    if not isinstance(mesh,dict) or mesh.get("units")!="m" or mesh.get("frame")!=policy.get("frame"):
+        fail("D08 attachment policy is not tied to the actual mesh frame")
+    faces=mesh.get("faces")
+    if (not isinstance(faces,list) or type(triangle) is not int or not 0<=triangle<len(faces)
+            or not isinstance(faces[triangle],list) or len(faces[triangle])!=3 or faces[triangle]!=policy.get("triangleVertices")):
+        fail("D08 original oriented face does not correspond to the retained locator")
+    observed_weights = []
+    for getter in (old,new):
+        locator = getter("attachment")
+        w=(getter("coordinate")-endpoints[0])/(endpoints[1]-endpoints[0])
+        if (not isinstance(locator,dict) or locator.get("kind")!="triangle-barycentric"
+                or locator.get("triangle")!=triangle or not isinstance(locator.get("barycentric"),list)
+                or len(locator["barycentric"])!=3):
+            fail("D08 native mesh attachment is not an oriented original-triangle locator")
+        actual=locator["barycentric"]
+        if not (near(actual[corners[0]],1.-w) and near(actual[corners[1]],w) and near(actual[3-sum(corners)],0.)):
+            fail("D08 actual attachment weights do not locate the authorized chart coordinate")
+        observed_weights.append(actual[corners[1]])
+    _d08_unchanged_except(old("attachment"),new("attachment"),{("barycentric",)},budget)
+    path, command, t = reference["clinicalPath"],reference["clinicalCommand"],reference["clinicalParameter"]
+    if (type(path) is not int or path<0 or type(command) is not int or command<1 or type(t) not in (int,float) or not 0.<=t<=1.):
+        fail("D08 independent clinical locator needs one actual authored cubic parameter")
+    clinical_a,clinical_b=old("clinical"),new("clinical")
+    path_a,x_before=_d08_cubic_x(clinical_a,path,command,t)
+    path_b,x_after=_d08_cubic_x(clinical_b,path,command,t)
+    allowed={("paths",path,"commands",command,field) for field in ("control1","control2","point")}
+    allowed.add(("paths",path,"commands",command-1,"point"))
+    _d08_unchanged_except(clinical_a,clinical_b,allowed,budget)
+    if not path_a or path_a!=path_b or not near(x_before,112.) or not near(x_after,119.2):
+        fail("D08 actual independent clinical curve does not realize the revised 119.2 px anchor")
+    clothed_a,clothed_b=old("clothed"),new("clothed")
+    _d08_unchanged_except(clothed_a,clothed_b,set(),budget)
+    occlusion = new("occlusion")
+    proof = occlusion.get("proof") if isinstance(occlusion,dict) else None
+    if (not isinstance(proof,dict) or occlusion.get("feature")!=new("featureId") or occlusion.get("side")!="left"
+            or occlusion.get("orientation")!=new("orientation") or occlusion.get("visible") is not False
+            or proof.get("complete") is not True or proof.get("state")!="occluded-under-actual-opaque-study-paint"
+            or proof.get("studyPixelsEdited") is not False or proof.get("visibleMarkInferred") is not False):
+        fail("D08 clothed correspondence is not bound to independent opaque-garment evidence")
+    # Bind the actual witness to this unchanged drawing and require real
+    # ordered/layer-local evidence, not an arbitrary hidden boolean.
+    layers=[]
+    for layer in ("underlying","foreground"):
+        row=proof.get(layer)
+        native_paths=clothed_b.get("paths") if isinstance(clothed_b,dict) else None
+        index=row.get("index") if isinstance(row,dict) else None
+        if not isinstance(native_paths,list) or type(index) is not int or not 0<=index<len(native_paths) or native_paths[index].get("id")!=row.get("id"):
+            fail("D08 occlusion witness names a layer that is not in the original clothed study")
+        layers.append(index)
+    point=proof.get("projectedNativePoint")
+    patch=proof.get("coveredNativePixelPatch")
+    if (not isinstance(point,list) or len(point)!=2 or
+            not isinstance(patch,list) or len(patch)!=2 or layers[0]>=layers[1]):
+        fail("D08 projected uncertainty does not bind to the unchanged clothed canvas")
+    for value, interval, extent in zip(point,patch,("width","height"),strict=True):
+        if (not isinstance(interval,list) or len(interval)!=2 or
+                any(type(n) is not int for n in interval) or type(clothed_b.get(extent)) is not int or
+                type(value) not in (int,float) or not 0<=interval[0]<=value<=interval[1]<clothed_b[extent]):
+            fail("D08 clothed witness does not cover the actual projected point")
+    return {"actualClinicalAnchorPixels":[x_before,x_after],"actualAttachmentWeights":observed_weights,
+            "actualClothedMediaUnchanged":True,"actualOccludedPoint":point}
+
+
 def observe_worked_scenario(fixture, native_state, records, budget, *, truth=None):
     """Supplement separately owned evaluation with actual-byte observations.
 
@@ -680,8 +824,13 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                 or old.get("complete") is not True or history.get("complete") is not True
                 or not old.get("records") or old["records"] != history.get("records")):
             fail("D08 original revision cannot reproduce the actual prior queried content")
+        published = steps["after"]["result"]
+        if published.get("revision") != after["revision"] or published.get("complete") is not True:
+            fail("D08 actual final query is not bound to the committed revision")
+        media = _d08_observe_media(old,published,(truth or {}).get("wp04CharacterMedia"),budget)
         return {"canonicalRevisionBefore": before["revision"], "canonicalRevisionAfter": after["revision"],
-                "originalClosureRetainedBeforePublication": True, "actualHistoricalQueryUnchanged": True}
+                "originalClosureRetainedBeforePublication": True, "actualHistoricalQueryUnchanged": True,
+                "actualCrossMediaEdit": media}
     if fixture == "D09":
         adverse = native_state["steps"]["adverse"]
         rejection = adverse.get("observation", {})

@@ -233,3 +233,59 @@ def test_d09_requires_independently_decoded_noncollapsed_editable_uv():
         _d09_editable_uv([row],budget)
     row["actualTextureCoordinates"]["TEXCOORD_0"]["collapsedTriangles"] = 0
     _d09_editable_uv([row],budget)
+
+
+def _d08_actual_character_fixture():
+    controls = [{"op":"M","point":[100.,20.]},
+                {"op":"C","control1":[103.,20.],"control2":[107.,20.],"point":[112.,20.]}]
+    original = {
+        "featureId":"left-shoulder-mark","coordinate":.20,"uncertainty":.03,
+        "side":"left","orientation":"outward","chartFrame":"left-anatomy",
+        "mesh":{"frame":"world","units":"m","faces":[[0,1,2]],"vertices":[[0,0,0],[1,0,0],[0,1,0]]},
+        "attachment":{"kind":"triangle-barycentric","triangle":0,"barycentric":[.75,.25,0.]},
+        "attachmentPolicy":{"feature":"left-shoulder-mark","frame":"world","triangle":0,"triangleVertices":[0,1,2],
+                            "orderedEdgeCorners":[0,1],"endpointChartCoordinates":[.1,.5]},
+        "clinical":{"paths":[{"id":"clinical-mark","commands":controls},{"id":"unaffected","stroke":"black"}]},
+        "clothed":{"width":160,"height":60,"paths":[{"id":"underlying"},{"id":"garment"}]},
+    }
+    altered=deepcopy(original)
+    altered["coordinate"]=.32
+    altered["attachment"]["barycentric"]=[.45,.55,0.]
+    altered["clinical"]["paths"][0]["commands"][1]["point"]=[119.2,20.]
+    altered["occlusion"]={"feature":"left-shoulder-mark","visible":False,"side":"left","orientation":"outward",
+        "proof":{"complete":True,"state":"occluded-under-actual-opaque-study-paint","projectedNativePoint":[119.2,22],
+                 "coveredNativePixelPatch":[[116,122],[20,24]],"underlying":{"index":0,"id":"underlying"},
+                 "foreground":{"index":1,"id":"garment"},"studyPixelsEdited":False,"visibleMarkInferred":False}}
+    truth={"pointers":{key:"/records/0/"+key for key in altered},
+           "clinicalPath":0,"clinicalCommand":1,"clinicalParameter":1.,"tolerance":1e-8}
+    return {"records":[original]},{"records":[altered]},truth
+
+
+def test_d08_independent_character_edit_observes_native_mesh_and_original_media():
+    from asterion.owned.checkpoint19_wp04_scenarios import _d08_observe_media
+    from asterion.owned.contracts import Budget
+    before,after,truth=_d08_actual_character_fixture()
+    seen=_d08_observe_media(before,after,truth,Budget(1<<20,1000,0))
+    assert seen["actualClinicalAnchorPixels"] == [112.,119.2]
+    assert seen["actualAttachmentWeights"] == [.25,.55]
+    assert seen["actualClothedMediaUnchanged"] is True
+
+
+@pytest.mark.parametrize("defect",("mirror","relocated_triangle","forged_clinical","modified_clothed","wrong_garment"))
+def test_d08_correct_canonical_value_does_not_replace_cross_media_evidence(defect):
+    from asterion.owned.checkpoint19_wp04_scenarios import _d08_observe_media
+    from asterion.owned.contracts import Budget
+    before,after,truth=_d08_actual_character_fixture()
+    record=after["records"][0]
+    if defect=="mirror":
+        record["side"]="right"
+    elif defect=="relocated_triangle":
+        record["mesh"]["faces"][0]=[0,2,1]
+    elif defect=="forged_clinical":
+        record["clinical"]["paths"][1]["stroke"]="red"
+    elif defect=="modified_clothed":
+        record["clothed"]["paths"][1]["opacity"]=.5
+    else:
+        record["occlusion"]["proof"]["foreground"]["id"]="made-up"
+    with pytest.raises(OwnedFault):
+        _d08_observe_media(before,after,truth,Budget(1<<20,1000,0))
