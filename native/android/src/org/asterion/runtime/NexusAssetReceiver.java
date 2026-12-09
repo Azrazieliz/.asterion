@@ -136,6 +136,21 @@ public final class NexusAssetReceiver {
         }
     }
 
+    /** The embedding APK can move the native asset endpoint away from an
+     * existing Control endpoint. Resolve only this exact declared provider,
+     * never another application's provider or a caller-supplied URI. Standalone
+     * hosts keep their established default .asterion.bridge authority. */
+    static String outputAuthority(Context context)throws IOException {
+        try {
+            android.content.pm.ProviderInfo provider=context.getPackageManager().getProviderInfo(
+                new ComponentName(context,NexusAssetProvider.class),0);
+            String base=context.getPackageName();
+            require(base.equals(provider.packageName)&&NexusAssetProvider.class.getName().equals(provider.name)&&
+                ( (base+".asterion.bridge").equals(provider.authority)||(base+".asterion.asset").equals(provider.authority) ),
+                "E_AUTHORITY");
+            return provider.authority;
+        }catch(android.content.pm.PackageManager.NameNotFoundException failure){throw failure("E_AUTHORITY");}
+    }
     static final String HASH="[0-9a-f]{64}",UUID="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     static final String PACKAGE="[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+";
     static final long MAX_ASSET=128L*1024*1024*1024;
@@ -280,7 +295,7 @@ public final class NexusAssetReceiver {
             if(!plan.output.isFile()){journal.finish(row.id,"OUTCOME_UNKNOWN",null,null,"E_INTERRUPTED",config);return;}
             JSONObject proof=verify(plan,request,capability,operation);
             long leaseExpiry=System.currentTimeMillis()+config.outputLeaseMillis;proof.put("expiresAt",leaseExpiry);
-            Uri uri=Uri.parse("content://"+context.getPackageName()+".asterion.bridge/output/"+row.id);
+            Uri uri=Uri.parse("content://"+outputAuthority(context)+"/output/"+row.id);
             JSONObject reference=new JSONObject().put("nexus_id",proof.getString("sha256")).put("content_sha256",proof.getString("sha256"))
                 .put("source_kind","EXTERNAL_PARTNER").put("location_ref",uri.toString()).put("media_kind","application/x-asterion")
                 .put("version_id",proof.getString("revision"));

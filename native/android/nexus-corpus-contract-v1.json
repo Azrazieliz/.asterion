@@ -453,6 +453,25 @@
         "order": "observed selected ordinal order; native independent verification before index seal"
       },
       "rights": "Separate explicit native owner acquisition/preparation/learning grant. Provider original-read purpose remains library_read. Discovery and metadata cannot manufacture canonical truth."
+    },
+    "registeredInventoryObservation": {
+      "scope": "registry-all source group, distinct from actual sourceKind donor label",
+      "historicalDigest": "Non-null originalSha256 is an exact registered location/content identity, not proof by this inventory; sourceRevision and assetRevision equal SHA-256 UTF-8 of assetId:sha256:extent:.",
+      "required": [
+        "collectionId",
+        "providerIdentity",
+        "sourceKind",
+        "sourceGroups",
+        "digestEvidence",
+        "verificationStatus",
+        "donorKindStatus"
+      ],
+      "freshVerification": "A registered observation starts unrequested; an exact inventory READY receipt must independently match the retained digest, source identity, actual donor and verified snapshot. Descriptor contentDigestVerified=false."
+    },
+    "assetProviderAuthority": {
+      "standaloneDefault": "<applicationId>.asterion.bridge",
+      "cohostedWithControl": "<applicationId>.asterion.asset",
+      "invariant": "Native provider resolves its own actual manifest declaration; producer, validation and URI grant use that same authority. The established Control endpoint is not repurposed."
     }
   },
   "nativeLegacyMigration": {

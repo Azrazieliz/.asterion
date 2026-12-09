@@ -319,8 +319,9 @@ public final class NexusCorpusStore implements Closeable {
         return false;
     }
 
-    private static boolean hasStableVerificationPin(JSONObject asset){
+    static boolean hasStableVerificationPin(JSONObject asset)throws Exception{
         if(asset.optLong("originalBytes",-1)<=0)return false;
+        if(!asset.isNull("originalSha256"))return NexusCorpusClient.validateObservedInventoryAsset(asset,null);
         return asset.isNull("relativePath")?asset.optLong("modified",-1)>0:asset.optString("providerMd5").matches("[0-9a-f]{32}");
     }
 
@@ -457,7 +458,12 @@ public final class NexusCorpusStore implements Closeable {
             "E_INTEGRITY: verified receipt belongs to a different observed source");
         String state;
         switch(receipt.getString("state")){
-            case "READY": NexusCorpusClient.digest(receipt.getString("originalSha256"));state="verified";break;
+            case "READY":
+                NexusCorpusClient.digest(receipt.getString("originalSha256"));
+                if(NexusCorpusClient.validateObservedInventoryAsset(observed,null))
+                    NexusCorpusClient.require(observed.getString("originalSha256").equals(receipt.getString("originalSha256")),
+                        "E_INTEGRITY: fresh verification differs from the exact retained registered digest");
+                state="verified";break;
             case "FAILED": state="failed";break;
             case "PENDING": case "VERIFYING": state="pending";break;
             default: throw new IOException("E_SCHEMA: original verification state");
@@ -585,6 +591,41 @@ public final class NexusCorpusStore implements Closeable {
         }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_STORAGE: selected source metadata",e);}
     }
 
+    /** Independent promotion check. Historical registry SHA remains a
+     * pin until a READY receipt from this exact inventory is observed. */
+    static void requireExactObservedPromotion(String collectionId,String id,JSONObject observed,JSONObject receipt,JSONObject actual)throws Exception{
+        JSONObject metadata=actual.getJSONObject("metadata");
+        boolean registered=NexusCorpusClient.validateObservedInventoryAsset(observed,collectionId),collection=false;
+        JSONArray groups=actual.getJSONArray("sourceGroups");
+        for(int i=0;i<groups.length();i++){
+            JSONObject group=groups.getJSONObject(i);
+            collection|=collectionId.equals(group.optString("collectionId"))&&id.equals(group.optString("sourceIdentity"))&&
+                (!registered||"registry-all".equals(group.optString("kind")));
+        }
+        NexusCorpusClient.require(collection&&id.equals(observed.getString("assetId"))&&id.equals(actual.getString("assetId"))&&
+            "READY".equals(receipt.getString("state"))&&id.equals(receipt.getString("assetId"))&&
+            observed.getString("sourceRevision").equals(receipt.getString("sourceRevision"))&&
+            observed.getString("providerIdentity").equals(metadata.getString("locationIdentity"))&&
+            receipt.getString("originalSha256").equals(actual.getString("originalSha256"))&&
+            observed.getLong("originalBytes")==actual.getLong("originalBytes")&&observed.getString("mime").equals(actual.getString("mime"))&&
+            (observed.isNull("relativePath")||observed.getString("relativePath").equals(metadata.optString("relativePath"))),
+            "E_STALE: verified snapshot must contain this same observed source revision, location and content");
+        String md5=observed.isNull("providerMd5")?"":observed.getString("providerMd5"),suffix="";
+        if(registered){
+            NexusCorpusClient.require(md5.isEmpty()&&observed.getString("sourceKind").equals(metadata.getString("sourceKind"))&&
+                observed.getString("originalSha256").equals(receipt.getString("originalSha256"))&&
+                observed.getString("sourceRevision").equals(actual.getString("assetRevision")),
+                "E_STALE: registered source proof, actual donor or retained revision differs");
+        }else if("device-tree".equals(metadata.getString("sourceKind"))){
+            NexusCorpusClient.require(md5.isEmpty()&&observed.getLong("modified")==metadata.getLong("sourceModifiedEpochMs"),
+                "E_STALE: device identity differs");suffix=":"+observed.getLong("modified");
+        }else if("terabox".equals(metadata.getString("sourceKind"))){
+            NexusCorpusClient.require(md5.matches("[0-9a-f]{32}"),"E_INTEGRITY: cloud proof lacks provider checksum");
+        }else throw new IOException("E_SCHEMA: observed source kind is not a provider inventory");
+        NexusCorpusClient.require(NexusCorpusClient.sha256Text(id+":"+actual.getString("originalSha256")+":"+actual.getLong("originalBytes")+":"+md5+suffix).equals(actual.getString("assetRevision")),
+            "E_STALE: verified source revision differs from observed identity");
+    }
+
     public synchronized JSONObject reconcileObservedOriginal(String inventory,String id,String snapshotId)throws IOException{
         try{
             JSONObject inventoryState=observedProgress(inventory),pin=snapshot(snapshotId);
@@ -595,27 +636,8 @@ public final class NexusCorpusStore implements Closeable {
                 NexusCorpusClient.require(c.moveToFirst(),"E_PENDING: verified original receipt is not yet available");
                 observed=new JSONObject(c.getString(0));receipt=new JSONObject(c.getString(1));
             }
-            JSONObject actual=asset(snapshotId,id),metadata=actual.getJSONObject("metadata");boolean collection=false;
-            JSONArray groups=actual.getJSONArray("sourceGroups");
-            for(int i=0;i<groups.length();i++){
-                JSONObject group=groups.getJSONObject(i);
-                collection|=inventoryState.getString("collectionId").equals(group.optString("collectionId"))&&id.equals(group.optString("sourceIdentity"));
-            }
-            NexusCorpusClient.require(collection&&id.equals(receipt.getString("assetId"))&&observed.getString("sourceRevision").equals(receipt.getString("sourceRevision"))
-                &&observed.getString("providerIdentity").equals(metadata.getString("locationIdentity"))
-                &&receipt.getString("originalSha256").equals(actual.getString("originalSha256"))
-                &&observed.getLong("originalBytes")==actual.getLong("originalBytes")&&observed.getString("mime").equals(actual.getString("mime"))
-                &&(observed.isNull("relativePath")||observed.getString("relativePath").equals(metadata.optString("relativePath")))
-                &&(!"device-tree".equals(metadata.optString("sourceKind"))||observed.getLong("modified")==metadata.getLong("sourceModifiedEpochMs")),
-                "E_STALE: verified snapshot must contain this same observed source revision, location and content");
-            String md5=observed.isNull("providerMd5")?"":observed.getString("providerMd5"),suffix="";
-            if("device-tree".equals(metadata.getString("sourceKind"))){
-                NexusCorpusClient.require(md5.isEmpty(),"E_INTEGRITY: device proof unexpectedly carries cloud identity");suffix=":"+observed.getLong("modified");
-            }else if("terabox".equals(metadata.getString("sourceKind"))){
-                NexusCorpusClient.require(md5.matches("[0-9a-f]{32}"),"E_INTEGRITY: cloud proof lacks provider checksum");
-            }else throw new IOException("E_SCHEMA: observed source kind is not a provider inventory");
-            NexusCorpusClient.require(NexusCorpusClient.sha256Text(id+":"+actual.getString("originalSha256")+":"+actual.getLong("originalBytes")+":"+md5+suffix).equals(actual.getString("assetRevision")),
-                "E_STALE: verified source revision differs from observed identity");
+            JSONObject actual=asset(snapshotId,id);
+            requireExactObservedPromotion(inventoryState.getString("collectionId"),id,observed,receipt,actual);
             return new JSONObject().put("observed",observed).put("verification",receipt).put("verifiedAsset",actual)
                 .put("snapshotId",snapshotId).put("snapshotRevision",pin.getString("revision")).put("claimsCanonicalTruth",false);
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: exact observed-original promotion to verified snapshot",error);}

@@ -269,11 +269,47 @@ public final class NexusCorpusClient implements Closeable {
         try{requireEmbedded();require(limit>0&&limit<=capabilities.getInt("maximumPageRows"),"E_RESOURCE: bounded inventory page");
             JSONObject result=call("inventoryPage",request().put("inventoryId",inventoryId).put("cursor",cursor==null?JSONObject.NULL:cursor).put("limit",limit));
             JSONArray rows=result.getJSONArray("assets");require(rows.length()<=limit&&result.getLong("first")>=0,"E_INTEGRITY: inventory page extent");
-            for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);nonempty(row,"assetId");nonempty(row,"sourceRevision");
-                require(row.isNull("originalSha256"),"E_INTEGRITY: discovery row cannot assert a verified digest");}
+            String collection=nonempty(result.getJSONObject("inventory"),"collectionId");
+            for(int i=0;i<rows.length();i++)validateObservedInventoryAsset(rows.getJSONObject(i),collection);
             validateInventoryPageFrontier(result,rows.length());
             return result;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: observed inventory page",e);}
+    }
+    /** A registered location carries a retained SHA as an identity pin,
+     * not as a new inventory verification. Never infer registry membership
+     * from the donor label (a registered donor can itself be cloud-backed).
+     * Discovery and descriptor admission use the same exact binding. */
+    static boolean validateObservedInventoryAsset(JSONObject row,String expectedCollection)throws Exception{
+        String id=nonempty(row,"assetId"),revision=nonempty(row,"sourceRevision");
+        if(row.isNull("originalSha256")) {
+            require(!id.startsWith("registry-location:")&&!row.has("digestEvidence"),
+                "E_INTEGRITY: registered identity must retain its exact historical proof");
+            return false;
+        }
+        String sha=nonempty(row,"originalSha256");digest(sha);
+        String collection=nonempty(row,"collectionId"),location=nonempty(row,"providerIdentity");
+        require((expectedCollection==null||expectedCollection.equals(collection))&&
+            location.matches("[1-9][0-9]{0,18}")&&id.equals("registry-location:"+location)&&
+            row.getLong("originalBytes")>0&&row.isNull("providerMd5")&&row.isNull("relativePath")&&row.isNull("modified")&&
+            "retained-registry-byte-proof".equals(row.getString("digestEvidence"))&&
+            "not-verified-by-this-inventory".equals(row.getString("verificationStatus"))&&
+            !row.optBoolean("contentDigestVerified",false)&&
+            ("captured-with-inventory".equals(row.optString("donorKindStatus"))||
+                "resolved-current-location".equals(row.optString("donorKindStatus")))&&
+            !"cloud-verified".equals(nonempty(row,"sourceKind"))&&
+            revision.equals(row.getString("assetRevision"))&&
+            revision.equals(sha256Text(id+":"+sha+":"+row.getLong("originalBytes")+":")),
+            "E_INTEGRITY: registered discovery proof does not bind the exact location/content revision");
+        require(Long.parseLong(location)>0,"E_INTEGRITY: invalid registered location");
+        JSONArray groups=row.getJSONArray("sourceGroups");
+        boolean witnessed=false;
+        for(int i=0;i<groups.length();i++){
+            JSONObject group=groups.getJSONObject(i);
+            if(collection.equals(group.optString("collectionId"))&&id.equals(group.optString("sourceIdentity"))&&
+                "registry-all".equals(group.optString("kind")))witnessed=true;
+        }
+        require(witnessed,"E_INTEGRITY: exact registry-all source group required");
+        return true;
     }
     static void validateInventoryPageFrontier(JSONObject page,int rows)throws Exception{
         JSONObject summary=page.getJSONObject("inventory");
@@ -348,8 +384,10 @@ public final class NexusCorpusClient implements Closeable {
 
     public synchronized NexusLibraryOriginal inventoryOriginal(String inventoryId,String assetId,String sourceRevision,CancellationSignal cancelled)throws IOException {
         try{requireEmbedded();JSONObject original=call("inventoryOriginal",observedRequest(inventoryId,assetId,sourceRevision)).getJSONObject("original");
-            require(assetId.equals(original.getString("assetId"))&&sourceRevision.equals(original.getString("sourceRevision"))&&original.isNull("originalSha256"),
-                "E_STALE: observed original changed identity/revision or asserted an unverified digest");
+            require(assetId.equals(original.getString("assetId"))&&sourceRevision.equals(original.getString("sourceRevision"))&&
+                original.has("contentDigestVerified")&&!original.getBoolean("contentDigestVerified"),
+                "E_STALE: observed original changed identity/revision or asserted a fresh verification");
+            validateObservedInventoryAsset(original,null);
             return openObserved(original,cancelled);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_UNAVAILABLE: observed original",e);}
     }

@@ -21,7 +21,7 @@ public final class NexusAssetProvider extends ContentProvider {
     private NexusAssetReceiver receiver(){return NexusAssetReceiver.get(getContext());}
     private String outputId(Uri uri) throws Exception {
         List<String> segments=uri.getPathSegments();NexusAssetReceiver.require("content".equals(uri.getScheme())&&
-            (getContext().getPackageName()+".asterion.bridge").equals(uri.getAuthority())&&segments.size()==2&&"output".equals(segments.get(0))&&
+            NexusAssetReceiver.outputAuthority(getContext()).equals(uri.getAuthority())&&segments.size()==2&&"output".equals(segments.get(0))&&
             segments.get(1).matches(NexusAssetReceiver.UUID)&&uri.getQuery()==null&&uri.getFragment()==null,"E_AUTHORITY");return segments.get(1);
     }
     @Override public Bundle call(String method,String argument,Bundle extras) {

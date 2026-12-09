@@ -68,4 +68,37 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
         assertTrue(NexusAcquisition.needsReadLeaseRenewal(pin,70000));
         assertTrue(NexusAcquisition.needsReadLeaseRenewal(pin,Long.MAX_VALUE));
     }
+    private JSONObject registeredObservation()throws Exception{
+        String id="registry-location:42",sha="a".repeat(64),collection="collection-A";
+        String revision=NexusCorpusClient.sha256Text(id+":"+sha+":4096:");
+        return new JSONObject().put("assetId",id).put("sourceRevision",revision).put("assetRevision",revision)
+            .put("collectionId",collection).put("providerIdentity","42").put("originalSha256",sha)
+            .put("originalBytes",4096).put("mime","image/png").put("sourceKind","pixiv")
+            .put("relativePath",JSONObject.NULL).put("modified",JSONObject.NULL).put("providerMd5",JSONObject.NULL)
+            .put("digestEvidence","retained-registry-byte-proof").put("verificationStatus","not-verified-by-this-inventory")
+            .put("donorKindStatus","captured-with-inventory").put("sourceGroups",new org.json.JSONArray().put(
+                new JSONObject().put("collectionId",collection).put("kind","registry-all").put("sourceIdentity",id)));
+    }
+    public void testRegisteredHistoricalShaAdmitsDiscoveryButNotFreshVerification()throws Exception{
+        JSONObject observed=registeredObservation();
+        assertTrue(NexusCorpusClient.validateObservedInventoryAsset(observed,"collection-A"));
+        assertTrue(NexusCorpusStore.hasStableVerificationPin(observed));
+        JSONObject receipt=new JSONObject().put("assetId",observed.getString("assetId"))
+            .put("sourceRevision",observed.getString("sourceRevision")).put("originalSha256",observed.getString("originalSha256")).put("state","READY");
+        JSONObject actual=new JSONObject().put("assetId",observed.getString("assetId")).put("assetRevision",observed.getString("assetRevision"))
+            .put("originalSha256",observed.getString("originalSha256")).put("originalBytes",4096).put("mime","image/png")
+            .put("sourceGroups",observed.getJSONArray("sourceGroups"))
+            .put("metadata",new JSONObject().put("sourceKind","pixiv").put("locationIdentity","42"));
+        NexusCorpusStore.requireExactObservedPromotion("collection-A",observed.getString("assetId"),observed,receipt,actual);
+        receipt.put("state","PENDING");
+        try{NexusCorpusStore.requireExactObservedPromotion("collection-A",observed.getString("assetId"),observed,receipt,actual);fail("Historical SHA substituted for READY verification");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_STALE:"));}
+        receipt.put("state","READY");actual.getJSONObject("metadata").put("sourceKind","x");
+        try{NexusCorpusStore.requireExactObservedPromotion("collection-A",observed.getString("assetId"),observed,receipt,actual);fail("Changed donor accepted");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_STALE:"));}
+        observed.put("originalSha256","b".repeat(64));
+        try{NexusCorpusClient.validateObservedInventoryAsset(observed,"collection-A");fail("Unbound digest accepted");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_INTEGRITY:"));}
+    }
+
 }
