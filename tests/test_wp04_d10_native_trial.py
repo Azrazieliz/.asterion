@@ -86,7 +86,7 @@ def test_d10_enrollment_uses_one_real_ordinary_operation_for_three_bounded_artif
 
 def test_d10_independent_exact_view_triangle_detects_actual_occlusion_interval_interior():
     f=Fraction
-    camera={"projection":"orthographic","origin":[0,0,0],"forward":[0,0,1],"near":.125}
+    camera={"projection":"orthographic","origin":[0,0,0],"forward":[0,0,1],"right":[1,0,0],"up":[0,1,0],"near":.125}
     segment=((f(-2),f(0),f(2)),(f(2),f(0),f(2)))
     triangle=((f(-1),f(-1),f(1)),(f(1),f(-1),f(1)),(f(0),f(1),f(1)))
     budget=Budget(1<<20,10_000,0)

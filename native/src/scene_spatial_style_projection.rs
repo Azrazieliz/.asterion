@@ -67,11 +67,14 @@ pub(super) fn observe(native:&Value, settings:&Value, request:&Value, frame:&Nat
             }
             let mut corners=[[0.;3];3];
             for i in 0..3{corners[i]=*world.get(indices[i]as usize).ok_or("E_INTEGRITY: K04 actual source index")?;}
-            let orientation=corners.map(|world|Screen{xy:[0.;2],inverse_depth:0.,camera_depth:0.,world,normal:[0.;3]});
-            let camera_opaque=camera.clipped(orientation)?.iter().any(|(screen,_)|{
-                let area=edge(screen[0].xy,screen[1].xy,screen[2].xy);
-                area.is_finite()&&area.abs()>=1e-6&&(material.double_sided||((area>0.)^mirrored))
-            });
+            // Match the source raster's projected-vertex admission before
+            // near/far clipping (a corner behind the eye does not contribute).
+            let camera_opaque=if let [Some(a),Some(b),Some(c)]=corners.map(|world|camera.project(world,[0.;3])){
+                camera.clipped([a,b,c])?.iter().any(|(screen,_)|{
+                    let area=edge(screen[0].xy,screen[1].xy,screen[2].xy);
+                    area.is_finite()&&area.abs()>=1e-6&&(material.double_sided||((area>0.)^mirrored))
+                })
+            }else{false};
             let declared=semantics.and_then(|rows|rows.get(face));
             let role=labels.and_then(|v|v.get(face)).and_then(Value::as_str)
                 .or_else(||declared.and_then(|row|row["role"].as_str()))

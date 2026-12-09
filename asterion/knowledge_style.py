@@ -508,16 +508,24 @@ def compile_contours(rule, identity, functions):
     basis = [G(V("camera"), "/" + name) for name in ("right", "up", "forward")]
     basis_valid = Both(*[Q("le", A("abs", A("sub", dot(vector, vector), C(1.0))), C(camera_tolerance)) for vector in basis],
         *[Q("le", A("abs", dot(basis[a], basis[b])), C(camera_tolerance)) for a, b in ((0, 1), (0, 2), (1, 2))])
-    prepared = L([("camera", G(V("native"), "/camera"))], Require(Both(basis_valid,
+    camera_valid=Both(basis_valid,
         Q("gt", G(V("camera"), "/near"), C(0.0)), Q("gt", G(V("camera"), "/far"), G(V("camera"), "/near")),
-        Q("eq", G(V("camera"), "/frame"), G(V("native"), "/frame")), Q("eq", G(V("camera"), "/units"), G(V("native"), "/units"))),
-        L([("faces", faces), ("edges", edge_rows), ("groups", {"op": "group", "value": V("edges"), "key": G(V("item"), "/key")}),
-            ("candidates", candidates), ("segments", Filter(Map(Filter(V("candidates"), Both(Q("gt", Len(G(V("item"), "/classes")), C(0)),
-                Call("style.matches", V("item"), C(rule)))), clip_segment, "segment"), G(V("item"), "/clip/valid"))),
-            ("occluders", Fold(V("faces"), C([]), Concat(V("acc"), call("clip-face", V("camera"), V("item")))))],
-            R(camera=V("camera"), candidates=V("candidates"), segments=V("segments"), occluders=V("occluders"), edgeCount=Len(V("groups")))),
-        "explicit-oriented-native-camera-and-depth-scope"))
-    functions[prefix + ".prepare"] = {"parameters": ["native"], "body": prepared}
+        Q("eq", G(V("camera"), "/frame"), G(V("native"), "/frame")), Q("eq", G(V("camera"), "/units"), G(V("native"), "/units")))
+    occluders=Fold(Filter(V("faces"),G(V("item"),"/occludes")),C([]),
+        Concat(V("acc"),call("clip-face",V("camera"),V("item"))))
+    def prepare(body):
+        return L([("camera",G(V("native"),"/camera"))],Require(camera_valid,L([("faces",faces)],body),
+            "explicit-oriented-native-camera-and-depth-scope"))
+    # A caller that already holds an exact material segment needs no
+    # whole-scene edge enumeration, grouping or contour classification.
+    functions[prefix+".prepare-occluders"]={"parameters":["native"],
+        "body":prepare(R(camera=V("camera"),occluders=occluders))}
+    functions[prefix+".prepare"]={"parameters":["native"],"body":prepare(
+        L([("edges",edge_rows),("groups",{"op":"group","value":V("edges"),"key":G(V("item"),"/key")}),
+           ("candidates",candidates),("segments",Filter(Map(Filter(V("candidates"),Both(Q("gt",Len(G(V("item"),"/classes")),C(0)),
+                Call("style.matches",V("item"),C(rule)))),clip_segment,"segment"),G(V("item"),"/clip/valid"))),
+           ("occluders",occluders)],R(camera=V("camera"),candidates=V("candidates"),segments=V("segments"),
+                occluders=V("occluders"),edgeCount=Len(V("groups")))))}
     checks = L([("rayChecks", {"op": "geometry.ray-query", "triangles": Map(Filter(V("occluders"), G(V("item"), "/occludes")),
         R(id=G(V("item"), "/id"), vertices=G(V("item"), "/vertices"))), "rays": rays})],
         Require(Q("eq", Len(Filter(V("rayChecks"), Q("ne", V("item"), C(None)))), C(0)), V("rayChecks"),

@@ -64,6 +64,15 @@ def _triangle(camera,segment,corners,budget):
     projection=camera["projection"]
     eye,forward=vec(camera["origin"],3),vec(camera["forward"],3)
     near=number(camera["near"])
+    if projection=="orthographic":
+        # Affine projection is defined by the exact rounded renderer axes.
+        # Its view-depth direction is the inverse-basis column, not the
+        # floating forward vector presumed exactly perpendicular to both.
+        direction=cross(vec(camera["right"],3),vec(camera["up"],3))
+        depth_scale=dot(forward,direction)
+        if depth_scale==0:
+            _fail("actual orthographic camera basis is singular")
+        ortho_axis=_scale(direction,1/depth_scale)
     origin=corners[0]
     e1,e2=sub(corners[1],origin),sub(corners[2],origin)
     def determinant(target):
@@ -71,8 +80,8 @@ def _triangle(camera,segment,corners,budget):
         if projection=="perspective":
             start,direction=eye,sub(target,eye)
         elif projection=="orthographic":
-            direction=forward
-            length=(depth-near)/dot(forward,forward)
+            direction=ortho_axis
+            length=depth-near
             start=sub(target,_scale(direction,length))
         else:
             _fail("actual viewport has no admissible projective ray construction")

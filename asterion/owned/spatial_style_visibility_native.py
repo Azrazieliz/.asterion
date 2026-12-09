@@ -56,7 +56,7 @@ def style_highlight_program(rule,identity,profile_id):
             Q("gt",probe,C(0.)),Q("lt",probe,C(1.)),Call("style.matches",R(role=role,feature=G(V("faceScope"),"/feature"),
                 material=G(V("faceScope"),"/material")),C(rule))),roster,"K04-highlight-role-and-admitted-original-face")),
         ("points",Map(V("weights"),point,"weight")),
-        ("prepared",call("prepare",native)),
+        ("prepared",call("prepare-occluders",native)),
         ("adjacent",List(R(part=G(part,"/id"),face=triangle))),
         ("segment",R(a=At(V("points"),C(0)),b=At(V("points"),C(1)),adjacent=V("adjacent"))),
         ("span",Require(Both(Q("gt",Call("style.norm",sub(At(V("points"),C(0)),At(V("points"),C(1)))),tolerance),
