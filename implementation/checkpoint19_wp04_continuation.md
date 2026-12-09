@@ -3718,3 +3718,12 @@ live axis can be overwritten or omitted. Static originals are
 enclosed once; each subdivision uses the true source path coordinates
 for the dynamic axes. Future source verifies a mixed triangle and
 rejects both a concealed driven axis and a time-dependent fake anchor.
+
+With a separate signed articulation admission, this same native normal
+observer can now differentiate the actual source world-vertex
+expressions induced by the retained typed joint trajectories. A
+foreign phase coordinate, independent clock or velocity expression
+cannot impersonate joint geometry. The full actual indexed incidence
+drives both the moving normal and its derivative. This certifies the
+ideal geometric law when its interval resolves, not decoded glTF or
+shading-normal equivalence.

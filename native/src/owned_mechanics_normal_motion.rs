@@ -11,9 +11,33 @@ fn add(a:Point,z:Point)->Point{std::array::from_fn(|k|a[k].add(z[k]))}
 fn norm2(a:Point)->Range{a.into_iter().fold(exact(0.),|value,axis|value.add(axis.square()))}
 fn valid_range(v:Range)->Option<[f64;2]>{v.defined.then_some([v.low,v.high])}
 #[derive(Clone,Copy)]
-enum Axis{Dynamic(usize),Fixed(Range)}
-struct Surface<'a>{id:&'a str,vertices:Vec<[Axis;3]>,triangles:Vec<[usize;3]>,limit:f64,fixed_axes:usize}
-fn required_surface<'a>(request:&'a Value,source:&Value,triangles:&[Triangle],raw_triangles:&[Value],vertices:&[Value],
+enum Axis<'a>{Dynamic(usize),Fixed(Range),JointDerived(&'a Value)}
+struct Surface<'a>{id:&'a str,vertices:Vec<[Axis<'a>;3]>,triangles:Vec<[usize;3]>,limit:f64,fixed_axes:usize,joint_axes:usize}
+
+fn joint_dependent(term:&Value,joints:&BTreeSet<usize>,depth:usize,ceiling:usize,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(16,c)?;
+    if depth>ceiling||*remaining==0{return Err("E_LIMIT: actual articulated world normal expression grant".into());}
+    *remaining-=1;
+    if term.is_number()||term["op"]=="constant"{return Ok(false);}
+    match term["op"].as_str(){
+        Some("coordinate")=>{
+            let index=size(&term["index"])?;
+            if !joints.contains(&index){
+                return Err("E_BINDING: derived world axis uses an unrelated or incomplete source coordinate".into());
+            }
+            Ok(true)
+        },
+        Some("time"|"velocity")=>Err("E_BINDING: articulated position cannot introduce time or phase velocity outside its source joint paths".into()),
+        Some(_)=>{
+            let children=term["args"].as_array().filter(|a|!a.is_empty()).ok_or("E_BINDING: actual derived world coordinate operands")?;
+            let mut dynamic=false;
+            for child in children{dynamic|=joint_dependent(child,joints,depth+1,ceiling,remaining,b,c)?;}
+            Ok(dynamic)
+        },
+        None=>Err("E_BINDING: typed actual articulated world coordinate".into()),
+    }
+}
+fn required_surface<'a>(request:&'a Value,source:&Value,triangles:&[Triangle],raw_triangles:&[Value],vertices:&'a [Value],
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Surface<'a>>{
     let id=request["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual world-normal component identity")?;
     let limit=real(&request["maximumRadiansPerSecond"])?;
@@ -23,9 +47,28 @@ fn required_surface<'a>(request:&'a Value,source:&Value,triangles:&[Triangle],ra
         Some(value)=>value.as_bool().ok_or("E_TYPE: signed fixed geometric normal anchors")?,
         None=>false,
     };
+    let joint_allowed=match request.get("allowJointDrivenVertices"){
+        Some(value)=>value.as_bool().ok_or("E_TYPE: signed articulated geometric normal admission")?,
+        None=>false,
+    };
+    let mut joint_sources=BTreeSet::new();
     let mut enrolled=BTreeMap::new();
     for (index,binding) in actual_bindings.iter().enumerate(){
         b.charge(16,c)?;
+        if joint_allowed&&binding["kind"]=="joint"{
+            let (Some(path),Some(unit))=(binding["path"].as_str(),binding["unit"].as_str())else{
+                return Err("E_BINDING: typed articulated world-normal source transform".into());
+            };
+            let expected=match path{
+                "translation"=>"m","rotation"|"scale"=>"unit","rotation-log"|"rotation-axis-lift"|"rotation-log-factor"=>"rad",
+                _=>return Err("E_BINDING: unsupported articulated world-normal source path".into()),
+            };
+            if unit!=expected||binding["frame"]!="local"||binding["id"].as_str().is_none_or(str::is_empty)
+                ||size(&binding["axis"])?>(if path=="rotation"{3}else{2}){
+                return Err("E_BINDING: typed complete articulated world-normal source axis".into());
+            }
+            b.reserve(64)?;joint_sources.insert(index);
+        }
         if binding["kind"]!="component"||binding["id"].as_str()!=Some(id){continue;}
         let axis=size(&binding["axis"])?;
         if axis>2||binding["frame"]!="world"||binding["unit"]!="m"{
@@ -36,7 +79,7 @@ fn required_surface<'a>(request:&'a Value,source:&Value,triangles:&[Triangle],ra
             return Err("E_BINDING: repeated enrolled source axis for a world-normal vertex".into());
         }
     }
-    let mut map=BTreeMap::new();let mut ids=BTreeSet::new();let mut output_vertices=Vec::new();let mut fixed_axes=0;let mut driven_axes=0;
+    let mut map=BTreeMap::new();let mut ids=BTreeSet::new();let mut output_vertices=Vec::new();let mut fixed_axes=0;let mut driven_axes=0;let mut joint_axes=0;
     let none=|_:usize|->Result<Range>{Err("E_BINDING: fixed normal anchor may not reference live phase coordinates".into())};
     let no_phase=State{coordinate:&none,velocity:&none,time:None};
     for (global,vertex) in vertices.iter().enumerate(){
@@ -50,14 +93,23 @@ fn required_surface<'a>(request:&'a Value,source:&Value,triangles:&[Triangle],ra
         for (axis,term) in positions.iter().enumerate(){
             decoded[axis]=match enrolled.get(&(local,axis)){
                 Some(&index) if term["op"]=="coordinate"&&size(&term["index"])?==index=>{driven_axes+=1;Axis::Dynamic(index)},
-                None if fixed_allowed=>{
-                    // Evaluate with no time or phase access. Independently
-                    // enclose the actual static source expression once.
-                    let strength=b.with_live_scope(|b|evaluate_with_rate(term,&no_phase,&none,program,b,c))?;
-                    if !strength.0.defined||strength.1.low!=0.||strength.1.high!=0.||!strength.1.defined{
-                        return Err("E_BINDING: normal anchor has no defined stationary original world position".into());
+                None if fixed_allowed||joint_allowed=>{
+                    let dynamic=if joint_allowed{
+                        let mut remaining=size(&program["maximumExpressionNodes"])?;
+                        joint_dependent(term,&joint_sources,0,size(&program["maximumExpressionDepth"])?.min(128),&mut remaining,b,c)?
+                    }else{false};
+                    if dynamic{
+                        joint_axes+=1;Axis::JointDerived(term)
+                    }else{
+                        if !fixed_allowed{return Err("E_BINDING: stationary world anchors also need their own signed admission".into());}
+                        // Evaluate with no time or phase access. Independently
+                        // enclose the actual static source expression once.
+                        let strength=b.with_live_scope(|b|evaluate_with_rate(term,&no_phase,&none,program,b,c))?;
+                        if !strength.0.defined||strength.1.low!=0.||strength.1.high!=0.||!strength.1.defined{
+                            return Err("E_BINDING: normal anchor has no defined stationary original world position".into());
+                        }
+                        fixed_axes+=1;Axis::Fixed(strength.0)
                     }
-                    fixed_axes+=1;Axis::Fixed(strength.0)
                 },
                 _=>return Err("E_BINDING: normal proof requires the exact actual final-world axis or a signed source-fixed anchor".into()),
             };
@@ -78,14 +130,16 @@ fn required_surface<'a>(request:&'a Value,source:&Value,triangles:&[Triangle],ra
     if output_vertices.is_empty()||output_triangles.is_empty()||used.len()!=output_vertices.len()||driven_axes!=enrolled.len(){
         return Err("E_BINDING: actual smooth normal verification needs complete oriented incidence without orphan vertices".into());
     }
-    Ok(Surface{id,vertices:output_vertices,triangles:output_triangles,limit,fixed_axes})
+    Ok(Surface{id,vertices:output_vertices,triangles:output_triangles,limit,fixed_axes,joint_axes})
 }
 
-fn cell(surface:&Surface<'_>,path:&Path<'_>,u:Range,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range,bool)>{
+fn cell(surface:&Surface<'_>,path:&Path<'_>,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range,bool)>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         b.reserve(bytes(surface.vertices.len(),384)?)?;
         let mut points=Vec::<(Point,Point)>::new();points.try_reserve_exact(surface.vertices.len())?;
+        let coordinates=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);let acceleration=|i|path.acceleration(i,u);
+        let joint_state=State{coordinate:&coordinates,velocity:&velocity,time:None};
         for axes in &surface.vertices{
             b.charge(48,c)?;
             let mut point=[exact(0.);3];let mut tangent=[exact(0.);3];
@@ -93,6 +147,9 @@ fn cell(surface:&Surface<'_>,path:&Path<'_>,u:Range,b:&mut Budget,c:&AtomicBool)
                 match *expression{
                     Axis::Dynamic(index)=>{point[axis]=path.value(index,u,false)?;tangent[axis]=path.value(index,u,true)?;}
                     Axis::Fixed(position)=>point[axis]=position,
+                    Axis::JointDerived(term)=>{
+                        (point[axis],tangent[axis])=evaluate_with_rate(term,&joint_state,&acceleration,program,b,c)?;
+                    },
                 }
             }
             points.push((point,tangent));
@@ -146,7 +203,7 @@ pub(super) fn observe(source:&Value,triangles:&[Triangle],raw_triangles:&[Value]
             while let Some((a,z,level))=queue.pop(){
                 b.charge(8,c)?;
                 let (norm,rate,violates)=if visits<maximum{
-                    visits+=1;cell(&surface,path,Range::interval(a,z),b,c)?
+                    visits+=1;cell(&surface,path,Range::interval(a,z),program,b,c)?
                 }else{(Range::interval(f64::INFINITY,0.),Range::interval(f64::INFINITY,0.),false)};
                 let proved=norm.defined&&norm.low>0.&&rate.defined&&rate.high<=surface.limit;
                 if !proved&&!violates&&visits<maximum&&level<depth&&z-a>min{
@@ -161,7 +218,7 @@ pub(super) fn observe(source:&Value,triangles:&[Triangle],raw_triangles:&[Value]
             if end!=1.{return Err("E_INVARIANT: continuous smooth normal proof lost part of the actual retained path".into());}
             complete&=verified;violated|=violating;
             let record=json!({"component":surface.id,"checkedVertices":surface.vertices.len(),"orientedIncidentTriangles":surface.triangles.len(),
-                "stationaryWorldAnchorAxes":surface.fixed_axes,
+                "stationaryWorldAnchorAxes":surface.fixed_axes,"articulatedWorldAxes":surface.joint_axes,
                 "state":if verified{"proved"}else if violating{"violating"}else{"unresolved"},"intervals":intervals});
             drop(surface);drop(intervals);drop(queue);b.live_bytes=live;
             let extent=super::super::held(&record,b,c)?;b.reserve(extent.checked_add(128).ok_or("E_LIMIT: retained smooth normal proof")?)?;
@@ -169,7 +226,7 @@ pub(super) fn observe(source:&Value,triangles:&[Triangle],raw_triangles:&[Value]
         }
         Ok(Some(json!({"state":if complete{"proved"}else if violated{"violating"}else{"unresolved"},"coverageComplete":true,
             "components":outputs,"method":"actual area-weighted incident surface normals and analytic derivative of their exact retained position path",
-            "scope":"ideal continuous geometric normals of exact final-world axes and explicitly verified stationary anchors; decoded numeric projection, skinned authored normals and lighting are independent"})))
+            "scope":"ideal continuous geometric normals of exact final-world axes, explicitly verified stationary anchors and derivatives of admitted source articulation; decoded numeric projection, skinned authored normals and lighting are independent"})))
     })();
     b.live_bytes=baseline;
     if let Ok(Some(value))=&result{let extent=super::super::held(value,b,c)?;b.reserve(extent)?;}
@@ -201,6 +258,29 @@ mod tests{
         assert!(observe(&geometry,&triangles,&raw,&vertices,&path,0.,&program,&policy,&mut b,&c).is_err());
         vertices[2]["position"][2]=json!({"op":"coordinate","index":0});
         vertices[1]["position"][2]=json!({"op":"time"});
+        assert!(observe(&geometry,&triangles,&raw,&vertices,&path,0.,&program,&policy,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn joint_transport_proves_actual_continuous_normal_rate_without_retyping_joint_as_world_coordinate(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let mut geometry=json!({"sourceBindings":[{"kind":"joint","id":"hinge","axis":2,"path":"translation","frame":"local","unit":"m"}]});
+        let vertices=[
+            json!({"source":{"component":"panel","vertex":0},"position":[0.,0.,0.]}),
+            json!({"source":{"component":"panel","vertex":1},"position":[1.,0.,0.]}),
+            json!({"source":{"component":"panel","vertex":2},"position":[0.,1.,
+                {"op":"mul","args":[0.5,{"op":"coordinate","index":0}]}]})];
+        let raw=[json!({"source":{"component":"panel","triangle":0}})];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:super::super::Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[2.],current:&[0.5],current_velocity:&[2.],dt:0.25,cubic:false};
+        let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":12});
+        let policy=json!({"maximumIntervals":64,"maximumDepth":8,"minimumParameterWidth":0.001,
+            "smoothNormalMotion":{"schema":"asterion.native-smooth-world-normal-motion/1","components":[
+                {"component":"panel","maximumRadiansPerSecond":1.5,"allowFixedAnchors":true,"allowJointDrivenVertices":true}]}});
+        let result=observe(&geometry,&triangles,&raw,&vertices,&path,0.,&program,&policy,&mut b,&c).unwrap().unwrap();
+        assert_eq!(result["state"],"proved");
+        assert_eq!(result["components"][0]["articulatedWorldAxes"],1);
+        geometry["sourceBindings"][0]["unit"]=json!("rad");
         assert!(observe(&geometry,&triangles,&raw,&vertices,&path,0.,&program,&policy,&mut b,&c).is_err());
     }
 
