@@ -110,7 +110,7 @@ fn webm(source:&mut impl ImageByteSource,inputs:&Value,maximum:usize,b:&mut Budg
     b.reserve(8192)?;
     let length=source.len();let first=range_element(source,0,length,b,c)?;if first.id!=0x1a45dfa3||first.unknown{return Err("E_TYPE: actual WebM EBML header".into());}
     let header=range_children(source,first,b,c)?;let document_type=header.iter().find(|value|value.id==0x4282).copied().ok_or("E_TYPE: actual EBML document type")?;
-    let document_type=range_small(source,document_type,b,c)?;if document_type!=b"webm"&&document_type!=b"matroska"{return Err("E_TYPE: actual Matroska/WebM document type".into());}
+    let document_type=range_small(source,document_type,b,c)?;if document_type.as_slice()!=b"webm"&&document_type.as_slice()!=b"matroska"{return Err("E_TYPE: actual Matroska/WebM document type".into());}
     let segment=range_element(source,first.end,length,b,c)?;if segment.id!=0x18538067{return Err("E_TYPE: actual WebM segment".into());}
     let mut top=Vec::new();let mut at=segment.start;
     while at<segment.end{b.charge(1,c)?;let mut item=range_element(source,at,segment.end,b,c)?;
@@ -150,7 +150,7 @@ fn webm(source:&mut impl ImageByteSource,inputs:&Value,maximum:usize,b:&mut Budg
         reserve_items(&mut video,1,b)?;b.reserve(u64::try_from(codec.len())?)?;video.push((number,codec.to_vec(),default,pixel_width,pixel_height,Value::Object(presentation)));}
     let(number,codec,default,pixel_width,pixel_height,presentation)=if let Some(id)=inputs.get("track").filter(|value|!value.is_null()){let id=id.as_u64().ok_or("E_TYPE: WebM selected track")?;video.into_iter().find(|value|value.0==id).ok_or("E_NOT_FOUND: actual WebM selected track")?}
         else{if video.len()!=1{return Err("E_AMBIGUOUS: select actual WebM video track".into());}video.remove(0)};
-    if codec!=b"V_VP8"{return Err("E_CAPABILITY: actual WebM codec is not the admitted VP8 decoder".into());}
+    if codec.as_slice()!=b"V_VP8"{return Err("E_CAPABILITY: actual WebM codec is not the admitted VP8 decoder".into());}
     let mut packets=Vec::new();
     for cluster in top.into_iter().filter(|value|value.id==0x1f43b675){let children=range_children(source,cluster,b,c)?;let clock=children.iter().find(|value|value.id==0xe7).map(|value|range_uint(source,*value,b,c)).transpose()?.ok_or("E_CLOCK: WebM cluster timestamp")?;
         for item in children{let selected=if item.id==0xa3{Some((item,None))}else if item.id==0xa0{let group=range_children(source,item,b,c)?;let selected=group.iter().find(|value|value.id==0xa1).copied().ok_or("E_TYPE: WebM BlockGroup data")?;
@@ -199,7 +199,6 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
             Some((origin,extent))
         },_=>return Err("E_TYPE: original video projection mode".into())
     };
-    let(packets,metadata)=index(source,program,program,b,c)?;
     let mut values=Vec::<f32>::new();
     if let Some((_,extent))=window{
         let count=extent.iter().try_fold(1usize,|n,v|amount(n,*v))?;
@@ -207,8 +206,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         b.reserve(u64::try_from(amount(count,96)?)?)?;
         values.try_reserve_exact(count)?;values.resize(count,0.0);
     }
-    let (clocks,total,(width,height))=visit_packet_frames(program,source,packets,&metadata,b,c,
-        |image,frame,b,c|{
+    let mut observe=|image:RgbaImage,frame:usize,b:&mut Budget,c:&AtomicBool|->Result<()>{
             let(w,h)=(image.width()as usize,image.height()as usize);
             if let Some((origin,extent))=window{
                 if frame>=origin[1]&&frame-origin[1]<extent[1]{
@@ -226,7 +224,21 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
                 }
             }
             let bytes=amount(amount(w,h)?,4)?;drop(image);b.release(bytes as u64);Ok(())
-        })?;
+        };
+    let signature=exact::<4>(source,0,b,c)?;
+    let (clocks,metadata,total,(width,height))=if &signature==b"GIF8"{
+        super::animation_window::gif(source,program,b,c,&mut observe)?
+    }else if signature==[0x89,b'P',b'N',b'G']{
+        super::animation_window::apng(source,program,b,c,&mut observe)?
+    }else if signature==[b'P',b'K',3,4]{
+        super::animation_window::ugoira(source,program,program,b,c,&mut observe)?
+    }else{
+        let(packets,metadata)=index(source,program,program,b,c)?;
+        let(clocks,total,dimensions)=visit_packet_frames(program,source,packets,&metadata,b,c,&mut observe)?;
+        (clocks,metadata,total,dimensions)
+    };
+    drop(observe);
+    let zero_allowed=matches!(metadata["container"].as_str(),Some("gif"|"apng"|"ugoira"));
     let frame_count=clocks.len();let shape=[4,frame_count,height as usize,width as usize];
     if total!=amount(amount(width as usize,height as usize)?,frame_count)?{return Err("E_INTEGRITY: original displayed video extent".into());}
     b.reserve(u64::try_from(amount(frame_count,8192)?)?.checked_add(32768).ok_or("E_LIMIT: original video clocks")?)?;
@@ -235,7 +247,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     for(i,(time,duration))in clocks.iter().copied().enumerate(){
         b.charge(1,c)?;
         let actual=if i+1<frame_count{clocks[i+1].0.sub(time)?}else{duration.ok_or("E_CLOCK: final source frame has no duration")?};
-        if actual.n<=0{return Err("E_CLOCK: positive original packet display duration".into());}
+        if actual.n<0||actual.n==0&&!zero_allowed{return Err("E_CLOCK: actual source display duration".into());}
         for v in [time,actual]{clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());}
         if let Some(v)=duration{clock.update([1]);clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());}else{clock.update([0]);}
         positions.push(time.value()?);durations.push(actual.value()?);declared.push(duration.map(|v|v.value()).transpose()?.unwrap_or(Value::Null));
@@ -246,7 +258,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         "pixelRepresentation":"straight-alpha-rgba8-derived-from-actual-codec",
         "conversion":if metadata["codec"]=="vp8"{"codec-yuv420-bt601-limited-to-rgba8"}else{"source-codec-raster-with-explicit-orientation"},
         "originalResourcePreserved":true,"canonicalRepresentationReplaced":false,"sourceShape":source_shape,
-        "frameClockDigest":clock_digest,"implementation":"authenticated-range-packet-decoding"});
+        "frameClockDigest":clock_digest,"implementation":"authenticated-range-video-frame-visiting"});
     let frames=if let Some((origin,extent))=window{
         if (0..4).any(|i|origin[i]>=shape[i]){return Err("E_SCOPE: video window outside actual source".into());}
         let mut valid=[0usize;4];for i in 0..4{valid[i]=extent[i].min(shape[i]-origin[i]);}
