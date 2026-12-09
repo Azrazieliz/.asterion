@@ -9,7 +9,7 @@ remain separately granted host effects. No output here is an accepted file.
 from __future__ import annotations
 
 from .contracts import OwnedFault
-from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
+from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, filter_, concat, merge, require, function
 from .production_native import length, integer, native_invocation, value_functions, scoped_request
 from .construction_native import kind_is, and_, or_, flat, range_, fold
 from .identification_native import all_, keys, object_

@@ -349,9 +349,14 @@ def observe_g02_geometry_cohort(native,records,truth,budget):
                 visible=calibration["visible"]
                 projected=frame.get("g02ActualMarkers")
                 if isinstance(projected,dict):
-                    if name not in projected or bool(projected[name] is not None)!=visible:
+                    if role not in projected or (projected[role] is not None)!=visible:
                         fail("independent decoded projection lost one selected original feature")
-                    observed=tuple(rational(value) for value in projected[name]) if visible else None
+                    pairs=projected[role]
+                    if visible and (not isinstance(pairs,list) or len(pairs)!=2 or any(
+                            not isinstance(pair,list) or len(pair)!=2 or any(type(value) is not int or value.bit_length()>128 for value in pair)
+                            or pair[1]<=0 for pair in pairs)):
+                        fail("independent decoded marker did not retain exactly two finite calibrated rational coordinates")
+                    observed=tuple(Fraction(*pair) for pair in pairs) if visible else None
                 else:
                     observed=_marker(original,calibration,budget,visible=visible)
                 if visible:
