@@ -292,7 +292,7 @@ impl Backing<'_>{
         let dx=Range::exact(point[0]).sub(Range::exact(x));let dy=Range::exact(point[1]).sub(Range::exact(y));
         let fx=point[0]>x;let fy=point[1]>y;
         let mut min=[f64::INFINITY;4];let mut max=[f64::NEG_INFINITY;4];
-        let mut sums=[zero;4];
+        let mut sums=[zero;4];let mut opaque=true;
         for iy in 0..=usize::from(fy){for ix in 0..=usize::from(fx){
             b.charge(96,0)?;
             let raw=self.pixel([x as usize+ix,y as usize+iy])?;
@@ -300,6 +300,7 @@ impl Backing<'_>{
             let ay=if !fy{one}else if iy==0{one.sub(dy)}else{dy};
             let weight=ax.mul(ay);
             let coverage=if self.channels==4{alpha_unit(Range::exact(raw[3]))}else{one};
+            opaque&=coverage.low==1.;
             for ch in 0..self.channels{
                 let premult=if ch==3{coverage}else{Range::exact(raw[ch]).mul(coverage)};
                 min[ch]=min[ch].min(premult.low);max[ch]=max[ch].max(premult.high);
@@ -312,11 +313,11 @@ impl Backing<'_>{
                 return Err("E_UNACCEPTED: isolated subpixel support crosses the acquired layer contrast bound".into());
             }
         }
-        let alpha=if self.channels==4{sums[3]}else{one};
+        let alpha=if self.channels==4&&!opaque{sums[3]}else{one};
         if !alpha.defined||alpha.low<=0.{return Err("E_UNACCEPTED: no observable isolated subpixel backing coverage".into());}
         let mut observed=Vec::with_capacity(self.channels);
         for ch in 0..self.channels{
-            let value=if ch==3{
+            let value=if ch==3&&opaque&&opacity==1.{one}else if ch==3{
                 let stored=two.mul(alpha).sub(one);
                 let stored=Range::interval(stored.low.max(-1.),stored.high.min(1.));
                 two.mul(Range::exact(opacity).mul(alpha_unit(stored))).sub(one)
@@ -583,7 +584,7 @@ impl OriginalBacking<'_>{
         }
         let (taps,interpolated)=self.taps(hit,point(&row["sourceCoordinate"])?,pixel,b)?;
         let one=Range::exact(1.);let zero=Range::exact(0.);
-        let mut premult=[zero;3];let mut alpha=zero;
+        let mut premult=[zero;3];let mut alpha=zero;let mut opaque=true;
         let plane=product(&[self.width,self.height])?;
         for (x,y,weight) in taps{
             b.charge(96,0)?;
@@ -597,12 +598,14 @@ impl OriginalBacking<'_>{
             }
             let index=y*self.width+x;
             let source_alpha=if channels==4{alpha_unit(Range::exact(signed_unit(&self.values[3*plane+index])?))}else{one};
+            opaque&=source_alpha.low==1.;
             let visible=weight.mul(source_alpha);
             for (ch,channel) in premult.iter_mut().enumerate(){
                 *channel=channel.add(visible.mul(Range::exact(signed_unit(&self.values[ch*plane+index])?)));
             }
             alpha=alpha.add(visible);
         }
+        if opaque{alpha=one;}
         if !alpha.defined||alpha.low<=0.{
             return Err("E_UNACCEPTED: no bounded positive alpha in actual original backing footprint".into());
         }
@@ -613,13 +616,13 @@ impl OriginalBacking<'_>{
             rgba.push(Range::interval(value.low.max(-1.),value.high.min(1.)));
         }
         if channels==4{
-            let a=alpha.mul(Range::exact(hit.opacity)).mul(Range::exact(2.)).sub(one);
+            let a=if opaque&&hit.opacity==1.{one}else{alpha.mul(Range::exact(hit.opacity)).mul(Range::exact(2.)).sub(one)};
             rgba.push(Range::interval(a.low.max(-1.),a.high.min(1.)));
         }
         Ok((rgba,interpolated))
     }
 }
-struct VerifiedStack{color:Vec<Range>,layers:Vec<(Range,bool)>,original_members:usize}
+struct VerifiedStack{color:Vec<Range>,layers:Vec<(Range,bool)>,original_members:usize,masked_members:usize}
 fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
     cells:&[RayCell<'_>],pixel:[f64;2],authority:StackLimits,original:Option<&OriginalBacking<'_,'_>>,
     b:&mut Budget<'_>)->Result<VerifiedStack>{
@@ -630,14 +633,16 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
     let mut hits=complete_ray(cells,pixel,cells.len(),b)?;
     hits.retain(|_,hit|hit.opacity>0.);
     let (_,nearest)=hits.pop_last().ok_or("E_BINDING: no actual visible foreground ray intersection")?;
-    if hits.len()!=layers.len()||nearest.region!=label(&front["region"])?||nearest.layer!=count(&front["currentLayer"])?
+    let masked_members=hits.len().checked_sub(layers.len())
+        .filter(|&count|count==0||original.is_some()).ok_or("E_BINDING: exact ordered backing ray suffix population")?;
+    if nearest.region!=label(&front["region"])?||nearest.layer!=count(&front["currentLayer"])?
         ||nearest.opacity!=finite(&front["surfaceOpacity"])?||nearest.pigment!=count(&front["pigmentOperationCount"])?{
         return Err("E_BINDING: full actual ray incidence, foreground and backing population".into());
     }
     nearest.check_inverse(pixel,point(&front["sourceCoordinate"])?,b)?;
     let one=Range::exact(1.);let zero=Range::exact(0.);let mut coverage=zero;let mut colors=[zero;3];
     let mut seen=BTreeSet::new();let mut proofs=Vec::with_capacity(layers.len());let mut rgb_closed=false;let mut original_members=0usize;
-    for ((depth,hit),row) in hits.into_iter().zip(layers){
+    for (proof_index,((depth,hit),row)) in hits.into_iter().skip(masked_members).zip(layers).enumerate(){
         b.charge(192,0)?;
         if depth!=count(&row["currentLayer"])?||hit.region!=label(&row["region"])?||
             hit.opacity!=finite(&row["surfaceOpacity"])?||hit.pigment!=0{
@@ -657,6 +662,9 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
             result
         };
         let a=if channels==4{alpha_unit(rgba[3])}else{Range::exact(hit.opacity)};
+        if proof_index==0&&masked_members>0&&a.low!=1.{
+            return Err("E_UNACCEPTED: omitted deeper geometry is not behind a proved opaque backing".into());
+        }
         rgb_closed|=a.low==1.;
         let remain=one.sub(a);
         for ch in 0..3{colors[ch]=a.mul(rgba[ch]).add(remain.mul(colors[ch]));}
@@ -674,7 +682,7 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
         color.push(Range::interval(val.low.max(-1.),val.high.min(1.)));
     }
     if channels==4{color.push(coverage.mul(Range::exact(2.)).sub(one));}
-    Ok(VerifiedStack{color,layers:proofs,original_members})
+    Ok(VerifiedStack{color,layers:proofs,original_members,masked_members})
 }
 
 struct HeldOutLayer<'a>{depth:usize,region:&'a str,coordinate:[f64;2],error:f64,opacity:[f64;2]}
@@ -1264,7 +1272,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let mut total=0usize;let mut comparable=0usize;let mut repeated=0usize;let mut reappeared=0usize;let mut skipped=0usize;
     let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;let mut separated_layers=0usize;let mut subpixel_backings=0usize;let mut checked_stack_pixels=0usize;
     let mut independently_visible_layers=0usize;let mut reopened_stack_layers=0usize;let mut ray_count=original_cells.len();
-    let mut original_backing_members=0usize;
+    let mut original_backing_members=0usize;let mut masked_backing_members=0usize;
     let mut unobserved_layered_backdrops=0usize;
     for (local,row) in rows.iter().enumerate(){
         b.charge(64,0)?;
@@ -1323,6 +1331,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                     let observed=backing_stack(&backings,stack,sample,source,channels,&geometry,
                         [(index%width)as f64,(index/width)as f64],authority,original_backing.as_ref(),b)?;
                     original_backing_members+=observed.original_members;
+                    masked_backing_members+=observed.masked_members;
                     proofs=observed.layers;
                     (observed.color,proofs.iter().any(|&(_,interpolated)|interpolated))
                 }else if !backing.is_null(){
@@ -1458,6 +1467,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     if limits.mixed_original{
         observation["schema"]=json!("asterion.native-committed-material-continuity-observation/11");
         observation["reopenedVisibleOriginalBackingMembers"]=json!(original_backing_members);
+        observation["deeperGeometryBehindVerifiedOpaqueBackingNotInvented"]=json!(masked_backing_members);
     }
     if limits.cross_occluder{
         observation["verifiedCrossOccluderMaterialComparisons"]=json!(neighbours.cross_occluder);
@@ -2047,6 +2057,32 @@ mod mixed_original_backing_source_fixtures{
         let partial=[policy("ribbon",1,original),policy("cover",4,original_cover)];
         let unsafe_footprint=OriginalBacking{cells:&partial,values:&pixel_values,width:3,height:3};
         assert!(unsafe_footprint.check_hidden_footprint(&moved,&proof,[1.,1.],&mut b).is_err());
+    }
+
+
+    #[test]
+    fn only_a_proved_opaque_original_backing_may_hide_an_unobserved_deeper_member(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let still=[[0.,0.],[2.,0.],[0.,2.]];
+        let points=[[0.,0.],[4.,0.],[0.,4.]];
+        let cell=|region:&'static str,layer,opacity,points|RayCell{region,layer,points,original:still,flow:[0.;2],opacity,pigment:0};
+        let original=[cell("near",2,1.,still)];
+        let rgba=vec![json!(1.);36];
+        let sources=OriginalBacking{cells:&original,values:&rgba,width:3,height:3};
+        let mut posed=[cell("unmeasured-deep",1,1.,points),cell("near",2,1.,points),cell("front",3,0.5,points)];
+        let source="a".repeat(64);
+        let front=json!({"region":"front","currentLayer":3,"surfaceOpacity":0.5,"pigmentOperationCount":0,"sourceCoordinate":[0.5,0.5]});
+        let mut proof=json!([{"region":"near","currentLayer":2,"surfaceOpacity":1.,
+            "sourceKind":"visible-original-footprint","sourceCoordinate":[0.5,0.5]}]);
+        let limit=StackLimits{layers:4,cells:10};
+        let result=backing_stack(&BTreeMap::new(),&proof,&front,&source,4,&posed,[1.,1.],limit,Some(&sources),&mut b).unwrap();
+        assert_eq!(result.masked_members,1);
+        assert!(contains(result.color[0],1.));
+        posed[1].opacity=0.75;
+        proof[0]["surfaceOpacity"]=json!(0.75);
+        assert!(backing_stack(&BTreeMap::new(),&proof,&front,&source,4,&posed,[1.,1.],limit,Some(&sources),&mut b).is_err());
     }
 
 }

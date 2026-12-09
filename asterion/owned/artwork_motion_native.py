@@ -1056,6 +1056,18 @@ def _raster_functions(functions, define, call, plan, policy):
                 coverage=A("add",V("a"),A("mul",V("remain"),G(V("acc"),"/coverage"))),
                 premult=Map(C([0,1,2]),A("add",A("mul",V("a"),At(V("rgba"),V("axis"))),
                     A("mul",V("remain"),At(G(V("acc"),"/premult"),V("axis")))),"axis")))
+            if mixed_original:
+                reversals=Map(Range(C(0),Len(V("depths"))),
+                    At(V("depths"),Z("sub",Z("sub",Len(V("depths")),C(1)),V("index"))),"index")
+                scan=T(Both(Q("eq",G(V("acc"),"/closed"),C(False)),Q("eq",G(V("acc"),"/invalid"),C(False))),
+                    T(Q("lt",Len(G(V("acc"),"/rows")),C(material_policy["maximumBackedLayersPerRay"])),
+                        L([("rayLayer",at_layer)],T(Q("ne",V("rayLayer"),C(None)),L([("item",V("rayLayer"))],
+                            R(rows=Concat(List(V("item")),G(V("acc"),"/rows")),
+                                closed=Q("ge",coverage(G(V("item"),"/values")),C(1.)),invalid=C(False))),
+                            R(rows=C([]),closed=C(False),invalid=C(True)))),
+                        R(rows=C([]),closed=C(False),invalid=C(True))),V("acc"))
+                lower_layers=L([("knownSuffix",Fold(reversals,R(rows=C([]),closed=C(False),invalid=C(False)),scan,"depth"))],
+                    T(G(V("knownSuffix"),"/invalid"),List(C(None)),G(V("knownSuffix"),"/rows")))
             # This stack is ordered from farthest to nearest; each newly
             # composited layer is an independently sampled actual foreground.
             fold=Fold(V("observedLayers"),R(coverage=C(0.),premult=C([0.,0.,0.])),apply)
@@ -1074,7 +1086,8 @@ def _raster_functions(functions, define, call, plan, policy):
                     R(values=rgba,proof=Map(V("observedLayers"),G(V("item"),"/proof"))),C(None))),C(None)))
             define("isolated-backing",["front","cells","originalCells","source","point"],
                 L([("candidateHits",candidates),("depths",layer_indices)],
-                    T(Both(Q("gt",Len(V("depths")),C(0)),Q("le",Len(V("depths")),C(material_policy["maximumBackedLayersPerRay"]))),
+                    T(Both(Q("gt",Len(V("depths")),C(0)),C(True) if mixed_original else
+                        Q("le",Len(V("depths")),C(material_policy["maximumBackedLayersPerRay"]))),
                         complete,C(None))))
         else:
             define("isolated-backing",["front","cells","originalCells","source","point"],L([
