@@ -429,8 +429,8 @@ def voice_program(namespace, plan, operations):
     source_audio = bind([
         ("handle", require(compare("eq", length(var("source_handles")), const(1)), at(var("source_handles"), const(0)), "one-explicit-vocal-source")),
         *source_admission,
-        ("raw", call("read_resource", var("handle"))),
-        *(([("originalVerified",require(compare("eq",{"op":"bytes.sha256","value":get(var("raw"),"/bytes")},get(inputs,"/audioSha256")),
+        ("raw", call("read_resource_bounded", var("handle"), const(original_audio_policy["maximumAudioBytes"])) if original_audio_policy else call("read_resource", var("handle"))),
+        *(([("originalVerified",require(compare("eq",{"op":"bytes.sha256","bytes":get(var("raw"),"/bytes")},get(inputs,"/audioSha256")),
             const(True),"verified-original-vocal-observation-bytes"))]) if original_audio_policy else []),
         ("decoded_source", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("raw"), "/bytes"), track=get(var("handle"), "/track", None))), "/result")),
         *(([("decoded_source",require(compare("eq",get(var("decoded_source"),"/sourceSha256"),get(inputs,"/audioSha256")),

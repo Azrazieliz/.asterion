@@ -83,9 +83,9 @@ def original_audio_bindings(namespace, plan, decoder, inputs):
             compare("gt",get(var("metadata"),"/size"),const(0)),
             compare("le",get(var("metadata"),"/size"),const(plan["maximum_source_bytes"]))]},
             const(True),"exact-retained-authorized-source-size-and-revision")),
-        ("original",call("read_resource",handle)),
+        ("original",call("read_resource_bounded",handle,const(plan["maximum_source_bytes"]))),
         ("bound",require({"op":"and","items":[compare("eq",get(var("original"),"/metadata/sha256"),sha),
-            compare("eq",{"op":"bytes.sha256","value":original_bytes},sha)]},const(True),"actual-original-PCM-source-bytes")),
+            compare("eq",{"op":"bytes.sha256","bytes":original_bytes},sha)]},const(True),"actual-original-PCM-source-bytes")),
         ("decoded",get(native_invocation(namespace,decoder,record(bytes=original_bytes,track=get(inputs,"/track",None))),"/result")),
         ("decoded",require(compare("eq",get(var("decoded"),"/sourceSha256"),sha),var("decoded"),"decoder-observed-the-exact-original")),
     ]

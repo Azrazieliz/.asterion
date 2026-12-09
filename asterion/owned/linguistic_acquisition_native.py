@@ -87,9 +87,9 @@ def compile_linguistic_acquisition(namespace,plan,operations):
         ("descriptor",G(V("source"),"/native/nativeResource/descriptor")),
         ("bounded",Require(Both(Q("eq",G(V("descriptor"),"/sha256"),G(V("source"),"/sha256")),
             Q("le",G(V("descriptor"),"/size"),C(policy["maximumSourceBytes"]))),C(True),"bounded-actual-linguistic-original")),
-        ("read",Call("read_resource",G(V("source"),"/native/nativeResource/source"))),
+        ("read",Call("read_resource_bounded",G(V("source"),"/native/nativeResource/source"),C(policy["maximumSourceBytes"]))),
         ("bound",Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("descriptor"),"/size")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("source"),"/sha256"))),C(True),"unchanged-original-linguistic-bytes")),
+            Q("eq",{"op":"bytes.sha256","bytes":G(V("read"),"/bytes")},G(V("source"),"/sha256"))),C(True),"unchanged-original-linguistic-bytes")),
         ("text",G(native_invocation(namespace,decode,R(bytes=G(V("read"),"/bytes"))),"/result/text"))],observation_rows))))
     empty=R(state=C("unresolved"),reason=C("no-independent-aligned-original-text"))
     grammar_rows=Map(Filter(V("rows"),Q("eq",G(V("item"),"/kind"),C("grammar"))),G(V("item"),"/value"))

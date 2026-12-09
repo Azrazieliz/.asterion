@@ -1220,7 +1220,15 @@ impl Machine<'_,'_,'_>{
                 let mut wrapper=serde_json::Map::new();wrapper.insert("nativeBytes".into(),Value::Array(bytes));Value::Object(wrapper)
             }
             "chunk.digest"|"bytes.length"|"bytes.sha256"=>{
-                let bytes=self.eval(&e["bytes"],scope,depth+1)?;
+                // The previously authored original-source programs used the value operand
+                // for ordinary byte hashes. Keep already persisted programs executable
+                // without allowing conflicting operands to choose a different source.
+                let operand=match (e.get("bytes"),e.get("value")){
+                    (Some(bytes),None)=>bytes,
+                    (None,Some(value)) if e["op"]!="chunk.digest"=>value,
+                    _=>return Err("E_TYPE: exactly one byte operand required".into()),
+                };
+                let bytes=self.eval(operand,scope,depth+1)?;
                 let values=if bytes.as_object().is_some_and(|object|object.len()==1&&object.contains_key("nativeBytes")){
                     list(&bytes["nativeBytes"])?
                 }else{list(&bytes)?};
