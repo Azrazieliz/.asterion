@@ -223,6 +223,16 @@ impl<'a> Hull<'a>{
     }
     pub(super) fn cells(&self)->&[usize]{&self.cells}
     pub(super) fn can_cross_surface(&self)->bool{self.spec.vertical.is_some_and(|p|p.floating.is_some())}
+    pub(super) fn free_surface_wave_factor(&self,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        if self.can_cross_surface(){floating::wave_factor(self,b,c)}else{Ok(1.)}
+    }
+    pub(super) fn free_surface_transport_potential(&self,state:State,cell:usize,floor:f64,depth:[f64;2],datum:f64,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
+        let Some(policy)=self.spec.vertical.and_then(|v|v.floating)else{return Ok(None);};
+        let Ok(index)=self.cells.binary_search(&cell)else{return Ok(None);};
+        b.charge(96,c)?;
+        floating::transport_potential(self,state,index,floor,depth,datum,policy,b,c).map(Some)
+    }
     pub(super) fn wet_interface_faces(&self,input:&Value,liquid:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
         if !self.can_cross_surface(){return Err("E_BINDING: original free-surface interface not independently authorized".into());}
         let channel=&input["channel"];let geom=&input["collisionGeometry"];

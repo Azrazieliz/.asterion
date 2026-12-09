@@ -1572,6 +1572,13 @@ mod future_liquid_source_fixtures{
         let last=stage(&float_program,&json!({"source":crossing,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(last["frame"],direct["frames"][1]);
         assert_eq!(last["conservation"]["frames"],conservation["frames"]);
+        let actual_energy=&conservation["mechanicalEnergy"]["floatingHullEnergy"];
+        assert_eq!(actual_energy["columnsPerSubstep"],2);
+        assert_eq!(size(&actual_energy["observedColumnSubsteps"]).unwrap(),2*size(&conservation["verifiedSubsteps"]).unwrap());
+        assert_eq!(last["conservation"]["mechanicalEnergy"]["floatingHullEnergy"],*actual_energy);
+        let mut wrong_energy=first["frontier"].clone();
+        wrong_energy["conservation"]["mechanicalEnergy"]["floatingHullEnergy"]["observedColumnSubsteps"]=json!(0);
+        assert!(stage(&float_program,&json!({"source":crossing,"frontier":wrong_energy}),&mut budget(),&c).is_err());
         let walls=&direct["frames"][0]["continuousVerification"]["geometry"]["originalNonrigidFloatingInterface"];
         assert_eq!(walls["exactCrossComponentPairsOnly"],true);
         let mut forged=first["frontier"].clone();

@@ -117,6 +117,44 @@ fn wet_at(h:&Hull<'_>,state:State,index:usize,p:WaterColumn,surface:Policy,b:&mu
     }
     Ok(Wet{head,volume:wet_volume,moment:wet_moment,potential_per_density_and_gravity:potential,residual:r})
 }
+/// Maximum open-water gravity-wave scale for each enclosed column:
+/// dH/dd = A/(A-dVwet/dH), where d is water-only equivalent depth.
+/// The projected original hull bounds every horizontal wet slice, giving
+/// a conservative derivative cap for the entire authored translation.
+pub(super) fn wave_factor(h:&Hull<'_>,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let projection=footprint(h,h.spacing);
+    let area=e(h.area);
+    let open=area.sub(projection);
+    if !open.defined||open.low<=0.{
+        return Err("E_EVIDENCE: original floating hull has no positive lower storage-area bound for CFL admission".into());
+    }
+    let factor=interval::sqrt_range(area.div(open),b,c)?;
+    if !factor.defined||factor.high<1.{
+        return Err("E_EVIDENCE: original compressible water-column capacity has no finite transport wave bound".into());
+    }
+    Ok(factor.high)
+}
+/// Actual gravitational first moment about a shared base datum for two
+/// independent conserved depths with the same rigid pose, not energy in
+/// a fictitious solid raised uniformly as a permanent artificial floor.
+pub(super) fn transport_potential(h:&Hull<'_>,state:State,index:usize,base:f64,depth:[f64;2],datum:f64,
+    policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
+    let capacity=|water_depth:f64,b:&mut Budget|->Result<Range>{
+        if !water_depth.is_finite()||water_depth<0.||!base.is_finite()||!datum.is_finite()||base<datum{
+            return Err("E_EVIDENCE: original independently admitted pre/post transport water depth and gravity datum".into());
+        }
+        let support=WaterColumn{area:h.area,original_floor:base,water_depth};
+        let energy=wet_at(h,state,index,support,policy,b,c)?.potential_per_density_and_gravity;
+        let absolute=energy.add(e(h.area).mul(e(water_depth)).mul(e(base).sub(e(datum))));
+        if !absolute.defined||absolute.high<0.{
+            return Err("E_EVIDENCE: actual gravity potential of the original floating-hull water volume".into());
+        }
+        Ok(Range::interval(absolute.low.max(0.),absolute.high))
+    };
+    let a=capacity(depth[0],b)?;
+    let z=if depth[0]==depth[1]{a}else{capacity(depth[1],b)?};
+    Ok([a,z])
+}
 fn representative(r:Range)->f64{r.low*0.5+r.high*0.5}
 fn actual_exterior(h:&Hull<'_>,state:State,support:WaterColumn,observed:Wet,gravity:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     exterior_at(h,state,0,support,observed,gravity,b,c)

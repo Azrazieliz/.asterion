@@ -550,6 +550,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut cross_ledger=particle::cross::Ledger::new();
             let mut rotor_ledger=particle::rotor::Ledger::new();
             let mut planar_phase=planar.map(|p|p.entry);
+            let planar_wave_factor=planar.map(|p|p.free_surface_wave_factor(b,c)).transpose()?.unwrap_or(1.);
             let mut planar_ledger=planar::Ledger::new();
 
             let mut fleet_work=if let Some(plan)=fleet{
@@ -605,7 +606,11 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         let (dt,speed_bound)=hull.step(remaining);
                         speed[0]+=speed_bound;speed[1]+=speed_bound;dt
                     }else{remaining};
-                    let rate=(speed[0]+force_cap[0]*remaining)/dx+(speed[1]+force_cap[1]*remaining)/dz;
+                    // A hull excludes part of the column's storage area.
+                    // Ordinary shallow-water wave speed alone is not a
+                    // conservative upper clock bound at the wet transition.
+                    let rate=(speed[0]*planar_wave_factor+force_cap[0]*remaining)/dx
+                        +(speed[1]*planar_wave_factor+force_cap[1]*remaining)/dz;
                     let particle_step=match (particle,tracer_state){
                         (Some(plan),Some(previous))=>plan.tracer_substep_bound(previous,
                             speed[plan.lane]+force_cap[plan.lane]*remaining,remaining),
@@ -737,8 +742,18 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         let mut q=damped;q[1]+=drive[0]*q[0];q[3]+=drive[1]*q[0];
                         if let Some(ledger)=&energy{
                             let actual=match (bottom,&bottom_state){(Some(p),Some(s))=>p.wet_geometry(s,at),_=>None};
-                            if let Some(geom)=actual{energy_step.partially_wet_cell(ledger,[water[at],advected,damped,q],geom,b,c)?;}
-                            else{energy_step.cell(ledger,[water[at],advected,damped,q],bed[at],b,c)?;}
+                            let wetted_hull=match (planar,planar_phase){
+                                (Some(hull),Some(phase))=>hull.free_surface_transport_potential(phase,at,original_bed[at],
+                                    [water[at][0],advected[0]],ledger.datum(),b,c)?,
+                                _=>None,
+                            };
+                            let states=[water[at],advected,damped,q];
+                            match (actual,wetted_hull){
+                                (Some(geom),None)=>energy_step.partially_wet_cell(ledger,states,geom,b,c)?,
+                                (None,Some(physical))=>energy_step.floating_hull_cell(ledger,states,physical,b,c)?,
+                                (None,None)=>energy_step.cell(ledger,states,bed[at],b,c)?,
+                                (Some(_),Some(_))=>return Err("E_BINDING: overlapping independent floating hull and moving bottom energy authority".into()),
+                            }
                         }
                         primitive(axis(q,0),gravity,floor)?;primitive(axis(q,1),gravity,floor)?;
                         updated[at]=q;
