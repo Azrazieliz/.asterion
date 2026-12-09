@@ -937,7 +937,9 @@ fn nominate_exact_boundaries<'a>(
             Ok(Some(boundary))=>{b.reserve(512)?;candidates.push((boundary,request));},
             Ok(None)=>{},
             Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
-                b.reserve(64)?;
+                // The observer's scoped scratch has already been
+                // released; the typed interval error survives that scope.
+                b.reserve(if error.downcast_ref::<UnresolvedInwardClock>().is_some(){2048}else{512})?;
                 deferred.push((request,equation,error));
             },
             Err(error)=>return Err(error),
@@ -1267,10 +1269,15 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 json!({"clock":clock,"constraint":request["constraint"]})).collect::<Vec<_>>());
             if !past_prefix.is_empty(){
                 b.reserve(bytes(past_prefix.len(),768)?)?;
-                result["integration"]["independentlyExcludedImpactBeforeExactBoundary"]=json!(past_prefix.iter().map(|(request,original)|
-                    json!({"constraint":request["constraint"],"checkedClosedPrefix":interval["clock"],
-                        "originalUnresolvedEvent":original,
-                        "laterRelationRecomputedFromActualPostImpactFlight":true})).collect::<Vec<_>>());
+                let mut excluded=Vec::new();excluded.try_reserve_exact(past_prefix.len())?;
+                for (request,original) in &past_prefix{
+                    let constraint=copy(&request["constraint"],b,c)?;
+                    let prefix=copy(&interval["clock"],b,c)?;
+                    let original=copy(original,b,c)?;
+                    excluded.push(json!({"constraint":constraint,"checkedClosedPrefix":prefix,
+                        "originalUnresolvedEvent":original,"laterRelationRecomputedFromActualPostImpactFlight":true}));
+                }
+                result["integration"]["independentlyExcludedImpactBeforeExactBoundary"]=Value::Array(excluded);
             }
             if boundary==clock["end"]{
                 // The approaching interval must retain its incoming

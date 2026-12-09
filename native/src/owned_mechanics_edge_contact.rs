@@ -28,6 +28,19 @@ pub(super) fn anchors(law:BoundaryLaw<'_>,b:&mut Budget,c:&AtomicBool)->Result<O
 }
 pub(super) fn invariant(first:&Triangle,second:&Triangle,anchors:Anchors,sources:&[Value],maximum_depth:usize,
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    coincident_weights(first,second,anchors.weights,sources,maximum_depth,b,c)
+}
+
+/// Exact point coincidence in every retained source-expression basis.
+/// In contrast with the strictly interior crossed-edge locator, closed
+/// edge support includes vertices. The caller must separately prove the
+/// relevant line and opposing open face domains.
+pub(super) fn coincident_weights(first:&Triangle,second:&Triangle,weights:[[f64;3];2],sources:&[Value],maximum_depth:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for w in weights{
+        if w.iter().any(|v|!v.is_finite()||*v<0.||*v>1.)||
+            exact_affine_enclosure(&[1.;3],&w,-1.,b,c)?!=[0.,0.]{return Ok(false);}
+    }
     let baseline=b.live_bytes;
     let result=(||->Result<bool>{
         let mut base=[[0.;3];6];let mut basis=Vec::new();
@@ -39,7 +52,7 @@ pub(super) fn invariant(first:&Triangle,second:&Triangle,anchors:Anchors,sources
                 }
             }
         }
-        let [a,z]=anchors.weights;
+        let [a,z]=weights;
         let coefficients=[a[0],a[1],a[2],-z[0],-z[1],-z[2]];
         for v in std::iter::once(base).chain(basis.into_iter().map(|(_,v,_)|v)){
             for axis in 0..3{

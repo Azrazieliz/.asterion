@@ -12,7 +12,9 @@ fn locator(binding:&Value)->Result<(usize,Point)>{
     }
     Ok((count(&binding["triangle"])?,vector::<3>(&binding["locator"]["barycentric"])?))
 }
-fn scope(binding:&Value)->Result<Value>{
+fn scope(binding:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let amount=crate::native_program::value_bytes(binding,b.max_bytes,0)?;
+    b.charge(amount.div_ceil(8)+1,c)?;b.reserve(amount)?;
     let mut result=binding.clone();
     result.as_object_mut().ok_or("E_BINDING: actual semantic selector")?.remove("triangle");
     let locator=result["locator"].as_object_mut().ok_or("E_BINDING: actual material point locator")?;
@@ -52,7 +54,7 @@ pub(super) fn observe(expected:&Value,decoded:&Value,component:&Value,decoded_po
             if seen.contains(&ordinal){return Err("E_BINDING: repeated material point authority".into());}
             let current=bindings.get(ordinal).ok_or("E_BINDING: stale diagonal point catalog ordinal")?;
             let original=&record["originalBinding"];
-            if current!=&record["currentBinding"]||scope(current)?!=scope(original)?{
+            if current!=&record["currentBinding"]||scope(current,b,c)?!=scope(original,b,c)?{
                 return Err("E_BINDING: original material point semantic authority was replaced".into());
             }
             if !current["component"].is_null()&&current["component"]!=component["id"]{

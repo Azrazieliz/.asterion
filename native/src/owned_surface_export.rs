@@ -310,7 +310,7 @@ fn material_partition<'a>(component:&Value,parts:&[&'a Value],b:&mut Budget,c:&A
         if indices.is_empty()||indices.len()%3!=0||groups.insert(material(&part["material"])?,(indices.as_slice(),0usize)).is_some(){
             return Err("E_EXPORT: duplicate or empty decoded material primitive".into());}
         if number>0{
-            for key in ["vertices","normals","uv","texcoords","colors","tangents","jointSets","weightSets","morphTargets"]{
+            for key in ["vertices","normals","uv","texcoords","colors","tangents","jointSets","weightSets","morphTargets","morphWeights"]{
                 let extent=crate::native_program::value_bytes(&part[key],b.max_bytes,0)?;
                 b.charge(extent.div_ceil(8)+1,c)?;
                 if part[key]!=baseline[key]{return Err("E_EXPORT: one material primitive changed the common vertex domain".into());}

@@ -765,7 +765,7 @@ fn opposed_projected_area(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->
     }}
     Ok(false)
 }
-fn supported_edge_contact(a:[Point;3],z:[Point;3],i:usize,j:usize,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+fn supported_edge_contact(a:[Point;3],z:[Point;3],i:usize,j:usize,axis:usize,closed_anchor:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     b.charge(192,c)?;
     let ends_a=[a[i][axis],a[(i+1)%3][axis]];let ends_z=[z[j][axis],z[(j+1)%3][axis]];
     if ends_a.iter().chain(&ends_z).any(|v|!v.defined){return Ok(None);}
@@ -773,14 +773,17 @@ fn supported_edge_contact(a:[Point;3],z:[Point;3],i:usize,j:usize,axis:usize,b:&
     let max_lower=|edges:[Range;2]|edges[0].low.max(edges[1].low);
     let overlap=Range::exact(max_lower(ends_a).min(max_lower(ends_z)))
         .sub(Range::exact(min_upper(ends_a).max(min_upper(ends_z))));
-    if !overlap.defined||overlap.low<=0.{return Ok(None);}
+    // A common exact source point proves nonempty closed overlap even
+    // when an independent positive-width projection is unavailable.
+    // It never exempts the open faces or proves a nonzero contact area.
+    if (!overlap.defined||overlap.low<=0.)&&!closed_anchor{return Ok(None);}
     let direction=subtract(a[(i+1)%3],a[i]);
     let first=cross(direction,subtract(a[(i+2)%3],a[i]));
     let second=cross(direction,subtract(z[(j+2)%3],z[j]));
     let opposing=dot(first,second);
     // In the coplanar case this keeps the open faces on opposite sides
     // of the common line. Noncoplanar sheets meet on at most the line.
-    Ok((opposing.defined&&opposing.high<0.).then_some(overlap.low))
+    Ok((opposing.defined&&opposing.high<0.).then_some(if overlap.defined{overlap.low.max(0.)}else{0.}))
 }
 
 fn singleton_contact(a:[Point;3],a_ids:[usize;3],z:[Point;3],z_ids:[usize;3],b:&mut Budget,c:&AtomicBool)->Result<Option<&'static str>>{
@@ -1202,6 +1205,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut exact_sliding_edge=None;
+    let mut exact_collinear_anchor_coincidence=None;
     let mut affine_local_distance=None;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
@@ -1356,8 +1360,24 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                         }
                     };
                     if let Some(axis)=reference{
-                        if let Some(overlap)=supported_edge_contact(a,z,i,j,axis,b,c)?{
-                            moving_edge=Some((i,j,axis,overlap));break 'edges;
+                        let weights=law.and_then(|law|law.anchor_rows);
+                        // Only the two actual source edges may own these
+                        // material points. An anchor on an unrelated face
+                        // or a normal-only plane equation cannot establish
+                        // the closed finite-support intersection.
+                        let common_anchor=if let Some(weights)=weights.filter(|w|w[0][(i+2)%3]==0.&&w[1][(j+2)%3]==0.){
+                            let exact=match exact_collinear_anchor_coincidence{
+                                Some(value)=>value,
+                                None=>{
+                                    let value=anchored_edge_contact::coincident_weights(&triangles[first],&triangles[second],weights,
+                                        sources,size(&program["maximumExpressionDepth"])?,b,c)?;
+                                    exact_collinear_anchor_coincidence=Some(value);value
+                                }
+                            };
+                            if exact{Some(weights)}else{None}
+                        }else{None};
+                        if let Some(overlap)=supported_edge_contact(a,z,i,j,axis,common_anchor.is_some(),b,c)?{
+                            moving_edge=Some((i,j,axis,overlap,common_anchor));break 'edges;
                         }
                     }
                 }}
@@ -1701,11 +1721,13 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "admittedConstraint":if admitted_point{admitted_constraint}else{None},
                 "scope":"zero-thickness exact persistent vertex coincidence and directed open-surface halfspaces",
                 "continuousLoadTransferProved":false})),
-            "movingBoundaryContact":moving_edge.map(|(i,j,axis,overlap)|json!({
+            "movingBoundaryContact":moving_edge.map(|(i,j,axis,overlap,anchor)|json!({
                 "firstEdge":[i,(i+1)%3],"secondEdge":[j,(j+1)%3],"lineProjectionAxis":axis,
                 "projectionFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
-                "positiveProjectedOverlapLower":overlap,"admittedConstraint":if admitted_edge{admitted_constraint}else{None},
-                "scope":"zero-thickness finite edge overlap with opposing open surface domains","continuousLoadTransferProved":false})),
+                "positiveProjectedOverlapLower":overlap,"strictlyPositiveOverlapProved":overlap>0.,
+                "exactCoincidentClosedMaterialAnchor":anchor,
+                "admittedConstraint":if admitted_edge{admitted_constraint}else{None},
+                "scope":"zero-thickness closed finite edge contact with opposing open surface domains","continuousLoadTransferProved":false})),
             "exactFiniteEnvelope":exact_envelope.map(|p|json!({
                 "gapVersusExactThicknessSum":match p.thickness{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
                 "minimumSquaredSquareMetresEnclosure":p.square_metres,"nearestFeature":p.feature,"featureIndices":p.indices,
@@ -2381,6 +2403,27 @@ mod translated_contact_tests{
         assert_eq!(denied["state"],"unresolved");
         sources[3]["position"][1]=json!({"op":"coordinate","index":0});
         assert!(invariant_line([0,1,3,4],&sources,12,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn exact_collinear_endpoint_support_is_not_positive_width_or_an_unrelated_anchor(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[{"op":"add","args":[x,{"op":"coordinate","index":0}]},y,z]});
+        let mut sources=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],
+            [1.,0.,0.],[2.,0.,0.],[2.,-1.,0.]].map(point);
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.,bounds:Bounds::empty()}];
+        let weights=[[0.,1.,0.],[1.,0.,0.]];
+        assert!(anchored_edge_contact::coincident_weights(&triangles[0],&triangles[1],weights,&sources,12,&mut b,&c).unwrap());
+        let a=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]].map(|v|v.map(Range::exact));
+        let z=[[1.,0.,0.],[2.,0.,0.],[2.,-1.,0.]].map(|v|v.map(Range::exact));
+        assert_eq!(supported_edge_contact(a,z,0,0,0,false,&mut b,&c).unwrap(),None);
+        assert_eq!(supported_edge_contact(a,z,0,0,0,true,&mut b,&c).unwrap(),Some(0.));
+        assert!(!anchored_edge_contact::coincident_weights(&triangles[0],&triangles[1],[[1.,0.,0.],[1.,0.,0.]],&sources,12,&mut b,&c).unwrap());
+        sources[3]["position"][0]=json!({"op":"add","args":[1.,{"op":"mul","args":[2.,{"op":"coordinate","index":0}]}]});
+        assert!(!anchored_edge_contact::coincident_weights(&triangles[0],&triangles[1],weights,&sources,12,&mut b,&c).unwrap());
+        let same_side=[[1.,0.,0.],[2.,0.,0.],[2.,1.,0.]].map(|v|v.map(Range::exact));
+        assert_eq!(supported_edge_contact(a,same_side,0,0,0,true,&mut b,&c).unwrap(),None);
     }
 
     #[test]
