@@ -367,9 +367,12 @@ impl<'a> MaskTimeline<'a>{
         let authored=&timeline["materialChannels"];
         let channels=authored["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let changing=channels.iter().any(|row|matches!(row["property"].as_str(),Some("surface-visibility"|"base-color-uv-offset"|"blend-opacity")));
-        let material_scope=appearance["materials"].as_array().is_some_and(|rows|rows.iter().any(|row|
-            matches!(row["alphaMode"].as_str(),Some("MASK"|"BLEND"))||matches!(row["gltf"]["alphaMode"].as_str(),Some("MASK"|"BLEND"))
-                ||!row["nativeRayTransmission"].is_null()||!row["nativeVolumeAbsorption"].is_null()));
+        let needs_alpha=|row:&Value|matches!(row["alphaMode"].as_str(),Some("MASK"|"BLEND"))||
+            matches!(row["gltf"]["alphaMode"].as_str(),Some("MASK"|"BLEND"))||
+            !row["nativeRayTransmission"].is_null()||!row["nativeVolumeAbsorption"].is_null();
+        let material_scope=appearance["materials"].as_array().is_some_and(|rows|rows.iter().any(needs_alpha))||
+            appearance["components"].as_array().is_some_and(|parts|
+                parts.iter().any(|part|part["faceMaterials"].is_null()&&part["material"].is_object()&&needs_alpha(&part["material"])));
         if !force&&!changing&&!material_scope{return Ok(None);}
         let original=if changing{authored["times"].as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: signed material visibility shares the actual path clock")?.as_slice()}else{&[]};
         for (one,two) in original.iter().zip(times){
@@ -473,12 +476,14 @@ impl<'a> MaskTimeline<'a>{
             let material=if owner["faceMaterials"].is_null(){&owner["material"]}else{
                 &owner["faceMaterials"].as_array().filter(|v|v.len()==count).ok_or("E_BINDING: complete actual face material assignment")?[face]
             };
-            let target=optional_material(material)?;
+            let inline=owner["faceMaterials"].is_null()&&material.is_object();
+            let target=if inline{None}else{optional_material(material)?};
             let bound=if let Some(slot)=target{
                 *alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?
-            }else{BoundAlpha::Solid};
+            }else if inline{alpha_source(material,b,c)?}else{BoundAlpha::Solid};
             let opacity=target.and_then(|slot|opacity_tracks.get(&(name,slot)).copied());
-            double_sided.push(target.and_then(|slot|materials.get(slot)).is_some_and(|row|
+            let actual=if inline{Some(material)}else{target.and_then(|slot|materials.get(slot))};
+            double_sided.push(actual.is_some_and(|row|
                 row.get("gltf").filter(|v|v.is_object()).unwrap_or(row)["doubleSided"]==true));
             let track=target.and_then(|slot|moved_uv.get(&(name,slot)).copied());
             let global=if opacity.is_some(){BoundAlpha::Unresolved}else{bound};
@@ -917,6 +922,17 @@ mod actual_ray_mask_fixtures{
         Ok(())
     }
 
+    #[test]
+    fn inline_render_materials_are_not_mistaken_for_default_opaque_geometry()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let source=json!({"materials":[],"components":[{"id":"cloth","faceCount":1,
+            "material":{"alphaMode":"BLEND","base_color":[1.,1.,1.,0.5],"doubleSided":true}}]});
+        let geometry=json!({"triangles":[{"source":{"component":"cloth","triangle":0}}]});
+        let actual=MaskTimeline::read(&Value::Null,&source,&geometry,&[],false,&mut b,&c)?.unwrap();
+        assert_eq!(actual.alpha(0,0),AlphaSupport::Unresolved);
+        assert!(actual.double_sided[0]);
+        Ok(())
+    }
     #[test]
     fn actual_blend_keys_bind_only_exact_opaque_or_invisible_plateaux()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
