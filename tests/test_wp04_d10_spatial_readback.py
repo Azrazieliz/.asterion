@@ -86,6 +86,39 @@ def _signature(scene, solved, truth, maximum_extent):
     return highlight
 
 
+def _semantic_probe_rows(session,pin,case):
+    proof=case["truth"]["trackedSurfaceProbe"]
+    rows=_value(session,pin,"/payload/frameJournal")
+    assert len(rows)==COUNT and [qtime(row["time"]) for row in rows]==KEYS[:-1]
+    result=[]
+    for row in rows:
+        authored=row["sampledSurfacePointObservation"]
+        assert authored["schema"]=="asterion.native-posed-semantic-raster-observation/1"
+        assert authored["continuousOcclusionProved"] is False
+        (point,)=tuple(q for q in authored["points"] if q["id"]==proof["id"])
+        for key in ("component","role","triangle","barycentric"):
+            assert point[key]==proof[key]
+        for coordinate in point["worldPositionMetres"]:
+            assert math.isfinite(coordinate)
+        time=float(qtime(row["time"]))
+        _close(point["evaluatedLinearBaseColor"][case["truth"]["highlight"]["channel"]],
+            0.60+0.08*math.cos(2.*math.pi*time/3.),case["truth"]["maximumHighlightError"])
+        result.append(point)
+    visible=proof["independentlyVisibleFrames"]
+    occluded=proof["independentlyOccludedFrames"]
+    assert visible and occluded and set(visible).isdisjoint(occluded)
+    assert all(type(index) is int and 0<=index<COUNT for index in visible+occluded)
+    for index in visible:
+        point=result[index]
+        assert point["state"]=="observed-target-raster-fragment"
+        assert point["winningFace"]=={"component":proof["component"],"triangle":proof["triangle"]}
+    for index in occluded:
+        point=result[index]
+        assert point["state"]=="observed-opaque-foreground-raster-occlusion"
+        assert point["winningFace"]["component"] in proof["independentForegroundComponents"]
+        assert point["actualDepthMetres"]+proof["minimumIndependentDepthGapMetres"]<=point["targetDepthAtPixelCentreMetres"]
+    return result
+
 def _load(library, pin, artifact, case, observe_endpoint):
     with library.open(pin["package"], **pin["openOptions"]) as session:
         pinned_bytes_to_file(session, pin, artifact, case["maximumEncodedBytes"])
@@ -100,8 +133,9 @@ def _load(library, pin, artifact, case, observe_endpoint):
         observations = _value(session, pin, "/payload/motionVerification")
         assert observations["complete"] and observations["coherent"]
         highlight = _signature(scene, solved, case["truth"], case["maximumNativeExtent"])
+        probes=_semantic_probe_rows(session,pin,case)
         if not observe_endpoint:
-            return scene["timeline"], encoding, highlight, None
+            return scene["timeline"], encoding, highlight, None, probes
         view = _value(session, pin, "/payload/view")
         terminal = {"numerator": 6, "denominator": 1}
         view = {**view, "animation": 0, "time": 6., "cameraSourceTime": terminal, "loopAnimation": False}
@@ -111,7 +145,11 @@ def _load(library, pin, artifact, case, observe_endpoint):
         rendering = session.request({"method": "nativeInvoke", "operation": case["readOnlySpatialRenderOperation"],
             "inputs": {"scene": scene, "extent": case["extent"], "collisionGeometry": solved["collisionGeometry"],
                        "view": view}, "seed": case["seed"], "budget": case["budget"]})["result"]
-        return scene["timeline"], encoding, highlight, rendering["rgba"]
+        endpoint=rendering["metadata"]["sampledSurfacePointObservation"]["points"]
+        (point,)=tuple(q for q in endpoint if q["id"]==case["truth"]["trackedSurfaceProbe"]["id"])
+        for key in ("component","role","triangle","barycentric","state","pixel","winningFace"):
+            assert point[key]==probes[0][key]
+        return scene["timeline"], encoding, highlight, rendering["rgba"], probes
 
 
 def test_actual_spatial_cycle_has_exact_native_and_conventional_six_second_clocks():
@@ -123,16 +161,17 @@ def test_actual_spatial_cycle_has_exact_native_and_conventional_six_second_clock
     if not filename:
         raise OwnedFault("unacquired_acceptance_case", "D10 requires original pinned E04 inputs and all three actual artifacts")
     case = json.loads(Path(filename).read_text("utf-8"))
-    if case.get("schema") != "asterion.e04-d10-spatial-readback/1" or case.get("executionAuthorized") is not True:
+    if case.get("schema") != "asterion.e04-d10-spatial-readback/2" or case.get("executionAuthorized") is not True:
         raise OwnedFault("permission_denied", "D10 requires its separately authorized execution phase")
     library = NativeLibrary(case["nativeLibrary"])
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"]) as scratch:
         root = Path(scratch)
         apng, ugo, mov = root / "cycle.apng", root / "cycle.zip", root / "cycle.mov"
-        source, _, highlight, terminal = _load(library,case["apng"],apng,case,True)
-        source_ugo, timing, light_ugo, _ = _load(library,case["ugoira"],ugo,case,False)
-        source_mov, _, light_mov, _ = _load(library,case["mov"],mov,case,False)
+        source, _, highlight, terminal, points = _load(library,case["apng"],apng,case,True)
+        source_ugo, timing, light_ugo, _, points_ugo = _load(library,case["ugoira"],ugo,case,False)
+        source_mov, _, light_mov, _, points_mov = _load(library,case["mov"],mov,case,False)
         assert source == source_ugo == source_mov and highlight == light_ugo == light_mov
+        assert points==points_ugo==points_mov
         assert timing["sourcePlaybackClock"]["exactSourceTotalMilliseconds"] == 6000
         assert timing["sourcePlaybackClock"]["exactPerFrameDelay"] is False
         assert timing["embeddedRepeat"] is False
@@ -159,6 +198,9 @@ def test_actual_spatial_cycle_has_exact_native_and_conventional_six_second_clock
                 assert 0 < archive.getinfo(name).file_size <= case["maximumEncodedFrameBytes"]
                 animation.seek(i)
                 rgba = animation.convert("RGBA")
+                point=points[i]
+                if point["pixel"] is not None:
+                    assert tuple(point["actualRgba"])==rgba.getpixel(tuple(point["pixel"]))
                 with archive.open(name) as blob,Image.open(blob) as independent:
                     assert independent.size == size and independent.n_frames == 1
                     assert all(channel.getbbox() is None for channel in ImageChops.difference(rgba,independent.convert("RGBA")).split())

@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote parent before two-cell wet support:
-`f24237efd44f6fb76e8938bd09500a67cec40023`.
+WP04 remains source-open. Latest verified remote parent before pose-bound visible material probes:
+`41c13e7ca38e955ba3be4698af723480ccd6d046`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5718,3 +5718,19 @@ alone cannot hide a moved inclusion or changed containing shell. The future
 conventional readback fixture can also compare separately loaded shell
 bounds, orientation and nesting rays to independently frozen physical
 domains. This remains source-only and no positive gate is being asserted.
+
+### Actual material-point visibility in D10 spatial playback
+
+The native whole-scene renderer now samples explicitly bound semantic
+points on the actual evaluated source triangle and material. An interior
+barycentric point is projected by the actual camera; the voxel-free raster
+face ID, depth, sampled color and independently sampled target depth bind
+visible versus opaque foreground results. Transparent foreground,
+incomplete pixel support and out-of-frame cases remain distinct rather
+than being rounded into proof. E04 finite and journaled loops retain
+these scopes and compare actual first/terminal role, index and visibility
+signatures. The future D10 conventional fixture compares the sampled
+highlight law, separately frozen visible/occluded frame witnesses, and
+the real pixels across all three format decoders. No gate has run.
+Continuous occlusion remains a separate geometry/action obligation;
+sampled observation does not establish it.

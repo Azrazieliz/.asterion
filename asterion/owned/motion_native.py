@@ -788,6 +788,14 @@ def spatial_motion_program(namespace,plan,operations):
         compare("eq",var("materials"),const(None)),const(True),and_(*[
             and_(compare("eq",get(material_proof(side),"/state",None),const("observed-agreement")),
                  get(material_proof(side),"/closedValueAndDerivative",False)) for side in ("initial","terminal")])))
+    sampled_probes=lambda frame:get(frame,"/metadata/sampledSurfacePointObservation",None)
+    probe=var("probe")
+    probe_loop_signature=lambda frame:map_(get(sampled_probes(frame),"/points",[]),"probe",record(
+        id=get(probe,"/id"),component=get(probe,"/component"),role=get(probe,"/role"),
+        triangle=get(probe,"/triangle"),barycentric=get(probe,"/barycentric"),
+        state=get(probe,"/state"),pixel=get(probe,"/pixel"),winningFace=get(probe,"/winningFace")))
+    functions["spatial.probes.loop"]=function(["initial","terminal"],compare("eq",
+        probe_loop_signature(var("initial")),probe_loop_signature(var("terminal"))))
     # A pure structural predicate may reject a learned proposal without
     # hiding resource/cancellation faults. The subsequent numerical solve is
     # outside that pure attempt and retains its real finite unclosed state.
@@ -928,7 +936,8 @@ def spatial_motion_program(namespace,plan,operations):
         ("durations",map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":const({"numerator":1,"denominator":frame_count})})),
         ("loop",call("animation.loop",get(inputs,"/playback","auto"),and_(get(var("motion"),"/periodic"),
             compare("eq",get(at(var("rendered"),const(0)),"/rgba"),get(var("inspection_end"),"/rgba")),
-            call("spatial.materials.loop",var("material_channels"),at(var("rendered"),const(0)),var("inspection_end"))))),
+            call("spatial.materials.loop",var("material_channels"),at(var("rendered"),const(0)),var("inspection_end")),
+            call("spatial.probes.loop",at(var("rendered"),const(0)),var("inspection_end"))))),
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("loop"),"/repeat"))),
         ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=merge(var("animated"),
             record(explicitNativeViewLighting=get(var("view"),"/lighting",None),

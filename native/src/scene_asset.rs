@@ -1638,6 +1638,7 @@ fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBo
     Ok(())
 }
 #[path="scene_pose_surface_observation.rs"]mod posed_surface_observation;
+#[path="scene_surface_probe.rs"]mod semantic_surface_probe;
 fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<()>{
     let observed=native["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let proved=geometry["jointEnvelopes"].as_array().ok_or("E_BINDING: complete signed joint envelope enumeration")?;
@@ -1727,7 +1728,8 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     // Keep observer scratch outside the renderer's admitted decoded memory:
     // the posed asset and raster remain live during the comparison.
     let observe_material=!native["timeline"]["materialChannels"].is_null()&&view.animation.is_some();
-    let observer_memory=if collision.is_some()||observe_material{bounded.decoded_bytes/8}else{0};
+    let surface_probes=&settings["nativeSurfacePointProbes"];
+    let observer_memory=if collision.is_some()||observe_material||!surface_probes.is_null(){bounded.decoded_bytes/8}else{0};
     bounded.decoded_bytes-=observer_memory;
     let preparation=Cell::new(0);
     let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
@@ -1769,11 +1771,16 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         *observed=work.checked_add(meter.work).ok_or("E_LIMIT: mechanical material comparison work")?;
         sampled_material=sampled?;
     }
+    let sampled_points=if surface_probes.is_null(){Value::Null}else{
+        let observation=semantic_surface_probe::observe(native,surface_probes,&frame,&mut meter,cancel);
+        *observed=work.checked_add(meter.work).ok_or("E_LIMIT: exposed material point observation work")?;
+        observation?
+    };
     let work=*observed;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"timedDirectLightingObservation":light_observation,"faces":faces,
-        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
+        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"sampledSurfacePointObservation":sampled_points,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,
         "renderer":if view.directional_shadow.is_some_and(directional_shadow::Policy::has_environment){
             "direct GGX, explicit ambient, posed shadows and explicitly admitted sampled diffuse irradiance"

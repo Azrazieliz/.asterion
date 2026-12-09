@@ -152,11 +152,10 @@ def _independently_verify_nested_material(topology,truth):
     remaining=list(shells)
     matched=[]
     for expected in truth:
-        matches=[shell for shell in remaining if np.max(np.abs(
+        matches=[i for i,shell in enumerate(remaining) if np.max(np.abs(
             np.asarray(shell.bounds)-np.asarray(expected["worldAabbMetres"])))<=expected["maximumAabbErrorMetres"]]
         assert len(matches)==1
-        shell=matches[0]
-        remaining.remove(shell)
+        shell=remaining.pop(matches[0])
         assert shell.is_watertight and shell.is_winding_consistent
         matched.append(shell)
 

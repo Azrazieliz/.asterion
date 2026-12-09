@@ -343,7 +343,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             taskArtifactName=V("journalName"),nativeRole=C("retained-native-spatial-frame"))),
         ("updated",Merge(state,R(frames=Concat(G(state,"/frames"),List(R(index=V("index"),time=V("time"),name=V("journalName"),
             sha256=G(V("png"),"/sha256"),duration=G(state,"/delay"),
-            sampledMaterialObservation=G(V("rendered"),"/metadata/sampledMaterialObservation",C(None)))))))),
+            sampledMaterialObservation=G(V("rendered"),"/metadata/sampledMaterialObservation",C(None)),
+            sampledSurfacePointObservation=G(V("rendered"),"/metadata/sampledSurfacePointObservation",C(None)))))))),
     ],R(state=V("updated"),artifact=V("artifact"))))
     scene_key_limit=policy.get("maximumConventionalSceneKeys")
     scene_key_admitted=C(True) if scene_key_limit is None else Q("le",V("knots"),C(scene_key_limit))
@@ -385,6 +386,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),
         alternateExportStatus=R(glb=G(state,"/conventionalScene")),
         terminalMaterialObservation=G(V("terminal"),"/metadata/sampledMaterialObservation",C(None)),
+        terminalSurfacePointObservation=G(V("terminal"),"/metadata/sampledSurfacePointObservation",C(None)),
         spatialRevision=R(schema=C("asterion.spatial-animation-native-state/1"),producer=C(operation),restScene=G(state,"/scene"),
             motionPins=Map(G(state,"/observations"),G(V("item"),"/pin")),correction=G(state,"/verifiedEdit")),
         empiricalAcceptance=C("pending"))
@@ -412,7 +414,9 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("initialPng",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("initial"),"/rgba")))))),
         ("sameInitial",Require(Both(Q("eq",G(V("initialPng"),"/sha256"),G(At(G(state,"/frames"),C(0)),"/sha256")),
             Q("eq",G(V("initial"),"/metadata/sampledMaterialObservation",C(None)),
-                G(At(G(state,"/frames"),C(0)),"/sampledMaterialObservation",C(None)))),
+                G(At(G(state,"/frames"),C(0)),"/sampledMaterialObservation",C(None))),
+            Q("eq",G(V("initial"),"/metadata/sampledSurfacePointObservation",C(None)),
+                G(At(G(state,"/frames"),C(0)),"/sampledSurfacePointObservation",C(None)))),
             C(True),"actual-cycle-start-matches-the-retained-first-frame")),
         ("terminal",call("render",state,G(state,"/motion/duration"))),
         ("verified",Call("motion.verify.spatial",G(state,"/scene"),G(state,"/motion"),G(state,"/solved"),G(state,"/observations"),
@@ -422,7 +426,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             "all-selected-Motion-obligations-over-the-actual-retained-spatial-path")),
         ("loop",Call("animation.loop",T(single_pass,C("once"),G(V("captured"),"/playback",C("auto"))),Both(G(state,"/motion/periodic"),
             Q("eq",G(V("initial"),"/rgba"),G(V("terminal"),"/rgba")),
-            Call("spatial.materials.loop",G(state,"/animated/timeline/materialChannels",C(None)),V("initial"),V("terminal"))))),
+            Call("spatial.materials.loop",G(state,"/animated/timeline/materialChannels",C(None)),V("initial"),V("terminal")),
+            Call("spatial.probes.loop",V("initial"),V("terminal"))))),
         ("frameManifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
         ("encoded",T(mov,invoke("spatial_frames_mov",V("frameManifest")),
