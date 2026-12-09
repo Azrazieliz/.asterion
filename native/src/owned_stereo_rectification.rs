@@ -7,9 +7,9 @@ use serde_json::{json,Value};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
-struct Map{raw:[f64;4],ideal:[f64;4],radial:[f64;3],tangent:[f64;2],radius:f64}
+pub(super) struct Map{raw:[f64;4],ideal:[f64;4],radial:[f64;3],tangent:[f64;2],radius:f64}
 impl Map{
-    fn distorted(&self,p:[f64;2])->Option<[f64;2]>{
+    pub(super) fn distorted(&self,p:[f64;2])->Option<[f64;2]>{
         let x=(p[0]-self.ideal[2])/self.ideal[0];let y=(p[1]-self.ideal[3])/self.ideal[1];
         let r=x*x+y*y;
         if !r.is_finite()||r>self.radius*self.radius{return None;}
@@ -30,8 +30,8 @@ fn rgb(image:&RgbaImage,[x,y]:[f64;2],minimum_alpha:u8)->Option<Rgba<u8>>{
         .sum::<f64>().round().clamp(0.,255.)as u8)))
 }
 pub(super) fn rectify(image:RgbaImage,sha:&str,frame:&Value,rules:&Value,evidence:&Value,alpha:u8,
-    b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,Value)>{
-    if evidence.is_null(){return Ok((image,Value::Null));}
+    b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,Value,Option<Map>)>{
+    if evidence.is_null(){return Ok((image,Value::Null,None));}
     let dims=[image.width(),image.height()];
     if rules.is_null()||evidence["schema"]!="asterion.stereo-original-measured-lens/1"||evidence["sourceSha256"]!=sha||
         evidence["frame"]!=*frame||evidence["rawExtent"]!=json!(dims)||evidence["idealExtent"]!=json!(dims)||
@@ -109,7 +109,7 @@ pub(super) fn rectify(image:RgbaImage,sha:&str,frame:&Value,rules:&Value,evidenc
     Ok((output,json!({"authority":"measured-original-distortion-rectification","sourceSha256":sha,
         "workingRasterCoordinates":"calibrated-ideal-pixel-centers","idealIntrinsics":map.ideal,"originalIsRawUnchanged":true,
         "withheldOriginalLandmarks":held.len(),"maximumHeldOutResidualPixels":largest,
-        "strictDifferentialMargin":1.-variation,"validDerivedPixels":present,"unsupportedPixelsLeftInvisible":true})))
+        "strictDifferentialMargin":1.-variation,"validDerivedPixels":present,"unsupportedPixelsLeftInvisible":true}),Some(map)))
 }
 
 
@@ -146,7 +146,7 @@ mod future_original_lens{
             "maximumNormalizedRadius":1.0,"minimumValidRasterFraction":0.4,
             "minimumWithheldLandmarks":4,"maximumWithheldLandmarks":30});
         let run=|e|rectify(source.clone(),&sha,&frame,&rules,e,255,&mut Budget::new(1<<24,1<<30),&c);
-        let (actual,receipt)=run(&signed).unwrap();
+        let (actual,receipt,_)=run(&signed).unwrap();
         let uv=model.distorted([21.,21.]).unwrap();
         assert_eq!(*actual.get_pixel(21,21),rgb(&source,uv,255).unwrap());
         assert_eq!(*actual.get_pixel(0,0),Rgba([0,0,0,0]));

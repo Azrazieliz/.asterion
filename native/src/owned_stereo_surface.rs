@@ -689,8 +689,8 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             !scope["rightRelativePose"].is_null()||!scope["rightDepthTransfer"].is_null()){
             return Err("E_EVIDENCE: calibrated lens route takes explicitly ideal metric cameras without competing raw-alignment fits".into());
         }
-        let (original_left,left_rectification)=rectification::rectify(original_left,&hashes[0],&scope["frame"],lens,left_map,p.alpha,b,c)?;
-        let (original_right,right_rectification)=rectification::rectify(original_right,&hashes[1],&scope["frame"],lens,right_map,p.alpha,b,c)?;
+        let (original_left,left_rectification,left_transport)=rectification::rectify(original_left,&hashes[0],&scope["frame"],lens,left_map,p.alpha,b,c)?;
+        let (original_right,right_rectification,right_transport)=rectification::rectify(original_right,&hashes[1],&scope["frame"],lens,right_map,p.alpha,b,c)?;
         let (ca,mut left_camera)=observed_camera(&scope["leftProjection"],&scope["leftSurveyedCamera"],&hashes[0],&scope["frame"],
             [original_left.width(),original_left.height()],settings,b,c)?;
         let (cb,mut right_camera)=if !scope["rightRelativePose"].is_null(){
@@ -733,6 +733,8 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         }
         let mut seen:std::collections::BTreeSet<String>=hashes.iter().cloned().collect();
         let mut support_images=Vec::with_capacity(additional.len());
+        let mut support_transports=Vec::with_capacity(additional.len()+1);
+        support_transports.push(right_transport);
         let mut capture_hashes=Vec::with_capacity(additional.len());
         b.reserve(u64::try_from(additional.len())?.checked_mul(4096).ok_or("E_LIMIT: stereo camera states")?)?;
         for entry in additional{
@@ -747,7 +749,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 !entry["transferCamera"].is_null()){
                 return Err("E_EVIDENCE: support lens needs an actual independently calibrated ideal projection".into());
             }
-            let (decoded,rectified)=rectification::rectify(decoded,&sha,&scope["frame"],lens,&entry["measuredLens"],p.alpha,b,c)?;
+            let (decoded,rectified,transport)=rectification::rectify(decoded,&sha,&scope["frame"],lens,&entry["measuredLens"],p.alpha,b,c)?;
             if entry["extent"]!=json!([decoded.width(),decoded.height()]){return Err("E_EVIDENCE: actual calibrated support original raster extent".into());}
             let (camera,mut receipt)=if entry["transferCamera"].is_null(){
                 observed_camera(&entry["projection"],&entry["surveyedCamera"],&sha,&scope["frame"],
@@ -767,7 +769,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 return Err("E_EVIDENCE: actual calibrated support capture depth interval".into());
             }
             let compressed=u64::try_from(raw.capacity())?;drop(raw);b.release(compressed);
-            support_images.push((decoded,camera,range));capture_hashes.push(sha);
+            support_images.push((decoded,camera,range));support_transports.push(transport);capture_hashes.push(sha);
         }
 
         if scope["leftExtent"]!=json!([a.image.width(),a.image.height()])||
@@ -858,12 +860,24 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                     if v<=0.04045{v/12.92}else{libm::pow((v+0.055)/1.055,2.4)}};
                 colors.push([linear(r),linear(g),linear(z),1.]);
             }
-            let observed=hit.support.iter().flatten().map(|pair|json!({
-                "viewOrdinal":pair.ordinal,"originalPixel":pair.pixel,
-                "relativeInverseDepthSlopes":pair.match_.map(|m|m.slopes)})).collect::<Vec<_>>();
-            correspondences.push(json!({"leftPixel":hit.left_pixel,"rightPixel":hit.support[0].map(|p|p.pixel),
+            let observed=hit.support.iter().flatten().map(|pair|{
+                let mut row=json!({"viewOrdinal":pair.ordinal,"relativeInverseDepthSlopes":pair.match_.map(|m|m.slopes)});
+                if let Some(transport)=support_transports.get(pair.ordinal).and_then(Option::as_ref){
+                    row["workingPixel"]=json!(pair.pixel);
+                    row["originalSamplingCoordinate"]=json!(transport.distorted(pair.pixel));
+                    row["coordinateAuthority"]=json!("mapped through the separately measured original lens");
+                }else{row["originalPixel"]=json!(pair.pixel);}
+                row
+            }).collect::<Vec<_>>();
+            let mut correspondence=json!({"leftPixel":hit.left_pixel,"rightPixel":hit.support[0].map(|p|p.pixel),
                 "correlation":hit.correlation,"opticalMetricDepthMetres":hit.metric_depth,
-                "actualReciprocalSupportViews":observed,"metricRayPositionSpreadMetres":hit.span_metres}));
+                "actualReciprocalSupportViews":observed,"metricRayPositionSpreadMetres":hit.span_metres});
+            if let Some(transport)=&left_transport{
+                correspondence["leftOriginalSamplingCoordinate"]=json!(transport.distorted(hit.left_pixel.map(f64::from)));
+                correspondence["leftPixelCoordinateAuthority"]=json!("ideal working coordinate under the signed original lens");
+            }
+            if support_transports[0].is_some(){correspondence["rightPixelCoordinateAuthority"]=json!("ideal working coordinate under the signed original lens");}
+            correspondences.push(correspondence);
         }
         let regions=if scope["originalSurfaceRegions"].is_null(){None}else{
             if using_lens&&scope["originalSurfaceRegions"]["pixelCoordinates"]!="calibrated-ideal-pixel-centers"{
