@@ -5,6 +5,7 @@
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 const PAGE:u64=1<<20;
+enum MeasuredOptic{Absorption,DirectionalConductor}
 
 fn save_id(owner:NamespaceId,origin:&str,role:&str)->SemanticId{
     let hash=Digest::domain(b"ordinary-e03-saved-scene-id/v1",format!("{origin}\0{role}").as_bytes());
@@ -36,24 +37,39 @@ impl NativeSession{
     /// Recognition is narrowed to this actual signed producer and the matching
     /// retained original observation. A general "unavailable" export flag
     /// cannot authorize publication of an arbitrary generated record.
-    fn measured_native_e03<'a>(&'a self,id:&str,result:&Value)->Result<(&'a Value,&'a Value)>{
+    fn measured_native_e03<'a>(&'a self,id:&str,result:&Value)->Result<(&'a Value,&'a Value,MeasuredOptic)>{
         self.retained_output_right(id,result,"local")?;
         self.retained_output_right(id,result,"share")?;
         let old=operative::field(result,"construction")?;
         let construction=self.generated.get(old).ok_or("E_REFERENT: actual measured E03 construction")?;
-        let payload=&construction["payload"];let asset=&payload["asset"];let proof=&payload["measuredNativeAbsorption"];
+        let payload=&construction["payload"];let asset=&payload["asset"];
         let producer=operative::field(payload,"surfaceProducer")?;
         self.retained_output_right(old,payload,"local")?;
         self.retained_output_right(old,payload,"share")?;
-        if !producer.strip_prefix("produce/measured-transparent-material/").is_some_and(|label|!label.is_empty())||
-            !self.source.reader.manifest().manifest.exports.contains_key(producer)||
+        if !self.source.reader.manifest().manifest.exports.contains_key(producer)||
             construction["type"]!="owned:E03-construction"||asset["lengthUnit"]!="m"||
             asset["components"].as_array().is_none_or(Vec::is_empty)||
             result["consumption"]!=payload["consumption"]||
             result["outputRights"]["originRevision"]!=self.source.revision()||
             payload["outputRights"]["originRevision"]!=self.source.revision()||
             result["conventionalExportAvailable"]!=false||result.get("resource").is_some()||
-            result.get("exports").is_some()||payload["conventionalExport"]["state"]!="unavailable"||
+            result.get("exports").is_some()||payload["conventionalExport"]["state"]!="unavailable"{
+            return Err("E_EVIDENCE: exact independently observed native E03 optic construction and origin".into());
+        }
+        if producer.strip_prefix("produce/measured-uv-conductor/").is_some_and(|label|!label.is_empty()){
+            let proof=&payload["measuredNativeDirectionalConductor"];
+            if proof!=&asset["extras"]["asterionMeasuredDirectionalConductor"]||
+                proof["schema"]!="asterion.observed-native-directional-conductor/1"||
+                proof["nativeRenderedOriginalRadianceVerified"]!=true||proof["heldoutUsedForFitting"]!=false||
+                proof["sealedReplayDigest"].as_str().is_none_or(|s|s.len()!=64)||
+                proof["observations"].as_array().is_none_or(|v|!(4..=32).contains(&v.len()))||
+                payload["conventionalExport"]["reason"]!="not-claimed-for-native-uv-conductor-law"{
+                return Err("E_EVIDENCE: exact sealed native conductor, not a portable approximation".into());
+            }
+            return Ok((payload,asset,MeasuredOptic::DirectionalConductor));
+        }
+        let proof=&payload["measuredNativeAbsorption"];
+        if !producer.strip_prefix("produce/measured-transparent-material/").is_some_and(|label|!label.is_empty())||
             payload["conventionalExport"]["reason"]!="not-claimed-for-variable-world-chord-length"||
             proof["schema"]!="asterion.observed-native-homogeneous-absorption/1"||
             proof!=&asset["extras"]["asterionMeasuredAbsorption"]||
@@ -64,7 +80,7 @@ impl NativeSession{
             result["nativeOpticalInspection"]["measuredShell"]!=proof["component"]{
             return Err("E_EVIDENCE: exact independently observed native E03 absorption construction is required".into());
         }
-        Ok((payload,asset))
+        Ok((payload,asset,MeasuredOptic::Absorption))
     }
 
     pub(super) fn native_scene_save_offer(&self,result:&Value)->Option<Value>{
@@ -247,7 +263,7 @@ impl NativeSession{
 
     fn save_measured_native_e03(&mut self,id:&str,expected:&str,operation:&str,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let source=&self.generated.get(id).ok_or("E_REFERENT: actual measured native result")?["payload"];
-        let (payload,asset)=self.measured_native_e03(id,source)?;
+        let (payload,asset,optic)=self.measured_native_e03(id,source)?;
         self.check_output_retention(&source["consumption"],"local",&cancel)?;
         self.check_output_retention(&source["consumption"],"share",&cancel)?;
         let size=[source,payload].iter().try_fold(0u64,|held,value|->Result<u64>{
@@ -284,7 +300,7 @@ impl NativeSession{
         let room=self.available_memory()?.min(b.limits.memory_bytes.saturating_sub(admission))/2;
         let room=room.min(render.decoded_bytes as u64);
         if room<65536{return Err("E_RESOURCE_EXHAUSTED: measured native scene preparation workspace".into());}
-        {
+        let (verification,representation)={
             let _render=self.reserve_external(room)?;
             render.decoded_bytes=usize::try_from(room)?;
             render.fragment_work=render.fragment_work.min(b.limits.work.saturating_sub(b.work));
@@ -292,12 +308,28 @@ impl NativeSession{
             let native=crate::scene_asset::NativeAsset::from_mesh_resources_observed(asset,json!({}),&render,
                 &|_,_,_|Err("E_DEPENDENCY: measured native-only Save must retain all actual media in its own construction".into()),
                 &cancel,&work);
-            b.charge(work.get(),0)?;
+            b.record_observed(work.get(),0,true)?;
             let native=native?;
-            if native.resident_bytes()? > room||native.describe().get("measuredNativeVolumePreview").is_none(){
-                return Err("E_EVIDENCE: cannot reopen measured native material in the saved editable representation".into());
+            let resident=native.resident_bytes()?;
+            if resident>room{return Err("E_RESOURCE_EXHAUSTED: actual reopened native optical state".into());}
+            match optic{
+                MeasuredOptic::Absorption=>{
+                    if native.describe().get("measuredNativeVolumePreview").is_none(){
+                        return Err("E_EVIDENCE: cannot reopen measured native material in the saved editable representation".into());
+                    }
+                    (json!({"schema":"asterion.e03-native-saved-optical-closure/1",
+                        "state":"reopened-native-structure","mechanism":"isolated-resource-free-native-mesh-readback"}),
+                        "native-inspectable-metric-scene")
+                }
+                MeasuredOptic::DirectionalConductor=>{
+                    let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));
+                    numerical.reserve(resident)?;
+                    let replay=crate::scene_asset::anisotropic_acquisition::verify_saved(asset,&native,&mut numerical,&cancel);
+                    b.record_observed(numerical.work,0,true)?;
+                    (replay?,"native-inspectable-uv-conductor")
+                }
             }
-        }
+        };
         let owner=self.source.reader.manifest().manifest.namespace;
         let namespace=owner.to_string();
         let output_id=save_id(owner,id,"result").to_string();
@@ -320,11 +352,10 @@ impl NativeSession{
             object.insert("sourceProduction".into(),origin.clone());
         }
         saved_mesh["construction"]=json!(construction_id);
-        saved_native["nativeSaveVerification"]=json!({"schema":"asterion.e03-native-saved-optical-closure/1",
-            "state":"reopened-native-structure","mechanism":"isolated-resource-free-native-mesh-readback"});
+        saved_native["nativeSaveVerification"]=verification;
         let catalogue=record(&namespace,&catalogue_id,"owned:E03-editable-scene-reference",json!({
             "title":source["title"],"construction":construction_id,"producer":producer,
-            "representation":"native-inspectable-metric-scene","conventionalExportAvailable":false,"sourceProduction":origin}));
+            "representation":representation,"conventionalExportAvailable":false,"sourceProduction":origin}));
         let rows=[record(&namespace,&output_id,"media:mesh",saved_mesh),
             record(&namespace,&construction_id,"owned:E03-construction",saved_native),catalogue];
         let ids=json!({"object":output_id,"construction":construction_id,"catalogue":catalogue_id});

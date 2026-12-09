@@ -18,7 +18,7 @@ fn uv(v:&Value)->Result<[f64;2]>{
 }
 fn sha(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().all(|n|n.is_ascii_digit()||(b'a'..=b'f').contains(&n)))
     .ok_or_else(||"E_EVIDENCE: exact conductor calibration digest".into())}
-struct Capture{pin:Value,calibration:String,fit:bool,point:Point,n:Point,eye:Point,lamp:Point,power:Point,
+struct Capture{pin:Value,calibration:String,fit:bool,point:Point,sample:Point,origin:Point,n:Point,eye:Point,lamp:Point,power:Point,
     out:[f64;3],light:[f64;3],half:[f64;3],grazing:f64,observed:[Range;3]}
 fn geometry(asset:&Value)->Result<([[f64;3];3],Point,Point)>{
     let components=list(&asset["components"])?;
@@ -53,9 +53,9 @@ fn read(v:&Value,pin:Value,n:Point,t:Point,tree:&Bvh,frame:&Value,component:&Val
     }
     let calibration=sha(&v["calibrationSha256"])?.to_owned();
     let fit=match v["partition"].as_str(){Some("fit")=>true,Some("heldout")=>false,_=>return Err("E_EVIDENCE: separate original directional conductor partition".into())};
-    let sample=point(&v["surfaceSampleMetres"])?;let eye=point(&v["cameraOriginMetres"])?;
-    let direction=unit(sub(sample,eye))?;
-    let ray=Ray{origin:eye,direction};
+    let sample=point(&v["surfaceSampleMetres"])?;let origin=point(&v["cameraOriginMetres"])?;
+    let direction=unit(sub(sample,origin))?;
+    let ray=Ray{origin,direction};
     let hit=tree.closest(ray,Interval::open(0.,f64::INFINITY),&[],b,c)?.ok_or("E_BINDING: original camera cannot see actual conductor coupon")?;
     let residual=sub(hit.position,sample);
     if dot(residual,residual).sqrt()>scalar(&v["maximumMetricRegistrationErrorMetres"],1e-8,0.001)?||
@@ -80,7 +80,7 @@ fn read(v:&Value,pin:Value,n:Point,t:Point,tree:&Bvh,frame:&Value,component:&Val
         if radiance[k]<0.||sigma[k]<=0.||sigma[k]>radiance[k].max(1.)*0.02{return Err("E_EVIDENCE: bounded independent optical meter uncertainty".into());}
         observed[k]=Range::exact(radiance[k]).add(Range::interval(-sigma[k],sigma[k]));
     }
-    Ok(Capture{pin,calibration,fit,point:hit.position,n,eye,lamp,power,out,light,half,grazing:(1.-dot(eye,h).clamp(0.,1.)).powi(5),observed})
+    Ok(Capture{pin,calibration,fit,point:hit.position,sample,origin,n,eye,lamp,power,out,light,half,grazing:(1.-dot(eye,h).clamp(0.,1.)).powi(5),observed})
 }
 fn model(a:[Range;2],v:&Capture,f0:Point,b:&mut Budget,c:&AtomicBool)->Result<[Range;3]>{
     let x=Range::exact(v.half[0]).div(a[0]).square();let y=Range::exact(v.half[1]).div(a[1]).square();
@@ -213,40 +213,107 @@ pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)
         let loaded=NativeAsset::from_mesh_resources_observed(&native,json!({}),&render,&|_,_,_|Err("E_SCOPE: selected conductor coupon has unresolved texture".into()),c,&work);
         b.settle_admitted_work(render.fragment_work,work.get())?;
         let loaded=loaded?;b.reserve(loaded.resident_bytes()?)?;
-        let sampled=loaded.asset.instances.first().ok_or("E_BINDING: actual reopened native conductor")?;
-        let actual=&loaded.asset.materials[sampled.material];
         let mut observations=Vec::new();
         for raw in &captures{
-            b.with_live_scope(|b|{
-                let light=lighting(raw);let view=NativeView::from_value(&json!({"lighting":light}))?;
-                let policy=view.directional_shadow.ok_or("E_BINDING: actual original directional metering profile")?;
-                let available=usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?;
-                let max=b.max_work.saturating_sub(b.work);
-                b.charge(max,c)?;
-                let mut work=0;let actual_rgb=(||->Result<_>{
-                    let mut shadow=directional_shadow::Shadow::new(&loaded.asset,&view,policy,available,&mut work,max,c)?;
-                    shadow.rough_conductor(&loaded.asset,0,raw.point.map(|v|v as f32),raw.eye.map(|v|v as f32),
-                        raw.n.map(|v|v as f32),actual.rough_conductor.ok_or("E_BINDING: actual conductor material law")?,
-                        actual.roughness,actual.rough_axes,&mut work,max,c)
-                })();
-                b.settle_admitted_work(max,work)?;
-                let actual_rgb=actual_rgb?;
-                if actual_rgb.iter().zip(raw.observed).any(|(v,b)|!subset(Range::exact(f64::from(*v)),b)){
-                    return Err("E_UNACCEPTED: reopened native conductor does not reproduce independently registered original radiance".into());
-                }
-                Ok(observations.push(json!({"resource":raw.pin,"calibrationSha256":raw.calibration,"renderedLinearRgb":actual_rgb,
-                    "partition":if raw.fit{"fit"}else{"heldout"}})))
-            })?;
+            let light=lighting(raw);
+            let actual_rgb=replay_native(&loaded,&light,raw.point,raw.eye,raw.n,b,c)?;
+            if actual_rgb.iter().zip(raw.observed).any(|(v,b)|!subset(Range::exact(f64::from(*v)),b)){
+                return Err("E_UNACCEPTED: reopened native conductor does not reproduce independently registered original radiance".into());
+            }
+            observations.push(json!({"resource":raw.pin,"calibrationSha256":raw.calibration,"renderedLinearRgb":actual_rgb,
+                "partition":if raw.fit{"fit"}else{"heldout"},"meteredRanges":raw.observed.map(|v|[v.low,v.high]),
+                "sampleWorld":raw.sample,"actualHitWorld":raw.point,"cameraOriginWorld":raw.origin,"renderLighting":light}));
         }
         let preview=lighting(captures.iter().find(|v|!v.fit).ok_or("E_EVIDENCE: actual independent native preview light")?);
-        let proof=json!({"schema":"asterion.observed-native-directional-conductor/1","actualUvTangentWorld":t,
+        let mut proof=json!({"schema":"asterion.observed-native-directional-conductor/1","actualUvTangentWorld":t,
             "component":part["id"],"alpha":alpha,"normalFresnelLinearRgb":f0,"normalFresnelCalibrationSha256":f0_pin,"alphaEnclosures":enclosures,"fitBoxes":boxes,"observations":observations,
             "heldoutUsedForFitting":false,"nativeRenderedOriginalRadianceVerified":true,"renderLighting":preview,
             "conventionalReadback":"not-claimed-for-native-uv-conductor-law"});
+        proof["sealedReplayDigest"]=json!(replay_digest(&native,&proof,b,c)?);
         native["extras"]["asterionMeasuredDirectionalConductor"]=proof.clone();
         Ok(json!({"asset":native,"independentObservation":proof}))
     })?;
     b.reserve(crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(out)
+}
+
+fn replay_digest(asset:&Value,proof:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    b.with_live_scope(|b|{
+        let base=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(base.checked_mul(4).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: exact conductor certificate serialization")?)?;
+        b.charge(base.div_ceil(8)+64,c)?;
+        let component=&asset["components"][0];
+        crate::operative::digest("e03-measured-conductor-replay/v1",&json!({"schema":proof["schema"],"frame":asset["frame"],
+            "component":component["id"],"vertices":component["vertices"],"triangles":component["triangles"],"uv":component["uv"],
+            "worldTangent":proof["actualUvTangentWorld"],"alpha":proof["alpha"],"alphaEnclosures":proof["alphaEnclosures"],
+            "normalFresnel":proof["normalFresnelLinearRgb"],"normalCalibration":proof["normalFresnelCalibrationSha256"],
+            "measurements":proof["observations"],"preview":proof["renderLighting"]}))
+    })
+}
+
+fn replay_native(loaded:&NativeAsset,lighting:&Value,point:Point,eye:Point,n:Point,b:&mut Budget,c:&AtomicBool)->Result<[f32;3]>{
+    let sampled=loaded.asset.instances.first().ok_or("E_BINDING: actual reopened native conductor")?;
+    let actual=&loaded.asset.materials[sampled.material];
+    b.with_live_scope(|b|{
+        let view=NativeView::from_value(&json!({"lighting":lighting}))?;
+        let policy=view.directional_shadow.ok_or("E_BINDING: actual original directional metering profile")?;
+        let available=usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?;
+        let max=b.max_work.saturating_sub(b.work);
+        b.charge(max,c)?;
+        let mut work=0;let actual_rgb=(||->Result<_>{
+            let mut shadow=directional_shadow::Shadow::new(&loaded.asset,&view,policy,available,&mut work,max,c)?;
+            shadow.rough_conductor(&loaded.asset,0,point.map(|v|v as f32),eye.map(|v|v as f32),n.map(|v|v as f32),
+                actual.rough_conductor.ok_or("E_BINDING: actual conductor material law")?,actual.roughness,actual.rough_axes,&mut work,max,c)
+        })();
+        b.settle_admitted_work(max,work)?;actual_rgb
+    })
+}
+
+/// Fresh independent admission for the native-only signed save path. Rebuild
+/// the UV frame and camera rays from the exact loaded metric geometry. The
+/// calibrated original bands themselves are the persisted measured evidence,
+/// not producer samples accepted in lieu of those bands.
+pub(crate) fn verify_saved(asset:&Value,loaded:&NativeAsset,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let (points,n,t)=geometry(asset)?;
+        let proof=&asset["extras"]["asterionMeasuredDirectionalConductor"];
+        let actual_digest=replay_digest(asset,proof,b,c)?;
+        if loaded.describe().get("measuredNativeConductorPreview").is_none()||
+            proof["schema"]!="asterion.observed-native-directional-conductor/1"||
+            proof["actualUvTangentWorld"]!=json!(t)||proof["sealedReplayDigest"]!=actual_digest.as_str()||
+            proof["heldoutUsedForFitting"]!=false||proof["nativeRenderedOriginalRadianceVerified"]!=true||
+            proof["component"]!=asset["components"][0]["id"]{
+            return Err("E_EVIDENCE: exact observed conductor material, calibrated source seal, and actual original UV tangent".into());
+        }
+        let rows=list(&proof["observations"])?;
+        if !(4..=32).contains(&rows.len()){return Err("E_LIMIT: bounded measured conductor Save evidence".into());}
+        b.reserve((rows.len() as u64).checked_mul(768).ok_or("E_LIMIT: repeated native optical verification")?)?;
+        let tree=Bvh::build(1,1,|_|Ok(points),b,c)?;
+        let mut originals=BTreeSet::new();let mut calibrations=BTreeSet::new();let mut fit=0u64;let mut heldout=0u64;
+        for row in rows{
+            if !originals.insert(sha(&row["resource"]["sha256"])? )||!calibrations.insert(sha(&row["calibrationSha256"])?){
+                return Err("E_EVIDENCE: duplicate source or calibration in saved conductor observations".into());
+            }
+            match row["partition"].as_str(){Some("fit")=>fit+=1,Some("heldout")=>heldout+=1,
+                _=>return Err("E_EVIDENCE: exact calibrated conductor held-out source role".into())}
+            let origin=point(&row["cameraOriginWorld"])?;let sample=point(&row["sampleWorld"])?;
+            let dir=unit(sub(sample,origin))?;
+            let hit=tree.closest(Ray{origin,direction:dir},Interval::open(0.,f64::INFINITY),&[],b,c)?
+                .ok_or("E_BINDING: saved sampled conductor camera must still see the exact native UV face")?;
+            if row["actualHitWorld"]!=json!(hit.position)||hit.barycentric_bounds.iter().any(|v|v[0]<=0.005){
+                return Err("E_BINDING: reopened conductor original face/point incidence changed".into());
+            }
+            let rgb=replay_native(loaded,&row["renderLighting"],hit.position,dir.map(|v|-v),n,b,c)?;
+            let bands=serde_json::from_value::<[[f64;2];3]>(row["meteredRanges"].clone())?;
+            if rgb.iter().zip(bands).any(|(v,[a,z])|!subset(Range::exact(f64::from(*v)),Range::interval(a,z))){
+                return Err("E_UNACCEPTED: reopened editable native conductor fails independently metered optical evidence".into());
+            }
+        }
+        if fit<3||heldout==0{return Err("E_EVIDENCE: native conductor Save needs calibrated fit and separate held-out measurements".into());}
+        Ok(json!({"schema":"asterion.e03-native-saved-uv-conductor/1","state":"reopened-native-structure-and-original-radiance",
+            "mechanism":"isolated-resource-free-native-conductor-view-replay","sealedReplayDigest":actual_digest,
+            "actualUvTangentWorld":t,"fitOriginalsReopened":fit,"heldoutOriginalsReopened":heldout,
+            "heldoutUsedForFitting":false,"conventionalExportAvailable":false}))
+    })
 }
 
 #[cfg(test)]
@@ -287,6 +354,15 @@ mod fixtures{
         assert!((axes[0]-0.2).abs()<0.02&&(axes[1]-0.48).abs()<0.02);
         let reopened=NativeAsset::from_mesh(&fit["asset"],Value::Null,&RenderBudget::default(),&c)?;
         assert!(reopened.describe()["measuredNativeConductorPreview"].is_object());
+        let mut replay_budget=Budget::new(64<<20,200_000_000);
+        let restored=verify_saved(&fit["asset"],&reopened,&mut replay_budget,&c)?;
+        assert_eq!(restored["state"],"reopened-native-structure-and-original-radiance");
+        assert_eq!(restored["heldoutOriginalsReopened"],1);
+        let mut tampered=fit["asset"].clone();
+        tampered["extras"]["asterionMeasuredDirectionalConductor"]["observations"][3]["meteredRanges"][0]=json!([0.0,0.0]);
+        assert!(verify_saved(&tampered,&reopened,&mut replay_budget,&c).is_err());
+        let mut tangent=fit["asset"].clone();tangent["components"][0]["uv"][2]=json!([0.5,0.1]);
+        assert!(verify_saved(&tangent,&reopened,&mut replay_budget,&c).is_err());
         let mut b=Budget::new(64<<20,200_000_000);
         assert!(acquire(&asset,&json!([center,along,across,original(4,hold,true)?]),&mut b,&c).is_err());
         Ok(())

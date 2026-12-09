@@ -16,12 +16,15 @@ from asterion.owned.independent_package import IndependentPackageReader, Limits
 from asterion.store import Fault
 
 
-def test_future_measured_native_absorption_owner_save_reopens_without_glb_or_source_session():
-    location = os.environ.get("ASTERION_WP04_MEASURED_NATIVE_E03_SAVE_CASE")
+@pytest.mark.parametrize("conductor", [False, True], ids=["bulk-absorption", "uv-conductor"])
+def test_future_measured_native_optic_owner_save_reopens_without_glb_or_source_session(conductor):
+    variable = "ASTERION_WP04_MEASURED_NATIVE_E03_CONDUCTOR_SAVE_CASE" if conductor else "ASTERION_WP04_MEASURED_NATIVE_E03_SAVE_CASE"
+    location = os.environ.get(variable)
     if not location:
-        raise OwnedFault("unacquired_acceptance_case", "Enroll signed E03 and independent fit/held-out transmission originals.")
+        raise OwnedFault("unacquired_acceptance_case", "Enroll signed E03 and separate original fit/held-out optical calibrations.")
     case = json.loads(Path(location).read_text(encoding="utf-8"))
-    assert case["schema"] == "asterion.wp04.measured-native-e03-save-case/1"
+    schema = "asterion.wp04.measured-native-e03-conductor-save-case/1" if conductor else "asterion.wp04.measured-native-e03-save-case/1"
+    assert case["schema"] == schema
     assert {"product_execution", "independent_evaluation", "private_fixture_construction"} <= set(case["phaseGrants"])
     assert 0 < case["viewport"][0] * case["viewport"][1] <= 512 * 512
     library = NativeLibrary(case["nativeLibrary"])
@@ -37,7 +40,11 @@ def test_future_measured_native_absorption_owner_save_reopens_without_glb_or_sou
 
     def observe(session, object_id, revision):
         scene = session.request({"method": "sceneDescribe", "object": object_id})
-        assert scene["measuredNativeVolumePreview"]["directionalShadow"]["attenuateCameraBackground"] is True
+        preview = "measuredNativeConductorPreview" if conductor else "measuredNativeVolumePreview"
+        if conductor:
+            assert scene[preview]["directionalShadow"]["roughReflectionSamples"] > 0
+        else:
+            assert scene[preview]["directionalShadow"]["attenuateCameraBackground"] is True
         # This production API actually renders the selected owned object. The
         # same authorized capture-facing view is compared after the old cache,
         # original-source grants and writable package session have all gone.
@@ -47,13 +54,14 @@ def test_future_measured_native_absorption_owner_save_reopens_without_glb_or_sou
         # opaque frame from satisfying fresh-session parity by itself.
         witnesses = case["independentRgbaIntervals"]
         assert len(witnesses) >= 2
-        assert {w["role"] for w in witnesses} >= {"throughShell", "unobstructed"}
+        material_witness = "reflectingCoupon" if conductor else "throughShell"
+        assert {w["role"] for w in witnesses} >= {material_witness, "unobstructed"}
         with Image.open(BytesIO(image)) as opened_image:
             for witness in witnesses:
                 observed = opened_image.getpixel(tuple(witness["pixel"]))
                 assert len(observed) == len(witness["closedRanges"]) == 4
                 assert all(low <= sample <= high for sample, (low, high) in zip(observed, witness["closedRanges"]))
-        return scene["measuredNativeVolumePreview"], sha256(image).hexdigest()
+        return scene[preview], sha256(image).hexdigest()
 
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"], prefix="private-native-optical-save-") as stage:
         private = Path(stage) / "measured.asterion"
@@ -104,8 +112,17 @@ def test_future_measured_native_absorption_owner_save_reopens_without_glb_or_sou
             assert result_card["role"] == "executable.results"
             construction, = get(reopened, ids["construction"])
             assert construction["payload"]["asset"] == retained["payload"]["asset"]
-            assert construction["payload"]["measuredNativeAbsorption"] == retained["payload"]["measuredNativeAbsorption"]
-            assert construction["payload"]["nativeSaveVerification"]["state"] == "reopened-native-structure"
+            optical = "measuredNativeDirectionalConductor" if conductor else "measuredNativeAbsorption"
+            assert construction["payload"][optical] == retained["payload"][optical]
+            actual_reopen = construction["payload"]["nativeSaveVerification"]
+            if conductor:
+                assert actual_reopen["schema"] == "asterion.e03-native-saved-uv-conductor/1"
+                assert actual_reopen["state"] == "reopened-native-structure-and-original-radiance"
+                assert actual_reopen["heldoutOriginalsReopened"] >= 1 and actual_reopen["fitOriginalsReopened"] >= 3
+                assert actual_reopen["sealedReplayDigest"] == retained["payload"][optical]["sealedReplayDigest"]
+                assert actual_reopen["heldoutUsedForFitting"] is False
+            else:
+                assert actual_reopen["state"] == "reopened-native-structure"
             result, = get(reopened, ids["object"])
             assert result["type"] == "media:mesh" and result["payload"]["conventionalExportAvailable"] is False
             assert "exports" not in result["payload"] and "resource" not in result["payload"]
