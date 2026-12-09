@@ -69,7 +69,7 @@ LIMITS = frozenset({"maximumAddressSpaceBytes", "maximumRssBytes", "maximumCpuNa
 
 def process_policy(value):
     if (not isinstance(value, dict) or set(value) != LIMITS | {"requireCpuDispatch"}
-            or any(type(value[key]) is not int or value[key] <= 0 for key in LIMITS)
+            or any(type(value[key]) is not int or not 0 < value[key] <= (1 << 63) - 1 for key in LIMITS)
             or type(value["requireCpuDispatch"]) is not bool):
         fail("invalid_budget", "Independent process needs its exact pre-feedback resource and dispatch policy")
     return dict(value)
@@ -325,7 +325,9 @@ class ProcessTrialHost:
             with reserved(budget, maximum * 4 + 65536):
                 atomic_record(directory / "request.json", request, maximum)
             root = str(Path(__file__).resolve().parents[2])
-            bootstrap = ("import sys; sys.path.insert(0, sys.argv[1]); "
+            bootstrap = ("import sys, resource; m=int(sys.argv[4]); "
+                         "resource.setrlimit(resource.RLIMIT_AS, (m,m)); "
+                         "resource.setrlimit(resource.RLIMIT_CORE, (0,0)); sys.path.insert(0, sys.argv[1]); "
                          "from asterion.owned.process_trial import worker_main; "
                          "worker_main(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))")
             limits = {"work": policy["maximumWork"], "output_bytes": policy["maximumOutputBytes"]}
@@ -345,13 +347,20 @@ class ProcessTrialHost:
                                 fail("resource_exhausted", "Actual isolated process exceeded wall grant")
                             if isolated is None and (directory / "isolated.json").exists():
                                 isolated = read_record(directory / "isolated.json", maximum, budget)
+                                import resource
                                 status = process_status(process.pid)
+                                parent_limits = {"addressSpace": list(resource.prlimit(process.pid, resource.RLIMIT_AS)),
+                                    "cpuSeconds": list(resource.prlimit(process.pid, resource.RLIMIT_CPU))}
                                 if (isolated["pid"] != process.pid or isolated["experiment"] != digest(experiment)
                                         or status != isolated["filter"]["status"] or status["Seccomp"] != 2
                                         or status["NoNewPrivs"] != 1 or status["Threads"] != 1
-                                        or isolated["limits"]["addressSpace"] != [memory, memory]
-                                        or sorted(isolated["filter"]["socketProbeErrnos"].values()) != [errno.EPERM] * 3):
+                                        or parent_limits != isolated["limits"]
+                                        or parent_limits["addressSpace"] != [memory, memory]
+                                        or parent_limits["cpuSeconds"] != [(policy["maximumCpuNanoseconds"] + 999999999) // 1000000000] * 2
+                                        or isolated["filter"]["socketProbeErrnos"] != {"1": errno.EPERM, "2": errno.EPERM, "10": errno.EPERM}):
                                     fail("unavailable_process_isolation", "Parent could not independently observe required kernel confinement")
+                                isolated["parentObservedStatus"] = status
+                                isolated["parentObservedLimits"] = parent_limits
                                 atomic_record(directory / "admit", {"pid": process.pid}, maximum)
                             pid, wait_status, usage = os.wait4(process.pid, os.WNOHANG)
                             if pid:
@@ -389,7 +398,7 @@ class ProcessTrialHost:
             if observed_fingerprint(original, budget) != evidence["retainedDigest"] or evidence["experiment"] != digest(experiment):
                 fail("stale_receipt", "Actual isolated process evidence changed")
             dispatch = dispatch_observation(evidence["receipts"])
-            if dispatch["successfulAcceleratorCalls"] or (policy["requireCpuDispatch"] and not dispatch["successfulCpuCalls"]):
+            if policy["requireCpuDispatch"] and (dispatch["successfulAcceleratorCalls"] or not dispatch["successfulCpuCalls"]):
                 fail("unavailable_observation", "Actual isolated trial did not establish required CPU-only dispatch")
             observation = {"schema": "asterion.independent-process-observation/1", "experiment": digest(experiment),
                 "librarySha256": config["librarySha256"], "policy": policy,
@@ -398,8 +407,6 @@ class ProcessTrialHost:
                 "dispatch": dispatch, "resourceLimitsSatisfied": rss <= policy["maximumRssBytes"]
                     and cpu_ns <= policy["maximumCpuNanoseconds"] and elapsed <= policy["maximumWallNanoseconds"]}
             evidence["native"]["processObservation"] = observation
-            evidence["native"]["networkConfinementObserved"] = True
-            evidence["native"]["processPeakMemoryObserved"] = True
             evidence["retainedDigest"] = observed_fingerprint({key: value for key, value in evidence.items()
                 if key != "retainedDigest"}, budget)
             return evidence

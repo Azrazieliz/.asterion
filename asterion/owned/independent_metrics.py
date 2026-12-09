@@ -16,7 +16,7 @@ from .resolver_native import const, record
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
     "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "voice-recognition-edits",
-    "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments"})
+    "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments", "process-observation"})
 
 
 def fail(message, **details):
@@ -67,6 +67,10 @@ def validate(specification):
     else:
         positive(spec, "lossNormalization")
     measure = spec["measure"]
+    if measure == "process-observation":
+        if (spec["kind"] != "exact" or spec["maximumLoss"] != 0
+                or spec["actual"] != "/native_state/processObservation" or spec["truth"] != "/processObservation"):
+            fail("Process acceptance requires the actual parent observation and its separately frozen process allocation")
     if measure=="writing-commitments" and not all(isinstance(spec.get(key),str) and 0<len(spec[key])<=1024
             for key in ("semanticObserverNamespace","semanticObserverRevision","semanticObserverMechanism")):
         fail("Independent Writing commitments need the exact owner, revision and mechanism of a separate observer")

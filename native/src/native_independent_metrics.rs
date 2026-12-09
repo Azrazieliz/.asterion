@@ -321,6 +321,51 @@ fn numeric_components(side:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<
     }
     Ok(Some(json!(out)))
 }
+// Observe parent-collected kernel measurements, not producer declarations or
+// a copied resourceLimitsSatisfied Boolean. The independently held truth binds
+// the precise library, experiment and policy before any feedback.
+fn process_observation(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    if spec["kind"]!="exact"||spec["actual"]!="/native_state/processObservation"||spec["truth"]!="/processObservation"{
+        return Err("E_TYPE: exact parent process observation and frozen allocation required".into());
+    }
+    let sha=|v:&Value| v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c)));
+    if !sha(&truth["experiment"])||!sha(&truth["librarySha256"]){return Err("E_EVIDENCE: independently frozen process identity".into());}
+    let Some(policy)=truth["policy"].as_object()else{return Err("E_TYPE: independent process policy".into())};
+    let names=["maximumAddressSpaceBytes","maximumRssBytes","maximumCpuNanoseconds","maximumWallNanoseconds","maximumRecordBytes","maximumWork","maximumOutputBytes"];
+    if policy.len()!=names.len()+1||names.iter().any(|key|!policy.get(*key).and_then(Value::as_u64).is_some_and(|n|n>0&&n<=i64::MAX as u64))||truth["policy"]["requireCpuDispatch"].as_bool().is_none(){
+        return Err("E_TYPE: complete positive frozen process resource policy".into());
+    }
+    if actual["schema"]!="asterion.independent-process-observation/1"||actual["experiment"]!=truth["experiment"]||actual["librarySha256"]!=truth["librarySha256"]||actual["policy"]!=truth["policy"]{
+        return measured(1.,1,json!({"frozenProcessIdentityMismatch":true}));
+    }
+    let (Some(rss),Some(cpu),Some(wall),Some(cpu_calls),Some(accelerator_calls))=(actual["peakRssBytes"].as_u64(),actual["cpuNanoseconds"].as_u64(),actual["wallNanoseconds"].as_u64(),actual["dispatch"]["successfulCpuCalls"].as_u64(),actual["dispatch"]["successfulAcceleratorCalls"].as_u64())else{return Ok(None)};
+    let isolated=&actual["kernelConfinement"];
+    let status=&isolated["parentObservedStatus"];
+    let limits=&isolated["parentObservedLimits"];
+    let filter=&isolated["filter"];
+    let Some(rules)=filter["rules"].as_array()else{return Ok(None)};
+    if rules.len()>count(&spec["maximumElements"])?{return Err("E_RESOURCE_EXHAUSTED: independent confinement rule extent".into());}
+    let mut installed=BTreeSet::new();
+    for rule in rules{b.charge(1,0)?;let Some(name)=rule.as_str()else{return Ok(None)};if !installed.insert(name){return Err("E_EVIDENCE: duplicated confinement rule".into());}}
+    let required=["socket","socketpair","connect","bind","listen","accept","accept4","sendto","sendmsg","sendmmsg","recvfrom","recvmsg","recvmmsg","execve","execveat","setns","unshare","io_uring_setup","io_uring_enter","io_uring_register","pidfd_getfd","bpf","clone","clone3"];
+    let memory=truth["policy"]["maximumAddressSpaceBytes"].as_u64().unwrap();
+    let cpu_max=truth["policy"]["maximumCpuNanoseconds"].as_u64().unwrap();
+    let seconds=cpu_max.div_ceil(1_000_000_000);
+    let confinement=isolated["pid"].as_u64().is_some_and(|n|n>0)&&isolated["experiment"]==truth["experiment"]
+        &&status.is_object()&&status==&filter["status"]&&status["Seccomp"]==2&&status["NoNewPrivs"]==1&&status["Threads"]==1
+        &&status["Seccomp_filters"].as_u64().is_some_and(|n|n>0)
+        &&limits==&isolated["limits"]&&limits["addressSpace"]==json!([memory,memory])&&limits["cpuSeconds"]==json!([seconds,seconds])
+        &&filter["socketProbeErrnos"]==json!({"1":1,"2":1,"10":1})&&required.iter().all(|name|installed.contains(name));
+    let resources=rss>0&&rss<=truth["policy"]["maximumRssBytes"].as_u64().unwrap()&&cpu<=cpu_max&&wall>0&&wall<=truth["policy"]["maximumWallNanoseconds"].as_u64().unwrap();
+    let dispatch=!truth["policy"]["requireCpuDispatch"].as_bool().unwrap()||(cpu_calls>0&&accelerator_calls==0);
+    let success=actual["exitCode"].as_i64()==Some(0);
+    b.charge(4,0)?;
+    measured(if confinement&&resources&&dispatch&&success{0.}else{1.},4,json!({
+        "kernelConfinementVerified":confinement,"resourceBoundsVerified":resources,"requiredDispatchVerified":dispatch,"successfulExit":success,
+        "peakRssBytes":rss,"cpuNanoseconds":cpu,"wallNanoseconds":wall,"successfulCpuCalls":cpu_calls,"successfulAcceleratorCalls":accelerator_calls
+    }))
+}
+
 fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let Some(actual)=pointer(side,&spec["actual"])?else{return Ok(None)};
     let Some(truth)=pointer(truth,&spec["truth"])?else{return Ok(None)};
@@ -340,6 +385,7 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "selective-text-edits"=>writing::selected_text(actual,truth,spec,b),
         "writing-commitments"=>writing::commitments(actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
+        "process-observation"=>process_observation(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),
     }
 }
@@ -356,7 +402,7 @@ pub fn measure(spec:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
         "measurement":spec["measure"],"releaseAcceptance":false,"continuousOrUnobservedClaims":false});
     if spec["kind"]=="exact"{
         result["kind"]=json!("exact");let tolerance=number(&spec["maximumLoss"])?;if tolerance<0.{return Err("E_RANGE: independent exact tolerance".into());}
-        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"|"selective-text-edits"|"writing-commitments"))&&tolerance!=0.{
+        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"|"selective-text-edits"|"writing-commitments"|"process-observation"))&&tolerance!=0.{
             return Err("E_RANGE: required exact observations cannot admit a failed invariant".into());
         }
         if let Some(value)=candidate{result["verdict"]=json!(if value.loss<=tolerance{"true"}else{"false"});result["loss"]=json!(value.loss);
@@ -481,5 +527,35 @@ mod tests{
         assert!(observed(&spec,&request(json!(["a","b"]),json!(["a"]))).is_err());
         let cancel=AtomicBool::new(true);let mut b=Budget::new(operative::Limits::default(),&cancel);
         assert!(measure(&policy("canonical-set"),&request(json!(["SE0001"]),json!(["SE0001"])),&mut b).is_err());Ok(())
+    }
+}
+
+#[cfg(test)]
+mod process_metric_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn process_bounds_and_dispatch_cannot_be_substituted_by_a_success_flag()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:16<<20,..Default::default()},&cancel);
+        let policy=json!({"maximumAddressSpaceBytes":1073741824u64,"maximumRssBytes":1024,"maximumCpuNanoseconds":1000000000u64,"maximumWallNanoseconds":2000000000u64,"maximumRecordBytes":1024,"maximumWork":1000,"maximumOutputBytes":1024,"requireCpuDispatch":true});
+        let truth=json!({"experiment":"a".repeat(64),"librarySha256":"b".repeat(64),"policy":policy});
+        let status=json!({"Seccomp":2,"NoNewPrivs":1,"Threads":1,"Seccomp_filters":1});
+        let limits=json!({"addressSpace":[1073741824u64,1073741824u64],"cpuSeconds":[1,1]});
+        let mut actual=json!({"schema":"asterion.independent-process-observation/1","experiment":truth["experiment"],"librarySha256":truth["librarySha256"],"policy":truth["policy"],
+            "kernelConfinement":{"pid":42,"experiment":truth["experiment"],"parentObservedStatus":status,"parentObservedLimits":limits,"limits":limits,
+            "filter":{"status":status,"socketProbeErrnos":{"1":1,"2":1,"10":1},"rules":["socket","socketpair","connect","bind","listen","accept","accept4","sendto","sendmsg","sendmmsg","recvfrom","recvmsg","recvmmsg","execve","execveat","setns","unshare","io_uring_setup","io_uring_enter","io_uring_register","pidfd_getfd","bpf","clone","clone3"]}},
+            "exitCode":0,"peakRssBytes":1024,"cpuNanoseconds":1000,"wallNanoseconds":2000,"dispatch":{"successfulCpuCalls":1,"successfulAcceleratorCalls":0},"resourceLimitsSatisfied":true});
+        let spec=json!({"kind":"exact","actual":"/native_state/processObservation","truth":"/processObservation","maximumElements":64});
+        assert_eq!(process_observation(&actual,&truth,&spec,&mut b)?.unwrap().loss,0.);
+        actual["peakRssBytes"]=json!(1025);
+        assert_eq!(process_observation(&actual,&truth,&spec,&mut b)?.unwrap().loss,1.);
+        actual["peakRssBytes"]=json!(1024);
+        actual["dispatch"]["successfulAcceleratorCalls"]=json!(1);
+        assert_eq!(process_observation(&actual,&truth,&spec,&mut b)?.unwrap().loss,1.);
+        actual["dispatch"]["successfulAcceleratorCalls"]=json!(0);
+        actual["kernelConfinement"]["parentObservedStatus"]["Seccomp"]=json!(0);
+        assert_eq!(process_observation(&actual,&truth,&spec,&mut b)?.unwrap().loss,1.);
+        Ok(())
     }
 }

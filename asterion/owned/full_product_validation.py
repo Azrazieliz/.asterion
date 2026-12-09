@@ -186,8 +186,11 @@ class FullProductValidation:
                     fail("invalid_validation", "Process observations must select exact frozen experiment sides")
                 process_trials = {side: process_policy(policy) for side, policy in process_trials.items()}
                 required = set(frozen["observables"])
-                offline = "offline_cpu" in required or bool(set(frozen.get("workedObservations", {}).get("D21", {})) & {"network_confinement", "cpu_only"})
-                if offline or "memory_cpu_wall" in required:
+                d21 = frozen.get("workedObservations", {}).get("D21", {})
+                offline_observables = ({"offline_cpu"} & required) | {name for key, name in d21.items() if key in {"network_confinement", "cpu_only"}}
+                process_observables = offline_observables | ({"memory_cpu_wall"} & required)
+                offline = bool(offline_observables)
+                if process_observables:
                     if "candidate" not in process_trials or offline and not process_trials["candidate"]["requireCpuDispatch"]:
                         fail("incomplete_validation", "Offline/CPU and process resource gates require actual frozen independent process trials")
                 if process_trials and self.process_host is None:
@@ -277,10 +280,14 @@ class FullProductValidation:
                                 save_evaluation_record(self.journal, state, budget)
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
+                                if observable in process_observables and row["observations"][observable].get("measurement") != "process-observation":
+                                    fail("invalid_verifier", "Retained offline/resource acceptance must be a concrete independent process measurement")
                                 continue
                             instrument = self.instruments[binding["identity"]]
                             observation = instrument.measure(task, outputs.get("baseline"), outputs["candidate"], budget)
                             require_observation_binding(observation, frozen, binding)
+                            if observable in process_observables and observation.get("measurement") != "process-observation":
+                                fail("invalid_verifier", "Offline/resource acceptance must measure the actual protected process, not candidate flags")
                             row["observations"][observable] = observation
                             retained.claim(state)
                             save_evaluation_record(self.journal, state, budget)
