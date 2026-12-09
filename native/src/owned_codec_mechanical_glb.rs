@@ -3,6 +3,7 @@
 //! Unsupported surface paths and ill-conditioned rotations fail closed.
 use super::{byte_extent,number,Budget,Result,Value};
 use serde_json::json;
+use crate::owned_mechanics::interval::{Range,sqrt_range};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 #[derive(Debug)]
@@ -28,17 +29,82 @@ fn quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],wid
     [a,std::array::from_fn(|i|a[i]+width*outgoing[i]/3.),
         std::array::from_fn(|i|z[i]-width*incoming[i]/3.),z]
 }
-fn normalization_floor(controls:&[[f64;4];4])->Option<f64>{
-    // Any axis with a constant strict sign across the convex hull proves
-    // this sufficient uniform lower bound on the quaternion norm. Failure
-    // to find such an axis is not proof of a pole: it is left unsupported.
-    if controls.iter().flatten().any(|v|!v.is_finite()){return None;}
+fn bounded_quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],width:Range)->[[Range;4];4]{
+    let exact=Range::exact;
+    let scale=width.div(exact(3.));
+    [a.map(exact),std::array::from_fn(|i|exact(a[i]).add(scale.mul(exact(outgoing[i])))),
+        std::array::from_fn(|i|exact(z[i]).sub(scale.mul(exact(incoming[i])))),z.map(exact)]
+}
+
+fn bounded_linear_quaternion_controls(a:[f64;4],z:[f64;4])->[[Range;4];4]{
+    let a=a.map(Range::exact);let z=z.map(Range::exact);
+    let third:[Range;4]=std::array::from_fn(|i|z[i].sub(a[i]).div(Range::exact(3.)));
+    [a,std::array::from_fn(|i|a[i].add(third[i])),std::array::from_fn(|i|z[i].sub(third[i])),z]
+}
+
+fn normalization_floor(controls:&[[Range;4];4],b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    b.charge(64,c)?;
+    if controls.iter().flatten().any(|v|!v.defined){return Ok(None);}
     let mut lower=0f64;
-    for axis in 0..4{for sign in [1.,-1.]{
-        let projected=controls.iter().map(|q|q[axis]*sign).fold(f64::INFINITY,f64::min);
-        lower=lower.max(projected);
-    }}
-    (lower.is_finite()&&lower>1e-4).then_some(lower)
+    for axis in 0..4{
+        lower=lower.max(controls.iter().map(|q|q[axis].low).fold(f64::INFINITY,f64::min));
+        lower=lower.max(controls.iter().map(|q|-q[axis].high).fold(f64::INFINITY,f64::min));
+    }
+    if lower>=0.125{return Ok(Some(lower));}
+    // Axis-orthogonal planes are just an inexpensive sufficient case.
+    // Seek an oblique supporting plane with a tiny fixed-dimensional
+    // closest-point iteration. The proposal has no evidentiary weight:
+    // only the outward dot products against *all* original controls do.
+    let magnitude=controls.iter().flatten().map(|r|r.low.abs().max(r.high.abs())).fold(0.,f64::max);
+    if !magnitude.is_finite()||magnitude==0.{return Ok(None);}
+    let points=controls.map(|p|p.map(|r|0.5*(r.low/magnitude)+0.5*(r.high/magnitude)));
+    let mut direction=[0.;4];
+    for point in points{for axis in 0..4{direction[axis]+=point[axis]*0.25;}}
+    let exact=Range::exact;
+    let scalar=|x:[f64;4],z:[f64;4]|x.into_iter().zip(z).map(|(u,v)|u*v).sum::<f64>();
+    for _ in 0..12{
+        b.charge(256,c)?;
+        let scale=direction.iter().map(|v|v.abs()).fold(0.,f64::max);
+        if scale==0.||!scale.is_finite(){break;}
+        let d=direction.map(|v|v/scale);
+        let support=controls.iter().map(|point|point.iter().zip(d).fold(exact(0.),
+            |sum,(x,v)|sum.add(x.mul(exact(v)))));
+        let mut margin=f64::INFINITY;
+        for projected in support{
+            if !projected.defined{margin=f64::NEG_INFINITY;break;}
+            margin=margin.min(projected.low);
+        }
+        if margin>0.{
+            let squared=d.into_iter().fold(exact(0.),|sum,x|sum.add(exact(x).square()));
+            let norm=sqrt_range(squared,b,c)?;
+            let proved=exact(margin).div(norm);
+            if proved.defined{lower=lower.max(proved.low);}
+            if lower>=0.125{return Ok(Some(lower));}
+        }
+        let closest=points.into_iter().min_by(|a,z|scalar(d,*a).total_cmp(&scalar(d,*z))).unwrap();
+        let update:[f64;4]=std::array::from_fn(|i|closest[i]-direction[i]);
+        let length=scalar(update,update);
+        if length==0.{break;}
+        let fraction=(-scalar(direction,update)/length).clamp(0.,1.);
+        if fraction==0.{break;}
+        for i in 0..4{direction[i]+=fraction*update[i];}
+    }
+    Ok((lower>1e-4).then_some(lower))
+}
+
+fn outward_quaternion_curve_difference(a:&[[Range;4];4],z:&[[Range;4];4])->Option<f64>{
+    let mut upper=0f64;
+    for (a,z) in a.iter().zip(z){
+        let mut sum=Range::exact(0.);
+        for (a,z) in a.iter().zip(z){
+            let delta=a.sub(*z);
+            if !delta.defined{return None;}
+            sum=sum.add(Range::exact(delta.low.abs().max(delta.high.abs())));
+        }
+        if !sum.defined{return None;}
+        upper=upper.max(sum.high);
+    }
+    Some(upper)
 }
 
 fn surface_indices(bindings:&[Value],id:&str,vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
@@ -322,8 +388,13 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
                 let dt=f64::from(times[i+1])-f64::from(times[i]);
                 let controls=quaternion_controls(values[i].map(f64::from),values[i+1].map(f64::from),
                     outgoing[i].map(f64::from),incoming[i+1].map(f64::from),dt);
-                if rotation&&normalization_floor(&controls).is_none(){
-                    return Err(unsupported("rotation cannot be bounded away from a normalization pole"));
+                if rotation{
+                    let bounded=bounded_quaternion_controls(values[i].map(f64::from),values[i+1].map(f64::from),
+                        outgoing[i].map(f64::from),incoming[i+1].map(f64::from),
+                        Range::exact(f64::from(times[i+1])).sub(Range::exact(f64::from(times[i]))));
+                    if normalization_floor(&bounded,b,c)?.is_none(){
+                        return Err(unsupported("rotation cannot be bounded away from a normalization pole"));
+                    }
                 }
                 if property=="scale"&&controls.iter().any(|row|row[..3].iter().any(|v|*v<=0.)){
                     return Err(unsupported("strictly positive cubic scale could not be bounded"));
@@ -586,9 +657,20 @@ mod tests{
 
         let rot_bytes=super::super::glb(&rotation,&mut b,&c).unwrap().0;
         assert!(verify_binary(&rotation,&rot_bytes,&mut b,&c).is_ok());
+        // Every coordinate axis fails to separate this raw path from
+        // zero. The oblique direction (z+w) nevertheless remains positive.
+        let states=&mut rotation["timeline"]["coordinatePath"]["states"];
+        states[0]["coordinates"]=json!([-0.6,0.8]);
+        states[1]["coordinates"]=json!([0.8,-0.6]);
+        let (oblique,observation)=super::super::glb(&rotation,&mut b,&c).unwrap();
+        let bounded=&observation["independentRawQuaternionBounds"];
+        assert_eq!(bounded["coveredIntervals"],1);
+        assert!(bounded["minimumNormalizationNorm"].as_f64().unwrap()>0.12);
+        assert!(verify_binary(&rotation,&oblique,&mut b,&c).is_ok());
+        assert!(verify_binary(&rotation,&rot_bytes,&mut b,&c).is_err());
         // Exactly opposite endpoint quaternions can describe the same
         // physical orientation, but this source polynomial hits zero.
-        rotation["timeline"]["coordinatePath"]["states"][1]["coordinates"]=json!([0.,-1.]);
+        rotation["timeline"]["coordinatePath"]["states"][1]["coordinates"]=json!([0.6,-0.8]);
         assert!(lower(&rotation,&mut b,&c).is_err());
 
         assert!(verify_binary(&mesh,&encoded,&mut b,&c).is_ok());
@@ -1307,6 +1389,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
         if animations.next().is_some(){return Err("E_EXPORT: ambiguous mechanical GLB timeline".into());}
         let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();let mut normal_bounds=Vec::new();let mut axis_observations=Vec::new();let mut log_observations=Vec::new();
+        let mut quaternion_intervals=0usize;let mut quaternion_floor=f64::INFINITY;let mut quaternion_error=0f64;
         for channel in animation.channels(){
             b.charge(32,c)?;
             let target=channel.target();let node=target.node();
@@ -1431,38 +1514,49 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             if rotation{
                 for i in 0..states.len()-1{
                     b.charge(96,c)?;
-                    let (native_dt,dt,_)=segment_scale(keys,&times,i)?;
+                    let (native_dt,_,_)=segment_scale(keys,&times,i)?;
                     let(mut a,mut z,mut before,mut after)=([0.;4],[0.;4],[0.;4],[0.;4]);
                     for axis in 0..4{
                         a[axis]=expected(i,axis,"coordinates")?;
                         z[axis]=expected(i+1,axis,"coordinates")?;
-                        before[axis]=if cubic{expected(i,axis,outgoing_field(i))?}else{(z[axis]-a[axis])/native_dt};
-                        after[axis]=if cubic{expected(i+1,axis,"velocity")?}else{before[axis]};
+                        if cubic{
+                            before[axis]=expected(i,axis,outgoing_field(i))?;
+                            after[axis]=expected(i+1,axis,"velocity")?;
+                        }
                     }
-                    let source_controls=quaternion_controls(a,z,before,after,native_dt);
-                    let actual_controls=quaternion_controls(values[i*3+1].map(f64::from),values[(i+1)*3+1].map(f64::from),
-                        values[i*3+2].map(f64::from),values[(i+1)*3].map(f64::from),dt);
-                    let lower=normalization_floor(&source_controls).zip(normalization_floor(&actual_controls))
+                    let source_controls=if cubic{bounded_quaternion_controls(a,z,before,after,Range::exact(native_dt))}
+                        else{bounded_linear_quaternion_controls(a,z)};
+                    let actual_controls=bounded_quaternion_controls(values[i*3+1].map(f64::from),values[(i+1)*3+1].map(f64::from),
+                        values[i*3+2].map(f64::from),values[(i+1)*3].map(f64::from),
+                        Range::exact(f64::from(times[i+1])).sub(Range::exact(f64::from(times[i]))));
+                    let lower=normalization_floor(&source_controls,b,c)?.zip(normalization_floor(&actual_controls,b,c)?)
                         .map(|(a,z)|a.min(z)).ok_or_else(||unsupported("decoded and source quaternion norms are not uniformly bounded away from zero"))?;
-                    let maximum=source_controls.iter().zip(actual_controls).map(|(a,z)|
-                        a.iter().zip(z).map(|(a,z)|(*a-z).abs()).sum::<f64>()).fold(0.,f64::max);
+                    let maximum=outward_quaternion_curve_difference(&source_controls,&actual_controls)
+                        .ok_or("E_EXPORT: unresolved outward quaternion trajectory difference")?;
                     // ||normalize(a)-normalize(b)|| <= 2||a-b||/min(||a||,||b||).
-                    // Bernstein convexity bounds every raw coordinate polynomial;
-                    // a component cannot disappear while matching only endpoints.
-                    if !maximum.is_finite()||2.*maximum/lower>4e-5{
+                    // All four independently decoded Bernstein controls
+                    // contribute to the entire interval, including impacts.
+                    let normalized=Range::exact(2.).mul(Range::exact(maximum)).div(Range::exact(lower));
+                    if !normalized.defined||normalized.high>4e-5{
                         return Err("E_EXPORT: decoded quaternion trajectory differs between retained keys".into());
                     }
+                    quaternion_intervals=quaternion_intervals.checked_add(1).ok_or("E_LIMIT: decoded quaternion intervals")?;
+                    quaternion_floor=quaternion_floor.min(lower);quaternion_error=quaternion_error.max(normalized.high);
                 }
             }
         }
         if used.len()!=bindings.len(){return Err("E_EXPORT: decoded animation dropped retained mechanical coordinates".into());}
         let complete_bound_coverage=!normal_bounds.is_empty()&&normal_bounds.iter()
             .all(|proof|proof["bothGeometryProofsCoveredAllVertexSegments"]==true);
+        b.reserve(512)?;
         Ok(json!({"scope":"decoded morph normals versus independently derived continuous oriented geometry from both retained source and actual decoded positions at corresponding segment phase",
             "method":"outward Bernstein cross/dot bounds; coverage is not a tolerance or lighting verdict",
             "bothGeometryProofsCoveredAllWorldMorphVertexSegments":complete_bound_coverage,
             "componentBounds":normal_bounds,"independentLiftedAxisRotationBounds":axis_observations,
             "independentLocalRotationChartBounds":log_observations,
+            "independentRawQuaternionBounds":(quaternion_intervals>0).then(||json!({
+                "coveredIntervals":quaternion_intervals,"minimumNormalizationNorm":quaternion_floor,
+                "maximumNormalizedDifference":quaternion_error,"method":"outward Bernstein supporting planes over both curves"})),
             "activeSceneAndPrimitiveMaterialsObserved":true,"materialRecordObservation":material_observation,
             "betweenKeyMaterialOrLightingEquivalence":false}))
     })();

@@ -4865,3 +4865,13 @@ is reconstructed, and only an entire even multiplicity can be removed.
 This never turns a flat odd crossing into a simple contact impulse.
 The authored falsifier contrasts a fourth-order graze and a cubic
 inward transition prior to the same later impact; it was not executed.
+
+Native animated GLB now admits and independently reopens obliquely
+separated raw quaternion curves whose individual components change
+sign. Directed interval controls and support-plane tests certify the
+norm away from zero over each entire decoded/source interval; the
+normalized difference bound is also outward-rounded. This preserves
+native rotations the old axis-only condition incorrectly rejected,
+without admitting poles or rewriting source interpolation. The
+authored actual-GLB fixture checks a sign-crossing oblique path,
+mismatched reopened bytes and oppositely oriented pole controls.
