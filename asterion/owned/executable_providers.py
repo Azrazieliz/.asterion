@@ -1139,7 +1139,7 @@ class ExecutableNativeConstructor:
                                 "title":"Observed spatial motion","description":"Use an observed Motion range once without wrapping or filling gaps.",
                                 "actions":{"produce":{"operation":finite_operation,"mode":"creative"}},
                                 "actionLabels":{"produce":"Render observed Motion"},
-                                "inputSlots":[],"cooperationSlots":[retained_3d_slot(),clip_slot(),clip_slot(additional=True)],
+                                "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),clip_slot(),clip_slot(additional=True)],
                                 "parameterControls":[
                                     {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
                                         "maximum":86400000,"default":0},
@@ -1232,7 +1232,7 @@ class ExecutableNativeConstructor:
                                     "actions":{"produce":{"operation":finite_staged,"mode":"creative","taskOperation":finite_staged,
                                         "continuationProtocol":"asterion.continuation/1"}},
                                     "actionLabels":{"produce":"Render recoverable observed Motion"},
-                                    "inputSlots":[],"cooperationSlots":[retained_3d_slot(),clip_slot(),clip_slot(additional=True)],
+                                    "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),clip_slot(),clip_slot(additional=True)],
                                     "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":2,
                                         "maximum":long_render["maximumFrames"],"default":extent[0]},
                                         {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,

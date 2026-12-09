@@ -27,7 +27,7 @@ def defaults():
 def build(namespace,plan,operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
     frames,height,width=plan["extent"]
-    f={**uuid_functions(),**source_functions()}
+    f={**uuid_functions(),**source_functions(allow_native_optical=True)}
     g=lambda value,path,default=None:G(value,path,C(default))
     row,time=V("item"),V("time")
     motion=V("driver")
