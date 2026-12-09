@@ -468,12 +468,13 @@ fn flat_material(value:&Value)->Result<Value>{
     }
     if let Some(extensions)=source.get("extensions"){
         let extensions=extensions.as_object().ok_or("E_TYPE: actual independent material extension catalog")?;
-        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength")||!value.is_object()){
+        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior")||!value.is_object()){
             return Err("E_CAPABILITY: independent material has an unsupported conventional extension".into());
         }
         result["extensions"]=json!(extensions);
     }
     if value["unlit"]==true{result["extensions"]["KHR_materials_unlit"]=json!({});}
+    if let Some(ior)=value.get("ior"){result["extensions"]["KHR_materials_ior"]=json!({"ior":crate::scene_asset::ordinary_ior(ior)?});}
     if let Some(texture)=value.get("texture_rgba").or_else(||value.get("baseTexture")).or_else(||value.get("nativeTexture")){
         if !texture.get("shape").is_some_and(Value::is_array)||!texture.get("values").is_some_and(Value::is_array)
             ||["sampler","texCoord","uvSet","offset","scale","rotation"].into_iter().any(|key|texture.get(key).is_some()){
@@ -639,6 +640,9 @@ fn scene_material(material:&Value)->Result<Value>{
         }
     }else if let Some(texture)=material.get("texture_rgba"){
         result["pbrMetallicRoughness"]["baseColorTexture"]=texture.clone();
+    }
+    if let Some(ior)=material.get("ior"){
+        result["extensions"]["KHR_materials_ior"]=json!({"ior":crate::scene_asset::ordinary_ior(ior)?});
     }
     Ok(result)
 }
@@ -1700,6 +1704,42 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 #[cfg(test)]
 mod wp04_glb_source_tests {
     use super::*;
+    #[test]
+    fn exact_dielectric_index_reopens_as_a_consumed_standard_material_lobe(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"materials":[{"id":"polished","base_color":[0.,0.,0.,1.],"metallic":0.,"roughness":0.5,"ior":2.}],
+            "components":[{"id":"body","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}]});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let encoded=encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+        let mut imported=decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        let extension="KHR_materials_ior";
+        assert!(imported["document"]["extensionsUsed"].as_array().unwrap().iter().any(|v|v==extension));
+        assert_eq!(imported["document"]["materials"][0]["extensions"][extension]["ior"],2.);
+        assert!(crate::owned_surface::verify_export_materials(&source,&imported,&mut b,&c).is_ok());
+        imported["document"]["materials"][0]["extensions"][extension]["ior"]=json!(1.5);
+        assert!(crate::owned_surface::verify_export_materials(&source,&imported,&mut b,&c).is_err());
+        let bytes=encoded["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let native=crate::scene_asset::NativeAsset::from_mesh(&source,json!({}),&render_budget,&c).unwrap();
+        let reopened=crate::scene_asset::NativeAsset::load(&bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let view=crate::scene_asset::NativeView::from_value(&json!({"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"hemisphere":[0.,0.,0.],"directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+                "exposure":1.,"toneMap":"linear"}})).unwrap();
+        let frame=native.render(32,32,&view,&render_budget,&c).unwrap();
+        let portable=reopened.render(32,32,&view,&render_budget,&c).unwrap();
+        assert_eq!(frame.rgba(),portable.rgba());
+        let mut previous=source;
+        previous["materials"][0]["ior"]=json!(1.5);
+        let old=crate::scene_asset::NativeAsset::from_mesh(&previous,json!({}),&render_budget,&c).unwrap()
+            .render(32,32,&view,&render_budget,&c).unwrap();
+        assert!(frame.rgba().chunks_exact(4).zip(old.rgba().chunks_exact(4)).any(|(new,old)|new[3]==255&&new[0]>old[0]));
+        previous["materials"][0]["ior"]=json!(0.5);
+        assert!(encode(&codec,&json!({"actual":previous}),&mut b,&c).is_err());
+    }
+
     #[test]
     fn ordinary_rig_and_corrective_morph_reopen_with_timed_material_camera_and_environment(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);

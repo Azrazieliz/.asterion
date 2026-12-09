@@ -176,7 +176,7 @@ impl<'a> Textures<'a>{
         if original.get("extensions").is_some_and(|v|!v.is_object())||original.get("pbrMetallicRoughness").is_some_and(|v|!v.is_object()){return Err("E_TYPE: original material property object".into());}
         if let Some(index)=optional_unsigned(&value["source"],"material")?{if root["sourceGltf"]["document"]["materials"].get(usize::try_from(index)?)!=Some(original){return Err("E_INTEGRITY: retained material differs from its owned original document".into());}}
         for extension in original["extensions"].as_object().into_iter().flat_map(|v|v.keys()){
-            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
+            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
             if !original["extensions"][extension].is_object(){return Err("E_TYPE: original material extension object".into());}}
         let pbr=&original["pbrMetallicRoughness"];let mut normalized=json!({
             "baseColor":value.get("base_color").or_else(||pbr.get("baseColorFactor")).cloned().unwrap_or(json!([1,1,1,1])),
@@ -185,6 +185,9 @@ impl<'a> Textures<'a>{
             "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
+        if let Some(ior)=value.get("ior").or_else(||original.pointer("/extensions/KHR_materials_ior/ior")){
+            normalized["ior"]=ior.clone();
+        }
         for key in ["nativeRayTransmission","nativeDiffuseReflectance","nativeMirrorReflectance","nativeRoughConductorReflectance","nativeVolumeAbsorption"]{
             if let Some(law)=value.get(key){normalized[key]=law.clone();}
         }
@@ -303,7 +306,13 @@ impl<'a> Textures<'a>{
             }
             Ok(absorption)
         }).transpose()?;
-        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
+        let explicit_ior=value.get("ior");
+        if explicit_ior.is_some()&&(diffuse_reflectance.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||volume_absorption.is_some()){
+            return Err("E_CONFLICT: explicit ordinary dielectric Fresnel cannot own a separate native scattering law".into());
+        }
+        let ior=explicit_ior.map(super::ordinary_ior).transpose()?.unwrap_or(1.5);
+        let dielectric_f0=super::dielectric_fresnel(ior)?;
+        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
             ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption})
     }

@@ -263,6 +263,9 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
                 if scale>1.{wanted["extensions"]["KHR_materials_emissive_strength"]=json!({"emissiveStrength":scale});}
             }
         }
+        if let Some(ior)=original.get("ior"){
+            wanted["extensions"]["KHR_materials_ior"]=json!({"ior":crate::scene_asset::ordinary_ior(ior)?});
+        }
         let mut diffuse_hash=None;
         for slot in MAPS{
             let pbr=matches!(slot,"baseColorTexture"|"metallicRoughnessTexture");

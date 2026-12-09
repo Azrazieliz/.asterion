@@ -143,7 +143,7 @@ struct Texture{image:usize,texcoord:u32,wrap_s:gltf::texture::WrappingMode,wrap_
 #[derive(Clone,Copy)]
 struct RoughAxes{world:V3,alpha:[f32;2]}
 #[derive(Clone)]
-struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
+struct Material{base:[f32;4],metallic:f32,roughness:f32,dielectric_f0:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
     occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>}
 #[derive(Clone)]
@@ -282,15 +282,31 @@ fn texture_extension(texture:Texture,value:Option<&Value>)->Result<Texture>{
     let texcoord=value.get("texCoord").map(|v|->Result<u32>{Ok(u32::try_from(v.as_u64().ok_or("E_TYPE: glTF texture coordinate index")?)?)}).transpose()?;
     transformed_texture(texture,offset,scale,rotation,texcoord)
 }
+/// Khronos: https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_ior
+/// Zero denotes the
+/// specified fixed-Fresnel legacy interoperability mode, never a medium
+/// with an estimated refractive index. No transmission model is implied.
+pub(crate) fn ordinary_ior(value:&Value)->Result<f32>{
+    let ior=value.as_f64().filter(|x|x.is_finite()&&(*x==0.||*x>=1.)&&*x<=f64::from(f32::MAX))
+        .ok_or("E_RANGE: conventional dielectric IOR is either static legacy zero or finite >= 1")?;
+    Ok(ior as f32)
+}
+fn dielectric_fresnel(ior:f32)->Result<f32>{
+    if ior==0.{return Ok(1.);}
+    if !ior.is_finite()||ior<1.{return Err("E_RANGE: actual conventional dielectric index".into());}
+    let ior=f64::from(ior);
+    Ok(((ior-1.)/(ior+1.)).powi(2) as f32)
+}
 fn material(m:gltf::Material)->Result<Material>{
-    supported_extensions(m.extensions(),&["KHR_materials_unlit","KHR_materials_emissive_strength"])?;
+    supported_extensions(m.extensions(),&["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_materials_ior"])?;
+    let dielectric_f0=dielectric_fresnel(m.ior().unwrap_or(1.5))?;
     let p=m.pbr_metallic_roughness();let strength=m.emissive_strength().unwrap_or(1.);let mut emissive=m.emissive_factor();
     if !strength.is_finite()||strength<0.{return Err("E_RANGE: GLB emissive strength".into());}
     for channel in &mut emissive{*channel*=strength;if !channel.is_finite()||*channel<0.{return Err("E_RANGE: GLB emissive radiance".into());}}
     let base=p.base_color_factor();let metallic=p.metallic_factor();let roughness=p.roughness_factor();
     if base.iter().chain([&metallic,&roughness]).any(|n|!n.is_finite()||!(0.0..=1.0).contains(n)){return Err("E_RANGE: GLB material factors".into());}
     let mask=if m.alpha_mode()==gltf::material::AlphaMode::Mask{let cutoff=m.alpha_cutoff().unwrap_or(0.5);if !cutoff.is_finite()||cutoff<0.{return Err("E_RANGE: GLB alpha cutoff".into());}Some(cutoff)}else{None};
-    Ok(Material{base,metallic,roughness,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,
+    Ok(Material{base,metallic,roughness,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,
         base_texture:p.base_color_texture().map(texture_info).transpose()?,metal_texture:p.metallic_roughness_texture().map(texture_info).transpose()?,
         normal_texture:m.normal_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let scale=t.scale();
             if !scale.is_finite(){return Err("E_RANGE: GLB normal scale".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,scale))}).transpose()?,
@@ -428,7 +444,7 @@ impl Asset{
             unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
         }else{validate_buffers(doc,blob)?;}
         let punctual=doc.extensions_used().any(|name|name=="KHR_lights_punctual");
-        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_lights_punctual"){
+        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_lights_punctual"){
             unsupported.push(json!({"kind":"extension","name":extension}));}}
         if !native_dynamic&&doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
         let clip_count=pointer.as_ref().map_or_else(||doc.animations().len(),|v|v.clips.len());
@@ -510,7 +526,7 @@ impl Asset{
         if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings),rig:None});}
         let (images,image_bytes,image_work)=load_images(doc,blob,budget,c,observed)?;
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
-        materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
+        materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
@@ -801,7 +817,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         metallic=metallic.clamp(0.,1.);roughness=roughness.clamp(0.04,1.);
         let world=std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].world[c]*weights[i]).sum());
         let view=norm(sub(eye,world));let ndv=dot(normal,view).max(0.0001);
-        let f0=std::array::from_fn::<_,3,_>(|c|0.04*(1.-metallic)+rgb[c]*metallic);
+        let f0=std::array::from_fn::<_,3,_>(|c|material.dielectric_f0*(1.-metallic)+rgb[c]*metallic);
         let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
         let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion);
         if environment{
