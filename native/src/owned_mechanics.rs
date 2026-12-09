@@ -122,7 +122,8 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     if program["schema"]!="asterion.mechanics/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: actual owned mechanical integration program".into());}
     let baseline=budget.live_bytes;
     let result=(||->Result<Value>{match program["operation"].as_str(){
-        Some("constrained-step")=>affine_impact::solve(program,inputs,budget,cancel),
+        Some("constrained-step")=>match integration::step_timed_window(program,inputs,budget,cancel)?{
+            Some(result)=>Ok(result),None=>affine_impact::solve(program,inputs,budget,cancel)},
         Some("constrained-step-stage")=>if optional(inputs,"discoverContactImpact").is_some(){
             // The two free-flight cells are one bounded atomic stage; never
             // publish a partial discovered event or reuse another frontier.

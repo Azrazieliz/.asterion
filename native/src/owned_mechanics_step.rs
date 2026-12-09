@@ -254,6 +254,11 @@ fn force_yield(digest:&str,guess:&[f64],guess_velocity:&[f64],trace:&[(usize,f64
 #[derive(Clone,Copy)]struct StageLimits{force_iterations:usize,projection_sweeps:Option<usize>}
 enum ForceWork{Complete(Projection,Vec<f64>,Vec<f64>,f64,f64),Yielded(Value)}
 pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,true,None,None)}
+pub(super) fn step_timed_window(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let result=b.with_live_scope(|b|timed_projection::split(program,inputs,b,c))?;
+    if let Some(value)=result.as_ref(){b.reserve(super::held(value,b,c)?)?;}
+    Ok(result)
+}
 pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false,None,None)}
 pub(super) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let force=super::optional(&program["forceSolve"],"maximumForceIterationsPerStage").map(size).transpose()?;
@@ -562,6 +567,46 @@ mod timed_projection_tests{
             "inactive-outside-signed-finite-contact-clock");
         assert_eq!(output["forceVerification"]["finiteContactProjection"]["state"],"proved");
     }
+    #[test]
+    fn actual_native_generation_inserts_a_nondyadic_outer_phase_as_exact_native_cells(){
+        let (mut program,mut inputs)=fixture();
+        let point=|numerator,denominator|json!({"numerator":numerator,"denominator":denominator});
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("constrained-step");
+        program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]=json!({"maximumSegments":2});
+        program["collision"]["contactLawWindows"][0]["endClock"]=point(1,1);
+        program["collision"]["contactLawWindows"][1]["startClock"]=point(1,1);
+        program["collision"]["contactLawWindows"][1]["endClock"]=point(3,1);
+        inputs["time"]=json!(0.);inputs["dt"]=json!(3.);
+        inputs["clock"]=json!({"start":point(0,1),"end":point(3,1),"units":"s"});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let output=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        let cells=output["segmentFrames"].as_array().unwrap();
+        assert_eq!(cells.len(),2);
+        assert!(cells.iter().all(|cell|cell["converged"]==true&&cell["continuousVerification"]["state"]=="proved"));
+        assert_eq!(cells[0]["integration"]["sourceClock"]["end"],point(1,1));
+        assert_eq!(cells[1]["integration"]["sourceClock"]["start"],point(1,1));
+        assert_eq!(cells[1]["continuousVerification"]["path"]["startCoordinates"],cells[0]["state"]["coordinates"]);
+        assert_eq!(cells[0]["residuals"][0]["projectionActive"],true);
+        assert_eq!(cells[1]["residuals"][0]["projectionActive"],false);
+        assert_eq!(output["integration"]["finiteContactSubdivision"]["exactKeys"],json!([point(0,1),point(1,1),point(3,1)]));
+        program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]["maximumSegments"]=json!(1);
+        assert!(super::super::execute(&program,&inputs,&mut b,&c).unwrap_err().to_string().contains("exceeds its segment grant"));
+    }
+    #[test]
+    fn automatic_generation_does_not_round_a_nonrepresentable_absolute_handoff_key(){
+        let (mut program,mut inputs)=fixture();
+        let point=|numerator,denominator|json!({"numerator":numerator,"denominator":denominator});
+        program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]=json!({"maximumSegments":2});
+        program["collision"]["contactLawWindows"][0]["endClock"]=point(1,3);
+        program["collision"]["contactLawWindows"][1]["startClock"]=point(1,3);
+        inputs["time"]=json!(0.);inputs["dt"]=json!(1.);
+        inputs["clock"]["start"]=point(0,1);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        assert!(step_timed_window(&program,&inputs,&mut b,&c).unwrap_err().to_string().contains("exact distinct native binary64 keys"));
+    }
+
     #[test]
     fn no_single_projection_can_straddle_the_signed_support_boundary(){
         let (program,mut inputs)=fixture();
