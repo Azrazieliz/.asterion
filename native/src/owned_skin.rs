@@ -9,6 +9,22 @@ use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::AtomicBool};
 #[path = "owned_skin_math.rs"] mod math;
+#[path = "owned_skin_hinge.rs"] mod hinge;
+
+pub(crate) fn bind_radial_hinges(asset:&Value,requirements:&Value,surface:&Value,surface_policy:&Value,
+    skin_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let proof=crate::owned_surface::verify_radial_interfaces(asset,surface,surface_policy,b,c)?;
+        let mut result=hinge::bind(asset,requirements,&proof,skin_policy,b,c)?;
+        b.reserve(256)?;
+        result["radialInterfaceVerification"]=proof;
+        Ok(result)
+    }).and_then(|result|{
+        let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes)?;Ok(result)
+    })
+}
+
 #[path = "owned_skin_cap_measurements.rs"] mod cap_measurements;
 #[path = "owned_skin_cap_path.rs"] mod cap_path;
 #[path = "owned_skin_cap_arc.rs"] mod cap_arc;

@@ -5161,3 +5161,16 @@ fitted axis for actual clearance and repeats derivation from decoded
 portable geometry. The author-supplied direction chooses orientation
 only. This does not claim independent original-camera acquisition
 or automatically rewrite joint rest states.
+
+E03 can now bind an enrolled rigid leaf hinge to the measured
+native rim line. The selected rigid pin is the only supported
+moving skin domain. The measured world line is pulled back into the
+existing parent frame, authored roll is preserved by shortest-arc
+alignment, and only the selected inverse-bind entry is updated.
+Held-out poses are expressed in the new joint coordinates and their
+original physical world-space skin transforms are independently
+compared across the full palette. The reopened GLB rigidity check
+uses the actual decoded ancestor matrices and independently derived
+rim axis, not copied metadata. This does not infer a fully hidden
+hinge, authorize changes to descendant frames, or qualify motion
+through a continuous contact envelope.

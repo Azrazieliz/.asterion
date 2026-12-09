@@ -62,6 +62,10 @@ def surface_schema(base,policy,limits):
     radial["properties"]["axisFromSeamRings"]=object_schema({
         "rings":array(loop,3,3),"maximumRingResidualMetres":positive_scalar,
         "minimumCentreSeparationMetres":positive_scalar,"maximumAxisNormalSine":{**positive_scalar,"exclusiveMaximum":1}})
+    radial["properties"]["bindHinge"]=object_schema({"joint":label,"localAxis":{"enum":["x","y","z"]},
+        "maximumPivotShiftMetres":positive_scalar})
+    radial["properties"]["bindHinge"]["properties"].update(
+        maximumReopenedPivotDistanceMetres=positive_scalar,maximumReopenedAxisSine={**positive_scalar,"exclusiveMaximum":1})
     result["properties"]["surfaceConstruction"]["properties"]["radialInterfaces"]=array(radial,p["maximumPairChecks"])
     result["required"]=sorted([*result["required"],"surfaceConstruction"])
     return result

@@ -247,7 +247,7 @@ pub(super) fn observe(interfaces:&Value,components:&[Value],maximum:usize,
         for label in labels{b.reserve(u64::try_from(label.as_str().unwrap_or("").len())?)?;}
         reports.push(json!({"outerComponent":row["outerComponent"],"innerComponent":row["innerComponent"],"triangleCounts":counts,
             "outerRadiusLowerMetres":outer,"innerRadiusUpperMetres":inner,"radialClearanceLowerMetres":gap.low,
-            "requiredMinimumMetres":minimum,"axisOriginMetres":origin,"axisDirection":direction,"axisObservation":axis_observation,"scope":"static radial separation of every triangle about the same enrolled axis"}));
+            "requiredMinimumMetres":minimum,"axisOriginMetres":origin,"axisDirection":direction,"axisObservation":axis_observation,"bindHinge":row["bindHinge"],"scope":"static radial separation of every triangle about the same enrolled axis"}));
     }
     Ok(json!({"schema":"asterion.native-static-radial-interface-observation/1",
         "interfaces":reports,"triangleObservations":used,"continuousArticulationVerified":false}))
@@ -274,6 +274,70 @@ pub(super) fn native(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budge
         }
         Ok(())
     },b,c)
+}
+
+pub(super) fn reopened_hinges(radial:&Value,decoded:&Value,original_joints:&[Value],portable_tolerance:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if radial.is_null(){return Ok(Value::Null);}
+    let reports=array(&radial["interfaces"])?;
+    if reports.iter().all(|row|row["bindHinge"].is_null()){return Ok(Value::Null);}
+    let skins=array(&decoded["skins"])?;
+    if skins.len()!=1||original_joints.is_empty(){return Err("E_EXPORT: actual decoded hinge skin".into());}
+    let actual_ids=array(&skins[0]["joints"])?;
+    let nodes=array(&decoded["nodes"])?;
+    if actual_ids.len()!=original_joints.len(){return Err("E_EXPORT: exact decoded hinge hierarchy extent".into());}
+    type Matrix=[[Range;4];4];
+    b.reserve(bytes(original_joints.len(),1024)?)?;
+    let mut world=Vec::<Matrix>::new();
+    for (i,(ordinal,joint)) in actual_ids.iter().zip(original_joints).enumerate(){
+        b.charge(768,c)?;
+        let node=nodes.get(count(ordinal)?).ok_or("E_EXPORT: actual reopened hinge joint node")?;
+        if node["name"]!=joint["id"]||node["matrixLayout"]!="column-major"{
+            return Err("E_EXPORT: exact decoded hinge joint identity and transform convention".into());
+        }
+        let matrix=array(&node["matrix"])?;
+        if matrix.len()!=4{return Err("E_EXPORT: complete decoded hinge matrix".into());}
+        let column:Vec<[Range;4]>=matrix.iter().map(|row|vector::<4>(row).map(|p|p.map(Range::exact))).collect::<Result<_>>()?;
+        let local:Matrix=std::array::from_fn(|r|std::array::from_fn(|col|column[col][r]));
+        let combined=if joint["parent"].is_null(){local}else{
+            let parent=count(&joint["parent"])?;
+            if parent>=i{return Err("E_EXPORT: topologically ordered decoded hinge ancestor".into());}
+            let ancestor=world[parent];
+            std::array::from_fn(|r|std::array::from_fn(|col|(0..4)
+                .fold(Range::exact(0.),|value,k|value.add(ancestor[r][k].mul(local[k][col])))))
+        };
+        world.push(combined);
+    }
+    let mut accepted=Vec::new();
+    for row in reports{
+        let scope=&row["bindHinge"];if scope.is_null(){continue;}
+        b.charge(256,c)?;b.reserve(2048)?;
+        let joint=scope["joint"].as_str().ok_or("E_BINDING: signed decoded hinge identity")?;
+        let index=original_joints.iter().position(|v|v["id"]==joint).ok_or("E_EXPORT: signed hinge omitted by decoded hierarchy")?;
+        let axis_index=match scope["localAxis"].as_str(){Some("x")=>0,Some("y")=>1,Some("z")=>2,
+            _=>return Err("E_BINDING: actual decoded hinge local axis".into())};
+        let axis=vector::<3>(&row["axisDirection"])?.map(Range::exact);
+        let source_origin=vector::<3>(&row["axisOriginMetres"])?.map(Range::exact);
+        let matrix=world[index];
+        let axis_square=sum_dot(axis,axis);
+        let offset=std::array::from_fn(|i|matrix[i][3].sub(source_origin[i]));
+        let delta=project(offset,axis,axis_square);
+        let local=std::array::from_fn(|i|matrix[i][axis_index]);
+        let direction=project(local,axis,axis_square);
+        let off=interval::sqrt_range(delta.into_iter().fold(Range::exact(0.),|sum,v|sum.add(v.square())),b,c)?;
+        let sin2=direction.into_iter().fold(Range::exact(0.),|sum,v|sum.add(v.square())).div(sum_dot(local,local));
+        let tilt=interval::sqrt_range(sin2,b,c)?;
+        let projection=sum_dot(local,axis);
+        let pivot_tolerance=scope.get("maximumReopenedPivotDistanceMetres").map(positive).transpose()?.unwrap_or(portable_tolerance);
+        let angle_tolerance=scope.get("maximumReopenedAxisSine").map(positive).transpose()?.unwrap_or(portable_tolerance);
+        if angle_tolerance>=1.||!projection.defined||projection.low<=0.||!off.defined||!tilt.defined||
+            off.high>pivot_tolerance||tilt.high>angle_tolerance{
+            return Err("E_EXPORT: reopened joint frame does not bind to its independently reopened measured rim axis".into());
+        }
+        accepted.push(json!({"joint":joint,"measuredPivotAxisDistanceUpperMetres":off.high,
+            "measuredAxisAngleSineUpper":tilt.high,"sameOrientation":true,"decodedWorldHierarchyUsed":true}));
+    }
+    Ok(json!({"schema":"asterion.reopened-radial-hinges/1","hinges":accepted,"dynamicEnvelopeQualified":false}))
 }
 
 #[cfg(test)]
