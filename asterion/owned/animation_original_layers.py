@@ -677,12 +677,13 @@ def original_plane_terms(layouts, define, call):
         Q("gt",py,A("sub",At(rect,C(1)),C(1.))),
         Q("lt",py,Z("add",At(rect,C(1)),At(rect,C(3)))))
     dx,dy=At(V("corner"),C(0)),At(V("corner"),C(1))
+    wx=T(Q("eq",dx,C(0)),A("sub",C(1.),V("fx")),V("fx"))
+    wy=T(Q("eq",dy,C(0)),A("sub",C(1.),V("fy")),V("fy"))
     rows=Filter(Map(C([[0,0],[1,0],[0,1],[1,1]]),
-        R(x=Z("add",V("x"),dx),y=Z("add",V("y"),dy),weight=A("mul",
-            T(Q("eq",dx,C(0)),A("sub",C(1.),V("fx")),V("fx")),
-            T(Q("eq",dy,C(0)),A("sub",C(1.),V("fy")),V("fy")))),"corner"),
-        Q("gt",G(V("item"),"/weight"),C(0.)))
-    samples=Map(V("rows"),L([("rgba",call("observed-original-plane-texel",V("plane"),V("source"),V("originalCells"),G(V("item"),"/x"),G(V("item"),"/y"))),
+        R(x=Z("add",V("x"),dx),y=Z("add",V("y"),dy),weight=A("mul",wx,wy),
+            contributes=Both(Q("gt",wx,C(0.)),Q("gt",wy,C(0.)))),"corner"),G(V("item"),"/contributes"))
+    samples=Map(V("rows"),L([
+        ("rgba",call("observed-original-plane-texel",V("plane"),V("source"),V("originalCells"),G(V("item"),"/x"),G(V("item"),"/y"))),
         ("coverage",A("mul",G(V("item"),"/weight"),A("div",A("add",At(V("rgba"),C(3)),C(1.)),C(2.))))],
         R(values=V("rgba"),weight=V("coverage"))))
     from .artwork_motion_native import _integer, _sum
@@ -694,12 +695,14 @@ def original_plane_terms(layouts, define, call):
     filtered=L([("x",_integer(A("floor",px))),("y",_integer(A("floor",py))),
         ("fx",A("sub",px,V("x"))),("fy",A("sub",py,V("y"))),("rows",rows),("samples",samples),
         ("alpha",measure(G(V("item"),"/weight")))],
-        Concat(rgb,List(A("sub",A("mul",C(2.),V("alpha")),C(1.)))))
-    define("read-observed-original-plane",["source","originalCells","region","layer","position"],L([
-        ("matches",Filter(G(V("source"),"/observedOriginalRenderPlanes",C([])),Both(
-            Q("eq",G(V("item"),"/region"),V("region")),Q("eq",G(V("item"),"/layer"),V("layer")))))],
-        T(Q("eq",Len(V("matches")),C(1)),L([("plane",At(V("matches"),C(0)))],
-            R(values=T(support,filtered,C([-1.,-1.,-1.,-1.])),sourceSha256=G(V("plane"),"/sourceSha256",C(None)),
-                derivedSha256=G(V("plane"),"/derivedSha256",C(None)),
-                inverseCalibration=G(V("plane"),"/inverseCalibration",C(None)))),C(None))))
+        R(values=Concat(rgb,List(A("sub",A("mul",C(2.),V("alpha")),C(1.)))),
+            definitelyOpaque=all_of(V("samples"),Q("ge",At(G(V("item"),"/values"),C(3)),C(1.))),
+            hasInk=Q("gt",Len(Filter(V("samples"),Q("gt",At(G(V("item"),"/values"),C(3)),C(-1.)))),C(0))))
+    empty=R(values=C([-1.,-1.,-1.,-1.]),definitelyOpaque=C(False),hasInk=C(False))
+    matching=Filter(G(V("source"),"/observedOriginalRenderPlanes",C([])),Both(
+        Q("eq",G(V("item"),"/region"),V("region")),Q("eq",G(V("item"),"/layer"),V("layer"))))
+    sampled=Merge(T(support,filtered,empty),R(sourceSha256=G(V("plane"),"/sourceSha256",C(None)),
+        derivedSha256=G(V("plane"),"/derivedSha256",C(None)),inverseCalibration=G(V("plane"),"/inverseCalibration",C(None))))
+    define("read-observed-original-plane",["source","originalCells","region","layer","position"],L([("matches",matching)],
+        T(Q("eq",Len(V("matches")),C(1)),L([("plane",At(V("matches"),C(0)))],sampled),C(None))))
     return True

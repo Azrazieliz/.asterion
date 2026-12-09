@@ -103,6 +103,16 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         request["source"]["locality"]["editable"][0]=False
         got=inspect()
         assert got["protectedConflict"] and got["values"]==old[0]
+        request["cells"]=[rect(1,"ink",1.75,2.75,-.25),original[1]]
+        # Codec binary32 normalization may differ from reauthoring
+        # exact f64 from an observed byte. Retain the original value.
+        import struct
+        decoded_alpha=struct.unpack("<f",struct.pack("<f",struct.unpack("<f",struct.pack("<f",128./127.5))[0]-1.))[0]
+        old[0][1]=decoded_alpha
+        request["source"]["pixels"]["values"]=values(old)
+        got=inspect()
+        assert not got["protectedConflict"] and got["values"]==old[0]
+        request["cells"]=moved
         request["source"]["locality"]["editable"][0]=True
         request["artwork"]["sourceLayerObservation"]["mediaSha256"]="e"*64
         got=inspect()

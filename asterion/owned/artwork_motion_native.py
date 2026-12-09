@@ -938,11 +938,47 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
                     ("paint", call("pigment", V("sample"), G(V("hit"), "/cell/pigment")))],
                     R(region=V("region"), sourceCoordinate=V("position"), values=V("paint"),
                         **({"originalPlaneSha256":G(V("plane"),"/sourceSha256",C(None)),
-                            "calibratedDerivedPlaneSha256":G(V("plane"),"/derivedSha256",C(None))}
+                            "calibratedDerivedPlaneSha256":G(V("plane"),"/derivedSha256",C(None)),
+                            "definitelyOpaque":Both(G(V("plane"),"/definitelyOpaque",C(False)),
+                                Q("ge",G(V("hit"),"/cell/opacity"),C(1.))),
+                            "hasInk":Both(G(V("plane"),"/hasInk",C(False)),
+                                Q("gt",G(V("hit"),"/cell/opacity"),C(0.)))}
                             if retained_planes else {}),
                         coverage=A("mul", G(V("hit"), "/cell/opacity"),
                             A("div", A("add", At(V("paint"), C(3)), C(1.0)), C(2.0))) if channels==4
                             else G(V("hit"), "/cell/opacity"))), C(None))))
+    if retained_planes:
+        # Positive contributors are ordered far-to-near. A genuinely
+        # opaque measured texel replaces the earlier visible history;
+        # exact zero coverage contributes nothing even if a facet moved.
+        def visible_signature(ray):
+            unknown=R(complete=C(False),visible=C([]))
+            fill=R(region=G(V("item"),"/cell/region"),layer=G(V("item"),"/cell/layer"),
+                sourceCoordinate=G(V("measured"),"/sourceCoordinate"),
+                opacity=G(V("item"),"/cell/opacity"),pigment=G(V("item"),"/cell/pigment"),
+                geometry=R(points=G(V("item"),"/cell/points"),original=G(V("item"),"/cell/original"),
+                    flow=G(V("item"),"/cell/flow")))
+            translucent=R(complete=G(V("acc"),"/complete"),visible=Concat(G(V("acc"),"/visible"),List(V("signature"))))
+            opaque=R(complete=C(True),visible=List(V("signature")))
+            step=L([("measured",call("observed-ray-layer",V("item"),V("point"),V("originalCells"),V("source")))],
+                T(Both(Q("ne",V("measured"),C(None)),Either(
+                    Q("ne",G(V("measured"),"/originalPlaneSha256",C(None)),C(None)),
+                    Q("ne",G(V("measured"),"/calibratedDerivedPlaneSha256",C(None)),C(None)))),
+                    T(G(V("measured"),"/hasInk"),L([("signature",fill)],
+                        T(G(V("measured"),"/definitelyOpaque"),opaque,translucent)),V("acc")),unknown))
+            return Fold(ray,R(complete=C(True),visible=C([])),step)
+        value=lambda side:G(V(side),"/visible")
+        lhs=At(value("old"),V("item"));rhs=At(value("now"),V("item"))
+        matching=Both(Q("eq",G(lhs,"/region"),G(rhs,"/region")),Q("eq",G(lhs,"/layer"),G(rhs,"/layer")),
+            same_position(G(lhs,"/sourceCoordinate"),G(rhs,"/sourceCoordinate")),
+            exact_numeric_equal(G(lhs,"/opacity"),G(rhs,"/opacity")),
+            Q("eq",G(lhs,"/pigment"),G(rhs,"/pigment")),
+            T(Q("eq",G(lhs,"/geometry"),G(rhs,"/geometry")),C(True),
+                {"op":"geometry.same-planar-material","first":G(lhs,"/geometry"),"second":G(rhs,"/geometry"),"point":V("point")}))
+        define("complete-observed-ray-unchanged",["currentRay","originalRay","originalCells","source","point"],L([
+            ("old",visible_signature(V("originalRay"))),("now",visible_signature(V("currentRay")))],
+            T(Both(G(V("old"),"/complete"),G(V("now"),"/complete"),Q("eq",Len(value("old")),Len(value("now")))),
+                _all(Range(C(0),Len(value("old"))),matching),C(False))))
     # Straight source colors and physical coverage are accumulated bottom to
     # top. A known opaque layer resolves all hidden lower contributions;
     # unknown transmitting material cannot be silently promoted to known.
@@ -1431,6 +1467,8 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         ("hit", nearest(V("currentRay"))), ("originalHit", nearest(V("originalRay"))),
         ("original", original), ("generated", T(all_planes,C([-1.]*channels),generated) if retained_planes else generated),
         ("sameRay",call("ray-unchanged", V("currentRay"), V("originalRay"), V("point"))),
+        *([("sameRay",T(V("sameRay"),C(True),T(all_planes,call("complete-observed-ray-unchanged",
+            V("currentRay"),V("originalRay"),V("originalCells"),V("source"),V("point")),C(False))))] if retained_planes else []),
         ("observedStack",T(Both(Either(Q("gt",Len(V("currentRay")),C(1)),all_planes),Q("eq",V("sameRay"),C(False))),
             call("compose-observed-ray",V("currentRay"),V("originalRay"),V("originalCells"),V("source"),V("point"),V("original")),C(None))),
         ("sample", T(V("sameRay"),

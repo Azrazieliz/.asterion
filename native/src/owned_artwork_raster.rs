@@ -290,18 +290,21 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
     Ok(planes)
 }
 impl OriginalPlane<'_>{
-    fn sample(&self,p:Point,source:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<Pixel>{
+    fn sample(&self,p:Point,source:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool,bool)>{
         b.charge(96,c)?;
         if p.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite independently observed planar material tap".into());}
         let [x,y,w,h]=self.rect;
-        if p[0]<=x as f64-1.||p[1]<=y as f64-1.||p[0]>=(x+w)as f64||p[1]>=(y+h)as f64{return Ok([-1.;4]);}
+        if p[0]<=x as f64-1.||p[1]<=y as f64-1.||p[0]>=(x+w)as f64||p[1]>=(y+h)as f64{return Ok(([-1.;4],false,false));}
         let low=p.map(f64::floor);
         let fraction=[p[0]-low[0],p[1]-low[1]];
-        let mut sampled=[0.;4];
+        let mut sampled=[0.;4];let mut opaque=true;let mut has_ink=false;
         for dy in 0..2{for dx in 0..2{
-            let weight=(if dx==0{1.-fraction[0]}else{fraction[0]})*(if dy==0{1.-fraction[1]}else{fraction[1]});
+            let wx=if dx==0{1.-fraction[0]}else{fraction[0]};
+            let wy=if dy==0{1.-fraction[1]}else{fraction[1]};
+            if wx<=0.||wy<=0.{continue;}
+            let weight=wx*wy;
             let sx=low[0]+dx as f64;let sy=low[1]+dy as f64;
-            if weight<=0.||sx<x as f64||sy<y as f64||sx>=(x+w)as f64||sy>=(y+h)as f64{continue;}
+            if sx<x as f64||sy<y as f64||sx>=(x+w)as f64||sy>=(y+h)as f64{opaque=false;continue;}
             let px=if let Some(hex)=self.hex{
                 let offset=((sy as usize-y)*w+sx as usize-x)*8;
                 let mut rgba=[0.;4];
@@ -315,14 +318,15 @@ impl OriginalPlane<'_>{
                 // Independent source-layer replay proved there is no
                 // competing owner at a lattice centre. Outside actual
                 // edited chart support, never borrow a neighbour's RGB.
-                let Some((owner,_))=original.visible_under([sx,sy],None,b,c)? else {continue;};
-                if owner.region!=chart.region||owner.layer!=chart.layer{continue;}
+                let Some((owner,_))=original.visible_under([sx,sy],None,b,c)? else {opaque=false;continue;};
+                if owner.region!=chart.region||owner.layer!=chart.layer{opaque=false;continue;}
                 source.pixel(0,sx as usize,sy as usize)?
             };
+            opaque&=px[3]==1.;has_ink|=px[3]>-1.;
             let rgba=premultiplied(px,4);
             for k in 0..4{sampled[k]+=weight*rgba[k];}
         }}
-        Ok(straight_material(sampled))
+        Ok((straight_material(sampled),opaque,has_ink))
     }
 }
 fn complete_planes(planes:&OriginalPlanes<'_>,field:&Field<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
@@ -832,6 +836,42 @@ fn unchanged_ray<'r,'a>(original:&'r Field<'a>,posing:&'r Field<'a>,point:Point,
         }
     }
 }
+/// Reopen the true visible contributions of a complete material ray.
+/// Equal raw layers can preserve exact original codec values even when
+/// some moving facets are blocked behind actual fully opaque source
+/// texels. Conversely a flattened opaque alpha cannot hide a moving base
+/// under a source texel whose own independent alpha is translucent.
+fn observed_ray_unchanged<'r,'a>(source:&Media<'_>,planes:&OriginalPlanes<'_>,
+    original:&'r Field<'a>,posing:&'r Field<'a>,point:Point,
+    mut old:Option<(&'r Cell<'a>,[f64;3])>,mut now:Option<(&'r Cell<'a>,[f64;3])>,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let contributing=|field:&'r Field<'a>,mut hit:Option<(&'r Cell<'a>,[f64;3])>,b:&mut Budget|
+        ->Result<Option<(&'r Cell<'a>,Point,bool)>>{
+        while let Some((cell,weight))=hit{
+            b.charge(42,c)?;
+            let address=inverse_coordinate(cell,weight,point);
+            let plane=planes.get(&(cell.region,cell.layer)).ok_or("E_BINDING: incomplete admitted original ray")?;
+            let (_,opaque,has_ink)=plane.sample(address,source,original,cell,b,c)?;
+            if cell.opacity>0.&&has_ink{return Ok(Some((cell,address,opaque&&cell.opacity==1.)));}
+            hit=field.visible_under(point,Some(cell.layer),b,c)?;
+        }
+        Ok(None)
+    };
+    loop{
+        let a=contributing(original,old,b)?;let z=contributing(posing,now,b)?;
+        match (a,z){
+            (None,None)=>return Ok(true),
+            (Some((a,ap,aa)),Some((z,zp,za)))=>{
+                if a.region!=z.region||a.layer!=z.layer||a.opacity!=z.opacity||aa!=za||a.pigment!=z.pigment
+                    ||ap!=zp||!exact_same_material_at(a,z,point,b,c)?{return Ok(false);}
+                if aa{return Ok(true);}
+                old=original.visible_under(point,Some(a.layer),b,c)?;
+                now=posing.visible_under(point,Some(z.layer),b,c)?;
+            },
+            _=>return Ok(false),
+        }
+    }
+}
 fn signed_alpha(p:Pixel,channels:usize)->f64{
     if channels==4{((p[3]+1.)/2.).clamp(0.,1.)}else{1.}
 }
@@ -853,7 +893,7 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
         if cell.opacity==0.{continue;}
         let pp=inverse_coordinate(cell,bary,point);
         let observed=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
-            Some(plane.sample(pp,source,original,cell,b,c)?)
+            Some(plane.sample(pp,source,original,cell,b,c)?.0)
         }else{shaped_source(original,source,pp,cell,b,c)?.0};
         let known=observed.is_some();
         let (mut sample,continued)=match observed{
@@ -916,7 +956,12 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
     let p=[x as f64,y as f64];
     let old=source.pixel(0,x,y)?;
     let old_region=original.visible_under(p,None,b,c)?;
-    let Some((cell,bary))=posing.visible_under(p,None,b,c)?else{
+    let current=posing.visible_under(p,None,b,c)?;
+    if unchanged_ray(original,posing,p,old_region,current,b,c)?
+        ||complete&&observed_ray_unchanged(source,planes,original,posing,p,old_region,current,b,c)?{
+        return Ok((old,"",None,0));
+    }
+    let Some((cell,bary))=current else{
         return if complete&&old_region.is_some(){Ok(([-1.;4],"",None,0))}else if old_region.is_some(){
             let (fill,local)=unresolved_canvas(source,completion,original,frame,[x,y],model,b,c)?;
             Ok((fill,"newly-uncovered-original-foreground",None,local))
@@ -929,13 +974,10 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
     }else{false};
     if planes.is_empty()&&same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
         &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None,0));}
-    if same&&unchanged_ray(original,posing,p,old_region,Some((cell,bary)),b,c)?{
-        return Ok((old,"",None,0));
-    }
     let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
         &&(signed_alpha(old,source.channels)==1.||original.visible_under(p,Some(cell.layer),b,c)?.is_none());
     let (paint,mut reason)=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
-        (Some(plane.sample(pp,source,original,cell,b,c)?),"")
+        (Some(plane.sample(pp,source,original,cell,b,c)?.0),"")
     }else if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
     let mut reveal=None;let mut local=0_u8;
     let mut painted=if let Some(value)=paint{value}else{
@@ -1303,7 +1345,7 @@ mod future_indexed_artwork_raster_fixtures{
             "locality":{"editable":[true,true,true,true]}},
             "completion":{"shape":[1,4,1,1,4],"values":null,"authority":"complete-original-material-no-completion"},
             "originalCells":original,"frames":[posed],"origin":0,"emitMedia":true});
-        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"width":4,"height":1,"maximumFrames":1,
+        let mut program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"width":4,"height":1,"maximumFrames":1,
             "maximumCells":16,"minimumArea":0.01,
             "originalRenderPlanes":[{"artworkSha256":source,"authoritySha256":authority,"planes":[
                 {"region":"actual under","layer":1,"rect":[0,0,1,1],"rgbaHex":"0000ffff","sourceSha256":under},
@@ -1318,6 +1360,32 @@ mod future_indexed_artwork_raster_fixtures{
         assert_eq!(actual["inspection"]["inferredPixels"],0);
         assert_eq!(actual["inspection"]["independentlyObservedOriginalRenderPlanes"][0]["sourceSha256"],under);
         input["source"]["locality"]["editable"][0]=json!(false);
+        let mut b=Budget::new(1<<24,1<<25);
+        assert!(render(&program,&input,&mut b,&c).is_err());
+
+        // Reopening the exact same opaque top layer must retain the
+        // original decoded binary32 sample even when the lower visible
+        // geometry changes elsewhere. Compare no floating tolerance.
+        let mut changed=input["originalCells"].as_array().unwrap().clone();
+        for row in changed.iter_mut().take(2){
+            for point in row["points"].as_array_mut().unwrap(){
+                point[0]=json!(point[0].as_f64().unwrap()+2.);
+            }
+        }
+        input["frames"][0]=Value::Array(changed);
+        let decoded_green=f64::from(128_f32/127.5-1.);
+        input["source"]["pixels"]["values"][4]=json!(decoded_green);
+        let mut b=Budget::new(1<<24,1<<25);
+        let covered=render(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(covered["media"]["values"][4].as_f64().unwrap().to_bits(),decoded_green.to_bits());
+
+        // Original flattened alpha remains opaque, but physical top is
+        // translucent. Its formerly hidden base is now visible in color,
+        // so the protected pixel must reject the change, not retain it.
+        program["originalRenderPlanes"][0]["planes"][1]["rgbaHex"]=json!("ff800080ff800080");
+        input["source"]["pixels"]["values"][0]=json!(128./127.5-1.);
+        input["source"]["pixels"]["values"][4]=json!(64./127.5-1.);
+        input["source"]["pixels"]["values"][8]=json!(127./127.5-1.);
         let mut b=Budget::new(1<<24,1<<25);
         assert!(render(&program,&input,&mut b,&c).is_err());
     }
