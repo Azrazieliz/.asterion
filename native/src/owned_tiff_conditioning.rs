@@ -1,7 +1,7 @@
-//! Range-backed TIFF/BigTIFF original still decoding. Only one storage row
+//! Range-backed TIFF/BigTIFF original still decoding. Only one storage row per active sample plane
 //! and the requested output are resident; all original bytes are hashed.
 //! Explicitly refuse page/photometric/codec semantics that are not admitted.
-use super::{ImageByteSource,ProjectionGrid,png_conditioning::{ExactPngTile,ScanlineProjection,oriented_xy},image_color::ColorTransform};
+use super::{ImageByteSource,ProjectionGrid,png_conditioning::{ExactPngTile,ScanlineProjection,oriented_xy},image_color::{ColorTransform,MAX_PROFILE}};
 use crate::{owned_inference::Budget,Result};
 use flate2::{Decompress,FlushDecompress,Status};
 use sha2::{Digest,Sha256};
@@ -74,13 +74,13 @@ pub(crate) fn read_profile(source:&mut impl ImageByteSource,b:&mut Budget,c:&Ato
     b.reserve(SCRATCH)?;
     // The calling profile reader reconciles retained bytes on every exit.
     let d=Directory::parse(source,b,c)?;let Some(f)=d.tags.get(&34675)else{return Ok(None)};
-    if !matches!(f.kind,1|7)||f.count==0||f.count>16<<20{return Err("E_LIMIT: TIFF ICC extent".into());}
+    if !matches!(f.kind,1|7)||f.count==0||f.count>MAX_PROFILE{return Err("E_LIMIT: TIFF ICC extent".into());}
     b.reserve(u64::try_from(f.count)?)?;let mut data=Vec::new();data.try_reserve_exact(f.count)?;data.resize(f.count,0);
     for (i,chunk) in data.chunks_mut(8192).enumerate(){read(source,add(f.at,mul(i,8192)?)?,chunk,b,c)?;}Ok(Some(data))
 }
 struct Header{
     d:Directory,w:usize,h:usize,o:u16,bits:usize,samples:usize,photo:usize,alpha:usize,
-    compression:usize,predictor:usize,reverse:bool,tw:usize,th:usize,tiles:bool,across:usize,down:usize,
+    compression:usize,predictor:usize,reverse:bool,planes:usize,tw:usize,th:usize,tiles:bool,across:usize,down:usize,
     offsets:u16,counts:u16,palette:Vec<u16>,icc:bool,other_color:bool
 }
 impl Header{
@@ -98,7 +98,7 @@ impl Header{
         if !matches!(bits,1|2|4|8|16)||(samples>1&&bits<8)||(photo==3&&bits>8){return Err("E_UNSUPPORTED: TIFF sample depth".into());}
         if let Some(f)=d.tags.get(&339){if f.count!=samples{return Err("E_TYPE: TIFF sample format count".into());}
             for i in 0..samples{if d.item(s,339,i,b,c)?!=1{return Err("E_UNSUPPORTED: nonunsigned TIFF sample format".into());}}}
-        if d.scalar(s,284,1,b,c)?!=1{return Err("E_UNSUPPORTED: separate TIFF planes".into());}
+        let planes=match d.scalar(s,284,1,b,c)?{1=>1,2=>samples,_=>return Err("E_TYPE: TIFF planar configuration".into())};
         let compression=d.scalar(s,259,1,b,c)?;if !matches!(compression,1|5|8|32946|32773){return Err("E_UNSUPPORTED: TIFF compression method".into());}
         let predictor=d.scalar(s,317,1,b,c)?;if !matches!(predictor,1|2)||(predictor==2&&bits<8){return Err("E_UNSUPPORTED: TIFF predictor".into());}
         let fill=d.scalar(s,266,1,b,c)?;if !matches!(fill,1|2)||(fill==2&&bits>=8){return Err("E_UNSUPPORTED: TIFF fill order".into());}
@@ -108,14 +108,14 @@ impl Header{
             (d.scalar(s,322,0,b,c)?,d.scalar(s,323,0,b,c)?,324,325)
         }else{(w,d.scalar(s,278,h,b,c)?.min(h),273,279)};
         if tw==0||th==0{return Err("E_TYPE: TIFF storage block extent".into());}
-        let across=add(w,tw-1)?/tw;let down=add(h,th-1)?/th;let blocks=mul(across,down)?;
+        let across=add(w,tw-1)?/tw;let down=add(h,th-1)?/th;let blocks=mul(mul(across,down)?,planes)?;
         if d.tags.get(&offsets).map(|f|f.count)!=Some(blocks)||d.tags.get(&counts).map(|f|f.count)!=Some(blocks){return Err("E_INTEGRITY: TIFF complete block table".into());}
         let mut palette=Vec::new();if photo==3{let n=mul(3,1usize<<bits)?;
             if d.tags.get(&320).map(|f|f.count)!=Some(n){return Err("E_TYPE: TIFF complete palette".into());}
             palette.try_reserve_exact(n)?;for i in 0..n{palette.push(u16::try_from(d.item(s,320,i,b,c)?)?);}}
         let icc=d.tags.contains_key(&34675);let other_color=[301,318,319,530,531,532].iter().any(|k|d.tags.contains_key(k));
         if icc&&photo!=2{return Err("E_UNSUPPORTED: TIFF non-RGB ICC transform".into());}
-        Ok(Self{d,w,h,o,bits,samples,photo,alpha,compression,predictor,reverse:fill==2,tw,th,tiles,across,down,offsets,counts,palette,icc,other_color})
+        Ok(Self{d,w,h,o,bits,samples,photo,alpha,compression,predictor,reverse:fill==2,planes,tw,th,tiles,across,down,offsets,counts,palette,icc,other_color})
     }
     fn display(&self)->[usize;2]{if self.o>=5{[self.h,self.w]}else{[self.w,self.h]}}
     fn sample(&self,row:&[u8],i:usize)->Result<u16>{Ok(match self.bits{
@@ -124,23 +124,28 @@ impl Header{
         bits=>{let bit=mul(i,bits)?;let mut byte=*row.get(bit/8).ok_or("E_TRUNCATED: TIFF packed sample")?;
             if self.reverse{byte=byte.reverse_bits();}u16::from((byte>>(8-bits-bit%8))&((1u8<<bits)-1))}
     })}
-    fn rgba(&self,row:&[u8],x:usize)->Result<[u16;4]>{
+    fn rgba(&self,rows:&[Vec<u8>],x:usize)->Result<[u16;4]>{
         let at=mul(x,self.samples)?;let max=(1u32<<self.bits)-1;
+        let sample=|channel:usize|->Result<u16>{
+            if self.planes==1{self.sample(rows.first().ok_or("E_INTEGRITY: TIFF row")?,add(at,channel)?)}
+            else{self.sample(rows.get(channel).ok_or("E_INTEGRITY: TIFF plane row")?,x)}
+        };
         let expand=|v:u16|->u16{((u32::from(v)*65535+max/2)/max)as u16};
         let mut p=match self.photo{
-            0|1=>{let v=expand(self.sample(row,at)?);let gray=if self.photo==0{65535-v}else{v};[gray,gray,gray,65535]},
-            2=>[expand(self.sample(row,at)?),expand(self.sample(row,at+1)?),expand(self.sample(row,at+2)?),65535],
-            3=>{let i=usize::from(self.sample(row,at)?);let n=1usize<<self.bits;[self.palette[i],self.palette[n+i],self.palette[2*n+i],65535]},
+            0|1=>{let v=expand(sample(0)?);let gray=if self.photo==0{65535-v}else{v};[gray,gray,gray,65535]},
+            2=>[expand(sample(0)?),expand(sample(1)?),expand(sample(2)?),65535],
+            3=>{let i=usize::from(sample(0)?);let n=1usize<<self.bits;[self.palette[i],self.palette[n+i],self.palette[2*n+i],65535]},
             _=>return Err("E_TYPE: TIFF photometric".into())};
-        if self.alpha!=0{p[3]=expand(self.sample(row,at+self.samples-1)?);if self.alpha==1{for i in 0..3{
+        if self.alpha!=0{p[3]=expand(sample(self.samples-1)?);if self.alpha==1{for i in 0..3{
             if p[i]>p[3]{return Err("E_INTEGRITY: TIFF associated alpha".into());}
             p[i]=if p[3]==0{0}else{((u32::from(p[i])*65535+u32::from(p[3])/2)/u32::from(p[3]))as u16};}}}
         Ok(p)
     }
     fn predict(&self,row:&mut[u8])->Result<()>{
         if self.predictor!=2{return Ok(());}
-        if self.bits==8{for i in self.samples..row.len(){row[i]=row[i].wrapping_add(row[i-self.samples]);}}
-        else{let stride=mul(self.samples,2)?;for i in (stride..row.len()).step_by(2){
+        let stride=self.samples/self.planes;
+        if self.bits==8{for i in stride..row.len(){row[i]=row[i].wrapping_add(row[i-stride]);}}
+        else{let stride=mul(stride,2)?;for i in (stride..row.len()).step_by(2){
             let v=self.d.e.u16(&row[i..i+2])?.wrapping_add(self.d.e.u16(&row[i-stride..i-stride+2])?);
             let bytes=if self.d.e.0{v.to_le_bytes()}else{v.to_be_bytes()};row[i..i+2].copy_from_slice(&bytes);
         }}Ok(())
@@ -223,17 +228,36 @@ impl Decoder{
         if r.remaining()!=0{return Err("E_INTEGRITY: TIFF trailing storage block bytes".into());}Ok(())
     }
 }
-fn rows(s:&mut impl ImageByteSource,h:&Header,b:&mut Budget,c:&AtomicBool,mut sink:impl FnMut(usize,usize,usize,&[u8],&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
-    let row_len=add(mul(mul(h.tw,h.samples)?,h.bits)?,7)?/8;b.reserve(u64::try_from(row_len)?)?;
-    let result=(||->Result<()>{let mut row=Vec::new();row.try_reserve_exact(row_len)?;row.resize(row_len,0);
-        for by in 0..h.down{for bx in 0..h.across{let i=add(mul(by,h.across)?,bx)?;let x=mul(bx,h.tw)?;let y=mul(by,h.th)?;
-            let offset=h.d.item(s,h.offsets,i,b,c)?;let size=h.d.item(s,h.counts,i,b,c)?;
-            let mut block=Block::new(offset,size,s.len())?;let mut decoder=Decoder::new(h.compression);
+fn rows(s:&mut impl ImageByteSource,h:&Header,b:&mut Budget,c:&AtomicBool,mut sink:impl FnMut(usize,usize,usize,&[Vec<u8>],&mut Budget,&AtomicBool)->Result<()>)->Result<()>{
+    let samples_per_plane=h.samples/h.planes;
+    let row_len=add(mul(mul(h.tw,samples_per_plane)?,h.bits)?,7)?/8;
+    let scratch=u64::try_from(mul(row_len,h.planes)?)?.checked_add(
+        SCRATCH.checked_mul(u64::try_from(h.planes-1)?).ok_or("E_LIMIT: TIFF plane decoder scratch")?).ok_or("E_LIMIT: TIFF plane row extent")?;
+    b.reserve(scratch)?;
+    let result=(||->Result<()>{
+        let mut rows=Vec::new();rows.try_reserve_exact(h.planes)?;
+        for _ in 0..h.planes{let mut row=Vec::new();row.try_reserve_exact(row_len)?;row.resize(row_len,0);rows.push(row);}
+        let plane_stride=mul(h.across,h.down)?;
+        for by in 0..h.down{for bx in 0..h.across{
+            let i=add(mul(by,h.across)?,bx)?;let x=mul(bx,h.tw)?;let y=mul(by,h.th)?;
+            let mut active=Vec::new();active.try_reserve_exact(h.planes)?;
+            for plane in 0..h.planes{
+                // TIFF separate planes store every strip/tile of one sample
+                // before the next sample. Decode corresponding blocks together.
+                let index=add(mul(plane,plane_stride)?,i)?;
+                let offset=h.d.item(s,h.offsets,index,b,c)?;let size=h.d.item(s,h.counts,index,b,c)?;
+                active.push((Block::new(offset,size,s.len())?,Decoder::new(h.compression)));
+            }
             let height=if h.tiles{h.th}else{h.th.min(h.h-y)};
-            for j in 0..height{decoder.row(&mut block,s,&mut row,b,c)?;h.predict(&mut row)?;
-                if j<h.h-y{sink(y+j,x,h.tw.min(h.w-x),&row,b,c)?;}}
-            decoder.finish(&mut block,s,b,c)?;
-        }}Ok(())})();b.release(u64::try_from(row_len)?);result
+            for j in 0..height{
+                for ((block,decoder),row) in active.iter_mut().zip(rows.iter_mut()){
+                    decoder.row(block,s,row,b,c)?;h.predict(row)?;
+                }
+                if j<h.h-y{sink(y+j,x,h.tw.min(h.w-x),&rows,b,c)?;}
+            }
+            for (block,decoder) in &mut active{decoder.finish(block,s,b,c)?;}
+        }}Ok(())
+    })();b.release(scratch);result
 }
 fn digest(s:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<String>{let mut sha=Sha256::new();let mut buf=[0;8192];let mut at=0;
     while at<s.len(){let n=(s.len()-at).min(buf.len());read(s,at,&mut buf[..n],b,c)?;sha.update(&buf[..n]);at+=n;}Ok(format!("{:x}",sha.finalize()))}
@@ -278,6 +302,32 @@ pub(crate) fn decode_tiff_exact_tile(s:&mut impl ImageByteSource,max:usize,origi
         let mut raw=b"II\x2a\x00\x08\x00\x00\x00".to_vec();raw.extend((entries.len()as u16).to_le_bytes());
         for(tag,kind,value)in entries{raw.extend((tag as u16).to_le_bytes());raw.extend((kind as u16).to_le_bytes());raw.extend(1u32.to_le_bytes());raw.extend(value.to_le_bytes());}
         raw.extend(0u32.to_le_bytes());assert_eq!(raw.len(),134);raw.extend(body);raw
+    }
+    #[test]fn separate_rgb_planes_rejoin_actual_strip_rows_and_predictor()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        // Two strips per plane, one row per strip. The independently supplied
+        // samples exercise plane-major indexing and predictor stride one.
+        let entries=12u16;let table=8+2+usize::from(entries)*12+4;
+        let offsets=table+6;let counts=offsets+24;let data=counts+24;
+        let tags=[(256u16,4u16,1u32,2u32),(257,4,1,2),(258,3,3,table as u32),
+            (259,3,1,1),(262,3,1,2),(273,4,6,offsets as u32),(274,3,1,1),
+            (277,3,1,3),(278,4,1,1),(279,4,6,counts as u32),(284,3,1,2),(317,3,1,2)];
+        let mut raw=b"II\\x2a\\x00\\x08\\x00\\x00\\x00".to_vec();
+        raw.extend(entries.to_le_bytes());
+        for(tag,kind,count,value)in tags{raw.extend(tag.to_le_bytes());raw.extend(kind.to_le_bytes());raw.extend(count.to_le_bytes());raw.extend(value.to_le_bytes());}
+        raw.extend(0u32.to_le_bytes());assert_eq!(raw.len(),table);
+        for _ in 0..3{raw.extend(8u16.to_le_bytes());}
+        for i in 0..6{raw.extend(((data+i*2)as u32).to_le_bytes());}
+        for _ in 0..6{raw.extend(2u32.to_le_bytes());}
+        raw.extend([10,10,30,10,50,10,70,10,90,10,110,10]);
+        let mut b=Budget::new(4<<20,1_000_000);
+        let tile=decode_tiff_exact_tile(&mut SliceSource(&raw),4,[0,0],[2,2],&mut b,&cancel)?;
+        assert_eq!(tile.pixels,vec![[2570,12850,23130,65535],[5140,15420,25700,65535],
+            [7710,17990,28270,65535],[10280,20560,30840,65535]]);
+        assert_eq!(tile.digest,format!("{:x}",Sha256::digest(&raw)));
+        assert_eq!(b.live_bytes,32);b.release(32);
+        assert!(decode_tiff_exact_tile(&mut SliceSource(&raw[..raw.len()-1]),4,[0,0],[2,2],&mut b,&cancel).is_err());
+        assert_eq!(b.live_bytes,0);Ok(())
     }
     #[test]fn raw_packbits_and_lzw_real_codes_and_orientation()->Result<()>{
         let cancel=AtomicBool::new(false);
