@@ -1024,8 +1024,8 @@ fn prior_attached_pins<'a>(request:&'a Value,grant:&'a Value,b:&mut Budget,c:&At
         .flat_map(|v|v["retainedCompletionScope"]["sourceCaptureAuthority"].as_array().into_iter().flatten());
     for record in request["vertices"].as_array().into_iter().flatten()
         .chain(request["textureCaptures"].as_array().into_iter().flatten()).chain(prior)
-        .chain([&request["occlusionCapture"],&request["shapeReference"],&attached["poseObservation"],
-            &collar["fit"],&collar["heldout"],&rig["fit"],&rig["heldout"],&rig["sweep"]]){
+        .chain(super::independent_body::alternate_pose_originals(&attached["poseObservation"]))
+        .chain([&request["occlusionCapture"],&request["shapeReference"],&collar["fit"],&collar["heldout"],&rig["fit"],&rig["heldout"],&rig["sweep"]]){
         capture_pins(record,&mut pins,b,c)?;
     }
     for record in std::iter::once(&rig["carriedEquipment"])

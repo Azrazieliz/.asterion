@@ -38,9 +38,10 @@ pub(super) fn read(grant:&Value,request:&Value,index:usize,vertices:&mut usize,f
                 return Err("E_EVIDENCE: collar survey overlaps hidden patch acquisition or checks".into());
             }
         }
-        let pose=&request["retainedBodyAttachment"]["poseObservation"];
-        if super::attached_rig::overlaps_capture(record,pose,b,c)?{
-            return Err("E_EVIDENCE: collar survey overlaps the registered alternate pose".into());
+        for pose in super::attached_pose::originals(&request["retainedBodyAttachment"]["poseObservation"]){
+            if super::attached_rig::overlaps_capture(record,pose,b,c)?{
+                return Err("E_EVIDENCE: collar survey overlaps the registered alternate pose".into());
+            }
         }
     }
     if super::attached_rig::overlaps_capture(fit,heldout,b,c)?{

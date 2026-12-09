@@ -157,13 +157,14 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
     pose_requested=Q("eq",G(request,"/sampleAttachedBodyPose",C(False)),C(True))
     pose_observation=C(None)
     if attached_pose is not None:
-        pinned_pose=C(attached_pose)
-        pose_observation=L([
-            ("foundPose",{"op":"native.query","request":scoped_request(pinned_pose,operation=const("get"),kind=const("objects"),
-                id=get(pinned_pose,"/object"),pointer=const("/payload"))}),
-            ("poseObservation",G(At(Require(Both(G(V("foundPose"),"/complete"),Q("eq",Len(G(V("foundPose"),"/records")),C(1))),
-                G(V("foundPose"),"/records"),"exact-independent-heldout-attached-body-pose"),C(0)),"/value")),
-        ],V("poseObservation"))
+        def pose_record(pinned_pose):
+            return L([
+                ("foundPose",{"op":"native.query","request":scoped_request(pinned_pose,operation=const("get"),kind=const("objects"),
+                    id=get(pinned_pose,"/object"),pointer=const("/payload"))}),
+                ("poseObservation",G(At(Require(Both(G(V("foundPose"),"/complete"),Q("eq",Len(G(V("foundPose"),"/records")),C(1))),
+                    G(V("foundPose"),"/records"),"exact-independent-heldout-attached-body-pose"),C(0)),"/value")),
+            ],V("poseObservation"))
+        pose_observation=Map(C(attached_pose),pose_record(V("posePin")),"posePin") if isinstance(attached_pose,list) else pose_record(C(attached_pose))
     collar_requested=Q("eq",G(request,"/useRegisteredAttachmentCollar",C(False)),C(True))
     collar_observation=C(None)
     if registration_collar is not None:
@@ -669,6 +670,8 @@ def install_surface_completion(assembly, character, authorized):
             policy["shapeReference"][field]={"schema":schema,**proved}
     body_handle=None
     pose_handle=None
+    pose_inputs=[]
+    pose_handles=[]
     collar_handles=None
     combined_handles=None
     prior_completion_handles=None
@@ -756,11 +759,22 @@ def install_surface_completion(assembly, character, authorized):
                 admitted.append({"evidenceRoot":original_root,"completionDigest":digest})
             policy["bodyAttachment"]["priorHiddenCompletions"]=admitted
         pose=attachment.get("poseObservation")
-        if pose is not None:
+        pose_bank=attachment.get("poseObservationBank")
+        if pose is not None and pose_bank is not None:
+            fail("unscoped_character_attached_body_pose","Choose one original or a separate signed bank for the same alternate body pose")
+        if pose_bank is not None:
+            if (not isinstance(pose_bank,dict) or set(pose_bank)!={"schema","originals","minimumIndependentSourcesPerVertex"}
+                    or pose_bank["schema"]!="asterion.character-attached-body-pose-bank-policy/1"
+                    or not isinstance(pose_bank["originals"],list) or not 2<=len(pose_bank["originals"])<=8
+                    or type(pose_bank["minimumIndependentSourcesPerVertex"]) is not int
+                    or not 1<=pose_bank["minimumIndependentSourcesPerVertex"]<=len(pose_bank["originals"])):
+                fail("unscoped_character_attached_body_pose","Bound exact disjoint originals and minimum support for one registered alternate pose")
+            pose_inputs=pose_bank["originals"]
+        elif pose is not None:
+            pose_inputs=[pose]
+        if pose_inputs:
             pose_schema="asterion.character-attached-body-pose-policy/1"
             pose_pins=("sourceMediaSha256","registeredPoseSha256","observationDigest")
-            pose_witness=pose.get("witness") if isinstance(pose,dict) else None
-            pose_root=pose.get("evidenceRoot") if isinstance(pose,dict) else None
             capture_pins=policy.get("hiddenTexture",{}).get("capturePins",{})
             source_roots=set(evidence)|set(capture_pins)|completion_roots|{root,occlusion["evidenceRoot"],
                 occlusion["originalDepthRoot"],policy.get("shapeReference",{}).get("evidenceRoot")}
@@ -769,23 +783,42 @@ def install_surface_completion(assembly, character, authorized):
                 for channel in ("color","depth"):
                     source_roots.add(capture_pin[channel]["sourceRoot"])
                     source_digests.add(capture_pin[channel]["sha256"])
-            if (not isinstance(pose,dict) or pose.get("schema")!=pose_schema or not isinstance(pose_root,str)
-                    or pose_root not in authorized or pose_root in source_roots
-                    or any(not isinstance(pose.get(k),str) or len(pose[k])!=64
-                        or any(v not in "0123456789abcdef" for v in pose[k]) for k in pose_pins)
-                    or pose["registeredPoseSha256"]==attachment["registeredPoseSha256"]
-                    or pose["sourceMediaSha256"] in source_digests
-                    or not isinstance(pose_witness,dict) or any(not isinstance(pose_witness.get(k),str) or not pose_witness[k] for k in required)
-                    or pose_witness["revision"]=="self"
-                    or not pose_witness["object"].startswith(pose_witness["namespace"]+":")
-                    or tuple(pose_witness[k] for k in required) in completion_objects):
-                fail("unscoped_character_attached_body_pose","Enroll a distinct original measured alternate pose of this retained rest body")
-            error=finite(pose.get("maximumPositionErrorMetres"))
-            if not 0<error:
-                fail("invalid_character_attached_body_pose","Require an independently calibrated positive pose measurement error bound")
-            pose_handle={k:pose_witness[k] for k in required+optional if pose_witness.get(k) is not None}
-            policy["bodyAttachment"]["poseObservation"]={k:pose[k] for k in ("schema","evidenceRoot",*pose_pins)}
-            policy["bodyAttachment"]["poseObservation"]["maximumPositionErrorMetres"]=error
+            witness_ids=set(completion_objects)|{tuple(body_handle[k] for k in required)}
+            witness_ids.update(tuple(v[k] for k in required) for v in witnesses.values())
+            if prior_handle is not None:
+                witness_ids.add(tuple(prior_handle[k] for k in required))
+            pinned_pose=None
+            admitted=[]
+            for original in pose_inputs:
+                pose_witness=original.get("witness") if isinstance(original,dict) else None
+                pose_root=original.get("evidenceRoot") if isinstance(original,dict) else None
+                if (not isinstance(original,dict) or original.get("schema")!=pose_schema or not isinstance(pose_root,str)
+                        or pose_root not in authorized or pose_root in source_roots|source_digests
+                        or any(not isinstance(original.get(k),str) or len(original[k])!=64
+                            or any(v not in "0123456789abcdef" for v in original[k]) for k in pose_pins)
+                        or original["registeredPoseSha256"]==attachment["registeredPoseSha256"]
+                        or pinned_pose is not None and original["registeredPoseSha256"]!=pinned_pose
+                        or original["sourceMediaSha256"] in source_digests|source_roots
+                        or not isinstance(pose_witness,dict) or any(not isinstance(pose_witness.get(k),str) or not pose_witness[k] for k in required)
+                        or pose_witness["revision"]=="self" or not pose_witness["object"].startswith(pose_witness["namespace"]+":")
+                        or tuple(pose_witness[k] for k in required) in witness_ids):
+                    fail("unscoped_character_attached_body_pose","Enroll distinct immutable originals of the same alternate pose on the exact measured rest body")
+                error=finite(original.get("maximumPositionErrorMetres"))
+                if not 0<error:
+                    fail("invalid_character_attached_body_pose","Require an independently calibrated positive pose measurement error bound")
+                pinned_pose=original["registeredPoseSha256"]
+                pose_handles.append({k:pose_witness[k] for k in required+optional if pose_witness.get(k) is not None})
+                admitted.append({**{k:original[k] for k in ("schema","evidenceRoot",*pose_pins)},"maximumPositionErrorMetres":error})
+                source_roots.add(pose_root)
+                source_digests.add(original["sourceMediaSha256"])
+                witness_ids.add(tuple(pose_witness[k] for k in required))
+            if pose_bank is not None:
+                pose_handle=pose_handles
+                policy["bodyAttachment"]["poseObservationBank"]={**{k:pose_bank[k] for k in ("schema","minimumIndependentSourcesPerVertex")},
+                    "originals":admitted}
+            else:
+                pose_handle=pose_handles[0]
+                policy["bodyAttachment"]["poseObservation"]=admitted[0]
         collar=attachment.get("registrationCollar")
         if collar is not None:
             collar_schema="asterion.character-measured-registration-collar-policy/1"
@@ -805,12 +838,12 @@ def install_surface_completion(assembly, character, authorized):
                 for channel in ("color","depth"):
                     used_roots.add(capture_pin[channel]["sourceRoot"])
                     used_digests.add(capture_pin[channel]["sha256"])
-            if pose is not None:
-                used_roots.add(pose["evidenceRoot"])
-                used_digests.add(pose["sourceMediaSha256"])
+            for original in pose_inputs:
+                used_roots.add(original["evidenceRoot"])
+                used_digests.add(original["sourceMediaSha256"])
             witness_ids={tuple(body_handle[k] for k in required)}|completion_objects
             witness_ids.update(tuple(v[k] for k in required) for v in witnesses.values())
-            witness_ids.update(tuple(v[k] for k in required) for v in (prior_handle,pose_handle) if v is not None)
+            witness_ids.update(tuple(v[k] for k in required) for v in [prior_handle,*pose_handles] if v is not None)
             collar_handles={}
             retained={"schema":collar_schema,"minimumInteriorChecksPerFace":heldout_min,
                 "maximumCheckSamples":heldout_max,"maximumHeldoutCoordinateErrorMetres":maximum_error}
@@ -860,8 +893,8 @@ def install_surface_completion(assembly, character, authorized):
                     prior_roots.add(capture_pin[channel]["sourceRoot"])
                     prior_media.add(capture_pin[channel]["sha256"])
             earlier_handles=[body_handle,*witnesses.values()]
-            earlier_handles.extend(v for v in (prior_handle,pose_handle) if v is not None)
-            for original in ([pose] if pose is not None else [])+([collar[k] for k in ("fit","heldout")] if collar is not None else []):
+            earlier_handles.extend(v for v in [prior_handle,*pose_handles] if v is not None)
+            for original in pose_inputs+([collar[k] for k in ("fit","heldout")] if collar is not None else []):
                 prior_roots.add(original["evidenceRoot"])
                 prior_media.add(original["sourceMediaSha256"])
             if collar_handles is not None:

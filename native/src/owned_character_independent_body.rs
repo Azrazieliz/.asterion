@@ -1354,11 +1354,15 @@ fn attached_body_samples(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usiz
         }
         if let Some(pose)=pose{
             let ids=[count(&triangle[0])?,count(&triangle[1])?,count(&triangle[2])?];
-            sample["alternatePose"]=pose.sample(i,face,ids,coordinate,child,is_inferred)?;
+            sample["alternatePose"]=pose.sample(i,face,ids,coordinate,child,is_inferred,b,c)?;
         }
         result.push(sample);
     }
     Ok(Value::Array(result))
+}
+
+pub(super) fn alternate_pose_originals(value:&Value)->impl Iterator<Item=&Value>{
+    attached_pose::originals(value)
 }
 
 pub(super) fn editable_attachment_digest(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
@@ -1539,14 +1543,20 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             "canonicalMutation":false});
         if let Some(requested)=sampled{
             let maximum=size(&limits["maximumSourceFaces"])?;
-            let found=b.with_live_scope(|b|{
+            let (found,coverage)=b.with_live_scope(|b|->Result<(Value,Value)>{
                 let pose=if request["sampleAttachedBodyPose"]==true{
                     Some(attached_pose::Observation::read(&retained["poseObservation"],grant,request,mesh,&pieces,&assembled,b,c)?)
                 }else{None};
-                attached_body_samples(&assembled,&pieces,&patches,requested,maximum,pose.as_ref(),b,c)
+                let found=attached_body_samples(&assembled,&pieces,&patches,requested,maximum,pose.as_ref(),b,c)?;
+                let coverage=pose.as_ref().map(|p|p.coverage(&assembled,b,c)).transpose()?.unwrap_or(Value::Null);
+                Ok((found,coverage))
             })?;
             b.reserve(crate::native_program::value_bytes(&found,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             assembled["attachedBodySamples"]=found;
+            if !coverage.is_null(){
+                b.reserve(crate::native_program::value_bytes(&coverage,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                assembled["attachedBodyPoseCoverage"]=coverage;
+            }
         }
         if request["inspectAttachedBodyRigBinding"]==true{
             let correspondence=attached_rig::original_attachment_digest(&assembled,b,c)?;
@@ -1972,6 +1982,42 @@ mod tests{
         assert!(covers(&posed_rows[2]["alternatePose"]["posedWorldPositionBoundsMetres"][0],10.75));
         assert!(covers(&posed_rows[2]["alternatePose"]["posedWorldPositionBoundsMetres"][1],1.25));
         assert_eq!(posed_rows[2]["alternatePose"]["unifiedRigBound"],false);
+        // The original charts are complementary: neither can observe the
+        // intentionally refined original face, but their common registered
+        // pose does. A conflicting point on another region must not replace
+        // the unchanged refined source or invented hidden interior.
+        let mut first=pose_record.clone();
+        first["components"][0]["vertices"][2]=Value::Null;
+        let mut second=pose_record.clone();
+        second["evidenceRoot"]=json!("other-pose-original");
+        second["sourceWork"]=json!("other-pose-work");
+        second["captureLineage"]=json!(["independent-camera-array-2"]);
+        second["sourceMediaSha256"]=json!("9".repeat(64));
+        second["components"][0]["vertices"][1]=Value::Null;
+        let separate=|record:&Value,b:&mut Budget|json!({"schema":"asterion.character-attached-body-pose-policy/1",
+            "evidenceRoot":record["evidenceRoot"],"sourceMediaSha256":record["sourceMediaSha256"],"registeredPoseSha256":alternate,
+            "maximumPositionErrorMetres":0.0001,"observationDigest":pose_pin(record,b)});
+        let mut multi_grant=grant.clone();
+        multi_grant["poseObservationBank"]=json!({"schema":"asterion.character-attached-body-pose-bank-policy/1",
+            "minimumIndependentSourcesPerVertex":1,"originals":[separate(&first,&mut b),separate(&second,&mut b)]});
+        let mut multi=sample_request.clone();
+        multi["retainedBodyAttachment"]["poseObservation"]=json!([first,second]);
+        let resolved=attach_hidden_completion(&completed,&multi,&multi_grant,&mut b,&c).unwrap();
+        let support=&resolved["attachedBodySamples"][1]["alternatePose"];
+        assert_eq!(support["state"],"correspondence-on-independently-measured-posed-original-face");
+        assert_eq!(support["independentOriginalsUsedOrDisputed"].as_array().unwrap().len(),2);
+        assert_eq!(resolved["attachedBodyPoseCoverage"]["components"][0]["conflictedPoseFaces"],json!([]));
+        assert_eq!(resolved["attachedBodySamples"][0]["alternatePose"]["state"],"unresolved-inferred-interior-or-unmeasured-seam-pose");
+        multi["retainedBodyAttachment"]["poseObservation"][1]["components"][0]["vertices"][3]["position"][2]=json!(80.);
+        multi_grant["poseObservationBank"]["originals"][1]=separate(&multi["retainedBodyAttachment"]["poseObservation"][1],&mut b);
+        let disputed=attach_hidden_completion(&completed,&multi,&multi_grant,&mut b,&c).unwrap();
+        assert_eq!(disputed["nativeBody"],resolved["nativeBody"]);
+        assert_eq!(disputed["attachedBodySamples"][1]["alternatePose"]["state"],"correspondence-on-independently-measured-posed-original-face");
+        assert!(!disputed["attachedBodyPoseCoverage"]["components"][0]["conflictedPoseFaces"].as_array().unwrap().is_empty());
+        multi["retainedBodyAttachment"]["poseObservation"][1]["captureLineage"]=json!(["alternate-camera-group"]);
+        multi_grant["poseObservationBank"]["originals"][1]=separate(&multi["retainedBodyAttachment"]["poseObservation"][1],&mut b);
+        assert!(attach_hidden_completion(&completed,&multi,&multi_grant,&mut b,&c).unwrap_err().to_string()
+            .contains("repeats an original work"));
         pose_record["components"][0]["triangles"][0]=json!([0,1,2]);
         pose_grant["poseObservation"]["observationDigest"]=json!(pose_pin(&pose_record,&mut b));
         sample_request["retainedBodyAttachment"]["poseObservation"]=pose_record;

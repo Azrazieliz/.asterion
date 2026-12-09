@@ -371,9 +371,9 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_SCOPE: separately enrolled fit and heldout originals for registered attachment collar".into());
     }
     let pose=request["sampleAttachedBodyPose"]==true;
-    if pose&&(!attach||attachment.is_none_or(|v|v["poseObservation"].is_null())||
+    if pose&&(!attach||attachment.is_none_or(|v|v["poseObservation"].is_null()&&v["poseObservationBank"].is_null())||
         request["retainedBodyAttachment"]["poseObservation"].is_null()||
-        request["attachedBodySamples"].as_array().is_none_or(Vec::is_empty))||
+        request["attachedBodySamples"].as_array().is_none_or(|rows|rows.is_empty()&&attachment.is_none_or(|v|v["poseObservationBank"].is_null())))||
         !pose&&!request["retainedBodyAttachment"]["poseObservation"].is_null(){
         return Err("E_SCOPE: exact separately enrolled alternate pose and actual attached body samples".into());
     }

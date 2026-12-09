@@ -89,7 +89,8 @@ fn independent(source:&Value,request:&Value,attached:&Value,b:&mut Budget,c:&Ato
         .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|k|request.get(k)))
         .chain(request["textureCaptures"].as_array().into_iter().flatten())
         .chain(super::prior_completion_captures(request))
-        .chain([&attached["poseObservation"],&collar["fit"],&collar["heldout"]]).filter(|v|!v.is_null());
+        .chain(super::attached_pose::originals(&attached["poseObservation"]))
+        .chain([&collar["fit"],&collar["heldout"]]).filter(|v|!v.is_null());
     for prior in earlier{
         b.charge(64,c)?;
         let shares=b.with_live_scope(|b|{
