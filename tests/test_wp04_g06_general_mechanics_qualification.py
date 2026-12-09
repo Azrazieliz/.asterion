@@ -321,7 +321,7 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
         if variant=="PAIRED":
             source=case["pairedOriginal"]
             frozen_original=protected["pairedPlayback"]["original"]
-            assert source["namespace"]!=evaluator["namespace"]!=producer["namespace"]
+            assert len({source["namespace"],evaluator["namespace"],producer["namespace"]})==3
             assert (source["namespace"],source["revision"])==(frozen_original["namespace"],frozen_original["revision"])
             assert "original" in request["experiments"]["candidate"]["immutableReceivers"]
             assert not any(value["revision"]==source["revision"] for value in producer["options"].get("dependencies",[]))

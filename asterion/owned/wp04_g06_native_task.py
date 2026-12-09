@@ -47,6 +47,15 @@ def run_g06(experiment,role,recipe,deadline,retained):
             or type(recipe["paired"]) is not bool or role!=experiment.primary
             or set(experiment.files)!=({role,"original"} if recipe["paired"] else {role}) or experiment.files[role].profile!="E04"):
         fail("G06 stage driver admits only one ordinary exact independent E04 producer")
+    if recipe["paired"]:
+        producer,original=experiment.files[role],experiment.files["original"]
+        if (producer.namespace==original.namespace or producer.path.resolve()==original.path.resolve() or
+                original.allowed_effects or original.operation_capabilities or original.options.get("edit") is True):
+            fail("G06 paired playback must physically separate its immutable held-out producer and original reads")
+        for dependency in experiment.options[role].get("dependencies",()):
+            if (not isinstance(dependency,dict) or dependency.get("revision")==original.revision or
+                    not isinstance(dependency.get("path"),str) or Path(dependency["path"]).resolve()==original.path.resolve()):
+                fail("G06 producer must not be opened with its independent held-out originals mounted")
     spec=recipe["spec"]
     controllers=recipe["controllers"]
     modes={"uninterrupted","reopened"}|({"adverse"} if recipe["adverseSpec"] is not None else set())
