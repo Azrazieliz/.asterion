@@ -490,7 +490,12 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 bindings.append(("material",C(None)))
             scene=T(Both(Q("ne",V("rig"),C(None)),Q("ne",V("material"),C(None))),
                 {"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("material")},C(None))
-            result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=scene))
+            from .owned.creator_character_elements import prepare_elements, element_acquisition_function
+            elements=prepare_elements(enrolled.get("independentElements"),scope,authorized,occupied,register)
+            if elements:
+                program["functions"]["creator.metric.element"]=element_acquisition_function()
+            result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=scene,
+                independentElements=Map(C(elements),Call("creator.metric.element",V("item"),V("scope"))) if elements else C([])))
             name=prefix+f"K01-measured-scope-{index}-{scope_index}"
             # Every candidate path is bound to the exact admitted construction
             # identity and to real source records supplied to this Creator run.
@@ -502,7 +507,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
                     "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial","independentRig",
-                    "riggedAppearanceScene"],nullable=["independentMaterial","independentRig","riggedAppearanceScene"]),
+                    "riggedAppearanceScene","independentElements"],nullable=["independentMaterial","independentRig","riggedAppearanceScene"]),
                 dependencies=[{"table":"mechanisms","id":assembly.operation(decode)}])
             catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"roster":roster}
     return catalog

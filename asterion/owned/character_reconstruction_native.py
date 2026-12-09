@@ -23,7 +23,7 @@ METRIC_OPERATION="character.surface.read-reconstruction"
 def metric_reconstruction_contract():
     return ordinary_contract("character","surface-read-reconstruction",["request"],
         ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene"],
+         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","independentElements"],
         nullable=["independentMaterial","independentRig","riggedAppearanceScene"])
 
 
