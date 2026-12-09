@@ -18,7 +18,7 @@ from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,NativeExperimentSession
 from asterion.owned.package import OwnedNeutralMaterializer
 from asterion.owned.portable_creator import NativeConstructionProvider
-from asterion.owned.wp04_d15_candidate import prepare_d15_candidate,validate_d15_attachment
+from asterion.owned.wp04_d15_candidate import d15_replay_source_record,prepare_d15_candidate,validate_d15_attachment
 from asterion.owned.wp04_spatial_qualification import (
     compile_spatial_qualification,seal_spatial_task,spatial_measurement_input,
 )
@@ -76,7 +76,12 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
                 fit_roots=case["fitCaptureDigests"],selection_roots=case["selectionCaptureDigests"],heldout_roots=case["heldoutCaptureDigests"],
                 motion_options=case["readOnlyMotionOptions"],maximum_signed_bytes=case["maximumSignedBytes"],
                 budget=budget,phase_grants=grants)
-        compiled=compile_spatial_qualification("D15",prepared_motion=prepared,**case["trial"])
+        trial=deepcopy(case["trial"])
+        native_truth=trial["truth"]["wp04MotionAcquisition"]
+        original_reads={row["sha256"]:row["step"] for row in native_truth["fitViews"]+native_truth["selectionViews"]}
+        trial["stages"]["reconstruct-motion"][-1]["request"]["inputs"]["evidence"]=[
+            d15_replay_source_record(row,original_reads[row["sha256"]]) for row in fitted_sources]
+        compiled=compile_spatial_qualification("D15",prepared_motion=prepared,**trial)
         assert compiled["truth"]["wp04PreparedD15Motion"]["revision"]==prepared.experiment_file.revision
         assert prepared.prepared["candidate"]["published"] is False
         assert prepared.experiment_file.allowed_effects==frozenset()

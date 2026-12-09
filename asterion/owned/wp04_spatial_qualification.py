@@ -164,7 +164,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         _fail("Only real D09/D15 scoped G06 instruments are supported")
     motion=None
     if prepared_motion is not None:
-        from .wp04_d15_candidate import PreparedD15Candidate,validate_d15_enrollment
+        from .wp04_d15_candidate import PreparedD15Candidate,validate_d15_enrollment,validate_d15_replay_sources
         if fixture!="D15" or not isinstance(prepared_motion,PreparedD15Candidate):
             _fail("D15 requires the actual separately prepared signed K06 role")
         motion=validate_d15_enrollment(prepared_motion.enrollment)
@@ -218,6 +218,11 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         involved={x for x in dependencies if x.startswith("evidence")}
         if involved!=fit_steps|selection_steps or "d15-attach-acquisition" not in dependencies:
             _fail("D15 native E09 replay cannot see any independent withheld stereo source")
+        replay_inputs=stages["reconstruct-motion"][-1]["request"].get("inputs")
+        if not isinstance(replay_inputs,dict):
+            _fail("D15 actual native Creator replay needs its typed ordinary acquisition input")
+        validate_d15_replay_sources(replay_inputs.get("evidence"),
+            {row["step"]:row["sha256"] for row in partition["fitViews"]+partition["selectionViews"]})
         admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"])
         groups[0][0].extend((_assert("/actualPreparedMotion/actualCandidateManifest","equal",truth="candidateManifest"),
                               _assert("/actualPreparedMotion/actualFitEnvelopeDigest","equal",truth="fitEnvelope"),

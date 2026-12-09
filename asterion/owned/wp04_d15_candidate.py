@@ -276,3 +276,51 @@ def admit_d15_acquisition(runner,fixed,experiment):
     return {"schema":D15_CLEAN_SCOPE,"immutableFileRoles":sorted(files),
             "acquisitionOriginalNamespace":acquisition.namespace,"acquisitionOriginalRevision":acquisition.revision,
             "acquisitionOriginalManifest":closure["signedManifestChunk"]}
+
+
+def d15_replay_source_record(record,original_read_step):
+    """Lower exactly the observed, attached native byte range into the E09 port."""
+    from copy import deepcopy
+    source=deepcopy(record)
+    original=source["native"]["nativeResource"]
+    descriptor=original["descriptor"]
+    handle=original["source"]
+    def actual(name):
+        return {"observedStep":original_read_step,"pointer":"/"+name}
+    source["sha256"]=actual("sha256")
+    source["bytes"]=actual("end")
+    descriptor.update(size=actual("end"),sha256=actual("sha256"))
+    handle.update(namespace=actual("namespace"),revision=actual("revision"),object=actual("resource"))
+    handle.update({name:{"observedStep":"d15-attach-acquisition","pointer":"/"+name}
+                   for name in ("lease","lease_epoch","generation")})
+    # Match the same admitted native source envelope passed by the ordinary
+    # E09 construction adapter; no host path, file locator or sample data.
+    return {key:source[key] for key in ("root","sha256","bytes","native","provenance","uncertainty") if key in source}
+
+
+def validate_d15_replay_sources(rows,steps):
+    if not isinstance(rows,list) or len(rows)!=4:
+        _fail("D15 E09 has exactly four attached observed acquisition original resources")
+    seen=set()
+    for row in rows:
+        if (not isinstance(row,dict) or not {"root","sha256","bytes","native"}<=row.keys() or
+                row.keys()-{"root","sha256","bytes","native","provenance","uncertainty"}):
+            _fail("D15 ordinary replay accepts only the same authorized source evidence envelope")
+        actual=row["sha256"]
+        if (not isinstance(actual,dict) or set(actual)!={"observedStep","pointer"} or actual["pointer"]!="/sha256"
+                or actual["observedStep"] not in steps or actual["observedStep"] in seen):
+            _fail("D15 construction must actually dereference each acquired original byte passage")
+        step=actual["observedStep"]
+        seen.add(step)
+        if row["root"]!=steps[step]:
+            _fail("D15 K06 E09 replay original evidence root does not match the independently observed camera bytes")
+        def ref(name,source=step):
+            return {"observedStep":source,"pointer":"/"+name}
+        selected=row["native"].get("nativeResource") if isinstance(row["native"],dict) else None
+        descriptor=selected.get("descriptor") if isinstance(selected,dict) else None
+        handle=selected.get("source") if isinstance(selected,dict) else None
+        if (row["bytes"]!=ref("end") or not isinstance(descriptor,dict) or not isinstance(handle,dict)
+                or descriptor.get("size")!=ref("end") or descriptor.get("sha256")!=actual
+                or any(handle.get(key)!=ref(value) for key,value in (("namespace","namespace"),("revision","revision"),("object","resource")))
+                or any(handle.get(key)!=ref(key,"d15-attach-acquisition") for key in ("lease","lease_epoch","generation"))):
+            _fail("D15 E09 replay must open that exact leased native original, not reuse detached/precomputed amplitudes")
