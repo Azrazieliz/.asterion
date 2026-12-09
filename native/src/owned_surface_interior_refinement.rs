@@ -1,0 +1,363 @@
+//! Face-interior refinement of an actual pinned surface. Original corners,
+//! their chart and semantic identity remain authoritative. New fields derive
+//! from the same material coordinates, not from a new unobserved fit.
+use super::{id,push,rows,vertex,semantic_refinement::{self,Children},topology_edit::exact_scalar};
+use crate::{native_geometry::{Point,RationalVertex,exact_barycentric_point,orientation_2d},
+    owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+fn exact_id(value:&Value)->Result<u64>{value.as_u64().ok_or_else(||"E_BINDING: exact retained vertex identity".into())}
+fn tuple<const N:usize>(value:&Value)->Result<[f64;N]>{
+    let values=value.as_array().filter(|v|v.len()==N).ok_or("E_SHAPE: actual interior field width")?;
+    let mut out=[0.;N];for (dst,src) in out.iter_mut().zip(values){*dst=exact_scalar(src)?;}
+    Ok(out)
+}
+fn weights(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+    let w=if value.is_null(){[0.5,0.25,0.25]}else{tuple(value)?};
+    if w.iter().any(|v|*v<=0.||*v>=1.)||
+        !exact_barycentric_point(w,[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],w,b,c)?{
+        return Err("E_BINDING: actual strictly interior binary64 barycentric partition".into());
+    }
+    Ok(w)
+}
+fn encoded(x:f64)->Result<f64>{
+    let q=f64::from(x as f32);
+    if !q.is_finite(){return Err("E_UNIDENTIFIED: conventional interior coefficient is not finite".into());}
+    Ok(q)
+}
+fn scalar_point(v:[f64;3],w:Point,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let source=v.map(|x|[x,0.,0.]);
+    let exact=RationalVertex::from_binary64_barycentric(source,w,b,c)?;
+    let (p,bounds)=exact.presentation(b,c)?;
+    if bounds[0][0]!=bounds[0][1]||!exact_barycentric_point(p,source,w,b,c)?{
+        return Err("E_UNIDENTIFIED: exact native interior coefficient is not representable".into());
+    }
+    let source=[encoded(v[0])?,encoded(v[1])?,encoded(v[2])?].map(|x|[x,0.,0.]);
+    if !exact_barycentric_point([encoded(p[0])?,0.,0.],source,w,b,c)?{
+        return Err("E_UNIDENTIFIED: conventional interior coefficient would change the original affine field".into());
+    }
+    Ok(p[0])
+}
+fn field<const N:usize>(value:&Value,indices:[usize;3],extent:usize,w:Point,constant:bool,b:&mut Budget,c:&AtomicBool)->Result<[f64;N]>{
+    let rows=value.as_array().filter(|v|v.len()==extent).ok_or("E_BINDING: complete original native interior attribute incidence")?;
+    let [a,z,q]=[tuple::<N>(&rows[indices[0]])?,tuple::<N>(&rows[indices[1]])?,tuple::<N>(&rows[indices[2]])?];
+    if constant{
+        if a!=z||a!=q{return Err("E_UNIDENTIFIED: exact refinement cannot silently refit differing normalized directional fields".into());}
+        for v in a{encoded(v)?;}
+        return Ok(a)
+    }
+    let mut out=[0.;N];
+    for i in 0..N{out[i]=scalar_point([a[i],z[i],q[i]],w,b,c)?;}
+    Ok(out)
+}
+fn field_append<const N:usize>(original:&Value,output:&mut Value,indices:[usize;3],extent:usize,w:Point,constant:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let value=field::<N>(original,indices,extent,w,constant,b,c)?;
+    output.as_array_mut().ok_or("E_BINDING: exact writable retained vertex field")?.push(json!(value.as_slice()));Ok(())
+}
+fn canonical_influence(part:&Value,v:usize,joints:usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
+    let ids=part["joint_indices"][v].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual skin support")?;
+    let values=part["weights"][v].as_array().filter(|w|w.len()==ids.len()).ok_or("E_BINDING: actual skin weights")?;
+    let mut map=BTreeMap::new();let mut total=0.;
+    for (id,value) in ids.iter().zip(values){
+        b.charge(16,c)?;let id=exact_id(id)?;let value=exact_scalar(value)?;
+        if usize::try_from(id)?>=joints||!(0. ..=1.).contains(&value){return Err("E_BINDING: actual finite skin influence".into());}
+        if value!=0.{b.reserve(96)?;if map.insert(id,value).is_some(){return Err("E_BINDING: duplicate active skin influence".into());}}
+        total+=value;
+    }
+    if map.is_empty()||(total-1.).abs()>1e-8{return Err("E_BINDING: actual normalized skin support".into());}
+    Ok(map)
+}
+fn orientation(parent:[Point;3],middle:Point,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for conventional in [false,true]{
+        let cast=|p:Point|if conventional{p.map(|x|f64::from(x as f32))}else{p};
+        let parent=parent.map(cast);let middle=cast(middle);
+        let mut valid=false;
+        for axis in 0..3{
+            let project=|v:Point|[v[(axis+1)%3],v[(axis+2)%3]];
+            let parent_sign=orientation_2d(parent.map(project),b,c)?;
+            if parent_sign==Ordering::Equal{continue;}
+            for k in 0..3{
+                if orientation_2d([parent[k],parent[(k+1)%3],middle].map(project),b,c)?!=parent_sign{
+                    return Err("E_TOPOLOGY: interior subdivision collapsed or reversed an actual child".into());
+                }
+            }
+            valid=true;break;
+        }
+        if !valid{return Err("E_TOPOLOGY: actual original face is degenerate".into());}
+    }
+    Ok(())
+}
+fn uv_orientation(parent:[[f64;2];3],middle:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for conventional in [false,true]{
+        let cast=|p:[f64;2]|if conventional{p.map(|x|f64::from(x as f32))}else{p};
+        let parent=parent.map(cast);let middle=cast(middle);
+        let sign=orientation_2d(parent,b,c)?;
+        if sign==Ordering::Equal{return Err("E_UV: actual primary source chart is degenerate".into());}
+        for k in 0..3{
+            if orientation_2d([parent[k],parent[(k+1)%3],middle],b,c)?!=sign{
+                return Err("E_UV: exact interior subdivision changed the primary atlas orientation".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn next_id(values:&[Value])->Result<u64>{
+    values.iter().try_fold(0u64,|m,v|Ok(m.max(exact_id(v)?)))?
+        .checked_add(1).ok_or_else(||"E_LIMIT: actual new correspondence identity".into())
+}
+fn ancestry(part:&Value,indices:[usize;3],w:Point,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut terms=BTreeMap::<u64,[f64;3]>::new();
+    for (side,index) in indices.into_iter().enumerate(){
+        let values=part["sourceVertexWeights"][index].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: original ancestry")?;
+        let mut seen=BTreeSet::new();let mut total=0.;
+        for term in values{
+            b.charge(24,c)?;b.reserve(96)?;
+            let pair=term.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual ancestral coefficient")?;
+            let origin=exact_id(&pair[0])?;let value=exact_scalar(&pair[1])?;
+            if !seen.insert(origin)||!(0. ..=1.).contains(&value){return Err("E_BINDING: unique nonnegative original ancestry".into());}
+            terms.entry(origin).or_default()[side]=value;total+=value;
+        }
+        if (total-1.).abs()>1e-8{return Err("E_BINDING: actual original ancestry is not normalized".into());}
+    }
+    let mut result=Vec::new();let mut total=0.;
+    for (origin,values) in terms{
+        let exact=RationalVertex::from_binary64_barycentric(values.map(|x|[x,0.,0.]),w,b,c)?;
+        let value=exact.presentation(b,c)?.0[0];
+        if value>0.{result.push(json!([origin,value]));total+=value;}
+    }
+    if (total-1.).abs()>1e-8{return Err("E_BINDING: actual new ancestry is not normalized".into());}
+    Ok(Value::Array(result))
+}
+fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n:usize,w:Point,
+    topology:u64,uv_id:u64,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let index=rows(output,"vertices")?.len();
+    b.reserve(8192)?;
+    let pos=field::<3>(&part["vertices"],indices,n,w,false,b,c)?;
+    let uv=field::<2>(&part["uv"],indices,n,w,false,b,c)?;
+    orientation([tuple(&part["vertices"][indices[0]])?,tuple(&part["vertices"][indices[1]])?,
+        tuple(&part["vertices"][indices[2]])?],pos,b,c)?;
+    uv_orientation([tuple(&part["uv"][indices[0]])?,tuple(&part["uv"][indices[1]])?,
+        tuple(&part["uv"][indices[2]])?],uv,b,c)?;
+    push(output,"vertices",json!(pos))?;push(output,"uv",json!(uv))?;
+    if !part["normals"].is_null(){field_append::<3>(&part["normals"],&mut output["normals"],indices,n,w,true,b,c)?;}
+    if !part["tangents"].is_null(){field_append::<4>(&part["tangents"],&mut output["tangents"],indices,n,w,true,b,c)?;}
+    push(output,"topologyVertices",json!(topology))?;push(output,"uvVertices",json!(uv_id))?;
+    push(output,"sourceVertexWeights",ancestry(part,indices,w,b,c)?)?;
+    let ids=rows(part,"joint_indices")?;let values=rows(part,"weights")?;
+    if !ids.is_empty()||!values.is_empty(){
+        if ids.len()!=n||values.len()!=n{return Err("E_BINDING: complete original skin incidence".into());}
+        let joints=source["joints"].as_array().ok_or("E_BINDING: actual original rig catalog")?.len();
+        let palette=canonical_influence(part,indices[0],joints,b,c)?;
+        for v in &indices[1..]{
+            if canonical_influence(part,*v,joints,b,c)?!=palette{
+                return Err("E_UNIDENTIFIED: averaging nonuniform skin palettes would not preserve the actual articulated surface".into());
+            }
+        }
+        push(output,"joint_indices",json!(palette.keys().collect::<Vec<_>>()))?;
+        push(output,"weights",json!(palette.values().collect::<Vec<_>>()))?;
+    }
+    if part.get("texcoords").zip(part.get("uvSets")).is_some_and(|(a,z)|!a.is_null()&&!z.is_null()&&a!=z){
+        return Err("E_BINDING: original named UV aliases disagree".into());
+    }
+    for key in ["texcoords","uvSets"]{
+        if part[key].is_null(){continue;}
+        for (name,values) in part[key].as_object().ok_or("E_BINDING: actual UV catalogue")?{
+            field_append::<2>(values,&mut output[key][name],indices,n,w,false,b,c)?;
+            if name=="0"&&output[key][name][index]!=json!(uv){return Err("E_BINDING: primary native UV aliases disagree".into());}
+        }
+    }
+    if !part["colors"].is_null(){
+        if let Some(sets)=part["colors"].as_object(){
+            for (name,values) in sets{field_append::<4>(values,&mut output["colors"][name],indices,n,w,false,b,c)?;}
+        }else{field_append::<4>(&part["colors"],&mut output["colors"],indices,n,w,false,b,c)?;}
+    }
+    if part.get("morphTargets").zip(part.get("morph_targets")).is_some_and(|(a,z)|a!=z){
+        return Err("E_BINDING: original morph aliases disagree".into());
+    }
+    for key in ["morphTargets","morph_targets"]{
+        if part[key].is_null(){continue;}
+        let targets=part[key].as_array().ok_or("E_BINDING: original native morph target bank")?;
+        for (i,target) in targets.iter().enumerate(){
+            if target.as_object().is_none_or(|o|o.is_empty()||o.keys().any(|k|!matches!(k.as_str(),"positions"|"normals"|"tangents"))){
+                return Err("E_SCOPE: unknown source morph field".into());
+            }
+            for field in ["positions","normals","tangents"]{
+                if target[field].is_null(){continue;}
+                if field!="positions"&&part[field].is_null(){return Err("E_BINDING: direction morph lacks its native base".into());}
+                field_append::<3>(&target[field],&mut output[key][i][field],indices,n,w,field!="positions",b,c)?;
+            }
+        }
+    }
+    if output["surfaceInteriorSubdivisions"].is_null(){output["surfaceInteriorSubdivisions"]=json!([]);}
+    push(output,"surfaceInteriorSubdivisions",json!({"schema":"asterion.surface-interior-subdivision/1",
+        "originalRenderTriangle":indices,"insertedRenderVertex":index,"insertedTopologyVertex":topology,"insertedUvVertex":uv_id,
+        "sourceBarycentric":w}))?;
+    Ok(index)
+}
+
+pub(super) fn apply(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let maximum=usize::try_from(scope["maximumInsertedVertices"].as_u64().filter(|v|*v>0).ok_or("E_LIMIT: bounded interior refinement")?)?;
+    let w=weights(&scope["interiorBarycentric"],b,c)?;
+    let mut selected=BTreeMap::<&str,Option<BTreeSet<&str>>>::new();
+    for row in rows(scope,"regions")?{
+        let name=id(row,"component")?;
+        let labels=if row["faceLabels"].is_null(){None}else{
+            let mut labels=BTreeSet::new();
+            for label in rows(row,"faceLabels")?{
+                b.charge(8,c)?;b.reserve(96)?;
+                let label=label.as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: selected native face role")?;
+                if !labels.insert(label){return Err("E_SCOPE: duplicate selected native role".into());}
+            }
+            if labels.is_empty(){return Err("E_SCOPE: empty refinement region".into());}Some(labels)
+        };
+        if selected.insert(name,labels).is_some(){return Err("E_SCOPE: repeated component".into());}
+    }
+    let parts=rows(source,"components")?;let mut result=source.clone();
+    let mut inserted=0usize;let mut reports=Vec::new();
+    for (part_index,part) in parts.iter().enumerate(){
+        let name=id(part,"id")?;let Some(labels)=selected.remove(name)else{continue;};
+        let n=rows(part,"vertices")?.len();let faces=rows(part,"triangles")?;
+        let face_labels=rows(part,"faceLabels")?;let lineage=rows(part,"sourceFaces")?;
+        let topology=rows(part,"topologyVertices")?;let uv_ids=rows(part,"uvVertices")?;
+        if topology.len()!=n||uv_ids.len()!=n||face_labels.len()!=faces.len()||lineage.len()!=faces.len(){
+            return Err("E_BINDING: actual original face, vertex and atlas incidence".into());
+        }
+        let material=part.get("faceMaterials").filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==faces.len())
+            .ok_or("E_BINDING: original face material incidence")).transpose()?;
+        let ownership=part.get("faceOwnership").filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==faces.len())
+            .ok_or("E_BINDING: original face ownership incidence")).transpose()?;
+        let mut nt=next_id(topology)?;let mut nu=next_id(uv_ids)?;
+        let mut out_faces=Vec::<[usize;3]>::new();let mut out_labels=Vec::new();let mut out_lineage=Vec::new();
+        let mut out_materials=Vec::new();let mut out_owners=Vec::new();let mut out_charts=Vec::new();
+        let mut child_ranges=Vec::new();let mut interiors=BTreeMap::new();let mut observed=BTreeSet::new();
+        let mut edits=Vec::new();let mut retained=Vec::new();let mut next_face=0usize;
+        b.reserve(u64::try_from(faces.len())?.checked_mul(384).ok_or("E_LIMIT: interior face selector and topology workspace")?)?;
+        {
+            let output=&mut result["components"][part_index];
+            for chart in rows(part,"uvCharts")?{
+                let first=usize::try_from(exact_id(&chart["firstFace"])?)?;
+                let count=usize::try_from(exact_id(&chart["faceCount"])?)?;
+                let end=first.checked_add(count).filter(|z|*z<=faces.len()&&count>0&&first==next_face)
+                    .ok_or("E_UV: complete actual original chart partition")?;
+                next_face=end;
+                let chart_sources=rows(chart,"sourceFaces")?;
+                if chart_sources.len()!=count{return Err("E_BINDING: exact original chart source lineage".into());}
+                let start=out_faces.len();let mut out_chart_sources=Vec::new();
+                for face in first..end{
+                    b.charge(64,c)?;
+                    let label=face_labels[face].as_str().ok_or("E_BINDING: actual original role")?;
+                    let raw=faces[face].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual native triangle")?;
+                    let tri=[vertex(&raw[0],n)?,vertex(&raw[1],n)?,vertex(&raw[2],n)?];
+                    let child_first=out_faces.len();
+                    let copies=if labels.as_ref().is_some_and(|set|!set.contains(label)){
+                        out_faces.push(tri);retained.push([face,child_first]);1
+                    }else{
+                        observed.insert(label);
+                        inserted=inserted.checked_add(1).filter(|v|*v<=maximum).ok_or("E_LIMIT: selected refinement vertex budget")?;
+                        let m=refine_vertex(source,part,output,tri,n,w,nt,nu,b,c)?;
+                        nt=nt.checked_add(1).ok_or("E_LIMIT: actual topology identity")?;
+                        nu=nu.checked_add(1).ok_or("E_LIMIT: actual chart identity")?;
+                        for side in 0..3{out_faces.push([tri[side],tri[(side+1)%3],m]);}
+                        interiors.insert(face,w);
+                        edits.push(json!({"sourceFace":face,"faces":[child_first,child_first+1,child_first+2],
+                            "insertedVertex":m,"sourceBarycentric":w}));3
+                    };
+                    child_ranges.push(Children{first:child_first,count:copies,edge_offset:None,fraction:None});
+                    for _ in 0..copies{
+                        out_labels.push(face_labels[face].clone());out_lineage.push(lineage[face].clone());
+                        out_chart_sources.push(chart_sources[face-first].clone());
+                        if let Some(material)=material{out_materials.push(material[face].clone());}
+                        if let Some(ownership)=ownership{out_owners.push(ownership[face].clone());}
+                    }
+                }
+                let mut revised=chart.clone();revised["firstFace"]=json!(start);
+                revised["faceCount"]=json!(out_faces.len()-start);revised["sourceFaces"]=Value::Array(out_chart_sources);out_charts.push(revised);
+            }
+            if next_face!=faces.len()||labels.as_ref().is_some_and(|v|v!=&observed)||edits.is_empty(){
+                return Err("E_SCOPE: selected actual regions require complete source chart coverage".into());
+            }
+            output["topologyFaces"]=json!(out_faces.iter().map(|f|f.map(|i|output["topologyVertices"][i].clone())).collect::<Vec<_>>());
+            output["triangles"]=json!(out_faces);output["faceLabels"]=Value::Array(out_labels);
+            output["sourceFaces"]=Value::Array(out_lineage);output["uvCharts"]=Value::Array(out_charts);
+            if material.is_some(){output["faceMaterials"]=Value::Array(out_materials);}
+            if ownership.is_some(){output["faceOwnership"]=Value::Array(out_owners);}
+        }
+        let (bindings,semantic)=semantic_refinement::triangle_bindings_with_interiors(&result,part_index,&child_ranges,&interiors,b,c)?;
+        if !bindings.is_null(){result["semanticBindings"]=bindings;}
+        reports.push(json!({"component":name,"operation":"interior-face-star-subdivision","edits":edits,
+            "retainedFaceIndicesBeforeAfter":retained,"nativeTriangleSemanticRefinement":semantic,
+            "positionField":"exact original affine domain","sourceAuthority":"pinned original faces and material coordinates"}));
+    }
+    if !selected.is_empty()||inserted==0{return Err("E_SCOPE: no actual native faces selected for refinement".into());}
+    let updated=rows(&result,"components")?.iter().map(|part|{
+        let mut row=json!({"id":part["id"],"topologyVertices":part["topologyVertices"],"uvVertices":part["uvVertices"],
+            "sourceVertexWeights":part["sourceVertexWeights"],"sourceFaces":part["sourceFaces"],"charts":part["uvCharts"]});
+        for (native,export) in [("surfaceFeatureRefinements","refinedFeatures"),("surfacePositionMorphRefinements","positionMorphRefinements"),
+            ("surfaceEdgeSubdivisions","edgeSubdivisions"),("surfaceInteriorSubdivisions","interiorSubdivisions")]{
+            if !part[native].is_null(){row[export]=part[native].clone();}
+        }row
+    }).collect::<Vec<_>>();
+    result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":updated});
+    Ok(json!({"asset":result,"changedVertices":0,"topologyChanges":reports,"insertedVertices":inserted,
+        "untargetedState":"original vertices and unselected face fields retained without recomputation","authority":"pinned-prior-native-surface"}))
+}
+
+/// Independent actual decoded fields, not the editor's emitted success
+/// flag. All authored morph coefficient fields use the same parent domain.
+fn verify_field<const N:usize>(actual:&Value,ids:[usize;3],m:usize,n:usize,w:Point,constant:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let out=field::<N>(actual,ids,n,w,constant,b,c)?;
+    let mid=tuple::<N>(&actual[m])?;
+    if out!=mid||mid.iter().any(|v|f64::from(*v as f32)!=*v){
+        return Err("E_EXPORT: independently reopened interior attribute changed its original material coordinates".into());
+    }
+    Ok(())
+}
+pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:&[Vec<f64>],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(history)=component.get("surfaceInteriorSubdivisions").filter(|v|!v.is_null())else{return Ok(Value::Null);};
+    let history=history.as_array().ok_or("E_BINDING: actual retained interior subdivision history")?;
+    let n=rows(decoded,"vertices")?.len();let topology=rows(component,"topologyVertices")?;let uv=rows(component,"uvVertices")?;
+    if topology.len()!=n||uv.len()!=n||history.len()>n||joints.len()!=skin.len()||!joints.is_empty()&&joints.len()!=n{
+        return Err("E_EXPORT: complete actual interior refinement incidence".into());
+    }
+    let tex=decoded["texcoords"].as_object().ok_or("E_EXPORT: independently decoded UV catalogue")?;
+    let colors=decoded["colors"].as_object().ok_or("E_EXPORT: independently decoded color catalogue")?;
+    let targets=decoded["morphTargets"].as_array().ok_or("E_EXPORT: independently decoded morph catalogue")?;
+    let expected=component.get("morphTargets").or_else(||component.get("morph_targets")).and_then(Value::as_array).map_or(0,Vec::len);
+    if targets.len()!=expected||!tex.contains_key("0"){return Err("E_EXPORT: actual interior morph or primary UV catalogue changed".into());}
+    let mut seen=BTreeSet::new();
+    for row in history{
+        b.charge(128,c)?;b.reserve(96)?;
+        if row["schema"]!="asterion.surface-interior-subdivision/1"{return Err("E_BINDING: actual interior history schema".into());}
+        let m=usize::try_from(exact_id(&row["insertedRenderVertex"])?)?;
+        let a=row["originalRenderTriangle"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual original triangle identity")?;
+        let ids=[usize::try_from(exact_id(&a[0])?)?,usize::try_from(exact_id(&a[1])?)?,usize::try_from(exact_id(&a[2])?)?];
+        if m>=n||ids.iter().any(|v|*v>=m)||ids[0]==ids[1]||ids[1]==ids[2]||ids[0]==ids[2]||!seen.insert(m)
+            ||topology[m]!=row["insertedTopologyVertex"]||uv[m]!=row["insertedUvVertex"]{
+            return Err("E_BINDING: actual retained interior source and inserted vertex identities".into());
+        }
+        let w=weights(&row["sourceBarycentric"],b,c)?;
+        verify_field::<3>(&decoded["vertices"],ids,m,n,w,false,b,c)?;
+        if !component["normals"].is_null(){verify_field::<3>(&decoded["normals"],ids,m,n,w,true,b,c)?;}
+        if !component["tangents"].is_null(){verify_field::<4>(&decoded["tangents"],ids,m,n,w,true,b,c)?;}
+        orientation([tuple(&decoded["vertices"][ids[0]])?,tuple(&decoded["vertices"][ids[1]])?,
+            tuple(&decoded["vertices"][ids[2]])?],tuple(&decoded["vertices"][m])?,b,c)?;
+        uv_orientation([tuple(&tex["0"][ids[0]])?,tuple(&tex["0"][ids[1]])?,tuple(&tex["0"][ids[2]])?],
+            tuple(&tex["0"][m])?,b,c)?;
+        for uv in tex.values(){verify_field::<2>(uv,ids,m,n,w,false,b,c)?;}
+        for color in colors.values(){verify_field::<4>(color,ids,m,n,w,false,b,c)?;}
+        for target in targets{
+            for field in ["positions","normals","tangents"]{
+                if !target[field].is_null(){verify_field::<3>(&target[field],ids,m,n,w,field!="positions",b,c)?;}
+            }
+        }
+        if !joints.is_empty()&&ids.iter().any(|&v|joints[v]!=joints[m]||skin[v]!=skin[m]){
+            return Err("E_EXPORT: independently reopened interior skin palette changed the articulated material domain".into());
+        }
+    }
+    b.reserve(512)?;
+    Ok(json!({"schema":"asterion.reopened-interior-subdivision-observation/1","actualSubdivisions":history.len(),
+        "decodedUvSets":tex.len(),"decodedColorSets":colors.len(),"decodedMorphTargets":targets.len(),"effectiveSkinCompared":!joints.is_empty()}))
+}
