@@ -106,6 +106,61 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertAlmostEqual(value[0], -.25)
         self.assertEqual(value[3], 1.)
 
+    @staticmethod
+    def raster_cell(region, layer, opacity=1.):
+        points = [[0., 0.], [3., 0.], [0., 3.]]
+        return {"region": region, "role": region, "points": points, "original": points,
+            "flow": [0., 0.], "opacity": opacity, "pigment": [], "layer": layer, "face": [0, 1, 2]}
+
+    def test_all_intersected_layers_require_order_even_under_opaque_foreground(self):
+        front = self.raster_cell("front", 3)
+        lower = self.raster_cell("lower", 1)
+        conflicting = self.raster_cell("conflicting", 1)
+        point = [.5, .5]
+        for cells in ([front, lower, conflicting], [lower, conflicting, front], [lower, front, conflicting]):
+            with self.assertRaisesRegex(Exception, "explicit-order-for-overlapping-planar-regions"):
+                self.evaluate("artwork.hit", {"cells": cells, "point": point})
+        hits = self.evaluate("artwork.ordered-hits", {"cells": [front, lower], "point": point})
+        self.assertEqual([row["cell"]["region"] for row in hits], ["lower", "front"])
+
+    def test_unchanged_translucent_ray_retains_flattened_rgba_without_recompositing(self):
+        front = self.raster_cell("front", 3, .5)
+        lower = self.raster_cell("lower", 1, .6)
+        source = {"pixels": {"shape": [1, 4, 4, 4],
+            "values": [.25]*16 + [-.25]*16 + [.5]*16 + [.2]*16},
+            "locality": {"editable": [False]*16}}
+        completion = {"shape": [1, 4, 4, 4, 4], "values": [-.8]*256}
+        result = self.evaluate("artwork.sample-pixel", {"cells": [front, lower],
+            "originalCells": [lower, front], "source": source, "completion": completion,
+            "completionIndex": 0, "pixel": 5})
+        self.assertEqual(result["values"], [.25, -.25, .5, .2])
+        self.assertFalse(result["inferred"])
+        self.assertFalse(result["protectedConflict"])
+        self.assertTrue(result["originalPixelRetained"])
+
+    def test_changed_lower_layer_invalidates_complete_ray_identity(self):
+        front = self.raster_cell("front", 3, .5)
+        lower = self.raster_cell("lower", 1, .6)
+        point = [1., 1.]
+        ray = lambda cells: self.evaluate("artwork.ordered-hits", {"cells": cells, "point": point})
+        original = ray([front, lower])
+        for changed in ({**lower, "flow": [.5, 0.]}, {**lower, "opacity": .7},
+            {**lower, "region": "replacement"}, {**lower, "pigment": [{"operator": "add"}]}):
+            current = ray([front, changed])
+            self.assertFalse(self.evaluate("artwork.ray-unchanged", {"currentRay": current,
+                "originalRay": original, "point": point}))
+        self.assertFalse(self.evaluate("artwork.ray-unchanged", {"currentRay": ray([front]),
+            "originalRay": original, "point": point}))
+
+    def test_flattened_translucent_source_is_not_isolated_material(self):
+        lower = self.raster_cell("lower", 1)
+        front = self.raster_cell("front", 3, .5)
+        inputs = {"tap": {"point": [1., 1.], "weight": 1.},
+            "originalCells": [lower, front], "region": "front"}
+        self.assertFalse(self.evaluate("artwork.tap-observed", inputs))
+        self.assertTrue(self.evaluate("artwork.tap-observed", {**inputs,
+            "originalCells": [lower, {**front, "opacity": 1.}]}))
+
     def test_source_pigment_addition_combines_before_one_declared_clamp(self):
         law = {"value": [2.], "units": "srgb-unit", "operator": "add", "boundary": "clamp", "composition": "additive"}
         result = self.evaluate("artwork.pigment", {"pixels": [0., 0., 0., .25], "laws": [law, {**law, "value": [-2.]}]})
