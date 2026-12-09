@@ -216,13 +216,14 @@ fn grouped_or_axis_skin(source:&Value,part:&Value,support:[usize;4],bary:Point,b
         Err(error) if diagonal_skin::interior_axis_moment_possible(&error.to_string())=>{
             let appearance=b.with_live_scope(|b|rotating_appearance(source,part,None,b,c))?;
             if appearance==RotatingAppearance::AxialNormal{
-                let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,true,b,c)?;
+                let track=morph_path::native_track(&source["timeline"],part,b,c)?;
+                let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,Some(track.as_ref()),b,c)?;
                 return Ok(("certified-varying-rotation-moments-with-axial-lit-normal",None,Some(count)));
             }
             match diagonal_skin::native_interior_axis_moments(source,part,support,bary,b,c){
                 Ok(axis)=>Ok(("certified-varying-rotation-axial-moments-unlit",Some(axis),None)),
                 Err(error) if diagonal_skin::interior_independent_axis_moment_possible(&error.to_string())=>{
-                    let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,false,b,c)?;
+                    let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,None,b,c)?;
                     Ok(("certified-varying-rotation-independent-moments-unlit",None,Some(count)))
                 },
                 Err(error)=>Err(error),
@@ -457,9 +458,9 @@ fn verify_field<const N:usize>(actual:&Value,ids:[usize;3],m:usize,n:usize,w:Poi
 /// Bind exact active playback, in addition to the static morph accessors
 /// checked by observe. The owned E03 mesh instance has no translation/scale/
 /// rotation channels; arbitrary independent motion belongs to its real rig.
-pub(crate) fn verify_active_component_program(asset:&Value,glb:&Value,component:&Value,mesh:usize,
-    b:&mut Budget,c:&AtomicBool)->Result<()>{
-    let Some(_)=component.get("surfaceInteriorSubdivisions").filter(|v|!v.is_null())else{return Ok(());};
+pub(crate) fn verify_active_component_program<'a>(asset:&Value,glb:&'a Value,component:&Value,mesh:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<morph_path::Track<'a>>>{
+    let Some(_)=component.get("surfaceInteriorSubdivisions").filter(|v|!v.is_null())else{return Ok(None);};
     b.with_live_scope(|b|{
         let mut found=None;
         for node in rows(glb,"nodes")?{
@@ -478,12 +479,11 @@ pub(crate) fn verify_active_component_program(asset:&Value,glb:&Value,component:
             }
         }
         let authored=morph_path::native_track(&asset["timeline"],component,b,c)?;
-        let _=morph_path::reopened_track(glb,mesh,component,authored.as_ref(),b,c)?;
-        Ok(())
+        morph_path::reopened_track(glb,mesh,component,authored.as_ref(),b,c)
     })
 }
 
-pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:&[Vec<f64>],scene:Option<(&Value,&Value)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:&[Vec<f64>],scene:Option<(&Value,&Value)>,track:Option<&morph_path::Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(history)=component.get("surfaceInteriorSubdivisions").filter(|v|!v.is_null())else{return Ok(Value::Null);};
     let history=history.as_array().ok_or("E_BINDING: actual retained interior subdivision history")?;
     let n=rows(decoded,"vertices")?.len();let topology=rows(component,"topologyVertices")?;let uv=rows(component,"uvVertices")?;
@@ -580,7 +580,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                     if b.with_live_scope(|b|rotating_appearance(asset,component,Some(glb),b,c))?!=expected{
                         return Err("E_EXPORT: actual rotating interior material class differs from the original proof".into());
                     }
-                    let count=diagonal_skin::reopen_interior_independent_moments(asset,glb,decoded,corners,w,lit,b,c)?;
+                    let count=diagonal_skin::reopen_interior_independent_moments(asset,glb,decoded,corners,w,lit.then_some(track),b,c)?;
                     if row["actualIndependentJointMomentDomains"].as_u64()!=Some(u64::try_from(count)?){
                         return Err("E_EXPORT: independently recovered fixed-axis support roster differs from protected source".into());
                     }
@@ -687,10 +687,10 @@ mod tests{
             "animations":[{"channels":[channel(1,1.),channel(2,2.)]}]});
         let ids=vec![vec![1],vec![2],vec![1,2],vec![0],vec![1]];
         let weights=vec![vec![1.],vec![1.],vec![0.25,0.75],vec![1.],vec![1.]];
-        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(read["actualCommonAffineInteriorDomains"],1);
         glb["animations"][0]["channels"][1]["samples"][1][0]=json!(3.125);
-        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).is_err());
         source["timeline"]["channels"][1]["samples"][1][0]=json!(3.125);
         source["timeline"]["channels"][1]["times"]=json!([0.,2.]);
         let edited=apply(&source,&scope(),&mut b,&c).unwrap();
@@ -704,13 +704,13 @@ mod tests{
         glb["animations"][0]["channels"][1]["times"]=json!([0.,2.]);
         let ids=vec![vec![1],vec![2],vec![1,2],vec![0],vec![1,2]];
         let mut weights=vec![vec![1.],vec![1.],vec![0.25,0.75],vec![1.],vec![0.5625,0.4375]];
-        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
         let mut substituted=part.clone();
         substituted["weights"][4]=json!([0.5,0.5]);
         decoded["weightSets"]["0"][4]=json!([0.5,0.5,0.,0.]);
         weights[4]=vec![0.5,0.5];
-        assert!(observe(&substituted,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        assert!(observe(&substituted,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).is_err());
         decoded["weightSets"]["0"][4]=json!([0.5625,0.4375,0.,0.]);
         weights[4]=vec![0.5625,0.4375];
         let angular=|sign:f64|json!([[0.,0.,0.,sign],[0.,0.,sign,0.]]);
@@ -724,7 +724,7 @@ mod tests{
         }
         let rotating=apply(&source,&scope(),&mut b,&c).unwrap();
         let rotating_part=&rotating["asset"]["components"][0];
-        let read=observe(rotating_part,&decoded,&ids,&weights,Some((&rotating["asset"],&glb)),&mut b,&c).unwrap();
+        let read=observe(rotating_part,&decoded,&ids,&weights,Some((&rotating["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
         source["timeline"]["channels"][3]["samples"][1]=json!([-1.,0.,0.,0.]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
@@ -747,7 +747,7 @@ mod tests{
         }
         let stretching=apply(&source,&scope(),&mut b,&c).unwrap();
         let stretching_part=&stretching["asset"]["components"][0];
-        let read=observe(stretching_part,&decoded,&ids,&weights,Some((&stretching["asset"],&glb)),&mut b,&c).unwrap();
+        let read=observe(stretching_part,&decoded,&ids,&weights,Some((&stretching["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
         source["timeline"]["channels"][5]["samples"][1][0]=json!(2.625);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
@@ -815,10 +815,10 @@ mod tests{
             "document":{"nodes":[{},{},{}],"materials":[unlit]},
             "skins":[{"joints":[0,1,2],"inverseBindMatrices":vec![flat;3]}],
             "animations":[{"channels":tracks}]});
-        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(read["actualVaryingRotationalMomentUnlitDomains"],1);
         glb["document"]["materials"][0]["extensions"]=Value::Null;
-        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).is_err());
 
         // The same positional law now preserves the actual lit normal:
         // each independently rotating joint fixes z, despite different
@@ -832,13 +832,40 @@ mod tests{
         let lit_part=&lit["asset"]["components"][0];
         let mut lit_decoded=lit_part.clone();
         for field in ["texcoords","jointSets","weightSets"]{lit_decoded[field]=decoded[field].clone();}
-        let lit_read=observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),&mut b,&c).unwrap();
+        let lit_read=observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(lit_read["actualVaryingRotationalMomentLitNormalDomains"],1);
         glb["document"]["materials"][0]["normalTexture"]=json!({"index":0});
-        assert!(observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),&mut b,&c).is_err());
+        assert!(observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),None,&mut b,&c).is_err());
         glb["document"]["materials"][0].as_object_mut().unwrap().remove("normalTexture");
         glb["animations"][0]["channels"][0]["samples"][1]=json!([sz,0.,0.,cz]);
-        assert!(observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),&mut b,&c).is_err());
+        assert!(observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),None,&mut b,&c).is_err());
+        glb["animations"][0]["channels"][0]["samples"][1]=json!([0.,0.,sz,cz]);
+
+        // Reopened active CUBICSPLINE weights must preserve a nonzero
+        // normal across the exact interior of each certified span.
+        glb["nodes"].as_array_mut().unwrap().push(json!({"index":3,"mesh":0,"children":[]}));
+        glb["document"]["nodes"].as_array_mut().unwrap().push(json!({"mesh":0}));
+        source["components"][0]["morphTargets"][0]["normals"]=json!(vec![[0.,0.,-1.];4]);
+        source["timeline"]["channels"].as_array_mut().unwrap().push(json!({"target":{"kind":"component","id":"surface"},
+            "path":"weights","times":[0.,1.],"interpolation":"CUBICSPLINE",
+            "samples":[[[0.],[0.],[1.]],[[-1.],[0.],[0.]]]}));
+        glb["animations"][0]["channels"].as_array_mut().unwrap().push(json!({"target":{"node":3,"path":"weights"},
+            "times":[0.,1.],"interpolation":"CUBICSPLINE","sampleWidth":1,
+            "samples":[[0.],[0.],[1.],[-1.],[0.],[0.]]}));
+        let curved=apply(&source,&scope(),&mut b,&c).unwrap();
+        let curved_part=&curved["asset"]["components"][0];
+        let mut curved_decoded=curved_part.clone();
+        for field in ["texcoords","jointSets","weightSets"]{curved_decoded[field]=decoded[field].clone();}
+        let actual=verify_active_component_program(&curved["asset"],&glb,curved_part,0,&mut b,&c).unwrap();
+        assert_eq!(observe(curved_part,&curved_decoded,&ids,&weights,Some((&curved["asset"],&glb)),actual.as_ref(),&mut b,&c)
+            .unwrap()["actualVaryingRotationalMomentLitNormalDomains"],1);
+        glb["animations"][0]["channels"][2]["samples"][2]=json!([4.]);
+        assert!(verify_active_component_program(&curved["asset"],&glb,curved_part,0,&mut b,&c).is_err());
+        source["timeline"]["channels"][2]["samples"][0][2]=json!([4.]);
+        source["timeline"]["channels"][2]["samples"][1][0]=json!([-4.]);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err()); // keys pass; midpoint collapses
+        source["timeline"]["channels"][2]["samples"][0][2]=json!([1.]);
+        source["timeline"]["channels"][2]["samples"][1][0]=json!([-1.]);
         source["components"][0]["normals"]=json!(vec![[1.,0.,0.];4]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
         source["components"][0]["normals"]=json!(vec![[0.,0.,1.];4]);
@@ -896,7 +923,7 @@ mod tests{
             "document":{"nodes":[{},{},{},{}],"materials":[unlit]},
             "skins":[{"joints":[0,1,2,3],"inverseBindMatrices":vec![flat;4]}],
             "animations":[{"channels":actual_tracks}]});
-        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(read["actualVaryingIndependentAxisMomentUnlitDomains"],1);
         source["timeline"]["channels"][2]["samples"][1]=json!([0.,0.,s,w]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
@@ -946,11 +973,11 @@ mod tests{
             "document":{"nodes":[{},{},{},{},{}]},
             "skins":[{"joints":[0,1,2,3,4],"inverseBindMatrices":vec![flat;5]}],
             "animations":[{"channels":tracks}]});
-        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).unwrap();
         assert_eq!(read["actualGroupedIndependentArticulationInteriorDomains"],1);
         assert!(read["actualGroupedInteriorRankCells"].as_u64().unwrap()>1);
         glb["animations"][0]["channels"][1]["times"][1]=json!(2.25);
-        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),None,&mut b,&c).is_err());
         source["components"][0]["weights"][0]=json!([0.75,0.25]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
         source["components"][0]["weights"]=json!([[0.5,0.5],[0.5,0.5],[0.25,0.25,0.5],[1.]]);
@@ -974,9 +1001,9 @@ mod tests{
         let mut actual=p.clone();actual["texcoords"]["0"]=p["uv"].clone();
         let ids=vec![vec![0,1],vec![0,1],vec![0,1],vec![0],vec![0,1]];
         let weights=vec![vec![0.75,0.25],vec![0.75,0.25],vec![0.75,0.25],vec![1.],vec![0.75,0.25]];
-        assert_eq!(observe(p,&actual,&ids,&weights,None,&mut b,&c).unwrap()["actualSubdivisions"],1);
+        assert_eq!(observe(p,&actual,&ids,&weights,None,None,&mut b,&c).unwrap()["actualSubdivisions"],1);
         actual["morphTargets"][0]["positions"][4][2]=json!(2.);
-        assert!(observe(p,&actual,&ids,&weights,None,&mut b,&c).is_err());
+        assert!(observe(p,&actual,&ids,&weights,None,None,&mut b,&c).is_err());
     }
     #[test]
     fn nonuniform_palette_is_not_silently_averaged_and_original_state_is_unchanged(){

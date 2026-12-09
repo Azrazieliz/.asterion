@@ -781,8 +781,8 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let exact_split=b.with_live_scope(|b|split_attribute_refinement::observe(component,part,&si,&sw,b,c))?;
             let split_bytes=crate::native_program::value_bytes(&exact_split,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(split_bytes)?;
-            crate::owned_surface_edit::interior_refinement::verify_active_component_program(expected,decoded,component,index,b,c)?;
-            let interior=b.with_live_scope(|b|crate::owned_surface_edit::interior_refinement::observe(component,part,&si,&sw,Some((expected,decoded)),b,c))?;
+            let actual_interior_track=crate::owned_surface_edit::interior_refinement::verify_active_component_program(expected,decoded,component,index,b,c)?;
+            let interior=b.with_live_scope(|b|crate::owned_surface_edit::interior_refinement::observe(component,part,&si,&sw,Some((expected,decoded)),actual_interior_track.as_ref(),b,c))?;
             b.reserve(crate::native_program::value_bytes(&interior,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let mut source=collapsed(part,component,&indices,si,sw,b,c)?;
             let matches=array(&requirements["components"])?.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();

@@ -2,8 +2,8 @@
 //! interior split. Positional moments in the common bind transform may vary
 //! along a true rotation axis, but must cancel independently perpendicular
 //! to it. This is not a guarantee of lit-normal interpolation equivalence.
-use super::{BTreeSet,Joint,Palette,Rig,Vec3,common_interior_partition,common_linear,coords,rotating,rows};
-use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,Result};
+use super::{BTreeSet,Joint,Palette,Rig,Track,Vec3,common_interior_partition,common_linear,coords,rotating,rows};
+use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::Value;
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
 
@@ -168,7 +168,7 @@ fn verify_independent_moments(field:&Value,ids:[usize;4],bary:Vec3,palette:&Pale
 // avoiding a rounded inversion. This covers either direct skinned normals or
 // inverse-transpose normals, including the inverse transpose of the blend.
 fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
-    domains:&[(usize,Option<Vec3>)],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    domains:&[(usize,Option<Vec3>)],track:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if !part["tangents"].is_null(){
         return Err("E_UNIDENTIFIED: lit rotating interior tangent field needs its own invariant proof".into());
     }
@@ -193,19 +193,68 @@ fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
             return Err("E_UNIDENTIFIED: lit rotating interior normal is not fixed by every actual joint direction map".into());
         }
     }
-    if let Some(targets)=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null()){
-        for target in rows(targets)?{
-            b.charge(16,c)?;
-            if !target["tangents"].is_null()||!target["normals"].is_null()&&
-                source_points(&target["normals"],ids)?.into_iter().any(|v|v!=[0.;3]){
-                return Err("E_UNIDENTIFIED: lit rotating interior varying direction morph needs a continuous invariant proof".into());
-            }
+    let Some(targets)=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null()) else{
+        if track.is_some(){return Err("E_BINDING: lit rotating interior track lacks morph targets".into());}
+        return Ok(());
+    };
+    let targets=rows(targets)?;
+    let coordinate=base.iter().position(|v|*v!=0.).ok_or("E_INVARIANT: actual nonzero normal coordinate")?;
+    let polarity=base[coordinate].signum();
+    let offset=base[coordinate].abs();
+    b.reserve(u64::try_from(targets.len())?.checked_mul(16).ok_or("E_LIMIT: lit rotating normal controls")?)?;
+    let mut coefficients=Vec::new();coefficients.try_reserve_exact(targets.len())?;
+    for target in targets{
+        b.charge(16,c)?;
+        if !target["tangents"].is_null(){
+            return Err("E_UNIDENTIFIED: lit rotating interior has a tangent morph".into());
         }
+        let coefficient=if target["normals"].is_null(){0.}else{
+            let [a,z,q,m]=source_points(&target["normals"],ids)?;
+            if [z,q,m].into_iter().any(|v|v!=a)||!parallel(base,a,b,c)?{
+                return Err("E_UNIDENTIFIED: actual lit rotating interior direction morph is not spatially constant and axial".into());
+            }
+            polarity*a[coordinate]
+        };
+        coefficients.push(coefficient);
+    }
+    let mut scratch=Vec::new();scratch.try_reserve_exact(targets.len())?;
+    let pose=|weights:&[Value],initial:f64,scratch:&mut Vec<f64>,b:&mut Budget|->Result<Range>{
+        if weights.len()!=coefficients.len(){return Err("E_BINDING: actual lit rotating normal morph weight extent".into());}
+        scratch.clear();
+        for row in weights{b.charge(8,c)?;scratch.push(super::finite(row)?);}
+        let [lo,hi]=exact_affine_enclosure(&coefficients,scratch,initial,b,c)?;
+        Ok(Range::interval(lo,hi))
+    };
+    let positive=|r:Range|->Result<()>{
+        if !r.defined||r.low<=0.{return Err("E_UNIDENTIFIED: actual lit rotating normal morph cancels or reverses".into());}
+        Ok(())
+    };
+    if let Some(default)=part.get("morphWeights").or_else(||part.get("morph_weights")).filter(|v|!v.is_null()){
+        positive(pose(rows(default)?,offset,&mut scratch,b)?)?;
+    }
+    let Some(track)=track else{return Ok(());};
+    let slot=track.value_slot();
+    let mut a=pose(track.sample(0,slot)?,offset,&mut scratch,b)?;
+    positive(a)?;
+    for key in 1..track.clock.len(){
+        let z=pose(track.sample(key,slot)?,offset,&mut scratch,b)?;
+        positive(z)?;
+        // A LINEAR span is a convex combination of strictly positive keys;
+        // STEP uses only the keys. CUBICSPLINE needs actual interval bounds.
+        if track.mode=="CUBICSPLINE"{
+            let h=track.time(key)?.sub(track.time(key-1)?).div(Range::exact(3.));
+            let out=pose(track.sample(key-1,2)?,0.,&mut scratch,b)?;
+            let into=pose(track.sample(key,0)?,0.,&mut scratch,b)?;
+            let mut controls=[Range::exact(0.);7];
+            controls[..4].copy_from_slice(&[a,a.add(h.mul(out)),z.sub(h.mul(into)),z]);
+            super::super::morph_path::prove_positive_scalar(controls,3,b,c)?;
+        }
+        a=z;
     }
     Ok(())
 }
 
-pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,verify_lit:bool,
+pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,lit:Option<Option<&Track<'_>>>,
     b:&mut Budget,c:&AtomicBool)->Result<usize>{
     common_interior_partition(palette,b,c)?;
     let mut support=BTreeSet::new();
@@ -231,7 +280,7 @@ pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bar
     // Joint axes and clocks can be different. Their convex directional
     // maps stay nonsingular by a common quaternion cone, not axis equality.
     rotating::shared_quaternion_cone(&joints,b,c)?;
-    if verify_lit{b.with_live_scope(|b|certify_axial_normal(part,ids,a,first.scale,&domains,b,c))?;}
+    if let Some(track)=lit{b.with_live_scope(|b|certify_axial_normal(part,ids,a,first.scale,&domains,track,b,c))?;}
     b.with_live_scope(|b|verify_independent_moments(&part["vertices"],ids,bary,palette,first,&domains,b,c))?;
     let targets=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null());
     if let Some(targets)=targets{
@@ -256,16 +305,16 @@ mod tests{
         let part=json!({"normals":vec![[0.,0.,1.];4]});
         let domain=[(0,Some([0.,0.,1.]))];
         let pass=[[2.,0.,0.],[0.25,1.,0.],[0.,0.,1.]];
-        assert!(certify_axial_normal(&part,[0,1,2,3],pass,[1.,1.,1.],&domain,&mut b,&c).is_ok());
+        assert!(certify_axial_normal(&part,[0,1,2,3],pass,[1.,1.,1.],&domain,None,&mut b,&c).is_ok());
         // Direct B*n stays on z, but the third row shears B^-T*n away.
         let shear=[[1.,0.,0.],[0.,1.,0.],[0.25,0.,1.]];
-        assert!(certify_axial_normal(&part,[0,1,2,3],shear,[1.,1.,1.],&domain,&mut b,&c).is_err());
+        assert!(certify_axial_normal(&part,[0,1,2,3],shear,[1.,1.,1.],&domain,None,&mut b,&c).is_err());
         // An arbitrary common axis does not have to be a coordinate axis.
         let diagonal=json!({"normals":vec![[0.6,0.8,0.];4]});
         let same=json!({"normals":vec![[0.5,0.5,0.];4]});
         let axis=[(0,Some([0.25,0.25,0.])),(1,None)];
         let identity=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
-        assert!(certify_axial_normal(&same,[0,1,2,3],identity,[1.,1.,1.],&axis,&mut b,&c).is_ok());
-        assert!(certify_axial_normal(&diagonal,[0,1,2,3],identity,[1.,1.,1.],&axis,&mut b,&c).is_err());
+        assert!(certify_axial_normal(&same,[0,1,2,3],identity,[1.,1.,1.],&axis,None,&mut b,&c).is_ok());
+        assert!(certify_axial_normal(&diagonal,[0,1,2,3],identity,[1.,1.,1.],&axis,None,&mut b,&c).is_err());
     }
 }
