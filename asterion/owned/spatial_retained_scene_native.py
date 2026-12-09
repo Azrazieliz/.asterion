@@ -114,6 +114,7 @@ def source_functions(*, allow_native_optical=False):
             Q("eq",G(closure,"/conventionalExportAvailable"),C(False)),
             Q("eq",G(closure,"/sealedReplayDigest"),G(mirror,"/sealedReplayDigest")),
             Q("eq",G(closure,"/worldSurfaceSha256"),G(mirror,"/worldSurfaceSha256")),
+            Q("eq",G(closure,"/sceneOpticalGeometrySha256",C(None)),G(mirror,"/sceneOpticalGeometrySha256",C(None))),
             Q("eq",G(mirror,"/schema"),C("asterion.observed-native-ideal-mirror/1")),
             Q("eq",G(mirror,"/actualReflectedRayUsedByRenderer"),C(True)),
             Q("eq",G(mirror,"/heldoutUsedForFitting"),C(False)),
