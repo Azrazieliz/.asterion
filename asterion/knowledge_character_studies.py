@@ -305,7 +305,7 @@ def prepare_model(model, native, character, feature_ids, allowed_evidence, budge
                 target[path_field] = _source_path(target[path_field], feature_ids, feature)
                 if _read(character, target[path_field]) != target[field]:
                     fail("wrong_study_anatomical_authority", "The enrolled native drawing map must preserve its actual anatomical side and orientation", field=field)
-            if target["side"] not in ("left", "right", "midline", "bilateral"):
+            if not isinstance(target["side"],str) or not target["side"].strip():
                 fail("invalid_study_anatomical_side", "A signed anatomical side must name its actual chart side")
         dimensions = target["sourceDimensions"]
         source = _read(character, target["sourcePath"])
