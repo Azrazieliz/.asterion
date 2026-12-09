@@ -6,7 +6,7 @@
 use super::*;
 const EXT:&str="KHR_animation_pointer";
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Base,Metallic,Roughness,Ior,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength}
+enum Property{Base,Metallic,Roughness,Ior,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength,LensYfov}
 impl Property{
     fn parse(name:&str)->Result<Self>{match name{
         "pbrMetallicRoughness/baseColorFactor"=>Ok(Self::Base),
@@ -25,9 +25,12 @@ impl Property{
         Self::Roughness=>"pbrMetallicRoughness/roughnessFactor",Self::Ior=>"extensions/KHR_materials_ior/ior",Self::Emission=>"emissiveFactor",
         Self::AlphaCutoff=>"alphaCutoff",Self::NormalMapScale=>"normalTexture/scale",Self::OcclusionMapStrength=>"occlusionTexture/strength",
         Self::BaseUvOffset=>"pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
+        Self::LensYfov=>"perspective/yfov",
     }}
     fn width(self)->usize{match self{Self::Base=>4,Self::Emission=>3,Self::BaseUvOffset=>2,_=>1}}
-    fn range(self)->[f64;2]{if matches!(self,Self::BaseUvOffset|Self::NormalMapScale){[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if self==Self::AlphaCutoff{[0.,f64::from(f32::MAX)]}else if self==Self::Ior{[1.,f64::from(f32::MAX)]}else{[0.,1.]}}
+    fn range(self)->[f64;2]{if matches!(self,Self::BaseUvOffset|Self::NormalMapScale){[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if self==Self::AlphaCutoff{[0.,f64::from(f32::MAX)]}else if self==Self::Ior{[1.,f64::from(f32::MAX)]}else if self==Self::LensYfov{
+        [f64::from(f32::from_bits(1)),f64::from(f32::from_bits(std::f32::consts::PI.to_bits()-1))]
+    }else{[0.,1.]}}
 }
 #[derive(Clone,Copy)]
 enum Mode{Step,Linear,Cubic}
@@ -89,24 +92,29 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
                 return Err("E_TYPE: actual GLB material pointer cannot also animate a node or another extension".into());
             }
             let pointer=target["extensions"][EXT]["pointer"].as_str().ok_or("E_TYPE: actual GLB material JSON pointer")?;
-            if let Some((slot,field))=pointer.strip_prefix("/cameras/").and_then(|v|v.split_once('/')){
+            let camera_target=if let Some((slot,field))=pointer.strip_prefix("/cameras/").and_then(|v|v.split_once('/')){
                 let index=slot.parse::<u64>()?;
-                if index.to_string()!=slot||field!="perspective/yfov"||!enrolled_production_slots.contains(&index)||has_production_lens{
-                    return Err("E_CAPABILITY: only the independently rebound active production perspective lens pointer is supported".into());
+                if index.to_string()!=slot||field!="perspective/yfov"{
+                    return Err("E_CAPABILITY: actual conventional camera lens pointer needs standard perspective/yfov".into());
                 }
-                // The raw camera adapter owns the actual accessor checks.
-                // Do not mistake camera channels for material state.
-                has_production_lens=true;used=true;continue;
-            }
+                if enrolled_production_slots.contains(&index){
+                    if has_production_lens{return Err("E_BINDING: more than one pointer owns the calibrated production lens".into());}
+                    // Keep the independent signed production optical adapter.
+                    has_production_lens=true;used=true;continue;
+                }
+                Some(usize::try_from(index)?)
+            }else{None};
             if crate::owned_codec::timed_light_glb::pointer_slot(pointer)?.is_some(){
                 // The raw direct-light adapter verifies active scene-root
                 // incidence and uses the actual dense source accessors.
                 has_direct_light_track=true;used=true;continue;
             }
-            let (slot,field)=pointer.strip_prefix("/materials/").and_then(|v|v.split_once('/')).ok_or("E_UNSUPPORTED: native GLB pointer is not an owned material or camera target")?;
-            let material=slot.parse::<usize>()?;
-            if material.to_string()!=slot{return Err("E_TYPE: canonical GLB material pointer index".into());}
-            let property=Property::parse(field)?;
+            let (material,property)=if let Some(camera)=camera_target{(camera,Property::LensYfov)}else{
+                let (slot,field)=pointer.strip_prefix("/materials/").and_then(|v|v.split_once('/')).ok_or("E_UNSUPPORTED: native GLB pointer is not an owned material or camera target")?;
+                let material=slot.parse::<usize>()?;
+                if material.to_string()!=slot{return Err("E_TYPE: canonical GLB material pointer index".into());}
+                (material,Property::parse(field)?)
+            };
             if !bindings.insert((material,property)){return Err("E_CONFLICT: more than one pointer controls the same actual material property".into());}
             let sample=samplers.get(idx(&channel["sampler"])?).ok_or("E_BINDING: actual pointer sampler is absent")?;
             let mode=match sample["interpolation"].as_str().unwrap_or("LINEAR"){
@@ -157,6 +165,13 @@ fn array<'a>(doc:&gltf::Document,index:usize,width:usize,bin:&'a[u8])->Result<(u
 }
 fn float_values(values:&[u8])->impl Iterator<Item=f32>+'_{
     values.chunks_exact(4).map(|p|f32::from_le_bytes([p[0],p[1],p[2],p[3]]))
+}
+fn check_camera(doc:&gltf::Document,slot:usize)->Result<()>{
+    let camera=doc.cameras().nth(slot).ok_or("E_BINDING: original animated camera is absent")?;
+    if !matches!(camera.projection(),gltf::camera::Projection::Perspective(_)){
+        return Err("E_BINDING: ordinary animated lens pointer does not target its actual perspective camera".into());
+    }
+    Ok(())
 }
 fn admit(work:&Cell<u64>,limit:u64,c:&AtomicBool,steps:u64)->Result<()>{
     check(c)?;
@@ -211,7 +226,7 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
     b.reserve(u64::try_from(node_count)?.checked_mul(192).ok_or("E_LIMIT: active material pointer readback incidence")?)?;
     let scene=doc.scenes().nth(scene).ok_or("E_BINDING: active conventional material evidence scene")?;
     let mut stack=Vec::new();stack.try_reserve_exact(node_count)?;stack.extend(scene.nodes());
-    let mut seen=BTreeSet::new();let mut active=BTreeSet::new();
+    let mut seen=BTreeSet::new();let mut active=BTreeSet::new();let mut active_cameras=BTreeSet::new();
     while let Some(node)=stack.pop(){
         b.charge(96,c)?;
         if !seen.insert(node.index())||seen.len()>node_count{return Err("E_BINDING: cyclic or multiply parented active material scene".into());}
@@ -219,6 +234,7 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
             b.charge(64,c)?;
             if let Some(material)=primitive.material().index(){active.insert(material);}
         }}
+        if let Some(camera)=node.camera(){b.charge(48,c)?;active_cameras.insert(camera.index());}
         for child in node.children(){
             b.charge(32,c)?;
             if stack.len()>=node_count{return Err("E_LIMIT: active conventional node incidence".into());}
@@ -231,9 +247,14 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
             .transpose()?.unwrap_or(0);
         b.reserve(clock_extent.checked_add(u64::try_from(clip.name.len())?).and_then(|n|n.checked_add(1024))
             .ok_or("E_LIMIT: retained ordinary appearance edit clip")?)?;
-        let mut records=Vec::new();records.try_reserve_exact(clip.channels.len())?;
+        let mut records=Vec::new();records.try_reserve_exact(clip.channels.len())?;let mut camera_records=Vec::new();
         for pointer in &clip.channels{
             b.charge(128,c)?;
+            let strength=if pointer.property==Property::LensYfov{
+                check_camera(doc,pointer.slot)?;
+                if !active_cameras.contains(&pointer.slot){continue;}
+                1.
+            }else{
             if !active.contains(&pointer.slot){return Err("E_BINDING: conventional material edit target outside active scene".into());}
             let material=doc.materials().nth(pointer.slot).ok_or("E_BINDING: actual edited conventional material catalog")?;
             let pbr=material.pbr_metallic_roughness();
@@ -246,7 +267,8 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
                 material.unlit()&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Ior|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
                 return Err("E_BINDING: actual editable GLB pointer has no matching operative material lane".into());
             }
-            let strength=if pointer.property==Property::Emission{f64::from(material.emissive_strength().unwrap_or(1.))}else{1.};
+            if pointer.property==Property::Emission{f64::from(material.emissive_strength().unwrap_or(1.))}else{1.}
+            };
             if !strength.is_finite()||strength<0.{return Err("E_RANGE: actual conventional edit emission gain".into());}
             let memory=usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?;
             let work=Cell::new(0);
@@ -259,13 +281,15 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
             b.reserve(u64::try_from(live)?.checked_add(held).ok_or("E_LIMIT: concurrent editable pointer samples")?)?;
             let mode=match track.mode{Mode::Step=>"STEP",Mode::Linear=>"LINEAR",Mode::Cubic=>"CUBICSPLINE"};
             let values=track.values.chunks_exact(track.property.width()).map(|slice|json!(slice)).collect::<Vec<_>>();
-            records.push(json!({"material":track.slot,"path":format!("/materials/{}/{}",track.slot,track.property.field()),
+            let mut output=json!({"path":format!("/{}/{}/{}",if track.property==Property::LensYfov{"cameras"}else{"materials"},track.slot,track.property.field()),
                 "interpolation":mode,"times":track.times,"samples":values,"sampleWidth":track.property.width(),
                 "emissiveGain":if track.property==Property::Emission{Some(track.gain)}else{None},
-                "cubicTripletOrder":if mode=="CUBICSPLINE"{Some(["inTangent","value","outTangent"])}else{None}}));
+                "cubicTripletOrder":if mode=="CUBICSPLINE"{Some(["inTangent","value","outTangent"])}else{None}});
+            if track.property==Property::LensYfov{output["camera"]=json!(track.slot);output["unit"]=json!("radians");camera_records.push(output);}
+            else{output["material"]=json!(track.slot);records.push(output);}
             b.release(u64::try_from(live)?);
         }
-        clips.push(json!({"index":index,"coreIndex":clip.core,"name":clip.name,"nativeClock":clip.clock,"materialTracks":records}));
+        clips.push(json!({"index":index,"coreIndex":clip.core,"name":clip.name,"nativeClock":clip.clock,"materialTracks":records,"cameraTracks":camera_records}));
     }
     Ok(json!(clips))
 }
@@ -279,6 +303,12 @@ impl Tracks{
         let mut first=f64::INFINITY;let mut last=0f64;
         for pointer in &clip.channels{
             admit(work,work_limit,c,128)?;
+            if pointer.property==Property::LensYfov{
+                check_camera(doc,pointer.slot)?;
+                let (track,extent)=read_track(pointer,doc,blob,1.,remaining-retained,work,work_limit,c)?;
+                retained=retained.checked_add(extent).ok_or("E_LIMIT: original timed camera lens chart extent")?;
+                first=first.min(track.times[0]);last=last.max(track.times[track.times.len()-1]);tracks.push(track);continue;
+            }
             let material=materials.get(pointer.slot).ok_or("E_BINDING: material pointer's renderer slot is absent")?;
             let original=doc.materials().nth(pointer.slot).ok_or("E_BINDING: actual authored GLB material index")?;
             admit(work,work_limit,c,u64::try_from(instances.len())?.checked_mul(8).ok_or("E_LIMIT: actual pointer instance lookup work")?)?;
@@ -312,16 +342,15 @@ impl Tracks{
         }
         Ok((Some(Self{tracks}),first,last,retained))
     }
-    pub(super) fn len(&self)->usize{self.tracks.len()}
+    pub(super) fn len(&self)->usize{self.tracks.iter().filter(|track|track.property!=Property::LensYfov).count()}
+    pub(super) fn lens_count(&self)->usize{self.tracks.iter().filter(|track|track.property==Property::LensYfov).count()}
     pub(super) fn resident(&self,memory:&mut RetainedScene)->Result<()>{
         memory.vec(&self.tracks)?;
         for t in &self.tracks{memory.vec(&t.times)?;memory.vec(&t.values)?;}
         Ok(())
     }
-    pub(super) fn apply(&self,time:f64,materials:&mut[Material],admit:&dyn Fn(u64)->Result<()>)->Result<()>{
-        for track in &self.tracks{
+    fn sample(track:&Track,time:f64,admit:&dyn Fn(u64)->Result<()>)->Result<[f32;4]>{
             admit(192+u64::from(usize::BITS-track.times.len().leading_zeros())*24)?;
-            let material=materials.get_mut(track.slot).ok_or("E_BINDING: posed conventional animated material")?;
             let i=track.times.partition_point(|t|*t<=time).saturating_sub(1);
             let j=(i+1).min(track.times.len()-1);let width=track.property.width();
             let cubic=matches!(track.mode,Mode::Cubic);let slots=if cubic{3}else{1};
@@ -342,6 +371,21 @@ impl Tracks{
                 if !f.is_finite()||f.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual posed material pointer sample".into());}
                 *result=f as f32;
             }
+            Ok(v)
+    }
+    pub(super) fn lens(&self,slot:usize,time:f64,admit:&dyn Fn(u64)->Result<()>)->Result<Option<f32>>{
+        for track in &self.tracks{
+            admit(16)?;
+            if track.property==Property::LensYfov&&track.slot==slot{return Ok(Some(Self::sample(track,time,admit)?[0]));}
+        }
+        Ok(None)
+    }
+    pub(super) fn apply(&self,time:f64,materials:&mut[Material],admit:&dyn Fn(u64)->Result<()>)->Result<()>{
+        for track in &self.tracks{
+            admit(16)?;
+            if track.property==Property::LensYfov{continue;}
+            let material=materials.get_mut(track.slot).ok_or("E_BINDING: posed conventional animated material")?;
+            let v=Self::sample(track,time,admit)?;
             match track.property{
                 Property::Base=>material.base=v,
                 Property::Metallic=>material.metallic=v[0],
@@ -355,6 +399,7 @@ impl Tracks{
                     let transform=&mut material.base_texture.as_mut().ok_or("E_BINDING: actual posed pointer texture transform")?.transform;
                     transform[0][2]=v[0];transform[1][2]=v[1];
                 }
+                Property::LensYfov=>return Err("E_INTERNAL: original lens cannot mutate a material".into()),
             }
         }
         Ok(())

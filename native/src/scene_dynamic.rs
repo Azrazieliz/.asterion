@@ -348,7 +348,8 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
 }
 impl Rig{
     pub(super) fn samples_material(&self,view:&NativeView)->bool{
-        view.animation.and_then(|i|self.animations.get(i)).is_some_and(|clip|clip.material.is_some()||clip.portable_material.is_some())
+        view.animation.and_then(|i|self.animations.get(i)).is_some_and(|clip|
+            clip.material.is_some()||clip.portable_material.as_ref().is_some_and(|track|track.len()>0))
     }
     pub(super) fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64);
         retained.vec(&self.nodes)?;for node in &self.nodes{retained.vec(&node.weights)?;}retained.vec(&self.order)?;
@@ -643,7 +644,9 @@ impl Rig{
     }
     pub fn describe(&self)->Value{json!({"nodes":self.nodes.len(),"skins":self.skins.len(),"decodedBytes":self.bytes,
         "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"materialChannels":a.material.as_ref().map_or(0,material_timeline::Track::len)+a.portable_material.as_ref().map_or(0,portable_material::Tracks::len),
-            "conventionalMaterialPointer":a.portable_material.is_some(),"mechanicalCoordinatePath":a.coordinate.is_some(),"clock":a.clock})).collect::<Vec<_>>(),
+            "conventionalMaterialPointer":a.portable_material.as_ref().is_some_and(|track|track.len()>0),
+            "conventionalCameraLensChannels":a.portable_material.as_ref().map_or(0,portable_material::Tracks::lens_count),
+            "mechanicalCoordinatePath":a.coordinate.is_some(),"clock":a.clock})).collect::<Vec<_>>(),
         "interpolation":["STEP","LINEAR","CUBICSPLINE"],"rotation":"quaternion spherical interpolation; normalized cubic output",
         "deformation":"authored morph deltas followed by normalized linear blend skinning","canonicalState":"original bind buffers and transforms retained"})}
     fn pose(&self,view:&NativeView,c:&AtomicBool)->Result<(Vec<Node>,Vec<M4>)>{
@@ -733,7 +736,8 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     Ok((0..components).map(|k|a[k]*(1.-u)+b[k]*u).collect())
 }
 
-pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,authored_camera_world:&mut Option<M4>)->Result<Asset>{
+pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,
+    authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>)->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
     let admit=|amount:u64|->Result<()>{
         check(c)?;observed.set(observed.get().checked_add(amount).filter(|n|*n<=budget.fragment_work)
@@ -748,7 +752,7 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     let sample_bytes=animation.and_then(|clip|clip.coordinate.as_ref()).map(|track|track.scratch_bytes()).transpose()?.unwrap_or(0) as u64;
     let sample_work=sample_bytes.checked_mul(32).ok_or("E_LIMIT: posed coordinate sample work")?;
     let mut coordinate_scratch=0usize;for animation in &rig.animations{if let Some(track)=&animation.coordinate{coordinate_scratch=coordinate_scratch.max(track.scratch_bytes()?);}}
-    let material_scratch=if animation.is_some_and(|clip|clip.material.is_some()||clip.portable_material.is_some()){
+    let material_scratch=if animation.is_some_and(|clip|clip.material.is_some()||clip.portable_material.as_ref().is_some_and(|track|track.len()>0)){
         asset.materials.len().checked_mul(std::mem::size_of::<Material>()).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: simultaneous source and posed materials")?
     }else{0};
     let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).and_then(|n|n.checked_add(coordinate_scratch))
@@ -761,9 +765,11 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     admit(node_work.checked_add(channel_work).and_then(|n|n.checked_add(sample_work))
         .and_then(|n|n.checked_add(metadata.div_ceil(16))).ok_or("E_LIMIT: posed scene initialization work")?)?;
     let(nodes,world)=rig.pose(view,c)?;
-    if let Some(node)=view.authored_camera_node{
+    if let Some((node,camera))=authored_camera{
         admit(128)?;
-        *authored_camera_world=Some(*world.get(node).ok_or("E_BINDING: original active camera is absent from evaluated scene hierarchy")?);
+        let lens=animation.and_then(|clip|clip.portable_material.as_ref().map(|track|(clip,track)))
+            .map(|(clip,track)|track.lens(camera,animation_time(clip,view),&admit)).transpose()?.flatten();
+        *authored_camera_state=Some((*world.get(node).ok_or("E_BINDING: original active camera is absent from evaluated scene hierarchy")?,lens));
     }
     let mut result=asset.clone();result.rig=None;
     if let Some((clip,track))=animation.and_then(|clip|clip.material.as_ref().map(|track|(clip,track))){
