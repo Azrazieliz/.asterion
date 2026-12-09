@@ -896,7 +896,7 @@ mod tests{
 
     #[test]
     fn actual_normal_mapped_glb_preserves_a_mirror_balanced_varying_tangent_frame(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
         let mut source=fixture();
         let joint=|name:&str,parent:Value|json!({"id":name,"parent":parent,"translation":[0.,0.,0.],
             "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
@@ -1026,6 +1026,35 @@ mod tests{
         let mut incomplete=trajectory.clone();incomplete["samples"][2]["time"]=ticks(3,4);
         assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
             &incomplete,&Value::Null,&mut b,&c).is_err());
+        let mut material_probe=trajectory;
+        material_probe["schema"]=json!("asterion.native-protected-lit-refinement-raster/3");
+        material_probe["minimumNormalMapResponsePixels"]=json!(8);
+        material_probe["maximumNormalMapResponseDelta8Bit"]=json!(8);
+        for pose in material_probe["samples"].as_array_mut().unwrap(){
+            // The tilted, non-neutral tangent map has distinct work to do
+            // under this deliberately oblique illumination at each pose.
+            pose["lighting"]["directional"][0]["direction"]=json!([0.85,-0.45,0.65]);
+        }
+        let material_observed=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &material_probe,&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(material_observed["sampledProtectedNormalMapIntervention"],true);
+        let material_witness=&material_observed["replayWitness"];
+        assert_eq!(material_witness["schema"],"asterion.native-protected-lit-refinement-witness/3");
+        let material_poses=material_witness["poseWitnesses"].as_array().unwrap();
+        assert!(material_poses.iter().all(|pose|pose["normalMapIntervention"]["commonNormalMapResponsePixels"]
+            .as_u64().is_some_and(|count|count>=8)));
+        assert_eq!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &Value::Null,material_witness,&mut b,&c).unwrap()["verifiedAgainstArchivedWitness"],true);
+        let mut mislabeled=material_witness.clone();
+        mislabeled["poseWitnesses"][1]["normalMapIntervention"]["reopenedWithoutTargetNormalMapPixelsSha256"]=
+            material_poses[1]["reopenedProtectedPixelsSha256"].clone();
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &Value::Null,&mislabeled,&mut b,&c).is_err());
+        let mut minimum_every_pixel=material_probe;
+        minimum_every_pixel["minimumNormalMapResponsePixels"]=json!(1600);
+        let failure=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &minimum_every_pixel,&Value::Null,&mut b,&c).unwrap_err();
+        assert!(failure.to_string().contains("isolated normal-map bypass disagrees"));
         raster["target"]["sourceFace"]=json!(1); // unrelated visible geometry is insufficient
         assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&Value::Null,&mut b,&c).is_err());
         raster["target"]["sourceFace"]=json!(0);

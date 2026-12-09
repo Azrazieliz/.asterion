@@ -20,7 +20,7 @@ fn face(value:&[Value])->Result<[usize;3]>{
 
 #[derive(Clone,Copy)]
 struct DrawFace{primitive:usize,face:usize,count:usize,vertices:[usize;3]}
-struct Target<'a>{name:&'a str,source_mesh:usize,source_face:usize,source_count:usize,mesh:usize,children:[DrawFace;3]}
+struct Target<'a>{name:&'a str,source_mesh:usize,source_face:usize,source_count:usize,mesh:usize,material_slot:usize,children:[DrawFace;3]}
 fn target<'a>(original:&Value,revised:&Value,decoded:&Value,structure:&Value,request:&'a Value,
     b:&mut Budget,c:&AtomicBool)->Result<Target<'a>>{
     if original["lengthUnit"]!="m"||revised["lengthUnit"]!="m"{
@@ -58,7 +58,7 @@ fn target<'a>(original:&Value,revised:&Value,decoded:&Value,structure:&Value,req
     let triangle=source.get(source_face).ok_or("E_BINDING: actual original protected triangle")?;
     let corners=face(rows(triangle)?)?;
     let material=if original["faceMaterials"].is_null(){&original["material"]}else{&original["faceMaterials"][source_face]};
-    extent(material)?;
+    let material_slot=extent(material)?;
     let old_len=rows(&original["vertices"])?.len();
     let mut center=None;
     for row in rows(&revised["surfaceInteriorSubdivisions"])?{
@@ -90,7 +90,7 @@ fn target<'a>(original:&Value,revised:&Value,decoded:&Value,structure:&Value,req
         }
     }
     let [Some(a),Some(z),Some(q)]=found else{return Err("E_BINDING: all actual oriented GLB children are required".into());};
-    Ok(Target{name,source_mesh,source_face,source_count:source.len(),mesh,children:[a,z,q]})
+    Ok(Target{name,source_mesh,source_face,source_count:source.len(),mesh,material_slot,children:[a,z,q]})
 }
 
 fn source_id(target:&Target<'_>,raster:&SceneRaster,b:&mut Budget,c:&AtomicBool)->Result<u32>{
@@ -138,6 +138,12 @@ fn color_delta(a:Probe,z:Probe)->u8{
 
 #[derive(Clone,Copy)]
 struct LitWireProbe { face:u32,depth:f32,opacity:u8,color:[u8;3],original_response:[i16;3] }
+// Native lit values remain bounded, and do not hold another evaluated scene
+// while the full native and conventional material-control frames are live.
+#[derive(Clone,Copy)]
+struct OriginalLitProbe{geometry:Probe,opacity:u8}
+#[derive(Clone,Copy)]
+struct MaterialResponseLimits{minimum:usize,maximum_signed_error:u16}
 impl LitWireProbe{
     fn new(frame:&crate::scene_asset::NativeRendered,i:usize,face:u32,protected:bool)->Self{
         Self{face:if protected{face}else{u32::MAX},depth:frame.depth()[i],
@@ -232,6 +238,60 @@ fn pair(source:&SceneRaster,portable:&crate::scene_asset::NativeRendered,profile
         compare(source,portable.rgba(),portable.depth(),portable.face_ids(),portable.front_fragment_opacity(),profile,Some((&a,&z)),b,c)
     })
 }
+
+fn material_response(target:&Target<'_>,original:&SceneRaster,decoded:&crate::scene_asset::NativeRendered,
+    original_lit:&[OriginalLitProbe],wire_lit:&[LitWireProbe],profile:&Limits,minimum:usize,maximum_mask:usize,
+    limits:MaterialResponseLimits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let area=usize::try_from(u64::from(profile.width)*u64::from(profile.height))?;
+    if original_lit.len()!=area||wire_lit.len()!=area||original.face_ids.len()!=area||decoded.face_ids().len()!=area{
+        return Err("E_INTEGRITY: complete retained material-intervention probe extent".into());
+    }
+    let original_face=source_id(target,original,b,c)?;
+    let wire_faces=child_ids(target,decoded,b,c)?;
+    let mut native_hash=PixelWitness::new(b"original-with-target-normal-map-bypassed",profile.width,profile.height);
+    let mut wire_hash=PixelWitness::new(b"reopened-glb-with-target-normal-map-bypassed",profile.width,profile.height);
+    let(mut coverage,mut mask_mismatch,mut common,mut worst)=(0usize,0usize,0usize,0u16);
+    for (i,(a,z)) in original_lit.iter().zip(wire_lit).enumerate(){
+        b.charge(48,c)?;
+        let x=probe(original,original_face,i);
+        let wire_face=decoded.face_ids()[i];let y=wire_faces.contains(&wire_face);
+        let original_opacity=original.front_fragment_opacity[i];let wire_opacity=decoded.front_fragment_opacity()[i];
+        if a.geometry.inside!=x.inside||x.inside&&(a.geometry.depth.to_bits()!=x.depth.to_bits()||a.opacity!=original_opacity)||
+            (z.face!=u32::MAX)!=y||y&&(z.face!=wire_face||z.depth.to_bits()!=decoded.depth()[i].to_bits()||z.opacity!=wire_opacity){
+            return Err("E_EVIDENCE: isolated normal-map bypass changed a protected draw, coverage, depth or opacity".into());
+        }
+        let source=&original.rgba[i*4..i*4+4];let wire=&decoded.rgba()[i*4..i*4+4];
+        if x.inside{native_hash.observe(i,original_face,source,x.depth,original_opacity,b,c)?;}
+        if y{wire_hash.observe(i,wire_face,wire,decoded.depth()[i],wire_opacity,b,c)?;}
+        mask_mismatch+=usize::from(x.inside!=y);
+        if x.inside&&y{
+            coverage+=1;
+            let mut meaningful=false;
+            for k in 0..3{
+                let first=i16::from(a.geometry.color[k])-i16::from(source[k]);
+                let second=i16::from(z.color[k])-i16::from(wire[k]);
+                worst=worst.max(first.abs_diff(second));
+                meaningful|=first.unsigned_abs()>u16::from(profile.maximum_color)&&
+                    second.unsigned_abs()>u16::from(profile.maximum_color)&&first.signum()==second.signum();
+            }
+            // The protected fragment itself must account for the response,
+            // not a second map-bearing layer visible through a translucent one.
+            common+=usize::from(meaningful&&original_opacity==255&&wire_opacity==255);
+        }
+    }
+    let mut parity=pair(original,decoded,profile,b,c)?;
+    if parity["matched"]!=true||coverage<minimum||mask_mismatch>maximum_mask||common<limits.minimum||worst>limits.maximum_signed_error{
+        return Err(format!("E_EVIDENCE: isolated normal-map bypass disagrees or leaves too little observed tangent response: joint {coverage}, mask {mask_mismatch}, common {common}, response delta {worst}").into());
+    }
+    parity["jointProtectedPixels"]=json!(coverage);
+    parity["protectedMaskMismatchPixels"]=json!(mask_mismatch);
+    Ok(json!({"materialSlot":target.material_slot,
+        "originalWithoutTargetNormalMapPixelsSha256":native_hash.finish(),
+        "reopenedWithoutTargetNormalMapPixelsSha256":wire_hash.finish(),
+        "commonNormalMapResponsePixels":common,"maximumObservedSignedRgbResponseDelta8Bit":worst,
+        "bypassParity":parity}))
+}
+
 fn motion_witness(source:&SceneRaster,face:u32,baseline:&mut Vec<Probe>,profile:&Limits,
     b:&mut Budget,c:&AtomicBool)->Result<(usize,String)>{
     let count=usize::try_from(u64::from(profile.width)*u64::from(profile.height))?;
@@ -262,16 +322,18 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
     b.charge(1,c)?;
     let rechecking=!archive.is_null();
     if rechecking&&!matches!(archive["schema"].as_str(),Some("asterion.native-protected-lit-refinement-witness/1"|
-        "asterion.native-protected-lit-refinement-witness/2")){
+        "asterion.native-protected-lit-refinement-witness/2"|"asterion.native-protected-lit-refinement-witness/3")){
         return Err("E_TYPE: typed archived protected raster witness".into());
     }
     let request=if request.is_null()&&rechecking{&archive["probeRequest"]}else{request};
-    let trajectory=match request["schema"].as_str(){
-        Some("asterion.native-protected-lit-refinement-raster/1")=>false,
-        Some("asterion.native-protected-lit-refinement-raster/2")=>true,
+    let (trajectory,material_probe)=match request["schema"].as_str(){
+        Some("asterion.native-protected-lit-refinement-raster/1")=>(false,false),
+        Some("asterion.native-protected-lit-refinement-raster/2")=>(true,false),
+        Some("asterion.native-protected-lit-refinement-raster/3")=>(true,true),
         _=>return Err("E_TYPE: typed protected lit E03 raster observation".into()),
     };
-    let witness_schema=if trajectory{"asterion.native-protected-lit-refinement-witness/2"}
+    let witness_schema=if material_probe{"asterion.native-protected-lit-refinement-witness/3"}
+        else if trajectory{"asterion.native-protected-lit-refinement-witness/2"}
         else{"asterion.native-protected-lit-refinement-witness/1"};
     if rechecking&&archive["schema"]!=witness_schema{
         return Err("E_TYPE: probe request and archived protected witness version differ".into());
@@ -286,6 +348,19 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
         minimum_change==0||minimum_change>area||minimum_light==0||minimum_light>area{
         return Err("E_SCOPE: explicit verified protected coverage, motion, and lighting tolerances".into());
     }
+    let material_limits=if material_probe{
+        let minimum=extent(&request["minimumNormalMapResponsePixels"])?;
+        let maximum_signed_error=u16::try_from(extent(&request["maximumNormalMapResponseDelta8Bit"])?)?;
+        if minimum==0||minimum>area||maximum_signed_error>u16::from(profile.maximum_color)*2{
+            return Err("E_SCOPE: explicit meaningful protected normal response and signed per-channel difference bounds".into());
+        }
+        Some(MaterialResponseLimits{minimum,maximum_signed_error})
+    }else{
+        if request.get("minimumNormalMapResponsePixels").is_some()||request.get("maximumNormalMapResponseDelta8Bit").is_some(){
+            return Err("E_SCOPE: material response requires its typed raster v3 rather than an ignored tolerance".into());
+        }
+        None
+    };
     let samples=rows(&request["samples"])?;
     if !(3..=16).contains(&samples.len()){
         return Err("E_SCOPE: three through sixteen exact protected raster probe times".into());
@@ -325,7 +400,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             view_bytes=view_bytes.max(Inspection::read(sample)?.bytes(b)?);
         }}
         if trajectory{
-            let retained=view_bytes.checked_mul(4).and_then(|n|n.checked_add(8192))
+            let retained=view_bytes.checked_mul(4).and_then(|n|n.checked_add(if material_probe{12288}else{8192}))
                 .and_then(|n|n.checked_mul(u64::try_from(samples.len()).ok()?))
                 .ok_or("E_LIMIT: retained actual inspection and counterfactual evidence per pose")?;
             b.reserve(retained)?;
@@ -336,8 +411,12 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             u64::try_from(area)?.checked_mul(u64::try_from(std::mem::size_of::<LitWireProbe>())?)
                 .ok_or("E_LIMIT: retained lit GLB samples before reopening unlit intervention")?
         }else{0};
+        let original_control_memory=if material_probe{u64::try_from(area)?
+            .checked_mul(u64::try_from(std::mem::size_of::<OriginalLitProbe>())?)
+            .ok_or("E_LIMIT: retained original protected normal-map response samples")?}else{0};
         let base_memory=u64::try_from(area)?.checked_mul(32).and_then(|v|v.checked_add(65536))
             .and_then(|v|v.checked_add(settings_scratch)).and_then(|v|v.checked_add(paired_control_memory))
+            .and_then(|v|v.checked_add(original_control_memory))
             .ok_or("E_LIMIT: simultaneously live protected raster, baseline and observations")?;
         let source_parts=u64::try_from(rows(&original["components"])?.len())?;
         let wire_parts=u64::try_from(rows(&decoded["parts"])?.len())?;
@@ -362,13 +441,19 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
         let start=conventional.describe()["animation"]["clips"][0]["start"].as_f64().ok_or("E_CLOCK: decoded clip start")?;
         let end=conventional.describe()["animation"]["clips"][0]["end"].as_f64().ok_or("E_CLOCK: decoded clip end")?;
         let resolve=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_DEPENDENCY: visual proof needs admitted inline original texture bytes".into())};
-        let native_render=|view:&Value,b:&mut Budget|->Result<SceneRaster>{
+        let native_render=|view:&Value,normal_control:bool,b:&mut Budget|->Result<SceneRaster>{
             let mut work=0;
-            let source=crate::scene_asset::rasterize_native_scene_observed(original,view,profile.width,profile.height,
-                &rendering(b),&resolve,c,&mut work);
+            let source=if normal_control{
+                crate::scene_asset::rasterize_native_scene_normal_control(original,view,profile.width,profile.height,
+                    &rendering(b),&resolve,c,&mut work,target.material_slot)
+            }else{
+                crate::scene_asset::rasterize_native_scene_observed(original,view,profile.width,profile.height,
+                    &rendering(b),&resolve,c,&mut work)
+            };
             b.charge(work,c)?;source
         };
         let mut baseline=Vec::new();baseline.try_reserve_exact(area)?;
+        let mut lit_source=Vec::new();if material_probe{lit_source.try_reserve_exact(area)?;}
         let mut lit_wire=Vec::new();if trajectory{lit_wire.try_reserve_exact(area)?;}
         let mut receipts=Vec::new();receipts.try_reserve_exact(samples.len())?;
         let mut poses=Vec::new();poses.try_reserve_exact(samples.len())?;
@@ -391,7 +476,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             }
             previous=Some(key);previous_wire=Some(wire);interior|=f64::from(wire)>start&&f64::from(wire)<end;
             let settings=inspection.settings(seconds);
-            let source=native_render(&settings,b)?;
+            let source=native_render(&settings,false,b)?;
             let old=source_id(&target,&source,b,c)?;
             if source_digest.is_null(){
                 source_digest=source.metadata["source"].clone();
@@ -425,7 +510,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             }
             let (mut joint,mut wrong,mut changed)=(0,0,0);
             let seed=baseline.is_empty();
-            lit_wire.clear();
+            lit_wire.clear();lit_source.clear();
             let mut original_pixels=PixelWitness::new(b"original",profile.width,profile.height);
             let mut conventional_pixels=PixelWitness::new(b"reopened-glb",profile.width,profile.height);
             for i in 0..area{
@@ -440,6 +525,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 }
                 wrong+=usize::from(here.inside!=there);joint+=usize::from(here.inside&&there);
                 if trajectory{lit_wire.push(LitWireProbe::new(&portable,i,actual,there));}
+                if material_probe{lit_source.push(OriginalLitProbe{geometry:here,opacity:source.front_fragment_opacity[i]});}
                 if !trajectory{
                     if seed{baseline.push(here);}else{
                         let then=baseline[i];
@@ -454,7 +540,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             }
             drop(portable); // the dark control shares the second renderer allowance
             let mut dark_settings=settings;dark_settings["lighting"]["directional"]=json!([]);
-            let dark=native_render(&dark_settings,b)?;let dark_id=source_id(&target,&dark,b,c)?;
+            let dark=native_render(&dark_settings,false,b)?;let dark_id=source_id(&target,&dark,b,c)?;
             let mut responded=0;
             let mut dark_pixels=PixelWitness::new(b"original-without-directional",profile.width,profile.height);
             for i in 0..area{
@@ -525,7 +611,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 }
                 drop(decoded_dark);drop(dark);
                 let (fixed_change,fixed_hash)=if let Some(cached)=can_reuse{cached}else{
-                    let fixed_pose=native_render(&fixed.settings(seconds),b)?;
+                    let fixed_pose=native_render(&fixed.settings(seconds),false,b)?;
                     let fixed_face=source_id(&target,&fixed_pose,b,c)?;
                     motion_witness(&fixed_pose,fixed_face,&mut baseline,&profile,b,c)?
                 };
@@ -540,6 +626,24 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 observed["reopenedNoDirectionalPixelsSha256"]=json!(decoded_dark_pixels.finish());
                 observed["commonDirectionalResponsePixels"]=json!(shared_response);
                 observed["noDirectionalParity"]=dark_pair;
+                if let Some(limits)=material_limits{
+                    // Change the real posed tangent-map lookup, not any
+                    // camera, clock, authored material bytes or illumination.
+                    let original_control=native_render(&inspection.settings(seconds),true,b)?;
+                    let view=config.clone().without_observed_normal_map(target.material_slot);
+                    let mut work=0;
+                    let wire_control=conventional.render_observed(profile.width,profile.height,&view,&rendering(b),c,
+                        portable_fragment_budget,&mut work);
+                    b.charge(work,c)?;let wire_control=wire_control?;
+                    same_rendered_inspection(&original_control.metadata["view"],&wire_control.view(),&view.value(),b,c)?;
+                    if original_control.metadata["source"]!=source_digest||
+                        original_control.metadata["view"]["observerDisabledNormalMapSlot"]!=target.material_slot||
+                        wire_control.view()["observerDisabledNormalMapSlot"]!=target.material_slot{
+                        return Err("E_BINDING: both independently posed controls must isolate the actual target material slot".into());
+                    }
+                    observed["normalMapIntervention"]=material_response(&target,&original_control,&wire_control,&lit_source,&lit_wire,
+                        &profile,minimum,maximum_mask,limits,b,c)?;
+                }
             }
             most_changed=most_changed.max(changed);
             if rechecking&&archive["poseWitnesses"][pose_index]!=observed{
@@ -577,6 +681,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             report["actualLightingVariedAcrossProbes"]=json!(light_changed);
             report["motionObservedUnderFixedInspection"]=json!(true);
             report["sampledNoDirectionalParity"]=json!(true);
+            if material_probe{report["sampledProtectedNormalMapIntervention"]=json!(true);}
         }
         Ok(report)
     })?;

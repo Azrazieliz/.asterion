@@ -613,6 +613,7 @@ enum LightingSample{Direct(V3),DiffuseEnvironment{shading:V3,geometric:V3},Ideal
     RoughConductor{outgoing:V3,geometric:V3,f0:V3,roughness:f32,axes:Option<RoughAxes>}}
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,orthographic_outgoing:Option<V3>,
     lighting:&NativeLighting,environment:bool,mirror_surface:bool,camera_transmission:V3,native_diffuse:Option<V3>,
+    disable_normal_map:bool,
     mut light_sample:impl FnMut(V3,LightingSample)->Result<V3>)->Result<Option<[u8;4]>>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
     let material=&asset.materials[triangle.material];let vertex=triangle.color(original);
@@ -686,7 +687,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
     let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
     if !triangle.front{normal=mul(normal,-1.);}
     let pre_bump=normal;
-    if let Some((texture,scale))=&material.normal_texture{
+    if let Some((texture,scale))=material.normal_texture.as_ref().filter(|_|!disable_normal_map){
         let sampled=tex(texture,false);
         // Pre-scale before the Euclidean norm so a finite authored
         // normal-map gain does not collapse through binary32 overflow.
@@ -878,11 +879,12 @@ pub struct NativeView{
     pub isolation:Vec<(usize,Option<usize>)>,pub time:f64,pub animation:Option<usize>,pub loop_animation:bool,legacy:bool,
     pub camera:Option<NativeCamera>,pub lighting:NativeLighting,pub background:Option<[u8;4]>,lighting_explicit:bool,
     directional_shadow:Option<directional_shadow::Policy>,
+    observer_disabled_normal_map:Option<usize>,
 }
 impl Default for NativeView{
     fn default()->Self{Self{yaw:0.35,pitch:0.15,zoom:1.,mode:NativeMode::Surface,uv_set:0,
         section_axis:1,section_position:0.5,selected:None,isolation:vec![],time:0.,animation:None,loop_animation:true,legacy:false,
-        camera:None,lighting:NativeLighting::default(),background:None,lighting_explicit:false,directional_shadow:None}}
+        camera:None,lighting:NativeLighting::default(),background:None,lighting_explicit:false,directional_shadow:None,observer_disabled_normal_map:None}}
 }
 impl NativeView{
     pub fn from_value(v:&Value)->Result<Self>{
@@ -925,16 +927,22 @@ impl NativeView{
         }else if v.get("isolation").is_some(){return Err("E_TYPE: isolation array".into());}
         Ok(out)
     }
+    pub(crate) fn without_observed_normal_map(mut self,slot:usize)->Self{
+        self.observer_disabled_normal_map=Some(slot);self
+    }
     pub fn value(&self)->Value{
         let mut lighting=self.lighting.value();
         if let Some(shadow)=self.directional_shadow{lighting["directionalShadow"]=shadow.value();}
-        json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,
+        let mut out=json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,
         "mode":match self.mode{NativeMode::Surface=>"surface",NativeMode::Topology=>"topology",NativeMode::Uv=>"uv",NativeMode::CrossSection=>"cross-section"},
         "uvSet":self.uv_set,"sectionAxis":["x","y","z"][self.section_axis],"sectionPosition":self.section_position,
         "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
         "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation,
         "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":lighting,
-        "lightingAuthority":if self.lighting_explicit{"viewer-override"}else{"portable-asset"},"background":self.background})}
+        "lightingAuthority":if self.lighting_explicit{"viewer-override"}else{"portable-asset"},"background":self.background});
+        if let Some(slot)=self.observer_disabled_normal_map{out["observerDisabledNormalMapSlot"]=json!(slot);}
+        out
+    }
     fn includes(&self,instance:&Instance)->bool{self.isolation.is_empty()||self.isolation.iter().any(|(node,primitive)|*node==instance.node&&primitive.is_none_or(|p|p==instance.primitive))}
 }
 
@@ -1195,7 +1203,8 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                 }else{None};
                 if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,
                     camera.orthographic.then_some(mul(camera.forward,-1.)),&view.lighting,
-                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,camera_transmission,native_diffuse,|point,kind|{
+                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,camera_transmission,native_diffuse,
+                    view.observer_disabled_normal_map==Some(material),|point,kind|{
                     match kind{
                         LightingSample::Direct(direction)=>if let Some(shadow)=&mut shadow{
                             shadow.visibility(asset,current,point,direction,work,budget.fragment_work,c)
@@ -1526,6 +1535,13 @@ impl NativeAsset{
         let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,&view_budget,c,&pose_work).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
         *work=pose_work.get().checked_add(camera_work).and_then(|v|v.checked_add(lighting_work))
             .ok_or("E_LIMIT: camera, timed lighting and posed scene work")?;let evaluated=evaluated?;
+        if let Some(slot)=view.observer_disabled_normal_map{
+            let material=evaluated.materials.get(slot).ok_or("E_BINDING: observer material slot is absent from the actual posed scene")?;
+            if material.unlit||material.normal_texture.as_ref().is_none_or(|(_,scale)|*scale==0.)||
+                material.diffuse_reflectance.is_some()||material.mirror_reflectance.is_some()||material.rough_conductor.is_some(){
+                return Err("E_EVIDENCE: shading intervention requires the actual active nonzero conventional normal map".into());
+            }
+        }
         let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(*work)
             .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?/fragment_cost;
         if self.asset.rig.as_ref().is_some_and(|rig|rig.samples_material(view)){
@@ -1670,11 +1686,20 @@ fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::own
     Ok(())
 }
 #[path="scene_light_timeline.rs"]pub(crate) mod light_timeline;
+pub(crate) fn rasterize_native_scene_normal_control(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
+    resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,slot:usize)->Result<SceneRaster>{
+    rasterize_native_scene_observation(native,settings,width,height,budget,resolve,cancel,observed,None,Some(slot))
+}
 pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>)->Result<SceneRaster>{
+    rasterize_native_scene_observation(native,settings,width,height,budget,resolve,cancel,observed,collision,None)
+}
+fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
+    resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>,normal_control:Option<usize>)->Result<SceneRaster>{
     check(cancel)?;
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let mut view=NativeView::from_value(settings)?;
+    if let Some(slot)=normal_control{view=view.without_observed_normal_map(slot);}
     let mut camera_work=0u64;
     let mut camera_observation=Value::Null;
     if !settings["cameraDolly"].is_null(){
