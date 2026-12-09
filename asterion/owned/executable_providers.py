@@ -168,7 +168,7 @@ class ExecutableNativeConstructor:
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
                 "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_ in ("gif","apng","ugoira","mov") or settings.get("layout")=="image-tiles" else [])]
-            if settings.get("optionalMechanicalExport"):
+            if settings.get("optionalMechanicalExport") or settings.get("optionalObservedFiniteExport"):
                 outputs=["state","status","artifact"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
@@ -1140,7 +1140,12 @@ class ExecutableNativeConstructor:
                             finite_bounds=spatial.get("maximum_finite_spatial_knots",max(256,extent[0]+1))
                             if type(finite_bounds) is not int or finite_bounds<2:
                                 raise OwnedFault("invalid_resource_profile","Finite spatial playback needs a positive owned observation-knot allowance")
+                            finite_glb=codec(prefix+"finite-spatial-glb","glb",optionalObservedFiniteExport=True,
+                                **({"conventionalSampleParity":spatial["conventional_sample_parity"]}
+                                    if "conventional_sample_parity" in spatial else {}))
+                            finite_glb_control={"id":"includeAnimatedGlb","label":"Include editable animated GLB","type":"boolean","default":False}
                             finite_entries={key:native_entries[key] for key in ("spatial_render","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov")}
+                            finite_entries["spatial_finite_glb"]=finite_glb
                             plans.append({**plan,"entries":finite_entries,"operation":finite_operation,
                                 "kind":FINITE_SPATIAL,"input_defaults":finite_inputs,"maximum_finite_spatial_knots":finite_bounds,
                                 "contract":contract(finite_operation,["seed","revision",*finite_inputs],
@@ -1154,7 +1159,7 @@ class ExecutableNativeConstructor:
                                     {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
                                         "maximum":86400000,"default":0},
                                     {"id":"motionDurationMillis","label":"Duration (ms)","type":"integer","minimum":1,
-                                        "maximum":86400000,"default":1000},finite_formats],
+                                        "maximum":86400000,"default":1000},finite_formats,finite_glb_control],
                                 "inputDefaults":finite_inputs,"nativeStateRetained":True},role="executable.production")
                         if "long_render" in spatial:
                             from .spatial_animation_continuation_native import spatial_render_policy
@@ -1226,6 +1231,7 @@ class ExecutableNativeConstructor:
                                 finite_long_inputs={**finite_inputs,"frameCount":extent[0]}
                                 finite_long_entries={key:native_entries[key] for key in (
                                     "spatial_render","spatial_frame_png","spatial_frames_apng","spatial_frames_mov")}
+                                finite_long_entries["spatial_finite_glb"]=finite_glb
                                 finite_long_contract=contract(finite_staged+"/request",["seed","revision",*finite_long_inputs],
                                     ["artifacts","objects","outputs","construction","state"],nullable=finite_long_inputs)
                                 plans.append({**plan,"entries":finite_long_entries,"operation":finite_staged,"kind":FINITE_TASK,
@@ -1248,7 +1254,7 @@ class ExecutableNativeConstructor:
                                         {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
                                         "maximum":86400000,"default":0},
                                         {"id":"motionDurationMillis","label":"Duration (ms)","type":"integer","minimum":1,
-                                        "maximum":86400000,"default":1000},finite_long_formats],
+                                        "maximum":86400000,"default":1000},finite_long_formats,finite_glb_control],
                                     "inputDefaults":finite_long_inputs,"nativeStateRetained":True},role="executable.production")
                             spatial_action={"operation":staged,"mode":"creative","taskOperation":staged,"continuationProtocol":"asterion.continuation/1"}
                             assembly.object("production/spatial-long/"+label,"owned:production-interface",{

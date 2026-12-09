@@ -11,6 +11,7 @@ from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT
 CLIP="finiteMotionSource"
 EXTRA="additionalFiniteMotionSources"
 CHARACTER="nativeCharacterScene"
+GLB_OPTION="includeAnimatedGlb"
 KIND="native-finite-spatial-motion"
 TASK="native-finite-spatial-motion-task"
 HINGE="component-hinge-angle"
@@ -25,7 +26,7 @@ def clip_slot(*,additional=False):
 
 
 def defaults():
-    return {CLIP:None,EXTRA:[],SAVED:None,SAVED_OBJECT:"",CHARACTER:None,"nativeScene":None,"motionSystem":"","motionComponent":"",
+    return {CLIP:None,EXTRA:[],SAVED:None,SAVED_OBJECT:"",CHARACTER:None,GLB_OPTION:False,"nativeScene":None,"motionSystem":"","motionComponent":"",
         "motionStartMillis":0,"motionDurationMillis":1000,"outputFormat":"apng","playback":"once","view":None}
 
 
@@ -34,6 +35,14 @@ def build(namespace,plan,operations):
     frames,height,width=plan["extent"]
     f={**uuid_functions(),**source_functions(allow_native_optical=True),**joint_functions()}
     f["finite.read-character"]=invoke_character_cooperation()
+    if "spatial_finite_glb" in entries:
+        archive_view=V("archiveView")
+        f["finite.scene-file"]={"parameters":["archiveScene","archiveView"],"body":
+            G(native_invocation(namespace,entries["spatial_finite_glb"],R(media=Merge(V("archiveScene"),
+                R(explicitNativeViewLighting=G(archive_view,"/lighting",C(None)),
+                    explicitNativeViewCamera=R(camera=G(archive_view,"/camera",C(None)),width=C(width),height=C(height),
+                        background=G(archive_view,"/background",C(None)),dolly=G(archive_view,"/cameraDolly",C(None))))))),"/result")}
+
     g=lambda value,path,default=None:G(value,path,C(default))
     row,time=V("item"),V("time")
     motion=V("driver")
@@ -193,15 +202,20 @@ def build(namespace,plan,operations):
         Q("in",I("/outputFormat"),C(["apng","mov"] if staged else ["apng","gif","mov"])),
         Q("ge",I("/motionStartMillis"),C(0)),Q("gt",I("/motionDurationMillis"),C(0)),
         Q("eq",Z("rem",I("/motionStartMillis"),C(1)),C(0)),Q("eq",Z("rem",I("/motionDurationMillis"),C(1)),C(0)))
+    glb_requested=Q("eq",g(inputs,"/"+GLB_OPTION,False),C(True))
     if not staged:
-        result=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
+        def result(alternates=()):
+            return native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
         samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,characterSource=g(V("sourceScene"),"/nativeCharacterSource"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
         trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=G(first,"/sampled"),motionInterpretation=interpretation,
         cooperatingFiniteMotions=Map(tracks,R(source=G(row,"/pin"),component=T(Q("eq",G(row,"/channel/target/kind"),C("component")),G(row,"/channel/target/id"),C(None)),
             target=G(row,"/channel/target"),kind=G(row,"/interpretation"))),
-        collisionClaimed=C(False),playback=R(repeat=C(False),requested=I("/playback")),empiricalAcceptance=C("pending")),
-        encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",acquisition_state=C("finite-observed-kinematic-candidate"))
+        collisionClaimed=C(False),playback=R(repeat=C(False),requested=I("/playback")),
+        alternateExportStatus=R(glb=R(state=G(V("portable"),"/state"),detail=G(V("portable"),"/status"))),
+        empiricalAcceptance=C("pending")),
+        encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",alternate_exports=alternates,
+        acquisition_state=C("finite-observed-kinematic-candidate"))
     track=L([
         ("sample",admitted(actual_ordinary(List(start,end),V("requestedSystem")))),
         ("targetId",selected_target),
@@ -263,5 +277,8 @@ def build(namespace,plan,operations):
         ("durations",Map(Range(C(0),C(frames)),_rational(span,scale=C({"numerator":1,"denominator":frames})))),
         ("encoded",selected_export(namespace,entries,inputs,
             R(width=C(width),height=C(height),frames=Map(V("rendered"),G(row,"/rgba"))),V("durations"),spatial=True,periodic=C(False))),
-    ],result)
+        ("portable",T(glb_requested,Call("finite.scene-file",V("animated"),view),
+            C({"state":"not-requested","status":None})) if "spatial_finite_glb" in entries else
+            C({"state":"unavailable","status":{"reason":"no-owned-finite-glb-operation"}})),
+    ],T(Q("eq",G(V("portable"),"/state"),C("available")),result((("glb",G(V("portable"),"/artifact")),)),result()))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":f,"body":body}

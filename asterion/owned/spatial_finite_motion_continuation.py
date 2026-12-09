@@ -1,8 +1,8 @@
 """Finite E04 journals ordinary frames through the existing native task protocol."""
 from ..knowledge_motion import _rational
-from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
+from ..knowledge_providers import A,At,Both,C,Call,Concat,Either,Filter,Fold,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
 from .production_native import native_invocation,native_result
-from .spatial_finite_motion_native import CHARACTER,EXTRA
+from .spatial_finite_motion_native import CHARACTER,EXTRA,GLB_OPTION
 from .spatial_retained_scene_native import INPUT as SAVED
 from .visual_tiling_native import _request
 
@@ -84,6 +84,26 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
         ("record",R(index=index,time=V("local"),duration=G(state,"/delay"),name=V("name"),sha256=G(V("png"),"/sha256"),
             sampledSurfacePointObservation=G(V("frame"),"/metadata/sampledSurfacePointObservation",C(None)))),
     ],R(state=Merge(state,R(frames=Concat(journal_rows,List(V("record"))))),artifact=V("artifact")))
+    wants_scene=Both(C("spatial_finite_glb" in entries),Q("eq",G(captured,"/"+GLB_OPTION,C(False)),C(True)))
+    portable=G(state,"/portableScene",C(None))
+    animated=G(state,"/prepared/scene")
+    keys=G(animated,"/timeline/times")
+    key_count=Fold(G(animated,"/timeline/channels"),Len(keys),
+        A("max",V("acc"),Len(G(V("item"),"/times",keys))))
+    key_limit=policy.get("maximumConventionalSceneKeys")
+    archive_admitted=C(True) if key_limit is None else Q("le",key_count,C(key_limit))
+    id_=Call("identity",C(namespace),G(captured,"/seed"),R(scope=identity_scope,role=C("alternate-export"),format=C("glb")))
+    name=Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),id_)
+    retained_glb=G(V("glb"),"/artifact")
+    archive=L([
+        ("glb",T(archive_admitted,Call("finite.scene-file",animated,G(state,"/prepared/view")),
+            C({"state":"unavailable","status":{"reason":"native-clock-exceeds-the-owned-long-output-grant"},"artifact":None}))),
+        ("available",Q("eq",G(V("glb"),"/state"),C("available"))),
+        ("pin",T(V("available"),R(id=id_,name=name,sha256=G(retained_glb,"/sha256")),C(None))),
+    ],R(state=Merge(state,R(portableScene=R(state=G(V("glb"),"/state"),status=G(V("glb"),"/status"),pin=V("pin")))),
+        artifact=T(V("available"),R(id=id_,taskArtifactName=name,construction=construction_id,
+            bytes=G(retained_glb,"/bytes"),mime=G(retained_glb,"/mime"),sha256=G(retained_glb,"/sha256"),
+            filename=C("Asterion-output.glb"),nativeRole=C("retained-native-spatial-glb")),C(None))))
     handles=G(context,"/artifacts/artifacts")
     prior_artifacts=G(context,"/nativeState/artifacts",C([]))
     frame=V("frame")
@@ -98,17 +118,27 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
             characterSource=G(state,"/prepared/scene/nativeCharacterSource",C(None)),frameJournal=journal_rows,
             sourcePins=G(state,"/prepared/scene/timeline/sourcePins"),playback=playback,collisionClaimed=C(False),
             motionInterpretation=G(state,"/prepared/motionInterpretation",C("kinematic-translation-only")),empiricalAcceptance=C("pending"),
+            alternateExportStatus=R(glb=R(state=G(portable,"/state",C("not-requested")),detail=G(portable,"/status",C(None)))),
             inspectionEndpoint=G(V("terminal"),"/metadata"),conventionalEncoding=G(V("encoded"),"/metadata")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",
         acquisition_state=C("finite-observed-kinematic-candidate"))
+    available=Q("eq",G(portable,"/state",C(None)),C("available"))
+    saved=G(portable,"/pin")
+    verified_scene=T(available,Q("eq",Len(Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(saved,"/name")),
+        Q("eq",G(V("item"),"/sha256"),G(saved,"/sha256"))))),C(1)),C(True))
+    obj=V("object")
+    output_objects=Map(G(V("out"),"/objects"),T(Both(available,Q("eq",G(obj,"/type"),C("media:animation"))),
+        Merge(obj,R(payload=Merge(G(obj,"/payload"),R(exports=Concat(G(obj,"/payload/exports"),
+            List(R(format=C("glb"),resource=G(saved,"/id"),filename=C("Asterion-output.glb")))))))),obj),"object")
     finish=L([
         ("reopened",png(Call("finite.render",state,C(ZERO)))),
         ("readback",Require(Q("eq",G(V("reopened"),"/sha256"),G(At(journal_rows,C(0)),"/sha256")),C(True),
             "reopened finite native timeline produced the actual first retained frame")),
         ("terminal",Call("finite.render",state,render_duration)),
         ("encoded",T(mov,invoke("spatial_frames_mov",manifest),invoke("spatial_frames_apng",manifest))),
+        ("verifiedScene",Require(verified_scene,C(True),"actual retained GLB alternate must survive the authenticated journal")),
         ("out",_request(out,captured)),
-    ],Merge(V("out"),R(artifacts=Concat(G(V("out"),"/artifacts"),prior_artifacts))))
+    ],Merge(V("out"),R(objects=output_objects,artifacts=Concat(G(V("out"),"/artifacts"),prior_artifacts))))
     rest=V("next")
     staged=L([
         ("captured",request),("scope",scope),
@@ -118,15 +148,17 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
         ("lease",T(first,C(True),lease)),("characterLease",character_lease),
         ("sceneLease",T(Both(Q("eq",first,C(False)),Q("ne",G(captured,"/"+SAVED,C(None)),C(None))),
             Call("retained-scene.renew",G(captured,"/"+SAVED),saved_pin),C(True))),
-        ("complete",Both(Q("eq",first,C(False)),Q("eq",index,count))),
-        ("step",T(T(first,C(True),V("complete")),R(state=state,artifact=C(None)),step)),
+        ("rasterReady",Both(Q("eq",first,C(False)),Q("eq",index,count))),
+        ("archivePending",Both(V("rasterReady"),wants_scene,Q("eq",portable,C(None)))),
+        ("complete",Both(V("rasterReady"),Either(Q("eq",wants_scene,C(False)),Q("ne",portable,C(None))))),
+        ("step",T(Either(first,V("complete")),R(state=state,artifact=C(None)),T(V("archivePending"),archive,step))),
         ("next",G(V("step"),"/state")),
         ("artifacts",T(Q("eq",G(V("step"),"/artifact"),C(None)),prior_artifacts,
             Concat(prior_artifacts,List(G(V("step"),"/artifact"))))),
         ("result",T(V("complete"),finish,R(state=C("finite-spatial-playback-in-progress"),outputs=C([]),objects=C([]),
             artifacts=V("artifacts"),completedFrames=Len(G(rest,"/frames")),totalFrames=count))),
     ],R(protocol=C(PROTOCOL),status=T(V("complete"),C("completed"),C("yielded")),
-        phase=T(V("complete"),C("encoded-complete-finite-spatial-animation"),T(first,C("retained-finite-native-timeline"),C("retained-one-finite-spatial-frame"))),
+        phase=T(V("complete"),C("encoded-complete-finite-spatial-animation"),T(first,C("retained-finite-native-timeline"),T(V("archivePending"),C("retained-finite-animated-glb-decision"),C("retained-one-finite-spatial-frame")))),
         nativeState=V("result"),continuation=T(V("complete"),C(None),R(scope=V("scope"),frontier=rest)),
         retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
     authentic=Both(Q("eq",I("/protocol"),C(PROTOCOL)),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),

@@ -570,22 +570,7 @@ fn flat_surface(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         for source in order{
             b.charge(64,c)?;
             let joint=&joints[source];
-            let rotation=if let Some(source)=joint.get("rotation"){
-                let mut q=native_array(&json!([source]),4)?;
-                let length=q.iter().map(|x|x*x).sum::<f32>().sqrt();
-                if !length.is_finite()||length<1e-12{return Err("E_RANGE: actual flat joint rotation".into());}
-                for value in &mut q{*value/=length;}json!(q)
-            }else if let Some(angle)=joint["angle"].as_f64(){
-                let axis=native_array(&json!([joint["axis"]]),3)?;let length=axis.iter().map(|x|x*x).sum::<f32>().sqrt();
-                if !angle.is_finite()||angle.abs()>f32::MAX as f64||!length.is_finite()||length<1e-12{return Err("E_RANGE: actual flat joint angle/axis".into());}
-                if let Some(limits)=joint["limits"].as_array(){
-                    if limits.len()!=2||limits[0].as_f64().is_none_or(|v|angle<v)||limits[1].as_f64().is_none_or(|v|angle>v){
-                        return Err("E_CONSTRAINT: actual flat joint limit".into());
-                    }
-                }
-                let half=angle as f32*0.5;let component=half.sin()/length;
-                json!([axis[0]*component,axis[1]*component,axis[2]*component,half.cos()])
-            }else{json!([0.,0.,0.,1.])};
+            let rotation=native_joint_rest_rotation(joint)?;
             skeleton.push(json!({"name":joint["id"],"parent":parents[source].map(|p|remap[p]),
                 "translation":joint.get("translation").cloned().unwrap_or_else(||json!([0.,0.,0.])),
                 "scale":joint.get("scale").cloned().unwrap_or_else(||json!([1.,1.,1.])),
@@ -697,6 +682,26 @@ fn owned_material_texture(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<(V
     Ok((image,width,height))
 }
 
+// Preserve the renderer's explicit rest orientation, including native angle/axis.
+fn native_joint_rest_rotation(joint:&Value)->Result<Value>{
+    Ok(if let Some(source)=joint.get("rotation"){
+        let mut q=native_array(&json!([source]),4)?;
+        let length=q.iter().map(|x|x*x).sum::<f32>().sqrt();
+        if !length.is_finite()||length<1e-12{return Err("E_RANGE: actual native joint rotation".into());}
+        for value in &mut q{*value/=length;}json!(q)
+    }else if let Some(angle)=joint["angle"].as_f64(){
+        let axis=native_array(&json!([joint["axis"]]),3)?;let length=axis.iter().map(|x|x*x).sum::<f32>().sqrt();
+        if !angle.is_finite()||angle.abs()>f32::MAX as f64||!length.is_finite()||length<1e-12{return Err("E_RANGE: actual native joint angle/axis".into());}
+        if let Some(limits)=joint["limits"].as_array(){
+            if limits.len()!=2||limits[0].as_f64().is_none_or(|v|angle<v)||limits[1].as_f64().is_none_or(|v|angle>v){
+        return Err("E_CONSTRAINT: actual native joint limit".into());
+            }
+        }
+        let half=angle as f32*0.5;let component=half.sin()/length;
+        json!([axis[0]*component,axis[1]*component,axis[2]*component,half.cos()])
+    }else{json!([0.,0.,0.,1.])})
+}
+
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }
@@ -762,13 +767,31 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             Ok(part)
         }).collect::<Result<Vec<_>>>()?);
         if let Some(joints)=mesh["joints"].as_array().filter(|joints|!joints.is_empty()){
-            let mut skeleton=Vec::new();for(index,joint)in joints.iter().enumerate(){
-                let mut native=joint.clone();native["name"]=joint["id"].clone();
-                if native.get("rotation").is_none(){native["rotation"]=json!([0,0,0,1]);}if native.get("scale").is_none(){native["scale"]=json!([1,1,1]);}
-                let matrix=mesh["inverse_bind_matrices"][index].as_array().filter(|v|v.len()==4).ok_or("E_TYPE: actual inverse bind matrix")?;
-                let mut column_major=Vec::new();for column in 0..4{for row in matrix{column_major.push(number(row.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: inverse bind matrix row")?.get(column).ok_or("E_TYPE: inverse bind matrix column")?)?);}}
-                native["inverse_bind"]=json!(column_major);skeleton.push(native);
-            }normalized["skeleton"]=json!(skeleton);
+            use std::collections::BTreeMap;
+            b.reserve(u64::try_from(byte_extent(&[joints.len(),1024])?)?)?;
+            let mut names=BTreeMap::new();
+            for (i,joint) in joints.iter().enumerate(){
+                b.charge(96,c)?;
+                let id=joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_IDENTITY: actual retained joint name")?;
+                if names.insert(id,i).is_some(){return Err("E_CONFLICT: repeated native joint identity in conventional pose".into());}
+            }
+            let matrices=mesh["inverse_bind_matrices"].as_array().filter(|v|v.len()==joints.len())
+                .ok_or("E_SHAPE: actual conventional inverse bind catalog")?;
+            let mut skeleton=Vec::with_capacity(joints.len());
+            for (joint,matrix) in joints.iter().zip(matrices){
+                b.charge(512,c)?;
+                let parent=match joint.get("parent").filter(|p|!p.is_null()){
+                    None=>None,
+                    Some(p)=>Some(if let Some(id)=p.as_str(){*names.get(id).ok_or("E_SCOPE: actual retained joint parent identity")?}
+                        else{p.as_u64().map(usize::try_from).transpose()?.filter(|n|*n<joints.len()).ok_or("E_SCOPE: actual retained joint parent index")?}),
+                };
+                skeleton.push(json!({"name":joint["id"],"parent":parent,
+                    "rotation":native_joint_rest_rotation(joint)?,"inverse_bind":flat_matrix(matrix,&mesh["matrixConvention"])?,
+                    "translation":joint.get("translation").cloned().unwrap_or_else(||json!([0.,0.,0.])),
+                    "scale":joint.get("scale").cloned().unwrap_or_else(||json!([1.,1.,1.]))}));
+            }
+            // Keep the original palette ordinals, even when parents follow their children.
+            normalized["skeleton"]=json!(skeleton);
         }
         normalized["materials"]=json!(mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter()
             .map(scene_material).collect::<Result<Vec<_>>>()?);
@@ -1049,17 +1072,39 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     }else{scene.extend(0..mesh_nodes);}
     let mut skins=Vec::new();
     if let Some(skeleton)=mesh["skeleton"].as_array().filter(|rows|!rows.is_empty()){
-        let mut inverse=Vec::new();for joint in skeleton{let matrix=native_array(&json!([joint["inverse_bind"].clone()]),16)?;inverse.extend(matrix.iter().flat_map(|v|v.to_le_bytes()));}
+        let scratch=u64::try_from(byte_extent(&[skeleton.len(),256])?)?;
+        b.reserve(scratch)?;
+        let mut inverse=Vec::new();
+        let mut children=vec![Vec::<usize>::new();skeleton.len()];
+        let mut roots=std::collections::VecDeque::new();
+        for (index,joint) in skeleton.iter().enumerate(){
+            b.charge(96,c)?;
+            let matrix=native_array(&json!([joint["inverse_bind"].clone()]),16)?;
+            inverse.extend(matrix.iter().flat_map(|v|v.to_le_bytes()));
+            if joint["parent"].is_null(){roots.push_back(index);}
+            else{
+                let parent=joint["parent"].as_u64().map(usize::try_from).transpose()?.filter(|p|*p<skeleton.len()&&*p!=index)
+                    .ok_or("E_SCOPE: actual GLB parent palette incidence")?;
+                children[parent].push(index);
+            }
+        }
+        let mut reached=0usize;
+        while let Some(node)=roots.pop_front(){b.charge(32,c)?;reached+=1;roots.extend(children[node].iter().copied());}
+        if reached!=skeleton.len(){return Err("E_TOPOLOGY: actual native rig cycle cannot export".into());}
         let inverse_id=append(&inverse,5126,"MAT4",skeleton.len(),None,None)?;
         for (index,joint)in skeleton.iter().enumerate(){
             let rotation=native_array(&json!([joint["rotation"].clone()]),4)?;let scale=native_array(&json!([joint["scale"].clone()]),3)?;
             native_array(&json!([joint["translation"].clone()]),3)?;
             if (rotation.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-5||scale.iter().any(|x|*x<=0.)||
-                (!joint["parent"].is_null()&&!joint["parent"].as_u64().is_some_and(|parent|parent<index as u64)){
+                (!joint["parent"].is_null()&&!joint["parent"].as_u64().is_some_and(|parent|parent<skeleton.len() as u64&&parent!=index as u64)){
                 return Err("E_TYPE: actual rig quaternion/scale/topological hierarchy".into());
             }
             let mut node=json!({"name":joint["name"],"translation":joint["translation"],"rotation":joint["rotation"],"scale":joint["scale"]});
-            let children=skeleton.iter().enumerate().filter(|(_,candidate)|candidate["parent"].as_u64()==Some(index as u64)).map(|(i,_)|mesh_nodes+i).collect::<Vec<_>>();if !children.is_empty(){node["children"]=json!(children);}nodes.push(node);}
+            if !children[index].is_empty(){node["children"]=json!(children[index].iter().map(|i|mesh_nodes+i).collect::<Vec<_>>());}
+            nodes.push(node);
+        }
+        drop((inverse,children,roots));
+        b.release(scratch);
         skins.push(json!({"joints":(mesh_nodes..mesh_nodes+skeleton.len()).collect::<Vec<_>>(),"inverseBindMatrices":inverse_id}));
     }
     let mut animations=Vec::new();
@@ -1397,8 +1442,24 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         let hash=format!("{:x}",Sha256::digest(&bytes));
         return Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/gif","sha256":hash,"format":"gif","metadata":metadata}));
     }
-    if format=="glb"&&program["optionalMechanicalExport"]==true{
-        if !input.pointer("/timeline/coordinatePath").is_some_and(Value::is_object){
+    let finite_glb=program["optionalObservedFiniteExport"]==true;
+    if format=="glb"&&(program["optionalMechanicalExport"]==true||finite_glb){
+        let timeline=&input["timeline"];
+        if finite_glb{
+            let channels=timeline["channels"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: finite GLB needs original native rotation or translation lanes")?;
+            if !timeline["coordinatePath"].is_null()||timeline["periodic"]!=false||
+                !timeline["cloth"].as_array().is_some_and(Vec::is_empty)||
+                timeline["sourcePins"].as_array().is_none_or(|pins|pins.len()!=channels.len()){
+                return Err("E_TYPE: finite GLB requires its own one-shot observed native source and no substituted dynamics".into());
+            }
+            for channel in channels{
+                b.charge(128,c)?;
+                if channel["interpolation"]!="LINEAR"||!matches!((channel["target"]["kind"].as_str(),channel["path"].as_str()),
+                    (Some("joint"),Some("rotation"))|(Some("component"),Some("rotation"|"translation"))){
+                    return Err("E_TYPE: actual finite observed GLB target kind or interpolation".into());
+                }
+            }
+        }else if !timeline["coordinatePath"].is_object(){
             return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
         }
         let result=b.with_live_scope(|b|->Result<Value>{
@@ -1416,7 +1477,8 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 Ok(x)=>x,
                 Err(error)=>{
                     b.charge(1,c)?;
-                    if error.is::<mechanical_glb::Unavailable>(){
+                    if error.is::<mechanical_glb::Unavailable>()||
+                        finite_glb&&error.to_string().contains("native clock loses ordering in the conventional GLB float clock"){
                         return Ok(json!({"state":"unavailable","status":{"reason":error.to_string()},"artifact":null}));
                     }
                     return Err(error);
@@ -2201,6 +2263,40 @@ mod wp04_glb_source_tests {
             let inverse=skin.reader(|_|Some(blob)).read_inverse_bind_matrices().unwrap().collect::<Vec<_>>();
             assert_eq!(inverse[1][3],[-2.,-3.,-4.,1.]);
         }
+    }
+
+    #[test]
+    fn observed_finite_glb_retains_later_named_parent_original_axis_and_channel_clock(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<24,1<<27);
+        let r=|n,d|json!({"numerator":n,"denominator":d});
+        let unit=json!([[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]);
+        let rotation=|radians:f64|json!([0.,0.,(radians*0.5).sin(),(radians*0.5).cos()]);
+        let original=json!({"lengthUnit":"m","matrixConvention":"column-major",
+            "joints":[{"id":"forearm","parent":"root","translation":[1.,0.,0.],"axis":[0.,0.,1.],"angle":0.2,"limits":[-1.,1.]},
+                {"id":"root"}],"inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[-1.,0.,0.,1.]],unit],
+            "components":[{"id":"skin","vertices":[[1.,0.,0.],[2.,0.,0.],[1.,1.,0.]],"triangles":[[0,1,2]],
+                "joint_indices":[[0],[0],[0]],"weights":[[1.],[1.],[1.]]}],
+            "materials":[],"timeline":{"periodic":false,"cloth":[],"times":[r(0,1),r(1,1)],"duration":r(1,1),
+                "sourcePins":[{"namespace":"signed-k06","revision":"verified","operation":"motion.sample-observed-interval","system":"wrist"}],
+                "channels":[{"target":{"kind":"joint","id":"forearm"},"path":"rotation","interpolation":"LINEAR",
+                    "clock":{"timeUnit":"s","encoding":"rational"},"times":[r(0,1),r(1,3),r(1,1)],
+                    "samples":[rotation(0.2),rotation(0.4),rotation(0.6)]}]}});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media","optionalObservedFiniteExport":true});
+        let result=encode(&program,&json!({"media":original}),&mut budget,&cancel).unwrap();
+        assert_eq!(result["state"],"available");
+        let bytes=result["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter()
+            .map(|n|u8::try_from(n.as_u64().unwrap()).unwrap()).collect::<Vec<_>>();
+        let opened=gltf::Gltf::from_slice(&bytes).unwrap();
+        let nodes=opened.document.nodes().collect::<Vec<_>>();
+        assert_eq!(nodes[2].name(),Some("root"));
+        assert_eq!(nodes[2].children().next().unwrap().index(),1);
+        assert!((f64::from(nodes[1].transform().decomposed().1[2])-0.1f64.sin()).abs()<2e-7);
+        let binding=opened.document.skins().next().unwrap();
+        assert_eq!(binding.joints().next().unwrap().index(),1);
+        assert_eq!(binding.reader(|_|opened.blob.as_deref()).read_inverse_bind_matrices().unwrap().next().unwrap()[3],[-1.,0.,0.,1.]);
+        let curve=opened.document.animations().next().unwrap().channels().next().unwrap();
+        assert_eq!(curve.reader(|_|opened.blob.as_deref()).read_inputs().unwrap().collect::<Vec<_>>(),[0.,1./3.,1.]);
     }
 
     #[test]
