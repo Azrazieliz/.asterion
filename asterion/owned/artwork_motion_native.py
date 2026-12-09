@@ -1004,8 +1004,12 @@ def _raster_functions(functions, define, call, plan, policy):
                         surfaceOpacity=V("lowerOpacity"),noInterveningLayers=C(not stacked_backings),**proof_scope)),
                     C(None))),C(None))),C(None)))
         original_lower=Filter(V("originalCells"),Q("eq",G(V("item"),"/region"),G(lower,"/cell/region")))
+        observed_tap_cover=L([("tapCover",call("hit",V("originalCells"),G(V("tap"),"/point")))],Both(
+            Q("eq",G(V("tapCover"),"/cell/region",C(None)),G(V("cover"),"/cell/region")),
+            Q("eq",G(V("tapCover"),"/cell/layer",C(None)),G(V("cover"),"/cell/layer")),
+            Q("ge",G(V("tapCover"),"/cell/opacity",C(0.)),C(1.)))) if mixed_original else C(True)
         complete_footprint=_all(V("backingTaps"),
-            Q("ne",call("hit",original_lower,G(V("tap"),"/point")),C(None)),"tap")
+            Both(Q("ne",call("hit",original_lower,G(V("tap"),"/point")),C(None)),observed_tap_cover),"tap")
         eligible=L([("position",L([("hit",lower)],source_position)),
             ("cover",T(inside,call("hit",V("originalCells"),V("position")),C(None))),
             ("lowerOpacity",G(lower,"/cell/opacity")),

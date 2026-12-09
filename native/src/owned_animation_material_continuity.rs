@@ -519,14 +519,9 @@ fn complete_ray<'r,'a>(cells:&'r [RayCell<'a>],pixel:[f64;2],count_limit:usize,b
 struct OriginalBacking<'r,'a>{cells:&'r [RayCell<'a>],values:&'r [Value],width:usize,height:usize}
 
 impl OriginalBacking<'_>{
-    /// Reopen real author-owned original pixels through the static material
-    /// charts. A visible current layer alone cannot certify that its original
-    /// interpolation footprint isolates the same material.
-    fn sample(&self,hit:&RayCell<'_>,row:&Value,pixel:[f64;2],channels:usize,b:&mut Budget<'_>)->Result<(Vec<Range>,bool)>{
-        if row.as_object().is_none_or(|v|v.len()!=5)||row["sourceKind"]!="visible-original-footprint"{
-            return Err("E_BINDING: exact source-observed moved backing witness".into());
-        }
-        let asserted=point(&row["sourceCoordinate"])?;
+    fn taps(&self,hit:&RayCell<'_>,asserted:[f64;2],pixel:[f64;2],b:&mut Budget<'_>)
+        ->Result<([(usize,usize,Range);4],bool)>{
+
         let mut coordinate=hit.inverse(pixel,b)?;
         if coordinate.iter().zip(asserted).any(|(&r,v)|!contains(r,v)){
             return Err("E_BINDING: backing footprint differs from independently solved inverse coordinates".into());
@@ -553,14 +548,46 @@ impl OriginalBacking<'_>{
             let delta=coordinate[i].sub(Range::exact(base[i]as f64));
             Range::interval(delta.low.max(0.),delta.high.min(1.))
         });
-        let mut premult=[zero;3];let mut alpha=zero;
-        let plane=product(&dimensions)?;
-        for (dy,dx) in [(0usize,0usize),(0,1),(1,0),(1,1)]{
+
+        let mut taps=[(0usize,0usize,zero);4];
+        for (i,(dy,dx)) in [(0usize,0usize),(0,1),(1,0),(1,1)].into_iter().enumerate(){
             b.charge(96,0)?;
             let weight=(if dx==0{one.sub(frac[0])}else{frac[0]}).mul(if dy==0{one.sub(frac[1])}else{frac[1]});
             if !weight.defined{return Err("E_UNACCEPTED: invalid directed original backing weight".into());}
+            taps[i]=((base[0]+dx).min(self.width-1),(base[1]+dy).min(self.height-1),weight);
+        }
+        Ok((taps,coordinate.iter().any(|r|r.low.fract()!=0.||r.low!=r.high)))
+    }
+    fn check_hidden_footprint(&self,hit:&RayCell<'_>,row:&Value,pixel:[f64;2],b:&mut Budget<'_>)->Result<()>{
+        let cover_region=label(&row["originalOccluder"])?;
+        let cover_layer=count(&row["originalCoverLayer"])?;
+        let (taps,_)=self.taps(hit,point(&row["sourceCoordinate"])?,pixel,b)?;
+        for (x,y,weight) in taps{
             if weight.high<=0.{continue;}
-            let [x,y]=[(base[0]+dx).min(self.width-1),(base[1]+dy).min(self.height-1)];
+            let mut ray=complete_ray(self.cells,[x as f64,y as f64],self.cells.len(),b)?;
+            ray.retain(|_,cell|cell.opacity>0.);
+            let cover=ray.pop_last().map(|(_,cell)|cell).ok_or("E_BINDING: signed hidden material has no actual original occluder")?;
+            if cover.region!=cover_region||cover.layer!=cover_layer||cover.opacity!=1.||
+                !ray.get(&hit.layer).is_some_and(|cell|cell.region==hit.region){
+                return Err("E_BINDING: original hidden footprint and retained cover differ at a positive material tap".into());
+            }
+        }
+        Ok(())
+    }
+    /// Reopen real author-owned original pixels through the static material
+    /// charts. A visible current layer alone cannot certify that its original
+    /// interpolation footprint isolates the same material.
+    fn sample(&self,hit:&RayCell<'_>,row:&Value,pixel:[f64;2],channels:usize,b:&mut Budget<'_>)->Result<(Vec<Range>,bool)>{
+        if row.as_object().is_none_or(|v|v.len()!=5)||row["sourceKind"]!="visible-original-footprint"{
+            return Err("E_BINDING: exact source-observed moved backing witness".into());
+        }
+        let (taps,interpolated)=self.taps(hit,point(&row["sourceCoordinate"])?,pixel,b)?;
+        let one=Range::exact(1.);let zero=Range::exact(0.);
+        let mut premult=[zero;3];let mut alpha=zero;
+        let plane=product(&[self.width,self.height])?;
+        for (x,y,weight) in taps{
+            b.charge(96,0)?;
+            if weight.high<=0.{continue;}
             let mut ray=complete_ray(self.cells,[x as f64,y as f64],self.cells.len(),b)?;
             ray.retain(|_,cell|cell.opacity>0.);
             let source=ray.pop_last().map(|(_,cell)|cell).ok_or("E_BINDING: no independently visible original layer at positive filter tap")?;
@@ -579,7 +606,6 @@ impl OriginalBacking<'_>{
         if !alpha.defined||alpha.low<=0.{
             return Err("E_UNACCEPTED: no bounded positive alpha in actual original backing footprint".into());
         }
-        let interpolated=coordinate.iter().any(|r|r.low.fract()!=0.||r.low!=r.high);
         let mut rgba=Vec::with_capacity(channels);
         for value in premult{
             let value=value.div(alpha);
@@ -623,6 +649,7 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
             let result=source.sample(hit,row,pixel,channels,b)?;
             original_members+=1;result
         }else{
+            if let Some(original)=original{original.check_hidden_footprint(hit,row,pixel,b)?;}
             let result=backing_sample(observations,row,front,source,channels,true,true,b)?;
             let id=label(&row["backingId"])?;
             let media=observations.get(id).ok_or("E_BINDING: independent lower backing observation")?.media;
@@ -2001,4 +2028,25 @@ mod mixed_original_backing_source_fixtures{
         let context=OriginalBacking{cells:&cells,values:rgba.as_array().unwrap(),width:3,height:3};
         assert!(context.sample(&moved,&proof,[1.,1.],4,&mut b).is_err());
     }
+
+    #[test]
+    fn measured_hidden_tile_cannot_cross_the_original_occluder_boundary_with_only_a_centre_match(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let original=[[0.,0.],[2.,0.],[0.,2.]];
+        let original_cover=[[0.,0.],[1.5,0.],[0.,1.5]];
+        let pixel_values=vec![json!(0.);36];
+        let policy=|region:&'static str,layer,points|RayCell{region,layer,points,original:points,flow:[0.;2],opacity:1.,pigment:0};
+        let moved=RayCell{region:"ribbon",layer:1,points:[[0.,0.],[4.,0.],[0.,4.]],original,flow:[0.;2],opacity:0.5,pigment:0};
+        let proof=json!({"region":"ribbon","originalOccluder":"cover","originalCoverLayer":4,
+            "currentLayer":1,"surfaceOpacity":0.5,"sourceCoordinate":[0.5,0.5]});
+        let full=[policy("ribbon",1,original),policy("cover",4,original)];
+        let valid=OriginalBacking{cells:&full,values:&pixel_values,width:3,height:3};
+        assert!(valid.check_hidden_footprint(&moved,&proof,[1.,1.],&mut b).is_ok());
+        let partial=[policy("ribbon",1,original),policy("cover",4,original_cover)];
+        let unsafe_footprint=OriginalBacking{cells:&partial,values:&pixel_values,width:3,height:3};
+        assert!(unsafe_footprint.check_hidden_footprint(&moved,&proof,[1.,1.],&mut b).is_err());
+    }
+
 }
