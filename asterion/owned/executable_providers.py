@@ -1148,7 +1148,7 @@ class ExecutableNativeConstructor:
                             finite_entries["spatial_finite_glb"]=finite_glb
                             plans.append({**plan,"entries":finite_entries,"operation":finite_operation,
                                 "kind":FINITE_SPATIAL,"input_defaults":finite_inputs,"maximum_finite_spatial_knots":finite_bounds,
-                                "contract":contract(finite_operation,["seed","revision",*finite_inputs],
+                                "character_scene_limits":spatial["surface_limits"],"contract":contract(finite_operation,["seed","revision",*finite_inputs],
                                     ["artifacts","objects","outputs","construction","state"],nullable=finite_inputs)})
                             assembly.object("production/spatial-finite/"+label,"owned:production-interface",{
                                 "title":"Observed spatial motion","description":"Use an observed Motion range once without wrapping or filling gaps.",
@@ -1236,7 +1236,7 @@ class ExecutableNativeConstructor:
                                     ["artifacts","objects","outputs","construction","state"],nullable=finite_long_inputs)
                                 plans.append({**plan,"entries":finite_long_entries,"operation":finite_staged,"kind":FINITE_TASK,
                                     "spatial_long_render":long_render,"maximum_finite_spatial_knots":finite_bounds,
-                                    "mode":"creative","continuation_protocol":"asterion.continuation/1",
+                                    "character_scene_limits":spatial["surface_limits"],"mode":"creative","continuation_protocol":"asterion.continuation/1",
                                     "request_contract":finite_long_contract,"request_defaults":finite_long_inputs,"input_defaults":{},
                                     "contract":contract(finite_staged,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                         ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})

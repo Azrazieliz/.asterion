@@ -125,6 +125,24 @@ def _observe(library,case,root,budget,*,interrupt):
     source,=construction["sourcePins"]
     assert source["revision"]==case["independentlyEnrolledMotion"]["revision"]
     assert source["namespace"]==case["independentlyEnrolledMotion"]["namespace"]
+    if "characterInEnvironment" in case:
+        authority=case["characterInEnvironment"]
+        character=construction["characterSource"]
+        environment=construction["retainedE03Scene"]
+        assert (character["namespace"],character["revision"],character["bindingGeometryDigest"],character["rigCatalogDigest"])==(
+            authority["characterNamespace"],authority["characterRevision"],authority["bodyDigest"],authority["rigDigest"])
+        assert (environment["namespace"],environment["revision"],environment["object"])==(
+            authority["environmentNamespace"],authority["environmentRevision"],authority["environmentConstruction"])
+        assert character["namespace"]!=environment["namespace"] and request["nativeScene"] is None
+        ret=construction["scene"]["nativeCharacterSupplement"]
+        assert ret["nativeCharacterGeometryUnchanged"] is True and ret["nativeCharacterRigUnchanged"] is True
+        assert set(ret["independentAdditionalComponentIds"])==set(authority["originalSceneComponentIds"])
+        assert {"kind":"joint","id":authority["movingJoint"]} in [row["target"] for row in timeline["channels"]]
+        for frame in construction["frameJournal"]:
+            points={p["id"]:p for p in frame["sampledSurfacePointObservation"]["points"]}
+            original=points[authority["stationaryEnvironmentProbe"]]
+            assert original["component"] in authority["originalSceneComponentIds"]
+            assert math.dist(original["worldPositionMetres"],authority["stationaryIndependentWorldMetres"])<=authority["maximumPositionErrorMetres"]
     ids={}
     for identity in checkpoint["artifacts"]:
         info=library.task({**host,"operation":"artifactInfo","task":task,"stage":stage,"artifact":identity})
@@ -158,7 +176,8 @@ def _observe(library,case,root,budget,*,interrupt):
     return timeline,playback,construction["frameJournal"],scene_file
 
 
-@pytest.mark.parametrize("environment",["ASTERION_WP04_FINITE_SPATIAL_RECOVERY_CASE","ASTERION_WP04_FINITE_GLB_RECOVERY_CASE"])
+@pytest.mark.parametrize("environment",["ASTERION_WP04_FINITE_SPATIAL_RECOVERY_CASE","ASTERION_WP04_FINITE_GLB_RECOVERY_CASE",
+    "ASTERION_WP04_FINITE_CHARACTER_ENVIRONMENT_RECOVERY_CASE"])
 def test_recover_same_signed_finite_timeline_and_reopen_every_native_and_conventional_frame(environment):
     path=os.environ.get(environment)
     if not path:
@@ -168,6 +187,7 @@ def test_recover_same_signed_finite_timeline_and_reopen_every_native_and_convent
             or not {"product_execution","independent_evaluation","private_fixture_construction"}<=set(case["phaseGrants"])):
         raise OwnedFault("execution_not_authorized","Finite spatial recovery and readback belong only to later physical qualification.")
     assert case["taskSpecification"]["request"].get("includeAnimatedGlb",False)==(environment=="ASTERION_WP04_FINITE_GLB_RECOVERY_CASE")
+    assert ("characterInEnvironment" in case)==(environment=="ASTERION_WP04_FINITE_CHARACTER_ENVIRONMENT_RECOVERY_CASE")
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="wp04-finite-native-journal-") as directory:

@@ -6,7 +6,7 @@ from .animation_exports import selected_export
 from .character_scene_cooperation import invoke_character_cooperation
 from .spatial_joint_hinge_native import functions as joint_functions
 from .production_native import native_invocation,native_result,scoped_request,uuid_functions
-from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT,source_functions
+from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT,environment_function,source_functions
 
 CLIP="finiteMotionSource"
 EXTRA="additionalFiniteMotionSources"
@@ -35,6 +35,11 @@ def build(namespace,plan,operations):
     frames,height,width=plan["extent"]
     f={**uuid_functions(),**source_functions(allow_native_optical=True),**joint_functions()}
     f["finite.read-character"]=invoke_character_cooperation()
+    environment_limits=plan.get("character_scene_limits")
+    if environment_limits is not None:
+        from .motion_native import character_scene_supplement_function
+        f["motion.compose-character-supplement"]=character_scene_supplement_function(environment_limits)
+        f["retained-scene.environment"]=environment_function()
     if "spatial_finite_glb" in entries:
         archive_view=V("archiveView")
         f["finite.scene-file"]={"parameters":["archiveScene","archiveView"],"body":
@@ -80,12 +85,16 @@ def build(namespace,plan,operations):
     raw_scene=g(inputs,"/nativeScene")
     saved_scene=g(inputs,"/"+SAVED)
     has_character=Q("ne",character,C(None))
-    active_sources=Len(Filter(List(character,raw_scene,saved_scene),Q("ne",row,C(None))))
-    scene_choice=Require(Q("eq",active_sources,C(1)),
-        T(has_character,Call("finite.read-character",character),
-            T(Q("ne",saved_scene,C(None)),
-                G(Call("retained-scene.read",saved_scene,g(inputs,"/"+SAVED_OBJECT,"")),"/scene"),raw_scene)),
-        "use one exact signed K01, saved E03 or supplied native metric scene")
+    has_saved=Q("ne",saved_scene,C(None))
+    has_raw=Q("ne",raw_scene,C(None))
+    character_scene=Call("finite.read-character",character)
+    environment_scene=G(Call("retained-scene.read",saved_scene,g(inputs,"/"+SAVED_OBJECT,"")),"/scene")
+    combined=Call("retained-scene.environment",character_scene,environment_scene) if environment_limits is not None else Require(
+        C(False),C(None),"this older finite E04 file does not publish an authorized composed-scene grant")
+    scene_choice=Require(T(has_raw,Both(Q("eq",has_character,C(False)),Q("eq",has_saved,C(False))),
+        T(has_character,C(True),has_saved)),
+        T(has_raw,raw_scene,T(has_character,T(has_saved,combined,character_scene),environment_scene)),
+        "use one explicit raw scene or exact signed K01 and/or E03 spatial sources")
     from_clock=G(V("range"),"/last")
     span_row=V("spanRow")
     proof={"op":"fold","value":V("supports"),"initial":R(valid=C(True),last=start),
@@ -207,7 +216,8 @@ def build(namespace,plan,operations):
         def result(alternates=()):
             return native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
-        samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,characterSource=g(V("sourceScene"),"/nativeCharacterSource"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
+        samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,characterSource=g(V("sourceScene"),"/nativeCharacterSource"),
+        retainedE03Scene=g(V("sourceScene"),"/nativeRetainedScene"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
         trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=G(first,"/sampled"),motionInterpretation=interpretation,
         cooperatingFiniteMotions=Map(tracks,R(source=G(row,"/pin"),component=T(Q("eq",G(row,"/channel/target/kind"),C("component")),G(row,"/channel/target/id"),C(None)),
             target=G(row,"/channel/target"),kind=G(row,"/interpretation"))),
