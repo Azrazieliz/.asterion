@@ -302,6 +302,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         !sweep&&(!sweep_record.is_null()||!request["attachedRigSampleTimesMicroseconds"].is_null()){
         return Err("E_SCOPE: separately enrolled time-resolved combined skin with explicit native sweep request".into());
     }
+    let equipment=request["verifyAttachedBodyEquipment"]==true;
+    let equipment_records=&request["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipment"];
+    if equipment&&(!combined_rig||attachment.is_none_or(|v|v["rigPoseReadback"]["carriedEquipment"].is_null())||
+        equipment_records.is_null())||!equipment&&!equipment_records.is_null(){
+        return Err("E_SCOPE: separately enrolled carried equipment geometry and original measured pose pairs".into());
+    }
     let collar=request["useRegisteredAttachmentCollar"]==true;
     if collar&&(!attach||attachment.is_none_or(|v|v["registrationCollar"].is_null())||
         request["retainedBodyAttachment"]["registrationCollar"].is_null())||

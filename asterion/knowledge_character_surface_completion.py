@@ -174,6 +174,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         collar_observation=R(fit=collar_record("fit"),heldout=collar_record("heldout"))
     combined_rig_requested=Q("eq",G(request,"/verifyAttachedBodyRig",C(False)),C(True))
     sweep_requested=Q("eq",G(request,"/verifyAttachedBodyRigSweep",C(False)),C(True))
+    equipment_requested=Q("eq",G(request,"/verifyAttachedBodyEquipment",C(False)),C(True))
     rig_observations=C(None)
     if combined_rig is not None:
         def rig_record(role):
@@ -186,7 +187,11 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         rig_observations=R(fit=rig_record("fit"),heldout=rig_record("heldout"),
             sweep=T(sweep_requested,Require(C("sweep" in combined_rig),
                 rig_record("sweep") if "sweep" in combined_rig else C(None),
-                "enrolled-original-time-resolved-combined-rig-observations"),C(None)))
+                "enrolled-original-time-resolved-combined-rig-observations"),C(None)),
+            carriedEquipment=T(equipment_requested,Require(C("equipmentGeometry" in combined_rig),
+                R(local=rig_record("equipmentGeometry"),fit=rig_record("equipmentFit"),heldout=rig_record("equipmentHeldout"))
+                    if "equipmentGeometry" in combined_rig else C(None),
+                "enrolled-independent-native-element-and-two-original-carriage-observations"),C(None)))
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -580,8 +585,31 @@ def install_surface_completion(assembly, character, authorized):
                 if (not isinstance(sweep,dict) or any(type(sweep.get(k)) is not int or not 1<=sweep[k]<=maximum
                         for k,maximum in sweep_limits.items())):
                     fail("invalid_character_combined_rig_sweep","Bound original sample gaps, retained vertices, sweep work and output independently")
-            for role in ("fit","heldout")+(("sweep",) if sweep is not None else ()):
-                original=combined.get(role)
+            equipment=combined.get("carriedEquipment")
+            equipment_roles={"equipmentGeometry":"local","equipmentFit":"fit","equipmentHeldout":"heldout"}
+            if equipment is not None:
+                equipment_limits={"maximumVertices":524288,"maximumFaces":1048576,"maximumPairs":16777216}
+                if (not isinstance(equipment,dict) or equipment.get("kind") not in ("clothing","equipment","weapons")
+                        or not isinstance(equipment.get("name"),str)
+                        or any(type(equipment.get(k)) is not int or not 1<=equipment[k]<=maximum
+                               for k,maximum in equipment_limits.items())):
+                    fail("invalid_character_carried_equipment","Select existing independently owned equipment and bound its directed pose verification")
+                collection=character.get(equipment["kind"],{})
+                element=collection.get(equipment["name"],{}) if isinstance(collection,dict) else {}
+                identity=element.get("elementIdentity") if isinstance(element,dict) else None
+                if not isinstance(identity,str) or not 0<len(identity)<=256:
+                    fail("invalid_character_carried_equipment","An actual existing Character-owned equipment identity is required")
+                equipment_error=finite(equipment.get("maximumCoordinateErrorMetres"))
+                matrix_error=finite(equipment.get("maximumOrthogonalityError"))
+                if not 0<equipment_error or not 0<matrix_error<=1e-5:
+                    fail("invalid_character_carried_equipment","Require calibrated metric error and a proper rigid mount")
+                fitted["carriedEquipment"]={"elementIdentity":identity,"kind":equipment["kind"],
+                    "maximumCoordinateErrorMetres":equipment_error,"maximumOrthogonalityError":matrix_error,
+                    **{k:equipment[k] for k in equipment_limits}}
+            roles=("fit","heldout")+(("sweep",) if sweep is not None else ())+(
+                tuple(equipment_roles) if equipment is not None else ())
+            for role in roles:
+                original=equipment.get(equipment_roles[role]) if role in equipment_roles else combined.get(role)
                 witness=original.get("witness") if isinstance(original,dict) else None
                 original_root=original.get("evidenceRoot") if isinstance(original,dict) else None
                 digest_keys=("sourceMediaSha256","recordDigest")

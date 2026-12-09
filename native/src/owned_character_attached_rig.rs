@@ -5,6 +5,7 @@ use crate::{owned_inference::Budget,owned_skin,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_attached_rig_sweep.rs"]mod sweep;
+#[path="owned_character_carried_equipment.rs"]mod carried_equipment;
 type Matrix=[[f64;4];4];
 type Box3=[Range;3];
 fn array(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or("E_BINDING: combined rig observed incidence array".into())}
@@ -239,6 +240,7 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                 positive(&policy["matrixTolerance"])?,b,c)?
         }else{false};
         let segment_readback=segment.as_ref().filter(|_|supported);
+        let equipment=request["verifyAttachedBodyEquipment"]==true;
         if let Some(segment)=segment_readback{
             for sample in segment.samples{
                 b.charge(96,c)?;
@@ -318,7 +320,9 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                     }
                     timed.push((segment.parameter(sample)?,sample_vertices,side_rows));
                 }
-                b.reserve(u64::try_from(n)?.checked_mul(96).ok_or("E_LIMIT: fit directed vertex endpoints retained for sweep")?)?;
+            }
+            if segment_readback.is_some()||equipment{
+                b.reserve(u64::try_from(n)?.checked_mul(96).ok_or("E_LIMIT: fit directed vertex endpoints retained for future use")?)?;
                 starts.try_reserve_exact(n)?;
             }
             let mut emitted=Vec::new();emitted.try_reserve_exact(n)?;
@@ -346,9 +350,9 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                     return Ok(unresolved("unresolved-independent-posed-seam-source-side-conflict"));
                 };
                 seam_checks=seam_checks.checked_add(checked).ok_or("E_LIMIT: actual independent seam check count")?;
+                if segment_readback.is_some()||equipment{starts.push(fit_position);}
                 if let Some(segment)=segment_readback{
                     b.charge(640,c)?;
-                    starts.push(fit_position);
                     if !segment.equivalent_endpoint(fit_position,posed,max_error,&mut endpoint_error){
                         timed_disagreement=Some("unresolved-rigid-sweep-differs-from-retained-skinned-endpoint");
                     }
@@ -401,9 +405,14 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                 None=>segment.finish(&starts,&all,&all_faces,&output,timed_worst,timed_seams,endpoint_error,b,c)?,
             },
         };
+        let equipment_verification=if equipment{
+            let result=carried_equipment::verify(request,grant,rig,&poses,&geometry,&source_authority,&starts,&all,&all_faces,b,c)?;
+            b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            result
+        }else{Value::Null};
         Ok(json!({"schema":"asterion.character-verified-combined-body-pose/1","state":"retained-combined-rig-replayed-and-independently-measured",
             "nativePosedBody":{"frame":rest["frame"],"units":"m","space":"world","deformation":"final","components":output},
-            "continuousPoseVerification":sweep,
+            "continuousPoseVerification":sweep,"carriedEquipmentVerification":equipment_verification,
             "actualOriginalSourceSideSeamChecks":seam_checks,"actualDirectedShellPairsChecked":max_pairs-remaining,
             "originalRestGeometryDigest":geometry,"originalAttachmentCorrespondenceDigest":source_authority,
             "sourceRecordDigests":{"fit":p["fit"]["recordDigest"],"heldout":p["heldout"]["recordDigest"],
