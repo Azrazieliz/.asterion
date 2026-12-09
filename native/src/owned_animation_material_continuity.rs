@@ -8,7 +8,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Copy)]
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
-struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>}
+struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
 struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>}
 impl Limits{
     fn read(value:&Value)->Result<Self>{
@@ -16,8 +16,14 @@ impl Limits{
         let composite=match (value["schema"].as_str(),fields){
             (Some("asterion.native-revealed-material-continuity-policy/1"),Some(4))=>None,
             (Some("asterion.native-revealed-material-continuity-policy/2"),Some(7))|
-            (Some("asterion.native-revealed-material-continuity-policy/3"),Some(9))=>{
-                let linear=if fields==Some(9){
+            (Some("asterion.native-revealed-material-continuity-policy/3"),Some(9))|
+            (Some("asterion.native-revealed-material-continuity-policy/4"),Some(10))=>{
+                let alpha_nodes=if fields==Some(10){
+                    let nodes=count(&value["maximumAlphaSearchNodes"])?;
+                    if !(32..=4096).contains(&nodes){return Err("E_SCOPE: signed independent alpha inverse bounds".into());}
+                    Some(nodes)
+                }else{None};
+                let linear=if matches!(fields,Some(9|10)){
                     let output_error=finite(&value["maximumLinearOutputError"])?;
                     let nodes=count(&value["maximumLinearSearchNodes"])?;
                     if output_error<=0.||output_error>0.01||!(32..=4096).contains(&nodes){
@@ -31,7 +37,7 @@ impl Limits{
                 if visible<=0.||visible>1.||uncertainty<=0.||uncertainty>1.||!(1..=1024).contains(&laws){
                     return Err("E_SCOPE: signed composited appearance observability budget".into());
                 }
-                Some(CompositeLimits{visible,uncertainty,laws,linear})
+                Some(CompositeLimits{visible,uncertainty,laws,linear,alpha_nodes})
             },
             _=>return Err("E_SCOPE: signed revealed material continuity policy".into()),
         };
@@ -176,27 +182,65 @@ impl LinearChannel{
         Ok(composed.add(self.error))
     }
     fn observe(&self,observed:f64,maximum:f64,nodes:usize,b:&mut Budget<'_>)->Result<Option<Range>>{
-        let mut stack=Vec::with_capacity(65);
-        stack.push(Range::interval(-1.,1.));
-        let mut answer:Option<Range>=None;let mut evaluated=0;
-        while let Some(cell)=stack.pop(){
-            if evaluated==nodes{return Ok(None);}
-            evaluated+=1;
-            b.charge(2048,0)?;
-            if !contains(self.rendered(cell)?,observed){continue;}
-            let width=cell.sub(Range::exact(cell.low)).high;
-            if width<=maximum*0.25{
-                let hull=match answer{Some(r)=>Range::interval(r.low.min(cell.low),r.high.max(cell.high)),None=>cell};
-                if hull.sub(Range::exact(hull.low)).high>maximum{return Ok(None);}
-                answer=Some(hull);
-                continue;
-            }
-            let mid=cell.low+(cell.high-cell.low)*0.5;
-            if mid<=cell.low||mid>=cell.high||stack.len()>=63{return Ok(None);}
-            stack.push(Range::interval(mid,cell.high));stack.push(Range::interval(cell.low,mid));
-        }
-        Ok(answer)
+        scalar_preimage(|cell|self.rendered(cell),observed,maximum,nodes,2048,b)
     }
+}
+/// Bound all scalar source values consistent with a directed output. Split
+/// both branches: shared backgrounds, clipping and discrete sRGB knees do
+/// not justify assuming a single root. Width and exhaustion are distinct
+/// from a proof that the producer's selected value was uniquely visible.
+fn scalar_preimage(rendered:impl Fn(Range)->Result<Range>,observed:f64,maximum:f64,nodes:usize,work:u64,
+    b:&mut Budget<'_>)->Result<Option<Range>>{
+    let mut stack=Vec::with_capacity(65);
+    stack.push(Range::interval(-1.,1.));
+    let mut answer:Option<Range>=None;let mut evaluated=0;
+    while let Some(cell)=stack.pop(){
+        if evaluated==nodes{return Ok(None);}
+        evaluated+=1;
+        b.charge(work,0)?;
+        if !contains(rendered(cell)?,observed){continue;}
+        let width=cell.sub(Range::exact(cell.low)).high;
+        if width<=maximum*0.25{
+            let hull=match answer{Some(r)=>Range::interval(r.low.min(cell.low),r.high.max(cell.high)),None=>cell};
+            if hull.sub(Range::exact(hull.low)).high>maximum{return Ok(None);}
+            answer=Some(hull);
+            continue;
+        }
+        let mid=cell.low+(cell.high-cell.low)*0.5;
+        if mid<=cell.low||mid>=cell.high||stack.len()>=63{return Ok(None);}
+        stack.push(Range::interval(mid,cell.high));stack.push(Range::interval(cell.low,mid));
+    }
+    Ok(answer)
+}
+fn alpha_unit(signed:Range)->Range{
+    if signed.low==signed.high{
+        if signed.low== -1.{return Range::exact(0.);}
+        if signed.low==1.{return Range::exact(1.);}
+    }
+    let unit=signed.add(Range::exact(1.)).div(Range::exact(2.));
+    Range::interval(unit.low.max(0.),unit.high.min(1.))
+}
+#[derive(Clone,Copy)]
+struct AlphaMix{front:Range,back:Range,out:Range}
+fn alpha_mix(opacity:f64,source:Range,background:Range)->AlphaMix{
+    let front=Range::exact(opacity).mul(source);
+    let back=Range::exact(1.).sub(front).mul(background);
+    AlphaMix{front,back,out:front.add(back)}
+}
+fn source_alpha_from_output(opacity:f64,shared:bool,original_background:Range,observed:f64,limits:CompositeLimits,
+    b:&mut Budget<'_>)->Result<Option<Range>>{
+    let Some(nodes)=limits.alpha_nodes else{return Ok(None);};
+    // An independently opaque backdrop hides source alpha regardless of
+    // foreground alpha. Do not copy the candidate alpha as an observation.
+    if !shared&&(opacity==0.||original_background.low==1.){return Ok(None);}
+    // Keep room for propagation of the alpha interval into the three
+    // independently recovered color channels.
+    scalar_preimage(|source|{
+        let unit=alpha_unit(source);
+        let mix=alpha_mix(opacity,unit,if shared{unit}else{original_background});
+        if !mix.out.defined{return Err("E_NUMERIC: directed RGBA alpha observation".into());}
+        Ok(mix.out.mul(Range::exact(2.)).sub(Range::exact(1.)))
+    },observed,limits.uncertainty*0.0625,nodes,128,b)
 }
 fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&[f64],
     opacity:f64,limits:CompositeLimits,b:&mut Budget<'_>)->Result<Option<Vec<Range>>>{
@@ -207,10 +251,9 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
         return Err("E_BINDING: actual compositor pigment count".into());
     }
     let one=Range::exact(1.);let zero=Range::exact(0.);let two=Range::exact(2.);
-    let alpha=|s:&[f64]|if s.len()==4{Range::exact(s[3]).add(one).div(two)}else{one};
-    let fg=Range::exact(opacity).mul(alpha(generated));
-    let bg=one.sub(fg).mul(alpha(background));
-    let out=fg.add(bg);
+    let alpha=|s:&[f64]|if s.len()==4{alpha_unit(Range::exact(s[3]))}else{one};
+    let original_alpha=alpha(background);
+    let AlphaMix{front:fg,back:bg,out}=alpha_mix(opacity,alpha(generated),original_alpha);
     if observed.len()==4&&!contains(out.mul(two).sub(one),observed[3]){
         return Err("E_EVIDENCE: compositor alpha does not equal actual committed output".into());
     }
@@ -221,6 +264,17 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
     }
     if out.low<=0.{return Ok(None);}
     let mut invertible=fg.low>=limits.visible;
+    let mut inverse_mix=AlphaMix{front:fg,back:bg,out};
+    let mut independent_alpha=None;
+    if observed.len()==4&&limits.alpha_nodes.is_some(){
+        independent_alpha=source_alpha_from_output(opacity,shared,original_alpha,observed[3],limits,b)?
+            .filter(|&value|contains(value,generated[3]));
+        if let Some(alpha)=independent_alpha{
+            let alpha=alpha_unit(alpha);
+            inverse_mix=alpha_mix(opacity,alpha,if shared{alpha}else{original_alpha});
+            invertible&=inverse_mix.front.low>=limits.visible&&inverse_mix.out.low>0.;
+        }else{invertible=false;}
+    }
     let mut coefficients=if laws.first().is_some_and(|law|law["operator"]=="add"){[zero;3]}else{[one;3]};
     let mut linear=false;
     for law in laws{
@@ -255,6 +309,7 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
                 return Err("E_EVIDENCE: independently recomposed linear-light sample differs from actual committed color".into());
             }
             if invertible{
+                let model=LinearChannel{front:inverse_mix.front,back:inverse_mix.back,out:inverse_mix.out,..model};
                 match model.observe(observed[ch],limits.uncertainty,calibration.nodes,b)?{
                     Some(enclosure) if contains(enclosure,generated[ch])=>recovered.push(enclosure),
                     _=>invertible=false,
@@ -262,7 +317,7 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
             }
         }
         if !invertible{return Ok(None);}
-        if observed.len()==4{recovered.push(Range::exact(generated[3]));}
+        if observed.len()==4{recovered.push(independent_alpha.unwrap_or_else(||Range::exact(generated[3])));}
         return Ok(Some(recovered));
     }
     let mut result=Vec::with_capacity(observed.len());
@@ -299,13 +354,14 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
             invertible=false;
             continue;
         }
-        let slope=if shared{fg.mul(m).add(bg)}else{fg.mul(m)};
-        let base=if shared{fg.mul(k)}else{fg.mul(k).add(bg.mul(bg_observed))};
+        let inverse_front=inverse_mix.front;let inverse_back=inverse_mix.back;
+        let slope=if shared{inverse_front.mul(m).add(inverse_back)}else{inverse_front.mul(m)};
+        let base=if shared{inverse_front.mul(k)}else{inverse_front.mul(k).add(inverse_back.mul(bg_observed))};
         // Bound renderer-vs-affine algebra roundoff at the admitted material
         // evaluation rather than assigning a guessed color tolerance.
         let nominal=fg.mul(raw).add(bg.mul(bg_observed)).div(out);
         let residual=color.sub(nominal);
-        let recovered=Range::exact(observed[ch]).sub(residual).mul(out).sub(base).div(slope);
+        let recovered=Range::exact(observed[ch]).sub(residual).mul(inverse_mix.out).sub(base).div(slope);
         if !recovered.defined{invertible=false;continue;}
         let recovered=Range::interval(recovered.low.max(-1.),recovered.high.min(1.));
         if !contains(recovered,generated[ch])||recovered.sub(Range::exact(recovered.low)).high>limits.uncertainty{
@@ -314,7 +370,7 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
         result.push(recovered);
     }
     if !invertible{return Ok(None);}
-    if observed.len()==4{result.push(Range::exact(generated[3]));}
+    if observed.len()==4{result.push(independent_alpha.unwrap_or_else(||Range::exact(generated[3])));}
     Ok(Some(result))
 }
 pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_>)->Result<u64>{
@@ -359,8 +415,10 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let [channels,frames,width,height]=shape;let [offset,skip,append]=clock;
     let v2=limits.composite.is_some();
     let v3=limits.composite.is_some_and(|v|v.linear.is_some());
+    let v4=limits.composite.is_some_and(|v|v.alpha_nodes.is_some());
     let sample_schema=if v2{"asterion.native-artwork-revealed-material-samples/2"}else{"asterion.native-artwork-revealed-material-samples/1"};
-    let frontier_schema=if v3{"asterion.native-committed-material-frontier/3"}else if v2{
+    let frontier_schema=if v4{"asterion.native-committed-material-frontier/4"}
+        else if v3{"asterion.native-committed-material-frontier/3"}else if v2{
         "asterion.native-committed-material-frontier/2"
     }else{"asterion.native-committed-material-frontier/1"};
     if input["schema"]!=sample_schema||!matches!(channels,3|4)
@@ -405,7 +463,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let origin=offset.checked_sub(skip).ok_or("E_CLOCK: artwork material observation cannot use uncommitted preroll")?;
     if rows.len()<skip+append||rows.len()>frames{return Err("E_BINDING: actual material sample frame coverage".into());}
     let mut total=0usize;let mut comparable=0usize;let mut repeated=0usize;let mut reappeared=0usize;let mut skipped=0usize;
-    let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;
+    let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;
     for (local,row) in rows.iter().enumerate(){
         b.charge(64,0)?;
         let frame=origin.checked_add(local).ok_or("E_LIMIT: material source frame clock")?;
@@ -443,6 +501,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                     Some(enclosure)=>{
                         if opacity!=1.||pigmentation!=0||!fully_visible(&generated,channels){composited+=1;}
                         if v3&&sample["pigmentLaws"][0]["units"]=="linear-rgb"{nonlinear+=1;}
+                        if v4&&channels==4{independently_observed_alpha+=1;}
                         // Keep the inverse enclosure, not the renderer's proposed raw colour.
                         comparable+=1;
                         retain_observation(&mut atlas,id,frame,enclosure,limits.atlas,limits.difference,
@@ -488,6 +547,11 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         observation["schema"]=json!("asterion.native-committed-material-continuity-observation/3");
         observation["scope"]=json!("task-local generated material at identical source coordinates; signed observable sRGB and linear-light recomposition of actual committed raster");
         observation["recoveredLinearLightSourceSamples"]=json!(nonlinear);
+    }
+    if v4{
+        observation["schema"]=json!("asterion.native-committed-material-continuity-observation/4");
+        observation["recoveredIndependentAlphaSamples"]=json!(independently_observed_alpha);
+        observation["rgbaAlphaUnobservableNotCompared"]=json!(true);
     }
     Ok((json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
         "extent":[channels,height,width],"policy":policy,"entries":entries}),observation))
@@ -628,6 +692,51 @@ mod compositor_tests{
         let clipped=json!([v0,0.,-0.125,v0,0.,-0.125,v0,0.,-0.125]);
         let (_,receipt)=observe(&policy,&next,&prior,clipped.as_array().unwrap(),&original,[3,3,1,1],[2,2,1],&mut b).unwrap();
         assert_eq!(receipt["recoveredLinearLightSourceSamples"],0);
+        assert_eq!(receipt["nonlinearOrNoninvertibleSamplesNotProved"],1);
+    }
+
+    #[test]
+    fn rgba_recovers_alpha_from_actual_raster_and_does_not_infer_an_opaque_backdrop(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/4",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.001,
+            "minimumEffectiveOpacity":0.1,"maximumSourceUncertainty":0.000001,
+            "maximumPigmentLawsPerSample":6,"maximumLinearOutputError":0.00000000001,
+            "maximumLinearSearchNodes":256,"maximumAlphaSearchNodes":512});
+        let original=json!({"shape":[1,4,1,2],"values":[0.5,0.5,0.5,0.5,0.5,0.5,-0.5,1.]});
+        let sample=json!({"region":"rear","originalOccluder":"front","sourceCoordinate":[0.25,0.],
+            "pixelIndex":0,"completionWasGenerated":true,"completionSample":[0.5,0.5,0.5,0.],
+            "surfaceOpacity":0.5,"usesGeneratedBackground":false,"pigmentOperationCount":0,"pigmentLaws":[]});
+        let initial=json!({"schema":"asterion.native-artwork-revealed-material-samples/2",
+            "sourceSha256":"a".repeat(64),"frames":[
+            {"frame":0,"sampleCount":1,"samples":[sample.clone()]},
+            {"frame":1,"sampleCount":0,"samples":[]}]});
+        // independent background b=.25, source a=.5, layer opacity .5.
+        // f=.25; output alpha=.25 + (1-.25)*.25=.4375 -> signed -.125.
+        let first_pixels=json!([0.5,0.,0.,0., 0.5,0.,0.,0., 0.5,0.,0.,0., -0.125,0.,0.,0.]);
+        let (prior,receipt)=observe(&policy,&initial,&Value::Null,first_pixels.as_array().unwrap(),&original,[4,2,2,1],[0,0,2],&mut b).unwrap();
+        assert_eq!(receipt["recoveredIndependentAlphaSamples"],1);
+        let mut updated=sample;
+        updated["pixelIndex"]=json!(1);
+        updated["usesGeneratedBackground"]=json!(true);
+        let mut next=initial;
+        next["frames"].as_array_mut().unwrap().push(json!({"frame":2,"sampleCount":1,"samples":[updated]}));
+        let pixels=|last:f64|json!([0.5,0.,0.,0.,0.,0.5, 0.5,0.,0.,0.,0.,0.5,
+                                    0.5,0.,0.,0.,0.,0.5, -0.125,0.,0.,0.,0.,last]);
+        // The reused backdrop now has the same unknown source alpha .5:
+        // .25+(1-.25)*.5=.625 -> signed .25.
+        let (_,receipt)=observe(&policy,&next,&prior,pixels(0.25).as_array().unwrap(),&original,[4,3,2,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["actualMaterialReappearancesAfterVisibilityGap"],1);
+        assert!(observe(&policy,&next,&prior,pixels(0.484375).as_array().unwrap(),&original,[4,3,2,1],[2,2,1],&mut b).is_err());
+        next["frames"][2]["samples"][0]["completionSample"][3]=json!(0.25);
+        // Same RGB and internally valid output alpha, but changing the
+        // actual inferred source alpha from .5 to .625 cannot pass.
+        assert!(observe(&policy,&next,&prior,pixels(0.484375).as_array().unwrap(),&original,[4,3,2,1],[2,2,1],&mut b).is_err());
+        next["frames"][2]["samples"][0]["usesGeneratedBackground"]=json!(false);
+        let (_,receipt)=observe(&policy,&next,&prior,pixels(1.).as_array().unwrap(),&original,[4,3,2,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["recoveredIndependentAlphaSamples"],0);
         assert_eq!(receipt["nonlinearOrNoninvertibleSamplesNotProved"],1);
     }
 
