@@ -5618,3 +5618,15 @@ uncertainty; invalid/zero-opacity material does not become a visible reveal.
 The future native fixture exercises both cases without using the symbolic
 fallback. No fixture has run. The wider translucent multi-layer native
 composition path still needs implementation and independent readback.
+
+Translucent native E04 foregrounds now look up independently reusable
+lower posed layers and composite them front-to-back, stopping once covered.
+The previous flat-fill substitution survives only where actual source art
+cannot isolate material or background. Source tap ownership prevents
+attributing an already composited flat color to one translucent region.
+An unmodified pose retains the exact original even where it is translucent;
+ownership conflicts remain hard errors. A native future fixture asserts the
+analytic mix of two separately observed moving regions with a deliberately
+different fallback color. General separation of unknown flattened original
+layers and independently qualified high-complexity composition are not
+established; no build or fixture has run.

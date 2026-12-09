@@ -110,12 +110,16 @@ impl<'a> Field<'a>{
         Ok(field)
     }
     fn hit(&self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<(&Cell<'a>,[f64;3])>>{
+        self.hit_under(p,None,b,c)
+    }
+    fn hit_under(&self,p:Point,before:Option<u64>,b:&mut Budget,c:&AtomicBool)->Result<Option<(&Cell<'a>,[f64;3])>>{
         if p.iter().any(|v|!v.is_finite())||p[0]<0.||p[1]<0.||p[0]>(self.width-1)as f64||p[1]>(self.height-1)as f64{return Ok(None);}
         let tile=(p[1]as usize/TILE)*self.columns+p[0]as usize/TILE;
         let mut result:Option<(&Cell<'a>,[f64;3])>=None;
         for i in &self.tile_map[tile]{
             b.charge(32,c)?;
             let cell=&self.cells[*i];
+            if before.is_some_and(|top|cell.layer>=top){continue;}
             // Exact axis extrema precede tolerant floating barycentrics,
             // so clipping the bin catalog cannot create a false hole.
             if (0..2).any(|k|p[k]<cell.minimum[k]||p[k]>cell.maximum[k]){continue;}
@@ -171,11 +175,14 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,region:&str,b:&mu
     for [dx,dy,weight] in [[0.,0.,(1.-a)*(1.-z)],[1.,0.,a*(1.-z)],[0.,1.,(1.-a)*z],[1.,1.,a*z]]{
         if weight==0.{continue;}
         let x=(x+dx as usize).min(source.width-1);let y=(y+dy as usize).min(source.height-1);
-        if !original.hit([x as f64,y as f64],b,c)?.is_some_and(|(cell,_)|cell.region==region){
-            return Ok((None,"occlusion-crosses-source-filter-footprint"));
-        }
+        let tap=[x as f64,y as f64];
+        let Some((owner,_))=original.hit(tap,b,c)?else{return Ok((None,"occlusion-crosses-source-filter-footprint"));};
+        if owner.region!=region{return Ok((None,"occlusion-crosses-source-filter-footprint"));}
         let values=source.pixel(0,x,y)?;
-        let alpha=if source.channels==4{(values[3]+1.)/2.}else{1.};
+        let alpha=signed_alpha(values,source.channels);
+        if owner.opacity!=1.||alpha<1.&&original.hit_under(tap,Some(owner.layer),b,c)?.is_some(){
+            return Ok((None,"source-flat-pixel-does-not-isolate-layer-material"));
+        }
         for k in 0..3{accum[k]+=weight*alpha*values[k];}
         accum[3]+=weight*alpha;
     }
@@ -188,7 +195,7 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,region:&str,b:&mu
 
 struct Revealed<'a>{
     region:&'a str,occluder:&'a str,layer:u64,cover:u64,source:Point,
-    generated:Pixel,opacity:f64,pigment:usize,generated_background:bool,
+    generated:Pixel,opacity:f64,pigment:usize,generated_background:bool,background:Option<Pixel>,
 }
 impl Revealed<'_>{
     fn receipt(&self,index:usize)->Value{
@@ -196,9 +203,58 @@ impl Revealed<'_>{
             "sourceCoverLayer":self.cover,"sourceCoordinate":self.source,"pixelIndex":index,
             "completionWasGenerated":true,"completionSample":self.generated,
             "surfaceOpacity":self.opacity,"pigmentOperationCount":self.pigment,
-            "usesGeneratedBackground":self.generated_background})
+            "usesGeneratedBackground":self.generated_background,"compositeBackgroundSample":self.background})
     }
 }
+fn inverse_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point)->Point{
+    if cell.points==cell.original&&cell.flow==[0.;2]{point}
+    else{std::array::from_fn(|k|(0..3).map(|i|bary[i]*cell.original[i][k]).sum::<f64>()+cell.flow[k])}
+}
+fn signed_alpha(p:Pixel,channels:usize)->f64{
+    if channels==4{((p[3]+1.)/2.).clamp(0.,1.)}else{1.}
+}
+fn backdrop(source:&Media<'_>,completion:&Media<'_>,original:&Field<'_>,posing:&Field<'_>,
+    frame:usize,xy:[usize;2],top:u64,old:Pixel,old_region_present:bool,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
+    let [x,y]=xy;
+    let point=xy.map(|v|v as f64);
+    let mut before=top;
+    let mut remaining=1.;
+    let mut rgb=[0.;3];
+    let mut unknown=false;
+    // Do not pay for a full layer catalog on every opaque pixel. This branch
+    // runs only below a translucent contribution. It terminates early once
+    // actual accumulated visible opacity makes the remaining layers inert.
+    while remaining>0.{
+        let Some((cell,bary))=posing.hit_under(point,Some(before),b,c)? else {break;};
+        before=cell.layer;
+        b.charge(96,c)?;
+        if cell.opacity==0.{continue;}
+        let pp=inverse_coordinate(cell,bary,point);
+        let (observed,_)=shaped_source(original,source,pp,cell.region,b,c)?;
+        let known=observed.is_some();
+        let mut sample=observed.map_or_else(||completion.pixel(frame,x,y),Ok)?;
+        if let Some(pigment)=cell.pigment{b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
+        let a=cell.opacity*signed_alpha(sample,source.channels);
+        if a>0.{
+            unknown|=!known;
+            for k in 0..3{rgb[k]+=remaining*a*sample[k];}
+            remaining*=1.-a;
+        }
+    }
+    if remaining>0.{
+        let fill=if old_region_present{completion.pixel(frame,x,y)?}else{old};
+        let a=signed_alpha(fill,source.channels);
+        unknown|=old_region_present&&a>0.;
+        for k in 0..3{rgb[k]+=remaining*a*fill[k];}
+        remaining*=1.-a;
+    }
+    let a=1.-remaining;
+    let mut result=[-1.;4];
+    if a>0.{for k in 0..3{result[k]=rgb[k]/a;}}
+    result[3]=2.*a-1.;
+    Ok((result,unknown))
+}
+
 fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,posing:&Field<'a>,
     frame:usize,x:usize,y:usize,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,&'static str,Option<Revealed<'a>>)>{
     b.charge(96,c)?;
@@ -209,11 +265,13 @@ fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,pos
         return if old_region.is_some(){Ok((completion.pixel(frame,x,y)?,"newly-uncovered-original-foreground",None))}
             else{Ok((old,"",None))};
     };
-    let pp=if cell.points==cell.original&&cell.flow==[0.;2]{p}
-        else{std::array::from_fn(|k|(0..3).map(|i|bary[i]*cell.original[i][k]).sum::<f64>()+cell.flow[k])};
+    let pp=inverse_coordinate(cell,bary,p);
     let same=pp==p&&old_region.is_some_and(|(previous,_)|previous.region==cell.region);
-    if same&&cell.opacity==1.&&cell.pigment.is_none(){return Ok((old,"",None));}
-    let (paint,mut reason)=if same{(Some(old),"")}else{shaped_source(original,source,pp,cell.region,b,c)?};
+    if same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
+        &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None));}
+    let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
+        &&(signed_alpha(old,source.channels)==1.||original.hit_under(p,Some(cell.layer),b,c)?.is_none());
+    let (paint,mut reason)=if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell.region,b,c)?};
     let mut reveal=None;
     let mut painted=if let Some(value)=paint{value}else{
         let generated=completion.pixel(frame,x,y)?;
@@ -230,7 +288,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,pos
                 if opaque{
                     reason="newly-revealed-originally-occluded-material";
                     reveal=Some(Revealed{region:cell.region,occluder:cover.region,layer:cell.layer,cover:cover.layer,
-                        source:pp,generated,opacity:cell.opacity,pigment:cell.pigment_count,generated_background:old_region.is_some()});
+                        source:pp,generated,opacity:cell.opacity,pigment:cell.pigment_count,generated_background:old_region.is_some(),background:None});
                 }
             }
         }
@@ -240,18 +298,19 @@ fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,pos
         b.charge(if pigment.linear{768}else{64},c)?;
         painted=pigment.apply(painted)?;
     }
-    let alpha=cell.opacity*if source.channels==4{(painted[3]+1.)/2.}else{1.};
-    if alpha==0.{
-        reveal=None;reason=if old_region.is_some(){"underlying-layer-not-observed"}else{""};
-    }
+    let alpha=cell.opacity*signed_alpha(painted,source.channels);
+    if alpha==0.{reveal=None;reason="";}
     if alpha==1.{painted[3]=1.;return Ok((painted,reason,reveal));}
-    let back=if old_region.is_none(){old}else{completion.pixel(frame,x,y)?};
-    let ba=if source.channels==4{(back[3]+1.)/2.}else{1.};
+    let (back,inferred_back)=backdrop(source,completion,original,posing,frame,[x,y],cell.layer,old,old_region.is_some(),b,c)?;
+    if let Some(reveal)=&mut reveal{
+        reveal.generated_background=inferred_back;reveal.background=Some(back);
+    }
+    let ba=signed_alpha(back,source.channels);
     let oa=alpha+(1.-alpha)*ba;
     let mut output=[-1.;4];
     if oa!=0.{for k in 0..3{output[k]=(alpha*painted[k]+(1.-alpha)*ba*back[k])/oa;}}
     output[3]=2.*oa-1.;
-    let reason=if !reason.is_empty(){reason}else if old_region.is_some(){"underlying-layer-not-observed"}else{""};
+    let reason=if !reason.is_empty(){reason}else if inferred_back{"underlying-layer-not-observed"}else{""};
     Ok((output,reason,reveal))
 }
 
@@ -287,6 +346,10 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     for (f,fields) in frames.iter().enumerate(){
         let summary=b.with_live_scope(|b|->Result<Value>{
             let posing=Field::read(fields,width,height,cap,minimum,b,c)?;
+            let untouched=posing.cells.len()==original.cells.len()&&posing.cells.iter().zip(&original.cells).all(|(a,z)|
+                a.region==z.region&&a.layer==z.layer&&a.points==z.points&&a.original==z.original
+                &&a.opacity==z.opacity&&a.flow==[0.;2]&&a.pigment.is_none());
+            b.charge(u64::try_from(posing.cells.len())?.checked_mul(96).ok_or("E_LIMIT: actual unchanged artwork state comparison")?,c)?;
             let mut pixel_hash=Sha256::new();
             pixel_hash.update(b"asterion-e04-native-planar-frame-f64le/1\0");
             for v in [width,height,channels]{pixel_hash.update(u64::try_from(v)?.to_le_bytes());}
@@ -295,7 +358,9 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
             let mut distinguish=BTreeMap::new();
             for y in 0..height{for x in 0..width{
                 let i=y*width+x;
-                let (rgba,reason,reveal)=composite(&source,&completion,&original,&posing,f,x,y,b,c)?;
+                let (rgba,reason,reveal)=if untouched{
+                    b.charge(24,c)?;(source.pixel(0,x,y)?,"",None)
+                }else{composite(&source,&completion,&original,&posing,f,x,y,b,c)?};
                 let allowed=editable[i].as_bool().ok_or("E_BINDING: typed original-pixel authority")?;
                 let rgba=if allowed{rgba}else{
                     let before=source.pixel(0,x,y)?;
@@ -402,4 +467,29 @@ mod future_indexed_artwork_raster_fixtures{
         input["source"]["locality"]["editable"][0]=json!(false);
         assert!(render(&program,&input,&mut b,&c).is_err());
     }
+
+    #[test]
+    fn actual_translucent_foreground_composites_known_displaced_lower_original_not_the_generated_fill(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<23);
+        let upper=[[0.,0.],[1.,0.],[0.,2.]];
+        let lower=[[3.,0.],[4.,0.],[3.,2.]];
+        let meeting=[[2.,0.],[3.,0.],[2.,2.]];
+        let cell=|region,layer,opacity,points,original|json!({"region":region,"layer":layer,"points":points,
+            "original":original,"opacity":opacity,"flow":[0.,0.],"pigment":[]});
+        let make=|pixels:[Pixel;18]|(0..4).flat_map(|k|pixels.into_iter().map(move |p|p[k])).collect::<Vec<_>>();
+        let mut pixels=[[-1.,1.,-1.,1.];18];
+        pixels[0]=[1.,-1.,-1.,1.];pixels[3]=[-1.,-1.,1.,1.];
+        let input=json!({"source":{"pixels":{"shape":[1,4,3,6],"values":make(pixels)},"locality":{"editable":vec![true;18]}},
+            "completion":{"shape":[1,4,1,3,6],"values":make([[-1.,1.,-1.,1.];18])},
+            "originalCells":[cell("top",1,1.,upper,upper),cell("bottom",0,1.,lower,lower)],
+            "frames":[[cell("top",1,0.5,meeting,upper),cell("bottom",0,1.,meeting,lower)]],"origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":3,"width":6,
+            "maximumFrames":1,"maximumCells":16,"minimumArea":0.01});
+        let out=render(&program,&input,&mut b,&c).unwrap();
+        let actual=&out["media"]["values"];
+        // Analytic opacity: half independently red, half independently
+        // blue. Both the actual backdrop and generator fallback are green.
+        for(k,truth)in [0.,-1.,0.,1.].into_iter().enumerate(){assert_eq!(actual[18*k+2],truth);}
+    }
+
 }

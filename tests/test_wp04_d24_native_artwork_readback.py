@@ -211,8 +211,13 @@ def decoded_inferred_rgba(witness, original):
     foreground=[(v+1)/2 for v in native]
     if len(foreground)==3:
         foreground.append(Fraction(1))
-    underlying=foreground if witness["usesGeneratedBackground"] else [Fraction(v,255) for v in original]
     surface_opacity=Fraction(witness["surfaceOpacity"])
+    # The D24 worked ribbon contributes opaque paint. Other translucent
+    # layered cases must provide an independent lower-layer instrument,
+    # not treat a producer's composite-background sample as truth.
+    calibrated_foreground_alpha=surface_opacity*foreground[3]
+    assert witness.get("compositeBackgroundSample") is None or calibrated_foreground_alpha==1
+    underlying=foreground if witness["usesGeneratedBackground"] else [Fraction(v,255) for v in original]
     assert 0<=surface_opacity<=1
     alpha=surface_opacity*foreground[3]
     fill=underlying[3]*(1-alpha)
