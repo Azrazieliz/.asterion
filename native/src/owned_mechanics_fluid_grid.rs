@@ -304,8 +304,13 @@ fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]]
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
+    solve_with_trial(program,config,clock,bed,periodic,baffles,crests,reference,false,b,c)
+}
+pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,
+    one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Vec<Value>,Value)>{
     let grid=&config["grid"];
     if grid["schema"]!="asterion.native-conserved-shallow-liquid-rectangular-grid/1"||
         grid.as_object().is_none_or(|v|v.len()!=(if v.contains_key("stationaryBaffles"){6}else{5}))||
@@ -544,6 +549,12 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 "crestAndBedReactionImpulsePerDensity":(admitted_crests!=0).then(||crest_reaction.map(|x|[x.low,x.high])),
                 "absoluteCrestTransferCubicMetres":(admitted_crests!=0).then(||crest_transport.map(|x|x.map(|v|[v.low.max(0.),v.high]))),
                 "crestTransportScope":(admitted_crests!=0).then_some("original crest geometry and hydrostatic shallow-water reconstruction; prescribed vertical tops only, no immersed body or detached spray")})));
+        }
+        if one_trial{
+            b.reserve(bytes(n,384)?.checked_add(4096).ok_or("E_LIMIT: exact conserved periodic grid preparation state")?)?;
+            return Ok((Value::Null,Vec::new(),json!({"state":"actual-unclosed-periodic-liquid-trial",
+                "nextInitialState":final_state,"verifiedSubsteps":advanced,"mechanicalEnergy":energy,"independentMomentum":momentum,
+                "observedClosureResidual":seam,"observedVolumeAndTracerResidualCubicMetres":residual})));
         }
         if cycles==warm{return Err("E_UNIDENTIFIED: actual four-field liquid grid did not close within its original phase and work grant".into());}
         cycles+=1;entry=final_state;

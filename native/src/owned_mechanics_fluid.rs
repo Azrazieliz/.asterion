@@ -263,7 +263,7 @@ impl RunEvidence{
     }
 }
 
-fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let config=&input["channel"];
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
         return Err("E_SCOPE: actual file-owned finite-volume liquid domain".into());
@@ -292,7 +292,7 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
     let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
-        grid::solve(program,config,clock,&bed,periodic,baffles,crests,reference,b,c)?
+        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,b,c)?
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -329,6 +329,12 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
                 for frame in &frames{let retained=super::held(frame,b,c)?;b.reserve(retained)?;}
                 break (frames,error,residual,energy,momentum,run.scope(steps,total_steps)?);
             }
+            if one_trial{
+                b.reserve(bytes(after.len(),384)?.checked_add(4096).ok_or("E_LIMIT: actual independently observed periodic line preparation state")?)?;
+                return Ok(json!({"state":"actual-unclosed-periodic-liquid-trial","nextInitialState":after,
+                    "verifiedSubsteps":steps,"actualCellBedLevelsMetres":bed,"mechanicalEnergy":energy,
+                    "independentMomentum":momentum,"observedClosureResidual":error,"observedVolumeAndTracerResidualCubicMetres":residual}));
+            }
             if cycles==maximum_warm{
                 return Err("E_UNIDENTIFIED: actual liquid phase did not close in depth, momentum and advected material".into());
             }
@@ -339,6 +345,11 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
             "publishedVerifiedSubsteps":scope["publishedVerifiedSubsteps"],"discardedWarmVerifiedSubsteps":scope["discardedWarmVerifiedSubsteps"],
             "aggregateIndependentWarmAndPublishedEvidence":scope["aggregateIndependentWarmAndPublishedEvidence"]}))
     };
+    if evidence["state"]=="actual-unclosed-periodic-liquid-trial"{
+        let mut actual=evidence;
+        actual["actualCellBedLevelsMetres"]=json!(bed);
+        return Ok(actual);
+    }
     let n=size(&input["coordinates"])?;
     let mut mapping=Vec::new();let mut used_cells=std::collections::BTreeSet::new();
     for row in channels{
@@ -463,6 +474,10 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     animate_window(program,input,None,b,c)
 }
 fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    animate_window_with_trial(program,input,reference,None,b,c)
+}
+fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if warm_trial.is_some()&&input["periodic"]!=true{return Err("E_SCOPE: actual periodic liquid trial requires original periodic authority".into());}
     if input["trajectory"]["interpolation"]!="linear"||input["collidingNativeSurface"]!=true||
         program["continuous"].is_null()||program["collision"].is_null(){
         return Err("E_SCOPE: a directly mapped liquid surface needs independent complete continuous geometry on its actual linear substep clock".into());
@@ -543,7 +558,9 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
     }else{grid::BarrierMap::new()};
     crests.validate_geometry(&baffles,b,c)?;
     let material_incidence=verify_material_incidence(input,b,c)?;
-    let mut water=channel(program,input,&baffles,Some(&crests),reference,b,c)?;
+    let mut water=channel(program,input,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
+    if water["state"]=="actual-unclosed-periodic-liquid-trial"{return Ok(water);}
+    if let Some(prior_trials)=warm_trial{water["warmCycles"]=json!(prior_trials);}
     if !material_incidence.is_null(){water["materialIncidence"]=material_incidence;}
     let source=array(&water["frames"])?;
     if source.len()+1!=times.len(){return Err("E_BINDING: actual solved liquid timeline extent".into());}
@@ -742,12 +759,12 @@ mod future_liquid_source_fixtures{
         assert!(real(&load["signedImpulsePerDensity"][0]).unwrap()>0.);
 
         let mut window_budget=Budget::new(1<<28,1<<31);
-        let opening=stage::stage(&program,&json!({"source":input,"frontier":null}),&mut window_budget,&c).unwrap();
+        let opening=stage(&program,&json!({"source":input,"frontier":null}),&mut window_budget,&c).unwrap();
         assert_eq!(opening["complete"],false);
         assert_eq!(opening["frame"],produced["frames"][0]);
         assert_eq!(opening["frontier"]["conservation"]["maximumObservedMovingCrestSweepPerSubstepMetres"],0.);
         let mut reopened_budget=Budget::new(1<<28,1<<31);
-        let reopened=stage::stage(&program,&json!({"source":input,"frontier":opening["frontier"]}),&mut reopened_budget,&c).unwrap();
+        let reopened=stage(&program,&json!({"source":input,"frontier":opening["frontier"]}),&mut reopened_budget,&c).unwrap();
         assert_eq!(reopened["complete"],true);
         assert_eq!(reopened["frame"],produced["frames"][1]);
         for key in ["frames","exactSourceClock","verifiedSubsteps","maximumObservedMovingCrestSweepPerSubstepMetres"]{
@@ -755,7 +772,7 @@ mod future_liquid_source_fixtures{
         }
         let mut changed=input.clone();
         changed["channel"]["grid"]["stationaryBaffles"][0]["drivenTop"]["heightsMetres"][2]=json!(0.625);
-        assert!(stage::stage(&program,&json!({"source":changed,"frontier":opening["frontier"]}),&mut b,&c)
+        assert!(stage(&program,&json!({"source":changed,"frontier":opening["frontier"]}),&mut b,&c)
             .unwrap_err().to_string().contains("stale or incomplete"));
         changed=input;changed["collisionGeometry"]["vertices"][first+2]["source"]["vertex"]=json!(3);
         assert!(animate(&program,&changed,&mut b,&c).unwrap_err().to_string().contains("different source vertex"));

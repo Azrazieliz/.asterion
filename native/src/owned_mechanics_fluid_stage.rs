@@ -97,8 +97,91 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
     Ok(before)
 }
 
+fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    const FRONTIER:&str="asterion.native-periodic-liquid-pass-frontier/1";
+    let source=&inputs["source"];let prior=&inputs["frontier"];let config=&source["channel"];
+    let times=array(&source["times"])?;
+    if times.len()<2||times.len()>4097||cycle::rational(&times[0])?.numerator!=0{
+        return Err("E_SCOPE: actual native periodic preparation begins on the original signed phase clock".into());
+    }
+    let max_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
+    if max_warm>64{return Err("E_SCOPE: bounded actual periodic liquid preparation".into());}
+    let axes=if config["grid"].is_null(){1}else{2};
+    let fields=if axes==1{3}else{4};
+    let maximum=size(&program["fluid"]["maximumSubsteps"])?;
+    let plan=super::super::integration::journal_digest(program,source,b,c)?;
+    let (attempts,used,mut aggregate)=if prior.is_null(){(0,0,RunEvidence::default())}else{
+        let attempts=size(&prior["completedWarmPasses"])?;
+        let used=size(&prior["verifiedSubsteps"])?;
+        if prior["schema"]!=FRONTIER||prior["planDigest"]!=plan||!(1..=max_warm).contains(&attempts)||used<attempts
+            ||prior["terminalClock"]!=times[times.len()-1]{
+            return Err("E_BINDING: stale or incomplete actual periodic liquid warm-pass frontier".into());
+        }
+        energy::bind_receipt(&prior["mechanicalEnergy"],config,&prior["actualCellBedLevelsMetres"],used,b,c)?;
+        momentum::bind_receipt(&prior["independentMomentum"],config,axes,used,b,c)?;
+        (attempts,used,RunEvidence{steps:used,energy:super::super::copy(&prior["mechanicalEnergy"],b,c)?,
+            momentum:super::super::copy(&prior["independentMomentum"],b,c)?})
+    };
+    let remainder=maximum.checked_sub(used).filter(|v|*v>0).ok_or("E_LIMIT: actual total periodic liquid preparation and publication work")?;
+    let mut solved=b.with_live_scope(|b|->Result<Value>{
+        let mut actual=super::super::copy(source,b,c)?;
+        let mut actual_program=super::super::copy(program,b,c)?;
+        actual_program["fluid"]["maximumSubsteps"]=json!(remainder);
+        if attempts!=0{
+            let next=prior["nextInitialState"].as_array().filter(|rows|rows.len()==config["initialState"].as_array().map_or(0,Vec::len))
+                .ok_or("E_BINDING: actual retained periodic liquid field extent")?;
+            let mut next_heights=Vec::new();b.reserve(bytes(next.len(),32)?)?;
+            for row in next{
+                b.charge(64,c)?;
+                let values=row.as_array().filter(|v|v.len()==fields).ok_or("E_BINDING: exact periodic liquid field components")?;
+                for value in values{real(value)?;}
+                next_heights.push(real(&values[0])?);
+            }
+            actual["channel"]["initialState"]=super::super::copy(&prior["nextInitialState"],b,c)?;
+            let coordinates=actual["initial"]["coordinates"].as_array_mut().ok_or("E_BINDING: actual periodic liquid native position domain")?;
+            for target in array(&config["coordinateTargets"])?{
+                b.charge(48,c)?;
+                let cell=size(&target["cell"])?;
+                let coordinate=size(&target["coordinate"])?;
+                let depth=*next_heights.get(cell).ok_or("E_BINDING: actual periodic liquid prepared cell index")?;
+                let elevation=depth+real(&target["bedLevelMetres"])?;
+                if !elevation.is_finite(){return Err("E_NUMERIC: prepared periodic liquid world surface elevation".into());}
+                *coordinates.get_mut(coordinate).ok_or("E_BINDING: actual periodic liquid prepared surface coordinate")?=json!(elevation);
+            }
+        }
+        animate_window_with_trial(&actual_program,&actual,Some(&config["initialState"]),Some(attempts),b,c)
+    })?;
+    let retained=super::super::held(&solved,b,c)?;b.reserve(retained)?;
+    let unclosed=solved["state"]=="actual-unclosed-periodic-liquid-trial";
+    let proof=if unclosed{&solved}else{&solved["conservation"]};
+    let actual=size(&proof["verifiedSubsteps"])?;
+    energy::bind_receipt(&proof["mechanicalEnergy"],config,&proof["actualCellBedLevelsMetres"],actual,b,c)?;
+    momentum::bind_receipt(&proof["independentMomentum"],config,axes,actual,b,c)?;
+    aggregate.add(actual,&proof["mechanicalEnergy"],&proof["independentMomentum"],b,c)?;
+    let total=used.checked_add(actual).filter(|n|*n<=maximum).ok_or("E_LIMIT: original aggregate verified periodic liquid substeps")?;
+    b.reserve(4096)?;
+    if unclosed{
+        if attempts>=max_warm{return Err("E_UNIDENTIFIED: actual periodic liquid phase remains open after its signed warm-pass grant".into());}
+        let mut frontier=json!({"schema":FRONTIER,"planDigest":plan,"completedWarmPasses":attempts+1,
+            "verifiedSubsteps":total,"terminalClock":times[times.len()-1],"mechanicalEnergy":aggregate.energy,
+            "independentMomentum":aggregate.momentum});
+        frontier["nextInitialState"]=solved["nextInitialState"].take();
+        frontier["actualCellBedLevelsMetres"]=solved["actualCellBedLevelsMetres"].take();
+        return Ok(json!({"complete":false,"frame":null,"conservation":null,"solution":null,"frontier":frontier}));
+    }
+    let mut shared=aggregate.scope(actual,total)?;
+    let final_evidence=&mut solved["conservation"];
+    final_evidence["verifiedSubsteps"]=json!(total);
+    for field in ["publishedVerifiedSubsteps","discardedWarmVerifiedSubsteps","aggregateIndependentWarmAndPublishedEvidence"]{
+        final_evidence[field]=shared[field].take();
+    }
+    final_evidence["periodicWarmPassesJournaled"]=json!(attempts);
+    Ok(json!({"complete":true,"frame":null,"conservation":null,"solution":solved,"frontier":null}))
+}
+
 pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&inputs["source"];
+    if source["periodic"]==true{return periodic_stage(program,inputs,b,c);}
     let prior=&inputs["frontier"];
     let times=array(&source["times"])?;
     if source["periodic"]!=false||times.len()<2||times.len()>4097||cycle::rational(&times[0])?.numerator!=0||
@@ -163,7 +246,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         json!({"schema":"asterion.native-liquid-window-frontier/2","planDigest":plan,"sourceStep":step+1,
             "clock":times[step+1],"verifiedSubsteps":total})
     };
-    let mut result=json!({"complete":complete,"frame":null,"frontier":null,"conservation":null});
+    let mut result=json!({"complete":complete,"frame":null,"frontier":null,"conservation":null,"solution":null});
     result["frame"]=solved["frames"].as_array_mut().filter(|v|v.len()==1).ok_or("E_BINDING: one actual observed liquid posing window")?
         .pop().ok_or("E_BINDING: missing actual verified liquid pose")?;
     if complete{result["conservation"]=conservation;}else{
@@ -249,6 +332,33 @@ mod future_source_window_fixtures{
         assert!(real(&momentum["bodyDriveImpulsePerDensity"][0][0]).unwrap()>0.);
         let mut changed=restart;changed["source"]["channel"]["accelerationMetresPerSecondSquared"][1]=json!(0.4);
         assert!(run(&changed,&c).is_err());
+
+        let mut periodic=source.clone();
+        periodic["periodic"]=json!(true);
+        periodic["channel"]["maximumWarmCycles"]=json!(2);
+        periodic["channel"]["maximumPeriodicSurfaceSpeedDifferenceMetresPerSecond"]=json!(1e-6);
+        periodic["channel"]["accelerationMetresPerSecondSquared"]=json!([0.,0.]);
+        let pending=run(&json!({"source":periodic,"frontier":null}),&c).unwrap();
+        assert_eq!(pending["complete"],false);
+        assert!(pending["solution"].is_null());
+        assert!(pending["frame"].is_null());
+        assert_eq!(pending["frontier"]["completedWarmPasses"],1);
+        let mut stale=periodic.clone();
+        stale["channel"]["maximumVolumeResidualCubicMetres"]=json!(2e-8);
+        assert!(run(&json!({"source":stale,"frontier":pending["frontier"]}),&c).unwrap_err().to_string().contains("warm-pass frontier"));
+        let cancelled=json!({"source":periodic,"frontier":pending["frontier"]});
+        c.store(true,std::sync::atomic::Ordering::Relaxed);
+        assert!(run(&cancelled,&c).is_err());
+        c.store(false,std::sync::atomic::Ordering::Relaxed);
+        periodic["channel"]["maximumWarmCycles"]=json!(0);
+        periodic["channel"]["initialState"]=json!(([[0.25,0.,0.125];3]));
+        for index in [1,4,7]{periodic["initial"]["coordinates"][index]=json!(0.25);}
+        let complete=run(&json!({"source":periodic,"frontier":null}),&c).unwrap();
+        assert_eq!(complete["complete"],true);
+        assert!(complete["frontier"].is_null());
+        assert_eq!(complete["solution"]["conservation"]["periodicWarmPassesJournaled"],0);
+        let direct=animate(&program,&periodic,&mut make_budget(),&c).unwrap();
+        assert_eq!(complete["solution"]["frames"],direct["frames"]);
     }
     #[test]
     fn durable_source_windows_accumulate_actual_crest_transfer_without_changing_original_topology(){

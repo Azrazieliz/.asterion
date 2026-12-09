@@ -4537,3 +4537,13 @@ datum and signed per-step/cumulative energy authority as well as
 momentum. A retained energy receipt must cover the same actual step
 frontier and bounded intervals. Future source changes the otherwise
 valid checkpoint's datum and allowance and requires each to fail.
+
+Periodic E04 liquid preparation now yields durable native stages at
+verified complete warm-pass boundaries, with authenticated original
+source, state, clock and cumulative independent grants. Unclosed
+trials retain physical state only and publish no frames. The final
+pass is independently checked for its actual native geometry and
+position/velocity seam before entering the renderer. A single
+finite-volume pass remains atomic. Future source includes a
+nonclosed trial, stale and cancelled restoration, and a closed
+trial compared against the ordinary native solver.

@@ -824,7 +824,7 @@ class ExecutableNativeConstructor:
                                 "numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel-stage"},
                                 "kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries["mechanical_fluid_stage"],["source","frontier"],
-                                    ["complete","frame","frontier","conservation"],nullable=["frontier","conservation"])})
+                                    ["complete","frame","frontier","conservation","solution"],nullable=["frame","frontier","conservation","solution"])})
                             native_entries["mechanical_cycle_stage"]=prefix+"journal-periodic-shooting"
                             codecs.append({"operation":native_entries["mechanical_cycle_stage"],"program":{
                                 **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",

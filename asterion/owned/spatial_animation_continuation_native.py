@@ -123,7 +123,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     base=V("setup")
     setup_fields=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit"),
         eventRequirements=G(base,"/eventRequirements",C(None)),materialChannels=G(base,"/materialChannels",C(None)))
-    solve_schema=C("asterion.spatial-solve-state/2")
+    solve_schema=C("asterion.spatial-solve-state/3")
     cycle_schema=C("asterion.spatial-cycle-state/1")
     render_schema=C("asterion.spatial-render-state/2")
     proposal_schema=C("asterion.spatial-generated-proposal-state/2")
@@ -140,16 +140,10 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                     Call("motion.prepare-solve",G(base,"/scene"),V("admitted"),G(base,"/observations")),
                     Call("motion.prepare-receiver",G(base,"/scene"),V("admitted"),G(base,"/observations"))))],
               T(Q("ne",G(V("admitted"),"/liquidChannel",C(None)),C(None)),
-                T(G(V("admitted"),"/periodic"),
-                L([("liquidSolved",Call("motion.solve",G(base,"/scene"),V("admitted"),G(base,"/observations")))],
-                    R(schema=solve_schema,setup=setup_fields,planned=Merge(V("ready"),R(initial=G(V("liquidSolved"),"/initial"))),frames=G(V("liquidSolved"),"/frames"),
-                        definitions=Map(G(V("liquidSolved"),"/definitions"),Merge(V("item"),R(collisionGeometry=C(None)))),
-                        clock=G(V("admitted"),"/duration"),current=G(V("liquidSolved"),"/solution/state"),
-                        liquidConservation=G(V("liquidSolved"),"/solution/conservation"),failed=C(None))),
                 L([("liquidSource",Call("motion.liquid-source",G(V("ready"),"/motion"),G(base,"/observations"),V("ready")))],
                     R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=C([]),definitions=C([]),
                         clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),liquidSource=V("liquidSource"),
-                        liquidFrontier=C(None),liquidConservation=C(None),failed=C(None)))),
+                        liquidPeriodic=G(V("admitted"),"/periodic"),liquidFrontier=C(None),liquidConservation=C(None),failed=C(None))),
                 T(G(V("admitted"),"/periodic"),
                 Require(G(V("ready"),"/controlReady"),
                     R(schema=cycle_schema,setup=setup_fields,planned=V("ready"),frontier=C(None),solved=C(None),failed=C(None)),
@@ -205,6 +199,25 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     ],T(V("completed"),Merge(state,R(frontier=C(None),solved=V("solution"),
         failed=T(G(V("solution"),"/converged"),C(None),R(state=C("unclosed-periodic-spatial-shooting"),result=V("solution"))))),
         Merge(state,R(frontier=G(V("trial"),"/frontier"))))))
+    define("advance-periodic-liquid",["state"],L([
+        ("native",invoke("mechanical_fluid_stage",R(source=G(state,"/liquidSource"),frontier=G(state,"/liquidFrontier")))),
+        ("done",G(V("native"),"/complete")),
+        ("checked",Require(Both(Q("eq",G(V("native"),"/frame"),C(None)),
+            T(V("done"),Both(Q("eq",G(V("native"),"/frontier"),C(None)),
+                G(V("native"),"/solution/converged"),G(V("native"),"/solution/conservation/closureRequired"),
+                Q("eq",Len(G(V("native"),"/solution/frames")),Len(G(state,"/planned/motion/steps")))),
+                Both(Q("eq",G(V("native"),"/solution"),C(None)),
+                    Q("eq",G(V("native"),"/frontier/schema"),C("asterion.native-periodic-liquid-pass-frontier/1")),
+                    Q("eq",G(V("native"),"/frontier/terminalClock"),G(state,"/planned/motion/duration")),
+                    Q("eq",G(V("native"),"/frontier/completedWarmPasses"),
+                        Z("add",G(state,"/liquidFrontier/completedWarmPasses",C(0)),C(1)))))),
+            V("native"),"only complete authenticated liquid warm passes can resume this periodic source")),
+        ("solution",G(V("checked"),"/solution")),
+    ],T(V("done"),Merge(state,R(planned=Merge(G(state,"/planned"),R(initial=G(V("solution"),"/initial"))),
+        frames=G(V("solution"),"/frames"),definitions=Map(G(state,"/planned/definitions"),Merge(V("item"),R(collisionGeometry=C(None)))),
+        clock=G(state,"/planned/motion/duration"),current=G(V("solution"),"/state"),
+        liquidConservation=G(V("solution"),"/conservation"),liquidFrontier=C(None))),
+        Merge(state,R(liquidFrontier=G(V("checked"),"/frontier"))))))
     define("advance-liquid",["state"],L([
         ("index",Len(G(state,"/frames"))),
         ("step",At(G(state,"/planned/motion/steps"),V("index"))),
@@ -252,7 +265,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             Merge(state,R(failed=R(index=V("index"),state=C("selected-native-Motion-field-unresolved"),
                 controlReceipts=G(V("definition"),"/controlReceipts")))))))
     define("advance-solve",["state"],T(Q("ne",G(state,"/liquidSource",C(None)),C(None)),
-        call("advance-liquid",state),call("advance-mechanics",state)))
+        T(G(state,"/liquidPeriodic",C(False)),call("advance-periodic-liquid",state),call("advance-liquid",state)),call("advance-mechanics",state)))
     define("prepared-spatial",["state","captured","solved"],L([
         ("setup",G(state,"/setup")),("motion",G(state,"/planned/motion")),
         ("view",T(Q("ne",G(V("captured"),"/view",C(None)),C(None)),G(V("captured"),"/view"),T(Q("ne",G(V("setup"),"/prior"),C(None)),G(V("setup"),"/prior/view"),G(V("motion"),"/view")))),
