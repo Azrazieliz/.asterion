@@ -155,7 +155,7 @@ fn decode_carrier(source:&Value,bytes:&[u8],name:&str,maximum:usize,spatial:bool
     let camera_present=!camera_config["camera"].is_null();
     let dolly=camera_present&&!camera_config["dolly"].is_null();
     let scene_index=usize::try_from(parse_view["scene"].as_u64().ok_or("E_EXPORT: actual conventional carrier active scene index")?)?;
-    let camera=super::view_camera_glb::read_scene_camera(&parse_view,raw,scene_index,c)?;
+    let camera=super::view_camera_glb::read_scene_camera(&parse_view,bytes,scene_index,c)?;
     if camera.is_some()!=camera_present||camera.as_ref().is_some_and(|v|!v["cameraDolly"].is_null())!=dolly{
         return Err("E_EXPORT: actual conventional camera roster does not match the authorized production view".into());
     }
