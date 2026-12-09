@@ -107,13 +107,43 @@ pub(super) fn declared_dashpot(constraint:&Value,program:&Value)->Result<Option<
     let Some(source)=super::optional(constraint,NORMAL_DASHPOT)else{return Ok(None);};
     let coefficient=real(source)?;
     let policy=&program["continuous"]["forceBalance"];
-    if coefficient<0.||super::optional(constraint,"friction").is_some()||constraint["unit"]!="m"||real(&constraint["compliance"])?<=0.||
+    if coefficient<0.||constraint["unit"]!="m"||real(&constraint["compliance"])?<=0.||
         !matches!(constraint["kind"].as_str(),Some("equal"|"nonnegative"))||
         policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||policy["allowCompliantDashpot"]!=true{
         return Err("E_SCOPE: signed metric compliant dashpot requires an independent admitted force observer".into());
     }
+    if super::optional(constraint,"friction").is_some()&&
+        (constraint["kind"]!="nonnegative"||policy["allowCompliantDashpotFrictionCoupling"]!=true){
+        return Err("E_SCOPE: viscous and tangential contact need an explicitly signed shared normal load".into());
+    }
     Ok(Some(coefficient))
 }
+fn relative_dashpot(constraint:&Value,coefficient:f64,gap:f64,gradient:&expression::SparseGradient,
+    state:expression::State<'_>,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let mut rate=gradient.time;
+    for &(i,direction) in &gradient.coordinates{b.charge(16,c)?;rate+=direction*state.velocity[i];}
+    if !rate.is_finite(){return Err("E_NUMERIC: actual signed material gap speed".into());}
+    let unload=constraint["kind"]=="nonnegative"&&(gap>0.||rate>=0.);
+    let force=if unload{0.}else{-coefficient*rate};
+    if !force.is_finite(){return Err("E_NUMERIC: actual compliant viscous normal load".into());}
+    Ok(force)
+}
+
+pub(super) fn normal_friction_multiplier(constraint:&Value,elastic:f64,state:expression::State<'_>,dt:f64,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let Some(coefficient)=declared_dashpot(constraint,program)?else{return Ok(elastic);};
+    if coefficient==0.{return Ok(elastic);}
+    let load=b.with_live_scope(|b|{
+        let expr=&constraint["expression"];
+        no_velocity(expr,0,super::size(&program["maximumExpressionDepth"])?,b,c)?;
+        let (gap,gradient)=expression::sparse(expr,state,program,b,c)?;
+        relative_dashpot(constraint,coefficient,gap,&gradient,state,b,c)
+    })?;
+    let multiplier=elastic+load*(dt*dt);
+    if !multiplier.is_finite()||multiplier<0.{return Err("E_NUMERIC: actual combined elastic and viscous XPBD cone normal load".into());}
+    Ok(multiplier)
+}
+
 fn add_contact_damping(inputs:&Value,state:expression::State<'_>,program:&Value,output:&mut[f64],
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     for constraint in inputs["constraints"].as_array().into_iter().flatten(){
@@ -122,14 +152,8 @@ fn add_contact_damping(inputs:&Value,state:expression::State<'_>,program:&Value,
         no_velocity(expression,0,depth,b,c)?;
         b.with_live_scope(|b|{
             let (gap,gradient)=expression::sparse(expression,state,program,b,c)?;
-            let mut rate=gradient.time;
-            for &(i,direction) in &gradient.coordinates{
-                b.charge(16,c)?;rate+=direction*state.velocity[i];
-            }
-            if !rate.is_finite(){return Err("E_NUMERIC: actual signed material gap speed".into());}
-            let unilateral=constraint["kind"]=="nonnegative";
-            if !unilateral||gap<=0.&&rate<0.{
-                let load=-coefficient*rate;
+            let load=relative_dashpot(constraint,coefficient,gap,&gradient,state,b,c)?;
+            if load!=0.{
                 for &(i,direction) in &gradient.coordinates{
                     b.charge(16,c)?;output[i]+=load*direction;
                 }
@@ -151,4 +175,26 @@ pub(super) fn forces(inputs:&Value,state:expression::State<'_>,program:&Value,b:
     }
     add_contact_damping(inputs,state,program,&mut result,b,c)?;
     if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: same-state coupled force sum overflow".into());}Ok(result)
+}
+
+#[cfg(test)]
+mod future_combined_cone_source{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn viscous_load_uses_physical_units_in_the_actual_coulomb_cone(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);
+        let mut policy=json!({"maximumExpressionDepth":8,"maximumExpressionNodes":32,"continuous":{"forceBalance":{
+            "schema":"asterion.native-affine-manifold-force-balance-policy/1","allowCompliantDashpot":true,
+            "allowCompliantDashpotFrictionCoupling":true}}});
+        let constraint=json!({"kind":"nonnegative","unit":"m","compliance":1.,"normalDampingNewtonSecondsPerMetre":2.,
+            "expression":{"op":"coordinate","index":0},"friction":{"coefficient":0.5}});
+        let observed=|q,v,policy:&Value,b:&mut Budget|normal_friction_multiplier(&constraint,0.5,
+            expression::State{coordinates:&[q],velocity:&[v],time:Some(0.)},0.25,policy,b,&c);
+        assert_eq!(observed(-1.,-1.,&policy,&mut b).unwrap(),0.625);
+        assert_eq!(observed(-1.,1.,&policy,&mut b).unwrap(),0.5);
+        assert_eq!(observed(1.,-1.,&policy,&mut b).unwrap(),0.5);
+        policy["continuous"]["forceBalance"]["allowCompliantDashpotFrictionCoupling"]=json!(false);
+        assert!(observed(-1.,-1.,&policy,&mut b).is_err());
+    }
 }

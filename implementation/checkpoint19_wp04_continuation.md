@@ -3507,3 +3507,13 @@ and checks the complete dimensional force balance. This typed path
 does not authorize a new geometric contact or a friction/dashpot
 coupling. Future source compares the real solver force with the
 independent expected load and a forged external-force rival.
+
+An explicitly authorized compliant unilateral tangent now uses the
+same combined elastic and viscous normal load in the native solver
+and independent force observer. The XPBD friction cone converts the
+viscous force to its retained position multiplier with dt squared;
+projection and residual comparison use the same current load. The
+signed normal impulse remains separately accounted, so the cone
+does not apply that force a second time. Future source distinguishes
+compression, opening and separation. This does not certify general
+changing contact regimes or waive geometric contact admission.

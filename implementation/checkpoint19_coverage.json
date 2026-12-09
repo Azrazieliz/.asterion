@@ -21368,7 +21368,8 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "30dbf0040c629c3f21bb10260a52b3b7029bdfed",
+      "current_verified_checkpoint_before_source_update": "bddc90ba34aa06685a97f2c2097bccc8ecc3721a",
+      "signed_contact_dashpot_and_independent_load_balance": "bddc90ba34aa06685a97f2c2097bccc8ecc3721a",
       "retained_complete_capture_clock_with_selective_pixels": "30dbf0040c629c3f21bb10260a52b3b7029bdfed",
       "retained_temporal_pixel_tensor_ownership_transfer": "09630cae6d823a723434d9302a8781af37540006",
       "selective_original_temporal_capture_pixel_window": "334e959abe86e7f40bee504df6a8c622289e6f29",

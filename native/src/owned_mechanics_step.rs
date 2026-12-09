@@ -97,7 +97,9 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             let held=sparse_bytes(&gradient)?.checked_add(sparse_bytes(&direction)?).ok_or("E_LIMIT: local constraint scratch")?;drop(gradient);drop(direction);b.release(held);
         }
         for(index,constraint)in constraints.iter().enumerate(){let Some(law)=super::optional(constraint.source,"friction")else{continue;};
-            let actual=super::friction::project(law,constraint.source,multipliers[index],friction[index],expression::State{coordinates:&coordinates,velocity:&velocity,time},start,metric,dt,program,b,c)?;
+            let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
+            let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
+            let actual=super::friction::project(law,constraint.source,normal,friction[index],state,start,metric,dt,program,b,c)?;
             for axis in 0..2{update(&mut coordinates,&mut velocity,&mut impulses,&actual.gradients[axis],&actual.directions[axis],actual.delta[axis],b)?;}friction[index]=actual.multipliers;
             let held=actual.bytes()?;drop(actual);b.release(held);
         }
@@ -105,7 +107,11 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         for(index,constraint)in constraints.iter().enumerate(){let value=expression::scalar(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},program,b,c)?;
             let compliant=value+constraint.alpha*multipliers[index];let residual=if constraint.unilateral&&multipliers[index]==0.{compliant.min(0.).abs()}else{compliant.abs()};let scaled=residual/constraint.scale;
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
-            let tangent=super::optional(constraint.source,"friction").map(|law|super::friction::residual(law,constraint.source,multipliers[index],friction[index],expression::State{coordinates:&coordinates,velocity:&velocity,time},start,dt,program,b,c)).transpose()?;
+            let tangent=super::optional(constraint.source,"friction").map(|law|->Result<_>{
+                let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
+                let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
+                super::friction::residual(law,constraint.source,normal,friction[index],state,start,dt,program,b,c)
+            }).transpose()?;
             if let Some(tangent)=tangent{maximum=maximum.max(tangent.maximum);}
             residuals.push(Residual{value,compliant,scaled,satisfied:if constraint.unilateral{value>=0.}else{value==0.},friction:tangent});
         }
