@@ -299,29 +299,52 @@ fn chart_support(field:&Field<'_>,chart:Option<&Cell<'_>>,point:Point,b:&mut Bud
     }
 }
 /// A same-name facet on the far side of a subpixel gap does not authorize
-/// a material chord. Prove each unit step from the original charts, within
-/// one triangle or across an exact complete common edge on the actual chord.
-/// More complicated subpixel tessellations remain unresolved by this route.
+/// a material chord. Traverse a fine source tessellation only where the
+/// exact original layer covers the entire sampling step with real seams.
 fn chart_step(field:&Field<'_>,chart:&Cell<'_>,a:Point,z:Point,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(left)=chart_owner(field,chart,a,b,c)?else{return Ok(false);};
     let Some(right)=chart_owner(field,chart,z,b,c)?else{return Ok(false);};
-    if std::ptr::eq(left,right)||left.points==right.points{return Ok(true);}
-    b.charge(96,c)?;
-    let mut shared=[[0.;2];3];let mut extent=0;
-    for vertex in left.points{
-        if right.points.contains(&vertex){shared[extent]=vertex;extent+=1;}
-    }
-    if extent==3{return Ok(true);}
-    if extent!=2{return Ok(false);}
-    let [u,v,_]=shared;
-    let orient=crate::native_geometry::orientation_2d;
-    let aa=orient([u,v,a],b,c)?;let zz=orient([u,v,z],b,c)?;
-    if aa==zz&&aa!=std::cmp::Ordering::Equal{return Ok(false);}
-    // If both endpoints lie on the common edge's line, membership in
-    // either nondegenerate owning triangle already bounds the edge.
-    if aa==std::cmp::Ordering::Equal&&zz==std::cmp::Ordering::Equal{return Ok(true);}
-    let uu=orient([a,z,u],b,c)?;let vv=orient([a,z,v],b,c)?;
-    Ok(uu!=vv||uu==std::cmp::Ordering::Equal)
+    let common=std::ptr::eq(left,right)||left.points==right.points;
+    let stable=|cell:&Cell<'_>|cell.region==chart.region&&cell.opacity==left.opacity&&cell.points==cell.original
+        &&cell.flow==[0.;2]&&cell.pigment.is_none();
+    // All callers walk neighbouring source pixel centers. A unit corridor
+    // can intersect at most four source bins; including the tile halo is
+    // deliberately conservative, and exact segment clipping prunes it.
+    if (0..2).any(|axis|(a[axis]-z[axis]).abs()>1.){return Ok(false);}
+    b.with_live_scope(|b|{
+        let lower:Point=std::array::from_fn(|k|a[k].min(z[k]));
+        let upper:Point=std::array::from_fn(|k|a[k].max(z[k]));
+        const CAP:usize=64;
+        reserve(b,CAP,size_of::<usize>()+2*size_of::<[Point;3]>())?;
+        let mut ids=[usize::MAX;CAP];let mut count=0;
+        let mut admitted=[[[0.;2];3];CAP];let mut accepted=0;
+        let mut blockers=[[[0.;2];3];CAP];let mut blocked=0;
+        for y in (lower[1]as usize/TILE)..=(upper[1]as usize/TILE){
+            for x in (lower[0]as usize/TILE)..=(upper[0]as usize/TILE){
+                for &id in &field.tile_map[y*field.columns+x]{
+                    b.charge(32,c)?;
+                    let candidate=&field.cells[id];
+                    if candidate.layer!=chart.layer || (0..2).any(|k|candidate.minimum[k]>upper[k]||candidate.maximum[k]<lower[k]){
+                        continue;
+                    }
+                    b.charge(u64::try_from(count)?,c)?;
+                    if ids[..count].contains(&id){continue;}
+                    if count==CAP{return Ok(false);}
+                    ids[count]=id;count+=1;
+                    if stable(candidate){
+                        if !common{admitted[accepted]=candidate.points;accepted+=1;}
+                    }else{
+                        blockers[blocked]=candidate.points;blocked+=1;
+                    }
+                }
+            }
+        }
+        if common&&stable(left){
+            if blocked==0{return Ok(true);}
+            return crate::native_geometry::exact_planar_chart_segment([a,z],&[left.points],&blockers[..blocked],b,c);
+        }
+        crate::native_geometry::exact_planar_chart_segment([a,z],&admitted[..accepted],&blockers[..blocked],b,c)
+    })
 }
 fn isolated_lattice(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy:[usize;2],
     b:&mut Budget,c:&AtomicBool)->Result<Option<Pixel>>{
@@ -492,6 +515,10 @@ fn local_material_source(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'
     for (dx,dy,w) in [(0,0,(1.-a)*(1.-z)),(1,0,a*(1.-z)),(0,1,(1.-a)*z),(1,1,a*z)]{
         if w==0.{continue;}
         let xy=[x.saturating_add(dx).min(source.width-1),y.saturating_add(dy).min(source.height-1)];
+        if let Some(chart)=chart{
+            let tap=xy.map(|v|v as f64);
+            if p!=tap&&!chart_step(field,chart,p,tap,b,c)?{return Ok(None);}
+        }
         let Some((tap,new))=local_material_tap(field,source,chart,xy,model,b,c)?else{return Ok(None);};
         inferred|=new;
         for k in 0..4{out[k]+=w*tap[k];}
@@ -511,7 +538,9 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b
         let x=(x+dx as usize).min(source.width-1);let y=(y+dy as usize).min(source.height-1);
         let tap=[x as f64,y as f64];
         let Some((owner,_))=original.visible_under(tap,None,b,c)?else{return Ok((None,"occlusion-crosses-source-filter-footprint"));};
-        if !same_chart(owner){return Ok((None,"occlusion-crosses-source-filter-footprint"));}
+        if !same_chart(owner)||p!=tap&&!chart_step(original,chart,p,tap,b,c)?{
+            return Ok((None,"occlusion-crosses-source-filter-footprint"));
+        }
         let values=source.pixel(0,x,y)?;
         let alpha=signed_alpha(values,source.channels);
         if owner.opacity!=1.||alpha<1.&&original.visible_under(tap,Some(owner.layer),b,c)?.is_some(){
@@ -940,6 +969,76 @@ mod future_indexed_artwork_raster_fixtures{
         for p in [[2.,2.],[2.5,2.],[3.,2.]]{assert!(chart_support(&original,Some(chart),p,&mut b,&c).unwrap());}
         assert!(!chart_step(&original,chart,[2.,2.],[3.,2.],&mut b,&c).unwrap());
         assert!(chart_step(&original,chart,[1.,2.],[2.,2.],&mut b,&c).unwrap());
+    }
+
+    #[test]
+    fn filter_cannot_blend_across_a_gap_between_same_labelled_material_components(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let cell=|points|json!({"region":"shared signed label","layer":2,"points":points,"original":points,
+            "opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let fields=json!([
+            cell([[0.,0.],[1.375,0.],[0.,4.]]),cell([[1.375,0.],[1.375,4.],[0.,4.]]),
+            cell([[1.625,0.],[4.,0.],[1.625,4.]]),cell([[4.,0.],[4.,4.],[1.625,4.]])
+        ]);
+        let original=Field::read(&fields,5,5,8,0.01,&mut b,&c).unwrap();
+        let pixels=json!({"shape":[1,4,5,5],"values":vec![1.;100]});
+        let media=Media::read(&pixels,[1,4,1,5,5],true).unwrap();
+        let chart=&original.cells[0];
+        let point=[1.25,2.];
+        assert!(chart_support(&original,Some(chart),point,&mut b,&c).unwrap());
+        assert_eq!(shaped_source(&original,&media,point,chart,&mut b,&c).unwrap().0,None);
+        assert_eq!(local_material_source(&original,&media,Some(chart),point,LocalMaterial{radius:2,disagreement:0.01},&mut b,&c).unwrap(),None);
+    }
+
+    #[test]
+    fn exact_fine_chart_walk_continues_actual_paint_and_rejects_an_invisible_gap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<28);
+        let grid=[0.,1.25,1.5,1.75,2.25,2.5,2.75,4.];
+        let cell=|region,layer,points|json!({"region":region,"layer":layer,"points":points,"original":points,
+            "opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let make_chart=|gap:bool|{
+            let mut rows=Vec::new();
+            for y in 0..grid.len()-1{for x in 0..grid.len()-1{
+                if gap&&(matches!(x,2|4)||matches!(y,2|4)){continue;}
+                let [a,z]=[grid[x],grid[x+1]];let [lo,hi]=[grid[y],grid[y+1]];
+                rows.push(cell("native textile",1,[[a,lo],[z,lo],[a,hi]]));
+                rows.push(cell("native textile",1,[[z,lo],[z,hi],[a,hi]]));
+            }}
+            rows
+        };
+        let hide=cell("independent decoration",2,[[1.875,1.875],[2.5,1.875],[1.875,2.5]]);
+        let hidden=12;
+        let mut pixels=[[-1.;4];25];
+        for y in 0..5{for x in 0..5{pixels[5*y+x]=[0.125*x as f64,0.125*y as f64,-0.5,1.];}}
+        pixels[hidden]=[-1.,1.,-1.,1.];
+        let nchw=|pixels:[Pixel;25]|(0..4).flat_map(|k|pixels.into_iter().map(move |p|p[k])).collect::<Vec<_>>();
+        let mut posed=make_chart(false);let mut original=posed.clone();original.push(hide.clone());
+        let mut input=json!({"source":{"pixels":{"shape":[1,4,5,5],"values":nchw(pixels)},"locality":{"editable":vec![true;25]}},
+            "completion":{"shape":[1,4,1,5,5],"values":nchw([[-1.,-1.,1.,1.];25])},"originalCells":original,
+            "frames":[posed],"origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"width":5,"height":5,
+            "maximumFrames":1,"maximumCells":128,"minimumArea":0.001,
+            "sourceChartMaterialContinuation":{"schema":"asterion.native-planar-source-chart-continuation/1",
+                "radiusPx":2,"maximumPremultipliedDisagreement":0.001}});
+        let measured=render(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(measured["inspection"]["sourceChartMaterialHypothesisPixels"],1);
+        assert_eq!(measured["inspection"]["firstRevealedMaterial"]["sourceChartMaterialHypothesis"],true);
+        assert_eq!(measured["inspection"]["completionIsCanonicalObservation"],false);
+        for (k,v) in [0.25,0.25,-0.5,1.].into_iter().enumerate(){
+            assert!((measured["media"]["values"][k*25+hidden].as_f64().unwrap()-v).abs()<1e-14);
+        }
+        input["emitMedia"]=json!(false);
+        let resumed=render(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(resumed["inspection"]["rasterDigest"],measured["inspection"]["rasterDigest"]);
+
+        // The hole leaves every integer paint sample present, but none
+        // belongs to the centre's actual connected support component.
+        input["emitMedia"]=json!(true);
+        posed=make_chart(true);original=posed.clone();original.push(hide);
+        input["originalCells"]=json!(original);input["frames"]=json!([posed]);
+        let unresolved=render(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(unresolved["inspection"]["sourceChartMaterialHypothesisPixels"],0);
+        assert_eq!(unresolved["media"]["values"][hidden],-1.);
     }
 
     #[test]
