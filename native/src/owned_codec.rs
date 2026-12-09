@@ -11,6 +11,11 @@ use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_codec_primary_glb_clip.rs"]mod primary_glb_clip;
 #[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;
 
+#[path="owned_codec_glb_edit.rs"]mod imported_glb_edit;
+pub(crate) fn edit_original_glb(raw:&Value,digest:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    imported_glb_edit::revise(raw,digest,request,policy,b,c)
+}
+
 fn integer(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or_else(||format!("E_TYPE: codec {key}"))?)?)}
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite media sample".into())}
 fn byte_extent(values:&[usize])->Result<usize>{values.iter().try_fold(1usize,|a,n|a.checked_mul(*n).ok_or_else(||"E_LIMIT: media extent".into()))}

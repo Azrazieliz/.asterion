@@ -38,3 +38,42 @@ def imported_geometry_functions(namespace,plan,entries):
         sourceGltf=record(document=get(var("imported"),"/original/document"),images=get(var("imported"),"/original/images")),
         originalGeometry=var("imported"),sourceRigRetainedIndependently=const(True),worldComponentsAreDerived=const(True)))
     return functions
+
+
+def original_scene_edit_policy(profile, preparation):
+    """Reuse the exact E03 source and preparation grants for imported edits."""
+    n=profile["maximum_source_bytes"]
+    if type(n) is not int or n<28:
+        raise OwnedFault("invalid_resource_profile","Editable 3D resource must admit the original conventional GLB envelope")
+    return {"schema":"asterion.e03-editable-original-glb-policy/1","maximumSourceBytes":n,
+        "maximumSceneNodes":n//2,"maximumEdits":preparation["maximumOperations"],
+        "maximumAccessorValues":n//4,"maximumChangedGeometryPairs":preparation["maximumPairChecks"]}
+
+
+def imported_scene_edit_program(namespace,plan,operations):
+    from .production_native import native_result, resource_functions, uuid_functions, value_functions
+    inputs={"op":"input","path":""}
+    handles=get(inputs,"/nativeInputs/geometry",[])
+    source=var("source")
+    edit=var("edit")
+    functions={**uuid_functions(),**value_functions(),**resource_functions()}
+    original_plan=record(schema=const("asterion.e03-edit-original-glb/1"),scene=get(inputs,"/scene",None),
+        edits=get(inputs,"/edits",[]))
+    result=bind([
+        ("source",at(require(and_(compare("eq",length(handles),const(1)),
+            compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),
+            compare("eq",length(get(inputs,"/nativeInputs/depth",[])),const(0))),
+            handles,"exactly-one-original-geometry-without-a-competing-source"),const(0))),
+        ("raw",call("read_animation_original",source)),
+        ("edit",{"op":"geometry.edit-original-glb","bytes":get(var("raw"),"/bytes"),
+            "sourceSha256":get(var("raw"),"/resourcePin/sha256"),"request":original_plan,
+            "policy":const(plan["original_scene_edit"])}),
+    ],native_result("E03",namespace,plan,payload=record(nativeStateRetained=const(True),
+        originalSceneGraph=get(edit,"/activeGraph"),source=get(edit,"/originalSha256"),revisedScene=get(edit,"/editedSha256"),
+        originalRepresentationRetained=const(True),articulationAuthority=get(edit,"/catalogue/skins"),opticalAuthority=get(edit,"/reopenedNativeOpticalTracks")),
+        construction=record(original=source,originalResourcePin=get(var("raw"),"/resourcePin"),request=original_plan,
+            scene=get(edit,"/scene"),graph=get(edit,"/activeGraph"),catalogue=get(edit,"/catalogue"),
+            changedLanes=get(edit,"/edits"),independentReopening=get(edit,"/proof"),retainedOpticalTracks=get(edit,"/reopenedNativeOpticalTracks"),
+            semanticState=const("owned-editable-conventional-structure"),canonicalMutation=const(False),empiricalAcceptance=const("pending")),
+        encoded=get(edit,"/artifact"),format_="glb",medium="media:mesh",acquisition_state=const("pinned-original-editable-geometry")))
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":result}

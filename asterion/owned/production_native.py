@@ -705,6 +705,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-sound-voice":
         from .sound_voice_native import voice_source_program
         return voice_source_program(namespace, plan, operations)
+    if plan.get("kind") == "native-editable-original-glb":
+        from .geometry_import import imported_scene_edit_program
+        return imported_scene_edit_program(namespace,plan,operations)
     if plan.get("kind") == "native-editable-depth-task":
         from .geometry_depth_task_native import measured_depth_task_program
         return measured_depth_task_program(namespace,plan,operations)

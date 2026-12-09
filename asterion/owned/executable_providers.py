@@ -2081,6 +2081,23 @@ class ExecutableNativeConstructor:
                     "parameterControls":production_controls,"inputDefaults":planar_defaults if item.derivative=="E04"
                         else {**defaults,"instruction":""} if item.derivative in ("E03","E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
+                if item.derivative=="E03":
+                    from .geometry_import import original_scene_edit_policy
+                    original_operation="revise/original-3d-scene/"+label
+                    original_defaults={"nativeInputs":{},"scene":None,"edits":[],"instruction":""}
+                    plans.append({**plan,"operation":original_operation,"kind":"native-editable-original-glb",
+                        "mode":"creative","original_scene_edit":original_scene_edit_policy(profile,plan["surface_preparation"]),
+                        "input_defaults":original_defaults,
+                        "contract":contract(original_operation,["seed","revision",*original_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=["scene","instruction"])})
+                    assembly.object("production/edit-original-3d-scene/"+label,"owned:production-interface",{
+                        "title":"Open an editable original model",
+                        "description":"Inspect or revise the selected model with its original component hierarchy, rig, materials and animation intact.",
+                        "actions":{"produce":{"operation":original_operation,"mode":"creative"}},
+                        "actionLabels":{"produce":"Open editable original"},
+                        "inputSlots":[{"id":"geometry","label":"Original editable 3D model","acceptedMimeTypes":["model/gltf-binary"],
+                            "extensions":[".glb"],"required":True,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
+                        "parameterControls":[],"inputDefaults":original_defaults,"nativeStateRetained":True},role="executable.production")
                 if (item.derivative=="E03" and plan["solid_reconstruction"].get("requireExplicitDepthPartition")
                         and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None):
                     staged="produce/recoverable-measured-scene/"+label
