@@ -1,6 +1,6 @@
 //! Metric rational profile loft with directed geometric error admission.
 //! Curves are owned edit controls, not learned topology or a scan likeness.
-use super::{cap,number,positive,quad,MetricPart,PathChart};
+use super::{cap,cross,dot,length,number,positive,quad,scale,sub,unit,vector,Frame,MetricPart,PathChart,V3};
 use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
@@ -70,6 +70,26 @@ impl Curve{
         Ok(total.high)
     }
 }
+fn positioned(frame:&Frame,p:[f64;2])->(V3,[Range;3]){
+    let actual=frame.apply([p[0],p[1],0.]);
+    let enclosure=std::array::from_fn(|k|Range::exact(frame.origin[k])
+        .add(Range::exact(frame.u[k]).mul(Range::exact(p[0])))
+        .add(Range::exact(frame.v[k]).mul(Range::exact(p[1]))));
+    (actual,enclosure)
+}
+fn l1_spatial(value:[Range;3])->Result<f64>{
+    let acc=Range::exact(l1([value[0],value[1]])?)
+        .add(Range::exact(value[2].low.abs().max(value[2].high.abs())));
+    if !value[2].defined||!acc.defined{return Err("E_UNIDENTIFIED: finite spatial loft enclosure".into());}
+    Ok(acc.high)
+}
+fn station(value:&Value)->Result<Frame>{
+    let origin=vector(&value["originMetres"])?;
+    let axis=unit(vector(&value["axisDirection"])?)?;
+    let radial=vector(&value["radialReference"])?;
+    let u=unit(sub(radial,scale(axis,dot(axis,radial))))?;
+    Ok(Frame{origin,u,v:unit(cross(axis,u))?,axis})
+}
 fn l1(value:[Range;2])->Result<f64>{
     if value.iter().any(|r|!r.defined){return Err("E_UNIDENTIFIED: nonfinite directed loft difference".into());}
     let sum=Range::exact(value[0].low.abs().max(value[0].high.abs())).add(Range::exact(value[1].low.abs().max(value[1].high.abs())));
@@ -78,20 +98,25 @@ fn l1(value:[Range;2])->Result<f64>{
 }
 struct Samples{parameters:Vec<f64>,rings:Vec<Vec<[f64;2]>>,maximum:usize,worst:f64}
 impl Samples{
-    fn subdivision(&mut self,curves:&[Curve],lo:f64,hi:f64,remaining:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn subdivision(&mut self,curves:&[Curve],frames:&[Frame],lo:f64,hi:f64,remaining:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let mut deviation=0f64;
-        let mut prior=None::<([f64;2],[f64;2],f64)>;
-        for curve in curves{
-            let error=curve.chord_error(b,c)?;
-            deviation=deviation.max(error);
-            let (a,z)=(curve.start()?,curve.end()?);
+        let mut prior=None::<(V3,V3,f64)>;
+        for (curve,frame) in curves.iter().zip(frames){
+            let ua=l1_spatial(frame.u.map(Range::exact))?;
+            let va=l1_spatial(frame.v.map(Range::exact))?;
+            let local=Range::exact(curve.chord_error(b,c)?).mul(Range::exact(ua.max(va)));
+            let (a,ar)=positioned(frame,curve.start()?);let (z,zr)=positioned(frame,curve.end()?);
+            let per_ax=|interval:[Range;3],v:V3|l1_spatial(std::array::from_fn(|i|interval[i].sub(Range::exact(v[i]))));
+            let error=local.add(Range::exact(per_ax(ar,a)?.max(per_ax(zr,z)?)));
+            if !error.defined{return Err("E_UNIDENTIFIED: finite directed 3D profile chart".into());}
+            let error=error.high;deviation=deviation.max(error);
             if let Some((pa,pz,pe))=prior{
                 // Difference between the ruled chord quadrilateral (bilinear)
                 // and its actual chosen two triangles is bounded by the
                 // mixed metric derivative times the maximum barycentric 1/4.
                 let mix=std::array::from_fn(|j|Range::exact(a[j]).sub(Range::exact(z[j]))
                     .sub(Range::exact(pa[j])).add(Range::exact(pz[j])));
-                let error=Range::exact(error.max(pe)).add(Range::exact(l1(mix)?).mul(Range::exact(0.25)));
+                let error=Range::exact(error.max(pe)).add(Range::exact(l1_spatial(mix)?).mul(Range::exact(0.25)));
                 if !error.defined{return Err("E_UNIDENTIFIED: directed ruled profile triangulation difference".into());}
                 deviation=deviation.max(error.high);
             }
@@ -112,8 +137,8 @@ impl Samples{
         }
         let mid=lo*0.5+hi*0.5;
         if !(lo<mid&&mid<hi){return Err("E_UNIDENTIFIED: nonzero marked loft parameter interval".into());}
-        self.subdivision(&left,lo,mid,remaining-1,tolerance,b,c)?;
-        self.subdivision(&right,mid,hi,remaining-1,tolerance,b,c)
+        self.subdivision(&left,frames,lo,mid,remaining-1,tolerance,b,c)?;
+        self.subdivision(&right,frames,mid,hi,remaining-1,tolerance,b,c)
     }
 }
 pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)->Result<MetricPart>{
@@ -132,9 +157,24 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
         .and_then(|n|n.checked_add(max_faces.checked_mul(96)?)).ok_or("E_LIMIT: simultaneous rational loft geometry budget")?;
     b.reserve(u64::try_from(scratch)?)?;
     let mut heights=Vec::with_capacity(sections.len());let mut profiles=Vec::with_capacity(sections.len());
+    let mut frames=Vec::<Frame>::with_capacity(sections.len());
+    let spatial=!sections[0]["sectionFrame"].is_null();
     for section in sections{
-        let height=number(&section["axialMetres"])?;
-        if heights.last().is_some_and(|last|height<=*last){return Err("E_TOPOLOGY: strictly ordered distinct metric profile sections".into());}
+        if spatial!=!section["sectionFrame"].is_null()||spatial&&!section["axialMetres"].is_null(){
+            return Err("E_SCOPE: every actual loft section needs the same metric frame authority".into());
+        }
+        let (height,frame)=if spatial{
+            let frame=station(&section["sectionFrame"])?;
+            let previous=heights.last().copied().unwrap_or(0.);
+            let height=frames.last().map_or(0.,|p|previous+length(sub(frame.origin,p.origin)));
+            (height,frame)
+        }else{
+            let z=number(&section["axialMetres"])?;
+            (z,Frame{origin:[0.,0.,z],u:[1.,0.,0.],v:[0.,1.,0.],axis:[0.,0.,1.]})
+        };
+        if !height.is_finite()||heights.last().is_some_and(|last|height<=*last){
+            return Err("E_TOPOLOGY: strictly ordered distinct metric profile sections".into());
+        }
         let arcs=section["arcs"].as_array().filter(|n|n.len()==arc_count).ok_or("E_SCOPE: every parallel loft section needs the same editable arc correspondence")?;
         let mut actual=Vec::with_capacity(arc_count);
         for (i,arc) in arcs.iter().enumerate(){
@@ -149,7 +189,7 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
         if closed&&actual[0].start()?!=actual[arc_count-1].end()?{
             return Err("E_TOPOLOGY: closed declared rational profile has an open seam".into());
         }
-        heights.push(height);profiles.push(actual);
+        heights.push(height);frames.push(frame);profiles.push(actual);
     }
     let mut samples=Samples{parameters:Vec::with_capacity(max_columns),rings:Vec::with_capacity(sections.len()),maximum:max_columns,worst:0.};
     samples.parameters.push(0.);
@@ -157,12 +197,12 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
     for arc in 0..arc_count{
         let scope=profiles.iter().map(|profile|profile[arc]).collect::<Vec<_>>();
         let bound=arc_count as f64;
-        samples.subdivision(&scope,arc as f64/bound,(arc+1)as f64/bound,levels,tolerance,b,c)?;
+        samples.subdivision(&scope,&frames,arc as f64/bound,(arc+1)as f64/bound,levels,tolerance,b,c)?;
     }
     let ring_size=samples.parameters.len().checked_sub(usize::from(closed)).ok_or("E_TOPOLOGY: actual metric loft vertex incidence")?;
     if ring_size<2||closed&&ring_size<3{return Err("E_TOPOLOGY: actual observed profile contour extent".into());}
     let mut part=MetricPart{vertices:Vec::with_capacity(ring_size*sections.len()),faces:Vec::new(),axial:None,profile:None};
-    let mut bounds=[[f64::INFINITY;2],[f64::NEG_INFINITY;2]];
+    let mut bounds=[[f64::INFINITY;2],[f64::NEG_INFINITY;2]];let mut cross_section_uv=Vec::with_capacity(ring_size*sections.len());
     for (i,ring) in samples.rings.iter().enumerate(){
         let points=&ring[..ring_size];
         let mut area=Range::exact(0.);
@@ -174,7 +214,7 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
             }
             bounds[0][0]=bounds[0][0].min(x); bounds[0][1]=bounds[0][1].min(y);
             bounds[1][0]=bounds[1][0].max(x); bounds[1][1]=bounds[1][1].max(y);
-            part.vertices.push([x,y,heights[i]]);
+            part.vertices.push(frames[i].apply([x,y,0.]));cross_section_uv.push([x,y]);
         }
         if closed&&(!area.defined||area.low<=0.){
             return Err("E_TOPOLOGY: closed metric loft needs positively oriented actual planar section".into());
@@ -195,10 +235,10 @@ pub(super) fn construct(row:&Value,max_faces:usize,b:&mut Budget,c:&AtomicBool)-
         }
     }
     if part.faces.len()>max_faces{return Err("E_LIMIT: all actual loft parts within aggregate face grant".into());}
-    part.profile=Some(PathChart{parameters:samples.parameters,heights,closed,bounds,ring_size,
+    part.profile=Some(PathChart{parameters:samples.parameters,heights,closed,bounds,ring_size,cross_section_uv,
         accuracy:json!({"construction":"positive rational Bezier profiles with continuous ruled section correspondence",
             "requestedLocalDeviationMetres":tolerance,"directedLocalDeviationUpperMetres":samples.worst,
-            "arcCount":arc_count,"originalCalibrationClaimed":false,"actualPlanarCaps":cap_ends})});
+            "arcCount":arc_count,"originalCalibrationClaimed":false,"actualPlanarCaps":cap_ends,"spatialSectionFrames":spatial})});
     Ok(part)
 }
 
@@ -232,6 +272,26 @@ mod authored_fixture{
         assert!(mesh.faces.iter().any(|(_,label)|*label=="rational-profile-start-cap"));
         recipe["sections"][1]["arcs"][0][0][2]=json!(0.0);
         assert!(construct(&recipe,8192,&mut b,&c).is_err());
+    }
+    #[test]
+    fn spatial_section_frames_generate_an_actual_bent_editable_profile(){
+        let recipe=json!({"shape":"rational-loft","closedRim":true,"capEnds":true,
+            "maximumChordDeviationMetres":0.001,"maximumRefinementDepth":10,
+            "sections":[{"sectionFrame":{"originMetres":[0.,0.,0.],"axisDirection":[0.,0.,1.],"radialReference":[1.,0.,0.]},
+                         "arcs":circle(0.05)},
+                        {"sectionFrame":{"originMetres":[0.10,0.,0.40],"axisDirection":[0.30,0.,1.],"radialReference":[1.,0.,0.]},
+                         "arcs":circle(0.06)},
+                        {"sectionFrame":{"originMetres":[0.30,0.,0.70],"axisDirection":[0.65,0.,1.],"radialReference":[1.,0.,0.]},
+                         "arcs":circle(0.05)}]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let mesh=construct(&recipe,8192,&mut b,&c).unwrap();
+        let chart=mesh.profile.as_ref().unwrap();
+        assert_eq!(mesh.vertices.len(),3*chart.ring_size);
+        let normal=unit([0.65,0.,1.]).unwrap();
+        let end=&mesh.vertices[2*chart.ring_size..];
+        assert!(end.iter().all(|v|dot(sub(*v,[0.30,0.,0.70]),normal).abs()<1e-14));
+        assert!(end.iter().any(|v|(v[2]-0.70).abs()>0.012));
+        assert_eq!(chart.accuracy["spatialSectionFrames"],true);
     }
     #[test]
     fn open_measured_profile_is_not_closed_by_default_or_granted_false_precision(){

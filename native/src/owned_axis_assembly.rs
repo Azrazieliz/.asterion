@@ -26,7 +26,7 @@ impl Frame{
 }
 #[path="owned_rational_profile_loft.rs"]mod rational_loft;
 #[path="owned_axis_assembly_ports.rs"]mod ports;
-struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,accuracy:Value}
+struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,cross_section_uv:Vec<[f64;2]>,accuracy:Value}
 struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>,profile:Option<PathChart>}
 fn quad(part:&mut MetricPart,a:usize,z:usize,q:usize,w:usize,label:&'static str){
     part.faces.push(([a,z,q],label));
@@ -90,7 +90,7 @@ fn authored_uv(index:usize,face:[usize;3],role:&str,points:&[V3],axial:Option<(u
             let v=(chart.heights[vertex/ring]-first)/(last-first);
             return Ok((0,wrap,[u,v]));
         }
-        let [x,y,_]=points[vertex];let [lo,hi]=chart.bounds;
+        let [x,y]=chart.cross_section_uv[vertex];let [lo,hi]=chart.bounds;
         let (u,v)=((x-lo[0])/(hi[0]-lo[0]),(y-lo[1])/(hi[1]-lo[1]));
         if !u.is_finite()||!v.is_finite(){return Err("E_UV: actual metric loft cap has no finite two-dimensional chart".into());}
         return match role{
