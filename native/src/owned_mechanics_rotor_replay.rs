@@ -122,6 +122,19 @@ pub(crate) fn bound_at(rows:&[Value],m:&Model<'_>,elapsed:f64,b:&mut Budget,c:&A
     let time=e(elapsed).sub(e(p.start)).div(e(p.end).sub(e(p.start))).mul(e(p.dt));
     directed(p,h,q,m,time,b,c)
 }
+/// Deliberately keep the within-hold limiting analytic state and the
+/// actual committed numerical endpoint in the independent enclosure.
+pub(crate) fn hold_bound(v:&Value,m:&Model<'_>,elapsed:f64,b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
+    let (p,[depth,q])=local(v,m)?;
+    if elapsed<p.start||elapsed>p.end{return Err("E_CLOCK: sample outside its actual rotor hold".into());}
+    let time=if elapsed==p.start{e(0.)}else if elapsed==p.end{e(p.dt)}
+        else{e(elapsed).sub(e(p.start)).div(e(p.end).sub(e(p.start))).mul(e(p.dt))};
+    let proof=directed(p,depth,q,m,time,b,c)?;
+    let commit=if elapsed==p.start{Some(p.begin)}else if elapsed==p.end{Some(p.finish)}else{None};
+    if let Some(state)=commit{Ok(std::array::from_fn(|i|
+        if proof[i].defined{Range::interval(proof[i].low.min(state[i]),proof[i].high.max(state[i]))}else{Range::interval(1.,0.)}))}
+    else{Ok(proof)}
+}
 pub(crate) fn project(p:[f64;3],pivot:[f64;3],axis:usize,angle:f64)->[f64;3]{
     if angle==0.{return p;}
     let [a,z]=[(axis+1)%3,(axis+2)%3];

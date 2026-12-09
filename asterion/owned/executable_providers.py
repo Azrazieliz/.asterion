@@ -809,6 +809,19 @@ class ExecutableNativeConstructor:
                             "contract":contract(native_entries["mechanical_fluid"],
                                 ["channel","times","trajectory","periodic","coordinates","bindings","initial","collisionGeometry","collidingNativeSurface","clippedForceWindows"],
                                 ["state","initial","frames","converged","conservation"])})
+                        if isinstance(fluid_policy.get("conventionalRotorApproximation"), dict):
+                            for key, operation_kind, inputs_, outputs_ in (
+                                ("rotor_conventional_keys","build-immersed-rotor-conventional-keys",["timeline"],
+                                    ["candidate","continuousObservation"]),
+                                ("rotor_conventional_observe","observe-immersed-rotor-conventional-keys",["timeline","candidate"],
+                                    ["schema","accepted","glbBytesVerified","exactAnalyticEquivalence","component","qualifiedCurves",
+                                     "clockPolicy","units","maximumErrors","signedThresholds","verifiedOriginalHolds","verifiedKeyIntervals"]),
+                            ):
+                                native_entries[key]=prefix+operation_kind
+                                codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"fluid":fluid_policy,
+                                    "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":operation_kind},
+                                    "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                    "contract":contract(native_entries[key],inputs_,outputs_)})
                         native_entries["spatial_action_schedule"]=prefix+"schedule-spatial-actions"
                         codecs.append({"operation":native_entries["spatial_action_schedule"],"program":{**spatial["mechanics"],
                             "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"schedule-spatial-actions"},

@@ -24,6 +24,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_initial_impact.rs"]mod initial_impact;
 #[path="owned_mechanics_fluid.rs"]mod fluid;
 #[path="owned_mechanics_rotor_replay.rs"]pub(crate) mod rotor_replay;
+#[path="owned_mechanics_rotor_glb_keys.rs"]mod rotor_glb_keys;
 #[path="owned_mechanics_fluid_wet.rs"]pub(crate) mod wet_topology;
 #[path="owned_mechanics_impact_friction.rs"]mod impact_friction;
 #[path="owned_mechanics_affine_impact.rs"]mod affine_impact;
@@ -135,6 +136,8 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("conserved-liquid-channel")=>fluid::animate(program,inputs,budget,cancel),
         Some("conserved-liquid-channel-stage")=>fluid::stage(program,inputs,budget,cancel),
+        Some("build-immersed-rotor-conventional-keys")=>rotor_glb_keys::run(program,inputs,true,budget,cancel),
+        Some("observe-immersed-rotor-conventional-keys")=>rotor_glb_keys::run(program,inputs,false,budget,cancel),
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),
         Some("schedule-spatial-actions")=>spatial_events::schedule(program,inputs,budget,cancel),
