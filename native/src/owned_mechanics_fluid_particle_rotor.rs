@@ -185,7 +185,17 @@ impl Rotor{
             return Err("E_EVIDENCE: original mounted rotor endpoints fail independent moment, slip, displacement or work law".into());
         }
         certify_residence([-s.angle_bound,s.angle_bound],e(before.displacement),w0,w_steady,rate,dt,depth_limit,b,c)?;
-        Ok(Observation{values:[j,j,l,loss],maximum:[angular.low.abs().max(angular.high.abs()),law.low.abs().max(law.high.abs())]})
+        Ok(Observation{values:[j,j,l,loss],maximum:[angular.low.abs().max(angular.high.abs()),law.low.abs().max(law.high.abs())],
+            hold:[before.displacement,before.velocity,end.displacement,end.velocity,depth,q[0],dt]})
+    }
+    pub(in super::super) fn playback_model(&self,name:&str,area:f64,density:f64,drag:f64)->Value{
+        json!({"schema":"asterion.native-immersed-rotor-replay-model/1","component":name,
+            "pivotMetres":self.spec.pivot,"verticalAxis":self.vertical,"armMetres":self.spec.arm,
+            "inertiaKgMetresSquared":self.spec.inertia,"densityKgPerCubicMetre":density,"areaSquareMetres":area,
+            "dragKgPerSecond":drag,"maximumAbsoluteAngleRadians":self.spec.angle_bound,
+            "maximumAngleErrorRadians":self.spec.angle,
+            "maximumAngularImpulseErrorNewtonMetreSeconds":self.spec.angular,
+            "maximumProjectionErrorMetres":self.spec.projection})
     }
     pub(in super::super) fn receipt(&self,ledger:Ledger,cell:usize)->Value{
         let radial=3-self.vertical-self.tangent;
@@ -203,7 +213,7 @@ impl Rotor{
     }
 }
 #[derive(Clone,Copy)]
-pub(in super::super) struct Observation{values:[Range;4],maximum:[f64;2]}
+pub(in super::super) struct Observation{values:[Range;4],maximum:[f64;2],pub hold:[f64;7]}
 pub(in super::super) struct Ledger{steps:usize,terms:[Range;4],maximum:[f64;2]}
 impl Ledger{
     pub(in super::super) fn new()->Self{Self{steps:0,terms:[e(0.);4],maximum:[0.;2]}}

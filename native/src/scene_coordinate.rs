@@ -2,13 +2,16 @@
 //! values, derivatives and integration dt are retained as binary64, instead
 //! of being replaced by separately inferred quaternion or surface keyframes.
 use super::{check,Instance,Node,Property,RetainedScene,Result,Value};
+use crate::owned_mechanics::rotor_replay as rotor;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone)]struct JointBinding{node:usize,property:Property,axis:usize,coordinate:usize}
 #[derive(Clone,Copy)]struct AxisLift{axis:usize,coordinate:usize,maximum:f64}
 #[derive(Clone,Copy)]struct LogFactor{indices:[Option<usize>;3],radius:f64}
+#[derive(Clone)]
+struct RotorPath{pivot:[f64;3],axis:usize,vertices:Vec<([usize;3],[f64;3])>,windows:Vec<Vec<rotor::Piece>>}
 #[derive(Clone)]pub(super) struct Track{
-    coordinates:Vec<Vec<f64>>,velocities:Vec<Vec<f64>>,outgoing:Vec<Option<Vec<f64>>>,dt:Vec<f64>,times:Vec<f64>,cubic:bool,
+    coordinates:Vec<Vec<f64>>,velocities:Vec<Vec<f64>>,outgoing:Vec<Option<Vec<f64>>>,dt:Vec<f64>,times:Vec<f64>,cubic:bool,rotor:Option<RotorPath>,
     joints:Vec<JointBinding>,log_joints:BTreeMap<usize,[Option<usize>;3]>,lift_joints:BTreeMap<usize,AxisLift>,chain_joints:BTreeMap<usize,[LogFactor;2]>,surfaces:BTreeMap<(usize,usize),Vec<[usize;3]>>,dimension:usize,
 }
 fn real(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: actual retained mechanical scalar".into())}
@@ -194,8 +197,51 @@ impl Track{
             return Err("E_CONFLICT: a retained joint cannot combine raw rotation, a local log chart and a fixed-axis lift".into());
         }
         if surfaces.values().any(|rows|rows.iter().flatten().any(|value|*value==usize::MAX)){return Err("E_INCOMPLETE: final world surface requires its complete actual vertex/axis correspondence".into());}
+        let rotor=if segments.iter().any(|v|!v["immersedRotorWindow"].is_null()){
+            if cubic{return Err("E_BINDING: exact immersed rotor has no cubic coordinate substitute".into());}
+            let model_wire=&segments[0]["immersedRotorWindow"]["model"];
+            let model=rotor::Model::read(model_wire)?;
+            let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==model.name);
+            let (part,_)=matching.next().ok_or("E_BINDING: actual mounted renderer surface")?;
+            if matching.next().is_some(){return Err("E_BINDING: mounted renderer surface is ambiguous".into());}
+            let instance=instances.get(part).ok_or("E_BINDING: original mounted instance")?;
+            let indices=surfaces.get(&(instance.node,instance.primitive)).ok_or("E_BINDING: complete mounted renderer surface binding")?;
+            reserve(bytes,indices.len().checked_mul(64).and_then(|v|v.checked_add(segments.len().checked_mul(32)?))
+                .ok_or("E_LIMIT: actual mounted rotor replay vertices and window extent")?,limit)?;
+            let mut vertices=Vec::new();vertices.try_reserve_exact(indices.len())?;
+            for &ids in indices{admit(96)?;vertices.push((ids,ids.map(|i|coordinates[0][i])));}
+            let mut windows=Vec::new();windows.try_reserve_exact(segments.len())?;
+            let mut phase=None;
+            for (i,segment) in segments.iter().enumerate(){
+                let (scope,rows)=rotor::original_rows(&segment["immersedRotorWindow"],&segment["sourceClock"])?;
+                if scope!=model_wire{return Err("E_BINDING: mounted rotor playback law changed across keys".into());}
+                reserve(bytes,rows.len().checked_mul(128).ok_or("E_LIMIT: actual across-key rotor hold extent")?,limit)?;
+                let mut pieces=Vec::new();pieces.try_reserve_exact(rows.len())?;
+                let mut end=0.;
+                for raw in rows{
+                    admit(8192)?;
+                    let mut proof=crate::owned_inference::Budget::new(1<<15,8192);
+                    let p=rotor::read_row(raw,&model,&mut proof,c)?;
+                    if p.start!=end||phase.is_some_and(|s|p.begin!=s)||(phase.is_none()&&p.begin[0]!=0.){
+                        return Err("E_BINDING: original immersed rotor angular holds are not contiguous".into());
+                    }
+                    phase=Some(p.finish);end=p.end;pieces.push(p);
+                }
+                if end!=dt[i]{return Err("E_CLOCK: mounted rotor holds do not cover the exact native window".into());}
+                let angle=phase.ok_or("E_BINDING: original mounted rotor terminal angle")?[0];
+                for &(ids,point) in &vertices{
+                    admit(192)?;
+                    let z=rotor::project(point,model.pivot,model.axis,angle);
+                    if (0..3).any(|k|!z[k].is_finite()||(z[k]-coordinates[i+1][ids[k]]).abs()>model.projection_error){
+                        return Err("E_BINDING: actual mounted rotor rendered key and original mechanics disagree".into());
+                    }
+                }
+                windows.push(pieces);
+            }
+            Some(RotorPath{pivot:model.pivot,axis:model.axis,vertices,windows})
+        }else{None};
         admit(times.len()as u64)?;
-        Ok(Self{coordinates,velocities,outgoing,dt,times:times.to_vec(),cubic,joints,log_joints,lift_joints,chain_joints,surfaces,dimension})
+        Ok(Self{coordinates,velocities,outgoing,dt,times:times.to_vec(),cubic,rotor,joints,log_joints,lift_joints,chain_joints,surfaces,dimension})
     }
     pub fn sample(&self,time:f64,c:&AtomicBool)->Result<Vec<f64>>{
         check(c)?;let lower=self.times.partition_point(|t|*t<=time).saturating_sub(1).min(self.times.len()-1);let upper=(lower+1).min(self.times.len()-1);
@@ -207,7 +253,24 @@ impl Track{
                 (2.*u3-3.*u2+1.)*a+(u3-2.*u2+u)*self.dt[lower]*start_velocity[index]
                     +(3.*u2-2.*u3)*z+(u3-u2)*self.dt[lower]*self.velocities[upper][index]
             }else if a==z||u==0.{a}else if u==1.{z}else{(1.-u)*a+u*z};if !value.is_finite(){return Err("E_MATERIALIZATION: retained mechanical path overflow".into());}result.push(value);
-        }Ok(result)
+        }
+        if let Some(rotor)=&self.rotor{
+            // Exact source keys still return their admitted native binary
+            // values, not another trigonometric rounding of the key.
+            if u>0.&&u<1.{
+                let elapsed=u*self.dt[lower];
+                let pieces=&rotor.windows[lower];
+                let piece=pieces[pieces.partition_point(|p|p.end<=elapsed).min(pieces.len()-1)];
+                let angle=piece.angle(elapsed)?;
+                for (i,&(ids,p)) in rotor.vertices.iter().enumerate(){
+                    if i%4096==0{check(c)?;}
+                    let pose=rotor::project(p,rotor.pivot,rotor.axis,angle);
+                    if pose.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: posed mounted rotor overflow".into());}
+                    for k in 0..3{result[ids[k]]=pose[k];}
+                }
+            }
+        }
+        Ok(result)
     }
     pub fn pose(&self,coordinates:&[f64],nodes:&mut[Node])->Result<()>{
         for binding in &self.joints{let value=coordinates[binding.coordinate];if value.abs()>f32::MAX as f64{return Err("E_RANGE: actual mechanical joint coordinate exceeds display precision range".into());}
@@ -250,6 +313,10 @@ impl Track{
         retained.add((self.log_joints.len()as u64).checked_add(self.lift_joints.len()as u64)
             .and_then(|v|v.checked_mul(192)).ok_or("E_LIMIT: actual native rotation map retention")?)?;
         retained.add((self.chain_joints.len()as u64).checked_mul(384).ok_or("E_LIMIT: retained rotation factor domain")?)?;
+        if let Some(rotor)=&self.rotor{
+            retained.vec(&rotor.vertices)?;retained.vec(&rotor.windows)?;
+            for window in &rotor.windows{retained.vec(window)?;}
+        }
         retained.add((self.surfaces.len()as u64).checked_mul(256).ok_or("E_LIMIT: actual coordinate map retention")?)?;for rows in self.surfaces.values(){retained.vec(rows)?;}Ok(())
     }
 }

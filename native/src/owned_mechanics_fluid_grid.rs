@@ -570,6 +570,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 let force_cap=affine.map_or([ax.abs(),az.abs()],|row|row.peak);
                 let driven_step=crests.map(|scope|scope.substep_bound(i,duration,b,c)).transpose()?.unwrap_or(duration);
                 let mut elapsed=0.;
+                let mut rotor_holds=Vec::new();
                 while elapsed<duration{
                     if total_steps==max_steps{return Err("E_LIMIT: actual bounded rectangular liquid substep work".into());}
                     total_steps+=1;
@@ -724,6 +725,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     if let (Some(plan),Some(previous))=(particle.filter(|p|p.rotor.is_some()),tracer_state){
                         let (next,observation)=plan.spin(previous,&mut updated,&water,bed,vertical_axis,area,dt,b,c)?;
                         primitive(axis(updated[plan.cell],0),gravity,floor)?;primitive(axis(updated[plan.cell],1),gravity,floor)?;
+                        b.reserve(2304)?;b.charge(96,c)?;
+                        rotor_holds.try_reserve(1)?;
+                        let end=if dt==remaining{duration}else{elapsed+dt};
+                        rotor_holds.push(json!({"rangeSeconds":[elapsed,end],"hold":observation.hold}));
                         rotor_ledger.observe(observation)?;
                         tracer_state=Some(next);
                     }
@@ -832,7 +837,14 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     frame["movingBottomStates"]=p.states(s);frame["actualBedLevelsMetres"]=json!(p.beds_for(s,|cell|Ok(water[cell][0]))?);}
                 if let Some(state)=tracer_state{
                     b.reserve(768)?;
-                    frame["immersedParticle"]=particle.ok_or("E_BINDING: immersed state without original geometry")?.encode(state);
+                    let plan=particle.ok_or("E_BINDING: immersed state without original geometry")?;
+                    frame["immersedParticle"]=plan.encode(state);
+                    if plan.rotor.is_some(){
+                        b.reserve(12288)?;
+                        let model=plan.rotor_playback_model(area).ok_or("E_BINDING: actual mounted rotor replay model")?;
+                        frame["rotorWindow"]=json!({"schema":"asterion.native-immersed-rotor-replay-window/1",
+                            "clock":{"start":times[0],"end":times[1],"units":"s"},"model":model,"holds":rotor_holds});
+                    }
                     if let Some(p)=particle.filter(|p|p.cross.is_some()){
                         frame["actualBedLevelsMetres"]=b.with_live_scope(|b|{
                             let effective=p.cross_pressure(state,state,&water,bed,gravity,&mut particle::cross::Ledger::new(),b,c)?;

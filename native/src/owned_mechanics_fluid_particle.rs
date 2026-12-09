@@ -383,6 +383,9 @@ impl<'a> Plan<'a>{
     pub(super) fn decode(&self,v:&Value)->Result<State>{
         if self.rotor.is_some(){State::read_rotor(v)}else{State::read(v)}
     }
+    pub(super) fn rotor_playback_model(&self,area:f64)->Option<Value>{
+        self.rotor.as_ref().map(|r|r.playback_model(self.name,area,self.density,self.drag))
+    }
     pub(super) fn spin(&self,before:State,cells:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
         vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(State,rotor::Observation)>{
         let r=self.rotor.as_ref().ok_or("E_BINDING: original mounted immersed rotor")?;
@@ -449,6 +452,13 @@ impl<'a> Plan<'a>{
             k+=1;
         }
         Ok(out)
+    }
+    pub(super) fn verify_surface_separation(&self,head:Range,vertical:usize)->Result<()>{
+        let clearance=head.sub(Range::exact(self.upper[vertical]));
+        if !clearance.defined||clearance.low<self.minimum_submersion{
+            return Err("E_EVIDENCE: original direct water surface may intersect actual mounted rotor arc".into());
+        }
+        Ok(())
     }
     pub(super) fn verify_clearance(&self,head:Range,floor:Range,vertical:usize)->Result<()>{
         let clearance=head.sub(Range::exact(self.upper[vertical]));

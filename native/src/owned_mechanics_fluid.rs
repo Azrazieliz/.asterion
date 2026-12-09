@@ -828,10 +828,55 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                         program,&request,&previous,&previous_velocity,&end,&velocity,b,c)?;
                 }
             }
+            if let Some(plan)=tracer.as_ref().filter(|p|p.rotor.is_some()){
+                // The chord certificate remains for the liquid and other
+                // bindings. Independently exclude a cross-surface collision
+                // on the *actual* rotor arc: all original vertices must be
+                // direct world surfaces, their liquid heights stay strictly
+                // above the entire rigid-yaw support at both segment ends,
+                // and the original water geometry is linear in this window.
+                let mut radii=[0f64;2];
+                for face in array(&input["collisionGeometry"]["triangles"])?{
+                    b.charge(48,c)?;
+                    let who=&face["source"]["component"];
+                    let kind=if who==component{0}else if who==plan.name{1}else{
+                        return Err("E_SCOPE: unrelated collision face lies outside exact immersed rotor proof".into());
+                    };
+                    let radius=real(&face["thickness"])?;
+                    if radius<0.{return Err("E_BINDING: original mounted path has negative collision radius".into());}
+                    radii[kind]=radii[kind].max(radius);
+                }
+                let radius=interval::Range::exact(radii[0]).add(interval::Range::exact(radii[1]));
+                if !radius.defined{return Err("E_NUMERIC: original rotor and water collision radius".into());}
+                for v in array(&input["collisionGeometry"]["vertices"])?{
+                    b.charge(96,c)?;
+                    let who=&v["source"]["component"];
+                    if who!=component&&who!=plan.name{
+                        return Err("E_SCOPE: unrelated collision surface lies outside exact immersed rotor proof".into());
+                    }
+                    let positions=array(&v["position"])?;
+                    if positions.len()!=3{return Err("E_BINDING: original mounted path collision XYZ positions".into());}
+                    for (world,term) in positions.iter().enumerate(){
+                        let coordinate=size(&term["index"])?;
+                        let source=bindings.get(coordinate).ok_or("E_BINDING: exact mounted path direct coordinate incidence")?;
+                        if term["op"]!="coordinate"||source["id"]!=*who||source["vertex"]!=v["source"]["vertex"]||size(&source["axis"])?!=world{
+                            return Err("E_SCOPE: exact mounted rotor/water path requires its independent direct world surface incidence".into());
+                        }
+                        if who==component&&world==axis{
+                            let head=interval::Range::exact(previous[coordinate].min(end[coordinate]));
+                            plan.verify_surface_separation(head.sub(radius),axis)?;
+                        }
+                    }
+                }
+                let mut playback=super::copy(&frame["rotorWindow"],b,c)?;
+                if playback.is_null(){return Err("E_BINDING: actual mounted rotor has no time-resolved wet exchange".into());}
+                playback["separation"]=json!("direct-original-surfaces; fixed-height rigid rotor beneath every original linear water face");
+                row["integration"]["immersedRotorWindow"]=playback;
+            }
             if tracer.is_some(){
                 row["integration"]["immersedParticleSolvedState"]=super::copy(&frame["immersedParticle"],b,c)?;
                 row["integration"]["immersedParticleVisualPath"]=if tracer.as_ref().is_some_and(|p|p.rotor.is_some()){
-                    json!("independently projected native rigid endpoint yaw; playback uses verified source-key chord, not analytic inter-key yaw")
+                    json!("retained actual finite-volume substep drag with analytic inter-key rigid yaw; liquid render heights remain linear")
                 }else{json!("bound source-key chord in native playback; physical substep residence checked separately")};
             }
             if bottom.is_some(){row["integration"]["movingBottomSolvedStates"]=super::copy(&frame["movingBottomStates"],b,c)?;
@@ -1038,6 +1083,16 @@ mod future_liquid_source_fixtures{
         let after=stage(&mounted_program,&json!({"source":mounted,"frontier":win["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(after["frame"],rotating["frames"][1]);
         assert_eq!(after["conservation"]["frames"],rotating["conservation"]["frames"]);
+        let window=&rotating["frames"][0]["integration"]["immersedRotorWindow"];
+        let (model,holds)=super::super::rotor_replay::original_rows(window,&rotating["frames"][0]["integration"]["sourceClock"]).unwrap();
+        let model=super::super::rotor_replay::Model::read(model).unwrap();
+        let first=super::super::rotor_replay::read_row(&holds[0],&model,&mut budget(),&c).unwrap();
+        let angle_at_mid=first.angle((first.start+first.end)*0.5).unwrap();
+        assert!(angle_at_mid>0.&&angle_at_mid<angle);
+        let projected=super::super::rotor_replay::project([0.03125,0.25,0.],model.pivot,model.axis,angle_at_mid);
+        assert!((projected[0].hypot(projected[2])-0.03125).abs()<1e-14);
+        assert_eq!(win["frame"]["integration"]["immersedRotorWindow"],*window);
+
         let mut false_angular=win["frontier"].clone();
         false_angular["conservation"]["immersedParticleExchange"]["anchoredRotor"]
             ["actualRotorAngularImpulseNewtonMetreSeconds"]=json!([1.,1.]);

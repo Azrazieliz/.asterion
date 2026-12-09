@@ -465,6 +465,12 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     }
     let states=row(&track["states"])?;
     let segments=row(&track["segments"])?;
+    for segment in segments{
+        b.charge(16,c)?;
+        if !segment["immersedRotorWindow"].is_null(){
+            return Err(unsupported("exact submerged rotor exponential playback has no equivalent glTF key interpolation"));
+        }
+    }
     let bindings=row(&track["bindings"])?;
     if states.len()!=source_times.len()||segments.len()!=states.len()-1||bindings.is_empty(){
         return Err("E_SHAPE: mechanical GLB states, clock, and coordinate bindings".into());

@@ -23,6 +23,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_force_window.rs"]mod force_window;
 #[path="owned_mechanics_initial_impact.rs"]mod initial_impact;
 #[path="owned_mechanics_fluid.rs"]mod fluid;
+#[path="owned_mechanics_rotor_replay.rs"]pub(crate) mod rotor_replay;
 #[path="owned_mechanics_fluid_wet.rs"]pub(crate) mod wet_topology;
 #[path="owned_mechanics_impact_friction.rs"]mod impact_friction;
 #[path="owned_mechanics_affine_impact.rs"]mod affine_impact;

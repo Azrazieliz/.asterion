@@ -564,7 +564,7 @@ def realization_functions(namespace,plan,entries):
         units=const({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),timeUnit=const("s"),encoding=const("rational"),channels=const([]),cloth=const([]),periodic=get(motion,"/periodic"),
         coordinatePath=record(schema=const("asterion.mechanical-coordinate-trajectory/1"),interpolation=get(motion,"/trajectory/interpolation"),bindings=get(motion,"/bindings"),states=var("states"),
             segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),
-                sourceClock=get(var("frame"),"/integration/sourceClock"),contactImpulse=get(var("frame"),"/integration/initialContactImpact",None),
+                sourceClock=get(var("frame"),"/integration/sourceClock"),immersedRotorWindow=get(var("frame"),"/integration/immersedRotorWindow",None),contactImpulse=get(var("frame"),"/integration/initialContactImpact",None),
                 terminalContactImpulse=get(var("frame"),"/integration/terminalContactImpact",None),
                 discoveredContactClock=get(var("frame"),"/integration/discoveredImpactClock",None),
                 discoveredContactExecutionClock=get(var("frame"),"/integration/discoveredImpactExecutionClock",None),

@@ -2,7 +2,7 @@
 //! primitive vertex with the actual renderer's post-deformation world point.
 //! The observer does not derive positions from renderer metadata or certify
 //! interpolation between observed times.
-use super::{continuous::Path,interval::{Range,State,evaluate},real,vector,Budget,Result,Value};
+use super::{continuous::Path,rotor_replay as rotor,interval::{Range,State,evaluate},real,vector,Budget,Result,Value};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
@@ -84,14 +84,33 @@ pub(crate) fn verify(
     let velocity=|index|path.value(index,u,true);
     let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(a).add(u.mul(Range::exact(dt))))};
     let vertices=geometry["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: complete collision vertex universe")?;
+    let rotor=if time>a&&time<z&&!segment["immersedRotorWindow"].is_null(){
+        let (raw,rows)=rotor::original_rows(&segment["immersedRotorWindow"],&segment["sourceClock"])?;
+        let model=rotor::Model::read(raw)?;
+        let elapsed=((time-a)/(z-a)).clamp(0.,1.)*dt;
+        let angular=rotor::bound_at(rows,&model,elapsed,b,c)?;
+        Some((model,angular))
+    }else{None};
     let mut maximum=0f64;
     for (index,vertex) in vertices.iter().enumerate(){
         b.charge(16,c)?;
         let source=vertex["position"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: complete collision position expressions")?;
         let actual=rendered(index)?;
+        let rotor_position=if let Some((model,[angle,speed]))=rotor.as_ref().filter(|(m,_)|vertex["source"]["component"]==m.name){
+            let mut original=[0.;3];
+            for (world,term) in source.iter().enumerate(){
+                let at=usize::try_from(term["index"].as_u64().ok_or("E_BINDING: original mounted vertex coordinate")?)?;
+                let binding=bindings.get(at).ok_or("E_BINDING: original mounted direct coordinate identity")?;
+                if term["op"]!="coordinate"||binding["id"]!=model.name||binding["vertex"]!=vertex["source"]["vertex"]||binding["axis"].as_u64()!=Some(world as u64){
+                    return Err("E_BINDING: exact mounted rotor observation cannot use a substituted surface expression".into());
+                }
+                original[world]=real(&states[0]["coordinates"][at])?;
+            }
+            Some(rotor::project_bound(original,model,*angle,*speed,b,c)?.0)
+        }else{None};
         for axis in 0..3{
             let baseline=b.live_bytes;
-            let bound=evaluate(&source[axis],&state,policy,b,c);
+            let bound=if let Some(pose)=rotor_position{Ok(pose[axis])}else{evaluate(&source[axis],&state,policy,b,c)};
             b.live_bytes=baseline;
             maximum=maximum.max(discrepancy(bound?,f64::from(actual[axis]),absolute,relative)?);
         }
@@ -100,7 +119,7 @@ pub(crate) fn verify(
     Ok(json!({"state":"observed-agreement","sampleSeconds":time,"clockInterval":[&times[low],&times[high]],
         "vertices":vertices.len(),"maxCoordinateDifferenceEnclosureMetres":maximum,"absoluteToleranceMetres":absolute,
         "relativeTolerance":relative,"comparison":"all rendered world coordinates against bounded independent collision expressions",
-        "continuousSurfaceEquivalence":false}))
+        "mountedRotorAnalyticObservation":rotor.is_some(),"continuousSurfaceEquivalence":false}))
 }
 
 #[cfg(test)]
@@ -203,6 +222,7 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
     }
     let direct=if full{direct_world_coordinates(geometry,coordinates,b,c)?}else{Vec::new()};
     let mut maximum_display_conversion=0f64;
+    let mut rotor_segments=0usize;let mut previous_angle=None;
     let match_vectors=|a:&Value,z:&Value,b:&mut Budget|->Result<bool>{
         let a=a.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact certified state vector")?;
         let z=z.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact retained renderer state vector")?;
@@ -264,6 +284,27 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             return Err("E_BINDING: exact signed contact impulse cannot be lost by the retained solver interval".into());
         }
         let integration=&certified[index]["integration"];
+        let actual_rotor=&segment["immersedRotorWindow"];
+        if actual_rotor!=&integration["immersedRotorWindow"]{
+            return Err("E_BINDING: exact immersed rotor hold data was lost or substituted from the solved path".into());
+        }
+        if !actual_rotor.is_null(){
+            if !full||expected_kind!="linear-coordinate"||timeline["periodic"]==true{
+                return Err("E_SCOPE: local rotor holds do not certify another event basis or periodic seam".into());
+            }
+            let (raw,rows)=rotor::original_rows(actual_rotor,&segment["sourceClock"])?;
+            let model=rotor::Model::read(raw)?;
+            let mut cursor=0.;
+            for row in rows{
+                let p=rotor::read_row(row,&model,b,c)?;
+                if p.start!=cursor||previous_angle.is_some_and(|s|p.begin!=s)||(previous_angle.is_none()&&p.begin[0]!=0.){
+                    return Err("E_BINDING: actual mounted angular phases or hold clocks are not contiguous".into());
+                }
+                previous_angle=Some(p.finish);cursor=p.end;
+            }
+            if cursor!=dt{return Err("E_CLOCK: source rotor hold coverage does not match actual native interval".into());}
+            rotor_segments=rotor_segments.checked_add(1).ok_or("E_LIMIT: exact mounted rotor trajectory segments")?;
+        }
         if segment["discoveredContactClock"]!=integration["discoveredImpactClock"]||
             segment["discoveredContactExecutionClock"]!=integration["discoveredImpactExecutionClock"]||
             segment["incomingBoundedInwardEvent"]!=integration["incomingBoundedInwardEvent"]||
@@ -379,14 +420,19 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             maximum_display_conversion=maximum_display_conversion.max(observation?);
         }
     }
+    if rotor_segments!=0&&rotor_segments!=intervals.len(){
+        return Err("E_BINDING: mixed exact rotor and unsupported coordinate trajectory".into());
+    }
     b.reserve(4096)?;
     Ok(json!({"complete":true,"segments":intervals.len(),"coordinates":count,
         "verifiedStepInterval":[intervals.start,intervals.end],"coversWholeTrajectory":full,
-        "scope":if full{"every-retained-renderer-coordinate-polynomial-matches-its-independently-certified-solver-cell"}
+        "scope":if rotor_segments!=0{"linear-liquid-collision-basis-with-separately-proved-original-mounted-rotor-rigid-trajectory"}
+            else if full{"every-retained-renderer-coordinate-polynomial-matches-its-independently-certified-solver-cell"}
             else{"exact-requested-world-event-segments-match-their-independently-certified-solver-cells"},
         "worldSurfaceTransformEquivalence":"requires-renderer-binding-and-separate-surface-observation",
+        "exactNativeImmersedRotorWindows":rotor_segments,
         "directWorldDisplay":{"fullIntervalCoordinates":direct.len(),"maximumBinary32CastErrorMetres":
-            (!direct.is_empty()).then_some(maximum_display_conversion),"pathEvaluatorRoundoffIncluded":false,"indirectSkinningIncluded":false},
+            (!direct.is_empty()&&rotor_segments==0).then_some(maximum_display_conversion),"pathEvaluatorRoundoffIncluded":false,"indirectSkinningIncluded":false},
         "rasterOrMaterialEquivalence":false}))
 }
 
