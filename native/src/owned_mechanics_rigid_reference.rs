@@ -85,19 +85,22 @@ fn unit_axes(matrix:AffineMatrix<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     }}
     Ok(true)
 }
+pub(super) fn proper_axis_angle<'a>(matrix:AffineMatrix<'a>,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<&'a Value>>{
+    if axis>=3||!scalar(matrix[axis][axis],1.)?{return Ok(None);}
+    let x=(axis+1)%3;let z=(axis+2)%3;
+    for item in [matrix[x][axis],matrix[z][axis],matrix[axis][x],matrix[axis][z]]{
+        if !scalar(item,0.)?{return Ok(None);}
+    }
+    let cosine=matrix[x][x];
+    let sine=matrix[z][x];
+    let (Some(cos),Some(sin),Some(neg))=(transform_args(cosine,"cos",1),transform_args(sine,"sin",1),transform_args(matrix[x][z],"neg",1))else{return Ok(None);};
+    Ok((same(cosine,matrix[z][z],b,c)?&&same(sine,&neg[0],b,c)?&&same(&cos[0],&sin[0],b,c)?).then_some(&cos[0]))
+}
 fn axis_trig(matrix:AffineMatrix<'_>,eval:&mut dyn FnMut(&Value,&mut Budget)->Result<Range>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     for axis in 0..3{
-        if !scalar(matrix[axis][axis],1.)?{continue;}
-        let x=(axis+1)%3;let z=(axis+2)%3;
-        let outer=[matrix[x][axis],matrix[z][axis],matrix[axis][x],matrix[axis][z]];
-        let mut supported=true;
-        for item in outer{if !scalar(item,0.)?{supported=false;break;}}
-        if !supported{continue;}
-        let cosine=matrix[x][x];
-        let sine=matrix[z][x];
-        let (Some(cos),Some(sin),Some(neg))=(transform_args(cosine,"cos",1),transform_args(sine,"sin",1),transform_args(matrix[x][z],"neg",1))else{continue;};
-        if same(cosine,matrix[z][z],b,c)?&&same(sine,&neg[0],b,c)?&&same(&cos[0],&sin[0],b,c)?
-            &&eval(&cos[0],b)?.defined{return Ok(true);}
+        if let Some(angle)=proper_axis_angle(matrix,axis,b,c)?{
+            if eval(angle,b)?.defined{return Ok(true);}
+        }
     }
     Ok(false)
 }

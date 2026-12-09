@@ -33,7 +33,7 @@ def binding_functions():
         record(point=point,corners=corners,radius=get(var("face"),"/thickness"),selected=get(var("face"),"/source"))))
     fixed_normal=var("edge_normal")
     fixed=compare("ne",fixed_normal,const(None))
-    define("geometry",["geometry","anchors","edge_normal"],bind([
+    define("geometry",["geometry","anchors","edge_normal","axial"],bind([
         ("first",call("contact.anchor",geometry,get(var("anchors"),"/first"))),
         ("second",call("contact.anchor",geometry,get(var("anchors"),"/second"))),
         ("independent",require(compare("ne",get(var("first"),"/selected"),get(var("second"),"/selected")),
@@ -49,5 +49,6 @@ def binding_functions():
             offset=record(op=const("constant"),value=arithmetic("neg",arithmetic("add",get(var("first"),"/radius"),get(var("second"),"/radius")))),
             scope=record(first=get(var("first"),"/selected"),second=get(var("second"),"/selected"),
                 anchors=var("anchors"),frame=const("world"),units=const("m"),
-                normal=branch(fixed,const("oriented-first-cross-second-edge"),const("oriented-second-face"))))))
+                normal=branch(fixed,branch(var("axial"),const("oriented-first-cross-second-edge-in-prescribed-axial-frame"),
+                    const("oriented-first-cross-second-edge")),const("oriented-second-face"))))))
     return definitions

@@ -242,11 +242,16 @@ fn exact_local_atom(mut term:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<
     Ok(None)
 }
 fn affine_vertex<'a>(source:&'a Value,binding:Option<&AffineBinding<'a>>,b:&mut Budget,c:&AtomicBool)->Result<Option<(AffineBinding<'a>,Point)>>{
+    let Some(position)=source["position"].as_array()else{return Ok(None);};
+    affine_position(position,binding,b,c)
+}
+fn affine_position<'a>(position:&'a [Value],binding:Option<&AffineBinding<'a>>,b:&mut Budget,c:&AtomicBool)->Result<Option<(AffineBinding<'a>,Point)>>{
+    if position.len()!=3{return Ok(None);}
     static ABSENT:Value=Value::Null;
     let mut matrix=[[&ABSENT;3];3];let mut offsets=[&ABSENT;3];
     let mut local=[Range::exact(0.);3];
     for axis in 0..3{
-        let term=&source["position"][axis];
+        let term=&position[axis];
         b.charge(8,c)?;
         let Some(args)=transform_args(term,"add",4)else{return Ok(None);};
         offsets[axis]=&args[3];
@@ -956,7 +961,7 @@ fn shared_plane_expression(a:&Triangle,z:&Triangle,sources:&[Value],b:&mut Budge
 struct BoundaryLaw<'a>{id:&'a str,vertex_anchors:Option<(usize,usize)>,anchor_rows:Option<[[f64;3];2]>,
     sliding_normal:Option<SlidingNormal>,frictionless_finite_patch:bool}
 #[derive(Clone,Copy)]
-struct SlidingNormal{direction:[f64;3],signed_fixed_cross:bool,coulomb:bool}
+struct SlidingNormal{direction:[f64;3],signed_fixed_cross:bool,coulomb:bool,prescribed_axial:bool,authored_pair_reversed:bool}
 fn anchor_row(value:&Value)->Option<[f64;3]>{
     let values=value.as_array().filter(|v|v.len()==3)?;
     Some([values[0].as_f64()?,values[1].as_f64()?,values[2].as_f64()?])
@@ -1053,6 +1058,94 @@ fn exact_rotated_translation_pair<'a>(a:&AffineBinding<'a>,z:&AffineBinding<'a>,
     }
     Ok(Some(local))
 }
+fn prescribed_time_expression(expr:&Value,depth:usize,maximum:usize,time:&mut bool,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(6,c)?;
+    if depth>maximum||matches!(expr["op"].as_str(),Some("coordinate"|"velocity")){return Ok(false);}
+    *time|=expr["op"]=="time";
+    if let Some(args)=expr["args"].as_array(){for term in args{
+        if !prescribed_time_expression(term,depth+1,maximum,time,b,c)?{return Ok(false);}
+    }}
+    Ok(true)
+}
+fn axial_position_expression(expr:&Value,depth:usize,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(6,c)?;
+    if depth>maximum||expr["op"]=="velocity"{return Ok(false);}
+    if let Some(args)=expr["args"].as_array(){for term in args{
+        if !axial_position_expression(term,depth+1,maximum,b,c)?{return Ok(false);}
+    }}
+    Ok(true)
+}
+struct AxialCrossedEdges<'a>{
+    angle:&'a Value,
+    reference:[[Point;3];2],
+    shifts:[[&'a Value;3];2],
+    axis:usize,
+}
+fn prescribed_axial_edges<'a>(corners:[[&'a [Value];3];2],weights:[[f64;3];2],
+    direction:[f64;3],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<AxialCrossedEdges<'a>>>{
+    let Some(axis)=anchored_edge_contact::cartesian_axis(direction)else{return Ok(None);};
+    let frame=|corners:[&'a [Value];3],b:&mut Budget|->Result<Option<(AffineBinding<'a>,[Point;3])>>{
+        let Some((binding,a))=affine_position(corners[0],None,b,c)?else{return Ok(None);};
+        let Some((_,z))=affine_position(corners[1],Some(&binding),b,c)?else{return Ok(None);};
+        let Some((_,v))=affine_position(corners[2],Some(&binding),b,c)?else{return Ok(None);};
+        Ok(Some((binding,[a,z,v])))
+    };
+    let (Some((a,local_a)),Some((z,local_z)))=(frame(corners[0],b)?,frame(corners[1],b)?)else{return Ok(None);};
+    for (row,other) in a.matrix.into_iter().zip(z.matrix){for (entry,candidate) in row.into_iter().zip(other){
+        b.charge(crate::native_program::value_bytes(entry,b.max_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(candidate,b.max_bytes,0)?)
+            .ok_or("E_LIMIT: actual crossed-edge co-rotation comparison")?,c)?;
+        if entry!=candidate{return Ok(None);}
+    }}
+    let Some(angle)=rigid_reference::proper_axis_angle(a.matrix,axis,b,c)?else{return Ok(None);};
+    let mut time_dependent=false;
+    if !prescribed_time_expression(angle,0,maximum_depth,&mut time_dependent,b,c)?||!time_dependent{return Ok(None);}
+    let Some(shifts)=exact_rotated_translation_pair(&a,&z,b,c)?else{return Ok(None);};
+    for term in shifts.into_iter().flatten().chain([&a.offsets[0]["args"][3],&a.offsets[1]["args"][3],&a.offsets[2]["args"][3]]){
+        if !axial_position_expression(term,0,maximum_depth,b,c)?{return Ok(None);}
+    }
+    // Each face is an independent translation in the same proper,
+    // prescribed axial frame. The fixed world axis remains its normal,
+    // and the shift contributes the same normal virtual work at all edge
+    // endpoints. Establish signed reference incidence on the actual faces.
+    let reference=[local_a,local_z];
+    let mut level=None;
+    for (face,row) in reference.iter().zip(weights){
+        for (corner,weight) in face.iter().zip(row){
+            if weight==0.{continue;}
+            let coordinate=corner[axis].low;
+            if level.is_some_and(|value|value!=coordinate){return Ok(None);}
+            level=Some(coordinate);
+        }
+    }
+    let valid=b.with_live_scope(|b|{
+        b.reserve(8192)?;
+        let terms=reference.map(|face|face.map(|p|p.map(|v|json!(v.low))));
+        let corners=terms.each_ref().map(|face|face.each_ref().map(|p|p.as_slice()));
+        anchored_edge_contact::fixed_oriented_normal(corners,weights,direction,maximum_depth,b,c)
+    })?;
+    Ok(valid.then_some(AxialCrossedEdges{angle,reference,shifts,axis}))
+}
+pub(super) fn valid_prescribed_axial_edge_sources(corners:[[&[Value];3];2],weights:[[f64;3];2],
+    direction:[f64;3],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    Ok(prescribed_axial_edges(corners,weights,direction,maximum_depth,b,c)?.is_some())
+}
+fn observe_axial_edges(model:&AxialCrossedEdges<'_>,anchors:anchored_edge_contact::Anchors,state:&interval::State<'_>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([Range;2],[Range;2])>>{
+    if !interval::evaluate(model.angle,state,program,b,c)?.defined{return Ok(None);}
+    let mut shifts=[[Range::exact(0.);3];2];
+    for (row,terms) in shifts.iter_mut().zip(model.shifts){for (component,term) in row.iter_mut().zip(terms){
+        *component=interval::evaluate(term,state,program,b,c)?;
+        if !component.defined{return Ok(None);}
+    }}
+    let axis=model.axis;
+    let [a,z]=shifts.map(|row|row[axis]);
+    if model.shifts[0][axis]!=model.shifts[1][axis]&&!(a.low==a.high&&a.low==z.low&&a.low==z.high){
+        return Ok(None);
+    }
+    let [a,z]=std::array::from_fn(|i|model.reference[i].map(|p|std::array::from_fn(|k|p[k].add(shifts[i][k]))));
+    anchored_edge_contact::sliding_contact(a,z,anchors,b,c)
+}
 fn prescribed_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],program:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Option<PrescribedPatch<'a>>>{
     for row in weights{
@@ -1067,21 +1160,12 @@ fn prescribed_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],pro
         Ok(Some((frame,[origin,a,z])))
     };
     let (Some((a,local_a)),Some((z,local_z)))=(first(0,b)?,first(1,b)?)else{return Ok(None);};
-    fn prescribed(expr:&Value,depth:usize,maximum:usize,time:&mut bool,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-        b.charge(6,c)?;
-        if depth>maximum||matches!(expr["op"].as_str(),Some("coordinate"|"velocity")){return Ok(false);}
-        *time|=expr["op"]=="time";
-        if let Some(args)=expr["args"].as_array(){for term in args{
-            if !prescribed(term,depth+1,maximum,time,b,c)?{return Ok(false);}
-        }}
-        Ok(true)
-    }
     let maximum=size(&program["maximumExpressionDepth"])?;
     let mut time_dependent=false;
     for (row,other) in a.matrix.into_iter().zip(z.matrix){for (entry,candidate) in row.into_iter().zip(other){
         let work=crate::native_program::value_bytes(entry,b.max_bytes,0)?;
         b.charge(work,c)?;
-        if entry!=candidate||!prescribed(entry,0,maximum,&mut time_dependent,b,c)?{return Ok(None);}
+        if entry!=candidate||!prescribed_time_expression(entry,0,maximum,&mut time_dependent,b,c)?{return Ok(None);}
     }}
     if !time_dependent{return Ok(None);}
     let Some(axis)=local_plane(local_a,local_z,b,c)?else{return Ok(None);};
@@ -1404,6 +1488,21 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut sliding_edge_zero_terms=None;
+    let axial_model=match (law.and_then(|law|law.sliding_normal),edge_anchors){
+        (Some(binding),Some(anchors)) if binding.prescribed_axial=>{
+            let mut corners=[[&[][..];3];2];
+            for (row,ids) in corners.iter_mut().zip([[a0,a1,a2],[z0,z1,z2]]){
+                for (column,id) in row.iter_mut().zip(ids){
+                    *column=sources[id]["position"].as_array().ok_or("E_BINDING: actual axial edge position")?;
+                }
+            }
+            let direction=if binding.authored_pair_reversed{binding.direction.map(|v|-v)}else{binding.direction};
+            let model=prescribed_axial_edges(corners,anchors.weights,direction,size(&program["maximumExpressionDepth"])?,b,c)?
+                .ok_or("E_BINDING: independently rebound exact axial contact references")?;
+            Some((binding,anchors,model))
+        },
+        _=>None,
+    };
     let mut exact_collinear_anchor_coincidence=None;
     let mut affine_local_distance=None;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;let mut prescribed_model=None;
@@ -1436,8 +1535,17 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             // Exact shared incidence describes centre sheets only. It
             // cannot prove nonintersection of two positive envelopes, even
             // when both triangles belong to the same apparent shell.
-            if zero_thickness{topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;}
-            if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
+            if all_defined(&world_a)&&all_defined(&world_z){
+                if let Some((binding,anchors,model))=&axial_model{
+                    let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                    let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+                        time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                    sliding_edge=b.with_live_scope(|b|observe_axial_edges(model,*anchors,&state,program,b,c))?
+                        .map(|(parameters,sides)|(*anchors,parameters,sides,*binding,"shared-proper-axial-frame-on-retained-clock"));
+                }
+            }
+            if sliding_edge.is_none()&&zero_thickness{topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;}
+            if sliding_edge.is_none()&&topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
                 let am=if common_translation||common_frame.is_some()||common_metric_frame{midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
                 let zm=if common_translation||common_frame.is_some()||common_metric_frame{midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
                 if let(Some(am),Some(zm))=(am,zm){let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius)).high;if !padding.is_finite(){return Err("E_NUMERIC: actual collision thickness sum".into());}
@@ -1447,7 +1555,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                         if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
                     }}
             }
-            if axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame{
+            if sliding_edge.is_none()&&axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame{
                 let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
                 if radius.defined{moving=moving_axis(a,z,radius.high,b,c)?;}
             }
@@ -1459,7 +1567,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                 }
             }
-            if axis.is_none()&&moving.is_none()&&topological.is_none()&&collar_proof.is_none(){
+            if sliding_edge.is_none()&&axis.is_none()&&moving.is_none()&&topological.is_none()&&collar_proof.is_none(){
                 crossing=transverse_crossing(a,z,b,c)?;
                 if crossing.is_none(){
                     let common=if common_frame.is_some(){[false;3]}else{match common_plane{
@@ -1586,7 +1694,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                 if invariant{anchored_edge=Some((anchors,sides));}
                             }
                             if anchored_edge.is_none(){
-                                if let Some(binding)=law.and_then(|law|law.sliding_normal){
+                                if let Some(binding)=law.and_then(|law|law.sliding_normal).filter(|binding|!binding.prescribed_axial){
                                     let normal=binding.direction;
                                     if sliding_edge_zero_terms.is_none(){
                                         sliding_edge_zero_terms=Some(anchored_edge_contact::plane_zero_terms(
@@ -1686,7 +1794,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                 }}
             }
-            if axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&collar_proof.is_none()&&common_frame.is_none()&&
+            if sliding_edge.is_none()&&axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&collar_proof.is_none()&&common_frame.is_none()&&
                 (triangles[first].radius>0.||triangles[second].radius>0.){
                 let radii=[triangles[first].radius,triangles[second].radius];
                 if a.iter().chain(&z).flatten().all(|v|v.defined&&v.low==v.high){
@@ -1996,6 +2104,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "allIntersectionParametersStrictlyInterior":parameters.iter().all(|v|v.low>0.&&v.high<1.),
             "admittedConstraint":admitted_constraint,"sourceNormalProjectionIdenticalInEveryBasis":closure=="all-source-bases",
             "normalClosureProof":closure,"exactNormalProjectionThroughoutRetainedCell":true,
+            "edgeIntervalReferenceFrame":if binding.prescribed_axial{"proved-prescribed-orthogonal-rotation-axis"}else{"world"},
             "uniformMaterialTranslationForTangents":binding.coulomb,
             "tangentialImpulseAuthorized":false,"continuousLoadTransferProved":false}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
@@ -2315,7 +2424,8 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
             if permitted&&constant(&friction["normalOffset"])==Some(0.){
                 let normal=&friction["normalVector"];
                 if let [Some(a),Some(z),Some(w)]=[constant(&normal[0]),constant(&normal[1]),constant(&normal[2])]{
-                    Some(SlidingNormal{direction:[a,z,w],signed_fixed_cross,coulomb})
+                    Some(SlidingNormal{direction:[a,z,w],signed_fixed_cross,coulomb,
+                        prescribed_axial:super::friction::uses_prescribed_axial_edge_frame(constraint),authored_pair_reversed:first>second})
                 }else{None}
             }else{None}
         };
@@ -2914,7 +3024,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.25],current:&[0.25],current_velocity:&[0.25],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":16,"maximumDepth":5,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:Some(SlidingNormal{direction:[0.,0.,1.],signed_fixed_cross:false,coulomb:false}),id:"independent-frictionless-edge-plane",
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:Some(SlidingNormal{direction:[0.,0.,1.],signed_fixed_cross:false,coulomb:false,prescribed_axial:false,authored_pair_reversed:false}),id:"independent-frictionless-edge-plane",
             vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");

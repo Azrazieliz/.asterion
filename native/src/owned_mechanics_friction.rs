@@ -435,7 +435,11 @@ pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:
 }
 
 pub(super) fn uses_edge_cross_binding(constraint:&Value)->bool{
-    constraint["friction"]["geometryBinding"]["normal"]=="oriented-first-cross-second-edge"
+    constraint["friction"]["geometryBinding"]["normal"]=="oriented-first-cross-second-edge"||
+        uses_prescribed_axial_edge_frame(constraint)
+}
+pub(super) fn uses_prescribed_axial_edge_frame(constraint:&Value)->bool{
+    constraint["friction"]["geometryBinding"]["normal"]=="oriented-first-cross-second-edge-in-prescribed-axial-frame"
 }
 
 /// Sustained geometry may use a fixed oriented edge-cross normal. Keep this
@@ -453,6 +457,10 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
         binding["frame"]!="world"||binding["units"]!="m"||
         law["normalOffset"]["op"]!="constant"||real(&law["normalOffset"]["value"])?!=0.{
         return Err("E_BINDING: exact signed zero-thickness edge-cross contact".into());
+    }
+    let prescribed_axial=uses_prescribed_axial_edge_frame(constraint);
+    if prescribed_axial&&(mu!=0.||policy["allowPrescribedRotatingSlidingEdgeContact"]!=true){
+        return Err("E_SCOPE: axial crossed-edge frames need separate signed normal-only authority".into());
     }
     if mu==0.{
         if policy["allowNormalOnlySlidingEdgeContact"]!=true||uses_incremental_transport(law){
@@ -481,8 +489,13 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     let depth=policy["maximumFixedEdgeSourceDepth"].as_u64().unwrap_or(32);
     let depth=usize::try_from(depth).map_err(|_|"E_LIMIT: exact finite edge source depth")?;
     if depth==0||depth>128{return Err("E_LIMIT: bounded fixed-edge source depth".into());}
-    if !super::collision::fixed_oriented_normal([a.corners,z.corners],weights,normal_values,depth,b,c)?{
-        return Err("E_BINDING: signed fixed edge normal or opposite source support sides cannot be established".into());
+    let normal_bound=if prescribed_axial{
+        super::collision::valid_prescribed_axial_edge_sources([a.corners,z.corners],weights,normal_values,depth,b,c)?
+    }else{
+        super::collision::fixed_oriented_normal([a.corners,z.corners],weights,normal_values,depth,b,c)?
+    };
+    if !normal_bound{
+        return Err("E_BINDING: signed fixed normal or exact prescribed axial support cannot be established".into());
     }
     let terms=operation(&constraint["expression"],"add",2)?;
     if !dot_binding(&terms[0],normal,displacement,b,c)?||!same(&terms[1],&law["normalOffset"],b,c)?{

@@ -1580,6 +1580,74 @@ pub(in crate::owned_mechanics) mod tests{
         Ok(())
     }
 
+    fn axial_crossed_edge_fixture(angle_scale:f64,reference_level:f64)->(Value,Value){
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let c=|v:f64|json!({"op":"constant","value":v});
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let time=json!({"op":"time"});
+        let make_matrix=|scale| {
+            let angle=e("mul",vec![c(scale),time.clone()]);
+            let a=e("cos",vec![angle.clone()]);
+            let z=e("sin",vec![angle]);
+            [[a.clone(),e("neg",vec![z.clone()]),c(0.)],[z,a,c(0.)],[c(0.),c(0.),c(1.)]]
+        };
+        let face=|basis:[[Value;3];3],local:[[f64;3];3],shift:[Value;3]|{
+            local.map(|point|std::array::from_fn(|world|{
+                let project=|v:[Value;3],offset:Value|{let mut items=Vec::new();
+                    for j in 0..3{items.push(e("mul",vec![basis[world][j].clone(),v[j].clone()]));}
+                    items.push(offset);e("add",items)};
+                project(point.map(c),project(shift.clone(),c(0.)))
+            }))
+        };
+        let a=face(make_matrix(0.125),[[-1.,0.,0.],[1.,0.,0.],[0.,0.,1.]],[c(0.),c(0.),q(0)]);
+        let z=face(make_matrix(angle_scale),[[0.,-0.5,reference_level],[0.,0.5,reference_level],[0.,0.,-1.+reference_level]],
+            [q(1),c(0.),c(0.)]);
+        let weights=[0.5,0.5,0.0];
+        let anchor=|f:&[[Value;3];3],k:usize|e("add",(0..3).map(|i|
+            e("mul",vec![c(weights[i]),f[i][k].clone()])).collect());
+        let signed:Vec<_>=(0..3).map(|k|e("sub",vec![anchor(&a,k),anchor(&z,k)])).collect();
+        let dot=|x:&Value|e("add",(0..3).map(|k|e("mul",vec![x[k].clone(),signed[k].clone()])).collect());
+        let (mut program,mut inputs)=sustained_sliding_edge_fixture(false);
+        program["collision"]["allowPrescribedRotatingSlidingEdgeContact"]=json!(true);
+        inputs["collisionGeometry"]["vertices"]=json!(a.iter().chain(&z).enumerate().map(|(i,p)|json!({
+            "id":i,"position":p,"source":{"component":if i<3{"loaded"}else{"support"}}})).collect::<Vec<_>>());
+        let law=&mut inputs["constraints"][0];
+        law["expression"]=e("add",vec![dot(&law["friction"]["normalVector"]),c(0.)]);
+        law["friction"]["expressions"]=json!([dot(&law["friction"]["basisVectors"][0]),dot(&law["friction"]["basisVectors"][1])]);
+        law["friction"]["relativeDisplacement"]=json!(signed);
+        law["friction"]["geometryBinding"]["normal"]=json!("oriented-first-cross-second-edge-in-prescribed-axial-frame");
+        (program,inputs)
+    }
+
+    #[test]
+    fn prescribed_axial_edges_rotate_in_world_slide_in_reference_and_carry_normal_reaction()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,inputs)=axial_crossed_edge_fixture(0.125,0.);
+        let run=|p:&Value,v:&Value,normal:f64,endpoint:f64,b:&mut Budget|super::super::super::continuous::verify(
+            p,v,&[normal,0.],&[0.,endpoint],&[normal,endpoint],&[0.,endpoint],b,&cancel);
+        let result=run(&program,&inputs,0.,0.25,&mut b)?;
+        assert_eq!(result["state"],"proved");
+        for cell in result["geometry"]["pairs"][0]["intervals"].as_array().unwrap(){
+            let support=&cell["normalOnlySlidingEdgeContact"];
+            assert_eq!(support["normalClosureProof"],"shared-proper-axial-frame-on-retained-clock");
+            assert_eq!(support["edgeIntervalReferenceFrame"],"proved-prescribed-orthogonal-rotation-axis");
+        }
+        let manifold=&result["continuousManifoldForceBalance"];
+        assert_eq!(manifold["solverMultipliersUsed"],false);
+        for cell in manifold["intervals"].as_array().unwrap(){
+            let seat=&cell["actualFiniteLoadSupport"][0];
+            let load=&seat["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+        }
+        assert_ne!(run(&program,&inputs,0.,1.25,&mut b)?["state"],"proved");
+        assert_ne!(run(&program,&inputs,0.0625,0.25,&mut b)?["state"],"proved");
+        for (scale,height) in [(0.25,0.),(0.125,0.0625)]{
+            let (p,v)=axial_crossed_edge_fixture(scale,height);
+            assert!(run(&p,&v,0.,0.25,&mut b).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn actual_sliding_open_finite_patch_carries_normal_load_without_fixed_anchor_coincidence(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
