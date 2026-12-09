@@ -152,6 +152,14 @@ class NativeConstructionProvider:
         if objective["namespace"] != item.authority or objective["namespace"] != item.objective["namespace"]:
             raise OwnedFault("authority_mismatch", "Portable objective names a different independent target")
         fields = {"namespace", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original", "collectionSource"}
+        if self.derivative=="K01" and self.reconstruction_operation is not None:
+            # The signed Character fitter resolves its enrolled target from
+            # /objective/identity. It is distinct from the constructed local
+            # object-ID map /objective/identities and the work item's ID.
+            fields.add("identity")
+            selected=objective.get("identity")
+            if not isinstance(selected,str) or not selected or len(selected.encode("utf-8"))>4096:
+                raise OwnedFault("invalid_provider","Native Character reconstruction requires its exact enrolled target identity")
         if set(objective) - fields:
             raise OwnedFault("permission_denied", "A file-owned constructor receives only its declared native objective, never host authority paths", fields=sorted(set(objective)-fields))
         retained=[handle for handle in context.handles if handle.role=="retained-knowledge"]
