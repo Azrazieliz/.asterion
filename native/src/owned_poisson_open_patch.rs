@@ -416,7 +416,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             "canonicalFact":false,"unobservedRegionAuthority":"not constructed by this open depth operation"}});
     Ok(json!({"component":component,"exportEvidence":{"component":original["id"],"maximumHeldoutRayErrorSigma":max_sigma,
             "minimumFacingCosine":p.min_normal,"heldout":samples,"free":free,
-            "registeredSourceAppearance":appearance.as_ref().map(|source|json!({"registration":source,"fitPixels":fit_pixels})),
+            "registeredSourceAppearance":appearance.as_ref().map(|source|json!({
+                "registration":source,"fitDepthSource":primary,"fitPixels":fit_pixels})),
             "pinnedCaptures":evidence.reports.iter().map(|report|json!({"source":report["source"],"partition":report["partition"],
                 "resourcePin":report["resourcePin"],"measurementState":report["state"]})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"threeCornerObservedCells":triangular_cells,
@@ -438,7 +439,19 @@ pub(crate) fn observe_reopened_texture(witness:&Value,component:&Value,decoded_u
         ||registration["materialIndex"]!=component["material"]||component["uvMode"]!="preserved"||!tolerance.is_finite()||tolerance<0.{
         return Err("E_EXPORT: exact enrolled original color atlas scope did not survive preparation".into());
     }
-    digest(&registration["depthSourceSha256"])?;
+    let depth_hash=digest(&registration["depthSourceSha256"])?;
+    let primary=count(&source["fitDepthSource"])?;
+    let mut original_authority=false;
+    for capture in array(&witness["pinnedCaptures"])?{
+        b.charge(32,c)?;
+        if count(&capture["source"])?!=primary{continue;}
+        if original_authority||capture["partition"]!="fit"||capture["measurementState"]!="source-asserted-measured"
+            ||capture["resourcePin"]["sha256"].as_str()!=Some(depth_hash){
+            return Err("E_EXPORT: original texture camera no longer matches its retained measured depth authority".into());
+        }
+        original_authority=true;
+    }
+    if !original_authority{return Err("E_EXPORT: exact registered original depth capture is missing".into());}
     let registered_hash=digest(&registration["textureRgbaSha256"])?;
     let material=count(&registration["materialIndex"])?;
     if decoded_material_hashes.get(material).and_then(Value::as_str)!=Some(registered_hash){
@@ -449,6 +462,18 @@ pub(crate) fn observe_reopened_texture(witness:&Value,component:&Value,decoded_u
     let width=count(&extent[0])?;let height=count(&extent[1])?;
     let pixels=width.checked_mul(height).filter(|v|*v>0).ok_or("E_LIMIT: actual original registered texture extent")?;
     let source_pixels=array(&source["fitPixels"])?;
+    b.with_live_scope(|b|->Result<()>{
+        let mut seen=BTreeSet::new();
+        for original in source_pixels{
+            b.charge(16,c)?;
+            let index=count(original)?;
+            if index>=pixels||!seen.insert(index){
+                return Err("E_BINDING: original registered pixel incidence is repeated or out of bounds".into());
+            }
+            b.reserve(96)?;
+        }
+        Ok(())
+    })?;
     let actual=array(decoded_uv)?;let ancestry=array(&component["sourceVertexWeights"])?;
     if actual.len()!=ancestry.len(){return Err("E_EXPORT: registered appearance ancestry does not cover decoded UVs".into());}
     for (uv,origins) in actual.iter().zip(ancestry){
@@ -467,6 +492,12 @@ pub(crate) fn observe_reopened_texture(witness:&Value,component:&Value,decoded_u
             if !(0. ..=1.).contains(&weight){return Err("E_BINDING: actual nonnegative native appearance source weights".into());}
             let weight=Range::exact(weight);sum=sum.add(weight);
             for (k,(at,extent)) in [(pixel%width,width),(pixel/width,height)].into_iter().enumerate(){
+                if weights.len()==1&&weight.low==1.&&weight.high==1.{
+                    let decoded=Range::exact(actual[k]).mul(Range::exact(extent as f64));
+                    if !decoded.defined||decoded.low<at as f64||decoded.high>=(at+1)as f64{
+                        return Err("E_EXPORT: decoded unchanged vertex left its original measured texel".into());
+                    }
+                }
                 let normalized=Range::exact(at as f64).add(Range::exact(0.5)).div(Range::exact(extent as f64));
                 expected[k]=expected[k].add(weight.mul(normalized));
             }
@@ -594,12 +625,16 @@ mod tests{
         let witness=json!({"registeredSourceAppearance":{"registration":{
             "schema":"asterion.native-depth-aligned-rgba/1","coordinateConvention":"top-left-source-texel-centres",
             "materialIndex":0,"depthSourceSha256":"a".repeat(64),"textureRgbaSha256":"b".repeat(64),
-            "extent":[4,4]},"fitPixels":[0,2]}});
+            "extent":[4,4]},"fitDepthSource":0,"fitPixels":[0,2]},
+            "pinnedCaptures":[{"source":0,"partition":"fit","measurementState":"source-asserted-measured",
+                "resourcePin":{"sha256":"a".repeat(64)}}]});
         let component=json!({"material":0,"uvMode":"preserved","sourceVertexWeights":[[[0,0.5],[1,0.5]]]});
         let actual_bytes=json!(["b".repeat(64)]);
         assert!(observe_reopened_texture(&witness,&component,&json!([[0.375,0.125]]),&actual_bytes,1e-6,&mut b,&c).unwrap().is_some());
         assert!(observe_reopened_texture(&witness,&component,&json!([[0.625,0.125]]),&actual_bytes,1e-6,&mut b,&c).is_err());
         assert!(observe_reopened_texture(&witness,&component,&json!([[0.375,0.125]]),&json!(["e".repeat(64)]),1e-6,&mut b,&c).is_err());
+        let unchanged=json!({"material":0,"uvMode":"preserved","sourceVertexWeights":[[[0,1.]]]});
+        assert!(observe_reopened_texture(&witness,&unchanged,&json!([[0.275,0.125]]),&actual_bytes,0.2,&mut b,&c).is_err());
     }
     #[test]
     fn actual_distinct_fitting_view_adjusts_the_primary_depth_but_not_to_unrelated_geometry(){

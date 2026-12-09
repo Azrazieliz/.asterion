@@ -3954,3 +3954,8 @@ the actual native path witness. An aggregate cannot claim closure
 when an interior flight lacks its independent force or continuous
 proof. Fixtures now exercise altered proved markers and projected
 path clocks without changing the aggregate endpoints.
+
+Reopening also binds the appearance to the exact original measured
+primary depth pin and original pixel identities. An unchanged decoded
+vertex must still sample its original texel even when the generic UV
+export tolerance would have allowed a larger numeric difference.
