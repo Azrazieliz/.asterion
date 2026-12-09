@@ -48,8 +48,8 @@ def prepare_d23_direct_motion_seed(item,evidence,materializer,*,resolver,driver,
         _fail("ordinary owner-authored direct candidate, isolated neutral writer and read-only native reopen are required")
     if (not _sha(observed_root) or not _sha(withheld_root) or observed_root==withheld_root
             or observed_root not in item.evidence_roots or withheld_root in item.evidence_roots
-            or withheld_root in evidence.manifests):
-        _fail("measured construction loop and independently withheld raw capture must remain separate")
+            or any(row.get("sha256")==withheld_root for row in evidence.manifests.values())):
+        _fail("measured construction loop and independently withheld raw capture must remain separate even under source aliases")
     proposal=item.objective.get("native_knowledge")
     if (not isinstance(proposal,dict) or proposal.get("derivative")!="K06" or not isinstance(driver,str) or not driver
             or any(proposal.get(key) for key in ("retainedOperations","owned_models"))
@@ -62,7 +62,8 @@ def prepare_d23_direct_motion_seed(item,evidence,materializer,*,resolver,driver,
             or selected.get("offset")!=[0] or selected.get("harmonics")!=[{"order":1,"sin":[.1],"cos":[0]}]):
         _fail("the owner-authored construction must establish the actual two-second D23 harmonic hinge law")
     captured=evidence.manifests.get(observed_root,{})
-    if captured.get("sha256")!=observed_root or captured.get("mime")!="image/apng":
+    raw_capture=captured.get("sha256")
+    if not _sha(raw_capture) or captured.get("mime")!="image/apng":
         _fail("the authorized measured construction cycle cannot be replaced by a procedure description")
     # No live context, E09 acquirer, foreign representation producer, model
     # resolver or callback can supply missing ordinary Motion intelligence.
@@ -80,7 +81,7 @@ def prepare_d23_direct_motion_seed(item,evidence,materializer,*,resolver,driver,
         payload=native["records"]["objects"][object_id]["payload"]
         resource=payload.get("resource")
         raw=native["records"]["objects"].get(resource,{}).get("payload",{})
-        if raw.get("sha256")==observed_root and raw.get("mime")==captured["mime"]:
+        if raw.get("sha256")==raw_capture and raw.get("mime")==captured["mime"] and observed_root in payload.get("evidence",()):
             measured_media.append((object_id,resource))
     if len(measured_media)!=1:
         _fail("ordinary Motion-loop role must retain the actual measured raw cycle, not an operator label")
@@ -130,9 +131,9 @@ def prepare_d23_direct_motion_seed(item,evidence,materializer,*,resolver,driver,
             reader.unchanged_source()
     source={"namespace":signed["namespace"],"revision":signed["revision"],"signedManifestChunk":signed["manifestChunk"],
             "closureDigest":closure["closureDigest"],"profileObject":profile,"prototype":asset,"loop":loop,"resource":resource,
-            "captureSha256":observed_root,"driver":driver,"operations":program_pins}
+            "captureSha256":raw_capture,"driver":driver,"operations":program_pins}
     file=ExperimentFile(path,signed["namespace"],signed["revision"],"K06",deepcopy(open_options))
     authoring={"schema":"asterion.wp04.d23-direct-authoring/1","candidateSha256":signed["candidateSha256"],
                "candidateDigest":prepared["candidateDigest"],"constructionEvidence":list(item.evidence_roots),
-               "withheldOriginal":withheld_root,"candidatePublished":signed["published"],"source":source}
+               "withheldOriginal":withheld_root,"capturedSourceRoot":observed_root,"candidatePublished":signed["published"],"source":source}
     return PreparedK06Seed(file,source,authoring)

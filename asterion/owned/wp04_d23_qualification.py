@@ -66,7 +66,8 @@ def compile_d23_seed_qualification(*,source,independent,original_provenance,read
             or original_provenance.get("candidatePublished") is not False or original_provenance.get("source")!=source
             or not all(_sha(original_provenance.get(k)) for k in ("candidateSha256","candidateDigest")) or
             original_provenance.get("withheldOriginal")!=original["sha256"]
-            or source["captureSha256"] not in original_provenance.get("constructionEvidence",())
+            or not _sha(original_provenance.get("capturedSourceRoot"))
+            or original_provenance["capturedSourceRoot"] not in original_provenance.get("constructionEvidence",())
             or original["sha256"] in original_provenance["constructionEvidence"]):
         fail("private ordinary direct authoring and genuinely withheld capture evidence are required before E09 interpretation")
     for key in ("capturedCalibration","heldoutCalibration"):

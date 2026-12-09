@@ -45,7 +45,7 @@ def _recipe():
         nativePositionMetres=.00001,nativeVelocityMetresPerSecond=.00001,nativeAngleRadians=.00001,
         nativeRateRadiansPerSecond=.00001,adverseError="E_ASSERT")
     provenance={"schema":"asterion.wp04.d23-direct-authoring/1","candidateSha256":"9"*64,"candidateDigest":"a"*64,
-        "constructionEvidence":[source["captureSha256"]],"withheldOriginal":original["sha256"],
+        "constructionEvidence":["c"*64],"capturedSourceRoot":"c"*64,"withheldOriginal":original["sha256"],
         "source":deepcopy(source),"candidatePublished":False}
     readers={name:{"mediaTypes":["image/apng"],"maximumBytes":1<<22,"maximumFrames":32,"maximumPixels":32*500*500}
              for name in ("seed-measured-loop","held-out-measured-loop")}
