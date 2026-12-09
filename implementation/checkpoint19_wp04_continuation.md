@@ -4439,3 +4439,8 @@ exact double factors when their square reproduces the original signed
 gap and the remaining quotient is coprime. This skips independently
 proved irrational grazes before a later real inward event. Repeated
 odd crossings are not converted into artificial simple impacts.
+
+Exact contact compilation now retains only the live coefficient
+bank along each active original expression path. Sibling operand
+integer worksets retire after use without resetting work charges.
+An authored large-operand fixture guards the native memory admission.

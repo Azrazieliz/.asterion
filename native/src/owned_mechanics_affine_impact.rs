@@ -31,6 +31,12 @@ impl RationalGap{
         for (i,v) in entries{numerators[i]=v;}
         Self::new(numerators,denominator)
     }
+    fn retained_bytes(&self)->Result<u64>{
+        self.numerators.iter().chain(std::iter::once(&self.denominator)).try_fold(1024u64,|total,value|{
+            total.checked_add(value.bits().div_ceil(8).checked_mul(2).ok_or("E_LIMIT: live exact gap coefficient payload")?)
+                .ok_or_else(||"E_LIMIT: retained exact gap coefficient bank".into())
+        })
+    }
     fn normalize(&mut self,b:&mut Budget,c:&AtomicBool)->Result<()> {
         if self.denominator.sign()==Sign::NoSign{return Err("E_SCOPE: automatic contact gap divides by zero".into());}
         if self.denominator.sign()==Sign::Minus{
@@ -56,7 +62,8 @@ impl RationalGap{
         Ok(())
     }
     fn add(&mut self,other:Self,subtract:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
-        let common=coefficient_gcd(self.denominator.clone(),other.denominator.clone(),b,c)?;
+        let common=if self.denominator==other.denominator{self.denominator.clone()}
+            else{coefficient_gcd(self.denominator.clone(),other.denominator.clone(),b,c)?};
         let src_factor=&self.denominator/&common;
         let current_factor=&other.denominator/&common;
         for (lead,v) in self.numerators.iter_mut().zip(other.numerators){
@@ -104,6 +111,8 @@ impl RationalGap{
 fn coefficient_gcd(a:BigInt,z:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
     let (mut a,mut z)=(if a.sign()==Sign::Minus{-a}else{a},if z.sign()==Sign::Minus{-z}else{z});
     while z.sign()!=Sign::NoSign{
+        if z==BigInt::from(1){return Ok(z);}
+        if a==BigInt::from(1){return Ok(a);}
         b.charge(32+(a.bits()+z.bits()).div_ceil(8),c)?;
         let r=&a%&z;a=z;z=r;
     }
@@ -111,6 +120,15 @@ fn coefficient_gcd(a:BigInt,z:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt
 }
 
 fn rational_gap(expr:&Value,state:&Value,quadratic_jet:&[f64],cubic_jet:&[f64],divisors:[u8;2],
+    clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,
+    visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<RationalGap>{
+    let retain=b.with_live_scope(|b|rational_gap_node(expr,state,quadratic_jet,cubic_jet,divisors,
+        clock_origin,limits,degree_limit,depth,visited,b,c))?;
+    b.reserve(retain.retained_bytes()?)?;
+    Ok(retain)
+}
+
+fn rational_gap_node(expr:&Value,state:&Value,quadratic_jet:&[f64],cubic_jet:&[f64],divisors:[u8;2],
     clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,
     visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<RationalGap>{
     *visited=visited.checked_add(1).ok_or("E_LIMIT: automatic impact expression nodes")?;
@@ -150,12 +168,14 @@ fn rational_gap(expr:&Value,state:&Value,quadratic_jet:&[f64],cubic_jet:&[f64],d
     match op{
         "neg" if args.len()==1=>a.numerators=a.numerators.map(|v|-v),
         "sqrt" if args.len()==1=>a.sqrt(b,c)?,
-        "sub" if args.len()==2=>a.add(recurse(&args[1],b)?,true,b,c)?,
-        "div" if args.len()==2=>a.divide(recurse(&args[1],b)?,b,c)?,
+        "sub" if args.len()==2=>b.with_live_scope(|b|a.add(recurse(&args[1],b)?,true,b,c))?,
+        "div" if args.len()==2=>b.with_live_scope(|b|a.divide(recurse(&args[1],b)?,b,c))?,
         "add"|"mul"=>{
             for arg in &args[1..]{
-                let z=recurse(arg,b)?;
-                if op=="add"{a.add(z,false,b,c)?;}else{a.multiply(z,degree_limit,b,c)?;}
+                b.with_live_scope(|b|{
+                    let z=recurse(arg,b)?;
+                    if op=="add"{a.add(z,false,b,c)}else{a.multiply(z,degree_limit,b,c)}
+                })?;
             }
         },
         _=>return Err("E_SCOPE: unsupported operation in an automatic contact cell".into()),
@@ -1004,6 +1024,18 @@ mod source_fixtures{
         let invalid=json!({"op":"div","args":[time,{"op":"sub","args":[time,time]}]});
         work=0;
         assert!(along(&invalid,&state,&[0.],&[],Some(origin),[16,128],4,0,&mut work,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn many_real_gap_operands_do_not_accumulate_retired_exact_coefficient_workspaces(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<17,1<<28);
+        let root=json!({"op":"add","args":vec![json!({"op":"div","args":[1.,3.]});192]});
+        let state=json!({"coordinates":[0.],"velocity":[0.]});
+        let mut visited=0;let prior=b.live_bytes;
+        let p=along(&root,&state,&[0.],&[],None,[24,1024],4,0,&mut visited,&mut b,&c).unwrap();
+        assert_eq!(p[0],BigInt::from(64));
+        assert!(visited>500);
+        assert!(b.live_bytes-prior<2048);
     }
 
     #[test]
