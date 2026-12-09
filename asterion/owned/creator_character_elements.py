@@ -314,7 +314,7 @@ def prepare_element_skin(raw,bare,authorized,occupied,register,body_policy,known
     specs=[]
     for owner,row in raw.items():
         if (owner not in known or not isinstance(row,dict)
-                or set(row)-{"partialSurface"}!={"restElementDigest","equippedConfigurationSha256","jointSupport","captures"}):
+                or set(row)-{"partialSurface","observedRigidRegions","jointSupport"}!={"restElementDigest","equippedConfigurationSha256","captures"}):
             fail("unscoped_creator_elements","An exact independent existing element must be selected for separately measured deformation")
         def sha(value):
             if not isinstance(value,str) or len(value)!=64 or any(c not in "0123456789abcdef" for c in value):
@@ -323,9 +323,10 @@ def prepare_element_skin(raw,bare,authorized,occupied,register,body_policy,known
         rest=sha(row["restElementDigest"]);config=sha(row["equippedConfigurationSha256"])
         if config==bare["registeredConfigurationSha256"]:
             fail("unscoped_creator_elements","Do not relabel observed clothing poses as original bare anatomy")
-        palettes=row["jointSupport"]
-        if (not isinstance(palettes,(dict,list)) or not palettes or
-                isinstance(palettes,dict) and "jointSupportSearch" not in body_policy):
+        palettes=row.get("jointSupport")
+        if (("jointSupport" in row or "observedRigidRegions" not in row) and
+                (not isinstance(palettes,(dict,list)) or not palettes or
+                 isinstance(palettes,dict) and "jointSupportSearch" not in body_policy)):
             fail("unscoped_creator_elements","Bound palette candidates for the separately observed element")
         captures=row["captures"]
         if not isinstance(captures,list) or not 3<=len(captures)<=16:
@@ -361,12 +362,41 @@ def prepare_element_skin(raw,bare,authorized,occupied,register,body_policy,known
                 or type(partial.get("minimumQualifiedFaces")) is not int or not 1<=partial["minimumQualifiedFaces"]<=1048576
                 or type(partial.get("minimumQualifiedFractionPpm")) is not int or not 1<=partial["minimumQualifiedFractionPpm"]<=1000000):
             fail("unscoped_creator_elements","Explicitly bound the eligible observed garment region before allowing partial articulation")
+        rigid=row.get("observedRigidRegions")
+        if "observedRigidRegions" in row:
+            names={"schema","regions","maximumRegionFaces","minimumRestAnchorTwiceAreaSquareMetres",
+                   "maximumObservedFaceRadiusMetres"}
+            if (partial is None or not isinstance(rigid,dict) or set(rigid)!=names
+                    or rigid["schema"]!="asterion.character-observed-rigid-element-regions/1"
+                    or not isinstance(rigid["regions"],dict) or not 1<=len(rigid["regions"])<=128
+                    or type(rigid["maximumRegionFaces"]) is not int or not 1<=rigid["maximumRegionFaces"]<=65536):
+                fail("unscoped_creator_elements","Bound exact original garment panels and the independently supported rigid observation scope")
+            for field,maximum in (("minimumRestAnchorTwiceAreaSquareMetres",4),("maximumObservedFaceRadiusMetres",2)):
+                if type(rigid[field]) not in (int,float) or not 0<rigid[field]<=maximum:
+                    fail("unscoped_creator_elements","An exact physical support extent is required for sparse calibrated garment observations")
+            faces=set()
+            for region,definition in rigid["regions"].items():
+                if (not isinstance(region,str) or not region or len(region)>256
+                        or not isinstance(definition,dict) or set(definition)!={"originalFaces","candidateJoints"}
+                        or not isinstance(definition["originalFaces"],list)
+                        or not 1<=len(definition["originalFaces"])<=rigid["maximumRegionFaces"]
+                        or not isinstance(definition["candidateJoints"],list) or not 1<=len(definition["candidateJoints"])<=64
+                        or any(type(j) is not int or not 0<=j<=65535 for j in definition["candidateJoints"])
+                        or len(set(definition["candidateJoints"]))!=len(definition["candidateJoints"])):
+                    fail("unscoped_creator_elements","Pin each independently measured garment region to exact scoped original triangles and candidate rig joints")
+                for face in definition["originalFaces"]:
+                    if type(face) is not int or not 0<=face<1048576 or face in faces:
+                        fail("unscoped_creator_elements","A retained original triangle may be enrolled only once in sparse garment articulation")
+                    faces.add(face)
+                    if len(faces)>rigid["maximumRegionFaces"]:
+                        fail("unscoped_creator_elements","Aggregate regional face grant exceeded")
         specs.append({"element":owner,"sources":views,"policy":{
             "schema":"asterion.character-independently-measured-element-rig/1","elementIdentity":owner,"elementRole":known[owner],
             "characterForm":bare["canonicalForm"],"registeredRestPoseSha256":bare["registeredPose"],
             "equippedConfigurationSha256":config,"restElementDigest":rest,"bodyGeometryDigest":body_policy["bindingGeometryDigest"],
             "bodyRigCatalogDigest":body_policy["rigCatalogDigest"],"jointSupport":palettes,"captures":pins,"fitting":body_policy,
-            **({"partialSurface":partial} if partial is not None else {})}})
+            **({"partialSurface":partial} if partial is not None else {}),
+            **({"observedRigidRegions":rigid} if rigid is not None else {})}})
     return specs
 
 

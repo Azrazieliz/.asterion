@@ -1,6 +1,7 @@
 //! Independent clothing/equipment weights in an already registered Character
 //! pose bank. The captured garment is never replaced with the body surface.
 use super::*;
+#[path="owned_character_element_rigid_region.rs"]mod rigid_region;
 
 pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let output=b.with_live_scope(|b|->Result<Value>{
@@ -94,23 +95,44 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
         let points=xyz.iter().map(|p|{b.charge(24,c)?;tuple::<3>(p)}).collect::<Result<Vec<_>>>()?;
         let support=&policy["jointSupport"];
         let explicit=support.as_array().filter(|rows|rows.len()==xyz.len());
-        if explicit.is_none()&&!support.is_object(){return Err("E_SCOPE: choose joint-catalogue candidates or exactly signed original local garment palettes".into());}
+        let regional=&policy["observedRigidRegions"];
+        if explicit.is_none()&&!support.is_object()&&(regional.is_null()||!support.is_null()){
+            return Err("E_SCOPE: choose signed joint-catalogue candidates, exact local garment palettes, or original observed rigid regions".into());
+        }
         let mut remaining=s.samples;
-        let samples=captures.iter().map(|row|read_samples(&row["measurements"],xyz.len(),&s,&mut remaining,b,c)).collect::<Result<Vec<_>>>()?;
+        if !regional.is_null()&&policy["partialSurface"].is_null(){
+            return Err("E_SCOPE: signed partial scope required for original sparse rigid garment regions".into());
+        }
+        let samples=captures.iter().map(|row|->Result<Samples>{
+            if !regional.is_null()&&row["measurements"].is_null(){
+                b.charge(u64::try_from(xyz.len())?.checked_mul(4).ok_or("E_LIMIT: sparse garment original domain")?,c)?;
+                b.reserve(u64::try_from(xyz.len())?.checked_mul(96).ok_or("E_LIMIT: sparse garment original domain")?)?;
+                return Ok((0..xyz.len()).map(|_|None).collect());
+            }
+            read_samples(&row["measurements"],xyz.len(),&s,&mut remaining,b,c)
+        }).collect::<Result<Vec<_>>>()?;
         let poses=captures.iter().enumerate().map(|(i,row)|Pose{scope:row,bank:&matrices[i],samples:&samples[i],heldout:row["partition"]=="heldout"}).collect::<Vec<_>>();
         let(fit,heldout):(Vec<_>,Vec<_>)=poses.iter().copied().partition(|pose|!pose.heldout);
         let mut weighted=Vec::new();
         for (i,&point) in points.iter().enumerate(){
-            let weight=if let Some(roster)=explicit{fit_vertex(point,i,&roster[i],&poses,&s,max_influences,b,c)?}
+            b.charge(24+u64::try_from(poses.len())?*8,c)?;
+            let weight=if !regional.is_null()&&(support.is_null()||poses.iter().any(|p|p.samples[i].is_none())){None}
+                else if let Some(roster)=explicit{fit_vertex(point,i,&roster[i],&poses,&s,max_influences,b,c)?}
                 else{search.ok_or("E_SCOPE: local garment joint discovery requires an explicit conditioning policy")?.infer(point,i,support,&fit,&heldout,max_influences,&s,b,c)?};
             if let Some(ref weight)=weight{b.reserve(weight.retained_bytes()?)?;}
             weighted.push(weight);
+        }
+        if !regional.is_null(){
+            b.reserve(u64::try_from(weighted.len())?)?;
+            let direct=weighted.iter().map(Option::is_some).collect::<Vec<_>>();
+            let measured=rigid_region::fit(regional,&points,faces,&poses,&mut weighted,&s,&mut remaining,b,c)?;
+            return partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,Some((&direct,&measured)),b,c);
         }
         if weighted.iter().any(Option::is_none){
             if policy["partialSurface"].is_null(){
                 return Err("E_EVIDENCE: observed garment cannot acquire one unqualified or underdetermined local skin vertex".into());
             }
-            return partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,b,c);
+            return partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,None,b,c);
         }
         let weighted=weighted.into_iter().map(|row|row.ok_or("E_INTEGRITY: checked complete garment skin support"))
             .collect::<std::result::Result<Vec<_>,_>>()?;
@@ -158,7 +180,7 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
 }
 
 fn partial_surface(source:&Value,rig:&Value,weights:&[Option<Acquired>],captures:&[Value],selected:&[Value],
-    policy:&Value,rest_digest:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    policy:&Value,rest_digest:&str,regional:Option<(&[bool],&rigid_region::RegionalFit)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let grant=&policy["partialSurface"];
     let minimum=count(&grant["minimumQualifiedFaces"])?;
     let fraction=count(&grant["minimumQualifiedFractionPpm"])?;
@@ -175,7 +197,8 @@ fn partial_surface(source:&Value,rig:&Value,weights:&[Option<Acquired>],captures
         let row=face.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: exact independently retained element triangle")?;
         let indices=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
         if indices.iter().any(|&i|i>=weights.len()){return Err("E_INTEGRITY: measured garment skin source face indices".into());}
-        if indices.iter().all(|&i|weights[i].is_some()){
+        let within=regional.is_none_or(|(direct,fit)|fit.faces.contains(&ordinal)||indices.iter().all(|&i|direct[i]));
+        if within&&indices.iter().all(|&i|weights[i].is_some()){
             qualified.push(ordinal);selected_vertices.extend(indices);
         }else{unresolved.push(ordinal);}
     }
@@ -195,6 +218,10 @@ fn partial_surface(source:&Value,rig:&Value,weights:&[Option<Acquired>],captures
             "unresolvedOriginalFaces":unresolved,"fullOriginalAvailable":true},
         "bodyGeometryIncluded":false,"receiverTrainingRequired":false,"wholeBodyCollisionQualified":false,
         "articulationExtrapolationQualified":false,"heldoutUsedForFitting":false,"canonicalMutation":false});
+    if let Some((_,regional))=regional{
+        b.reserve(crate::native_program::value_bytes(&regional.receipt,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        result["observedSurfaceScope"]["rigidRegionalFit"]=regional.receipt.clone();
+    }
     if qualified.len()<minimum||qualified.len() as u128*1_000_000u128<(source_faces.len() as u128)*(fraction as u128){
         return Ok(result);
     }
