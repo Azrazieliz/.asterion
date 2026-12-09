@@ -389,7 +389,72 @@ impl Event{
 // physical event onto the native clock. The second interval is independently
 // reconstructed from the signed force and boundary law rather than from
 // the stored post-impact velocity.
-fn planar_gap(definition:&Value,root:f64,g:f64,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+// A conservative multicoordinate admission: every physical degree of
+// freedom remains on one exact straight lane. A frictionless elastic impulse
+// reverses the whole velocity iff that lane is the signed M^-1 gap normal.
+struct ReferenceLane{
+    anchor:usize,
+    slope:Vec<f64>,
+    acceleration:Vec<f64>,
+    hit_coordinate:f64,
+    gap_slope:Fraction,
+}
+impl ReferenceLane{
+    fn read(definition:&Value,event:&Value,initial:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let n=initial.len()/2;
+        let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
+        let inverse=vector(&definition["inverseMass"]["diagonal"],b)?;
+        let force=vector(&definition["forces"],b)?;
+        let root=&event["physicalRoot"];
+        let gradient=vector(&root["exactNormalDerivative"],b)?;
+        let physical=root["exactGeometryCoordinates"].as_array().filter(|v|v.len()==n)
+            .ok_or("E_BINDING: exact complete finite event geometry witness")?;
+        b.reserve(bytes(n,2048)?.checked_add(65536).ok_or("E_LIMIT: exact vector physical lane")?)?;
+        let dyadic=BigInt::from(1u8)<<1074usize;
+        let mut acceleration=Vec::with_capacity(n);
+        for i in 0..n{
+            b.charge(896,c)?;
+            let a=inverse[i]*force[i];
+            if inverse[i]<=0.||!a.is_finite()||
+                dyadic_scaled(a)*&dyadic!=dyadic_scaled(inverse[i])*dyadic_scaled(force[i]){
+                return Err("E_SCOPE: exact signed constant diagonal Cartesian inertia and acceleration".into());
+            }
+            acceleration.push(a);
+        }
+        let anchor=(0..n).filter(|&i|gradient[i]!=0.&&acceleration[i]!=0.)
+            .max_by(|&i,&j|acceleration[i].abs().total_cmp(&acceleration[j].abs()))
+            .ok_or("E_SCOPE: a nonzero exact reference lane needs an active normal / force coordinate")?;
+        let hit_coordinate=real(&physical[anchor])?;
+        let normal=dyadic_scaled(inverse[anchor])*dyadic_scaled(gradient[anchor]);
+        let a=dyadic_scaled(acceleration[anchor]);
+        let v=dyadic_scaled(initial[n+anchor]);
+        let dx=dyadic_scaled(hit_coordinate)-dyadic_scaled(initial[anchor]);
+        let mut slope=Vec::with_capacity(n);
+        let mut normal_projection=BigInt::from(0);
+        for i in 0..n{
+            b.charge(2048,c)?;
+            let factor=acceleration[i]/acceleration[anchor];
+            if !factor.is_finite(){
+                return Err("E_SCOPE: finite exact reference-lane coefficient".into());
+            }
+            let f=dyadic_scaled(factor);
+            let dual=dyadic_scaled(inverse[i])*dyadic_scaled(gradient[i]);
+            if &a*&f!=dyadic_scaled(acceleration[i])*&dyadic||
+                &normal*&f!=dual*&dyadic||&v*&f!=dyadic_scaled(initial[n+i])*&dyadic{
+                return Err("E_SCOPE: physical acceleration, incoming free velocity and metric normal are not collinear on an exact Cartesian lane".into());
+            }
+            if !physical[i].is_null()&&
+                (dyadic_scaled(real(&physical[i])?)-dyadic_scaled(initial[i]))*&dyadic!=&dx*&f{
+                return Err("E_EVIDENCE: exact finite event geometry is not the physical reference-lane configuration".into());
+            }
+            slope.push(factor);
+            normal_projection+=dyadic_scaled(gradient[i])*f;
+        }
+        if normal_projection.sign()==Sign::NoSign{return Err("E_EVIDENCE: physical reference lane has no true normal speed".into());}
+        Ok(Self{anchor,slope,acceleration,hit_coordinate,gap_slope:(normal_projection,&dyadic*&dyadic)})
+    }
+}
+fn planar_gap(definition:&Value,initial:&[f64],lane:&ReferenceLane,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
     let geom=&definition["collisionGeometry"];
     let rows=geom["triangles"].as_array().filter(|v|v.len()==2).ok_or("E_SCOPE: one physical finite triangle pair")?;
     let vertices=geom["vertices"].as_array().filter(|v|v.len()==6).ok_or("E_SCOPE: separate finite physical triangle vertices")?;
@@ -397,16 +462,19 @@ fn planar_gap(definition:&Value,root:f64,g:f64,limits:[usize;2],b:&mut Budget,c:
     let relation=&relations[0];
     let sources=&relation["friction"]["geometryBinding"];
     if geom["schema"]!="asterion.mechanical-collision-geometry/1"||geom["frame"]!="world"||geom["positionUnit"]!="m"
-        ||geom.as_object().is_none_or(|v|v.len()!=5)||!g.is_finite()||g==0.{
+        ||geom.as_object().is_none_or(|v|v.len()!=5){
         return Err("E_SCOPE: complete stationary world triangle-pair geometry".into());
     }
     let mut used=[false;6];
     let mut planes:Vec<RationalGap>=Vec::with_capacity(2);
     let mut thickness=BigInt::from(0);
-    let state=json!({"coordinates":[0.],"velocity":[1.]});
+    let n=lane.slope.len();
+    let state=json!({"coordinates":&initial[..n],"velocity":lane.slope});
+    let zero=vec![0.;n];
+    let mut tangential: [Option<RationalGap>;2]=[None,None];
     let polynomial=|expr:&Value,b:&mut Budget| {
         let mut visited=0;
-        rational_gap(expr,&state,&[0.],&[],[1,1],None,limits,1,0,&mut visited,b,c)
+        rational_gap(expr,&state,&zero,&[],[1,1],None,limits,1,0,&mut visited,b,c)
     };
     for side in ["first","second"]{
         let face=rows.iter().find(|row|row["source"]==sources[side]).ok_or("E_BINDING: exact physical contact triangle source")?;
@@ -420,13 +488,16 @@ fn planar_gap(definition:&Value,root:f64,g:f64,limits:[usize;2],b:&mut Budget,c:
             if *slot{return Err("E_SCOPE: no shared vertex or alternative triangle pair in physical replay".into());}
             *slot=true;
             let position=vertices[index]["position"].as_array().filter(|v|v.len()==3).ok_or("E_SCOPE: actual world triangle position")?;
-            for axis in &position[..2]{
-                b.with_live_scope(|b|->Result<()>{
-                    if degree(&polynomial(axis,b)?.numerators)!=0{
-                        return Err("E_SCOPE: physical replay requires horizontal rigid faces with invariant tangential geometry".into());
-                    }
-                    Ok(())
-                })?;
+            for (j,axis) in position[..2].iter().enumerate(){
+                if let Some(expected)=&tangential[j]{
+                    b.with_live_scope(|b|->Result<()>{
+                        let source=polynomial(axis,b)?;
+                        if &source.numerators[1]*&expected.denominator!=&expected.numerators[1]*&source.denominator{
+                            return Err("E_SCOPE: physical replay requires rigid tangential geometry along its reference lane".into());
+                        }
+                        Ok(())
+                    })?;
+                }else{tangential[j]=Some(polynomial(axis,b)?);}
             }
             if i==0{planes.push(polynomial(&position[2],b)?);}
             else{
@@ -445,9 +516,10 @@ fn planar_gap(definition:&Value,root:f64,g:f64,limits:[usize;2],b:&mut Budget,c:
     let dyadic=BigInt::from(1u8)<<1074usize;
     gap.add(RationalGap::sparse([(0,thickness)],dyadic.clone()),true,b,c)?;
     let relation=polynomial(&relation["expression"],b)?;
+    let delta=dyadic_scaled(lane.hit_coordinate)-dyadic_scaled(initial[lane.anchor]);
     if (0..2).any(|k|&gap.numerators[k]*&relation.denominator!=&relation.numerators[k]*&gap.denominator)
-        ||&gap.numerators[0]*&dyadic+&gap.numerators[1]*dyadic_scaled(root)!=BigInt::from(0)
-        ||&gap.numerators[1]*&dyadic!=dyadic_scaled(g)*&gap.denominator{
+        ||&gap.numerators[0]*&dyadic+&gap.numerators[1]*delta!=BigInt::from(0)
+        ||&gap.numerators[1]*&lane.gap_slope.1!=&lane.gap_slope.0*&gap.denominator{
         return Err("E_EVIDENCE: oriented normal gap is not the independent finite physical separation".into());
     }
     Ok(())
@@ -461,13 +533,14 @@ fn vel_controls(q0:Range,v0:Range,q1:Range,v1:Range,dt:Range)->[Range;3]{
     [v0,q1.sub(q0).mul(Range::exact(3.)).div(dt).sub(v0).sub(v1),v1]
 }
 
-fn certify_cell(cell:&Value,actual:[Range;5],physical_start:Range,acceleration:f64,
+fn certify_cell(cell:&Value,actual:[Range;5],physical_start:Range,initial:&[f64],lane:&ReferenceLane,
     policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<[f64;4]>{
     b.charge(1024,c)?;
     let path=&cell["continuousVerification"]["path"];
-    let scalar=|key:&str|->Result<Range>{
-        let row=path[key].as_array().filter(|v|v.len()==1).ok_or("E_BINDING: exact retained scalar Hermite phase")?;
-        Ok(Range::exact(real(&row[0])?))
+    let n=lane.slope.len();
+    let phase=|key:&str,i:usize|->Result<Range>{
+        let row=path[key].as_array().filter(|v|v.len()==n).ok_or("E_BINDING: exact complete retained Hermite phase")?;
+        Ok(Range::exact(real(&row[i])?))
     };
     if cell["converged"]!=true||cell["continuousVerification"]["state"]!="proved"
         ||cell["continuousVerification"]["coverageComplete"]!=true||path["kind"]!="cubic-hermite-coordinate"
@@ -475,31 +548,42 @@ fn certify_cell(cell:&Value,actual:[Range;5],physical_start:Range,acceleration:f
         ||cell["continuousVerification"]["geometry"]["coverageComplete"]!=true{
         return Err("E_EVIDENCE: actual retained replay cell lacks complete continuous finite geometry".into());
     }
-    let [q0,v0,q1,v1,dt]=actual;
-    let [x0,u0,x1,u1]=[scalar("startCoordinates")?,scalar("startVelocity")?,scalar("endCoordinates")?,scalar("endVelocity")?];
-    let dx=Range::exact(real(&path["dt"])?);
-    let at=Range::exact(real(&path["startTime"])?);
+    let [dq0,w0,dq1,w1,dt]=actual;
+    let ex=Range::exact;
+    let dx=ex(real(&path["dt"])?);
+    let at=ex(real(&path["startTime"])?);
     if !dt.defined||dt.low<=0.||dx.low<=0.{return Err("E_EVIDENCE: strictly positive certified physical and replay flight duration".into());}
-    let mut position:f64=0.;
-    let mut velocity:f64=0.;
-    // Hermite control differences enclose the entire common [0,1] cell.
-    // Velocity derivatives use each curve's own clock span. This is a
-    // monotone event-aligned replay, not pointwise equality at unequal jumps.
-    for (x,q) in pos_controls(x0,u0,x1,u1,dx).into_iter().zip(pos_controls(q0,v0,q1,v1,dt)){
-        position=position.max(bound(x.sub(q),policy.position,"globally aligned flight position")?);
-    }
-    let native=vel_controls(x0,u0,x1,u1,dx);
-    for (u,v) in native.into_iter().zip([v0,v0.add(v1).mul(Range::exact(0.5)),v1]){
-        velocity=velocity.max(bound(u.sub(v),policy.velocity,"globally aligned flight velocity")?);
-    }
-    let mut accel:f64=0.;
-    for i in 0..2{
-        let d=native[i+1].sub(native[i]).mul(Range::exact(2.)).div(dx);
-        accel=accel.max(bound(d.sub(Range::exact(acceleration)),policy.acceleration,"globally aligned flight acceleration")?);
+    let mut total_position=ex(0.);let mut total_velocity=ex(0.);let mut total_accel=ex(0.);
+    for i in 0..n{
+        b.charge(512,c)?;
+        let direction=ex(lane.slope[i]);let base=ex(initial[i]);
+        let [q0,v0,q1,v1]=[base.add(direction.mul(dq0)),direction.mul(w0),base.add(direction.mul(dq1)),direction.mul(w1)];
+        let [x0,u0,x1,u1]=[phase("startCoordinates",i)?,phase("startVelocity",i)?,phase("endCoordinates",i)?,phase("endVelocity",i)?];
+        let mut position:f64=0.;
+        let mut velocity:f64=0.;
+        // The entire common [0,1] cell is enclosed by Hermite control
+        // differences. Velocity compares each curve on its own phase clock.
+        for (x,q) in pos_controls(x0,u0,x1,u1,dx).into_iter().zip(pos_controls(q0,v0,q1,v1,dt)){
+            position=position.max(bound(x.sub(q),policy.position,"globally aligned flight position")?);
+        }
+        let native=vel_controls(x0,u0,x1,u1,dx);
+        for (u,v) in native.into_iter().zip([v0,v0.add(v1).mul(ex(0.5)),v1]){
+            velocity=velocity.max(bound(u.sub(v),policy.velocity,"globally aligned flight velocity")?);
+        }
+        let mut accel:f64=0.;
+        for j in 0..2{
+            let d=native[j+1].sub(native[j]).mul(ex(2.)).div(dx);
+            accel=accel.max(bound(d.sub(ex(lane.acceleration[i])),policy.acceleration,"globally aligned flight acceleration")?);
+        }
+        // Directed L1 upper bound also bounds Euclidean phase error, and
+        // prevents one signed limit silently becoming n component limits.
+        add_error(&mut total_position,ex(position),policy.position,"global full-vector flight position")?;
+        add_error(&mut total_velocity,ex(velocity),policy.velocity,"global full-vector flight velocity")?;
+        add_error(&mut total_accel,ex(accel),policy.acceleration,"global full-vector flight acceleration")?;
     }
     let start_error=bound(at.sub(physical_start),policy.clock,"first actual replay clock endpoint")?;
     let end_error=bound(at.add(dx).sub(physical_start.add(dt)),policy.clock,"last actual replay clock endpoint")?;
-    Ok([position,velocity,accel,start_error.max(end_error)])
+    Ok([total_position.high,total_velocity.high,total_accel.high,start_error.max(end_error)])
 }
 
 fn replay_cells(frame:&Value)->Result<&[Value]>{
@@ -513,7 +597,7 @@ fn replay_cells(frame:&Value)->Result<&[Value]>{
 // Discover the one actually executed impact from the retained replay and
 // rebind all windows to a single physical law. A non-impact window is not
 // assumed identical merely because it uses the same dimensional extent.
-fn replay_source<'a>(definitions:&'a[Value],history:&'a[Value],b:&mut Budget,c:&AtomicBool)
+fn replay_source<'a>(definitions:&'a[Value],history:&'a[Value],n:usize,b:&mut Budget,c:&AtomicBool)
     ->Result<(&'a Value,&'a Value,usize,usize)>{
     if definitions.is_empty()||definitions.len()!=history.len(){
         return Err("E_BINDING: one retained physical replay frame for every authored interval".into());
@@ -563,7 +647,8 @@ fn replay_source<'a>(definitions:&'a[Value],history:&'a[Value],b:&mut Budget,c:&
         b.charge(128,c)?;
         if real(&window["damping"])?!=0.||
             window["clock"]["units"]!="s"||window["trajectory"]["interpolation"]!="cubic-hermite"||
-            window["coordinateUnits"]!=json!(["m"])||window["forceUnits"]!=json!(["N"])||
+            [("coordinateUnits","m"),("forceUnits","N")].into_iter().any(|(key,unit)|
+                window[key].as_array().is_none_or(|rows|rows.len()!=n||rows.iter().any(|value|value!=unit)))||
             ["forceExpressions","massMatrix","viscousMetric","potentialExpression","initialContactImpact","contactImpactBoundary"]
                 .into_iter().any(|key|optional(window,key).is_some())||
             optional(window,"discoverContactImpact").is_some_and(|candidate|candidate!=law)||
@@ -583,34 +668,25 @@ fn replay_source<'a>(definitions:&'a[Value],history:&'a[Value],b:&mut Budget,c:&
 pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial:&[f64],history:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let policy=Policy::read(&program["continuous"])?.ok_or("E_SCOPE: no signed physical replay error budgets")?;
-        if program["shooting"]["allowBoundedInwardEventCycle"]!=true||initial.len()!=2{
-            return Err("E_SCOPE: bounded cyclic physical replay needs signed scalar propagation authority".into());
+        let n=initial.len()/2;
+        if program["shooting"]["allowBoundedInwardEventCycle"]!=true||n==0||initial.len()%2!=0{
+            return Err("E_SCOPE: bounded cyclic physical replay needs signed Cartesian propagation authority".into());
         }
-        let (definition,event,event_step,event_cell)=replay_source(definitions,history,b,c)?;
-        let one=|row:&Value|->Result<f64>{
-            let v=row.as_array().filter(|v|v.len()==1).ok_or("E_SCOPE: scalar certified physical replay value")?;
-            real(&v[0])
-        };
-        let accel=one(&definition["inverseMass"]["diagonal"])?*one(&definition["forces"])?;
-        let inv=one(&definition["inverseMass"]["diagonal"])?;
-        let forces=one(&definition["forces"])?;
-        let dyadic=BigInt::from(1u8)<<1074usize;
-        b.reserve(65536)?;b.charge(4096,c)?;
+        let (definition,event,event_step,event_cell)=replay_source(definitions,history,n,b,c)?;
+        let lane=ReferenceLane::read(definition,event,initial,b,c)?;
+        let accel=lane.acceleration[lane.anchor];
         let aa=dyadic_scaled(accel);
-        if inv<=0.||!accel.is_finite()||accel==0.||&aa*&dyadic!=dyadic_scaled(inv)*dyadic_scaled(forces){
-            return Err("E_SCOPE: exact nonzero constant scalar acceleration".into());
-        }
+        let q_hit=lane.hit_coordinate;
+        let [q0,v0]=[initial[lane.anchor],initial[n+lane.anchor]];
         let start=cycle::rational(&definitions[0]["clock"]["start"])?;
         let end=cycle::rational(&definitions[definitions.len()-1]["clock"]["end"])?;
         let duration=subtract(&fraction(end),&fraction(start));
         let nominal=cycle::rational(&event["executionClock"])?;
         let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
-        let q_hit=one(&event["physicalRoot"]["exactGeometryCoordinates"])?;
-        let g=one(&event["physicalRoot"]["exactNormalDerivative"])?;
-        planar_gap(definition,q_hit,g,limits,b,c)?;
-        let inward=Range::exact(g).mul(Range::exact(accel));
+        planar_gap(definition,initial,&lane,limits,b,c)?;
+        let g=ratio(&lane.gap_slope)?;
+        let inward=g.mul(Range::exact(accel));
         if !inward.defined||inward.high>=0.{return Err("E_EVIDENCE: physical periodic flight must curve toward its wall".into());}
-        let [q0,v0]=[initial[0],initial[1]];
         // Exact full phase closure for this elastic constant-force orbit
         // implies t_hit = T/2 - v0/a from the final velocity equation.
         let mut hit=(&duration.0*&aa-BigInt::from(2u8)*dyadic_scaled(v0)*&duration.1,
@@ -646,8 +722,9 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
         let exact=Range::exact;
         let incoming=exact(v0).add(exact(accel).mul(t));
         let outgoing=incoming.neg();
-        let departure=outgoing.mul(exact(g));
-        let endpoint=exact(q0).sub(exact(q_hit)).mul(exact(g));
+        let departure=outgoing.mul(g);
+        let wall_delta=exact(q_hit).sub(exact(q0));
+        let endpoint=wall_delta.neg().mul(g);
         if !departure.defined||departure.low<=0.||!endpoint.defined||endpoint.low<=0.||!dt.defined{
             return Err("E_EVIDENCE: no independent strictly separated physical orbit except for one inward event".into());
         }
@@ -659,10 +736,10 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
             policy.clock,"continuous event-aligned replay clock")?;
         let source_origin=ratio(&origin)?;
         let endpoint_state=|time:&Fraction,post:bool|->Result<[Range;2]>{
-            if order(time,&hit).is_eq(){return Ok([exact(q_hit),if post{outgoing}else{incoming}]);}
-            if order(time,&zero).is_eq()||order(time,&duration).is_eq(){return Ok([exact(q0),exact(v0)]);}
-            let (q,v,elapsed)=if post{(exact(q_hit),outgoing,ratio(&subtract(time,&hit))?)}
-                else{(exact(q0),exact(v0),ratio(time)?)};
+            if order(time,&hit).is_eq(){return Ok([wall_delta,if post{outgoing}else{incoming}]);}
+            if order(time,&zero).is_eq()||order(time,&duration).is_eq(){return Ok([exact(0.),exact(v0)]);}
+            let (q,v,elapsed)=if post{(wall_delta,outgoing,ratio(&subtract(time,&hit))?)}
+                else{(exact(0.),exact(v0),ratio(time)?)};
             Ok([q.add(v.mul(elapsed)).add(exact(0.5).mul(exact(accel)).mul(elapsed.square())),
                 v.add(exact(accel).mul(elapsed))])
         };
@@ -702,7 +779,7 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
                 let [right,right_velocity]=endpoint_state(&physical_end,post)?;
                 let numerical=certify_cell(cell,[left,left_velocity,right,right_velocity,
                     ratio(&subtract(&physical_end,&physical_cursor))?],source_origin.add(ratio(&physical_cursor)?),
-                    accel,&policy,b,c)?;
+                    initial,&lane,&policy,b,c)?;
                 for i in 0..4{maxima[i]=maxima[i].max(numerical[i]);}
                 latest=source_end;
                 physical_cursor=physical_end;
@@ -716,6 +793,8 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
         Ok(json!({"schema":"asterion.native-physical-hybrid-replay-proof/1","state":"proved",
             "physicalPhaseReturnsExactly":true,"physicalAdditionalContactExcluded":true,
             "nonAccumulatingPhysicalSeam":true,"verifiedCells":verified_cells,"verifiedAuthoredWindows":definitions.len(),
+            "coordinateExtent":n,"exactReferenceLane":lane.slope,"referenceLaneAnchor":lane.anchor,
+            "fullStateErrorNorm":"directed-L1-bound-also-bounds-Euclidean-error",
             "boundedEventWindow":event_step,"boundedEventCell":event_cell,"exactEventTimeAfterOrigin":wire(&hit),
             "maximumEventAlignedClockErrorSeconds":maxima[3],
             "maximumWholeReplayPositionErrorMetres":maxima[0],
@@ -723,7 +802,7 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
             "maximumWholeReplayAccelerationErrorMetresPerSecondSquared":maxima[2],
             "outgoingNormalSpeedLowerMetresPerSecond":departure.low,
             "seamFiniteClearanceLowerMetres":endpoint.low,
-            "scope":"single elastic scalar constant-force orbit; all unchanged-law authored windows and their event-aligned Hermite flights"}))
+            "scope":"single elastic constant-force Cartesian orbit on exact metric-normal lane; all unchanged-law windows and their event-aligned Hermite flights"}))
     })
 }
 
@@ -913,6 +992,52 @@ mod deferred{
         altered.swap(0,2);
         assert!(verify_cycle(&program,&definitions,&[5.,-3.],&altered,&mut b,&c).is_err());
         assert!(verify_cycle(&program,&definitions,&[5.,-3.],&frames[..2],&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_metric_normal_lane_replays_all_actuated_coordinates_and_shared_rigid_motion()->Result<()>{
+        fn vector_geometry(value:&mut Value){
+            if value["op"]=="coordinate"{
+                let target=if value["index"]==0{1}else{2};
+                *value=json!({"op":"add","args":[value.clone(),{"op":"coordinate","index":target}]});
+                return;
+            }
+            match value{
+                Value::Array(values)=>for row in values{vector_geometry(row);},
+                Value::Object(values)=>for row in values.values_mut(){vector_geometry(row);},
+                _=>(),
+            }
+        }
+        let (_,mut program)=repeating_fixture();
+        let (source,_)=repeating_fixture();
+        let (mut input,_)=coupled_fixture();
+        vector_geometry(&mut input["collisionGeometry"]);
+        vector_geometry(&mut input["constraints"]);
+        input["clock"]=source["clock"].clone();
+        input["time"]=source["time"].clone();
+        input["dt"]=source["dt"].clone();
+        input["discoverContactImpact"]["restitution"]=json!(1.);
+        input["inverseMass"]["diagonal"]=json!([1.,1.,2.]);
+        input["forces"]=json!([0.,-9.,-9.]);
+        input["state"]=json!({"coordinates":[0.,5.,8.],"velocity":[0.,-3.,-6.]});
+        program["shooting"]["allowBoundedInwardEventCycle"]=json!(true);
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<29,1<<34);
+        let frame=super::super::super::execute(&program,&input,&mut b,&c)?;
+        let phase=[0.,5.,8.,0.,-3.,-6.];
+        let proof=verify_cycle(&program,std::slice::from_ref(&input),&phase,std::slice::from_ref(&frame),&mut b,&c)?;
+        assert_eq!(proof["coordinateExtent"],3);
+        assert_eq!(proof["physicalPhaseReturnsExactly"],true);
+        assert_eq!(proof["exactReferenceLane"],json!([0.,0.5,1.]));
+        assert_eq!(proof["referenceLaneAnchor"],2);
+        let mut drift=phase;
+        drift[3]=0.001;
+        let error=verify_cycle(&program,std::slice::from_ref(&input),&drift,std::slice::from_ref(&frame),&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("not collinear"));
+        let mut altered=frame.clone();
+        altered["segmentFrames"][1]["continuousVerification"]["path"]["endVelocity"][1]=json!(-2.999);
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&phase,&[altered],&mut b,&c).is_err());
         Ok(())
     }
 
