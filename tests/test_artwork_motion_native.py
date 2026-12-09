@@ -115,6 +115,41 @@ class NativeArtworkAlgebra(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"actual-signed-zero-kinematic-axis"):
             solve([horizontal,contradicting])
 
+    def test_owner_joint_blend_of_two_actual_same_axis_drives_preserves_a_shared_native_attachment(self):
+        art={"pointCount":3,"frame":"original-planar-canvas","regions":[{"id":"stitched-ink","pointOffset":0,
+            "anchors":[0],"points":[{"position":[0.,0.],"coordinate":0.},
+                {"position":[1.,0.],"coordinate":.5},{"position":[2.,2.],"coordinate":1.}]}],
+            "contacts":[{"id":"stitched-paint-strip","kind":"attachment","offset":[-1.,-2.],
+                "left":{"region":"stitched-ink","points":[{"point":1,"weight":1.}]},
+                "right":{"region":"stitched-ink","points":[{"point":2,"weight":1.}]}}]}
+        def source(slot,name,x,v):
+            return {"id":name,"sourceIndex":slot,"source":{"namespace":name,"revision":"independent-r1","object":name+":motion"},
+                "units":"px","effect":"displacement","frame":"original-planar-canvas",
+                "mapping":{"region":"stitched-ink","targetPoints":[1]},
+                "nativeDriver":{"basis":"harmonic","composition":"exclusive","offset":[x,0.],
+                    "harmonics":[{"order":1,"sin":[v,0.],"cos":[0.,0.]}]},
+                "samples":[{"value":[x,0.],"derivative":[v,0.]}]}
+        hair=source(0,"hair",1.,.5);pull=source(1,"pull",3.,1.5)
+        fs=reachable_functions("artwork.frame-with-targets")
+        fs.update(reachable_functions("artwork.admit-ordinary-motion-overlap"))
+        program=Program(R(result=Call("artwork.frame-with-targets",I("/artwork"),
+            Call("artwork.admit-ordinary-motion-overlap",I("/fields"),C("joint-blend"),C(.75)),C(0),C([]))),fs)
+        def run(fields):
+            return self.invoke(program,{"artwork":art,"fields":fields},["result"])["result"]
+        forward=run([hair,pull]);reverse=run([pull,hair])
+        self.assertEqual(forward["receiverBlendedCoordinates"],[2])
+        for got,want in zip(forward["points"],[[0.,0.],[1.75,0.],[2.75,2.]],strict=True):
+            for x,z in zip(got,want,strict=True):
+                self.assertAlmostEqual(x,z)
+        self.assertAlmostEqual(forward["velocity"][2],.375)
+        self.assertAlmostEqual(forward["velocity"][4],.375)
+        self.assertAlmostEqual(forward["points"][2][0]-forward["points"][1][0],1.)
+        self.assertEqual(forward["points"],reverse["points"])
+        self.assertEqual(forward["velocity"],reverse["velocity"])
+        duplicate={**pull,"sourceIndex":0}
+        with self.assertRaisesRegex(Exception,"overlapping-planar-displacements"):
+            run([hair,duplicate])
+
     def test_directed_contact_and_contradictory_hard_sources_stay_explicit(self):
         objectives = [{"weight": 1., "right": -2., "velocity": 0.}]
         wall = {"id": "wall", "coefficients": [1.], "right": 0., "velocity": 0., "kind": "halfspace", "source": {"contact": "wall"}}

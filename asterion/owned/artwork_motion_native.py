@@ -356,6 +356,7 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
     combined=L([("clips",clipped)],Merge(V("clips"),R(fields=Concat(G(V("clips"),"/fields"),G(V("originalActions"),"/fields")),
         authoredPlayback=G(V("originalActions"),"/authoredPlayback"))))
     overlap_mode=G(inputs,"/motionOverlapMode",C("source"))
+    overlap_balance=G(inputs,"/motionOverlapFirstWeight",C(.5))
     raw_sampled=T(Q("eq",V("originalActions"),C(None)),clipped,
         T(Q("eq",Len(V("sources")),C(0)),V("originalActions"),combined))
     return L([("sources", Call("artwork.sources", G(inputs, "/motionSources", C([])))),
@@ -369,15 +370,19 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
         ("placementScope",Require(Either(Q("gt",Len(V("sources")),C(0)),Q("eq",Len(G(inputs,"/"+PORT,C([]))),C(0))),
             C(True),"a-native-Motion-placement-still-requires-a-live-clip")),
         ("rawSampled",raw_sampled),
+        ("blendScope",Require(T(Q("eq",overlap_mode,C("joint-blend")),Both(
+            Q("eq",Len(V("sources")),C(2)),Q("eq",Len(G(V("rawSampled"),"/calls")),C(2)),
+            Q("eq",Len(V("actions")),C(0)),Q("eq",Len(G(V("rawSampled"),"/placements",C([]))),C(0))),C(True)),
+            C(True),"joint-kinematic-Motion-blend-needs-two-actual-independent-ordinary-clips-on-the-same-clock")),
         ("sampled",Merge(V("rawSampled"),R(motionOverlapMode=overlap_mode,
-            fields=Call("artwork.admit-joint-axis-fields",G(V("rawSampled"),"/fields"),overlap_mode)))),
+            fields=Call("artwork.admit-ordinary-motion-overlap",G(V("rawSampled"),"/fields"),overlap_mode,overlap_balance)))),
         ("edit", G(inputs, "/nativeAnimationCorrection", C(None))),
         ("controls", G(V("edit"), "/kinematicTargets", C([]))),
         ("physical", Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
-        ("overlapScope",Require(T(Q("eq",overlap_mode,C("disjoint-axes")),Q("eq",V("physical"),C(False)),C(True)),
-            C(True),"receiver-disjoint-axis-composition-is-kinematic-not-a-change-to-signed-physical-actuation")),
+        ("overlapScope",Require(T(Q("in",overlap_mode,C(["disjoint-axes","joint-blend"])),Q("eq",V("physical"),C(False)),C(True)),
+            C(True),"receiver-Motion-composition-is-kinematic-not-a-change-to-signed-physical-actuation")),
         ("authoredScope",Require(T(Q("ne",V("originalActions"),C(None)),Q("eq",V("physical"),C(False)),C(True)),
             C(True),"owner-timed-knot-kinematics-are-not-undeclared-physical-actuation")),
     ],R(artwork=V("artwork"),receiver=V("receiver"),sources=V("sources"),sampled=V("sampled"),physical=V("physical"),
@@ -532,15 +537,26 @@ def _coupled_functions(functions, define, call, policy):
     define("signed-inactive-displacement-axes",["driver"],T(Q("eq",G(signed_driver,"/stateLaw",C(None)),C(None)),
         T(Q("eq",G(signed_driver,"/basis",C(None)),C("harmonic")),harmonic,
             T(Q("eq",G(signed_driver,"/basis",C(None)),C("periodic-cubic")),cubic,C([]))),C([])))
-    injected_keys=C(["receiverDisjointAxes","zeroSignedDisplacementComponents"])
+    injected_keys=C(["receiverDisjointAxes","zeroSignedDisplacementComponents","receiverJointBlendWeight"])
     keep_original=Q("eq",Q("in",At(V("entry"),C(0)),injected_keys),C(False))
     cleared=Obj(Filter(Entries(V("item")),keep_original,"entry"))
-    annotated=Merge(V("item"),R(receiverDisjointAxes=C(True),
+    annotated=Merge(cleared,R(receiverDisjointAxes=C(True),
         zeroSignedDisplacementComponents=T(Q("eq",G(V("item"),"/effect"),C("displacement")),
             Call("artwork.signed-inactive-displacement-axes",G(V("item"),"/nativeDriver")),C([]))))
     admitted_fields=Map(V("fields"),T(Q("eq",V("mode"),C("source")),cleared,annotated))
     define("admit-joint-axis-fields",["fields","mode"],Require(Q("in",V("mode"),C(["source","disjoint-axes"])),
         admitted_fields,"actual-selected-planar-Motion-overlap-policy"))
+    blend_first=V("firstWeight")
+    clip_index=G(V("item"),"/sourceIndex",C(None))
+    resolved_weight=T(Q("eq",clip_index,C(0)),blend_first,A("sub",C(1.),blend_first))
+    blended_fields=Map(V("axesAligned"),Require(Q("in",clip_index,C([0,1])),
+        Merge(V("item"),R(receiverJointBlendWeight=resolved_weight)),
+        "joint-motion-blend-weight-must-belong-to-one-of-two-pinned-clips"))
+    define("admit-ordinary-motion-overlap",["fields","mode","firstWeight"],T(Q("eq",V("mode"),C("joint-blend")),
+        L([("axesAligned",Call("artwork.admit-joint-axis-fields",V("fields"),C("disjoint-axes")))],
+            Require(Both(Q("gt",blend_first,C(0.)),Q("lt",blend_first,C(1.))),
+                blended_fields,"joint-Motion-balance-needs-two-positive-independent-source-weights")),
+        Call("artwork.admit-joint-axis-fields",V("fields"),V("mode"))))
     native_driver = G(V("field"), "/nativeDriver")
     targets = T(Q("eq", G(native_driver, "/retarget/valueKind"), C("regional-offset")),
         Map(G(V("field"), "/transfer/targetLocators"), Require(Q("eq", G(V("item"), "/kind"), C("point")), G(V("item"), "/index"), "actual-transferred-artwork-point")),
@@ -567,6 +583,8 @@ def _coupled_functions(functions, define, call, policy):
             combination=G(native_driver, "/composition", C("exclusive")),
             inactiveReceiverAxes=T(Both(G(V("field"),"/receiverDisjointAxes",C(False)),
                 Q("eq",G(V("field"),"/effect"),C("displacement"))),Map(C([0,1]),check_inactive,"axis"),C([False,False])),
+            receiverJointBlendWeight=G(V("field"),"/receiverJointBlendWeight",C(None)),
+            clipSourceIndex=G(V("field"),"/sourceIndex",C(None)),
             objectiveWeight=T(Q("eq", G(V("field"), "/effect"), C("soft-trajectory")), G(native_driver, "/stiffness"), C(policy["goalWeight"])),
             source=Merge(R(pin=G(V("field"), "/source"), driver=G(V("field"), "/id")),
                 T(Q("eq",G(V("field"),"/placementId",C(None)),C(None)),R(),
@@ -618,14 +636,27 @@ def _coupled_functions(functions, define, call, policy):
     addends = Filter(V("members"), Both(Q("eq", G(V("item"), "/effect"), C("displacement")),
         Q("eq",At(G(V("item"),"/inactiveReceiverAxes",C([False,False])),V("axis")),C(False))))
     soft = Filter(V("members"), Q("eq", G(V("item"), "/effect"), C("soft-trajectory")))
-    offsets = lambda key: _sum(Map(V("addends"), At(G(V("item"), "/" + key), V("axis"))))
+    weight_of=lambda row:G(row,"/receiverJointBlendWeight",C(None))
+    # A receiver may fit two exclusive goals jointly; it cannot promote
+    # them into signed additive laws or erase genuinely hard constraints.
+    joint_blend=Both(Q("eq",Len(V("addends")),C(2)),
+        Q("eq",Len({"op":"unique","value":Map(V("addends"),G(V("item"),"/clipSourceIndex",C(None)))}),C(2)),
+        _all(V("addends"),Both(Q("eq",G(V("item"),"/combination"),C("exclusive")),
+            Q("in",G(V("item"),"/clipSourceIndex",C(None)),C([0,1])),
+            T(Q("ne",weight_of(V("item")),C(None)),Q("gt",weight_of(V("item")),C(0.)),C(False)))))
+    def offsets(key):
+        slot=At(G(V("item"),"/"+key),V("axis"))
+        ordinary=_sum(Map(V("addends"),slot))
+        weighted=_sum(Map(V("addends"),A("mul",weight_of(V("item")),slot)))
+        total=_sum(Map(V("addends"),weight_of(V("item"))))
+        return T(V("jointBlend"),A("div",weighted,total),ordinary)
     objectives = L([("members", coordinate_goals), ("axis", Z("rem", V("coordinate"), C(2))),
-        ("addends", addends), ("soft", soft),
-        ("commute", Require(Either(Q("le", Len(V("addends")), C(1)),
-            _all(V("addends"), Q("eq", G(V("item"), "/combination"), C("additive")))), C(True), "overlapping-planar-displacements-need-actual-source-commutativity")),
+        ("addends", addends), ("soft", soft),("jointBlend",joint_blend),
+        ("commute", Require(Either(Q("le", Len(V("addends")), C(1)),V("jointBlend"),
+            _all(V("addends"), Q("eq", G(V("item"), "/combination"), C("additive")))), C(True), "overlapping-planar-displacements-need-actual-source-commutativity-or-two-approved-joint-goals")),
         ("baseWeight", T(Q("gt", Len(V("addends")), C(0)), C(policy["goalWeight"]), T(Q("gt", Len(V("soft")), C(0)), C(0.0), C(1.0)))),
         ("weight", A("add", V("baseWeight"), _sum(Map(V("soft"), G(V("item"), "/objectiveWeight")))))],
-        Require(Q("gt", V("weight"), C(0.0)), R(weight=V("weight"),
+        Require(Q("gt", V("weight"), C(0.0)), R(weight=V("weight"),twoSourceJointBlend=V("jointBlend"),
             right=A("add", A("mul", V("baseWeight"), A("add", At(V("rest"), V("coordinate")), offsets("value"))),
                 _sum(Map(V("soft"), A("mul", G(V("item"), "/objectiveWeight"), At(G(V("item"), "/value"), V("axis")))))),
             velocity=A("add", A("mul", V("baseWeight"), offsets("velocity")),
@@ -642,6 +673,7 @@ def _coupled_functions(functions, define, call, policy):
         Merge(V("solution"), R(goals=V("goals"), constraints=V("constraints"),
             points=Map(Range(C(0), G(V("artwork"), "/pointCount")), Map(C([0, 1]),
                 At(G(V("solution"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
+            receiverBlendedCoordinates=Filter(indices,G(At(V("objectives"),V("item")),"/twoSourceJointBlend")),
             interpretation=C("actual-joint-native-2d-solve")))))
     valid_vector = lambda name: Both(Q("eq", Len(G(V("target"), "/"+name)), C(2)),
         _all(G(V("target"), "/"+name), G({"op":"match","value":V("item"),"pattern":{"$var":"scalar","$type":"number"}},"/matched")))
