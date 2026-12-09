@@ -67,3 +67,17 @@ class AuthoredFreeArtworkMotion(unittest.TestCase):
         owner["mode"]="translate"
         with self.assertRaisesRegex(Exception,"timing-target-and-articulation-envelope"):
             self.invoke(program,request,["sampled","solved"])
+
+        owner.update(mode="hinge",reachOffsetPx=[0.,0.],endOffsetPx=[0.,0.],reachAngleDegrees=90.,endAngleDegrees=45.)
+        rotated=self.invoke(program,request,["sampled","solved"])
+        shape=rotated["solved"]
+        assert shape["converged"] and shape["authoredOpenPath"]
+        witness=shape["authoredHingeObservation"]
+        assert witness["passed"] and witness["hinges"][0]["maximumNormalizedSampleResidual"]<1e-8
+        mid=shape["frames"][1]
+        assert mid["points"][0]==first[0]
+        r=2.**.5
+        assert abs(mid["points"][1][0]-r)<1e-8 and abs(mid["points"][1][1]-r)<1e-8
+        rate=135.*0.017453292519943295
+        assert abs(mid["velocity"][2]+rate*r)<1e-8 and abs(mid["velocity"][3]-rate*r)<1e-8
+        assert mid["points"][3:]==other
