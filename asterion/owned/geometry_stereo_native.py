@@ -19,7 +19,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
     mandatory=set(integer)|set(scalar)
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer"}
+            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer","depthTransfer"}
             or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
@@ -69,6 +69,16 @@ def stereo_enrollment(value, max_source_bytes, surface):
                 or not 0<opt["maximumSeedReprojectionPixels"]<=p["maximumReciprocalPixels"]
                 or not 0<opt["minimumTriangulationSine"]<1):
             raise OwnedFault("invalid_stereo_enrollment","Transfer needs two metric references, a separately checked camera fit, and finite reciprocal geometry bounds")
+    if "depthTransfer" in p:
+        opt=p["depthTransfer"]
+        if ("surveyedCamera" not in p or not isinstance(opt,dict)
+                or set(opt)!={"maximumRegisteredDepthPixels","maximumAnchorDepthSigmaMetres"}
+                or type(opt["maximumRegisteredDepthPixels"]) is not int
+                or not 1<=opt["maximumRegisteredDepthPixels"]<=p["maximumRasterPixelsPerView"]
+                or type(opt["maximumAnchorDepthSigmaMetres"]) not in (int,float)
+                or not math.isfinite(opt["maximumAnchorDepthSigmaMetres"])
+                or opt["maximumAnchorDepthSigmaMetres"]<=0):
+            raise OwnedFault("invalid_stereo_enrollment","Original depth transfer needs nonzero measured uncertainty and full registered raster bounds")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
@@ -120,6 +130,18 @@ def stereo_program(namespace, plan, operations):
             Q("in",V("item"),G(scope,"/captureLineage")))),C(0))),
         G(V("depth"),"/value"),"held-out depth must be from an independent original work and acquisition lineage"),
         pin=G(V("pin"),"/resourcePin")))
+    seed_depth=G(scope,"/registrationDepth",C(None))
+    seed_sha=G(scope,"/registrationDepthSha256",C(None))
+    registration=L([
+        ("bound",Require(Both(Q("ne",seed_depth,C(None)),Q("eq",Len(seed_sha),C(64)),
+            Q("ne",seed_sha,G(scope,"/independentDepthSha256",C(None)))),
+            seed_sha,"registered fitting depth must not be used as held-out verification depth")),
+        ("pin",resource("registrationDepth",V("bound"),["application/json"])),
+        ("depth",invoke("depth_decode",bytes=G(V("pin"),"/bytes"))),
+        ("evidence",Require(Both(Q("eq",G(V("depth"),"/sourceSha256"),seed_sha),
+            Q("eq",G(V("depth"),"/value/registeredColorSha256"),At(G(scope,"/schemaData/sourceSha256"),C(0)))),
+            G(V("depth"),"/value"),"registered metric camera anchor colors belong to the exact original fitting image")),
+    ],R(data=R(value=V("evidence"),originalSha256=seed_sha),pin=G(V("pin"),"/resourcePin")))
     captured=Q("ne",G(fitted,"/displayAppearance",C(None)),C(None))
     asset=Merge(R(frame=G(fitted,"/frame"),lengthUnit=C("m"),components=G(fitted,"/components"),
         joints=C([]),materials=T(captured,C([{"id":"stereo-original-srgb-display","base_color":[1.,1.,1.,1.],
@@ -158,8 +180,10 @@ def stereo_program(namespace, plan, operations):
             Q("ge",Len(support),C(cap["minimumCoherentSources"]-1))),support,"actual bounded signed calibrated support-view census")),
         ("support_reads",Map(V("support"),support_read,"view")),
         ("holdout",T(Q("eq",heldout,C(None)),R(depth=C(None),pin=C(None)),observed_holdout)),
+        ("registration",T(Q("eq",G(scope,"/schemaData/rightDepthTransfer",C(None)),C(None)),
+            R(data=C(None),pin=C(None)),registration)),
         ("fit",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
-            calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"),
+            calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"),registrationDepth=G(V("registration"),"/data"),
             supportViews=Map(V("support_reads"),R(bytes=G(V("item"),"/bytes"),sha256=G(V("item"),"/sha256"),
                 projection=G(V("item"),"/projection"),surveyedCamera=G(V("item"),"/surveyedCamera"),transferCamera=G(V("item"),"/transferCamera"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
         ("requirements",R(components=Map(G(fitted,"/components"),R(component=G(V("item"),"/id"),
@@ -172,7 +196,7 @@ def stereo_program(namespace, plan, operations):
         ("encoded",invoke("export",media=V("asset"))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),
         ("pins",R(calibration=archived(settings),left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
-            heldout=G(V("holdout"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")),captureLineage=G(scope,"/captureLineage"))),
+            heldout=G(V("holdout"),"/pin"),registrationDepth=G(V("registration"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")),captureLineage=G(scope,"/captureLineage"))),
         ("binding",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),
             Q("eq",G(fitted,"/sourceSha256"),source_hashes),Q("eq",G(fitted,"/supportSourceSha256"),Map(V("support_reads"),G(V("item"),"/sha256")))),C(True),"actual original pair and independently reopened conventional stereo")),
         ("proof",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":requirement,

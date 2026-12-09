@@ -1744,9 +1744,9 @@ class ExecutableNativeConstructor:
                     fit=prefix+"calibrated-original-stereo"
                     codecs.append({"operation":fit,"program":{"schema":"asterion.codec/1","format":"stereo-surface","stereo":enrollment["policy"]},
                         "kernel":"media.decode","max_input_bytes":maximum_input,
-                        "contract":contract(fit,["bytes","rightBytes","calibration","heldout","supportViews"],
+                        "contract":contract(fit,["bytes","rightBytes","calibration","heldout","supportViews","registrationDepth"],
                             ["components","frame","lengthUnit","sourceSha256","supportSourceSha256","independentDepthObservation","rasterSampleSites","supportedMeshVertices","missesLeftOpen","displayAppearance","cameraCalibration"],
-                            nullable=["heldout","displayAppearance"])})
+                            nullable=["heldout","displayAppearance","registrationDepth"])})
                     replay=prefix+"observe-reopened-calibrated-stereo"
                     codecs.append({"operation":replay,"program":{"schema":"asterion.codec/1","format":"stereo-depth-reopen",
                         "stereo":enrollment["policy"]},"kernel":"media.decode","max_input_bytes":maximum_input,

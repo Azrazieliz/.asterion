@@ -465,6 +465,114 @@ fn transferred_camera(entry:&Value,target:&RgbaImage,sha:&str,frame:&Value,hashe
     Ok((camera,receipt))
 }
 
+// If just one original camera is calibrated, its independently registered
+// first-hit depth supplies metric anchors. The second original does not need
+// a surveyed camera or fabricated 3D points.
+fn depth_registered_camera(a:View<'_>,target:&RgbaImage,sha:&[String;2],frame:&Value,
+    depth_transfer:&Value,packet:&Value,p:Numerics,settings:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Camera,Value)>{
+    let policy=&settings["depthTransfer"];
+    let fitter=&settings["surveyedCamera"];
+    let depth=&packet["value"];
+    if policy.is_null()||fitter.is_null()||depth_transfer["schema"]!="asterion.rgbd-original-camera-transfer/1"||
+        depth_transfer["sourceSha256"]!=sha[1]||depth_transfer["seedColorSha256"]!=sha[0]||
+        depth_transfer["seedDepthSha256"]!=packet["originalSha256"]||depth_transfer["frame"]!=*frame||
+        depth_transfer["extent"]!=json!([target.width(),target.height()])||
+        depth["schema"]!="asterion.depth-observations/1"||depth["measurementState"]!="source-asserted-measured"||
+        depth["frame"]!=*frame||depth["lengthUnit"]!="m"||depth["depthConvention"]!="projective-denominator"||
+        depth["imageOrigin"]!="top-left-pixel-centers"||depth["registeredColorSha256"]!=sha[0]||
+        depth["independentPartition"]["role"]=="heldout"{
+        return Err("E_EVIDENCE: transfer requires original aligned color/depth for its fitting gauge, not verification depth".into());
+    }
+    let aligned=Camera::new(&depth["projection"])?;
+    if aligned.left!=a.camera.left||aligned.right!=a.camera.right{
+        return Err("E_EVIDENCE: measured depth and seed color do not use the same exact registered pixel projection".into());
+    }
+    let w=cap(depth,"width")?;let h=cap(depth,"height")?;
+    let maximum_pixels=cap(policy,"maximumRegisteredDepthPixels")?;
+    let pixels=w.checked_mul(h).filter(|n|*n<=maximum_pixels)
+        .ok_or("E_LIMIT: actual registered seed depth extent")?;
+    if [w,h]!=[a.image.width() as usize,a.image.height() as usize]{
+        return Err("E_EVIDENCE: depth extent is not the selected original seed image".into());
+    }
+    let z=depth["depth"].as_array().filter(|v|v.len()==pixels).ok_or("E_EVIDENCE: entire registered original depth census")?;
+    let quality=depth["sigma"].as_array().filter(|v|v.len()==pixels).ok_or("E_EVIDENCE: original registered depth uncertainty census")?;
+    let valid=depth["valid"].as_array().filter(|v|v.len()==pixels).ok_or("E_EVIDENCE: original registered depth validity census")?;
+    let maximum=real(&policy["maximumAnchorDepthSigmaMetres"])?;
+    if maximum<=0.{return Err("E_RANGE: bounded seed depth uncertainty".into());}
+    let held=evidence_rows(&depth_transfer["heldout"])?;
+    let fit=evidence_rows(&depth_transfer["fitting"])?;
+    let limit=cap(fitter,"maximumAnchors")?;
+    let count=held.len().checked_add(fit.len()).filter(|n|*n<=limit).ok_or("E_LIMIT: bounded original depth transfer points")?;
+    let (camera,receipt)=b.with_live_scope(|b|->Result<(Camera,Value)>{
+        b.reserve(u64::try_from(count)?.checked_mul(4096).ok_or("E_LIMIT: held-out original depth anchor metadata")?)?;
+        let mut ids=std::collections::BTreeSet::new();
+        let mut positions=std::collections::BTreeSet::new();
+        let mut points=[Vec::new(),Vec::new()];
+        let mut held_patches=Vec::new();
+        let mut largest_sigma:f64=0.;
+        let mut patch_policy=p;patch_policy.radius=1;
+        for (partition,rows) in [fit,held].into_iter().enumerate(){for row in rows{
+            b.charge(896,c)?;
+            let id=row["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: stable depth anchor identity")?;
+            let xy=finite_row::<2>(&row["seedPixel"])?;
+            let target_xy=finite_row::<2>(&row["targetPixel"])?;
+            let (x,y)=(xy[0] as usize,xy[1] as usize);
+            if [x as f64,y as f64]!=xy||x==0||y==0||x>=w.saturating_sub(1)||y>=h.saturating_sub(1)||
+                !ids.insert(id)||!positions.insert((x,y))||sample(target,target_xy,p.alpha).is_none(){
+                return Err("E_EVIDENCE: depth transfer needs distinct measured seed pixels and visible original targets".into());
+            }
+            let mut metric=[[0.;3];3];
+            let mut uncertainty=[[0.;3];3];
+            for dy in 0..3{for dx in 0..3{
+                let i=(y+dy-1)*w+x+dx-1;
+                if valid[i]!=true{return Err("E_EVIDENCE: registered original anchor patch has unobserved depth".into());}
+                let d=real(&z[i])?;let q=real(&quality[i])?;
+                if q<=0.||q>maximum||d<=q{return Err("E_EVIDENCE: registered original anchor uncertainty exceeds policy".into());}
+                metric[dy][dx]=d;
+                uncertainty[dy][dx]=q;
+                largest_sigma=largest_sigma.max(q);
+            }}
+            let center=metric[1][1];
+            let inv=center.recip();
+            let slopes=[center*(metric[1][2].recip()-metric[1][0].recip())*0.5,
+                center*(metric[2][1].recip()-metric[0][1].recip())*0.5];
+            for dy in 0..3{for dx in 0..3{
+                let predicted=(inv*(1.+slopes[0]*(dx as f64-1.)+slopes[1]*(dy as f64-1.))).recip();
+                let actual=metric[dy][dx];
+                if !predicted.is_finite()||predicted<=0.||(predicted-actual).abs()>3.*(uncertainty[dy][dx]+uncertainty[1][1]){
+                    return Err("E_EVIDENCE: registered anchor straddles a measured depth discontinuity".into());
+                }
+            }}
+            points[partition].push(json!({"surveyAnchor":id,"point":a.camera.unproject(xy[0],xy[1],center),
+                "image":target_xy,"sigma":row["targetSigmaPixels"]}));
+            if partition==1{held_patches.push((xy,Match{depth:center,slopes,correlation:0.}));}
+        }}
+        let observed=json!({"schema":"asterion.surveyed-stereo-camera-anchors/1","sourceSha256":sha[1],"frame":frame,
+            "lengthUnit":"m","imageOrigin":"top-left-pixel-centers","extent":[target.width(),target.height()],
+            "fitting":points[0],"heldout":points[1]});
+        let (camera,mut receipt)=observed_camera(&Value::Null,&observed,&sha[1],frame,
+            [target.width(),target.height()],settings,b,c)?;
+        let view=View{image:target,camera};
+        let mut agreement:f64=1.;
+        for (xy,model) in held_patches{
+            agreement=agreement.min(score(a,view,xy,model,patch_policy,b,c)?.filter(|v|*v>=p.correlation)
+                .ok_or("E_UNACCEPTED: depth-seeded camera cannot reopen actual original held-out target texture")?);
+        }
+        receipt["authority"]=json!("registered-original-color-and-depth-with-withheld-target-pixels");
+        receipt["seedColorSha256"]=json!(sha[0]);
+        receipt["seedDepthSha256"]=packet["originalSha256"].clone();
+        receipt["maximumObservedSeedDepthSigmaMetres"]=json!(largest_sigma);
+        receipt["minimumHeldOutOriginalPatchAgreement"]=json!(agreement);
+        Ok((camera,receipt))
+    })?;
+    b.reserve(8192)?;
+    Ok((camera,receipt))
+}
+
+fn evidence_rows(value:&Value)->Result<&Vec<Value>>{
+    value.as_array().ok_or_else(||"E_EVIDENCE: explicit original camera correspondence partition".into())
+}
+
 pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|{
         let p=Numerics::new(settings)?;
@@ -489,8 +597,17 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         let storage=u64::try_from(left.capacity()+right.capacity())?;drop((left,right));b.release(storage);
         let (ca,left_camera)=observed_camera(&scope["leftProjection"],&scope["leftSurveyedCamera"],&hashes[0],&scope["frame"],
             [original_left.width(),original_left.height()],settings,b,c)?;
-        let (cb,right_camera)=observed_camera(&scope["rightProjection"],&scope["rightSurveyedCamera"],&hashes[1],&scope["frame"],
-            [original_right.width(),original_right.height()],settings,b,c)?;
+        let (cb,right_camera)=if scope["rightDepthTransfer"].is_null(){
+            if !inputs["registrationDepth"].is_null(){
+                return Err("E_EVIDENCE: unused depth must not be relabeled as camera or held-out evidence".into());}
+            observed_camera(&scope["rightProjection"],&scope["rightSurveyedCamera"],&hashes[1],&scope["frame"],
+                [original_right.width(),original_right.height()],settings,b,c)?
+        }else{
+            if !scope["rightProjection"].is_null()||!scope["rightSurveyedCamera"].is_null(){
+                return Err("E_EVIDENCE: select one exact authority for the recovered second camera".into());}
+            depth_registered_camera(View{image:&original_left,camera:ca},&original_right,&hashes,&scope["frame"],
+                &scope["rightDepthTransfer"],&inputs["registrationDepth"],p,settings,b,c)?
+        };
         let required_baseline=real(&settings["minimumBaselineMetres"])?;
         if required_baseline<=0.||length(sub(ca.origin,cb.origin))<required_baseline{return Err("E_EVIDENCE: resolved stereo camera baseline".into());}
         let mut camera_receipts=vec![left_camera,right_camera];
@@ -845,6 +962,47 @@ mod future_calibrated_fixture{
         assert_eq!(receipt["heldOutAnchorsInCameraSolve"],false);
         entry["transferCamera"]["heldout"][0]["targetPixel"][0]=json!(33.);
         assert!(project(&entry,&mut budget).is_err());
+    }
+
+    #[test]
+    fn recovers_second_color_camera_using_only_one_calibrated_original_and_depth(){
+        let (w,h)=(48u32,48u32);
+        let d=|y:u32|2+(y/12)%3;
+        let left=RgbaImage::from_fn(w,h,texture);
+        let target=RgbaImage::from_fn(w,h,|x,y|texture(x+d(y),y));
+        let matrix=json!([[30.,0.,24.,0.],[0.,30.,24.,0.],[0.,0.,1.,0.]]);
+        let a=View{image:&left,camera:Camera::new(&matrix).unwrap()};
+        let sha=[format!("{:x}",Sha256::digest(encoded_png(&left))),format!("{:x}",Sha256::digest(encoded_png(&target)))];
+        let mut fit=Vec::new();let mut held=Vec::new();
+        for (i,y) in [5,8,17,20,29,32,41,44].into_iter().enumerate(){
+            for (j,x) in [13,20,28,35,41].into_iter().enumerate(){
+                let row=json!({"id":format!("registered:{i}:{j}"),"seedPixel":[x,y],"targetPixel":[x-d(y),y],
+                    "targetSigmaPixels":[0.25,0.25]});
+                if (i+j)%4==0{held.push(row);}else{fit.push(row);}
+            }
+        }
+        let exact=(0..h).flat_map(|y|std::iter::repeat_n(6./f64::from(d(y)),w as usize)).collect::<Vec<_>>();
+        let mut packet=json!({"value":{"schema":"asterion.depth-observations/1","measurementState":"source-asserted-measured",
+            "frame":"metric-source","lengthUnit":"m","depthConvention":"projective-denominator","imageOrigin":"top-left-pixel-centers",
+            "registeredColorSha256":sha[0],"projection":matrix,"width":w,"height":h,"depth":exact,
+            "sigma":vec![0.004;(w*h)as usize],"valid":vec![true;(w*h)as usize]}});
+        packet["originalSha256"]=json!(format!("{:x}",Sha256::digest(serde_json::to_vec(&packet["value"]).unwrap())));
+        let anchors=json!({"schema":"asterion.rgbd-original-camera-transfer/1","sourceSha256":sha[1],"seedColorSha256":sha[0],
+            "seedDepthSha256":packet["originalSha256"],"frame":"metric-source","extent":[w,h],"fitting":fit,"heldout":held});
+        let mut policy=settings();
+        policy["depthTransfer"]=json!({"maximumRegisteredDepthPixels":w*h,"maximumAnchorDepthSigmaMetres":0.009});
+        policy["surveyedCamera"]=json!({"maximumAnchors":48,"minimumFitAnchors":12,"minimumHeldoutAnchors":4,
+            "iterations":4,"eigenSweeps":128,"minimumDepth":0.0001,"maximumFitRmsSigma":0.25,
+            "maximumHeldoutRmsSigma":0.25,"huberSigma":2.,"eigenTolerance":1.e-13,"rankTolerance":1.e-11});
+        let p=Numerics::new(&policy).unwrap();let mut budget=Budget::new(1<<28,1<<31);
+        let cancel=AtomicBool::new(false);let frame=json!("metric-source");
+        let project=|packet:&Value,budget:&mut Budget|depth_registered_camera(a,&target,&sha,&frame,
+            &anchors,packet,p,&policy,budget,&cancel);
+        let (camera,receipt)=project(&packet,&mut budget).unwrap();
+        assert!(length(sub(camera.origin,[0.2,0.,0.]))<0.003);
+        assert!(receipt["minimumHeldOutOriginalPatchAgreement"].as_f64().unwrap()>=p.correlation);
+        packet["value"]["independentPartition"]=json!({"role":"heldout"});
+        assert!(project(&packet,&mut budget).is_err());
     }
 
     #[test]
