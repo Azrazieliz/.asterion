@@ -15,7 +15,13 @@ def _ref(step, pointer):
     return {"observedStep":step,"pointer":pointer}
 
 
-def equipment_observation_steps(card_pointers, picks, image_picks):
+def _equipment_original_selectors():
+    return {case: {key:_ref("d29-"+case+"-select",path) for key,path in
+        (("card","/content/id"),("plate","/content/illustration/id"),("mesh","/content/mesh/id"))}
+        for case in _CASES}
+
+
+def equipment_observation_steps(card_pointers, picks, image_picks, *, signed_originals=False):
     """Build frozen experiment steps composable with all other D29 obligations.
 
     The selections are read from the actual atlas; raw candidate IDs and
@@ -65,6 +71,14 @@ def equipment_observation_steps(card_pointers, picks, image_picks):
             request(case+"-orbit","viewOrbit",yaw=.5 if case=="first" else -.5,pitch=.125),
             capture(case,"orbited"),
             request(case+"-state","viewState")])
+    if signed_originals:
+        ids=_equipment_original_selectors()
+        iw,ih,ix,iy = image_picks["second"]
+        crossed=request("crossed-plate","imagePick",object=ids["first"]["plate"],pairedAsset=ids["second"]["card"],
+            imageRect=[0,0,iw,ih],imageExtent=[iw,ih],x=ix,y=iy)
+        crossed["expectedError"]="E_SCOPE"
+        steps.extend([crossed,request("after-crossed-plate","viewState"),
+            {"id":"d29-signed-originals","kind":"d29SignedEquipment","file":"character","objects":ids}])
     readers={"d29-"+case+"-"+suffix:{"mediaTypes":["image/png"],"maximumBytes":8<<20,
         "maximumFrames":1,"maximumPixels":_EXTENT[0]*_EXTENT[1]}
         for case in _CASES for suffix in ("paired","orbited")}
@@ -78,9 +92,15 @@ def validate_equipment_request(request, frozen, *, expected_binding=None):
             _fail("sealed D29 equipment evaluation requires the actual source experiment")
         return False
     if (frozen.get("profile")!="K01" or "D29" not in frozen.get("fixtures",()) or
-            not isinstance(binding,dict) or set(binding)!={"cardPointers","picks","imagePicks"}):
+            not isinstance(binding,dict) or set(binding)-{"signedOriginals"}!={"cardPointers","picks","imagePicks"}
+            or ("signedOriginals" in binding and binding["signedOriginals"] is not True)):
         _fail("equipment inspection belongs to the actual D29 Character stratum")
-    steps,readers=equipment_observation_steps(binding["cardPointers"],binding["picks"],binding["imagePicks"])
+    signed=binding.get("signedOriginals",False)
+    from .wp04_d29_equipment_qualification import SCHEMA
+    if signed != (request.get("wp04Qualification")==SCHEMA):
+        _fail("independently signed original observation is not bound to the exact equipment recipe")
+    steps,readers=equipment_observation_steps(binding["cardPointers"],binding["picks"],binding["imagePicks"],
+        signed_originals=signed)
     experiments=request.get("experiments")
     output=request.get("outputObservations")
     if not isinstance(experiments,dict) or not isinstance(output,dict):
@@ -105,8 +125,10 @@ def _pixel(frame, probe, budget):
         _fail("invalid frozen independent color probe")
     budget.charge(work=32)
     offset=4*(probe[1]*_EXTENT[0]+probe[0])
-    if list(frame["rgba"][offset:offset+4])!=probe[2]:
+    rgba=list(frame["rgba"][offset:offset+4])
+    if rgba!=probe[2]:
         _fail("actual selected representation, geometry or palette pixel differs")
+    return rgba
 
 
 def _frame(case, suffix, steps, records, file):
@@ -231,8 +253,8 @@ def observe_equipment_views(native, records, truth, budget):
             _fail("the independent plate's actual legend is absent or not its own")
         paired=_frame(case,"paired",steps,records,file)
         orbited=_frame(case,"orbited",steps,records,file)
-        for field in ("plate","palette","mesh","orbit"):
-            _pixel(orbited if field=="orbit" else paired,ref[field],budget)
+        readback={field:_pixel(orbited if field=="orbit" else paired,ref[field],budget)
+                  for field in ("plate","palette","mesh","orbit")}
         if (ref["plate"][0]>=_EXTENT[0]//2 or ref["palette"][0]>=_EXTENT[0]//2 or ref["mesh"][0]<=_EXTENT[0]//2
                 or ref["palette"][1]<=ref["plate"][1] or ref["orbit"][:2]!=ref["mesh"][:2]
                 or ref["orbit"][2]==ref["mesh"][2]):
@@ -241,8 +263,9 @@ def observe_equipment_views(native, records, truth, budget):
         if (state.get("isolation")!=[{"node":selection["node"],"primitive":selection["primitive"]}] or
                 state.get("yaw")!=(.5 if case=="first" else -.5)):
             _fail("scoped isolate and orbit actions are not reflected in the native rendering state")
-        results.append({"card":content["id"],"plate":vector["id"],"mesh":mesh["id"],"feature":ref["feature"],
-            "paletteRGBA":ref["palette"][2],"meshRGBA":ref["mesh"][2]})
+        results.append({"card":content["id"],"plate":vector["id"],"mesh":mesh["id"],"feature":picked["feature"],
+            "paletteRGBA":readback["palette"],"meshRGBA":readback["mesh"],"plateRGBA":readback["plate"],
+            "orbitRGBA":readback["orbit"]})
     if (results[0]["feature"]==results[1]["feature"] or results[0]["paletteRGBA"]==results[1]["paletteRGBA"]
             or results[0]["meshRGBA"]==results[1]["meshRGBA"]):
         _fail("the frozen two-card witnesses do not discriminate switched content and context")

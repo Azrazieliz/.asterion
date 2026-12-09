@@ -198,6 +198,10 @@ class FullProductValidation:
                                     fail("invalid_observation", "An actual artifact cannot impersonate the D29 equipment observer")
                                 measured=observe_equipment_views(result.native_state, decoded.records,
                                     task["truth"].get("wp04EquipmentViews"), budget)
+                                if request["wp04EquipmentObservation"].get("signedOriginals"):
+                                    from .wp04_d29_equipment_qualification import observe_equipment_enrollment
+                                    measured=observe_equipment_enrollment(result.native_state,measured,
+                                        task["truth"].get("wp04EquipmentEnrollment",{}))
                                 observer_owner=lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(measured)
                                 decoded.records[observer_key]=measured
@@ -217,11 +221,12 @@ class FullProductValidation:
                         if request.get("wp04Qualification") is not None:
                             from .wp04_d05_qualification import SCHEMA as D05,d05_measurement_input
                             from .wp04_d10_qualification import SCHEMA as D10,d10_measurement_input
+                            from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {D05,D10,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {D05,D10,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={D05:d05_measurement_input,D10:d10_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={D05:d05_measurement_input,D10:d10_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:

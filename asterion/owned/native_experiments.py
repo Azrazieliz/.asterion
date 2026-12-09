@@ -615,6 +615,21 @@ class NativeExperimentSession:
                     elif kind == "closure":
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
+                    elif kind == "d29SignedEquipment":
+                        if set(step)!={"id","kind","file","objects"} or role!="character" or self.primary!=role or role not in fixed:
+                            fail("invalid_experiment", "D29 signed equipment read cannot replace the immutable actual K01 authority")
+                        from .wp04_d29_equipment_qualification import read_equipment_originals
+                        from .wp04_equipment_view_observation import _equipment_original_selectors
+                        if step["objects"]!=_equipment_original_selectors():
+                            fail("invalid_experiment", "D29 independent read must follow the actual two selected equipment cards")
+                        with MemoryOwner(self.budget) as transient:
+                            objects=resolve_observed(step["objects"],results,self.budget)
+                            transient.claim(objects)
+                            result=read_equipment_originals(self.paths[role],self.files[role],self.revisions[role],
+                                objects,self.budget,self.grant.read_bytes,deadline)
+                            owner.claim(result)
+                        observation={"operation":"independent_signed_equipment_objects",
+                                     "implementation":"asterion.independent-python-reader/1"}
                     elif kind == "d19SignedReplacement":
                         if set(step)!={"id","kind","file","operation"} or role!="animation" or self.primary!=role:
                             fail("invalid_experiment", "D19 signed read cannot substitute another host file or authority")
