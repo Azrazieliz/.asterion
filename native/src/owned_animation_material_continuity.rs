@@ -3,6 +3,7 @@
 use super::{count,finite,product,Budget,Result,Value};
 use crate::owned_mechanics::interval::Range;
 use serde_json::json;
+use sha2::{Digest,Sha256};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet}};
 
 #[derive(Clone,Copy)]
@@ -839,6 +840,26 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
         .ok_or_else(||"E_LIMIT: actual revealed material workspace".into())
 }
 
+// A backing policy can contain a large signed tile population. Retain the
+// exact typed JSON identity rather than copying all source samples into each
+// frontier. Preserve original string bytes (the role matcher uses exact
+// identity, not Unicode folding). Scratch never holds a second serialized tile.
+fn policy_identity(policy:&Value,b:&mut Budget<'_>)->Result<String>{
+    struct HashWriter<'a,'b>{sha:Sha256,budget:&'a mut Budget<'b>}
+    impl std::io::Write for HashWriter<'_,'_>{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            self.budget.charge(bytes.len()as u64,0).map_err(|error|std::io::Error::other(error.to_string()))?;
+            self.sha.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut writer=HashWriter{sha:Sha256::new(),budget:b};
+    writer.sha.update(b"asterion.exact-committed-material-policy/1\0");
+    serde_json::to_writer(&mut writer,policy)?;
+    Ok(format!("{:x}",writer.sha.finalize()))
+}
+
 /// Compare directly visible v1 completion samples or v2 source intervals
 /// recovered from the actual committed compositor. Ambiguous source colors
 /// remain unproved and are not populated from production guesses.
@@ -869,6 +890,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         return Err("E_BINDING: actual revealed artwork committed sample domain".into());
     }
     let source=digest(&input["sourceSha256"])?;
+    let policy_sha=if v6{Some(policy_identity(policy,b)?)}else{None};
     let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,v6,b)?}else{Vec::new()};
     let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,b)).transpose()?.unwrap_or_default();
     let mut neighbours=NeighbourObservation::default();
@@ -885,8 +907,13 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     if offset==0{
         if !prior.is_null(){return Err("E_BINDING: first artwork window cannot invent prior material observations".into());}
     }else{
+        let exact_policy=match (&policy_sha,prior.get("policySha256")){
+            (Some(expected),Some(prior_sha))=>prior.get("policy").is_none()&&prior_sha.as_str()==Some(expected.as_str()),
+            (_,None)=>prior["policy"]==*policy, // Resume a pre-compaction exact frontier once.
+            (None,Some(_))=>false,
+        };
         if prior["schema"]!=frontier_schema||prior["sourceSha256"]!=source
-            ||prior["nextFrame"].as_u64()!=Some(u64::try_from(offset)?)||prior["policy"]!=*policy||prior["extent"]!=json!([channels,height,width]){
+            ||prior["nextFrame"].as_u64()!=Some(u64::try_from(offset)?)||!exact_policy||prior["extent"]!=json!([channels,height,width]){
             return Err("E_BINDING: exact authenticated material frontier at original global clock".into());
         }
         let rows=prior["entries"].as_array().filter(|v|v.len()<=limits.atlas).ok_or("E_BINDING: retained original material atlas")?;
@@ -1064,8 +1091,10 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         observation["reopenedSeparateBackingMembers"]=json!(reopened_stack_layers);
         observation["provedContributingBackingMembers"]=json!(independently_visible_layers);
     }
-    Ok((json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
-        "extent":[channels,height,width],"policy":policy,"entries":entries}),observation))
+    let mut frontier=json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
+        "extent":[channels,height,width],"entries":entries});
+    if let Some(sha)=policy_sha{frontier["policySha256"]=json!(sha);}else{frontier["policy"]=policy.clone();}
+    Ok((frontier,observation))
 }
 fn retain_observation(atlas:&mut BTreeMap<Key,Entry>,id:Key,frame:usize,observed:Vec<Range>,atlas_limit:usize,difference_limit:f64,
     largest:&mut f64,repeated:&mut usize,reappeared:&mut usize)->Result<()>{
@@ -1433,7 +1462,17 @@ mod compositor_tests{
         // Exact top/near/far contribution weights are 16/64, 12/64,
         // 9/64 respectively. Colors use independent rational evaluation.
         let actual=json!([(19./74.),(-2./37.),(17./74.),0.15625]);
-        let (_,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).unwrap();
+        let (frontier,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).unwrap();
+        assert_eq!(frontier["policySha256"],policy_identity(&policy,&mut b).unwrap());
+        assert!(frontier.get("policy").is_none(),"retained windows must not duplicate independent tile pixels");
+        let mut later=input.clone();
+        let mut new_frame=later["frames"][0].clone();
+        new_frame["frame"]=json!(1);
+        later["frames"]=json!([new_frame]);
+        assert!(observe(&policy,&later,&frontier,actual.as_array().unwrap(),&original,[4,1,1,1],[1,0,1],&mut b).is_ok());
+        let mut changed_policy=policy.clone();
+        changed_policy["isolatedBackings"][0]["samples"][0]=json!(-0.49);
+        assert!(observe(&changed_policy,&later,&frontier,actual.as_array().unwrap(),&original,[4,1,1,1],[1,0,1],&mut b).is_err());
         assert_eq!(receipt["independentlyVerifiedStackPixels"],1);
         assert_eq!(receipt["reopenedSeparateBackingMembers"],2);
         assert_eq!(receipt["provedContributingBackingMembers"],2);
