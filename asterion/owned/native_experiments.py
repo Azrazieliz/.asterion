@@ -449,11 +449,13 @@ class NativeExperimentSession:
             if retained_bridge:
                 self.budget.release(retained_bridge)
 
-    def _capture(self, raw, *, identity, role):
+    def _capture(self, raw, *, identity, role, media_type="image/png"):
         if self.capture_root is None:
             fail("unavailable_output", "The host did not grant a directory for actual device observations")
+        self.budget.charge(work=len(raw))
         fingerprint = sha256(raw).hexdigest()
-        path = self.capture_root / ("native-frame-" + fingerprint + ".png")
+        path = self.capture_root / (("native-frame-" + fingerprint + ".png") if media_type == "image/png"
+            else ("native-codec-" + fingerprint + ".bin"))
         try:
             descriptor = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=self._capture_directory)
         except FileExistsError:
@@ -486,7 +488,37 @@ class NativeExperimentSession:
                 except FileNotFoundError:
                     pass
                 raise
-        return Artifact(identity, "image/png", fingerprint, len(raw), self.files[role].namespace, self.revisions[role], path=str(path))
+        return Artifact(identity, media_type, fingerprint, len(raw), self.files[role].namespace, self.revisions[role], path=str(path))
+
+    def _capture_inline_codec(self, result, export, role):
+        # Actual nativeInvoke production artifacts can be returned as codec
+        # bytes before publication. Observe those bytes directly rather
+        # than treating a claimed output resource or a producer hash as
+        # conventional reimport. The host owns the disposable destination.
+        if set(export) != {"id", "pointer", "kind", "mediaTypes", "maximumBytes"}:
+            fail("invalid_artifact", "Inline codec selection must freeze its exact output extent and media scope")
+        if not isinstance(result, dict) or not isinstance(result.get("bytes"), dict):
+            fail("invalid_artifact", "Actual native inline artifact omitted its codec octets")
+        media = result.get("mime")
+        allowed = export["mediaTypes"]
+        maximum = export["maximumBytes"]
+        if not isinstance(allowed, list) or not allowed or any(not isinstance(item, str) or not item for item in allowed) or media not in allowed:
+            fail("invalid_artifact", "Actual inline codec media differs from the frozen independent reader")
+        if type(maximum) is not int or maximum <= 0:
+            fail("invalid_artifact", "Inline codec maximum extent must be frozen")
+        octets = result["bytes"].get("nativeBytes")
+        claimed = result.get("sha256")
+        if not isinstance(octets, list) or not 0 < len(octets) <= maximum or not isinstance(claimed, str) or len(claimed) != 64:
+            fail("invalid_artifact", "Actual bounded native inline bytes and digest are required")
+        self.budget.charge(work=len(octets))
+        if any(type(value) is not int or not 0 <= value <= 255 for value in octets):
+            fail("invalid_artifact", "Native codec reply contains a non-octet")
+        with reserved(self.budget, 2 * len(octets) + 65536):
+            raw = bytes(octets)
+            self.budget.charge(work=len(raw))
+            if sha256(raw).hexdigest() != claimed:
+                fail("changed_observation", "Actual native codec bytes disagree with the producer's content identity")
+            return self._capture(raw, identity=export["id"], role=role, media_type=media)
 
     def closure_observation(self, role, *, include_replay=False):
         """Independently hash actual owned closure bytes before/after use."""
@@ -618,8 +650,14 @@ class NativeExperimentSession:
                 for export in step.get("artifacts", ()):
                     handle = exact_pointer(result, export["pointer"])
                     identity = export["id"]
-                    if identity in artifacts or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str):
-                        fail("invalid_artifact", "Trial export must select a unique actual native resource handle")
+                    if identity in artifacts or not isinstance(identity, str) or not identity:
+                        fail("invalid_artifact", "Trial export must select a unique actual native artifact identity")
+                    if export.get("kind") == "inline-codec":
+                        artifacts[identity] = self._capture_inline_codec(handle, export, role)
+                        owner.claim(artifacts)
+                        continue
+                    if export.get("kind") is not None or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str):
+                        fail("invalid_artifact", "Trial export must select an actual native resource handle or explicitly bounded codec bytes")
                     namespace = handle.get("namespace", handle.get("package", self.files[role].namespace))
                     revision = handle.get("revision", self.revisions[role])
                     info = MeteredExperimentResources(self, role, deadline).resource_info(handle["resource"], revision, handle=handle)
