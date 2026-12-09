@@ -149,6 +149,24 @@ pub(super) fn apply<'a>(constraint:&'a Value,normal:&expression::SparseGradient,
 }
 fn tangent_candidate(effective:[f64;3],slip:[f64;2],radius:f64,b:&mut Budget,c:&AtomicBool)->Result<([f64;2],f64,bool)>{
     if !radius.is_finite()||radius<=0.{return Err("E_SCOPE: positive material impulse disk".into());}
+    // An actual diagonal, one-direction material slip reaches the
+    // exact scalar disk solution without stopping a rounded interior
+    // bisection short of the calibrated Coulomb boundary.
+    if effective[1]==0.{
+        for axis in 0..2{
+            let response=effective[2*axis];
+            if slip[axis]!=0.&&slip[1-axis]==0.&&response>0.{
+                b.charge(24,c)?;
+                let cap=radius*response;
+                if cap.is_finite()&&slip[axis].abs()>cap{
+                    let eta=slip[axis].abs()/radius-response;
+                    if !eta.is_finite()||eta<=0.{break;}
+                    let mut impulse=[0.;2];impulse[axis]=-slip[axis].signum()*radius;
+                    return Ok((impulse,eta,true));
+                }
+            }
+        }
+    }
     let exact_null=effective[1]==0.&&(effective[0]==0.||effective[2]==0.);
     let solve=|shift:f64|->Result<Option<[f64;2]>>{
         if !exact_null{return friction::solve_disk_linear_system(effective,slip.map(|v|-v),shift,1e-12);}

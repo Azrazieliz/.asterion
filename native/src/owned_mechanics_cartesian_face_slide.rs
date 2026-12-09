@@ -848,35 +848,98 @@ mod future_sustained_friction{
         Ok(())
     }
 
-    #[test]
-    fn two_original_source_corners_seat_on_each_side_of_a_certified_open_flight()->Result<()>{
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
+    fn sequential_contact_setup(impact:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
         let (mut program,mut input)=scene(false,false);
         let k=|n,d|json!({"numerator":n,"denominator":d});
         input["collisionGeometry"]["vertices"].as_array_mut().unwrap().truncate(6);
         input["collisionGeometry"]["triangles"].as_array_mut().unwrap().truncate(2);
         let surface=input["collisionGeometry"]["surfacePhysics"].as_object_mut().unwrap();
         surface.remove("right");surface.remove("surface-B");
+        let intercept=if impact{0.875}else{0.5};
+        let slope=if impact{1.5}else{1.};
         input["collisionGeometry"]["vertices"][1]["position"][2]=json!({"op":"sub","args":[
-            {"op":"add","args":[{"op":"coordinate","index":1},{"op":"constant","value":0.5}]},{"op":"time"}]});
+            {"op":"add","args":[{"op":"coordinate","index":1},{"op":"constant","value":intercept}]},
+            {"op":"mul","args":[{"op":"constant","value":slope},{"op":"time"}]}]});
         let original=&input["constraints"][0];
         let geometry=&input["collisionGeometry"];
         let points=super::super::affine_impact::original_signed_finite_corners(geometry,
-            &original["friction"]["geometryBinding"],&mut b,&c)?;
-        let mut early=super::super::affine_impact::rebind_signed_finite_corner(original,geometry,points,0,[0.5,0.25,0.25],&mut b,&c)?;
-        early["id"]=json!("early");let mut late=early.clone();late["id"]=json!("late");
-        input["constraints"]=json!([early,late]);
-        input["state"]=json!({"coordinates":[0.5,0.],"velocity":[0.25,0.]});
+            &original["friction"]["geometryBinding"],b,c)?;
+        let mut early=super::super::affine_impact::rebind_signed_finite_corner(original,geometry,points,0,[0.5,0.25,0.25],b,c)?;
+        early["id"]=json!("early");
+        if impact{early["friction"]["coefficient"]=json!(0.125);}
+        let mut late=super::super::affine_impact::rebind_signed_finite_corner(&early,geometry,points,0,[0.25,0.5,0.25],b,c)?;
+        late["id"]=json!("late");input["constraints"]=json!([early,late]);
+        input["state"]=json!({"coordinates":[if impact{0.1796875}else{0.5},0.],"velocity":[0.25,0.]});
         input["inverseMass"]=json!({"diagonal":[1.,1.]});
         input["coordinateUnits"]=json!(["m","m"]);input["forceUnits"]=json!(["N","N"]);
         input["trajectory"]["interpolation"]=json!("cubic-hermite");
-        input["forces"]=json!([1.,-2.]);
+        input["forces"]=json!([if impact{0.25}else{1.},-2.]);
         program["collision"]["contactLawWindows"]=json!([
             {"constraint":"early","startClock":k(0,1),"endClock":k(1,4)},
             {"constraint":"late","startClock":k(3,4),"endClock":k(1,1)}]);
         program["continuous"]["forceBalance"]["allowSignedFixedNormalContactTransitions"]=json!(true);
         program["continuous"]["forceBalance"]["automaticFiniteFocalSelection"]=json!({
             "constraints":["early","late"],"maximumIntervalsPerPair":128,"maximumDepth":12});
+        Ok((program,input))
+    }
+
+    #[test]
+    fn force_driven_original_impact_is_consumed_once_at_the_later_selected_seat()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
+        let k=|n,d|json!({"numerator":n,"denominator":d});
+        let (mut program,mut input)=sequential_contact_setup(true,&mut b,&c)?;
+        program["operation"]=json!("constrained-step-stage");
+        program["continuous"]["maximumImpactWorkResidualJoules"]=json!(1e-7);
+        program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]=json!({
+            "maximumSegments":3,"phaseForces":[
+                {"startClock":k(0,1),"endClock":k(1,4),"forces":[0.25,-2.]},
+                {"startClock":k(1,4),"endClock":k(3,4),"forces":[0.,2.]},
+                {"startClock":k(3,4),"endClock":k(1,1),"forces":[0.25,-2.]}],
+            "phaseImpacts":[{"startClock":k(3,4),"law":{"schema":"asterion.native-initial-coulomb-contact-impact/1",
+                "constraint":"late","restitution":0.,"maximumMomentumResidualNewtonSeconds":1e-7,
+                "maximumNormalSpeedResidualMetresPerSecond":1e-7}}]});
+        input["dt"]=json!(1.);input["clock"]=json!({"start":k(0,1),"end":k(1,1),"units":"s"});
+        let first=super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(first["state"],"yielded");
+        input["frontier"]=first["frontier"].clone();
+        let gap=super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(gap["state"],"yielded");
+        let flight=&gap["frontier"]["frames"][1];
+        assert_eq!(flight["state"]["coordinates"],json!([0.3671875,0.25]));
+        assert_eq!(flight["state"]["velocity"],json!([0.25,1.]));
+        assert!(flight["integration"]["initialContactImpact"].is_null());
+        input["frontier"]=gap["frontier"].clone();
+        let outcome=super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(outcome["state"],"completed");
+        let solution=&outcome["solution"];let later=&solution["segmentFrames"][2];
+        let impulse=&later["integration"]["initialContactImpact"];
+        assert_eq!(impulse["exactOriginalFiniteSheetContact"],true);
+        assert_eq!(impulse["signedConstraint"],"late");
+        assert_eq!(impulse["originalVelocity"],flight["state"]["velocity"]);
+        assert_eq!(impulse["actualPostImpactVelocity"],json!([0.1875,1.5]));
+        assert_eq!(impulse["impulseNewtonSeconds"],json!(0.5));
+        assert_eq!(impulse["workBalance"]["state"],"proved-to-signed-joule-tolerance");
+        assert_eq!(later["continuousVerification"]["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],true);
+        let selected=&later["integration"]["originalSweptFocalSelection"]["selectedFiniteRelations"][0];
+        assert_eq!(selected["chosenOriginalCorner"],json!(1));
+        assert_eq!(selected["actualInstantaneousImpactFaceWeights"],json!([0.5,0.25,0.25]));
+        let handoff=&solution["integration"]["finiteContactSubdivision"]["independentlyReboundOriginalFiniteFeatureHandoffs"][1];
+        assert_eq!(handoff["actualNamedMomentumImpulseAtHandoff"],true);
+        assert_eq!(solution["integration"]["finiteContactSubdivision"]["independentlyVerifiedScheduledImpulseChildIndices"],json!([2]));
+
+        // One different clock cannot repurpose the actual closing witness.
+        let mut wrong=program;
+        wrong["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]["phaseImpacts"][0]["startClock"]=k(1,4);
+        input["frontier"]=Value::Null;
+        assert!(super::super::execute(&wrong,&input,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn two_original_source_corners_seat_on_each_side_of_a_certified_open_flight()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
+        let k=|n,d|json!({"numerator":n,"denominator":d});
+        let (mut program,mut input)=sequential_contact_setup(false,&mut b,&c)?;
         let mut signed_program=program.clone();
         signed_program["operation"]=json!("constrained-step-stage");
         signed_program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]=json!({

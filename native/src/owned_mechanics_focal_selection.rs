@@ -5,7 +5,7 @@ use super::super::{self as mechanics,bytes,collision,continuous::Path,expression
 use super::{AtomicBool,BTreeMap,BTreeSet,json};
 
 const PRIVATE_DIGEST:&str="compiledOriginalFiniteFocalSelectionDigest";
-struct Choice<'a>{id:&'a str,chart:mechanics::cartesian_face_slide::Chart,points:[[&'a Value;3];6],corner:usize,preview:Value}
+struct Choice<'a>{id:&'a str,chart:mechanics::cartesian_face_slide::Chart,points:[[&'a Value;3];6],corner:usize,preview:Value,impact_weights:Option<[f64;3]>}
 
 pub(super) struct Prepared<'a>{pub input:Value,choices:Vec<Choice<'a>>,limits:[usize;2],source_digest:String}
 pub(super) fn enrolled(program:&Value)->bool{
@@ -38,11 +38,21 @@ pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&Atomi
         if admitted{active.insert(id);}
     }
     if active.is_empty(){return Ok(None);}
-    if ["initialContactImpact","discoverContactImpact","contactImpactBoundary","forceExpressions","potentialExpression",
+    if ["discoverContactImpact","forceExpressions","potentialExpression",
         "viscousMetric","massMatrix","sweptBodyContacts"].into_iter().any(|key|mechanics::optional(inputs,key).is_some())||
         program["warmStart"]==true||inputs["signedBallisticFlight"]==true||real(&inputs["damping"])?!=0.{
         return Err("E_SCOPE: auto focal nomination is for an ordinary cold signed finite phase with fixed inertia and constant source forces; event handling is separate".into());
     }
+    let impact=mechanics::optional(inputs,"initialContactImpact");
+    if impact.is_some(){
+        if !mechanics::cartesian_face_slide::admits_seating_impulse(program,inputs,&roster,b,c)?{
+            return Err("E_SCOPE: nominated physical corner may receive only an authorized inelastic seat impulse at its exact signed boundary".into());
+        }
+    }else if mechanics::optional(inputs,"contactImpactBoundary").is_some(){
+        return Err("E_SCOPE: an exact boundary alone does not authorize a focal impact".into());
+    }
+    let impacting=|id:&str|impact.is_some_and(|law|law["constraint"]==id||
+        law["contacts"].as_array().is_some_and(|rows|rows.iter().any(|row|row["constraint"]==id)));
     let maximum_coordinates=size(&force_policy["maximumCoordinates"])?;
     let n=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()&&v.len()<=maximum_coordinates)
         .ok_or("E_LIMIT: bounded actual focal projection phase extent")?.len();
@@ -91,8 +101,14 @@ pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&Atomi
             return Err(format!("E_UNIDENTIFIED: no single certified interior original focal corner throughout signed phase {requested}; retain prior checked phases").into());
         };
         let proof_size=mechanics::held(&proof,b,c)?;b.reserve(proof_size)?;
-        let prior=&law["geometryBinding"]["anchors"]["second"]["barycentric"];
-        let bary=[real(&prior[0])?,real(&prior[1])?,real(&prior[2])?];
+        let impact_weights=if impacting(requested){
+            let weights=b.with_live_scope(|b|reopen_instantaneous_material_point(points,corner,state,b,c,program))?;
+            Some(weights.ok_or("E_UNIDENTIFIED: actually nominated initial impact point lacks exact finite source weights at the signed event clock")?)
+        }else{None};
+        let bary=if let Some(real)=impact_weights{real}else{
+            let prior=&law["geometryBinding"]["anchors"]["second"]["barycentric"];
+            [real(&prior[0])?,real(&prior[1])?,real(&prior[2])?]
+        };
         let rebuilt=b.with_live_scope(|b|mechanics::affine_impact::rebind_signed_finite_corner(original,geometry,corners,corner,bary,b,c))?;
         let added=mechanics::held(&rebuilt,b,c)?;
         let removed=mechanics::held(&input["constraints"][index],b,c)?;
@@ -100,12 +116,30 @@ pub(super) fn prepare<'a>(program:&Value,inputs:&'a Value,b:&mut Budget,c:&Atomi
         input["constraints"][index]=rebuilt;
         b.release(removed);
         let id=original["id"].as_str().ok_or("E_BINDING: actual focal source identity")?;
-        choices.push(Choice{id,chart,points,corner,preview:proof});
+        choices.push(Choice{id,chart,points,corner,preview:proof,impact_weights});
     }
     let source_digest=super::journal_digest(program,inputs,b,c)?;
     b.reserve(512)?;
     input[PRIVATE_DIGEST]=json!(&source_digest);
     Ok(Some(Prepared{input,choices,limits:[maximum,depth],source_digest}))
+}
+
+fn reopen_instantaneous_material_point(points:[[&Value;3];6],corner:usize,state:expression::State<'_>,
+    b:&mut Budget,c:&AtomicBool,program:&Value)->Result<Option<[f64;3]>>{
+    let position=|terms:[&Value;3],b:&mut Budget|->Result<[f64;3]>{
+        let mut actual=[0.;3];
+        for (out,term) in actual.iter_mut().zip(terms){
+            *out=mechanics::initial_impact::rest_position(term,state,true,program,b,c)?;
+        }
+        Ok(actual)
+    };
+    let vertex=position(points[corner],b)?;
+    let face=[position(points[3],b)?,position(points[4],b)?,position(points[5],b)?];
+    let Some(root)=crate::native_geometry::exact_triangle_weights(vertex,face,b,c)?else{return Ok(None);};
+    if root.iter().any(|v|v[0]!=v[1]||v[0]<=0.||v[1]>=1.){return Ok(None);}
+    let weights=root.map(|range|range[0]);
+    if !crate::native_geometry::exact_barycentric_point(vertex,face,weights,b,c)?{return Ok(None);}
+    Ok(Some(weights))
 }
 
 // Check exact finite seating and continuous force attendance over the
@@ -187,7 +221,7 @@ impl Prepared<'_>{
             let retained=mechanics::held(&witness,b,c)?.checked_add(mechanics::held(&row.preview,b,c)?)
                 .ok_or("E_LIMIT: retained original focal sweep evidence")?;b.reserve(retained)?;
             records.push(json!({"constraint":row.id,"chosenOriginalCorner":corner,"freeDriftNomination":row.preview,
-                "resolvedCompressiveLoadThroughout":compressive,
+                "resolvedCompressiveLoadThroughout":compressive,"actualInstantaneousImpactFaceWeights":row.impact_weights,
                 "independentlyVerifiedResolvedSweep":witness}));
         }
         Ok(json!({"state":"proved","originalSourceDigest":self.source_digest,"completeActualCoverage":true,

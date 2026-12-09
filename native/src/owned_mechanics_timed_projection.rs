@@ -60,7 +60,7 @@ fn native_clock(first:Rational,second:Rational,b:&mut Budget,c:&AtomicBool)->Res
 }
 
 struct Plan{first:Rational,last:Rational,keys:Vec<Rational>,clocks:Vec<(f64,f64,Value)>,constraints:usize,
-    seating_at_first_child:bool,phase_forces:Option<Vec<Vec<f64>>>}
+    seating_at_first_child:bool,phase_forces:Option<Vec<Vec<f64>>>,phase_impacts:BTreeMap<usize,Value>}
 
 fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Plan>>{
     let policy=&program["continuous"]["forceBalance"];
@@ -68,7 +68,7 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     if policy["requireFiniteLoadSupportWindows"]!=true||
         policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||
         grant.as_object().is_none_or(|fields|!fields.contains_key("maximumSegments")||
-            fields.keys().any(|key|!matches!(key.as_str(),"maximumSegments"|"phaseForces"))){
+            fields.keys().any(|key|!matches!(key.as_str(),"maximumSegments"|"phaseForces"|"phaseImpacts"))){
         return Err("E_SCOPE: automatic finite subdivision needs a signed positive segment grant and finite force observer".into());
     }
     let maximum=super::super::size(&grant["maximumSegments"])?;
@@ -108,7 +108,7 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     keys.sort_unstable_by(exact_order);
     keys.dedup();
     if keys.len()==2{
-        if !grant["phaseForces"].is_null(){
+        if !grant["phaseForces"].is_null()||!grant["phaseImpacts"].is_null(){
             return Err("E_CLOCK: a signed child force schedule must cover the original subdivided phase".into());
         }
         return Ok(None);
@@ -157,7 +157,53 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
         }
         Some(forces)
     }else{None};
-    Ok(Some(Plan{first,last,keys,clocks,constraints,seating_at_first_child,phase_forces}))
+    let mut phase_impacts=BTreeMap::new();
+    if let Some(raw)=super::super::optional(grant,"phaseImpacts"){
+        if policy["allowSignedFixedNormalContactTransitions"]!=true{
+            return Err("E_SCOPE: scheduled child impulses need separately authorized inelastic finite seating".into());
+        }
+        let rows=raw.as_array().filter(|v|!v.is_empty()&&v.len()<=clocks.len())
+            .ok_or("E_CLOCK: signed bounded child impulse roster")?;
+        b.reserve(super::super::bytes(rows.len(),384)?)?;
+        for row in rows{
+            b.charge(32,c)?;
+            if row.as_object().is_none_or(|fields|fields.len()!=2){
+                return Err("E_BINDING: authored child impulse requires exactly its signed source key and law".into());
+            }
+            let key=rational(&row["startClock"])?;
+            let index=keys[..clocks.len()].binary_search_by(|candidate|exact_order(candidate,&key))
+                .map_err(|_|"E_CLOCK: impulse must begin one actual signed finite child")?;
+            if index==0&&seating_at_first_child||phase_impacts.contains_key(&index)||
+                !row["law"].is_object(){
+                return Err("E_BINDING: one authorized instantaneous law at each original signed finite boundary".into());
+            }
+            let law=&row["law"];
+            let requests=match law["schema"].as_str(){
+                Some("asterion.native-initial-coulomb-contact-impact/1")=>std::slice::from_ref(law),
+                Some("asterion.native-initial-coulomb-impact-manifold/1")=>law["contacts"].as_array().filter(|v|v.len()>=2)
+                    .map(Vec::as_slice).ok_or("E_SCOPE: bounded actually enrolled simultaneous child contacts")?,
+                _=>return Err("E_SCOPE: unknown signed finite child impact law".into()),
+            };
+            let mut names=super::BTreeSet::new();
+            b.reserve(super::super::bytes(requests.len(),128)?)?;
+            for requested in requests{
+                b.charge(16,c)?;
+                let name=requested["constraint"].as_str().filter(|v|!v.is_empty())
+                    .ok_or("E_BINDING: child impact needs its actual signed finite relation identity")?;
+                if !names.insert(name)||super::super::real(&requested["restitution"])?!=0.{
+                    return Err("E_SCOPE: unique inelastic finite seating relation per signed child".into());
+                }
+                let mut found=false;
+                for original in collision["contactLawWindows"].as_array().into_iter().flatten(){
+                    b.charge(12,c)?;
+                    if original["constraint"]==name&&rational(&original["startClock"])?==key{found=true;}
+                }
+                if !found{return Err("E_CLOCK: child impact cannot move a signed seat to another original clock".into());}
+            }
+            phase_impacts.insert(index,super::super::copy(&row["law"],b,c)?);
+        }
+    }
+    Ok(Some(Plan{first,last,keys,clocks,constraints,seating_at_first_child,phase_forces,phase_impacts}))
 }
 fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,frontier:Option<&Value>,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -182,6 +228,10 @@ fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,fron
         let actual=forces.get(index).ok_or("E_INVARIANT: actual source-owned child force roster")?;
         b.reserve(super::super::bytes(actual.len(),128)?.checked_add(1024).ok_or("E_LIMIT: signed child force binding")?)?;
         child.insert("forces".into(),json!(actual));
+    }
+    if let Some(impact)=plan.phase_impacts.get(&index){
+        child.insert("initialContactImpact".into(),super::super::copy(impact,b,c)?);
+        child.insert("contactImpactBoundary".into(),super::super::copy(&source_clock["start"],b,c)?);
     }
     child.insert("state".into(),state);
     child.insert("time".into(),json!(time));child.insert("dt".into(),json!(dt));
@@ -218,10 +268,14 @@ fn actual_automatic_feature_handoffs(frames:&[Value],b:&mut Budget,c:&AtomicBool
                     candidate["independentlyVerifiedResolvedSweep"]["completeContinuousCoverage"]!=true{
                     return Err("E_BINDING: adjacent active and detached original sweeps disagree on the actual boundary corner".into());
                 }
+                let impact=&seat["integration"]["initialContactImpact"];
+                let named_impulse=!starts&&impact["state"]=="independently-observed-native-initial-normal-impulse"&&
+                    (&impact["signedConstraint"]==name||impact["coupledContacts"].as_array().is_some_and(|contacts|
+                        contacts.iter().any(|row|&row["signedConstraint"]==name)));
                 b.reserve(2048)?;
                 result.push(json!({"sourceClock":key,"constraint":name,"resolvedOriginalCorner":endpoint["vertexCorner"],
                     "handoff":if starts{"active-seat-to-certified-open-flight"}else{"certified-open-flight-to-active-seat"},
-                    "activeAndDetachedProofsIndependentlyBound":true}));
+                    "activeAndDetachedProofsIndependentlyBound":true,"actualNamedMomentumImpulseAtHandoff":named_impulse}));
             }
             Ok(())
         };
@@ -233,6 +287,24 @@ fn actual_automatic_feature_handoffs(frames:&[Value],b:&mut Budget,c:&AtomicBool
 
 fn finish(plan:&Plan,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if frames.len()!=plan.clocks.len(){return Err("E_INVARIANT: complete exact finite subdivision before publication".into());}
+    let mut independently_observed_impacts=Vec::new();
+    b.reserve(super::super::bytes(plan.phase_impacts.len(),std::mem::size_of::<usize>())?)?;
+    independently_observed_impacts.try_reserve_exact(plan.phase_impacts.len())?;
+    for (index,frame) in frames.iter().enumerate(){
+        b.charge(12,c)?;
+        let scheduled=plan.phase_impacts.contains_key(&index);
+        let authorized_outer=index==0&&plan.seating_at_first_child;
+        let actual=&frame["integration"]["initialContactImpact"];
+        if scheduled||authorized_outer{
+            if actual["state"]!="independently-observed-native-initial-normal-impulse"||actual["exactOriginalFiniteSheetContact"]!=true||
+                actual["solverMultipliersUsed"]!=false||actual["originalClock"]!=plan.clocks[index].2["start"]{
+                return Err("E_BINDING: the actual independently observed original finite momentum jump is absent from its authorized child".into());
+            }
+            if scheduled{independently_observed_impacts.push(index);}
+        }else if !actual.is_null(){
+            return Err("E_BINDING: an unassigned child cannot introduce an instantaneous contact impulse".into());
+        }
+    }
     let handoffs=actual_automatic_feature_handoffs(&frames,b,c)?;
     let mut terminal=super::super::copy(frames.last().ok_or("E_INVARIANT: nonempty exact finite subdivision")?,b,c)?;
     b.reserve(super::super::bytes(plan.keys.len(),1024)?.checked_add(4096).ok_or("E_LIMIT: actual finite subdivision receipt")?)?;
@@ -242,6 +314,7 @@ fn finish(plan:&Plan,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Valu
         "warmMultipliersResetPerChild":true,"seatingImpulseScopedToFirstChild":plan.seating_at_first_child,
         "independentlyReboundOriginalFiniteFeatureHandoffs":handoffs,
         "usesSignedOriginalChildNewtonForces":plan.phase_forces.is_some(),
+        "independentlyVerifiedScheduledImpulseChildIndices":independently_observed_impacts,
         "coverageComplete":true});
     terminal["segmentFrames"]=Value::Array(frames);
     Ok(terminal)
@@ -285,17 +358,17 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
     let start=previous.map_or(&inputs["state"],|item|&item["state"]);
     let end=&frame["state"];let result=&frame["continuousVerification"];
     let path=&result["path"];let integration=&frame["integration"];
-    let first_impulse=index==0&&plan.seating_at_first_child;
+    let boundary_impulse=index==0&&plan.seating_at_first_child||plan.phase_impacts.contains_key(&index);
     let receipt=&integration["initialContactImpact"];
-    let start_phase_velocity=if first_impulse{&receipt["actualPostImpactVelocity"]}else{&start["velocity"]};
+    let start_phase_velocity=if boundary_impulse{&receipt["actualPostImpactVelocity"]}else{&start["velocity"]};
     let n=inputs["state"]["coordinates"].as_array().ok_or("E_TYPE: actual finite resume phase")?.len();
     b.charge(128,c)?;
     if integration["sourceClock"]!=*clock||path["sourceClock"]!=*clock||
         super::super::real(&integration["startTime"])?!=*time||super::super::real(&integration["dt"])?!=*dt||
         super::super::real(&integration["endTime"])?!=*time+*dt||
         path["parameter"]!=json!([0.,1.])||result["coverageComplete"]!=true||
-        receipt.is_null()==first_impulse||!integration["terminalContactImpact"].is_null()||
-        first_impulse&&!actual_vector_eq(&receipt["originalVelocity"],&start["velocity"],n,b,c)?||
+        receipt.is_null()==boundary_impulse||!integration["terminalContactImpact"].is_null()||
+        boundary_impulse&&!actual_vector_eq(&receipt["originalVelocity"],&start["velocity"],n,b,c)?||
         frame["forceVerification"]["state"]!="converged"||frame["coordinateUnits"]!=inputs["coordinateUnits"]||
         !actual_vector_eq(&start["coordinates"],&path["startCoordinates"],n,b,c)?||
         !actual_vector_eq(start_phase_velocity,&path["startVelocity"],n,b,c)?||
@@ -310,15 +383,15 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
             let child=selected.as_ref().map_or(&original_child,|v|&v.input);
             let previous=super::super::vector(&start["coordinates"],n,b)?;
             let original=super::super::vector(&start["velocity"],n,b)?;
-            let previous_velocity=if first_impulse{
+            let previous_velocity=if boundary_impulse{
                 let actual=roster(program,child,b,c)?.ok_or("E_BINDING: restored signed seated phase clock roster")?;
                 if !super::super::cartesian_face_slide::admits_seating_impulse(program,child,&actual,b,c)?{
                     return Err("E_BINDING: restored impulse is not authorized at this exact seated start".into());
                 }
                 let (post,independent)=super::super::initial_impact::apply(child,program,&previous,&original,b,c)?
-                    .ok_or("E_BINDING: restored first seated child lacks its signed original impact")?;
+                    .ok_or("E_BINDING: restored seated child lacks its signed original impact")?;
                 if independent!=*receipt{
-                    return Err("E_BINDING: restored first seated child does not reproduce the original instantaneous momentum law".into());
+                    return Err("E_BINDING: restored seated child does not reproduce the original instantaneous momentum law".into());
                 }
                 post
             }else{original};
