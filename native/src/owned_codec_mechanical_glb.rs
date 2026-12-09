@@ -349,6 +349,45 @@ fn verify_authored_joint<'a>(source:&Value,timeline:&Value,received:gltf::animat
     }
 }
 
+fn authored_surface_tracks<'a>(timeline:&'a Value,bindings:&[Value],b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<&'a str,&'a Value>>{
+    let authored=row(&timeline["cloth"])?;
+    b.reserve(u64::try_from(byte_extent(&[authored.len(),160])?)?)?;
+    let mut result=BTreeMap::new();
+    for track in authored{
+        b.charge(48,c)?;
+        let id=track["component"].as_str().filter(|id|!id.is_empty()).ok_or("E_BINDING: independently authored surface identity")?;
+        if track["space"]!="world"||track["deformation"]!="final"||track.get("times").is_some()||
+            track.get("velocities").is_some()||track.get("outgoingVelocities").is_some()||
+            !matches!(track["interpolation"].as_str(),Some("LINEAR"|"STEP")){
+            return Err("E_BINDING: independently authored final-world surface needs explicit linear or step sampling on the native clock".into());
+        }
+        if result.insert(id,track).is_some(){return Err("E_CONFLICT: duplicate independently authored surface".into());}
+    }
+    for binding in bindings{
+        b.charge(16,c)?;
+        if binding["kind"]=="component"&&binding["id"].as_str().is_some_and(|id|result.contains_key(id)){
+            return Err("E_CONFLICT: independent surface samples and mechanical coordinates both own the same component".into());
+        }
+    }
+    Ok(result)
+}
+
+/// Materialize just one independently authored frame, not a first
+/// approximation or a whole duplicate of the animated scene. The scene
+/// consumes the original sample positions as f32 before interpolation.
+fn authored_surface_state(source:&Value,vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let source=row(source)?;
+    if source.len()!=vertices{return Err("E_SHAPE: independently retained final-world frame extent".into());}
+    let mut flat=Vec::new();flat.try_reserve_exact(vertices.checked_mul(3).ok_or("E_LIMIT: authored surface frame")?)?;
+    for raw in source{
+        b.charge(32,c)?;
+        flat.extend(native_f32::<3>(raw)?.into_iter().map(|value|Value::from(f64::from(value))));
+    }
+    let mut state=serde_json::Map::new();
+    state.insert("coordinates".into(),Value::Array(flat));
+    Ok(Value::Object(state))
+}
+
 pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let timeline=&mesh["timeline"];
     let track=&timeline["coordinatePath"];
@@ -359,9 +398,6 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     let cubic=match track["interpolation"].as_str(){
         Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err(unsupported("unrecognized interpolation")),
     };
-    if !row(&timeline["cloth"])?.is_empty(){
-        return Err(unsupported("mixed independently sampled and mechanical cloth needs a shared surface authority check"));
-    }
     let source_times=row(&timeline["times"])?;
     if source_times.len()<2||source_times.last()!=Some(&timeline["duration"]){
         return Err(unsupported("the source duration must equal the final exported key"));
@@ -373,6 +409,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         return Err("E_SHAPE: mechanical GLB states, clock, and coordinate bindings".into());
     }
     let authored=authored_joint_channels(timeline,bindings,b,c)?;
+    let authored_surfaces=authored_surface_tracks(timeline,bindings,b,c)?;
     admit_one_sided_export(states,bindings,cubic,b,c)?;
     b.reserve(u64::try_from(byte_extent(&[source_times.len(),32])?)?)?;
     b.charge(u64::try_from(byte_extent(&[source_times.len(),128])?)?,c)?;
@@ -613,6 +650,15 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         channels.push(source.clone());
     }
     b.release(authored_map_bytes);
+    let authored_surface_count=authored_surfaces.len();
+    b.reserve(u64::try_from(byte_extent(&[authored_surface_count,2*std::mem::size_of::<Value>()])?)?)?;
+    cloth.try_reserve_exact(authored_surface_count)?;
+    for source in authored_surfaces.into_values(){
+        let held=crate::native_program::value_bytes(source,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(held)?;b.charge(held.div_ceil(16),c)?;
+        cloth.push(source.clone());
+    }
+    b.release(u64::try_from(byte_extent(&[authored_surface_count,160])?)?);
     Ok(Some(json!({"channels":channels,"cloth":cloth})))
 }
 
@@ -794,6 +840,26 @@ mod tests{
                 _=>panic!("unexpected mixed joint property"),
             }
         }
+        let mut sampled=model.clone();
+        sampled["timeline"]["cloth"]=json!([{"component":"surface","space":"world","deformation":"final",
+            "interpolation":"STEP","positions":[[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],
+                                                   [[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]]]}]);
+        let (surface,proof)=super::super::glb(&sampled,&mut b,&c).unwrap();
+        assert_eq!(proof["componentBounds"][0]["allStepStatesAndExactJumpClocksVerified"],true);
+        let reopened=gltf::Gltf::from_slice(&surface).unwrap();
+        let mut animation=reopened.animations().next().unwrap().channels();
+        assert_eq!(animation.find(|ch|ch.target().property()==gltf::animation::Property::MorphTargetWeights)
+            .unwrap().sampler().interpolation(),gltf::animation::Interpolation::Step);
+        sampled["timeline"]["cloth"][0]["interpolation"]=json!("LINEAR");
+        assert!(verify_binary(&sampled,&surface,&mut b,&c).is_err());
+        let (linear,proof)=super::super::glb(&sampled,&mut b,&c).unwrap();
+        assert_eq!(proof["componentBounds"][0]["decodedGeometryBoundedVertexSegments"],3);
+        sampled["timeline"]["cloth"][0]["positions"][1][0][2]=json!(1.25);
+        assert!(verify_binary(&sampled,&linear,&mut b,&c).is_err());
+        sampled["timeline"]["coordinatePath"]["bindings"].as_array_mut().unwrap().push(
+            json!({"kind":"component","id":"surface","vertex":0,"axis":2,"frame":"world","unit":"m"}));
+        let overlap=lower(&sampled,&mut b,&c).unwrap_err().to_string();
+        assert!(overlap.contains("both own the same component"));
         model["timeline"]["channels"][0]["samples"][1][0]=json!(1.7);
         assert!(verify_binary(&model,&bytes,&mut b,&c).is_err());
         model["timeline"]["channels"][0]["times"][1]=json!({"numerator":1,"denominator":3});
@@ -1326,6 +1392,10 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
             driven.insert(binding["id"].as_str().ok_or("E_EXPORT: driven native component identity")?);
         }
     }
+    for field in row(&source["timeline"]["cloth"])?{
+        b.charge(1,c)?;
+        driven.insert(field["component"].as_str().ok_or("E_EXPORT: independently driven native surface identity")?);
+    }
     let scene=document.default_scene().ok_or("E_EXPORT: actual decoded mechanical alternate has no active scene")?;
     let mut pending=Vec::new();pending.try_reserve_exact(size)?;
     for node in scene.nodes(){pending.push((node,None));}
@@ -1391,7 +1461,7 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
 }
 
 fn verify_world_surface(
-    source:&Value,channel:gltf::animation::Channel<'_>,binary:&[u8],
+    source:&Value,authored:Option<&Value>,channel:gltf::animation::Channel<'_>,binary:&[u8],
     used:&mut std::collections::BTreeSet<usize>,b:&mut Budget,c:&AtomicBool,
 )->Result<Value>{
     use gltf::animation::{Interpolation,util::ReadOutputs};
@@ -1403,18 +1473,33 @@ fn verify_world_surface(
         return Err("E_EXPORT: final world surface cannot be transformed or skinned twice".into());
     }
     let timeline=&source["timeline"];let track=&timeline["coordinatePath"];
-    let cubic=track["interpolation"]=="cubic-hermite";
-    if channel.sampler().interpolation()!=(if cubic{Interpolation::CubicSpline}else{Interpolation::Linear}){
+    let cubic=authored.is_none()&&track["interpolation"]=="cubic-hermite";
+    let stepped=authored.is_some_and(|track|track["interpolation"]=="STEP");
+    let interpolation=if stepped{Interpolation::Step}else if cubic{Interpolation::CubicSpline}else{Interpolation::Linear};
+    if channel.sampler().interpolation()!=interpolation{
         return Err("E_EXPORT: decoded world-surface interpolation changed".into());
     }
     let mut parts=row(&source["components"])?.iter().filter(|part|part["id"]==id);
     let part=parts.next().ok_or("E_EXPORT: decoded driven component is not retained")?;
     if parts.next().is_some(){return Err("E_EXPORT: ambiguous decoded driven surface identity".into());}
     let vertices=row(&part["vertices"])?.len();
-    let indices=surface_indices(row(&track["bindings"])?,id,vertices,b,c)?;
-    for coordinate in indices.iter().flatten(){b.charge(1,c)?;if !used.insert(*coordinate){
-        return Err("E_EXPORT: world surface coordinate is covered by more than one decoded channel".into());}}
-    let keys=row(&timeline["times"])?;let states=row(&track["states"])?;
+    let indices=if authored.is_some(){
+        b.reserve(u64::try_from(byte_extent(&[vertices,64])?)?)?;
+        let mut indices=Vec::new();indices.try_reserve_exact(vertices)?;
+        for i in 0..vertices{
+            b.charge(8,c)?;
+            let base=i.checked_mul(3).ok_or("E_LIMIT: authored world coordinates")?;
+            indices.push([base,base+1,base+2]);
+        }
+        indices
+    }else{
+        let indices=surface_indices(row(&track["bindings"])?,id,vertices,b,c)?;
+        for coordinate in indices.iter().flatten(){b.charge(1,c)?;if !used.insert(*coordinate){
+            return Err("E_EXPORT: world surface coordinate is covered by more than one decoded channel".into());}}
+        indices
+    };
+    let keys=row(&timeline["times"])?;
+    let states=if let Some(authored)=authored{row(&authored["positions"])?}else{row(&track["states"])?};
     let animation=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
     b.reserve(u64::try_from(byte_extent(&[keys.len(),4])?)?)?;
     let mut decoded=animation.read_inputs().ok_or("E_EXPORT: driven surface clock")?;
@@ -1422,7 +1507,9 @@ fn verify_world_surface(
     for key in keys{
         b.charge(8,c)?;
         let time=decoded.next().ok_or("E_EXPORT: missing decoded surface key")?;
-        if time!=seconds(key)? as f32{return Err("E_EXPORT: decoded world-surface projected clock changed".into());}
+        if if authored.is_some(){!exact_clock_key(key,time,b,c)?}else{time!=seconds(key)? as f32}{
+            return Err("E_EXPORT: decoded world-surface clock changed or is not exact for an independently authored track".into());
+        }
         times.push(time);
     }
     if decoded.next().is_some(){return Err("E_EXPORT: extra decoded surface key".into());}
@@ -1458,7 +1545,7 @@ fn verify_world_surface(
     verify_active_attributes(&primitive,part,binary,true,b,c)?;
     let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
     let mut targets=reader.read_morph_targets();
-    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),if split_count>0{1280}else{1024}])?)?;
+    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),if split_count>0||authored.is_some(){1536}else{1024}])?)?;
     b.reserve(normal_scratch)?;
     let mut previous_key=Vec::new();let mut previous_rate=Vec::new();
     let mut previous_position=Vec::new();let mut previous_position_rate=Vec::new();
@@ -1466,7 +1553,10 @@ fn verify_world_surface(
     let mut outgoing_rates=reader.read_morph_targets().skip(core_basis);
     let mut maximum=0f64;let mut bounded=0usize;let mut unresolved=0usize;
     let mut reopened_maximum=0f64;let mut reopened_bounded=0usize;let mut reopened_unresolved=0usize;
-    for (frame,state) in states.iter().enumerate(){
+    let mut previous_authored=Value::Null;
+    for (frame,original) in states.iter().enumerate(){
+        let authored_state=if authored.is_some(){Some(authored_surface_state(original,vertices,b,c)?)}else{None};
+        let state=authored_state.as_ref().unwrap_or(original);
         let coordinates=row(&state["coordinates"])?;
         let exact_normals=verify_key_normal_field(part,&indices,coordinates,b,c)?;
         let mut base=reader.read_positions().ok_or("E_EXPORT: driven surface base positions")?;
@@ -1552,13 +1642,13 @@ fn verify_world_surface(
                 right=Some(observe_rates(position,normals,tangent.is_some(),"outgoingVelocity",[None,next])?);
             }
         }
-        if frame>0{
+        if frame>0&&!stepped{
             let (duration,projected,ratio)=segment_scale(keys,&times,frame-1)?;
             let scaled=crate::owned_mechanics::interval::Range::exact(projected)
                 .mul(crate::owned_mechanics::interval::Range::exact(f64::from(ratio)));
             let measured=cubic.then_some((previous_rate.as_slice(),this_rate.as_slice(),scaled));
             let (bound,unresolved_vertices,source_conflicts)=normals::observe(part,&indices,normals::Geometry::Retained{
-                start:&states[frame-1],end:state,duration},&previous_key,&this_key,measured,cubic,b,c)?;
+                start:if authored.is_some(){&previous_authored}else{&states[frame-1]},end:state,duration},&previous_key,&this_key,measured,cubic,b,c)?;
             // Position error per vertex is not an angular error bound: a
             // skinny or very small decoded triangle can fold while all
             // its actual f32 coordinates stay inside the position tolerance.
@@ -1576,22 +1666,24 @@ fn verify_world_surface(
             bounded=bounded.checked_add(indices.len()-unresolved_vertices).ok_or("E_LIMIT: decoded normal coverage count")?;
             unresolved=unresolved.checked_add(unresolved_vertices).ok_or("E_LIMIT: unresolved decoded normal coverage count")?;
         }
+        if let Some(state)=authored_state{previous_authored=state;}
         previous_key=this_key;previous_position=this_position;
         (previous_rate,previous_position_rate)=right.unwrap_or((this_rate,this_position_rate));
     }
     if outgoing_rates.next().is_some(){return Err("E_EXPORT: extra decoded world-surface pose or derivative target".into());}
-    drop((previous_key,previous_rate,previous_position,previous_position_rate));b.release(normal_scratch);
+    drop((previous_authored,previous_key,previous_rate,previous_position,previous_position_rate));b.release(normal_scratch);
     // Verified weights give the conventional piecewise linear or Hermite
     // basis. Convexity of the equivalent Bernstein segment propagates the
     // decoded endpoint and derivative bounds to all intermediate positions.
     b.reserve(2048)?;
     Ok(json!({"component":id,"boundedVertexSegments":bounded,"unresolvedVertexSegments":unresolved,
         "verifiedMaterialPartitionsWithSharedMorphs":material_partitions,"geometricNormalDerivativesCompared":cubic,
+        "independentlyAuthoredSourceTrack":authored.is_some(),"allStepStatesAndExactJumpClocksVerified":stepped,
         "separateOutgoingSurfaceTangentsCompared":split_count,
         "maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum),
         "decodedGeometryBoundedVertexSegments":reopened_bounded,"decodedGeometryUnresolvedVertexSegments":reopened_unresolved,
         "decodedGeometryMaximumTangentUpperBound":(reopened_bounded>0).then_some(reopened_maximum),
-        "bothGeometryProofsCoveredAllVertexSegments":unresolved==0&&reopened_unresolved==0&&(bounded>0||keys.len()==1)}))
+        "bothGeometryProofsCoveredAllVertexSegments":unresolved==0&&reopened_unresolved==0&&(stepped||bounded>0||keys.len()==1)}))
 }
 
 // Read the actual binary attribute accessors independently of the lowering
@@ -1615,6 +1707,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
         let cubic=track["interpolation"]=="cubic-hermite";
         let mut authored=authored_joint_channels(timeline,bindings,b,c)?;let authored_count=authored.len();
+        let mut authored_surfaces=authored_surface_tracks(timeline,bindings,b,c)?;
         admit_one_sided_export(states,bindings,cubic,b,c)?;
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
@@ -1628,7 +1721,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             let id=node.name().ok_or("E_EXPORT: decoded joint or surface name")?;
             if target.property()==Property::MorphTargetWeights{
                 if !channel_ids.insert((id,"weights")){return Err("E_EXPORT: duplicate decoded driven surface channel".into());}
-                normal_bounds.push(verify_world_surface(source,channel,binary,&mut used,b,c)?);
+                normal_bounds.push(verify_world_surface(source,authored_surfaces.remove(id),channel,binary,&mut used,b,c)?);
                 continue;
             }
             let property=match target.property(){Property::Translation=>"translation",Property::Scale=>"scale",Property::Rotation=>"rotation",
@@ -1796,7 +1889,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                 }
             }
         }
-        if used.len()!=bindings.len()||!authored.is_empty(){
+        if used.len()!=bindings.len()||!authored.is_empty()||!authored_surfaces.is_empty(){
             return Err("E_EXPORT: decoded animation dropped a retained mechanical coordinate or independent authored joint channel".into());
         }
         let complete_bound_coverage=!normal_bounds.is_empty()&&normal_bounds.iter()

@@ -4893,3 +4893,13 @@ Conflicting joint/property authorities, lossy direct clock overrides,
 and mixed independently sampled cloth remain fail-closed. The fixture
 authored a real cubic mechanical translation with independent exact
 STEP scale; it was not executed.
+
+Independent native sampled world surfaces may now accompany a distinct
+mechanical joint or surface track in one GLB. Original exact STEP clocks
+retain their jumps instead of silently exporting as linear motion.
+Reopened morph weights, full geometry, oriented active material
+incidence and actual key normals are checked against the original;
+continuous linear surfaces retain the independent normal proof.
+Only adjacent authored frames are duplicated during verification.
+Mixed authorities on one component still fail. Future source fixtures
+cover step vs. continuous parity, changed original geometry, and overlap.

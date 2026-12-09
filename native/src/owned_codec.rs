@@ -919,6 +919,12 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
         for(index,part)in parts.iter().enumerate(){if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let times=glb_times(&timeline["times"])?;if times.len()!=frames.len(){return Err("E_TYPE: cloth exact clock/frame extent".into());}
             let cubic=part.pointer("/finalWorldDeformation/velocities").is_some();
+            let gltf_interpolation=match (cubic,part.pointer("/finalWorldDeformation/interpolation").and_then(Value::as_str)){
+                (true,None|Some("CUBICSPLINE"))=>"CUBICSPLINE",
+                (false,None|Some("LINEAR"))=>"LINEAR",
+                (false,Some("STEP"))=>"STEP",
+                _=>return Err("E_BINDING: final world morph interpolation does not match the retained derivatives".into()),
+            };
             let after=world_outgoing_rates(part,frames.len())?;
             if after.is_some()&&!cubic{return Err("E_TYPE: outgoing surface morph rates require cubic interpolation".into());}
             let core_basis=frames.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: morph basis width")?;
@@ -949,7 +955,7 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             let samples=append(&weights,5126,"SCALAR",weight_count,None,None)?;
             drop(weights);b.release(u64::try_from(bytes/2)?);
             meshes[index]["weights"]=json!((0..basis).map(|i|if i==0{1.}else{0.}).collect::<Vec<_>>());
-            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":if cubic{"CUBICSPLINE"}else{"LINEAR"}}));channels.push(json!({"sampler":sampler,"target":{"node":index,"path":"weights"}}));
+            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":gltf_interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":index,"path":"weights"}}));
         }}
         if !channels.is_empty(){animations.push(json!({"name":"Native construction","samplers":samplers,"channels":channels,
             "extras":{"nativeClock":timeline["times"],"duration":timeline["duration"],"sourcePins":timeline["sourcePins"]}}));}
