@@ -3572,3 +3572,16 @@ and returns the bounded selected native geometry and its unchanged
 evidence. No reconstructor or receiver training runs on read, and no
 canonical body revision is created. Future compiler source checks
 the pinned query and refuses a self-referential revision.
+
+### Compare competing K06 periods on identical independent original observations
+
+Multiple period candidates are no longer ranked by their raw training
+residual totals from different DTW support or cycle counts. With a
+signed independent margin, the acquisition compares each actual
+native coefficient set at the same untouched selection-source
+timestamps with independently attributed phase anchors. It evaluates
+visible original values with their measured uncertainties and balances
+source works. Selection does not change the fitted coefficients,
+unopened test works or canonical files. Missing independent evidence
+and ties remain unresolved. Future source makes the wrong period win
+the raw fit score, then distinguishes it on actual independent values.

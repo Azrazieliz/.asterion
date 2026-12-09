@@ -625,6 +625,77 @@ def _aligned_candidate(tracks, candidate, basis, policy, budget):
             "origin": _clock(origin(reference_track)), "nativePhase": 0.0, "attributedAnchor": reference_track["phaseAnchor"]}}
 
 
+def _compare_native_period_candidates(candidates, selection, basis, policy, budget):
+    """Compare real predictions on the same independent original support.
+
+    Fit residuals from different DTW paths/cycle counts are not a common
+    score. Selection anchors are applied as measured; no alignment or
+    coefficient is fitted on a selection work.
+    """
+    margin=policy.get("minimumIndependentWinnerMargin")
+    if margin is None:
+        return {"state":"unresolved-independent-period-comparison","reason":"signed-independent-score-margin-not-enrolled"}
+    margin=_positive(margin,"minimumIndependentWinnerMargin",zero=True)
+    if not selection or any(track["phaseAnchor"] is None for track in selection):
+        return {"state":"unresolved-independent-period-comparison","reason":"actual-independent-selection-phase-anchors-missing"}
+    if not candidates:
+        return {"state":"unresolved-independent-period-comparison","reason":"no-actual-native-period-candidates"}
+    comparisons=sum(len(track["rows"])*track["dimensions"] for track in selection)
+    allocation=2048*(1+len(candidates)*len(selection))+128*(1+comparisons)
+    budget.charge(reserve=allocation,work=1)
+    try:
+        supports=[]
+        for track in selection:
+            anchor=track["phaseAnchor"]
+            rows=[row for row in track["rows"] if any(row["visible"])]
+            budget.charge(work=len(track["rows"]))
+            if len(rows)<policy["minimumTrackSamples"]:
+                return {"state":"unresolved-independent-period-comparison","reason":"missing-observed-comparison-support","track":track["id"]}
+            supports.append((track,_time(anchor["time"]),Fraction(anchor["phase"]),rows))
+        scores=[]
+        for candidate in candidates:
+            period=_time(candidate["nativePeriod"])
+            native=candidate["native"]
+            if basis["kind"]=="harmonic":
+                vectors=[native["offset"]]
+                for k,harmonic in enumerate(native["harmonics"],1):
+                    if harmonic["order"]!=k:
+                        fail("invalid_motion_basis","Independent comparison needs the actual ordered retained harmonics")
+                    vectors.extend([harmonic["sin"],harmonic["cos"]])
+            else:
+                vectors=native["controls"]
+            per_work=defaultdict(list)
+            count=0
+            for track,anchor_time,anchor_phase,rows in supports:
+                for row in rows:
+                    phase=float((anchor_phase+(row["time"]-anchor_time)/period)%1)
+                    weights=_basis_row(phase,basis)
+                    if len(weights)!=len(vectors) or any(len(vector)!=track["dimensions"] for vector in vectors):
+                        fail("invalid_motion_basis","The comparison track and actual candidate coefficients use different native domains")
+                    for channel,visible in enumerate(row["visible"]):
+                        if not visible:
+                            continue
+                        budget.charge(work=8*len(weights))
+                        prediction=math.fsum(value*vector[channel] for value,vector in zip(weights,vectors))
+                        normalized=(prediction-row["value"][channel])/row["sigma"][channel]
+                        error=normalized**2
+                        if not math.isfinite(error):
+                            fail("invalid_motion_comparison","Finite independent normalized candidate residual required")
+                        per_work[track["sourceWork"]].append(error)
+                        count+=1
+            each={work:math.fsum(values)/len(values) for work,values in per_work.items()}
+            scores.append({"candidate":candidate["id"],"normalizedRmse":math.sqrt(math.fsum(each.values())/len(each)),
+                "sourceWorkCount":len(each),"observedScalars":count,"sourceMeanSquaredResiduals":each})
+        scores.sort(key=lambda row:(row["normalizedRmse"],row["candidate"]))
+        separation=scores[1]["normalizedRmse"]-scores[0]["normalizedRmse"] if len(scores)>1 else None
+        winner=scores[0]["candidate"] if separation is None or separation>margin else None
+        return {"state":"independently-compared-period-candidates" if winner else "unresolved-independent-period-comparison",
+            "method":"common original source-clock samples; actual phase anchors; source-work-balanced normalized error",
+            "selectedCandidate":winner,"minimumIndependentWinnerMargin":margin,"winnerMargin":separation,"scores":scores}
+    finally:
+        budget.release(allocation)
+
+
 def acquire_motion_driver(tracks, basis, policy, *, evidence, context, budget):
     """Return actual operative coefficients only for an unambiguous fit policy."""
     tracks, untouched = grounded_motion_evidence(tracks, evidence, schema="asterion.motion-track/1", context=context, budget=budget)
@@ -665,17 +736,21 @@ def acquire_motion_driver(tracks, basis, policy, *, evidence, context, budget):
         period_search = infer_motion_periods(fitting, policy, budget=budget)
         candidates = [_aligned_candidate(fitting, candidate, basis, policy, budget) for candidate in period_search["candidates"]]
         viable = [candidate for candidate in candidates if candidate["state"] == "acquired-native-motion-candidate"]
-        viable.sort(key=lambda candidate: (candidate["fit"]["weightedResidual"], candidate["id"]))
         unresolved = [{"track": track["id"], "alternatives": track["ambiguities"]} for track in normalized if track["ambiguities"]]
         selected = None
+        comparison = None
         if viable and len(viable) == len(candidates) and period_search["completePeakEnumeration"] and not unresolved:
-            winner = viable[0]
-            margin = math.inf if len(viable) == 1 else viable[1]["fit"]["weightedResidual"] - winner["fit"]["weightedResidual"]
-            if margin > policy["minimumWinnerMargin"]:
-                selected = winner
+            if len(viable)==1 and "minimumIndependentWinnerMargin" not in policy:
+                selected=viable[0]
+            else:
+                comparison=_compare_native_period_candidates(viable,
+                    [track for track in normalized if track["partition"]=="selection"],basis,policy,budget)
+                winner=comparison.get("selectedCandidate")
+                selected=next((candidate for candidate in viable if candidate["id"]==winner),None)
         result = {"state": "native-motion-acquired-pending-independent-acceptance" if selected else "unresolved-native-motion-acquisition",
             "native": deepcopy(selected["native"]) if selected else None, "selectedCandidate": selected["id"] if selected else None,
-            "periodSearch": period_search, "candidates": candidates, "confoundedSourceReadings": unresolved,
+            "periodSearch": period_search, "candidates": candidates, "independentPeriodComparison":comparison,
+            "confoundedSourceReadings": unresolved,
             "source": [{"id": track["id"], "source": track["source"], "sourceWork": track["sourceWork"], "condition": track["condition"],
                 "evidence": track["evidence"], "domain": track["domain"], "partition": track["partition"]} for track in normalized],
             "untouchedTestWorks": untouched, "policy": deepcopy(policy), "basis": deepcopy(basis), "empiricalAcceptance": "required"}
