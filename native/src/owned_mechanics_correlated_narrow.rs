@@ -72,11 +72,12 @@ impl<'a> Source<'a>{
         Ok(true)
     }
 
-    /// Reconstruct an actual nesting map from independent source basis
-    /// channels. This is stronger than coplanarity at the opening pose:
-    /// every point of the smaller face has the same relative virtual
+    /// Reconstruct the exact affine map into the actual support face's
+    /// material chart from independent source-basis channels. Negative
+    /// weights are valid outside that triangle and are clipped later.
+    /// Every point of the first face has the same relative virtual
     /// displacement as the signed material anchor, even off this clock.
-    pub(super) fn nested_patch_rows(&self,first:usize,anchors:[[f64;3];2],
+    pub(super) fn articulated_patch_rows(&self,first:usize,anchors:[[f64;3];2],
         b:&mut Budget,c:&AtomicBool)->Result<Option<[[f64;3];3]>>{
         use crate::native_geometry::exact_affine_enclosure;
         for row in anchors{
@@ -92,9 +93,9 @@ impl<'a> Source<'a>{
             if channel[3]==channel[4]&&channel[3]==channel[5]{continue;}
             let key=match initial{Some(key)=>key,None=>{initial=Some(channel);continue;}};
             match nested_coordinates([key,channel],anchors,b,c)?{
-                Nest::Dependent=>continue,
-                Nest::Outside=>return Ok(None),
-                Nest::Inside(rows)=>{
+                MaterialMap::Dependent=>continue,
+                MaterialMap::Unrepresented=>return Ok(None),
+                MaterialMap::Mapped(rows)=>{
                     // A nonzero projected determinant only supplies candidate
                     // material coordinates. Prove the same relation in every
                     // actual source term before admitting pressure/virtual work.
@@ -190,8 +191,8 @@ impl<'a> Source<'a>{
     }
 }
 
-enum Nest{Dependent,Outside,Inside([[f64;3];3])}
-fn nested_coordinates(channels:[[f64;6];2],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<Nest>{
+enum MaterialMap{Dependent,Unrepresented,Mapped([[f64;3];3])}
+fn nested_coordinates(channels:[[f64;6];2],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<MaterialMap>{
     use super::super::affine_impact::dyadic_scaled;
     use num_bigint::{BigInt,Sign};
     // Fixed binary64 integers scaled by 2^1074; bound all products and
@@ -205,7 +206,7 @@ fn nested_coordinates(channels:[[f64;6];2],weights:[[f64;3];2],b:&mut Budget,c:&
         let det=|a:&[BigInt;2],z:&[BigInt;2]|&a[0]*&z[1]-&a[1]*&z[0];
         let (u,v)=(sub(4,3),sub(5,3));
         let cross=det(&u,&v);
-        if cross.sign()==Sign::NoSign{return Ok(Nest::Dependent);}
+        if cross.sign()==Sign::NoSign{return Ok(MaterialMap::Dependent);}
         let denominator=&cross*&scale;
         let offset:[BigInt;2]=std::array::from_fn(|axis|{
             (0..3).map(|k|&weights[1][k]*&p[axis][k+3]-&weights[0][k]*&p[axis][k]).sum()
@@ -219,7 +220,8 @@ fn nested_coordinates(channels:[[f64;6];2],weights:[[f64;3];2],b:&mut Budget,c:&
                 if numerator.sign()==Sign::NoSign{continue;}
                 let (n,d)=if denominator.sign()==Sign::Minus{(-numerator,-&denominator)}
                     else{(numerator,denominator.clone())};
-                if n.sign()!=Sign::Plus||n>d{return Ok(Nest::Outside);}
+                let negative=n.sign()==Sign::Minus;
+                let n=if negative{-n}else{n};
                 let (mut x,mut y)=(n.clone(),d.clone());
                 while y.sign()!=Sign::NoSign{
                     b.charge(x.bits().div_ceil(32).max(1).checked_mul(y.bits().div_ceil(32).max(1))
@@ -229,16 +231,16 @@ fn nested_coordinates(channels:[[f64;6];2],weights:[[f64;3];2],b:&mut Budget,c:&
                 let n=&n/&x;let d=&d/&x;
                 let exponent=d.bits()-1;
                 if exponent>1074||n.bits()>53||d!=BigInt::from(1u8)<<usize::try_from(exponent)?{
-                    return Ok(Nest::Outside);
+                    return Ok(MaterialMap::Unrepresented);
                 }
                 let fraction=if exponent<=1022{f64::from_bits((1023-exponent)<<52)}
                     else{f64::from_bits(1u64<<(1074-exponent))};
                 let value=(n.to_u64_digits().1[0] as f64)*fraction;
-                if dyadic_scaled(value)*d!=n*&scale{return Ok(Nest::Outside);}
-                *out=value;
+                if dyadic_scaled(value)*d!=n*&scale{return Ok(MaterialMap::Unrepresented);}
+                *out=if negative{-value}else{value};
             }
         }
-        Ok(Nest::Inside(rows))
+        Ok(MaterialMap::Mapped(rows))
     })
 }
 
@@ -296,20 +298,22 @@ impl Cell{
     }
 
 
-    pub(super) fn nested_patch_metric(&self,first:usize,b:&mut Budget,c:&AtomicBool)
+    pub(super) fn articulated_patch_metric(&self,first:usize,clipped:Option<Range>,b:&mut Budget,c:&AtomicBool)
         ->Result<Option<super::contact_area::Footprint>>{
         let nested=self.oriented_face_normal(1-first);
         let support=self.oriented_face_normal(first);
         let opposed=dot(nested,support);
         if !opposed.defined||opposed.high>=0.{return Ok(None);}
         let strength=|r:Range|if !r.defined{0.}else if r.low>0.{r.low}else{(-r.high).max(0.)};
-        let Some(axis)=(0..3).filter(|&i|strength(nested[i])>0.)
-            .max_by(|&i,&j|strength(nested[i]).total_cmp(&strength(nested[j])))else{return Ok(None);};
-        let norm=nested.into_iter().fold(Range::exact(0.),|value,axis|value.add(axis.square()));
-        let area=interval::sqrt_range(norm,b,c)?.mul(Range::exact(0.5));
+        let surface=if clipped.is_some(){support}else{nested};
+        let Some(axis)=(0..3).filter(|&i|strength(surface[i])>0.)
+            .max_by(|&i,&j|strength(surface[i]).total_cmp(&strength(surface[j])))else{return Ok(None);};
+        let norm=surface.into_iter().fold(Range::exact(0.),|value,axis|value.add(axis.square()));
+        let area=interval::sqrt_range(norm,b,c)?.mul(Range::exact(0.5)).mul(clipped.unwrap_or(Range::exact(1.)));
         if !area.defined||area.low<=0.{return Ok(None);}
         Ok(Some(super::contact_area::Footprint{area:[area.low,area.high],projection_axis:axis,
-            method:"source-constant-material-nesting-and-world-cross-product",
+            method:if clipped.is_some(){"directed-support-material-chart-clipping-and-world-area"}
+                else{"source-constant-material-nesting-and-world-cross-product"},
             frame:"source-basis-articulated-world-metric"}))
     }
 
@@ -510,7 +514,7 @@ mod future_workflow {
         (program,inputs)
     }
 
-    fn articulated_bearing_fixture(contradictory_corner:bool)->(Value,Value){
+    fn articulated_bearing_fixture(contradictory_corner:bool,partial:bool)->(Value,Value){
         let (mut program,mut inputs)=focal_assembly(false);
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|value:f64|json!({"op":"constant","value":value});
@@ -518,10 +522,11 @@ mod future_workflow {
         // The large face is driven by the slope height q1 at x=1m.
         // The inset opposing face follows the same articulated surface but
         // has its own independent normal displacement coordinate q0.
-        let left=[[0.5,0.5],[0.5,1.],[1.,0.5]].map(|[x,y]|[c(x),c(y),
-            e("add",vec![q(0),e("mul",vec![c(if contradictory_corner&&x==1.{1.25}else{x}),q(1)])])]);
+        let span=if partial{2.}else{1.};
+        let left=[[0.5,0.5],[0.5,span],[span,0.5]].map(|[x,y]|[c(x),c(y),
+            e("add",vec![q(0),e("mul",vec![c(if contradictory_corner&&x==span{x+0.25}else{x}),q(1)])])]);
         let right=[[0.,0.],[2.,0.],[0.,2.]].map(|[x,y]|[c(x),c(y),e("mul",vec![c(x),q(1)])]);
-        let weights=[[0.5,0.25,0.25],[0.375,0.3125,0.3125]];
+        let weights=[[0.5,0.25,0.25],if partial{[0.125,0.4375,0.4375]}else{[0.375,0.3125,0.3125]}];
         let anchor=|f:&[[Value;3];3],w:[f64;3],k:usize|e("add",(0..3).map(|i|
             e("mul",vec![c(w[i]),f[i][k].clone()])).collect());
         let signed:Vec<_>=(0..3).map(|k|e("sub",vec![anchor(&left,weights[0],k),anchor(&right,weights[1],k)])).collect();
@@ -557,7 +562,7 @@ mod future_workflow {
     fn actual_nested_articulated_faces_carry_continuous_distributed_load_in_direct_and_staged_motion()->Result<()>{
         use super::super::FINITE_CLOCK_PATCH_KIND;
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (mut program,inputs)=articulated_bearing_fixture(false);
+        let (mut program,inputs)=articulated_bearing_fixture(false,false);
         let run=super::super::super::execute;
         let direct=run(&program,&inputs,&mut b,&cancel)?;
         assert_eq!(direct["converged"],true);
@@ -589,7 +594,7 @@ mod future_workflow {
         let staged=run(&program,&inputs,&mut b,&cancel)?;
         assert_eq!(staged["state"],"completed");
         assert_eq!(staged["solution"]["continuousVerification"],*proof);
-        let (bad_program,bad_input)=articulated_bearing_fixture(true);
+        let (bad_program,bad_input)=articulated_bearing_fixture(true,false);
         // Same endpoint pose; a single corner has different original
         // articulation. Direct independent observation of the full retained
         // clock must not report a finite patch or borrow a producer success.
@@ -599,6 +604,53 @@ mod future_workflow {
         for cell in bad["geometry"]["pairs"][0]["intervals"].as_array().unwrap(){
             assert_ne!(cell["exactFiniteLoadSupport"]["kind"],FINITE_CLOCK_PATCH_KIND);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_partially_overlapping_articulated_faces_use_clipped_world_area_and_reopen_its_witness()->Result<()>{
+        use super::super::{articulated_patch_receipt_matches_cell,FINITE_CLOCK_CLIPPED_PATCH_KIND};
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (mut program,inputs)=articulated_bearing_fixture(false,true);
+        let run=super::super::super::execute;
+        let direct=run(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        let proof=&direct["continuousVerification"];
+        let pair=&proof["geometry"]["pairs"][0];
+        let covers=|value:&Value,target:f64|value[0].as_f64().zip(value[1].as_f64())
+            .is_some_and(|(lo,hi)|lo<=target&&target<=hi);
+        for row in pair["intervals"].as_array().unwrap(){
+            let seat=&row["exactFiniteLoadSupport"];
+            assert_eq!(seat["kind"],FINITE_CLOCK_CLIPPED_PATCH_KIND);
+            let chart=&row["coplanarContactWitness"]["actualMaterialOverlapChart"];
+            assert_eq!(chart["firstCornersInSupportMaterialCoordinates"],
+                json!([[0.5,0.25,0.25],[-0.25,0.25,1.],[-0.25,1.,0.25]]));
+            assert!(covers(&chart["overlapFractionOfFullSupportFace"],0.25));
+            assert!(chart["overlapFractionOfFullSupportFace"][1].as_f64().unwrap()<0.26);
+            assert!(articulated_patch_receipt_matches_cell(seat,row,pair,&mut b,&cancel)?);
+            let mut forged=row.clone();
+            forged["coplanarContactWitness"]["actualMaterialOverlapChart"]["overlapFractionOfFullSupportFace"]=json!([0.75,0.75]);
+            assert!(!articulated_patch_receipt_matches_cell(seat,&forged,pair,&mut b,&cancel)?);
+        }
+        let force=&proof["continuousManifoldForceBalance"];
+        assert_eq!(force["solverMultipliersUsed"],false);
+        for row in force["intervals"].as_array().unwrap(){
+            let seat=&row["actualFiniteLoadSupport"][0];
+            assert_eq!(seat["kind"],FINITE_CLOCK_CLIPPED_PATCH_KIND);
+            let geometric=&seat["certifiedGeometricOverlapAreaSquareMetres"];
+            assert!(geometric[1].as_f64().unwrap()<0.51);
+            let span=&row["parameter"];
+            let u=0.5*span[0].as_f64().unwrap()+0.5*span[1].as_f64().unwrap();
+            let ideal=(1.+(-0.03125+0.03125*u).powi(2)).sqrt();
+            assert!(covers(geometric,0.5*ideal));
+            assert!(covers(&seat["normalLoadNewtons"],2.*ideal));
+            assert!(covers(&seat["equivalentMeanNormalTractionPascals"],4.));
+            assert_eq!(seat["pressureDistributionIdentified"],false);
+        }
+        program["operation"]=json!("constrained-step-stage");
+        let staged=run(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(staged["state"],"completed");
+        assert_eq!(staged["solution"]["continuousVerification"],*proof);
         Ok(())
     }
 

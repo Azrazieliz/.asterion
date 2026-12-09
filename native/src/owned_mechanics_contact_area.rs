@@ -130,6 +130,27 @@ fn conservative_inner_square(a:[Projected;3],z:[Projected;3],positive:[bool;2],u
     Ok((0.<lower&&lower<=upper&&upper.is_finite()).then_some(Range::interval(lower,upper)))
 }
 
+/// Independent intersection in the actual second face's barycentric
+/// chart. The final world area is this fraction times the instantaneous
+/// oriented support face area, including every retained deformation.
+pub(super) fn support_chart_fraction(rows:[[f64;3];3],b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    b.charge(96,c)?;
+    let a=rows.map(|point|[point[1],point[2]].map(Range::exact));
+    let z=[[0.,0.],[1.,0.],[0.,1.]].map(|point|point.map(Range::exact));
+    let signed_a=orientation(a);
+    // Opposed chart winding is part of the certificate, not a way to
+    // grant contact to two same-sided faces that happen to overlay.
+    if !signed_a.defined||signed_a.high>=0.{return Ok(None);}
+    let upper=Range::exact(-signed_a.low).mul(Range::exact(0.5)).high.min(0.5);
+    let area=if let Some(clipped)=clipped_area(a,z,false,true,b,c)?{clipped}
+        else if let Some(inner)=conservative_inner_square(a,z,[false,true],upper,b,c)?{inner}
+        else{return Ok(None);};
+    let fraction=Range::interval(area.low,area.high.min(upper)).mul(Range::exact(2.));
+    if !fraction.defined{return Ok(None);}
+    let fraction=Range::interval(fraction.low,fraction.high.min(1.));
+    Ok((fraction.defined&&fraction.low>0.).then_some(fraction))
+}
+
 pub(super) fn observe(a:[Point;3],z:[Point;3],axis:usize,frame:&'static str,b:&mut Budget,c:&AtomicBool)->Result<Option<Footprint>>{
     b.charge(192,c)?;
     if axis>=3||!all_defined(&a)||!all_defined(&z){return Ok(None);}
@@ -163,6 +184,20 @@ pub(super) fn observe(a:[Point;3],z:[Point;3],axis:usize,frame:&'static str,b:&m
 #[cfg(test)]
 mod future_area_tests {
     use super::*;
+    #[test]
+    fn coplanar_touch_disjoint_winding_and_positive_area_are_distinct_material_facts()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let point=|[x,y]:[f64;2]|[1.-x-y,x,y];
+        let patch=[[0.25,0.25],[0.25,1.],[1.,0.25]].map(point);
+        let clipped=support_chart_fraction(patch,&mut b,&cancel)?.unwrap();
+        assert!(clipped.low<=0.25&&clipped.high>=0.25&&clipped.high<0.26);
+        for non_bearing in [[[0.5,0.5],[1.,1.],[1.,0.5]],[[1.5,0.5],[1.5,1.],[2.,0.5]],
+            [[0.25,0.25],[1.,0.25],[0.25,1.]]]{
+            assert!(support_chart_fraction(non_bearing.map(point),&mut b,&cancel)?.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn clipped_partial_oblique_patches_preserve_actual_square_metres(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
