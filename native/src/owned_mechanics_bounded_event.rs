@@ -541,7 +541,7 @@ impl Event{
             };
             charts.push(Some(tangent_impulse::Chart{coefficient,rows:[row(0,b)?,row(1,b)?]}));
         }
-        tangent_impulse::certify(&charts,&geometry_normals,&masses,b,c)?;
+        let independent_disks=tangent_impulse::independent(&charts,&geometry_normals,&masses,b,c)?;
         let actual_time=rational_clock_key(cycle::rational(&clock)?);
         let mut contact=copy(interval,b,c)?;
         contact["clock"]["start"]=copy(&clock,b,c)?;
@@ -556,7 +556,7 @@ impl Event{
             impulse["coupledContacts"].as_array().filter(|v|v.len()==requests.len()).map(Vec::as_slice)
                 .ok_or("E_BINDING: bounded simultaneous representative observations")?
         }else{std::slice::from_ref(&impulse)};
-        let proof=physical_impulse::observe(&geometry_normals,&charts,&masses,&true_v,&after,requests,observations,&impulse["coulombTangentialImpulse"],
+        let proof=physical_impulse::observe(&geometry_normals,&charts,independent_disks,&masses,&true_v,&after,requests,observations,&impulse["coulombTangentialImpulse"],
             [speed_tol,momentum_tol,policy.velocity],&program["continuous"],b,c)?;
         let g=if manifold{Value::Null}else{json!(geometry_normals[0])};
         let effective_inverse=if manifold{Value::Null}else{proof.contacts[0]["effectiveInverseMassEnclosure"].clone()};
@@ -575,7 +575,7 @@ impl Event{
                 "positionOnlyCommonWorldTranslationColumns":translation_witnesses,
                 "effectiveInverseMassEnclosure":effective_inverse,"exactNormalDerivative":g,
                 "actualImpulseEnclosureNewtonSeconds":ideal_lambda,"coupledPhysicalContactProofs":proof.contacts,
-                "coupledEffectiveInverseMassEnclosures":proof.gram},
+                "coupledEffectiveInverseMassEnclosures":proof.gram,"combinedPhysicalNormalTangentSolve":proof.combined},
             "executionClock":clock,"executionClockIsPhysicalRoot":false,"actualTimeErrorUpperSeconds":time_error,
             "actualPositionCorrectionUpperMetres":position_error.high,"unconstrainedNumericalEndCoordinate":scalar_nominal,
             "unconstrainedNumericalEndCoordinates":nominal,"actualPhysicalRootPositionErrorUpperMetres":physical_position_error.high,
@@ -588,7 +588,7 @@ impl Event{
             "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":gauge_indices.is_empty(),
             "sameFiniteRelativeContactGeometryAtPhysicalRoot":true,
-            "scope":"multi-coordinate position-driven finite contact; exact coupled normal support, independently decoupled Coulomb tangent disks where authorized, and local full-state event errors, not a global trajectory bound",
+            "scope":"multi-coordinate position-driven finite contact; exact coupled normal support, joint sticking or independently decoupled sliding where authorized, and local full-state event errors, not a global trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
     pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{

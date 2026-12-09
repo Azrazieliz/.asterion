@@ -7,6 +7,7 @@ use super::*;
 pub(super) struct Proof {
     pub(super) contacts:Vec<Value>,
     pub(super) gram:Vec<Vec<[f64;2]>>,
+    pub(super) combined:Value,
     pub(super) post_error:f64,
     pub(super) normal_error:f64,
     pub(super) momentum_error:f64,
@@ -51,8 +52,8 @@ fn interval_active_solve(gram:&[Range],n:usize,active:&[usize],demand:&[Range],b
     for i in 0..m{b.charge(48,c)?;x[i]=x[i].div(diagonal[i]);}
     for i in (0..m).rev(){
         for j in i+1..m{b.charge(64,c)?;x[i]=x[i].sub(lower[j*m+i].mul(x[j]));}
-        if !x[i].defined||x[i].low<=0.{
-            return Err("E_EVIDENCE: claimed active physical-root normal impulse is not strictly compressive".into());
+        if !x[i].defined{
+            return Err("E_EVIDENCE: exact-root active kinetic block produced an unbounded load".into());
         }
     }
     let mut loads=vec![ex(0.);n];
@@ -60,7 +61,65 @@ fn interval_active_solve(gram:&[Range],n:usize,active:&[usize],demand:&[Range],b
     Ok(loads)
 }
 
-pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],mass:&[f64],incoming:&[Range],actual_after:&[f64],requests:&[Value],
+fn column_pair(a:&[f64],z:&[f64],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let mut total=ex(0.);
+    for ((&x,&y),&m) in a.iter().zip(z).zip(mass){
+        b.charge(96,c)?;total=total.add(ex(x).mul(ex(y)).mul(ex(m)));
+    }
+    Ok(total)
+}
+fn rate(row:&[f64],incoming:&[Range],b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let mut total=ex(0.);
+    for (&g,&u) in row.iter().zip(incoming){b.charge(96,c)?;total=total.add(ex(g).mul(u));}
+    Ok(total)
+}
+struct Joint {normals:Vec<Range>,tangents:Vec<Option<[Range;2]>>,proof:Value}
+fn joint_sticking(normals:&[Vec<f64>],tangents:&[Option<tangent_impulse::Chart>],active:&[usize],demand:&[Range],
+    incoming:&[Range],representatives:&[&Value],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Joint>{
+    let maximum=active.len().checked_mul(3).ok_or("E_LIMIT: combined algebraic-contact row extent")?;
+    let square=maximum.checked_mul(maximum).ok_or("E_LIMIT: combined algebraic-contact Gram size")?;
+    b.reserve(bytes(square,256)?.checked_add(bytes(maximum,4096)?).ok_or("E_LIMIT: algebraic coupled stick accounting")?)?;
+    let mut jacobians:Vec<(&[f64],usize,Option<usize>,Range)>=Vec::new();jacobians.try_reserve_exact(maximum)?;
+    for &i in active{
+        b.charge(72,c)?;
+        jacobians.push((&normals[i],i,None,demand[i]));
+        let Some(tangent)=tangents[i].as_ref()else{continue;};
+        if representatives[i]["kind"]!="sticking"{
+            return Err("E_UNIDENTIFIED: jointly coupled algebraic Coulomb slip needs independent nonlinear disk enclosure".into());
+        }
+        for axis in 0..2{
+            let row=&tangent.rows[axis];
+            if row.iter().all(|v|*v==0.){continue;}
+            jacobians.push((row,i,Some(axis),rate(row,incoming,b,c)?.neg()));
+        }
+    }
+    let n=jacobians.len();
+    let mut gram=vec![ex(0.);n.checked_mul(n).ok_or("E_LIMIT: actual combined algebraic-contact rows")?];
+    for i in 0..n{
+        for j in 0..=i{
+            let value=column_pair(jacobians[i].0,jacobians[j].0,mass,b,c)?;
+            gram[i*n+j]=value;gram[j*n+i]=value;
+        }
+    }
+    let rhs=jacobians.iter().map(|row|row.3).collect::<Vec<_>>();
+    let every=(0..n).collect::<Vec<_>>();
+    let load=interval_active_solve(&gram,n,&every,&rhs,b,c)?;
+    let mut normal=vec![ex(0.);normals.len()];
+    let mut tangent=tangents.iter().map(|v|v.as_ref().map(|_|[ex(0.);2])).collect::<Vec<_>>();
+    let mut rows=Vec::new();rows.try_reserve_exact(n)?;
+    for ((_,i,axis,rhs),load) in jacobians.into_iter().zip(load){
+        b.charge(96,c)?;
+        if let Some(axis)=axis{
+            tangent[i].as_mut().ok_or("E_INVARIANT: actual combined tangential impulse")?[axis]=load;
+        }else{normal[i]=load;}
+        rows.push(json!({"sourceConstraintIndex":i,"tangentAxis":axis,"signedVelocityDemand":bounds(rhs),"actualImpulse":bounds(load)}));
+    }
+    let gram=gram.chunks(n).map(|row|row.iter().copied().map(bounds).collect::<Vec<_>>()).collect::<Vec<_>>();
+    Ok(Joint{normals:normal,tangents:tangent,proof:json!({"state":"exact-root-coupled-sticking-gram",
+        "independentPositiveActiveGram":true,"normalAndOriginalTangentRows":rows,"allEffectiveMassEnclosures":gram})})
+}
+
+pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],independent_disks:bool,mass:&[f64],incoming:&[Range],actual_after:&[f64],requests:&[Value],
     observed:&[Value],tangents:&Value,limits:[f64;3],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Proof>{
     let n=normals.len();let d=mass.len();
     if n==0||charts.len()!=n||requests.len()!=n||observed.len()!=n||incoming.len()!=d||actual_after.len()!=d||
@@ -105,7 +164,6 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
             }
         }
         if active.is_empty(){return Err("E_EVIDENCE: no compressive actual physical-root contact".into());}
-        let ideal=interval_active_solve(&gram,n,&active,&demand,b,c)?;
         let mut normal_error=0f64;
         let mut work=ex(0.);
         let mut contacts=Vec::new();let mut disks=Vec::new();
@@ -115,9 +173,47 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
             _=>return Err("E_BINDING: actual representative tangent receipt roster".into()),
         };
         let mut tangent_count=0usize;
+        let mut representatives=Vec::new();representatives.try_reserve_exact(n)?;
+        for (i,request) in requests.iter().enumerate(){
+            let mut representative=None;
+            if charts[i].is_some(){
+                for row in tangent_catalog{
+                    b.charge(32,c)?;
+                    if row["signedConstraint"]==request["constraint"]&&representative.replace(row).is_some(){
+                        return Err("E_BINDING: duplicate actual original Coulomb contact tangent receipt".into());
+                    }
+                }
+            }
+            tangent_count+=usize::from(representative.is_some());
+            representatives.push(representative.unwrap_or(&Value::Null));
+        }
+        if tangent_count!=tangent_catalog.len(){
+            return Err("E_BINDING: representative Coulomb tangent receipt outside actual bounded source roster".into());
+        }
+        let joint=if independent_disks{None}else{Some(joint_sticking(normals,charts,&active,&demand,incoming,&representatives,mass,b,c)?)};
+        let candidate;
+        let ideal=if let Some(joint)=joint.as_ref(){&joint.normals}else{
+            candidate=interval_active_solve(&gram,n,&active,&demand,b,c)?;
+            &candidate
+        };
+        for &i in &active{
+            if !ideal[i].defined||ideal[i].low<=0.{
+                return Err("E_EVIDENCE: claimed active physical-root normal impulse is not strictly compressive".into());
+            }
+        }
         for i in 0..n{
             let mut physical_slack=demand[i].neg();
-            for j in 0..n{b.charge(64,c)?;physical_slack=physical_slack.add(gram[i*n+j].mul(ideal[j]));}
+            for j in 0..n{
+                b.charge(64,c)?;physical_slack=physical_slack.add(gram[i*n+j].mul(ideal[j]));
+                if let (Some(joint),Some(chart))=(joint.as_ref(),charts[j].as_ref()){
+                    let impulses=joint.tangents[j].ok_or("E_INVARIANT: actual combined contact tangents")?;
+                    for axis in 0..2{
+                        if impulses[axis].low==0.&&impulses[axis].high==0.{continue;}
+                        let gain=column_pair(&normals[i],&chart.rows[axis],mass,b,c)?;
+                        physical_slack=physical_slack.add(gain.mul(impulses[axis]));
+                    }
+                }
+            }
             let support=sampled_load[i]>0.;
             if !physical_slack.defined||(!support&&physical_slack.low<0.){
                 return Err("E_EVIDENCE: proposed inactive physical-root contact does not prove complementarity slack".into());
@@ -132,16 +228,9 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
             work=work.add(rate[i].add(sampled_after[i]).mul(ex(0.5)).mul(ex(sampled_load[i])));
             let mut tangent_proof=Value::Null;
             let resolved=if let Some(source)=&charts[i]{
-                let mut representative=None;
-                for value in tangent_catalog{
-                    b.charge(32,c)?;
-                    if value["signedConstraint"]==requests[i]["constraint"]&&representative.replace(value).is_some(){
-                        return Err("E_BINDING: duplicate actual original Coulomb contact tangent receipt".into());
-                    }
-                }
-                tangent_count+=usize::from(representative.is_some());
+                let combined=joint.as_ref().and_then(|v|v.tangents[i]);
                 let mut solved=tangent_impulse::observe(source,mass,incoming,actual_after,ideal[i],sampled_load[i],
-                    representative.unwrap_or(&Value::Null),[limits[0],limits[1]],b,c)?;
+                    representatives[i],combined,[limits[0],limits[1]],b,c)?;
                 work=work.add(solved.work);
                 tangent_proof=std::mem::take(&mut solved.proof);
                 Some(solved)
@@ -154,9 +243,6 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
                 "physicalRootComplementaritySlack":bounds(physical_slack),
                 "representativePhysicalRootRestitutionResidual":bounds(sampled_slack),
                 "independentPhysicalCoulombTangentProof":tangent_proof}));
-        }
-        if tangent_count!=tangent_catalog.len(){
-            return Err("E_BINDING: representative Coulomb tangent receipt outside actual bounded source roster".into());
         }
         let mut energy=ex(0.);
         let mut post_error=ex(0.);
@@ -193,13 +279,15 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
             json!({"energyChangeJoules":bounds(energy),"relativeWorkJoules":bounds(work),"residualUpperJoules":residual})
         }else{Value::Null};
         let gram=gram.chunks(n).map(|row|row.iter().copied().map(bounds).collect()).collect();
-        Ok(Proof{contacts,gram,post_error:post_error.high,normal_error,
+        let combined=joint.map(|v|v.proof).unwrap_or(Value::Null);
+        Ok(Proof{contacts,gram,combined,post_error:post_error.high,normal_error,
             momentum_error:momentum_error.high,work:work_proof})
     })?;
     let retained=result.contacts.iter().try_fold(0u64,|sum,contact|->Result<u64>{
         sum.checked_add(super::super::super::held(contact,b,c)?).ok_or_else(||"E_LIMIT: retained coupled root contact evidence".into())
     })?;
+    let joint=super::super::super::held(&result.combined,b,c)?;
     b.reserve(retained.checked_add(bytes(cells,16)?).and_then(|v|v.checked_add(bytes(n,24).ok()?))
-        .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained coupled physical-root proof")?)?;
+        .and_then(|v|v.checked_add(joint)).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained coupled physical-root proof")?)?;
     Ok(result)
 }

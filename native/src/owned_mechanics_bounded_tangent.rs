@@ -64,26 +64,26 @@ fn exact_orthogonal(a:&[f64],z:&[f64],mass:&[f64],b:&mut Budget,c:&AtomicBool)->
         Ok(sum.sign()==Sign::NoSign)
     })
 }
-pub(super) fn certify(charts:&[Option<Chart>],normals:&[Vec<f64>],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn independent(charts:&[Option<Chart>],normals:&[Vec<f64>],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     for (i,chart) in charts.iter().enumerate(){
         let Some(chart)=chart else{continue;};
         if chart.rows.iter().any(|r|r.len()!=mass.len()){return Err("E_INVARIANT: original exact-root tangent size".into());}
         for row in &chart.rows{
             for normal in normals{
                 if !exact_orthogonal(row,normal,mass,b,c)?{
-                    return Err("E_UNIDENTIFIED: actual algebraic-contact tangent-normal kinetic cross coupling needs joint Coulomb enclosure".into());
+                    return Ok(false);
                 }
             }
             for other in charts[..i].iter().flatten(){
                 for prior in &other.rows{
                     if !exact_orthogonal(row,prior,mass,b,c)?{
-                        return Err("E_UNIDENTIFIED: actual algebraic-contact cross-disk kinetic coupling needs joint Coulomb enclosure".into());
+                        return Ok(false);
                     }
                 }
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 fn norm(v:[Range;2],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if v.iter().all(|v|v.defined&&v.low==0.&&v.high==0.){return Ok(ex(0.));}
@@ -147,7 +147,7 @@ fn disk(metric:[Range;3],slip:[Range;2],radius:Range,sliding:bool,b:&mut Budget,
 }
 
 pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],normal:Range,
-    nominal_normal:f64,representative:&Value,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Resolved>{
+    nominal_normal:f64,representative:&Value,combined_stick:Option<[Range;2]>,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Resolved>{
     if nominal_normal==0.{
         if !representative.is_null()||!normal.defined||normal.low!=0.||normal.high!=0.{
             return Err("E_BINDING: inactive algebraic-root Coulomb row has a witnessed tangent or normal impulse".into());
@@ -188,7 +188,16 @@ pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],no
     if !cone_defect.defined||cone_defect.high>limits[1]||sliding&&cone_defect.low< -limits[1]{
         return Err("E_EVIDENCE: applied algebraic-root tangent violates the independent Coulomb disk".into());
     }
-    let (physical,eta)=disk(solve_metric,rate,radius,sliding,b,c)?;
+    let (physical,eta)=if let Some(load)=combined_stick{
+        // The exact coupled normal/tangent linear system supplies the
+        // physical zero-slip solution. The separate disk then proves that
+        // this solution really lies in the original friction cone.
+        let magnitude=norm(load,b,c)?;
+        if sliding||!radius.defined||radius.low<=0.||!magnitude.defined||magnitude.high>radius.low{
+            return Err("E_EVIDENCE: exact-root coupled stick load is not proved in the actual Coulomb cone".into());
+        }
+        (load,ex(0.))
+    }else{disk(solve_metric,rate,radius,sliding,b,c)?};
     let mut work=ex(0.);
     for i in 0..2{
         bound(terminal_rate[i].add(eta.mul(ex(applied[i]))),limits[0],"physical-root tangent stationarity")?;
@@ -200,7 +209,8 @@ pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],no
     }
     Ok(Resolved{physical,applied,work,proof:json!({
         "state":if sliding{"sliding"}else{"sticking"},"independentOriginalTangentJacobian":chart.rows,
-        "trueZeroVelocityTangentAxes":null,"exactMetricDecouplingProved":true,"originalProperWorldTangentFrameExact":true,
+        "trueZeroVelocityTangentAxes":null,"exactMetricDecouplingProved":combined_stick.is_none(),
+        "jointNormalTangentStickSolve":combined_stick.is_some(),"originalProperWorldTangentFrameExact":true,
         "tangentMetricPackedEnclosures":metric.map(bounds),"actualPhysicalConeRadiusEnclosure":bounds(radius),
         "physicalTangentImpulseEnclosureNewtonSeconds":physical.map(bounds),"physicalRootMultiplierEnclosure":bounds(eta),
         "physicalRootIncomingTangentSpeedBounds":rate.map(bounds),"representativeTangentImpulseNewtonSeconds":applied,
