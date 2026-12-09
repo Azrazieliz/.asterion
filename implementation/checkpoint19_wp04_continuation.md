@@ -4408,3 +4408,10 @@ pins the attachment seed, binding geometry and original joint catalog.
 Competing seam selections and geometry substitution fail; a missing
 attachment never falls back to another body representation. General
 autonomous anatomical correspondence remains source work.
+
+A separately authorized local attachment can now be exported as
+geometry-only GLB on request. The encoder consumes the exact selected
+native attachment; the independent reopen checks its active roots,
+triangle order, world positions, winding and intersections. Geometry
+export does not claim complete Character coverage, rig parity,
+appearance parity or proof of physical clearance.

@@ -258,6 +258,15 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
             if not 0<precision<=0.01 or type(pairs) is not int or not 1<=pairs<=16_777_216 or type(encoded) is not int or not 1<=encoded<=64<<20:
                 fail("invalid_character_membership", "Bound all reread conventional geometry and exact source evidence requirements")
             composed["glb"]={"maximumCoordinateShiftMetres":precision,"maximumReopenedIntersectionPairs":pairs,"maximumEncodedBytes":encoded}
+        if body.get("localAttachmentGlb") is not None:
+            selector=body["localAttachmentGlb"]
+            if not isinstance(selector,dict) or "glb" not in composed or "maximumMixedFacetSubcells" not in policy:
+                fail("unscoped_character_membership","Local measured body export needs its own selected geometry and an enrolled conventional conversion")
+            index=selector.get("measuredAttachmentRegion")
+            if type(index) is not int or not 0<=index<policy["maximumMixedFacetSubcells"]:
+                fail("unscoped_character_membership","Select one bounded original measured body attachment for export")
+            composed["localAttachmentGlb"]={"measuredAttachmentRegion":index,
+                "measuredAttachmentGeometrySha256":sha(selector.get("measuredAttachmentGeometrySha256"))}
         binding,rig_sources=prepare_body_rig(body.get("rigBinding"),policy,authorized,seen)
         if binding is not None:
             composed["rigBinding"]=binding

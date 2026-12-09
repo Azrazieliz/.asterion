@@ -343,9 +343,19 @@ mod future_fixtures{
         let body=selected_body(&body_candidate,&selector,&json!({"characterForm":"actual-form"}),&mut b,&c).unwrap();
         assert_eq!(body["components"][0]["id"],"body-measured-local-attachment-0");
         assert_eq!(body["characterForm"],"actual-form");
+        let scope=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":8,"localAttachmentGlb":selector,"glb":{"maximumCoordinateShiftMetres":0.00001,
+                "maximumReopenedIntersectionPairs":128,"maximumEncodedBytes":1048576}});
+        let exported=super::super::independent_body::export_local_attachment(&body_candidate,&Value::Null,&scope,&mut b,&c).unwrap();
+        assert!(exported["glb"].is_object());
+        assert_eq!(exported["glbVerification"]["state"],"geometry-only-body-glb-independently-reopened");
+        assert_eq!(exported["glbVerification"]["sourceSurface"],"local-measured-attachment");
+        assert_eq!(exported["glbVerification"]["wholeCharacterCoverageCertified"],false);
         let mut substituted=body_candidate;
         substituted["actualLocallyAttachedMeasuredSurfaces"]["patches"][0]["attachment"]["native"]["vertices"][0][0]=json!(0.1);
         assert!(selected_body(&substituted,&selector,&Value::Null,&mut b,&c).is_err());
+        assert!(super::super::independent_body::export_local_attachment(&substituted,&Value::Null,&scope,&mut b,&c).is_err());
         let mut two=mixed.clone();
         two["nativeConnectedSubregions"].as_array_mut().unwrap().push(json!({"role":"body",
             "nativeIndependentSurface":{"frame":"part","units":"m","vertices":[[0.,1.,0.],[0.,0.,0.],[1.,0.,0.]],

@@ -914,6 +914,28 @@ fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicB
     b.reserve(retained)?;Ok(result)
 }
 
+pub(super) fn export_local_attachment(composition:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let s=Settings::read(policy)?;
+    if policy["localAttachmentGlb"].is_null()||policy["glb"].is_null(){
+        return Err("E_SCOPE: independently enroll exact local Character attachment conventional conversion".into());
+    }
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let selected=super::attachment::selected_body(composition,&policy["localAttachmentGlb"],membership,b,c)?;
+        if selected.is_null(){
+            return Ok(json!({"glb":null,"glbVerification":{"state":"unavailable-no-exact-selected-local-character-attachment",
+                "sourceSurface":"local-measured-attachment"}}));
+        }
+        let (glb,mut checked)=export_stitched(&selected,&s,&policy["glb"],b,c)?;
+        b.reserve(768)?;
+        checked["sourceSurface"]=json!("local-measured-attachment");
+        checked["selectedAttachmentGeometrySha256"]=policy["localAttachmentGlb"]["measuredAttachmentGeometrySha256"].clone();
+        checked["wholeCharacterCoverageCertified"]=json!(false);
+        Ok(json!({"glb":glb,"glbVerification":checked}))
+    })?;
+    b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    Ok(result)
+}
+
 pub(super) fn verify_attachment_topology(triangles:&[[usize;3]],vertices:&[Point],b:&mut Budget,c:&AtomicBool)
     ->Result<Option<Vec<[usize;2]>>>{
     exact_seam::verify_topology(triangles,vertices,b,c)

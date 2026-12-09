@@ -559,6 +559,10 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
                 attached["canonicalMutation"]=json!(false);
                 assembled["actualLocallyAttachedMeasuredSurfaces"]=attached;
             }
+            if request["includeLocalMeasuredAttachmentGlb"]==true{
+                let output=independent_body::export_local_attachment(&assembled,policy,composition,b,c)?;
+                assembled["selectedLocalMeasuredAttachmentGlb"]=output;
+            }
             assembled
         }else{Value::Null};
         let appearance=independent_body_appearance::apply_composed(&body,request,&policy["independentBody"],policy,&seen,

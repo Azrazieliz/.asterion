@@ -318,6 +318,8 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         ||request["reconstructBareBodyCounterpart"]==true&&(!separate||pair_policy["bareCounterpart"].is_null())
         ||request["composeIndependentBody"]==true&&(!separate||pair_policy["independentBody"].is_null())
         ||request["includeIndependentBodyGlb"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["glb"].is_null())
+        ||request["includeLocalMeasuredAttachmentGlb"]==true&&(!separate||request["composeIndependentBody"]!=true
+            ||pair_policy["independentBody"]["glb"].is_null()||pair_policy["independentBody"]["localAttachmentGlb"].is_null())
         ||request["includeExactSeamJoinedBodyGlb"]==true&&(!separate||request["composeIndependentBody"]!=true
             ||pair_policy["independentBody"]["exactSeamJoining"].is_null()||pair_policy["independentBody"]["glb"].is_null())
         ||request["useExactSeamJoinedBodyForRig"]==true&&(request["bindIndependentBodyRig"]!=true
