@@ -10,6 +10,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 #[path="owned_surface_diagonal_relative_skin.rs"]mod relative;
 #[path="owned_surface_diagonal_shading.rs"]mod shading;
 #[path="owned_surface_diagonal_rotation.rs"]mod rotating;
+#[path="owned_surface_diagonal_uniform_skin.rs"]mod uniform;
 
 type Vec3=[f64;3];
 type Matrix=[[f64;4];4];
@@ -307,10 +308,12 @@ pub(crate) fn native(asset:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&At
     if quad.iter().any(|&v|ids.get(v).is_none()||weights.get(v).is_none()){
         return Err("E_BINDING: incomplete selected diagonal influence rows".into());
     }
-    if quad.iter().all(|&v|ids[v]==ids[quad[0]]&&weights[v]==weights[quad[0]]){return Ok(false);}
     b.with_live_scope(|b|->Result<bool>{
         let palette=native_palette(part,quad,b,c)?;
-        if palette.iter().all(|row|*row==palette[0]){return Ok(false);}
+        if palette.iter().all(|row|*row==palette[0]){
+            uniform::certify(Rig::Native(asset),&palette,b,c)?;
+            return Ok(false);
+        }
         certify(Rig::Native(asset),&palette,b,c)?;
         Ok(true)
     })
@@ -339,6 +342,12 @@ pub(crate) fn native_relative(asset:&Value,part:&Value,quad:[usize;4],morph:Opti
     b.with_live_scope(|b|{
         let palette=native_palette(part,quad,b,c)?;
         relative::certify(Rig::Native(asset),part,quad,&palette,morph,authority,b,c)
+    })
+}
+pub(crate) fn reopen_uniform(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=actual_palette(part,quad,b,c)?;
+        uniform::certify(decoded_rig(asset,glb)?,&palette,b,c)
     })
 }
 pub(crate) fn reopen_relative(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
