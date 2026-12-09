@@ -377,6 +377,41 @@ mod retained_metadata_tests{
         assert!(work>0&&work<1000);assert_eq!(reads,0);
     }
     #[test]
+    fn actual_portable_nested_authority_failure_keeps_first_typed_rejection() {
+        struct Denied;
+        impl NativeCalls for Denied {
+            fn call(&mut self,_:u32,_:&[u8],_:u64,_:&AtomicBool)->Result<(Vec<u8>,u64)>{
+                Err(with_failed_work("E_PERMISSION: native selector outside lease".into(),31,0))
+            }
+            fn call_bounded(&mut self,kind:u32,input:&[u8],maximum:u64,_:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>{
+                self.call(kind,input,maximum,cancel)
+            }
+        }
+        // Genuine guest imports request and passes its argument buffer to
+        // an actual host callback instead of hardcoding a guest error code.
+        const MODULE:&[u8]=b"\0asm\x01\0\0\0\x01\x0c\x02\x60\x02\x7f\x7f\x01\x7f\x60\x01\x7f\x01\x7f\x02\x1d\x01\x11asterion.native/1\x07request\0\0\x03\x02\x01\x01\x07\x0a\x01\x06invoke\0\x01\x0a\x0a\x01\x08\0\x41\0\x20\0\x10\0\x0b";
+        let mut policy=state(2<<20).policy;
+        policy.runtime_reservation=1<<20;policy.handle_bytes=1<<20;
+        policy.allowed_imports.insert("request".into());
+        let digest=format!("{:x}",Sha256::digest(MODULE));
+        let error=invoke(MODULE,&digest,"invoke",Vec::new(),policy,Box::new(Denied),Arc::new(AtomicBool::new(false)))
+            .err().expect("actual host rejection");
+        assert_eq!(error.to_string(),"E_PERMISSION: native selector outside lease");
+        assert!(failed_work(error.as_ref()).unwrap().0>=31);
+    }
+    #[test]
+    fn first_typed_fault_is_bounded_and_preserves_utf8() {
+        let mut full=state(8192);
+        let long=format!("E_PERMISSION: {}", "é".repeat(5000));
+        full.fail(&long);full.fail("E_SCOPE: later unrelated diagnostic");
+        let Some(AbiFault::Typed(actual))=full.fault else {panic!("expected bounded typed first failure");};
+        assert!(actual.starts_with("E_PERMISSION: "));
+        assert!(actual.len()<=MAX_ABI_FAULT_BYTES&&actual.ends_with('é'));
+        let mut small=state(1024);
+        small.fail("E_PERMISSION: not enough admitted memory to retain detail");
+        assert!(matches!(small.fault,Some(AbiFault::Unavailable)));
+    }
+    #[test]
     fn cancelled_callback_can_settle_only_the_work_consumed() {
         let mut state=state(1024);
         state.charge(5).unwrap();state.charge(200).unwrap();
