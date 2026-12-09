@@ -157,7 +157,16 @@ def _calibrated_registration(spec, allowed, *, source, prototype, frame, extent,
         if not 0<pivot<1 or not 0<denominator<=1 or maximum<7:
             fail("invalid_character_plate_features","Projective registration needs signed source-rank and normalized denominator bounds")
         approved.update(minimumProjectivePivotRatio=pivot,minimumProjectiveDenominator=denominator)
-    elif any(spec.get(key) is not None for key in ("minimumProjectivePivotRatio","minimumProjectiveDenominator")):
+        curve=spec.get("projectiveCurveApproximation")
+        if curve is not None:
+            if (not isinstance(curve,dict) or set(curve)!={"schema","maximumProjectionErrorPixels","maximumSubdivisionDepth","maximumProjectedSegments"}
+                    or curve.get("schema")!="asterion.character-projective-curve-approximation/1"
+                    or type(curve.get("maximumSubdivisionDepth")) is not int or not 1<=curve["maximumSubdivisionDepth"]<=48
+                    or type(curve.get("maximumProjectedSegments")) is not int or curve["maximumProjectedSegments"]<=0
+                    or finite(curve.get("maximumProjectionErrorPixels"))<=0):
+                fail("invalid_character_plate_features","Rational projective curves need signed pixel and subdivision budgets")
+            approved["projectiveCurveApproximation"]=deepcopy(curve)
+    elif any(spec.get(key) is not None for key in ("minimumProjectivePivotRatio","minimumProjectiveDenominator","projectiveCurveApproximation")):
         fail("invalid_character_plate_features","Projective bounds cannot silently authorize a different registration")
     if approved["minimumScale"]>approved["maximumScale"]:
         fail("invalid_character_plate_features","Contradictory physical scale limits in calibration policy")

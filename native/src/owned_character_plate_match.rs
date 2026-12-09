@@ -30,13 +30,14 @@ fn positive(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&*v>0.).ok
 fn strkey(v:&Value)->Result<&str>{v.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or_else(||"E_EVIDENCE: exact registration landmark or provenance identity".into())}
 fn inside_extent(point:Point,extent:Point)->bool{(0..2).all(|k|point[k]>=0.&&point[k]<=extent[k])}
 #[derive(Clone,Copy)]struct Landmark{prototype:Point,target:Point,error:f64}
-struct Calibration{projective:Option<projective::Projective>,scale:f64,linear:[Point;2],stretch:Point,mode:&'static str,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
+struct Calibration{projective:Option<projective::Projective>,curve:Option<projective::CurvePolicy>,scale:f64,linear:[Point;2],stretch:Point,mode:&'static str,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
 impl Calibration{
     fn payload(&self,catalog:&Value)->Value{
         json!({"model":self.mode,"scale":self.scale,"principalStretches":self.stretch,
             "areaEquivalentScale":self.scale,"rotationRadians":self.rotation,"linearTransform":self.projective.is_none().then_some(self.linear),
             "linearSimilarity":(self.projective.is_none()&&!self.mode.starts_with("proper measured planar affine")).then_some(self.linear),
             "projectiveTransform":self.projective.map(|model|model.payload()),
+            "projectiveCurveErrorBoundPixels":self.curve.map(|rule|rule.pixels),
             "offsetPixels":self.projective.is_none().then_some(self.offset),"admittedHoldoutConvexHull":self.held_hull,"envelopePixels":self.uncertainty,
             "rasterUncertaintyPaddingPixels":self.pad,"maximumFittingResidualWithUncertainty":self.fit,
             "maximumHeldoutResidualWithUncertainty":self.holdout,"calibrationEvidence":catalog["geometricRegistration"]["calibrationEvidence"],
@@ -173,6 +174,7 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     let Some(check)=spread(&partitions[1],false,b,c)?else{return Ok(None);};
     if fit.spread<minimum_spread||check.spread<minimum_spread{return Ok(None);}
     if is_projective{
+        let curve=projective::CurvePolicy::read(&policy["projectiveCurveApproximation"])?;
         let Some(model)=b.with_live_scope(|b|projective::fit(&partitions[0],fit.from,fit.to,proto[0].max(proto[1]),
             target[0].max(target[1]),policy,b,c))?else{return Ok(None);};
         let held_hull=convex_hull(partitions[1].iter().map(|x|x.prototype).collect(),b,c)?;
@@ -197,10 +199,11 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
         let Some(heldout)=worst(&partitions[1],b)?else{return Ok(None);};
         if fitting>positive(&policy["maximumFitErrorPixels"])?||heldout>positive(&policy["maximumHeldoutErrorPixels"])?{return Ok(None);}
         let displacement=fitting.max(heldout);
-        let padding=(displacement+(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
+        let padding=(displacement+curve.map_or(0.,|rule|rule.pixels)
+            +(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
         let pad=padding.checked_add(1).ok_or("E_LIMIT: calibrated projective raster guard")?;
         if pad>count(&policy["maximumRasterPaddingPixels"])?{return Ok(None);}
-        return Ok(Some(Calibration{projective:Some(model),scale:proof.area_scale,linear:[[0.;2];2],offset:[0.;2],
+        return Ok(Some(Calibration{projective:Some(model),curve,scale:proof.area_scale,linear:[[0.;2];2],offset:[0.;2],
             stretch:[proof.minimum_scale,proof.maximum_scale],mode:"proper measured planar projective; no hidden extrapolation",
             rotation:Some(proof.rotation),held_hull,pad,holdout:heldout,fit:fitting,uncertainty:displacement}));
     }
@@ -262,7 +265,7 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     let padding=(displacement+(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
     let pad=padding.checked_add(1).ok_or("E_LIMIT: calibrated raster guard")?;
     if pad>count(&policy["maximumRasterPaddingPixels"])?{return Ok(None);}
-    Ok(Some(Calibration{projective:None,scale,linear,stretch:[smallest,largest],mode,rotation,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
+    Ok(Some(Calibration{projective:None,curve:None,scale,linear,stretch:[smallest,largest],mode,rotation,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
 }
 fn position_registered(raw:&Value,model:&Calibration,canvas:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let point=coordinate(raw)?;b.charge(32,c)?;
@@ -290,12 +293,53 @@ fn registered_path(path:&Value,model:&Calibration,canvas:Point,b:&mut Budget,c:&
     if let Some(commands)=converted.get_mut("commands"){
         if converted_path_points_also_supplied(path){return Err("E_SCOPE: competing prototype geometry path coordinates".into());}
         let commands=commands.as_array_mut().ok_or("E_TYPE: actual native line/curve command path")?;
-        for command in commands{
-            if model.projective.is_some()&&matches!(command["op"].as_str(),Some("quadratic"|"Q"|"cubic"|"C")){
-                // Rational Bézier forms are not equivalent to their
-                // projected ordinary controls; leave these paths unresolved.
-                return Ok(None);
+        if let Some(perspective)=model.projective{
+            let mut output=Vec::new();
+            let mut previous=None;
+            let mut opening=None;
+            let mut used=0;
+            for command in commands.iter(){
+                b.charge(16,c)?;
+                match command["op"].as_str(){
+                    Some("move"|"M"|"line"|"L")=>{
+                        let Some(point)=position_registered(&command["point"],model,canvas,b,c)?else{return Ok(None);};
+                        let last=coordinate(&command["point"])?;
+                        previous=Some(last);
+                        if matches!(command["op"].as_str(),Some("move"|"M")){opening=Some(last);}
+                        b.reserve(256)?;output.push(json!({"op":command["op"],"point":point}));
+                    }
+                    Some("close"|"Z")=>{
+                        previous=opening;
+                        b.reserve(128)?;output.push(json!({"op":command["op"]}));
+                    }
+                    Some("quadratic"|"Q"|"cubic"|"C")=>{
+                        let Some(policy)=model.curve else{return Ok(None);};
+                        let Some(last)=previous else{return Err("E_TYPE: actual observed projective path start".into());};
+                        let mut control=vec![last];
+                        let keys=if matches!(command["op"].as_str(),Some("quadratic"|"Q")){
+                            &["control","point"][..]
+                        }else{&["control1","control2","point"][..]};
+                        for &key in keys{
+                            if position_registered(&command[key],model,canvas,b,c)?.is_none(){return Ok(None);}
+                            control.push(coordinate(&command[key])?);
+                        }
+                        let Some(points)=projective::flatten(perspective,&control,policy,&mut used,b,c)?else{return Ok(None);};
+                        let retained=u64::try_from(points.capacity())?.checked_mul(16).ok_or("E_LIMIT: projected path transient vertices")?;
+                        b.reserve(retained)?;
+                        for point in points{
+                            b.charge(12,c)?;b.reserve(256)?;
+                            output.push(json!({"op":"line","point":point}));
+                        }
+                        b.release(retained);
+                        previous=control.last().copied();
+                    }
+                    _=>return Err("E_CAPABILITY: actual registered projective path commands".into()),
+                }
             }
+            *commands=output;
+            return Ok(Some(converted));
+        }
+        for command in commands{
             let keys:&[&str]=match command["op"].as_str(){
                 Some("move"|"M"|"line"|"L")=>&["point"],Some("quadratic"|"Q")=>&["control","point"],
                 Some("cubic"|"C")=>&["control1","control2","point"],Some("close"|"Z")=>&[],

@@ -21,8 +21,9 @@ impl Projective{
         let [a,b,c,d,e,f,g,h]=self.terms.map(Range::exact);
         ([a.mul(x).add(b.mul(y)).add(c),d.mul(x).add(e.mul(y)).add(f)],Range::exact(1.).add(g.mul(x)).add(h.mul(y)))
     }
-    pub(super) fn projected(&self,p:Point)->Option<[Range;2]>{
-        let [x,y]=self.normalized(p.map(Range::exact));
+    pub(super) fn projected(&self,p:Point)->Option<[Range;2]>{self.project_interval(p.map(Range::exact))}
+    fn project_interval(&self,p:[Range;2])->Option<[Range;2]>{
+        let [x,y]=self.normalized(p);
         let (numerator,d)=self.numerator(x,y);
         if !d.defined||d.low<=0.{return None;}
         let result=std::array::from_fn(|k|numerator[k].div(d).mul(Range::exact(self.output_scale)).add(Range::exact(self.target[k])));
@@ -43,6 +44,94 @@ impl Projective{
             .sub(uv[k].mul(Range::exact(self.terms[6+a]))).div(w.square()).mul(scale)));
         j.iter().flatten().all(|v|v.defined).then_some((j,w))
     }
+}
+
+#[derive(Clone,Copy)]
+pub(super) struct CurvePolicy{pub pixels:f64,max_depth:usize,max_segments:usize}
+impl CurvePolicy{
+    pub(super) fn read(value:&Value)->Result<Option<Self>>{
+        if value.is_null(){return Ok(None);}
+        if value["schema"]!="asterion.character-projective-curve-approximation/1"||
+            value.as_object().is_none_or(|v|v.len()!=4){return Err("E_SCOPE: exact signed rational curve transport policy".into());}
+        let pixels=positive(&value["maximumProjectionErrorPixels"])?;
+        let max_depth=super::count(&value["maximumSubdivisionDepth"])?;
+        let max_segments=super::count(&value["maximumProjectedSegments"])?;
+        if !(1..=48).contains(&max_depth)||max_segments==0{
+            return Err("E_LIMIT: admitted rational curve subdivision".into());
+        }
+        Ok(Some(Self{pixels,max_depth,max_segments}))
+    }
+}
+type Control=[[Range;2];4];
+
+fn split(mut work:Control,len:usize)->(Control,Control){
+    let mut left=[[Range::exact(0.);2];4];
+    let mut right=left;
+    left[0]=work[0];right[len-1]=work[len-1];
+    for i in 1..len{
+        for j in 0..len-i{
+            work[j]=std::array::from_fn(|k|work[j][k].mul(Range::exact(0.5)).add(work[j+1][k].mul(Range::exact(0.5))));
+        }
+        left[i]=work[0];right[len-i-1]=work[len-i-1];
+    }
+    (left,right)
+}
+
+fn inside_chord_tube(point:[Range;2],a:Point,z:Point,pixels:f64)->bool{
+    let middle=point.map(|x|x.low*0.5+x.high*0.5);
+    let direction=[z[0]-a[0],z[1]-a[1]];
+    let normal=direction[0]*direction[0]+direction[1]*direction[1];
+    let raw=if normal>0.{((middle[0]-a[0])*direction[0]+(middle[1]-a[1])*direction[1])/normal}else{0.};
+    if !raw.is_finite(){return false;}
+    let t=Range::exact(raw.clamp(0.,1.));
+    let mut l1=Range::exact(0.);
+    for (k,observed) in point.into_iter().enumerate(){
+        let chord=Range::exact(a[k]).mul(Range::exact(1.).sub(t)).add(Range::exact(z[k]).mul(t));
+        let error=observed.sub(chord);
+        if !error.defined{return false;}
+        l1=l1.add(Range::exact(error.low.abs().max(error.high.abs())));
+    }
+    l1.defined&&l1.high<=pixels
+}
+
+// Positive homogeneous weights make the projected curve a convex
+// combination of projected controls. The tube of a straight segment
+// is convex; continuity of orthogonal projection gives the converse
+// distance bound along the segment. No sampled-parameter assumption.
+pub(super) fn flatten(model:Projective,points:&[Point],policy:CurvePolicy,used:&mut usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Point>>>{
+    if !matches!(points.len(),3|4){return Err("E_SHAPE: native projective quadratic or cubic path segment".into());}
+    let len=points.len();
+    let mut initial=[[Range::exact(0.);2];4];
+    for (row,&point) in initial.iter_mut().zip(points){*row=point.map(Range::exact);}
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(policy.max_depth+2)?.checked_mul(512).ok_or("E_LIMIT: actual rational curve workset")?)?;
+        let mut pending=vec![(initial,0)];
+        let mut output=Vec::new();
+        while let Some((source,depth))=pending.pop(){
+            b.charge(1024,c)?;
+            let mut projected=[[Range::exact(0.);2];4];
+            for i in 0..len{
+                let Some(point)=model.project_interval(source[i])else{return Ok(None);};
+                projected[i]=point;
+            }
+            let display=|range:[Range;2]|range.map(|x|x.low*0.5+x.high*0.5);
+            let from=display(projected[0]);
+            let to=display(projected[len-1]);
+            // Account also for projected exact endpoints not being
+            // exactly the displayed binary64 chord endpoints.
+            if projected[..len].iter().all(|&row|inside_chord_tube(row,from,to,policy.pixels*0.5)){
+                if *used>=policy.max_segments{return Ok(None);}
+                *used+=1;
+                b.reserve(32)?;output.push(to);
+            }else{
+                if depth>=policy.max_depth{return Ok(None);}
+                let (left,right)=split(source,len);
+                pending.push((right,depth+1));pending.push((left,depth+1));
+            }
+        }
+        Ok(Some(output))
+    })
 }
 
 pub(super) struct Proof{pub minimum_scale:f64,pub maximum_scale:f64,pub area_scale:f64,pub rotation:f64}
@@ -115,6 +204,37 @@ pub(super) fn prove(model:Projective,points:&[Point],policy:&Value,b:&mut Budget
 #[cfg(test)]
 mod future_projective_originals{
     use super::*;
+
+    #[test]
+    fn original_rational_curve_subdivision_bounds_a_real_perspective_arc()->Result<()>{
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<23,1<<28);
+        let model=Projective{origin:[0.;2],target:[0.;2],input_scale:1.,output_scale:1.,
+            terms:[1.,0.,0.,0.,1.,0.,0.03,0.01]};
+        let source=[[0.,0.],[10.,18.],[22.,0.]];
+        let mut used=0;
+        let rule=CurvePolicy{pixels:0.15,max_depth:20,max_segments:256};
+        let written=flatten(model,&source,rule,&mut used,&mut budget,&c)?.unwrap();
+        assert!(written.len()>1&&written.len()==used);
+        let mut display=vec![[0.,0.]];
+        display.extend(written);
+        let sample=|t:f64|{
+            let [x,y]=std::array::from_fn(|k|(1.-t)*(1.-t)*source[0][k]+2.*t*(1.-t)*source[1][k]+t*t*source[2][k]);
+            let w=1.+0.03*x+0.01*y;
+            [x/w,y/w]
+        };
+        for i in 0..=64{
+            let p=sample(f64::from(i)/64.);
+            let closest=display.windows(2).map(|pair|{
+                let a=pair[0];let z=pair[1];let [u,v]=[z[0]-a[0],z[1]-a[1]];
+                let t=(((p[0]-a[0])*u+(p[1]-a[1])*v)/(u*u+v*v)).clamp(0.,1.);
+                (p[0]-a[0]-t*u).hypot(p[1]-a[1]-t*v)
+            }).fold(f64::INFINITY,f64::min);
+            assert!(closest<=rule.pixels);
+        }
+        let mut limited=0;
+        assert!(flatten(model,&source,CurvePolicy{max_segments:1,..rule},&mut limited,&mut budget,&c)?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn known_perspective_matches_independent_landmarks_but_reflected_plate_does_not()->Result<()>{

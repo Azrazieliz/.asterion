@@ -4799,3 +4799,12 @@ observed support hull, and held-out landmark residuals remain separate.
 Linear paths are transported only inside that hull. Curved controls
 must not be naively projected as ordinary Béziers; those candidates
 remain unresolved until bounded rational-curve transport is available.
+
+With a separately signed pixel accuracy and work envelope, projected
+quadratic and cubic source contours now use bounded rational-curve
+transport rather than treating their projected controls as ordinary
+Béziers. Directed de Casteljau enclosures and the positive homogeneous
+convex-hull property certify each derived chord; the signed curve
+error is included in the independent raster overlap guard. Unsupported
+curves or an exhausted subdivision allowance abstain instead of
+claiming new hidden contours.
