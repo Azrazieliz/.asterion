@@ -327,6 +327,17 @@ fn candidate(s:&Source<'_>,policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Va
         "translation":pivot,"localPositions":local,"keys":keys}))
 }
 
+pub(crate) fn build_export(timeline:&Value,signed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let policy=Policy::read(signed)?;
+    let source=Source::read(timeline,b,c)?;
+    candidate(&source,policy,b,c)
+}
+pub(crate) fn observe_export(timeline:&Value,signed:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let policy=Policy::read(signed)?;
+    let source=Source::read(timeline,b,c)?;
+    verify(&source,decoded,policy,b,c)
+}
+
 pub(super) fn run(program:&Value,input:&Value,build:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let policy=Policy::read(&program["fluid"]["conventionalRotorApproximation"])?;
     let source=Source::read(&input["timeline"],b,c)?;
@@ -340,9 +351,9 @@ pub(super) fn run(program:&Value,input:&Value,build:bool,b:&mut Budget,c:&Atomic
 }
 
 #[cfg(test)]
-mod fixtures{
+pub(crate) mod fixtures{
     use super::*;
-    fn original()->Value{
+    pub(crate) fn original()->Value{
         let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
         let clock=json!({"start":a,"end":z,"units":"s"});
         let end_angle=2./3.*(1.-(1.-(-1.5_f64).exp())/1.5);

@@ -602,6 +602,7 @@ fn part_weights_are_not_empty(value:Option<&Value>)->bool{
 #[path="owned_codec_direct_light_glb.rs"]pub(crate) mod direct_light_glb;
 #[path="owned_codec_timed_light_glb.rs"]pub(crate) mod timed_light_glb;
 #[path="owned_codec_render_parity.rs"]mod render_parity;
+#[path="owned_codec_rotor_glb.rs"]mod rotor_glb;
 pub(crate) use render_parity::observe_surface as observe_protected_surface_raster;
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
@@ -1209,7 +1210,10 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             // discarded GLB buffers as live after a failed observation or
             // cancellation. Re-admit the actual survivors of production.
             let (bytes,shading)=match b.with_live_scope(|b|
-                glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c)){
+                if rotor_glb::has_rotor(input){
+                    rotor_glb::encode(input,&program["harmonicMaterialApproximation"],
+                        &program["conventionalRotorApproximation"],b,c)
+                }else{glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c)}){
                 Ok(x)=>x,
                 Err(error)=>{
                     b.charge(1,c)?;
@@ -1239,7 +1243,9 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             let output=u64::try_from(bytes.len())?.checked_mul(std::mem::size_of::<Value>() as u64)
                 .and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: simultaneously live optional GLB bytes and result")?;
             b.reserve(output)?;
-            Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock,
+            Ok(json!({"state":"available","status":{ "motion":if shading["rotorConventionalObservation"]["glbBytesVerified"]==true{
+                    "decoded-full-scene-with-signed-bounded-rotor-approximation"
+                }else{"decoded-joint-curves-and-world-surface-positions-where-applicable"},"clock":clock,
                 "morphShading":shading,"sampledRasterParity":parity,"unrepresentedNativeOpticalLaws":native_optics},
                 "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
         })?;
