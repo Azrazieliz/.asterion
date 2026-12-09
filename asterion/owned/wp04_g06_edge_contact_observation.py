@@ -178,6 +178,27 @@ def _encloses(row,polynomial,left,right):
     return all(lower<=polynomial[0]+u*(polynomial[1]-polynomial[0])<=upper for u in (left,right))
 
 
+def _encloses_traction(rows,load,coefficient,left,right):
+    if not coefficient:
+        return rows is None
+    if not isinstance(rows,list) or len(rows)!=2:
+        return False
+    minimum_squared,maximum_squared=0,0
+    for row in rows:
+        if not isinstance(row,list) or len(row)!=2:
+            return False
+        lo,hi=map(_number,row)
+        if lo>hi:
+            return False
+        minimum_squared+=0 if lo<=0<=hi else min(lo*lo,hi*hi)
+        maximum_squared+=max(lo*lo,hi*hi)
+    # The native receipt stores the two tangent components in the admitted
+    # material basis. The norm tests the physical Coulomb magnitude without
+    # copying its basis-transform implementation. Direction is independently
+    # constrained by material slip and full generalized virtual-work balance.
+    return all(minimum_squared<=((load[0]+u*(load[1]-load[0]))*coefficient)**2<=maximum_squared for u in (left,right))
+
+
 def observe_edge_contact(construction, original_motion, policy, budget):
     n,t,mu = validate_edge_case(policy, original_motion)
     solved, timeline = construction["mechanicalResult"],construction["scene"]["timeline"]
@@ -238,8 +259,10 @@ def observe_edge_contact(construction, original_motion, policy, budget):
         remainder=None if face_bearing else next(iter(set(range(3))-set(corners)))
         relatives=[_diff(points[i],a) for i in body_vertices]
         wrench=tuple(x-mu*y for x,y in zip(n,t,strict=True))
-        gradients=[_combine(wrench,relatives[i])[1] for i in corners]
-        inverse_load=_rank_inverse(gradients,len(bindings),budget)
+        normal_gradients=[_combine(n,relatives[i])[1] for i in corners]
+        normal_rank=_rank_inverse(normal_gradients,len(bindings),budget)
+        gradients=[_combine(wrench,relatives[i])[1] for i in corners] if mu else normal_gradients
+        inverse_load=_rank_inverse(gradients,len(bindings),budget) if mu else normal_rank
         facets=geometry["triangles"]
         ids={(part,row["source"]["triangle"]):idx for idx,row in enumerate(facets)
              if (part:=row["source"]["component"]) in (body,support)}
@@ -323,6 +346,7 @@ def observe_edge_contact(construction, original_motion, policy, budget):
                     if (row.get("kind")!=kind or set(row.get("actualTriangles",()))!=pair or row.get("pressureDistributionIdentified") is not False
                             or row.get("combinedNormalReactionGroup") is not None or row.get("certifiedGeometricOverlapAreaSquareMetres") is not None
                             or not _encloses(row.get("normalLoadNewtons"),recovered,left,right)
+                            or not _encloses_traction(row.get("tangentLoadNewtons"),recovered,mu,left,right)
                             or (mu and row.get("wholeContactLocusCompatibleCoulombProved" if face_bearing else "wholeEdgeCompatibleCoulombProved") is not True)):
                         fail("actual finite native reaction does not enclose the independently recovered contact load")
                     loads_count+=1
