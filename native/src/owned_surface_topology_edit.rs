@@ -286,17 +286,18 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         let planar=planar.ok_or("E_GEOMETRY: actual quadrilateral is degenerate")?;
         triangle_fields(part,quad,planar,b,c)?;
         let track=morph_path::native_track(&source["timeline"],part,b,c)?;
+        let posed_authority=morph_pose::authority(requirements,&part["id"],b,c)?;
         let (common_skin,relative_skin)=match diagonal_skin::native(source,part,quad,b,c){
             Ok(common)=>(common,None),
             Err(error)if diagonal_skin::relative_can_resolve(&error.to_string())=>
-                (false,Some(diagonal_skin::native_relative(source,part,quad,track.as_ref(),b,c)?)),
+                (false,Some(diagonal_skin::native_relative(source,part,quad,track.as_ref(),posed_authority,b,c)?)),
             Err(error)=>return Err(error),
         };
-        let posed_authority=morph_pose::authority(requirements,&part["id"],b,c)?;
         let certified_poses=morph_pose::certify(part,quad,posed_authority,b,c)?;
         let (curve_spans,step_holds,morph_cells)=morph_path::certify(part,quad,track.as_ref(),b,c)?;
-        let relative_morph=relative_skin.is_some()&&part.get("morphTargets").or_else(||part.get("morph_targets"))
-            .and_then(Value::as_array).is_some_and(|v|!v.is_empty());
+        let modes=part.get("morphTargets").or_else(||part.get("morph_targets")).and_then(Value::as_array);
+        let relative_morph=relative_skin.is_some()&&modes.is_some_and(|v|v.iter().any(|mode|!mode["positions"].is_null()));
+        let relative_shading=relative_skin.is_some()&&modes.is_some_and(|v|v.iter().any(|mode|!mode["normals"].is_null()||!mode["tangents"].is_null()));
         let a=[one,start,two];let z=[two,end,one];
         let origins=quad.map(|v|part["sourceVertexWeights"][v].clone());
         let mut record=json!({"component":name,"quadRenderVertices":quad,"originalPointsMetres":geometry,
@@ -379,6 +380,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
             "commonAffineLinearSkinVerified":common_skin,
             "relativeAffineLinearSkinContinuousSpans":relative_skin,
             "relativeSkinAndPositionMorphComposed":relative_morph,
+            "relativeSkinAndDirectionMorphVerified":relative_shading,
             "continuousBindSpaceMorphSpans":curve_spans,"protectedStepMorphHolds":step_holds,"directedBindSpaceMorphSubdivisionCells":morph_cells,
             "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral","semanticCorrespondence":semantic}));
     }

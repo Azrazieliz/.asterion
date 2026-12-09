@@ -13,26 +13,8 @@ fn exactly(coefficients:&[f64],values:&[f64],offset:f64,b:&mut Budget,c:&AtomicB
     if lo!=hi||!lo.is_finite(){return Err("E_UNIDENTIFIED: relative diagonal LBS control has no exact binary64 witness".into());}
     Ok(lo)
 }
-fn uniform_directions(part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<()>{
-    for (field,width) in [("normals",3),("tangents",4)]{
-        if field=="tangents"&&part[field].is_null(){continue;}
-        let field=rows(&part[field])?;
-        for vertex in quad{
-            b.charge(32,c)?;
-            let row=field.get(vertex).ok_or("E_BINDING: actual authored relative diagonal shading incidence")?;
-            if rows(row)?.len()!=width||row!=&field[quad[0]]{
-                return Err("E_SCOPE: relative diagonal skin needs constant actual authored normal and tangent directions".into());
-            }
-            let mut direction=false;
-            for (i,value) in rows(row)?.iter().enumerate(){let value=finite(value)?;direction|=i<3&&value!=0.;}
-            if !direction{return Err("E_SCOPE: relative diagonal shading needs a nonzero authored direction".into());}
-        }
-    }
-    Ok(())
-}
 /// Along admitted relative joint paths every joint's 3x3 matrix is the
 /// same fixed A, so morph-before-skin is exactly additive: A Δw + LBS(p).
-/// Position-only morph modes preserve the proved constant shading directions.
 struct Morph<'a,'b,'track>{
     targets:&'a [Value],
     default:Option<&'a Value>,
@@ -45,8 +27,8 @@ impl<'a,'b,'track> Morph<'a,'b,'track>{
         if targets.is_empty()&&track.is_some(){return Err("E_BINDING: actual relative diagonal morph path without targets".into());}
         for target in targets{
             b.charge(32,c)?;
-            if !target["normals"].is_null()||!target["tangents"].is_null()||target["positions"].is_null(){
-                return Err("E_SCOPE: combined relative diagonal proof needs position-only morph coefficients".into());
+            if target["normals"].is_null()&&target["tangents"].is_null()&&target["positions"].is_null(){
+                return Err("E_SCOPE: combined relative diagonal proof needs actual morph coefficients".into());
             }
         }
         let default=part.get("morphWeights").or_else(||part.get("morph_weights")).filter(|v|!v.is_null());
@@ -75,7 +57,7 @@ impl<'a,'b,'track> Morph<'a,'b,'track>{
                 for (axis,w) in displacement.iter_mut().enumerate(){
                     for (dst,mode) in deltas.iter_mut().zip(self.targets){
                         b.charge(24,c)?;
-                        *dst=finite(&mode["positions"][vertex][axis])?;
+                        *dst=if mode["positions"].is_null(){0.}else{finite(&mode["positions"][vertex][axis])?};
                     }
                     *w=exactly(&weights,&deltas,0.,b,c)?;
                 }
@@ -162,8 +144,7 @@ fn edges(p:[Vec3;4])->[[Range;3];2]{
     std::array::from_fn(|j|std::array::from_fn(|k|Range::exact(p[j+1][k]).sub(Range::exact(p[0][k]))))
 }
 
-pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,morph_track:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
-    uniform_directions(part,quad,b,c)?;
+pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,morph_track:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     let mut points=[[0.;3];4];
     for (p,v) in points.iter_mut().zip(quad){*p=coords(&part["vertices"][v])?;}
     let mut plane=None;
@@ -201,6 +182,7 @@ pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,mo
 
     let bind=bind_points(&points,palette,&joints,b,c)?;
     let morph=Morph::read(part,morph_track,b,c)?;
+    super::shading::certify(part,quad,morph.targets,morph.default,morph_track,authority,b,c)?;
     let composed=|key,b:&mut Budget|->Result<[Vec3;4]>{
         let weights=control(&bind,&joints,key,b,c)?;
         affine(morph.add(weights,quad,first,key,b,c)?,plane,b,c)
@@ -280,7 +262,7 @@ mod fixtures{
             "jointSets":{"0":[[0,0,0,0],[1,0,0,0],[1,0,0,0],[0,0,0,0]]},
             "weightSets":{"0":vec![[1.,0.,0.,0.];4]}});
         assert!(native(&asset,&part,q,&mut b,&c).is_err());
-        assert_eq!(native_relative(&asset,&part,q,None,&mut b,&c).unwrap(),1);
+        assert_eq!(native_relative(&asset,&part,q,None,&Value::Null,&mut b,&c).unwrap(),1);
         let glb=json!({"document":{"nodes":[{},{},{}]},
             "nodes":[{"index":0,"mesh":0,"children":[]},
                 {"index":1,"name":"left","children":[],"scale":[1.,1.,1.],"translation":[1.,0.,0.],"rotation":[0.,0.,0.,1.]},
@@ -288,18 +270,18 @@ mod fixtures{
             "skins":[{"joints":[1,2],"inverseBindMatrices":[flat(inverse(-1.)),flat(inverse(-2.))]}],
             "animations":[{"channels":[{"target":{"node":2,"path":"translation"},"times":[0.,1.],"sampleWidth":3,
                 "interpolation":"LINEAR","samples":[[2.,0.,0.],[2.5,0.,0.]]}]}]});
-        assert_eq!(reopen_relative(&asset,&glb,&part,q,None,&mut b,&c).unwrap(),1);
+        assert_eq!(reopen_relative(&asset,&glb,&part,q,None,&Value::Null,&mut b,&c).unwrap(),1);
         // Same exact partition and same underlying joints, but deformation
         // changes only one corner's affine footprint.
         part["jointSets"]["0"][3]=json!([0,1,0,0]);
         part["weightSets"]["0"][3]=json!([0.5,0.5,0.,0.]);
-        assert!(reopen_relative(&asset,&glb,&part,q,None,&mut b,&c).is_err());
+        assert!(reopen_relative(&asset,&glb,&part,q,None,&Value::Null,&mut b,&c).is_err());
         asset["timeline"]["channels"][0]["interpolation"]=json!("CUBICSPLINE");
         // Both actual poses equal the noncollapsed base. The outgoing/incoming
         // velocity pair drives the right edge exactly onto the left halfway.
         asset["timeline"]["channels"][0]["samples"]=json!([[[0.,0.,0.],[2.,0.,0.],[-4.,0.,0.]],
             [[4.,0.,0.],[2.,0.,0.],[0.,0.,0.]]]);
-        assert!(native_relative(&asset,&part,q,None,&mut b,&c).is_err());
+        assert!(native_relative(&asset,&part,q,None,&Value::Null,&mut b,&c).is_err());
 
         let mut combined=part.clone();
         combined["id"]=json!("panel");
@@ -313,7 +295,7 @@ mod fixtures{
             "target":{"kind":"component","id":"panel"},"path":"weights",
             "interpolation":"CUBICSPLINE","samples":[[[0.],[0.],[4.]],[[-4.],[0.],[0.]]]}));
         let morph=morph_path::native_track(&asset["timeline"],&combined,&mut b,&c).unwrap();
-        assert_eq!(native_relative(&asset,&combined,q,morph.as_ref(),&mut b,&c).unwrap(),1);
+        assert_eq!(native_relative(&asset,&combined,q,morph.as_ref(),&Value::Null,&mut b,&c).unwrap(),1);
 
         let mut glb=glb;
         glb["animations"][0]["channels"][0]["interpolation"]=json!("CUBICSPLINE");
@@ -323,7 +305,29 @@ mod fixtures{
             "target":{"node":0,"path":"weights"},"times":[0.,1.],"sampleWidth":1,
             "interpolation":"CUBICSPLINE","samples":[[0.],[0.],[4.],[-4.],[0.],[0.]]}));
         let actual=morph_path::reopened_track(&glb,0,&combined,morph.as_ref(),&mut b,&c).unwrap();
-        assert_eq!(reopen_relative(&asset,&glb,&combined,q,actual.as_ref(),&mut b,&c).unwrap(),1);
+        assert_eq!(reopen_relative(&asset,&glb,&combined,q,actual.as_ref(),&Value::Null,&mut b,&c).unwrap(),1);
+
+        let mut shaded=combined.clone();
+        shaded["tangents"]=json!(vec![[1.,0.,0.,1.];4]);
+        // An actual time-varying normal and tangent magnitude, with a
+        // spatially uniform orthogonal frame on both triangulations.
+        shaded["morphTargets"][0]["normals"]=json!(vec![[0.,0.5,0.];4]);
+        shaded["morphTargets"][0]["tangents"]=json!(vec![[0.25,0.,0.];4]);
+        assert_eq!(native_relative(&asset,&shaded,q,morph.as_ref(),&Value::Null,&mut b,&c).unwrap(),1);
+        assert_eq!(reopen_relative(&asset,&glb,&shaded,q,actual.as_ref(),&Value::Null,&mut b,&c).unwrap(),1);
+        let mut split=glb.clone();
+        let other=split["animations"][0]["channels"].as_array_mut().unwrap().pop().unwrap();
+        split["animations"].as_array_mut().unwrap().push(json!({"channels":[other]}));
+        assert!(reopen_relative(&asset,&split,&shaded,q,actual.as_ref(),&Value::Null,&mut b,&c).is_err());
+        shaded["morphTargets"][0]["normals"][3][1]=json!(0.75);
+        assert!(reopen_relative(&asset,&glb,&shaded,q,actual.as_ref(),&Value::Null,&mut b,&c).is_err());
+        // Valid endpoint normals, but the original cubic weight law is 1
+        // halfway through, annihilating the actual base normal then.
+        shaded["morphTargets"][0]["normals"]=json!(vec![[0.,0.,-1.];4]);
+        assert!(native_relative(&asset,&shaded,q,morph.as_ref(),&Value::Null,&mut b,&c).is_err());
+        assert!(reopen_relative(&asset,&glb,&shaded,q,actual.as_ref(),&Value::Null,&mut b,&c).is_err());
+        let signed=json!({"poses":[{"id":"cancel","weights":[1.]}]});
+        assert!(native_relative(&asset,&shaded,q,None,&signed,&mut b,&c).is_err());
 
         // Midspan: the morph alone leaves half width, and the relative joint
         // motion alone also leaves half. Their actual composition collapses.
@@ -334,8 +338,8 @@ mod fixtures{
         let morph=morph_path::native_track(&asset["timeline"],&combined,&mut b,&c).unwrap();
         let actual=morph_path::reopened_track(&glb,0,&combined,morph.as_ref(),&mut b,&c).unwrap();
         assert_eq!(morph_path::certify(&combined,q,morph.as_ref(),&mut b,&c).unwrap().0,1);
-        assert_eq!(native_relative(&asset,&combined,q,None,&mut b,&c).unwrap(),1);
-        assert!(native_relative(&asset,&combined,q,morph.as_ref(),&mut b,&c).is_err());
-        assert!(reopen_relative(&asset,&glb,&combined,q,actual.as_ref(),&mut b,&c).is_err());
+        assert_eq!(native_relative(&asset,&combined,q,None,&Value::Null,&mut b,&c).unwrap(),1);
+        assert!(native_relative(&asset,&combined,q,morph.as_ref(),&Value::Null,&mut b,&c).is_err());
+        assert!(reopen_relative(&asset,&glb,&combined,q,actual.as_ref(),&Value::Null,&mut b,&c).is_err());
     }
 }

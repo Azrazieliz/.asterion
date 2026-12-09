@@ -139,6 +139,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut relative_skins=0usize;
     let mut relative_spans=0usize;
     let mut composed_tracks=0usize;
+    let mut verified_direction_morph_domains=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -192,11 +193,16 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
         if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for relative diagonal skin proof")?;
-            let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,track,b,c)?;
+            let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,track,authority,b,c)?;
             relative_skins=relative_skins.checked_add(1).ok_or("E_LIMIT: decoded relative diagonal skin domains")?;
             relative_spans=relative_spans.checked_add(spans).ok_or("E_LIMIT: decoded relative diagonal skin spans")?;
-            if !array(&decoded["morphTargets"])?.is_empty(){
+            let modes=array(&decoded["morphTargets"])?;
+            if modes.iter().any(|mode|!mode["positions"].is_null()){
                 composed_tracks=composed_tracks.checked_add(1).ok_or("E_LIMIT: decoded relative skin and morph compositions")?;
+            }
+            if modes.iter().any(|mode|!mode["normals"].is_null()||!mode["tangents"].is_null()){
+                verified_direction_morph_domains=verified_direction_morph_domains.checked_add(1)
+                    .ok_or("E_LIMIT: decoded relative diagonal shading domains")?;
             }
         }else if record["commonAffineLinearSkin"]==true&&record["relativeAffineLinearSkin"].is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for common-affine diagonal skin proof")?;
@@ -222,7 +228,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedCommonAffineLinearSkinDomains":common_skins,
         "actualDecodedRelativeAffineLinearSkinDomains":relative_skins,"actualDecodedRelativeLinearSkinContinuousSpans":relative_spans,
         "actualDecodedRelativeSkinAndPositionMorphCompositions":composed_tracks,
-        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and fixed direction fields for admitted shared-clock relative translations and position morphs"}),domains))
+        "actualDecodedRelativeSkinAndDirectionMorphDomains":verified_direction_morph_domains,
+        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs"}),domains))
 }
 
 #[cfg(test)]

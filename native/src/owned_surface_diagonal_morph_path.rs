@@ -235,6 +235,15 @@ fn prove(mut root:Minors,degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize
     })
 }
 
+/// A vector is proved nonzero when some component hull has one strict
+/// sign in each directed time cell; no endpoint-only normalization bypass.
+pub(super) fn prove_direction(controls:[[Range;3];4],degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    if !matches!(degree,1|3){return Err("E_TYPE: actual diagonal direction curve degree".into());}
+    let mut components=[[ZERO;7];3];
+    for axis in 0..3{for k in 0..=degree{components[axis][k]=controls[k][axis];}}
+    prove(components,degree,b,c)
+}
+
 /// Shared geometric kernel: both callers reconstruct the actual edges.
 pub(super) fn prove_edges(controls:[[[Range;3];4];2],degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     if !matches!(degree,1|3){return Err("E_TYPE: actual diagonal curve degree".into());}

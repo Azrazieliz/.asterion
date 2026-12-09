@@ -7,6 +7,7 @@ use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_infer
 use serde_json::Value;
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_diagonal_relative_skin.rs"]mod relative;
+#[path="owned_surface_diagonal_shading.rs"]mod shading;
 
 type Vec3=[f64;3];
 type Matrix=[[f64;4];4];
@@ -242,6 +243,11 @@ pub(crate) fn native(asset:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&At
     })
 }
 fn decoded_rig<'a>(asset:&'a Value,glb:&'a Value)->Result<Rig<'a>>{
+    // One authored native timeline exports as one clip; merging channels
+    // from two mutually exclusive reopened clips is not a replay of it.
+    if !glb["animations"].is_null()&&rows(&glb["animations"])?.len()>1{
+        return Err("E_EXPORT: protected diagonal needs a single actual conventional animation clip".into());
+    }
     let skins=rows(&glb["skins"])?;
     if skins.len()!=1{return Err("E_EXPORT: actual common-affine diagonal skin ownership".into());}
     let ids=rows(&skins[0]["joints"])?;let inverses=rows(&skins[0]["inverseBindMatrices"])?;
@@ -256,16 +262,16 @@ pub(crate) fn reopen(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],b:&mut B
         certify(decoded_rig(asset,glb)?,&palette,b,c)
     })
 }
-pub(crate) fn native_relative(asset:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(crate) fn native_relative(asset:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     b.with_live_scope(|b|{
         let palette=native_palette(part,quad,b,c)?;
-        relative::certify(Rig::Native(asset),part,quad,&palette,morph,b,c)
+        relative::certify(Rig::Native(asset),part,quad,&palette,morph,authority,b,c)
     })
 }
-pub(crate) fn reopen_relative(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(crate) fn reopen_relative(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     b.with_live_scope(|b|{
         let palette=actual_palette(part,quad,b,c)?;
-        relative::certify(decoded_rig(asset,glb)?,part,quad,&palette,morph,b,c)
+        relative::certify(decoded_rig(asset,glb)?,part,quad,&palette,morph,authority,b,c)
     })
 }
 pub(crate) fn relative_can_resolve(message:&str)->bool{
