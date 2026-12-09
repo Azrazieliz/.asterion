@@ -1122,26 +1122,23 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             fail("D09 original radial clearance needs the independently reopened unedited asset")
         clearance=_radial_clearance(constructed,constructed["poses"][0],reference["clearance"],budget)
         hinge=_hinge_edit(reconstructed,reconstructed["poses"][0],reconstructed["poses"][1],reference["hinge"],budget)
-        depth = (truth or {}).get("wp04DepthReconstruction")
-        depth_report = None
-        if depth is not None:
-            from .wp04_depth_observation import observe_depth_reconstruction
-            depth_report = observe_depth_reconstruction(native_state,reconstructed,depth,budget)
-            hidden = (truth or {}).get("wp04HiddenDepthAlternatives")
-            if hidden is not None:
-                from .wp04_depth_observation import observe_hidden_alternatives
-                depth_report["actualHiddenAlternatives"] = observe_hidden_alternatives(
-                    native_state,hidden,depth["captures"],budget,depth_report=depth_report)
-        result = {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
-                  "actualAdverseRejection": failure,"actualIndependentDepthReconstruction":depth_report}
-        bracket_adverse=(truth or {}).get("wp04D09BracketAdverse")
-        if bracket_adverse is not None:
-            from .wp04_radial_rejection_observation import observe_d09_radial_rejection
-            result["actualIndependentRadialIntervention"]=observe_d09_radial_rejection(native_state,bracket_adverse,budget)
-        topology = (truth or {}).get("wp04SurfaceTopology")
-        if topology is not None:
-            from .wp04_glb_surface_topology import observe_d09_surfaces
-            result["actualIndependentSurfaceTopology"] = observe_d09_surfaces(records,topology,budget)
+        from .wp04_depth_observation import observe_depth_reconstruction, observe_hidden_alternatives
+        from .wp04_fem_observation import observe_d09_field_crossing
+        from .wp04_radial_rejection_observation import observe_d09_radial_rejection
+        from .wp04_glb_surface_topology import observe_d09_surfaces
+        worked=truth or {}
+        depth=worked.get("wp04DepthReconstruction")
+        depth_report=observe_depth_reconstruction(native_state,reconstructed,depth,budget)
+        depth_report["actualHiddenAlternatives"]=observe_hidden_alternatives(
+            native_state,worked.get("wp04HiddenDepthAlternatives"),depth["captures"],budget,depth_report=depth_report)
+        result={"geometry":observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
+                "actualAdverseRejection":failure,"actualIndependentDepthReconstruction":depth_report,
+                "actualIndependentFEMCrossing":observe_d09_field_crossing(
+                    native_state,reconstructed,worked.get("wp04FEMFieldCrossing"),budget),
+                "actualIndependentRadialIntervention":observe_d09_radial_rejection(
+                    native_state,worked.get("wp04D09BracketAdverse"),budget),
+                "actualIndependentSurfaceTopology":observe_d09_surfaces(
+                    records,worked.get("wp04SurfaceTopology"),budget)}
         return result
     if fixture == "D10":
         clock = {}
