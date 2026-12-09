@@ -1,7 +1,7 @@
 //! Native directional visibility on actual posed renderer triangles.
 //! The same admitted posed geometry also supports sampled environmental
-//! diffuse irradiance, posed area emission and an explicitly bounded
-//! bounded diffuse reflection paths, without claiming viewer equivalence.
+//! diffuse irradiance, posed area emission and explicitly bounded
+//! reflection paths, without claiming viewer equivalence.
 use super::{cross,dot,norm,position,sample,vector3,Asset,Coord,NativeMode,NativeView,RoughAxes,V3};
 use crate::{native_geometry::{orientation_3d,Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
@@ -125,6 +125,42 @@ impl Policy{
 struct Face{
     instance:usize, triangle:usize, mirrored:bool,
 }
+// Only an exact two-vertex hit can identify the same interface by its authored
+// topology. A rounded zero or similar depth is not proof of a shared edge.
+fn interior_ray_edge(hit:&crate::native_geometry::Hit)->Option<usize>{
+    let bounds=hit.barycentric_bounds;
+    (0..3).find(|&i|bounds[i]==[0.;2] && bounds[(i+1)%3][0]>0. && bounds[(i+2)%3][0]>0.)
+}
+
+#[derive(Clone,Copy)]
+struct RayEdge{face:usize,opposite:usize,front:bool}
+
+fn duplicate_interface(asset:&Asset,faces:&[Face],prior:RayEdge,current:RayEdge,
+    meter:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let a=&faces[prior.face];let b=&faces[current.face];
+    if a.instance!=b.instance||prior.front!=current.front{return Ok(false);}
+    let instance=&asset.instances[a.instance];
+    if instance.face_material(a.triangle)!=instance.face_material(b.triangle){return Ok(false);}
+    let geometry=&instance.geometry;
+    let ta=geometry.triangles[a.triangle];let tb=geometry.triangles[b.triangle];
+    let u=ta[(prior.opposite+1)%3];let v=ta[(prior.opposite+2)%3];
+    if u!=tb[(current.opposite+2)%3]||v!=tb[(current.opposite+1)%3]{return Ok(false);}
+    let [p,q,r]=ta.map(|i|position(instance.world,geometry.positions[i as usize]).map(f64::from));
+    let s=position(instance.world,geometry.positions[tb[current.opposite] as usize]).map(f64::from);
+    if !orientation_3d([p,q,r,s],meter,c)?.is_eq(){return Ok(false);}
+    // Nonmanifold/coincident authored surfaces don't get silently collapsed.
+    // Charge the actual topology walk only when a matched seam is encountered.
+    let mut incidence=0;
+    for triangle in &geometry.triangles{
+        meter.charge(8,c)?;
+        if triangle.contains(&u)&&triangle.contains(&v){
+            incidence+=1;
+            if incidence>2{return Ok(false);}
+        }
+    }
+    Ok(incidence==2)
+}
+
 #[derive(Clone,Copy)]
 struct SurfaceBounce{face:u32,point:[f64;3],normal:V3,throughput:V3,mirror:bool}
 #[derive(Clone,Copy)]
@@ -537,11 +573,14 @@ impl Shadow{
         let before=self.meter.work;
         self.meter.max_work=before.checked_add(limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: directional shadow fragment work")?)
             .ok_or("E_LIMIT: aggregate directional shadow work")?;
+        let baseline=self.meter.live_bytes;
         let result=(||->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
             self.meter.charge(32,c)?;
             self.rays=self.rays.checked_add(1).filter(|n|*n<=self.policy.maximum_rays)
                 .ok_or("E_RESOURCE_EXHAUSTED: actual native directional shadow ray count")?;
             let mut excluded=[usize::MAX;65];excluded[0]=receiver;let mut used=1usize;
+            let mut edges=[None;64];let mut edge_count=0usize;
+            self.meter.reserve(u64::try_from(std::mem::size_of_val(&edges))?)?;
             let mut transmittance=[1f32;3];
             let mut emission=[0f64;3];
             let mut bounce=None;
@@ -552,6 +591,22 @@ impl Shadow{
                 self.hits=self.hits.checked_add(1).ok_or("E_LIMIT: retained actual transport hit count")?;
                 let source=&self.faces[hit.index];let instance=&asset.instances[source.instance];
                 let material=&asset.materials[instance.face_material(source.triangle)];
+                let at=excluded[..used].binary_search(&hit.index).err().ok_or("E_INVARIANT: duplicate actual shadow exclusion")?;
+                excluded.copy_within(at..used,at+1);excluded[at]=hit.index;used+=1;
+                if material.blend||material.ray_transmission.is_some(){
+                    if let Some(opposite)=interior_ray_edge(&hit){
+                        let edge=RayEdge{face:hit.index,opposite,front:hit.front_facing};
+                        let mut duplicate=false;
+                        for prior in edges[..edge_count].iter().flatten().copied(){
+                            self.meter.charge(24,c)?;
+                            if duplicate_interface(asset,&self.faces,prior,edge,&mut self.meter,c)?{
+                                duplicate=true;break;
+                            }
+                        }
+                        if duplicate{continue;}
+                        edges[edge_count]=Some(edge);edge_count+=1;
+                    }
+                }
                 let g=&instance.geometry;
                 let vertices=g.triangles[source.triangle].map(|i|i as usize);
                 let weights=hit.barycentric.map(|w|w as f32);
@@ -609,15 +664,13 @@ impl Shadow{
                 // explicitly authored spectral-neutral or RGB layer response.
                 for k in 0..3{transmittance[k]*=(1.-coverage)+coverage*pigment[k];}
                 if transmittance==[0.;3]{return Ok(([0.;3],emission,bounce));}
-                let at=excluded[..used].binary_search(&hit.index).err().ok_or("E_INVARIANT: duplicate actual shadow exclusion")?;
-                excluded.copy_within(at..used,at+1);excluded[at]=hit.index;used+=1;
-
             }
             // Inspect the path after the last admitted transparent candidate
             // before declaring it clear. An additional hit remains unknown.
             let more=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
             if more.is_none(){Ok((transmittance,emission,bounce))}else{Err("E_RESOURCE_EXHAUSTED: actual transparent occluder chain exceeds shadow grant".into())}
         })();
+        self.meter.release(self.meter.live_bytes.saturating_sub(baseline));
         *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native shadow comparisons")?;
         result
     }
@@ -627,6 +680,27 @@ impl Shadow{
 mod future_directional_shadow_source{
     use super::*;
     use crate::scene_asset::{NativeAsset,RenderBudget};
+    #[test]
+    fn actual_indexed_transmission_seam_counts_once_but_distinct_layers_each_count(){
+        let c=AtomicBool::new(false);let mut work=0;
+        let receiver=json!({"id":"receiver","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],
+            "triangles":[[0,1,2]],"material":0});
+        let layer=|id:&str,z|json!({"id":id,"vertices":[[-1.,-1.,z],[1.,-1.,z],[1.,1.,z],[-1.,1.,z]],
+            "triangles":[[0,1,2],[0,2,3]],"material":1});
+        let view=NativeView::from_value(&json!({"lighting":{"directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":3,
+                "maximumIntersectionsPerRay":6,"surfaceBiasMetres":0.,"allowRGBSurfaceTransmission":true}}})).unwrap();
+        let asset=NativeAsset::from_mesh(&json!({"components":[receiver,layer("first",1.),layer("independent",1.000001)],
+            "materials":[{},{"nativeRayTransmission":{"schema":"asterion.native-rgb-surface-light-transmission/1",
+                "linearRGB":[0.5,0.25,1.]}}]}),Value::Null,&RenderBudget::default(),&c).unwrap();
+        let mut shadow=Shadow::new(&asset.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
+        let at_seam=shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
+        let beside=shadow.visibility(&asset.asset,0,[0.125,0.,0.],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
+        assert_eq!(at_seam,[0.25,0.0625,1.]);
+        assert_eq!(beside,at_seam);
+        assert_eq!(shadow.observation().hits,6);
+    }
+
     #[test]
     fn extended_light_visibility_and_scalar_transmission_follow_actual_layered_pose(){
         let c=AtomicBool::new(false);let mut work=0;

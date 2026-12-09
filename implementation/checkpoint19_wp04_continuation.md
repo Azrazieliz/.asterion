@@ -4028,3 +4028,14 @@ directional distribution all use that same axis basis; a collapsed
 projection abstains instead of selecting an arbitrary axis. Future
 source compares the actual equal-angle light response in the two
 different material directions.
+
+### Native transmission is independent of an indexed planar seam
+
+An actual coplanar path hit on a shared positive-interior indexed edge
+is a single interface when its incident facets are exactly two,
+consistently oriented and use the same material. The native transport
+deduplicates only that exact case, charging its proof and retained
+scratch to the ray grant. No distance epsilon merges distinct thin
+layers, folded edges or independently authored surfaces. The future
+fixture compares the exact seam and neighboring ray across two layers.
+General vertex and nonmanifold light-path interpretation is not claimed.
