@@ -20,7 +20,7 @@ def spatial_render_policy(value, extent):
 
 
 def spatial_continuation(namespace, plan, entries, functions, setup, correction_steps):
-    from .animation_exports import exact_ugoira_clock
+    from .animation_exports import admitted_ugoira_task_clock
     context, state = V("taskContext"), V("state")
     captured = I("/request")
     prior = G(context,"/continuation",C(None))
@@ -61,7 +61,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("motion",G(V("prepared"),"/motion")),
         ("delay",rat(G(V("motion"),"/duration"),C(1),V("count"))),
         ("exactClock",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),
-            T(ugoira,exact_ugoira_clock(V("delay")),Both(Q("le",G(V("delay"),"/numerator"),clock_max),
+            T(ugoira,admitted_ugoira_task_clock(V("delay"),G(V("motion"),"/duration"),plan.get("ugoira_clock","exact")),Both(Q("le",G(V("delay"),"/numerator"),clock_max),
                 Q("le",G(V("delay"),"/denominator"),clock_max)))),
             V("delay"),"actual-long-spatial-exact-frame-clock")),
         ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])),

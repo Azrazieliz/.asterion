@@ -27,6 +27,7 @@ pub(crate) mod owned_graph;
 pub mod owned_decode;
 pub mod owned_codec;
 mod owned_gif;
+mod owned_ugoira_clock;
 pub mod owned_video;
 mod owned_plate_observation;
 mod owned_animation_stream;

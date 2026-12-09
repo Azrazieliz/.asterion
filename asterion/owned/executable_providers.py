@@ -375,7 +375,8 @@ class ExecutableNativeConstructor:
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
                             "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E04":
-                        from .animation_exports import format_control, gif_policy
+                        from .animation_exports import format_control, gif_policy, ugoira_clock_policy
+                        plan["ugoira_clock"]=ugoira_clock_policy(profile.get("ugoira_clock","exact"))
                         from .artwork_motion_placement_native import PORT as PLANAR_PLACEMENTS
                         from .motion_verification_native import related_verifier
                         planar_defaults={**defaults,PLANAR_PLACEMENTS:[]}
@@ -387,7 +388,8 @@ class ExecutableNativeConstructor:
                         from .animation_exports import playback_control, stream_format_control
                         controls.append(playback_control())
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
-                        native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
+                        native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit",
+                            ugoiraClock=plan["ugoira_clock"])
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
                         phase_long=None
                         if "long_animation" in profile:
@@ -428,7 +430,7 @@ class ExecutableNativeConstructor:
                                 maximumFramePixels=extent[1]*extent[2])
                             native_entries["export_animation_windows_ugoira"]=codec(prefix+"complete-stream-planar-ugoira","ugoira",layout="animation-frames",
                                 maximumFrames=min(window_policy["maximumFrames"],65533),maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
-                                maximumFramePixels=extent[1]*extent[2])
+                                maximumFramePixels=extent[1]*extent[2],ugoiraClock=plan["ugoira_clock"])
                             long_operation="produce/planar-animation-task/"+label
                             long_defaults={**planar_defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
@@ -805,7 +807,7 @@ class ExecutableNativeConstructor:
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),
-                                **({"gifPolicy":gif} if name=="gif" else {}))
+                                **({"gifPolicy":gif} if name=="gif" else {"ugoiraClock":plan.get("ugoira_clock","exact")} if name=="ugoira" else {}))
                         spatial_defaults={**defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
@@ -864,7 +866,7 @@ class ExecutableNativeConstructor:
                                 maximumFramePixels=extent[1]*extent[2])
                             native_entries["spatial_frames_ugoira"]=codec(prefix+"complete-stream-spatial-ugoira","ugoira",layout="animation-frames",
                                 maximumFrames=min(long_render["maximumFrames"],65533),maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
-                                maximumFramePixels=extent[1]*extent[2])
+                                maximumFramePixels=extent[1]*extent[2],ugoiraClock=plan.get("ugoira_clock","exact"))
                             staged="produce/spatial-render-task/"+label
                             long_defaults={**spatial_defaults,"frameCount":extent[0],"outputFormat":"apng"}
                             request_contract=contract(staged+"/request",["seed","revision",*long_defaults],

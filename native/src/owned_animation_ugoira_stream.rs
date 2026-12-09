@@ -163,18 +163,20 @@ pub(super) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         .ok_or("E_RESOURCE_EXHAUSTED: actual Ugoira archive and observation workspace")?;
     let result=(||->Result<Value>{
         b.charge(u64::try_from(frames.len())?.checked_mul(256).ok_or("E_LIMIT: complete Ugoira clock bookkeeping")?,0)?;
+        let mut clock=crate::owned_ugoira_clock::Clock::new(program)?;
+        let mut delays=Vec::new();delays.try_reserve_exact(frames.len())?;
+        for (index,frame) in frames.iter().enumerate(){
+            b.charge(1024,0)?;
+            if count(&frame["index"])?!=index{return Err("E_INTEGRITY: complete authenticated Ugoira frame order".into());}
+            delays.push(clock.delay(&frame["duration"])?);
+        }
+        let source_clock=clock.finish()?;
         let mut directory=Vec::new();directory.try_reserve_exact(frames.len()+1)?;
         let mut expected=Vec::new();expected.try_reserve_exact(frames.len())?;
         let mut timing=Vec::new();timing.try_reserve_exact(schedule_cap)?;
         let mut writer=binding.output_writer(namespace,revision,b)?;
         timing.extend_from_slice(b"{\"frames\":[");
-        for (index,frame) in frames.iter().enumerate(){
-            if count(&frame["index"])?!=index{return Err("E_INTEGRITY: complete authenticated Ugoira frame order".into());}
-            let (n,d)=crate::owned_codec::rational(&frame["duration"])?;
-            let millis=u128::from(n)*1000;
-            if millis%u128::from(d)!=0{return Err("E_RANGE: Ugoira needs an exact integer millisecond clock".into());}
-            let delay=u64::try_from(millis/u128::from(d))?;
-            if delay==0{return Err("E_RANGE: positive conventional Ugoira frame delay".into());}
+        for (index,(frame,delay)) in frames.iter().zip(delays).enumerate(){
             let handle=&frame["retained"];let actual=binding.actual_handle(handle)?;
             if actual.media_type!="image/png"||actual.bytes==0||actual.bytes>u64::try_from(cap)?||
                 actual.bytes>b.limits.memory_bytes/4{
@@ -195,11 +197,13 @@ pub(super) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         directory.push(member(&mut writer,"animation.json".into(),&timing,b)?);
         central(&mut writer,&directory,b)?;
         drop((directory,timing));
-        let receipt=observe(&mut writer,&expected,canvas,pixels,cap,schedule_cap,b)?;
+        let mut receipt=observe(&mut writer,&expected,canvas,pixels,cap,schedule_cap,b)?;
+        receipt["exactConventionalClock"]=json!(true);
+        receipt["exactClock"]=json!(clock.exact_per_frame());
         let reference=writer.finish(b)?;
         Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"application/zip","format":"ugoira",
-            "metadata":{"extent":[width,height],"frameCount":frames.len(),"exactRationalDelays":true,
-                "embeddedRepeat":false,"sourceFramesReopened":true,"byteObservation":receipt,"artisticAcceptance":"pending"}}))
+            "metadata":{"extent":[width,height],"frameCount":frames.len(),"exactRationalDelays":clock.exact_per_frame(),
+                "sourcePlaybackClock":source_clock,"embeddedRepeat":false,"sourceFramesReopened":true,"byteObservation":receipt,"artisticAcceptance":"pending"}}))
     })();
     b.limits.memory_bytes=memory;result
 }

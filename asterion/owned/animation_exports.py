@@ -26,6 +26,20 @@ def exact_ugoira_clock(delay):
     return Q("eq", G(milliseconds, "/denominator"), C(1))
 
 
+def ugoira_clock_policy(raw):
+    if raw not in ("exact", "exact-total-nearest-millisecond"):
+        raise OwnedFault("invalid_resource_profile", "Select exact Ugoira delays or an explicitly balanced exact-total clock")
+    return raw
+
+
+def admitted_ugoira_task_clock(delay, duration, policy):
+    from ..knowledge_providers import Both, C, G, Q
+    if ugoira_clock_policy(policy) == "exact":
+        return exact_ugoira_clock(delay)
+    span = {"op": "rational", "value": delay, "scale": C(1000)}
+    return Both(exact_ugoira_clock(duration), Q("ge", G(span,"/numerator"), G(span,"/denominator")))
+
+
 def playback_control():
     return {"id": "playback", "label": "Playback", "type": "choice", "default": "auto",
         "options": [{"value": "auto", "label": "Repeat if verified"}, {"value": "once", "label": "Play once"},

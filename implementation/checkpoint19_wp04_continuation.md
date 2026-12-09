@@ -4717,3 +4717,16 @@ protects the entire unaffected source region, including the exact
 specified (400,600) sample and the inspected left-eye mark. This
 qualifies no fixture in this phase; native creation and qualitative
 disocclusion and appearance still have separate obligations.
+
+### D10's 30 fps trajectory can be archived at an exact six-second total
+
+The short and task-spooled E04 Ugoira codecs now share an explicitly
+signed exact-total millisecond policy. It maps exact original prefixes
+to nearest-even conventional boundaries with at most half a millisecond
+error, rejects zero-length frames and an inexact total, and keeps the
+native timestamps unchanged. The independent ordinary archive readback
+checks actual PNGs and conventional frame ordering and distinguishes
+exact total from exact per-frame source delays. Strict exact-frame mode
+remains the default. The authored 180-frame source fixture checks
+the resulting 33/34 ms schedule and exact six-second duration; no
+artifact or fixture was executed.

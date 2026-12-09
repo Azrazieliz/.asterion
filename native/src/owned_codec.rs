@@ -80,13 +80,12 @@ fn animation(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,plays:u
         let data=compressed_rows(frame,width,height)?;if index==0{png_chunk(&mut out,b"IDAT",&data)?;}else{let mut data_record=sequence.to_be_bytes().to_vec();sequence=sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;data_record.extend(data);png_chunk(&mut out,b"fdAT",&data_record)?;}
     }png_chunk(&mut out,b"IEND",&[])?;Ok(out)
 }
-fn ugoira(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value)->Result<Vec<u8>>{
-    let durations=durations.as_array().filter(|v|v.len()==frames.len()).ok_or("E_TYPE: exact Ugoira schedule")?;
+fn ugoira(frames:&[Vec<u8>],width:usize,height:usize,delays:&[u64])->Result<Vec<u8>>{
+    if delays.len()!=frames.len(){return Err("E_TYPE: exact conventional Ugoira schedule".into());}
     let mut archive=zip::ZipWriter::new(Cursor::new(Vec::new()));let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let mut schedule=Vec::new();
-    for(index,frame)in frames.iter().enumerate(){let filename=format!("{index:08}.png");let(n,d)=rational(&durations[index])?;
-        let millis=u128::from(n)*1000;if millis%u128::from(d)!=0{return Err("E_RANGE: Ugoira requires exact millisecond timing".into());}
-        archive.start_file(&filename,options)?;archive.write_all(&png(frame,width,height)?)?;schedule.push(json!({"file":filename,"delay":u64::try_from(millis/u128::from(d))?}));
+    for(index,(frame,delay))in frames.iter().zip(delays).enumerate(){let filename=format!("{index:08}.png");
+        archive.start_file(&filename,options)?;archive.write_all(&png(frame,width,height)?)?;schedule.push(json!({"file":filename,"delay":delay}));
     }archive.start_file("animation.json",options)?;archive.write_all(&serde_json::to_vec(&json!({"frames":schedule}))?)?;Ok(archive.finish()?.into_inner())
 }
 
@@ -1194,9 +1193,31 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
             "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
             "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(plays)?)?,
-            "ugoira"=>ugoira(&frames,w,h,&inputs["durations"])?,
+            "ugoira"=>{
+                let durations=inputs["durations"].as_array().filter(|rows|rows.len()==frames.len())
+                    .ok_or("E_CLOCK: complete exact original Ugoira frame durations")?;
+                let extent=u64::try_from(durations.len())?.checked_mul(768).ok_or("E_LIMIT: Ugoira clock plan workspace")?;
+                b.reserve(extent)?;
+                let encoded=(||->Result<(Vec<u8>,Value)>{
+                    let mut clock=crate::owned_ugoira_clock::Clock::new(program)?;
+                    let mut delays=Vec::new();delays.try_reserve_exact(durations.len())?;
+                    for row in durations{b.charge(1024,c)?;delays.push(clock.delay(row)?);}
+                    let timing=clock.finish()?;
+                    let conventional=json!(delays.iter().map(|millis|json!({"numerator":millis,"denominator":1000})).collect::<Vec<_>>());
+                    let artifact=ugoira(&frames,w,h,&delays)?;
+                    let mut proof=crate::owned_video::verify_lossless_export(format,&artifact,&frames,w,h,&conventional,
+                        u32::try_from(plays)?,b,c)?;
+                    proof["sourcePlaybackClock"]=timing;
+                    proof["exactRationalDelays"]=json!(clock.exact_per_frame());
+                    Ok((artifact,proof))
+                })();
+                b.release(extent);
+                let (artifact,proof)=encoded?;
+                observation=Some(proof);
+                artifact
+            },
             _=>movie(&frames,w,h,&inputs["durations"],b,c)?};
-            if matches!(format,"apng"|"ugoira"|"mov"){
+            if matches!(format,"apng"|"mov"){
                 observation=Some(crate::owned_video::verify_lossless_export(format,&bytes,&frames,w,h,&inputs["durations"],
                     u32::try_from(plays)?,b,c)?);
             }
@@ -1538,6 +1559,36 @@ mod wp04_lossless_source_tests{
         let result=encode(&program,&input,&mut b,&c).unwrap();
         assert_eq!(result["metadata"]["decodedPlayCount"],1);
     }
+    #[test]
+    fn d10_ordinary_ugoira_reopens_180_exact_total_balanced_frames()->Result<()>{
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<28,1<<29);
+        let frames=(0u8..180).map(|v|vec![v,0,255-v,255]).collect::<Vec<_>>();
+        let input=json!({"media":{"width":1,"height":1,"frames":frames},
+            "durations":vec![json!({"numerator":1,"denominator":30});180]});
+        let mut program=json!({"schema":"asterion.codec/1","format":"ugoira","layout":"RGBA8","input":"media"});
+        assert!(encode(&program,&input,&mut b,&c).is_err());
+        program["ugoiraClock"]=json!("exact-total-nearest-millisecond");
+        let output=encode(&program,&input,&mut b,&c)?;
+        let proof=&output["metadata"];
+        assert_eq!(proof["decodedFrames"],180);
+        assert_eq!(proof["decodedOrderedRgba"],"exact");
+        assert_eq!(proof["sourcePlaybackClock"]["exactSourceTotalMilliseconds"],6000);
+        assert_eq!(proof["exactRationalDelays"],false);
+        let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap() as u8).collect::<Vec<_>>();
+        let mut archive=zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+        let file=archive.by_name("animation.json")?;
+        let timetable:Value=serde_json::from_reader(file)?;
+        let mut accumulated=0i64;
+        for (i,frame) in timetable["frames"].as_array().unwrap().iter().enumerate(){
+            assert_eq!(frame["file"],format!("{i:08}.png"));
+            accumulated+=frame["delay"].as_i64().unwrap();
+            assert!((3*accumulated-(i64::try_from(i)?+1)*100).abs()*2<=3);
+        }
+        assert_eq!(accumulated,6000);
+        Ok(())
+    }
+
     #[test]
     fn decoded_frame_clock_and_pixels_are_checked_for_each_lossless_container(){
         let c=AtomicBool::new(false);

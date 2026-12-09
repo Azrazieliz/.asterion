@@ -35,7 +35,7 @@ def animation_window_policy(value, extent, factor):
 
 
 def window_program(namespace, plan, entries, functions):
-    from .animation_exports import exact_ugoira_clock
+    from .animation_exports import admitted_ugoira_task_clock
     phased=plan.get("phase_candidate") is not None
     required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window",
         "project_animation_window_frame","export_animation_windows","export_animation_windows_mov","export_animation_windows_ugoira",
@@ -326,7 +326,7 @@ def window_program(namespace, plan, entries, functions):
             "a-distinct-actual-terminal-context-must-fit-this-phase-lattice"),C(0))),C(None))),
         ("delay",{"op":"rational","value":G(defer,"/duration"),"scale":R(numerator=C(1),denominator=V("total"))}),
         ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),
-            T(ugoira,exact_ugoira_clock(V("delay")),Both(Q("le",G(V("delay"),"/numerator"),clock_max),
+            T(ugoira,admitted_ugoira_task_clock(V("delay"),G(defer,"/duration"),plan.get("ugoira_clock","exact")),Both(Q("le",G(V("delay"),"/numerator"),clock_max),
                 Q("le",G(V("delay"),"/denominator"),clock_max)))),V("delay"),"exact-admitted-animation-frame-interval")),
         ("checkpointProjection",Require(G({"op":"match","value":G(defer,"/checkpointFrameProjection",C(False)),
             "pattern":{"$var":"mode","$type":"boolean"}},"/matched"),G(defer,"/checkpointFrameProjection",C(False)),
