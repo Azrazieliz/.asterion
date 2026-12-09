@@ -716,6 +716,100 @@ def _hinge_edit(decoded, before, after, truth, budget):
     return {"maximumDecodedPoseErrorMetres":maximum_error,"actualPinMovementMetres":maximum_movement,"protectedPlateUnchanged":True}
 
 
+def _d10_timeline(value,budget,periods):
+    if not isinstance(value,dict) or value.get("periodic") is not True:
+        fail("D10 independent dynamics requested a nonperiodic native timeline")
+    times=value.get("times")
+    path=value.get("coordinatePath")
+    if not isinstance(times,list) or len(times)<2 or not isinstance(path,dict):
+        fail("D10 independent dynamics needs actual retained native keys")
+    bindings,states,segments=(path.get(key) for key in ("bindings","states","segments"))
+    if (path.get("interpolation")!="cubic-hermite" or not isinstance(bindings,list) or not bindings
+            or not isinstance(states,list) or len(states)!=len(times)
+            or not isinstance(segments,list) or len(segments)!=len(times)-1):
+        fail("D10 actual native spatial dynamics has incomplete cubic-Hermite intervals")
+    clocks=[]
+    for index,key in enumerate(times):
+        budget.charge(work=64+len(bindings)*2)
+        clock=rational(key)
+        if clocks and clock<=clocks[-1]:
+            fail("D10 independent dynamics found non-increasing retained clock")
+        if index:
+            source=segments[index-1].get("sourceClock",{})
+            if rational(source.get("start"))!=clocks[-1] or rational(source.get("end"))!=clock:
+                fail("D10 actual subinterval does not bind to its retained source clock")
+        clocks.append(clock)
+        row=states[index]
+        if (not isinstance(row,dict) or any(not isinstance(row.get(field),list) or len(row[field])!=len(bindings)
+                or any(type(v) not in (int,float) or not math.isfinite(v) for v in row[field])
+                for field in ("coordinates","velocity"))):
+            fail("D10 actual retained native state lacks finite positions and derivatives")
+    if clocks[0]!=0 or clocks[-1] not in periods:
+        fail("D10 actual native continuous source clock has the wrong shared period")
+    return clocks,states,bindings
+
+
+def _d10_observe_dynamics(native,reference,budget):
+    """Compare the solved waveform to independent analytic truth and native seam."""
+    required={"linearStep","linearTimeline","nonlinearTimeline","modeIndex","breathIndex",
+              "maximumPositionError","maximumVelocityError","maximumScaledSeam","scale"}
+    if not isinstance(reference,dict) or set(reference)!=required:
+        fail("D10 requires independently frozen linear calibration and coupled spatial timeline bindings")
+    step=reference["linearStep"]
+    if not isinstance(step,str) or not (step=="solve" or step.startswith("solve:")):
+        fail("D10 calibration must come from an actual separately frozen solve-stage operation")
+    linear=exact_pointer(native["steps"][step]["result"],reference["linearTimeline"])
+    coupled=exact_pointer(native["steps"]["solve"]["result"],reference["nonlinearTimeline"])
+    times,states,bindings=_d10_timeline(linear,budget,(2,6))
+    _,coupled_states,coupled_bindings=_d10_timeline(coupled,budget,(6,))
+    if len(times)<3 or not any(t%1 for t in times[1:-1]):
+        fail("D10 independent calibration lacks any between-phase native sample")
+    mode,breath=reference["modeIndex"],reference["breathIndex"]
+    if (type(mode) is not int or type(breath) is not int or mode==breath or min(mode,breath)<0
+            or max(mode,breath)>=len(bindings) or any(bindings[i].get("unit")!="m" for i in (mode,breath))):
+        fail("D10 calibrated mode and breathing must address distinct actual metric native coordinates")
+    q_limit=_number(reference["maximumPositionError"],"D10 independent metric position tolerance",positive=True)
+    v_limit=_number(reference["maximumVelocityError"],"D10 independent metric rate tolerance",positive=True)
+    omega=math.pi
+    amplitude=2./math.hypot(40.-omega*omega,.7*omega)
+    phase=math.atan2(.7*omega,40.-omega*omega)
+    if q_limit >= min(.008, amplitude*math.cos(phase)) or v_limit >= min(.008*omega,amplitude*omega*math.sin(phase)):
+        fail("D10 calibration cannot distinguish the actual periodic state from a zero start")
+    max_q=max_v=0.
+    for t,state in zip(times,states,strict=True):
+        budget.charge(work=96)
+        angle=omega*float(t)
+        expected=((mode,amplitude*math.cos(angle-phase),-amplitude*omega*math.sin(angle-phase)),
+                  (breath,.008*math.sin(angle),.008*omega*math.cos(angle)))
+        for index,q,v in expected:
+            max_q=max(max_q,abs(state["coordinates"][index]-q))
+            max_v=max(max_v,abs(state["velocity"][index]-v))
+    if max_q>q_limit or max_v>v_limit:
+        fail("D10 actual calibrated retained motion differs from independent periodic displacement or velocity")
+    seam_limit=_number(reference["maximumScaledSeam"],"D10 independent full-state seam tolerance",positive=True)
+    scale=reference["scale"]
+    # Two scales per dimension, since position and velocity have distinct units.
+    if not isinstance(scale,list) or len(scale)!=len(coupled_bindings):
+        fail("D10 independent nonlinear seam scales must cover the actual coupled states")
+    first,last=coupled_states[0],coupled_states[-1]
+    budget.charge(work=64+len(coupled_bindings)*4)
+    if (first.get("outgoingVelocity",first["velocity"])!=first["velocity"]
+            or last.get("outgoingVelocity",last["velocity"])!=last["velocity"]):
+        fail("D10 actual coupled periodic path has an undeclared seam impulse")
+    error=0.
+    for index,limits in enumerate(scale):
+        budget.charge(work=64)
+        if not isinstance(limits,list) or len(limits)!=2:
+            fail("D10 independent nonlinear seam requires both metric and rate scales")
+        for field,size in zip(("coordinates","velocity"),limits,strict=True):
+            size=_number(size,"D10 independent nonlinear seam scale",positive=True)
+            error=max(error,abs(last[field][index]-first[field][index])/size)
+    if error>seam_limit:
+        fail("D10 actual coupled position and velocity do not close on the original six-second clock")
+    return {"actualCalibratedMaxPositionError":max_q,"actualCalibratedMaxVelocityError":max_v,
+            "actualCoupledMaximumScaledSeam":error,"actualCoupledCoordinates":len(coupled_bindings)}
+
+
 def _d08_unchanged_except(left, right, editable, budget, path=(), depth=0):
     """Compare actual native media while admitting only explicit control coordinates."""
     budget.charge(work=1)
@@ -960,8 +1054,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                                     or records[name]["decoded"]["envelope"]["plays"] != 0):
                 fail("D10 actual APNG lacks its independently decoded loop control")
         highlight = _d10_observe_highlight(records, (truth or {}).get("wp04PaintedTrack"), budget)
+        dynamics = _d10_observe_dynamics(native_state, (truth or {}).get("wp04PeriodicDynamics"), budget)
         return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
-                "actualSampledPaintedTrack": highlight}
+                "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics}
     extent = (1600, 2400)
     originals = {}
     for name in ("original-plate", "editable-mask", "semantic-mark-mask", "motion-mask", "edited-plate"):

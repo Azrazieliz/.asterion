@@ -316,3 +316,48 @@ def test_d24_readback_projection_keeps_only_frozen_probes_and_protected_receipt(
     assert budget.reservations==0
     with pytest.raises(OwnedFault):
         d24_frame_projection({**requests,"ugoira":{}},{"wp04FlatMotionProbes":truth},budget)
+
+
+def _d10_native_dynamics_fixture():
+    # Separately generated analytic solution, not copied from the verifier.
+    import cmath
+    import math
+    omega=math.pi
+    steady=2/complex(40-omega*omega,.7*omega)
+    linear_clock=[[0,1],[1,2],[2,1]]
+    linear_states=[]
+    for time in map(lambda t:Fraction(*t),linear_clock):
+        z=cmath.exp(1j*omega*float(time))
+        linear_states.append({"coordinates":[(steady*z).real,.008*z.imag],
+                              "velocity":[(1j*omega*steady*z).real,.008*omega*z.real]})
+    def timeline(times,states):
+        return {"periodic":True,"times":times,"coordinatePath":{"interpolation":"cubic-hermite",
+            "bindings":[{"unit":"m"},{"unit":"m"}],"states":states,
+            "segments":[{"sourceClock":{"start":times[i],"end":times[i+1]}} for i in range(len(times)-1)]}}
+    start={"coordinates":[.16,.22],"velocity":[-.02,.03]}
+    middle={"coordinates":[.33,.27],"velocity":[.03,-.01]}
+    coupled=timeline([[0,1],[3,1],[6,1]],[start,middle,deepcopy(start)])
+    state={"steps":{"solve:0":{"result":{"tl":timeline(linear_clock,linear_states)}},
+                    "solve":{"result":{"tl":coupled}}}}
+    truth={"linearStep":"solve:0","linearTimeline":"/tl","nonlinearTimeline":"/tl","modeIndex":0,"breathIndex":1,
+           "maximumPositionError":1e-8,"maximumVelocityError":1e-8,"maximumScaledSeam":1e-8,"scale":[[1.,2.],[1.,2.]]}
+    return state,truth
+
+
+@pytest.mark.parametrize("defect",(None,"zero_start","velocity_discontinuity","broken_clock"))
+def test_d10_observes_periodic_native_motion_independently_of_export_clocks(defect):
+    from asterion.owned.checkpoint19_wp04_scenarios import _d10_observe_dynamics
+    from asterion.owned.contracts import Budget
+    state,truth=_d10_native_dynamics_fixture()
+    budget=Budget(1<<20,5000,0)
+    if defect is None:
+        assert _d10_observe_dynamics(state,truth,budget)["actualCoupledMaximumScaledSeam"]==0.
+        return
+    if defect=="zero_start":
+        state["steps"]["solve:0"]["result"]["tl"]["coordinatePath"]["states"][0]["coordinates"][0]=0.
+    elif defect=="velocity_discontinuity":
+        state["steps"]["solve"]["result"]["tl"]["coordinatePath"]["states"][-1]["velocity"][0]=.05
+    else:
+        state["steps"]["solve"]["result"]["tl"]["coordinatePath"]["segments"][1]["sourceClock"]["end"]=[5,1]
+    with pytest.raises(OwnedFault):
+        _d10_observe_dynamics(state,truth,budget)
