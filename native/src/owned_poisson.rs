@@ -354,6 +354,11 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 let mut grid=tree::Grid::build(&hierarchy,&remaining,b,c)?;grid.constrain_free_space(&hierarchy,&evidence.rays,&remaining,b,c)?;
                 let solution=solve::solve(&hierarchy,&grid,&evidence.samples,target,&remaining,b,c)?;
                 let extracted=extract::surface(&hierarchy,&grid,&solution,&evidence,domain,original,&role,&remaining,b,c)?;
+                let actual=&extracted["report"];
+                if count(&actual["connectedComponents"])?!=count(&row["connectedComponents"])?
+                    ||!row["genusSum"].is_null()&&count(&actual["genusSum"])?!=count(&row["genusSum"])?{
+                    return Err("E_UNACCEPTED: actual closed depth topology differs from its enrolled scope".into());
+                }
                 remaining.cells=remaining.cells.checked_sub(hierarchy.cells.len()).ok_or("E_LIMIT: retained solid tree cells")?;
                 remaining.nodes=remaining.nodes.checked_sub(grid.points.len()).ok_or("E_LIMIT: retained solid field nodes")?;
                 remaining.tetrahedra=remaining.tetrahedra.checked_sub(grid.tetrahedra.len()).ok_or("E_LIMIT: retained solid field elements")?;

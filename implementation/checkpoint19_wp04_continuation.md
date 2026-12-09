@@ -4614,3 +4614,18 @@ resource digests and revisions remain required for this profile.
 The pre-existing open-patch check is separate. The independent source
 fixture for exact hit, nearer occlusion and missing depth was authored,
 not executed; this does not qualify a real corpus or broad topology.
+
+### Measured K01 metric solids use the same native reconstruction
+
+`character.surface.infer-metric-solid` now accepts a signed scope
+selector, not caller-supplied geometry. Its checked original resources
+must identify the same Character, canonical form, component, registered
+pose and metric frame, with disjoint original fitting and held-out roles.
+The existing native E03 reconstruction produces the K01 editable
+positions, oriented triangles and normals, supported by actual measured
+first-hit comparison and a separate closed vertex-link and Euler
+topology check. Appearance and rig are explicitly unavailable for this
+route; no canonical facts are written and no arbitrary unseen anatomy
+is claimed. The compiled closure fixture rejects unauthorized sources,
+mutable revisions and aggregate overread. Product and fixtures were not
+executed.

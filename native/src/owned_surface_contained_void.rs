@@ -64,7 +64,7 @@ fn atlas(scope:&Value)->Result<([f64;2],[f64;2])>{
     }
     Ok((lo,hi))
 }
-fn prove_closed_count(faces:&[[u64;3]],required_components:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
+pub(super) fn prove_closed_count(faces:&[[u64;3]],required_components:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
     b.reserve(u64::try_from(faces.len())?.checked_mul(1536).ok_or("E_LIMIT: exact closed shell links")?)?;
     let edges=boundary_weld::incidence(faces,b,c)?;
     let (observed,_)=boundary_weld::topology_numbers(&edges,faces.len(),b,c)?;

@@ -1,0 +1,71 @@
+"""Future source fixtures for K01's signed metric surface operation."""
+from types import SimpleNamespace
+
+import pytest
+
+from asterion.knowledge_character_metric_surface import install_metric_surface
+from asterion.owned.contracts import OwnedFault
+
+
+class Enrollment:
+    namespace = "character"
+    item = SimpleNamespace(identity="CH000123")
+
+    def __init__(self):
+        self.programs = {}
+
+    def program(self, name, program, contract, **fields):
+        self.programs[name] = program
+
+    def operation(self, name):
+        assert name in self.programs
+        return name
+
+
+def setup_profile():
+    counts = ("maximumSources maximumDepthPixels maximumSamples maximumComponents maximumCells maximumNodes "
+              "maximumTetrahedra maximumNonzeros maximumStencil maximumVertices maximumFaces maximumPairChecks "
+              "maximumSupportLeaves maximumFreeCells maximumDepth maximumBalancePasses maximumIterations maximumLevels "
+              "smoothingSweeps coarseSweeps maximumLabelBytes holdoutStride minimumFittingSamples")
+    reals = ("screeningWeight normalSupportScale resolutionSigmaScale normalFieldScale relativeResidualTolerance "
+             "absoluteResidualTolerance maximumFitPotentialRms maximumHeldoutPotentialRms minimumConfidence "
+             "minimumFacingCosine maximumRelativeDepthJump minimumPositiveDepth minimumDoubleArea cameraRankTolerance "
+             "barycentricTolerance freeSpaceSigmaMargin maximumNormalizedSigma minimumIsovalueSeparation minimumComponentVolume")
+    policy = {**dict.fromkeys(counts.split(), 8), **dict.fromkeys(reals.split(), .001),
+              "isovalue": .5, "minimumDepth": 1, "maximumLabelBytes": 64, "minimumHeldoutSamples": 1,
+              "requireExplicitDepthPartition": True, "maximumClosedHeldoutFirstHitSigma": 3.}
+    def capture(role, digest):
+        return dict(namespace="capture", revision="fixed", object="capture:"+role, role=role, sha256=digest*64, encodedBytes=2048)
+    scope={"component":"bare","surfaceRole":"body","frame":"registered","registeredPose":"rest",
+           "domain":{"origin":[0.,0.,0.],"size":2.},"targetCellSize": .01,"targetEdgeLength":.02,"connectedComponents":1,
+           "originals":{"fit-root":capture("fit","a"),"check-root":capture("heldout","b")}}
+    character={"identity":{"canonicalForm":"base"},"nativeMetricSurface":{"schema":"asterion.character-original-metric-surface/1",
+        "poissonPolicy":policy,"scopes":{"body": scope},"maximumEncodedBytesPerOperation":4096}}
+    return character, scope
+
+
+def walk(node):
+    yield node
+    for child in node.values() if isinstance(node, dict) else node if isinstance(node, list) else []:
+        yield from walk(child)
+
+
+def test_character_solver_consumes_only_exact_enrolled_independent_originals():
+    assembly = Enrollment()
+    profile, scope = setup_profile()
+    roots={"fit-root","check-root"}
+    install_metric_surface(assembly, profile, roots)
+    program=assembly.programs["character.surface.infer-metric-solid"]
+    nodes=list(walk(program))
+    assert len([x for x in nodes if isinstance(x,dict) and x.get("op")=="geometry.reconstruct-solid"])==1
+    assert "/components/0/surface/independentOriginalFirstHitDepth/verifiedHits" in nodes
+    assert "/characterScope" in nodes
+    with pytest.raises(OwnedFault,match="authorized"):
+        install_metric_surface(Enrollment(),profile,{"fit-root"})
+    scope["originals"]["check-root"]["revision"]="self"
+    with pytest.raises(OwnedFault,match="immutable"):
+        install_metric_surface(Enrollment(),profile,roots)
+    scope["originals"]["check-root"]["revision"]="fixed"
+    scope["originals"]["check-root"]["encodedBytes"]=2049
+    with pytest.raises(OwnedFault,match="resource admission"):
+        install_metric_surface(Enrollment(),profile,roots)

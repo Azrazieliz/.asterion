@@ -11,6 +11,18 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_halfspace_trim.rs"]mod halfspace_trim;
 #[path="owned_surface_contained_void.rs"]mod contained_void;
 
+pub(crate) fn inspect_closed_topology(faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(faces.len())?.checked_mul(24).ok_or("E_LIMIT: closed topology index workspace")?)?;
+        let mut original=Vec::<[u64;3]>::new();original.try_reserve_exact(faces.len())?;
+        for &[a,z,w] in faces{
+            b.charge(8,c)?;original.push([u64::try_from(a)?,u64::try_from(z)?,u64::try_from(w)?]);
+        }
+        contained_void::prove_closed_count(&original,None,b,c)
+    })
+}
+
+
 fn rows<'a>(v:&'a Value,k:&str)->Result<&'a[Value]>{
     Ok(v[k].as_array().ok_or("E_TYPE: actual scoped surface array")?)
 }

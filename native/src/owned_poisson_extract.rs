@@ -70,10 +70,13 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
         }
     }
     if vertices.is_empty()||faces.is_empty(){return Err("E_UNACCEPTED: fitted potential has no actual explicit surface at the chosen isovalue".into());}
-    let mut incidence=BTreeMap::<[usize;2],Vec<(usize,usize)>>::new();let mut normals=vec![[0.;3];vertices.len()];let mut volume=0.;
+    // Independently derive link topology and Euler genus from the actual
+    // extracted face indices before reporting a native solid candidate.
+    let topology=crate::owned_surface_edit::inspect_closed_topology(&faces,b,c)?;
+    let mut normals=vec![[0.;3];vertices.len()];let mut volume=0.;
     for face in &faces{b.charge(48,c)?;let points=face.map(|v|coordinates[v]);let n=cross(sub(points[1],points[0]),sub(points[2],points[0]));volume=finite(volume+dot(points[0],cross(points[1],points[2]))/6.)?;
-        for i in 0..3{incidence.entry(edge(face[i],face[(i+1)%3])).or_default().push((face[i],face[(i+1)%3]));normals[face[i]]=add(normals[face[i]],n);}}
-    if incidence.values().any(|uses|uses.len()!=2||uses[0].0!=uses[1].1||uses[0].1!=uses[1].0){return Err("E_TOPOLOGY: extracted solid must have actual closed oriented two-face edge incidence".into());}
+        for &index in face{normals[index]=add(normals[index],n);}
+    }
     if volume<p.minimum_component_volume{return Err("E_UNACCEPTED: unresolved or inverted reconstructed solid volume".into());}
     for n in &mut normals{b.charge(8,c)?;let length=norm(*n);if !length.is_finite()||length==0.{return Err("E_GEOMETRY: extracted smooth normal is unresolved".into());}*n=scale(*n,1./length);}
     let hierarchy=crate::native_geometry::Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
@@ -101,7 +104,8 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
         "report":{"vertices":coordinates.len(),"faces":cells.len(),"normalizedSignedVolume":volume,"worldVolume":finite(volume*domain.size.powi(3))?,
             "chosenIsovalue":p.iso,"sharedCrossingEdges":crossings.len(),"exactSelfIntersectionPairChecks":tested,"closedOrientedEdgeIncidence":true,
             "freeSpace":free,"independentOriginalFirstHitDepth":depth_hits,"constructedCompletionFaces":completion,"sourceSupportedFitFaces":cells.len()-completion,
-            "fullVertexLinkTopologyAndUVAcceptance":"subsequent mandatory surface preparation","independentAcceptance":"pending"}}))
+            "closedVertexLinkTopology":true,"connectedComponents":topology[0],"boundaryLoops":topology[1],"genusSum":topology[2],
+            "uvAcceptance":"requires separately authored actual surface preparation","independentAcceptance":"pending"}}))
 }
 
 #[cfg(test)]
