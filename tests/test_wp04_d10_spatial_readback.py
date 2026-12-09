@@ -95,23 +95,32 @@ def _check_sampled_target_depth(point, maximum_visible_error, minimum_occlusion_
     shown, actual = map(float, (point["targetDepthAtPixelCentreMetres"], point["actualDepthMetres"]))
     assert all(map(math.isfinite, (low, high, shown, actual))) and 0 < low <= shown <= high
     low, high, actual = map(Fraction.from_float, (low, high, actual))
+    opacity = point["winningFragmentOpacity8Bit"]
+    assert type(opacity) is int and 0 < opacity <= 255
     if point["state"] == "observed-target-raster-fragment":
         assert max(abs(low-actual), abs(high-actual)) <= Fraction(maximum_visible_error)
     else:
         assert point["state"] == "observed-opaque-foreground-raster-occlusion"
-        assert low-actual >= Fraction(minimum_occlusion_gap)
+        # Composited alpha may be 255 even if the front contributor was
+        # translucent. Never let the rendered image's alpha prove its claim.
+        assert opacity == 255 and low-actual >= Fraction(minimum_occlusion_gap)
 
 
 def test_d10_interval_consumer_rejects_a_scalar_midpoint_that_hides_a_bad_depth_bound():
     import pytest
     point = {"state":"observed-target-raster-fragment","targetDepthAtPixelCentreBoundsMetres":[1.,1.125],
-             "targetDepthAtPixelCentreMetres":1.0625,"actualDepthMetres":1.0625}
+             "targetDepthAtPixelCentreMetres":1.0625,"actualDepthMetres":1.0625,"winningFragmentOpacity8Bit":255}
     with pytest.raises(AssertionError):
         _check_sampled_target_depth(point,0.03125,0.125)
     _check_sampled_target_depth(point,0.0625,0.125)
     point.update(state="observed-opaque-foreground-raster-occlusion",actualDepthMetres=0.9375)
     with pytest.raises(AssertionError):
         _check_sampled_target_depth(point,0.0625,0.125)
+    point.update(actualDepthMetres=0.5,winningFragmentOpacity8Bit=128,actualRgba=[0,0,0,255])
+    with pytest.raises(AssertionError):
+        _check_sampled_target_depth(point,0.0625,0.125)
+    point.update(winningFragmentOpacity8Bit=255)
+    _check_sampled_target_depth(point,0.0625,0.125)
 
 
 def _semantic_probe_rows(session,pin,case,view):
