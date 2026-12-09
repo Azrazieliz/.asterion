@@ -86,8 +86,9 @@ def character_mark_functions(namespace,operations,p):
         ("material",R(id=G(base,"/material"),bands=List(R(upper=C(1.),color=V("pigment"),role=C("owned-character-palette"))),
             ambient=C(1.),diffuse=C(0.),specular=C(0.),exponent=C(1.),rim=C(0.),rimExponent=C(1.),opacity=C(1.))),
         ("part",R(id=V("partId"),role=C("owned-character-mark"),feature=G(base,"/feature"),vertices=G(base,"/vertices"),
-            faces=C([[0,1,2]]),faceSemantics=List(R(material=G(base,"/material"),materialIndex=V("materialIndex"),
-                opacity=C(1.),occludes=Q("eq",G(V("pigment"),"/3"),C(1.)))),originalSource=G(base,"/source"))),
+            faces=C([[0,1,2]]),faceSemantics=List(R(role=C("owned-character-mark"),feature=G(base,"/feature"),
+                material=G(base,"/material"),materialIndex=V("materialIndex"),opacity=C(1.),
+                occludes=Q("eq",G(V("pigment"),"/3"),C(1.)))),originalSource=G(base,"/source"))),
     ],R(native=Merge(native,R(parts=Concat(G(native,"/parts"),List(V("part"))),
         materials=Concat(G(native,"/materials"),List(V("material"))))),claim=Merge(base,R(mountedPart=V("partId")))))
     observed=L([
@@ -109,8 +110,11 @@ def character_mark_functions(namespace,operations,p):
     rest=V("triangles")
     included=V("submitted")
     row=V("region")
-    selected=Both(Q("eq",G(row,"/feature"),G(base,"/feature")),Q("eq",G(row,"/material"),G(base,"/material")),
-        Q("in",G(row,"/sourceFace"),included))
+    # Plane clipping names each projected fragment by {source: full native
+    # face ID, piece: ordinal}. Binding the full wrapped ID to the original
+    # native face would leave every region in the counterfactual.
+    selected=Both(Q("eq",G(row,"/feature",C(None)),G(base,"/feature")),Q("eq",G(row,"/material",C(None)),G(base,"/material")),
+        Q("in",G(row,"/sourceFace/source",C(None)),included))
     visible=L([
         ("triangles",Call("drawing.paint.faces",native)),
         ("faces",Filter(rest,Both(Q("eq",G(face,"/original/part"),G(base,"/mountedPart")),
