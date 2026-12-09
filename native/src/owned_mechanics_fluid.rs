@@ -712,12 +712,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     let shared_geometry=super::copy(&input["collisionGeometry"],b,c)?;
     let mut settings=json!({"trajectory":{"interpolation":"linear"},"constraints":[],"coordinateUnits":vec!["m";dimension]});
     settings["collisionGeometry"]=shared_geometry;
-    if water["wetTopology"]["schema"]==super::wet_topology::footprints::SCHEMA{
-        let mut record=serde_json::Map::new();
-        for (key,value) in water["wetTopology"].as_object().ok_or("E_BINDING: actual finite-volume footprint authority")?{
-            if key!="keys"{b.reserve(u64::try_from(key.len())?.checked_add(128).ok_or("E_LIMIT: actual footprint header")?)?;record.insert(key.clone(),super::copy(value,b,c)?);}}
-        settings["liquidCellFootprints"]=Value::Object(record);
-    }
+    // Borrow the solved record, not an authored collision exception or
+    // a duplicate serialization of the complete retained source timeline.
+    let footprints=(water["wetTopology"]["schema"]==super::wet_topology::footprints::SCHEMA)
+        .then_some(&water["wetTopology"]);
     let mut frames=Vec::new();
     for (i,frame) in source.iter().enumerate(){
         let (time,dt)=cycle::clock_projection(&times[i],&times[i+1])?;
@@ -730,8 +728,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             if velocity.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual liquid free-surface rates".into());}
             // The observer borrows the actual shared geometry. No other
             // mechanical state can replace the real path arguments.
-            let continuous=b.with_live_scope(|b|super::continuous::verify_basis(
-                program,&settings,&previous,&previous_velocity,&end,&velocity,b,c))?;
+            let continuous=b.with_live_scope(|b|match footprints{
+                Some(record)=>super::continuous::verify_fluid_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,record,b,c),
+                None=>super::continuous::verify_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,b,c),
+            })?;
             let retained=super::held(&continuous,b,c)?;b.reserve(retained)?;
             if continuous["state"]!="proved"||continuous["geometry"]["coverageComplete"]!=true{
                 return Err("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate".into());

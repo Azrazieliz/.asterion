@@ -182,6 +182,7 @@ impl Layout{
             "planarGridLinesMetres":[&self.x,&self.z],"physicalCellSpacingMetres":self.spacing,"planarRegistrationMetres":self.registration,
             "maximumCellVolumeMismatchCubicMetres":self.volume_limit,"projectedWinding":self.winding,
             "interpolation":"step-left-exact-source-keys","scope":"whole original finite-volume cell footprints at conserved source keys; piecewise constant cell heights",
+            "boundaryIncidence":"displayed rectangular footprint including domain perimeter; periodic physical seams are not welded",
             "wholePhysicalCellCoverageProved":self.exact,"wholeOriginalWetFootprintCoverageProved":true,"continuousWetFrontProved":false})
     }
     fn snapshot(&self,state:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<bool>,Value)>{

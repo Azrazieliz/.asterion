@@ -78,7 +78,7 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
             "sourceCellVertices","sourceHeightCoordinates","sourceFaceCells","sourceFaceMaterials","interpolation",
             "sourcePlanarCoordinates","sourceCellBedLevelsMetres","sourceFaceCorners","planarGridLinesMetres","physicalCellSpacingMetres","planarRegistrationMetres",
             "maximumCellVolumeMismatchCubicMetres","projectedWinding","wholeOriginalWetFootprintCoverageProved",
-            "scope","wholePhysicalCellCoverageProved","continuousWetFrontProved"]{
+            "scope","boundaryIncidence","wholePhysicalCellCoverageProved","continuousWetFrontProved"]{
             let retained=super::super::held(&topology[field],b,c)?;b.charge(retained,c)?;
             if topology[field]!=next_topology[field]{return Err("E_BINDING: resumed wet subcomplex incidence changed".into());}
         }

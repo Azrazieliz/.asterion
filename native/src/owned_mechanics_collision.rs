@@ -1978,6 +1978,13 @@ fn joined_collar_policy<'a>(policy:&'a Value,b:&mut Budget,c:&AtomicBool)->Resul
     Ok(result)
 }
 pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    verify_with_footprints(program,inputs,path,time,None,b,c)
+}
+pub(super) fn verify_fluid(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,footprints:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    verify_with_footprints(program,inputs,path,time,Some(footprints),b,c)
+}
+fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,footprints:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if inputs.get("liquidCellFootprints").is_some(){return Err("E_AUTHORITY: caller-supplied fluid footprint cannot authorize internal sheet incidence".into());}
     let Some(policy)=program.get("collision")else{return Ok(None);};let source=&inputs["collisionGeometry"];
     let contact=contact_gap(policy)?;
     if source["schema"]!="asterion.mechanical-collision-geometry/1"||source["positionUnit"]!="m"||source["frame"]!="world"{return Err("E_TYPE: actual metre/world collision geometry binding".into());}
@@ -2001,8 +2008,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     for(index,triangle)in triangles.iter().enumerate(){let baseline=b.live_bytes;let result=primitive(index,triangle,vertices_source,path,time,program,policy,b,c)?;primitives_complete&=result["state"]=="proved";
         b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;primitive_validity.push(result);}
     let admitted=admitted_pairs(policy,inputs,triangle_source,b,c)?;
-    let footprints=if inputs["liquidCellFootprints"].is_null(){None}else{
-        Some(super::wet_topology::footprints::collision_cells(&inputs["liquidCellFootprints"],source,&bounded,b,c)?)};
+    let footprints=footprints.map(|record|super::wet_topology::footprints::collision_cells(record,source,&bounded,b,c)).transpose()?;
     let collars=joined_collar_policy(policy,b,c)?;
     let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;
     let solid=solid::verify(source,&triangles,&hierarchy,vertices_source,path,time,program,policy,b,c)?;

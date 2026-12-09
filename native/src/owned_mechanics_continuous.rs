@@ -95,12 +95,18 @@ impl Path<'_>{
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
 #[derive(Clone,Copy)]struct Enclosed{segment:Segment,bound:Range,class:&'static str}
 pub(super) fn verify(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,true)
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,true,None)
 }
 pub(super) fn verify_basis(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false)
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false,None)
 }
-fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool,include_frames:bool)->Result<Value>{
+// Only the liquid solver may supply its actual conserved footprint authority.
+// Never interpret an identically named request field as an exemption.
+pub(super) fn verify_fluid_basis(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],footprints:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false,Some(footprints))
+}
+fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool,include_frames:bool,footprints:Option<&Value>)->Result<Value>{
+    if inputs.get("liquidCellFootprints").is_some(){return Err("E_AUTHORITY: internal conserved fluid footprint is not an authored mechanical exemption".into());}
     let Some(policy)=program.get("continuous")else{
         if super::optional(program,"collision").is_some(){return Err("E_TYPE: requested swept collision verification requires the actual continuous trajectory policy".into());}
         b.reserve(2048)?;return Ok(json!({"schema":"asterion.mechanical-continuous-verification/1","state":"not-requested","scope":"no-between-sample-proof-claimed"}));};
@@ -162,7 +168,10 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let reactions=if include_frames{super::reactions::observe(program,inputs,&path,start,b,c)?}else{None};
     all_proved&=reactions.as_ref().is_none_or(|value|value["state"]=="proved");
     any_violating|=reactions.as_ref().is_some_and(|value|value["state"]=="violating");
-    let geometry=super::collision::verify(program,inputs,&path,start,b,c)?;
+    let geometry=match footprints{
+        Some(record)=>super::collision::verify_fluid(program,inputs,&path,start,record,b,c)?,
+        None=>super::collision::verify(program,inputs,&path,start,b,c)?,
+    };
     let geometry_proved=geometry.as_ref().is_none_or(|value|value["state"]=="proved");all_proved&=geometry_proved;
     any_violating|=geometry.as_ref().is_some_and(|value|value["state"]=="violating");
     let friction=if include_frames{super::friction::verify_frame_path(program,inputs,previous,previous_velocity,current,current_velocity,b,c)?}else{None};
@@ -190,6 +199,12 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
 #[cfg(test)]
 mod exact_cell_fixtures{
     use super::*;
+    #[test]
+    fn authored_internal_fluid_authority_is_rejected_before_generic_verification(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let inputs=json!({"liquidCellFootprints":{"schema":"asterion.native-wet-cell-footprints/1"}});
+        assert!(verify_basis(&json!({}),&inputs,&[0.],&[0.],&[0.],&[0.],&mut b,&c).is_err());
+    }
     #[test]
     fn retained_world_coordinates_and_rates_share_one_exact_subcell_basis(){
         let a=[0.,12.];let z=[0.,12.];let v0=[3.,0.];let v1=[-3.,0.];
