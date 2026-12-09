@@ -520,17 +520,20 @@ class NativeExperimentSession:
                 fail("changed_observation", "Actual native codec bytes disagree with the producer's content identity")
             return self._capture(raw, identity=export["id"], role=role, media_type=media)
 
-    def closure_observation(self, role, *, include_replay=False):
+    def closure_observation(self, role, *, include_replay=False, include_manifest_profiles=False):
         """Independently hash actual owned closure bytes before/after use."""
         file = self.files[role]
         limits = ReaderLimits(read_bytes=self.grant.read_bytes, closure_bytes=self.grant.read_bytes)
         with self.paths[role].open("rb") as source, IndependentPackageReader(source, self.budget, limits=limits,
             trusted_keys=file.options["trustedKeys"], revoked_keys=file.options.get("revokedKeys", ()),
             minimum_epoch=file.options.get("minimumEpochs", {}), revision=self.revisions[role]) as reader:
-            report, closure = reader.report(), reader.closure(include_replay=include_replay)
+            report, closure = reader.report(), reader.closure(include_replay=include_replay,
+                include_manifest_profiles=include_manifest_profiles)
             result = {"namespace": report["namespace"], "revision": report["revision"], "authority": report["authority"],
                 "signedManifestChunk": report["signedManifestChunk"], "closureDigest": closure["closureDigest"],
                 "materialized": closure["complete"], "chunks": closure["chunks"], "rawBytes": closure["rawBytes"]}
+            if include_manifest_profiles:
+                result["requiredManifestProfiles"] = closure["reachableManifestProfiles"]
             reader.unchanged_source()
             return result
 
@@ -553,7 +556,28 @@ class NativeExperimentSession:
         results, receipts, artifacts = {}, [], {}
         owner.claim(results)
         try:
-            before = {role: self.closure_observation(role) for role in sorted(fixed)}
+            scope = experiment.get("executionScope")
+            execution_scope = None
+            if scope is not None:
+                from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
+                if scope != D24_SCOPE or self.primary != "animation" or self.files[self.primary].profile != "E04":
+                    fail("invalid_experiment", "Unknown or unrelated scoped native experiment")
+                execution_scope = {"schema":scope,"hostGrants":admit_planar_host(
+                    self.files,self.options,self.paths,self.revisions,fixed,self.budget,retained=owner)}
+                owner.claim(execution_scope)
+            def observe_closures():
+                observed = {}
+                for role in sorted(fixed):
+                    if time.monotonic() >= deadline:
+                        fail("resource_exhausted", "Independent closure observations exceeded the frozen experiment wall grant")
+                    result = self.closure_observation(role, include_manifest_profiles=execution_scope is not None)
+                    if execution_scope is not None and any(row["profile"]=="E03" for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture", "D24 signed required dependency closure contains a 3D specialist",role=role)
+                    observed[role] = result
+                    owner.claim(observed)
+                return observed
+            before = (observe_closures() if execution_scope is not None
+                      else {role: self.closure_observation(role) for role in sorted(fixed)})
             owner.claim(before)
             for step in steps:
                 self.budget.charge(work=1)
@@ -665,12 +689,15 @@ class NativeExperimentSession:
                         resource=handle["resource"], grant={key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView") if key in handle})
                     artifacts[identity] = artifact
                     owner.claim(artifacts)
-            after = {role: self.closure_observation(role) for role in sorted(fixed)}
+            after = (observe_closures() if execution_scope is not None
+                     else {role: self.closure_observation(role) for role in sorted(fixed)})
             if before != after:
                 fail("receiver_adaptation", "Native experiment changed an actual immutable receiver closure")
             observed = {"experiment": digest(experiment), "files": {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile} for role, file in self.files.items()},
                 "steps": results, "receiversBefore": before, "receiversAfter": after, "receiverUnchanged": before == after,
                 "networkConfinementObserved": False, "processPeakMemoryObserved": False}
+            if execution_scope is not None:
+                observed["executionScope"] = execution_scope
             owner.claim(observed)
             sources = ActualArtifacts(roots=self.artifact_roots,
                 sessions={(self.files[role].namespace, self.revisions[role]): MeteredExperimentResources(self, role, deadline) for role in self.sessions})

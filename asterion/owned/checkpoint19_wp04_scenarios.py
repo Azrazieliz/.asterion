@@ -16,6 +16,7 @@ from .contracts import OwnedFault
 from .conformance import protected_pixels, rational, reserved
 from .checkpoint19_worked_fixtures import SPECIFICATION_SHA256, REQUIRED_OBSERVATIONS
 from .native_experiments import exact_pointer
+from .wp04_planar_dependency_scope import D24_SCOPE, observe_planar_dependency_scope
 
 
 def fail(message, **details):
@@ -287,7 +288,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         "specificationSha256": SPECIFICATION_SHA256,
         "fixture": fixture, "primary": _PRIMARY[fixture],
         "requiredIndependentObservations": list(REQUIRED_OBSERVATIONS[fixture]),
-        "experiment": {"schema": "asterion.native-experiment/1", "immutableReceivers": sorted(fixed), "steps": steps},
+        "experiment": {"schema": "asterion.native-experiment/1", "immutableReceivers": sorted(fixed), "steps": steps,
+                       **({"executionScope":D24_SCOPE} if fixture=="D24" else {})},
         "outputObservations": deepcopy(readers),
     }
 
@@ -1215,6 +1217,7 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         motion_probes["actualInferredProvenance"] = _d24_observe_native_reveal(
             native_state, apng, motion_probes["reveal"], motion_reference["nativeWindowsPointer"], budget)
         from .wp04_flat_motion_execution_observation import observe_flat_motion_execution
+        motion_probes["actualNativeDependencyScope"] = observe_planar_dependency_scope(native_state,budget)
         motion_probes["actualNativeExecution"] = observe_flat_motion_execution(
             native_state, records["edited-plate"].get("sha256"), motion_reference,
             (truth or {}).get("wp04FlatMotionExecution"), budget)

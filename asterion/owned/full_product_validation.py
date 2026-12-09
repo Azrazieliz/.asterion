@@ -56,6 +56,7 @@ def replay_content(result, decoded):
         steps[identity] = {"operation": operation, "result": value}
     return {"profile": result.profile, "experiment": state["experiment"], "files": state["files"], "steps": steps,
         "receiversBefore": state["receiversBefore"], "receiversAfter": state["receiversAfter"],
+        **({"executionScope":state["executionScope"]} if "executionScope" in state else {}),
         "outputs": {identity: {"mediaType": artifact.media_type, "namespace": artifact.namespace, "revision": artifact.revision,
             "sha256": artifact.sha256, "size": artifact.size} for identity, artifact in result.outputs.items()},
         "conventional": decoded.records}
