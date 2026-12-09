@@ -712,9 +712,15 @@ fn replay_source<'a>(definitions:&'a[Value],history:&'a[Value],n:usize,b:&mut Bu
     Ok((definition,receipt,event_step,event_cell))
 }
 
+#[path="owned_mechanics_corridor_replay.rs"]mod corridor_replay;
+
 pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial:&[f64],history:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let policy=Policy::read(&program["continuous"])?.ok_or("E_SCOPE: no signed physical replay error budgets")?;
+        if program["shooting"]["allowBoundedInwardEventCycle"]==true&&definitions.iter().any(|window|
+            window["discoverContactImpact"]["schema"]=="asterion.native-initial-frictionless-impact-manifold/1"){
+            return corridor_replay::verify(program,definitions,initial,history,&policy,b,c);
+        }
         let n=initial.len()/2;
         if program["shooting"]["allowBoundedInwardEventCycle"]!=true||n==0||initial.len()%2!=0{
             return Err("E_SCOPE: bounded cyclic physical replay needs signed Cartesian propagation authority".into());
