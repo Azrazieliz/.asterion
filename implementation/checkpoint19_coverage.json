@@ -22430,7 +22430,7 @@
     "deferred_integration_scope": "WP09 exclusively owned by parallel conversation; await independently justified WP04 source closure."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "6536b8d8490845cc967d044f5d4a59928ec54d2e",
+    "preservedSourceCheckpoint": "2c9437c4aa7154eebf5103af4b75db77781f5e50",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -23569,6 +23569,151 @@
         "sha": "6536b8d8490845cc967d044f5d4a59928ec54d2e",
         "scope": "Preserve exact local finite impacts through nonrepresentable world translation [skip ci]",
         "entry": "native/src/owned_mechanics_bounded_event.rs"
+      },
+      {
+        "sha": "411dc675d4ac20f145eec3d6309c1bd9af772ff4",
+        "scope": "Reopen both selected D29 equipment assets and their scoped real viewport changes",
+        "entry": "asterion/owned/full_product_validation.py"
+      },
+      {
+        "sha": "f47661e4fd058cc60d8e7b15018fa7f292d7df35",
+        "scope": "Independently bind D24 decoded artwork to both exact native Motion paths",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "20e95f765b3e1a4d2e9a54e779fbb8df70d71b82",
+        "scope": "Admit the actual independent vector primitive through owned packaging validation",
+        "entry": "asterion/knowledge_providers.py"
+      },
+      {
+        "sha": "df7ede349b55dae381bd2f0564a830b4ce3fc028",
+        "scope": "Carry complete independent layered vector artwork without ambient media authority",
+        "entry": "asterion/owned/creator_character_elements.py"
+      },
+      {
+        "sha": "5e27bb74ce78e532166a759717603411706dadcc",
+        "scope": "Verify live equipment feature incidence across the exact mesh, plate and palette",
+        "entry": "asterion/owned/wp04_equipment_view_observation.py"
+      },
+      {
+        "sha": "fab6d2b16835ca3e388df50efd3f0171ebdf26fd",
+        "scope": "Reopen verified equipment artwork by immutable content without repeated rasterization",
+        "entry": "asterion/owned/closure_native.py"
+      },
+      {
+        "sha": "b3cd414e87b605a9203faf401ccd6d89bb7b7d76",
+        "scope": "Recover admitted submerged hull pressure recoil from exact section forces and potential work",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "518e41a9c237b3f71aa424525740359589a40fe0",
+        "scope": "Execute certified Coulomb friction at algebraic finite contact clocks",
+        "entry": "native/src/owned_mechanics_affine_impact.rs"
+      },
+      {
+        "sha": "a2b8bee6f2bb6882e5a7941b8ec04c171fccdf31",
+        "scope": "Link actually registered equipment points to original selectable mesh faces and plate swatches",
+        "entry": "asterion/knowledge_providers.py"
+      },
+      {
+        "sha": "b4d7746423d23f2bdba33a08fcceadb5c1f53beb",
+        "scope": "Retain independent pressure kinetic work and peak impulse residual across recovery",
+        "entry": "native/src/owned_mechanics_fluid_particle_cross.rs"
+      },
+      {
+        "sha": "900e53f69b76b90f1536072e73cf33bab2fb1bdc",
+        "scope": "Reopen algebraic Coulomb impacts through an invariant moving origin",
+        "entry": "native/src/owned_mechanics_bounded_event.rs"
+      },
+      {
+        "sha": "222d28142667c7344968e5700a31df832f00fd3d",
+        "scope": "Compare exact hidden K01 topology alternatives against original clearance",
+        "entry": "asterion/knowledge_character_metric_surface.py"
+      },
+      {
+        "sha": "91637c07769744f4c15a55984d3adec791e830f5",
+        "scope": "Isolate D24 physical runtime grants and trace required signed package profiles",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "6cb0f147bf3253ce29c5103888fc99c70c329921",
+        "scope": "Observe the actual lit E03 refinement raster from pinned and reopened triangles",
+        "entry": "asterion/owned/executable_providers.py"
+      },
+      {
+        "sha": "0ef72f8fe29d5a4457fdfe9dd145fdaead9da9fb",
+        "scope": "Rebind protected child indices to the actual posed GLB renderer",
+        "entry": "native/src/owned_codec_surface_render_parity.rs"
+      },
+      {
+        "sha": "da89c8c15aa5d6795c1cf92a102be01a30c6b2f2",
+        "scope": "Solve joint algebraic normal and Coulomb sticking loads",
+        "entry": "native/src/owned_mechanics_bounded_event.rs"
+      },
+      {
+        "sha": "de0e27c4988bea5625e271bfb615c1fe050f3525",
+        "scope": "Resolve signed equipment landmarks through actual nested vector layers and editable curved paths",
+        "entry": "asterion/owned/closure_native.py"
+      },
+      {
+        "sha": "3f0b011e9ce8a84c27b6058cd258cf7c52cba23a",
+        "scope": "Carry measured equipment correspondence through portable mesh clips and bounded palette lookup",
+        "entry": "asterion/owned/closure_native.py"
+      },
+      {
+        "sha": "e7b502e7a0a9a8c4083d40c7fa0accca4996fce8",
+        "scope": "Certify true coupled sliding Coulomb roots at algebraic clocks",
+        "entry": "native/src/owned_mechanics_bounded_coupled_slide.rs"
+      },
+      {
+        "sha": "cde8221678badf8b149b8e823c81c6546362d876",
+        "scope": "Author a real native two-equipment card and independent viewport switching fixture",
+        "entry": "tests/test_wp04_equipment_view_observation.py"
+      },
+      {
+        "sha": "46c448ccce01edbde5370f552badc14d6ffa0dfa",
+        "scope": "Keep an equipment pair open while its actual swatch selects both authored representations",
+        "entry": "native/src/neutral_view.rs"
+      },
+      {
+        "sha": "4170606c2347192e3fe99aae0d855819f1980ea9",
+        "scope": "Independently verify immersed pressure impulse over exact original wetted faces",
+        "entry": "native/src/owned_mechanics_fluid.rs"
+      },
+      {
+        "sha": "977804dc3903d76f862636591442d9279d9d232a",
+        "scope": "Retain and independently reopen disjoint measured K01 solid shells",
+        "entry": "asterion/knowledge_character_metric_surface.py"
+      },
+      {
+        "sha": "6641ed730347b272581e1088f8be5d88d3ed557b",
+        "scope": "Persist and independently replay exact protected E03 pose witnesses",
+        "entry": "asterion/owned/executable_providers.py"
+      },
+      {
+        "sha": "5b6d5c67bbc202ebb4c300c16e61d6083a4dc311",
+        "scope": "Keep paired equipment active on exact child surface and illustration interactions",
+        "entry": "asterion/owned/wp04_equipment_view_observation.py"
+      },
+      {
+        "sha": "1af32e632ab237ce3185f5c574a6bc688e18fbb6",
+        "scope": "Infer exposed E04 paint from disjoint noncollinear observed material stencils",
+        "entry": "native/src/owned_artwork_raster.rs"
+      },
+      {
+        "sha": "632bc2917d782f57f1e6b8099b8bf2c069f8146e",
+        "scope": "Expose real paired equipment rotation and isolation without leaving its plate",
+        "entry": "native/src/neutral_view.rs"
+      },
+      {
+        "sha": "8ccbfe2eef4ba090ddc13f68be8b30e58bd15639",
+        "scope": "Keep broad independent equipment palettes beneath their own editable plate with real paging",
+        "entry": "asterion/owned/native_experiments.py"
+      },
+      {
+        "sha": "2c9437c4aa7154eebf5103af4b75db77781f5e50",
+        "scope": "Independently reopen both equipment pixels and scene picks against the same source feature",
+        "entry": "asterion/owned/full_product_validation.py"
       }
     ],
     "openDefects": [
@@ -23577,15 +23722,15 @@
       "ASRC-013"
     ],
     "currentRemaining": [
-      "K01 source: broaden incomplete original surfaces beyond signed scalar and regional compact displacement hypotheses; general original-independent anatomy, anatomy-aware editable topology, material and semantic evidence under occlusion remain unresolved. Creator measured elements now pair separately pinned and verified editable native vector plates with isolated meshes. Raster-backed or multilayer source plate transfer and full acquired per-feature 2D–3D correspondence remain open.",
-      "E03 source: independently decoded lit export preserves active morph clocks, invariant authored normals and tangent frames on mathematically admitted balanced skin tracks. General tangent/normal-changing deformation, complex material reconstruction, nonaxial cases and independent rendered continuity remain open.",
-      "K06/E04 source: finite simultaneous frictionless event certificates extend to genuinely algebraic synchronized deforming geometry when required relative geometry and exact active derivatives permit execution. Arbitrary unresolved deforming contacts and general nonrepresentable-time Coulomb effects remain open.",
-      "E04 fluid source: reciprocal axial momentum and kinetic-work verification with exact hull clipping, canonical shared lanes and atomic half-kick staging is connected. Reciprocal pressure, arbitrary torque and general immersed 3D dynamics remain open.",
-      "E04 planar source: native measured chart extension proves continuous topological support, shares bounded long/short renderer and terminal replay. General original-driven layer separation, unsupported material surfaces, broad held-out quality and all cross-profile acquisition strata remain open.",
-      "ASRC-008 and the WP04 components of ASRC-012/013 remain open. New D01 and D05 instruments bind actual original head/study/rendered marking and actual coupled between-key through an independent readback. Remaining normative fixture strata and actual acceptance are not implied by these authored instruments."
+      "K01 source: actual signed original capture can now discriminate enrolled hidden topology as well as compact regional deformation, retain free-space constraints and preserve unknown anatomy as partial. Portable isolated equipment carries separately signed original editable layered plates, with accurate observed mesh/plate/swatch correspondence and UI hit/action scope when evidence exists. Each separately retained disjoint solid requires interior fitting and held-out original support, and can be reopened by signed digest. Autonomous general hidden topology, complete anatomy and appearance from insufficient originals, nested/unseen shells and original bitmap resource transfer remain open.",
+      "E03 source: actual independent shaded refinement inspection now covers explicit source/GLB child faces, posed renderer indices, color, depth, opacity, lighting response and material under the signed tested-clock policy. The per-pose original, independently decoded and dark-control rendered observations are bound to exact durable typed replay witnesses. Continuous shading parity through arbitrary geometry, materials and changed cameras remains open; no empirical or cross-viewer pass is claimed.",
+      "K06/E04 source: actual finite-sheet impacts now admit algebraic clocks, exact local relative geometry, frictionless and Coulomb sticking/sliding including measured kinetic coupling, with pressure and wrench independently bounded. Local active-branch enclosure is not global uniqueness; arbitrary irreducible moving relative frames and general sustained spatial contact remain open.",
+      "E04 fluid source: reciprocal axial drag and immersed pressure recoil, exact original hull sections, independent liquid potential/rigid kinetic balance, actual original wet triangle pressure integration without artificial caps, and staged cumulative work are connected. General immersed 3D, torque, free rigid buoyancy and independently proven horizontal fluid momentum closure remain open.",
+      "E04 planar source: actual measured source charts now back supported hidden pixels through connected original geometry with disjoint enclosing noncollinear observations when straight chords are unavailable; exact D24 plate-file and dual K06 track experiments verify all 121 native knots and reject unallocated cross-derivative grants and actual E03 manifests. This does not constitute a whole native per-kernel execution trace, independent artistic acceptance or autonomous source layer decomposition.",
+      "ASRC-008 and the WP04 components of ASRC-012/013 remain open. Named independent D01, D05, D24, D29 source traces do not replace all original cohorts, measured ability or G02/G06/G14/G17 acceptance. D29 K01 actually observes mesh, editable plate and palette, selected exact cross-representation feature, viewport and state; paired swatch, mesh pick, image pick, rotate and isolation stay in the matched signed card without claiming other derivatives or target Samsung approval."
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
-    "latestBatchBase": "36daa916287461d53dcdbe2602c588e800263f61",
-    "latestBatchSourceCommits": 21
+    "latestBatchBase": "1cad17b7a913e1475af635f28731526cb71fb8d6",
+    "latestBatchSourceCommits": 29
   }
 }
