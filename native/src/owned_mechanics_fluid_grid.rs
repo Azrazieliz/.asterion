@@ -492,8 +492,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?;
                     }
                     if let (Some(plan),Some(previous))=(particle,tracer_state){
-                        let (next,impulse,energy)=if let Some(cells)=plan.adjacent_cells(){
-                            let result=plan.exchange_pair(previous,&mut updated,&water,bed,vertical_axis,area,dt,b,c)?;
+                        let (next,impulse,energy)=if plan.has_distributed_support(){
+                            let (result,cells)=plan.exchange_pair(previous,&mut updated,&water,bed,vertical_axis,area,dt,b,c)?;
                             for cell in cells{
                                 primitive(axis(updated[cell],0),gravity,floor)?;primitive(axis(updated[cell],1),gravity,floor)?;
                             }

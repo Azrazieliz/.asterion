@@ -8,7 +8,7 @@ use num_bigint::{BigInt,Sign};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
-fn dyadic_scaled(value:f64)->BigInt{
+pub(super) fn dyadic_scaled(value:f64)->BigInt{
     let bits=value.to_bits();
     let exponent=((bits>>52)&2047) as usize;
     let mantissa=(bits&((1u64<<52)-1))|if exponent==0{0}else{1u64<<52};

@@ -5685,3 +5685,15 @@ The extended future fixture crosses a finite grid face, observes positive
 transfer into both cells and compares resumed versus uninterrupted
 state. It is not executed. This is not a displaced-volume solid,
 arbitrary grid traversal, buoyancy, or horizontal moving-wall solver.
+
+Signed contiguous wet lanes now let the same tracer switch its actual
+two local reservoirs when crossing cell centres. The ordered original
+grid and transverse geometry admit the lane; baffles and unsupported
+nonadjacent sampling are rejected. The complete bounded original body
+footprint must remain submerged, including any crossed cell not used by
+the current frozen velocity stencil. Directed intervals normally give
+the local pair; exact binary arithmetic resolves the side or exact zero
+weight at a shared cell centre. The authored future nine-coordinate
+source path compares both real local reservoirs across a centre and totals
+momentum, rejects an intervening baffle, and has not run. Arbitrary turns,
+displaced-volume bodies and dry-cell entry remain outside this scoped law.

@@ -4,49 +4,83 @@
 use super::*;
 
 pub(super) struct Support{
-    pub cells:[usize;2],pub residence:[f64;2],maximum_weight_sweep:f64,
-    spacing:f64,left_center:Range,body_center:Range,
+    cells:Vec<usize>,pub residence:[f64;2],maximum_weight_sweep:f64,
+    spacing:f64,left_center:Range,body_center:Range,exact_origin:f64,origin_index:usize,geometry_bounds:[f64;2],
 }
 impl Support{
-    pub(super) fn read(record:&Value,cell:usize)->Result<Self>{
-        let neighbour=size(&record["neighbourCell"])?;
+    pub(super) fn read(record:&Value,cell:usize,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let sweep=real(&record["maximumWeightSweepPerSubstep"])?;
-        if record["schema"]!="asterion.native-two-cell-immersed-drag-support/1"
-            ||record.as_object().is_none_or(|v|v.len()!=3)||neighbour==cell||!(0.<sweep&&sweep<=1.){
-            return Err("E_SCOPE: actual distinct adjacent wet tracer support and positive signed weight sweep".into());
+        if record.as_object().is_none_or(|v|v.len()!=3)||!(0.<sweep&&sweep<=1.){
+            return Err("E_SCOPE: actual distinct wet tracer support and positive signed weight sweep".into());
         }
-        let mut cells=[cell,neighbour];cells.sort_unstable();
+        let cells=match record["schema"].as_str(){
+            Some("asterion.native-two-cell-immersed-drag-support/1")=>{
+                let neighbour=size(&record["neighbourCell"])?;
+                if neighbour==cell{return Err("E_SCOPE: actual distinct adjacent wet tracer cells".into());}
+                b.reserve(64)?;
+                vec![cell.min(neighbour),cell.max(neighbour)]
+            },
+            Some("asterion.native-wet-lane-immersed-drag-support/1")=>{
+                let values=record["cells"].as_array().filter(|v|v.len()>=2&&v.len()<=maximum)
+                    .ok_or("E_LIMIT: actual signed support lane bounded by native grid cells")?;
+                b.reserve(bytes(values.len(),32)?)?;
+                let mut cells=Vec::new();cells.try_reserve_exact(values.len())?;
+                for v in values{
+                    b.charge(16,c)?;
+                    let index=size(v)?;
+                    if cells.last().is_some_and(|&prev|prev>=index){
+                        return Err("E_BINDING: strictly ordered actual wet lane cell identities".into());
+                    }
+                    cells.push(index);
+                }
+                if cells.binary_search(&cell).is_err(){return Err("E_BINDING: actual native reservoir origin is outside the wet lane".into());}
+                cells
+            },
+            _=>return Err("E_SCOPE: actual admitted two-cell or ordered wet support schema".into()),
+        };
         Ok(Self{cells,residence:[0.;2],maximum_weight_sweep:sweep,spacing:0.,
-            left_center:Range::exact(0.),body_center:Range::exact(0.)})
+            left_center:Range::exact(0.),body_center:Range::exact(0.),exact_origin:0.,origin_index:0,geometry_bounds:[0.;2]})
     }
     pub(super) fn locate(&mut self,grid:&Value,origin:[f64;2],spacing:[f64;2],axes:[usize;2],extent:[usize;2],
-        lane:usize,lower:[f64;3],upper:[f64;3])->Result<()>{
-        let [left,right]=self.cells;
+        lane:usize,lower:[f64;3],upper:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let left=self.cells[0];
+        let right=*self.cells.last().ok_or("E_BINDING: actual signed wet lane endpoints")?;
         let [columns,rows]=extent;
-        if left/columns>=rows||right/columns>=rows
-            ||if lane==0{right-left!=1||left/columns!=right/columns}else{right-left!=columns}{
-            return Err("E_BINDING: actual neighbour on the enrolled native horizontal tracer axis".into());
+        for pair in self.cells.windows(2){
+            b.charge(32,c)?;
+            if pair[1]/columns>=rows||
+                (if lane==0{pair[1]-pair[0]!=1||pair[0]/columns!=pair[1]/columns}else{pair[1]-pair[0]!=columns}){
+                return Err("E_BINDING: contiguous neighbour cells on the enrolled native horizontal tracer axis".into());
+            }
         }
-        if grid["stationaryBaffles"].as_array().is_some_and(|rows|rows.iter().any(|r|
-            r["axis"].as_u64()==Some(lane as u64)&&r["lowerCell"].as_u64()==Some(left as u64))){
-            return Err("E_SCOPE: adjacent tracer support cannot cross a signed solid baffle".into());
+        if let Some(baffles)=grid["stationaryBaffles"].as_array(){
+            for row in baffles{
+                b.charge(48,c)?;
+                let low=size(&row["lowerCell"])?;
+                if size(&row["axis"])?==lane&&low<right&&self.cells.binary_search(&low).is_ok(){
+                    return Err("E_SCOPE: wet tracer support cannot cross a signed solid baffle".into());
+                }
+            }
         }
         let s=Range::exact;
         let at=if lane==0{left%columns}else{left/columns};
         self.spacing=spacing[lane];
+        self.exact_origin=origin[lane];self.origin_index=at;
+        self.geometry_bounds=[lower[axes[lane]],upper[axes[lane]]];
         let h=s(self.spacing);let half=h.mul(s(0.5));
         self.left_center=s(origin[lane]).add(s(at as f64).mul(h));
         let axis=axes[lane];
         self.body_center=s(lower[axis]).mul(s(0.5)).add(s(upper[axis]).mul(s(0.5)));
+        let last_center=self.left_center.add(h.mul(s((self.cells.len()-1)as f64)));
         let lower_centre=self.left_center.sub(self.body_center);
-        let upper_centre=self.left_center.add(h).sub(self.body_center);
+        let upper_centre=last_center.sub(self.body_center);
         let lower_surface=self.left_center.sub(half).sub(s(lower[axis]));
-        let upper_surface=self.left_center.add(h).add(half).sub(s(upper[axis]));
+        let upper_surface=last_center.add(half).sub(s(upper[axis]));
         if [lower_centre,upper_centre,lower_surface,upper_surface].iter().any(|r|!r.defined){
-            return Err("E_NUMERIC: actual ordered two-cell tracer footprint".into());
+            return Err("E_NUMERIC: actual ordered wet-lane tracer footprint".into());
         }
         self.residence=[lower_centre.high.max(lower_surface.high),upper_centre.low.min(upper_surface.low)];
-        if self.residence[0]>=self.residence[1]{return Err("E_EVIDENCE: actual rigid tracer cannot fit its two-cell interpolation span".into());}
+        if self.residence[0]>=self.residence[1]{return Err("E_EVIDENCE: actual rigid tracer cannot fit its wet-lane interpolation span".into());}
         Ok(())
     }
     pub(super) fn substep_bound(&self,body_speed:f64,water_speed:f64,duration:f64)->f64{
@@ -55,31 +89,62 @@ impl Support{
     }
     pub(super) fn receipt(&self)->Value{
         json!({"cells":self.cells,"maximumWeightSweepPerSubstep":self.maximum_weight_sweep,
-            "spatialRule":"source-bound linear interpolation between adjacent native cell centres",
+            "spatialRule":"locally linear sampling of actual adjacent grid centres in one signed wet lane",
             "eachSubstepFreezesWeights":true,"displacedVolumeModel":false})
     }
 
-    pub(super) fn exchange(&self,plan:&Plan<'_>,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
-        vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(State,Range,Range)>{
-        b.charge(1024,c)?;
-        let [left,right]=self.cells;
+    fn active_pair(&self,displacement:f64,b:&mut Budget,c:&AtomicBool)->Result<([usize;2],Range)>{
         let s=Range::exact;
-        let mut stages=[[0.;4];2];
-        for (slot,id) in self.cells.into_iter().enumerate(){
+        let continuous=self.body_center.add(s(displacement)).sub(self.left_center).div(s(self.spacing));
+        if !continuous.defined||continuous.low<=0.||continuous.high>=(self.cells.len()-1)as f64{
+            return Err("E_EVIDENCE: actual interpolated drag starts outside its signed wet lane".into());
+        }
+        let offset=continuous.low.floor() as usize;
+        let (offset,weight)=if offset==continuous.high.floor() as usize{
+            (offset,continuous.sub(s(offset as f64)))
+        }else{
+            // Exact binary input decides the side even when two directed
+            // floating enclosures meet at a shared cell centre.
+            b.with_live_scope(|b|->Result<(usize,Range)>{
+                use crate::owned_mechanics::affine_impact::dyadic_scaled as d;
+                use num_bigint::{BigInt,Sign};
+                b.reserve(8192)?;b.charge(2048,c)?;
+                let width=d(self.spacing)<<1usize;
+                let local=d(self.geometry_bounds[0])+d(self.geometry_bounds[1])+((d(displacement)-d(self.exact_origin))<<1usize)
+                    - &width*BigInt::from(self.origin_index);
+                if local.sign()!=Sign::Plus||width.sign()!=Sign::Plus{return Err("E_EVIDENCE: exact positive wet-lane coordinate".into());}
+                let integer=&local/&width;
+                let (sign,digits)=integer.to_u64_digits();
+                if sign==Sign::Minus||digits.len()>1{return Err("E_LIMIT: exact wet-lane local cell ordinal".into());}
+                let index=usize::try_from(digits.first().copied().unwrap_or(0))?;
+                let weight=if local%width==BigInt::from(0){s(0.)}else{continuous.sub(s(index as f64))};
+                Ok((index,weight))
+            })?
+        };
+        if !weight.defined||offset>=self.cells.len()-1{return Err("E_EVIDENCE: exact interior original lane support".into());}
+        let weight=Range::interval(weight.low.max(0.),weight.high.min(1.));
+        if !weight.defined{return Err("E_EVIDENCE: actual interpolated tracer coefficient".into());}
+        Ok(([self.cells[offset],self.cells[offset+1]],weight))
+    }
+
+    pub(super) fn exchange(&self,plan:&Plan<'_>,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
+        vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<((State,Range,Range),[usize;2])>{
+        b.charge(1024,c)?;
+        let s=Range::exact;
+        let(cells,position)=self.active_pair(before.displacement,b,c)?;
+        let [left,right]=cells;
+        let depth_at=|id:usize|->Result<[f64;4]>{
             let q=water.get(id).ok_or("E_BINDING: actual neighbouring wet reservoir")?;
             let old=old.get(id).ok_or("E_BINDING: actual earlier liquid stage")?;
             let bed=*bed.get(id).ok_or("E_BINDING: actual neighbouring liquid bed")?;
             let clearance=s(bed).add(s(old[0].min(q[0]))).sub(s(plan.upper[vertical]));
             let underside=s(plan.lower[vertical]).sub(s(bed));
             if q[0]<=0.||!clearance.defined||clearance.low<plan.minimum_submersion||!underside.defined||underside.low<=0.{
-                return Err("E_EVIDENCE: both actual tracer reservoir footprints must support complete submersion".into());
+                return Err("E_EVIDENCE: actual wet-lane support must keep the original body fully submerged".into());
             }
-            stages[slot]=*q;
-        }
-        let position=self.body_center.add(s(before.displacement)).sub(self.left_center).div(s(self.spacing));
-        if !position.defined||position.low<=0.||position.high>=1.{
-            return Err("E_EVIDENCE: actual interpolated drag starts outside its signed two-cell span".into());
-        }
+            Ok(*q)
+        };
+        let mut stages=[depth_at(left)?,depth_at(right)?];
         let w=position.low*0.5+position.high*0.5;
         let weights=[1.-w,w];
         let directed_weights=[s(1.).sub(position),position];
@@ -136,6 +201,16 @@ impl Support{
             return Err("E_EVIDENCE: immersed trajectory leaves its signed continuous two-cell weight sweep".into());
         }
         certify_residence(safety,s(before.displacement),velocity,steady,decay_rate,dt,plan.residence_depth,b,c)?;
+        // Prove submersion for every original footprint that the entire
+        // certified displacement envelope might intersect, not just the two
+        // source centres that supplied the initially sampled drag velocity.
+        let w=plan.world_axis;
+        let potential_footprint=[s(plan.lower[w]).add(s(safety[0])),s(plan.upper[w]).add(s(safety[1]))]
+            .map(|x|x.sub(self.left_center).div(s(self.spacing)).add(s(0.5)));
+        if potential_footprint.iter().any(|r|!r.defined){return Err("E_NUMERIC: actual wet-lane body footprint".into());}
+        let first=potential_footprint[0].low.max(0.).floor() as usize;
+        let last=(potential_footprint[1].high.max(0.).floor() as usize).min(self.cells.len()-1);
+        for i in first..=last{b.charge(64,c)?;depth_at(self.cells[i])?;}
         let energy_before=solid.mul(velocity.square()).add(mw[0].mul(u0[0].square())).add(mw[1].mul(u0[1].square())).mul(s(0.5));
         let energy_after=solid.mul(s(new_velocity).square()).add(mw[0].mul(u1[0].square())).add(mw[1].mul(u1[1].square())).mul(s(0.5));
         let dissipated=energy_before.sub(energy_after);
@@ -144,6 +219,38 @@ impl Support{
             return Err("E_EVIDENCE: actual two-cell drag transition does not establish passive energy exchange".into());
         }
         water[left]=stages[0];water[right]=stages[1];
-        Ok((State{displacement,velocity:new_velocity},body,dissipated))
+        Ok(((State{displacement,velocity:new_velocity},body,dissipated),cells))
+    }
+}
+
+#[cfg(test)]
+mod future_signed_wet_lane_fixtures{
+    use super::*;
+    #[test]
+    fn actual_middle_centre_switches_native_liquid_reservoirs_without_losing_momentum()->Result<()>{
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<27);
+        let mut plan=Plan{name:"authored-tracer",cell:1,lane:0,world_axis:0,
+            entry:State{displacement:0.,velocity:0.6},coordinates:vec![],lower:[0.875,0.25,-0.125],upper:[1.125,0.5,0.125],
+            residence:[0.;2],mass:1.,density:1.,drag:2.,maximum_residual:1e-8,maximum_energy:1e-8,
+            maximum_position:1e-8,minimum_submersion:0.1,residence_depth:20,pair:Some(Support::read(
+                &json!({"schema":"asterion.native-wet-lane-immersed-drag-support/1","cells":[0,1,2,3],"maximumWeightSweepPerSubstep":0.35}),
+                1,8,&mut b,&c)?)};
+        let grid=json!({"rows":2,"columns":4});
+        plan.locate(&grid,[0.;2],[1.;2],[0,2],&mut b,&c)?;
+        let mut liquid=[[1.,0.,0.,0.];8];
+        let exact=plan.pair.as_ref().unwrap().active_pair(0.,&mut b,&c)?;
+        assert_eq!(exact.0,[1,2]);assert_eq!(exact.1.low,0.);assert_eq!(exact.1.high,0.);
+        let original=liquid;
+        let((first,_,_),cells)=plan.exchange_pair(State{displacement:-0.125,velocity:0.6},&mut liquid,&original,&[0.;8],1,1.,0.3,&mut b,&c)?;
+        assert_eq!(cells,[0,1]);assert!(first.displacement>0.0);
+        let previous=liquid;
+        let((after,_,_),cells)=plan.exchange_pair(first,&mut liquid,&previous,&[0.;8],1,1.,0.2,&mut b,&c)?;
+        assert_eq!(cells,[1,2]);assert!(liquid[2][1]>0.);
+        assert!((after.velocity+liquid.iter().map(|q|q[1]).sum::<f64>()-0.6).abs()<1e-10);
+        let mut crossed=grid;
+        crossed["stationaryBaffles"]=json!([{"axis":0,"lowerCell":1}]);
+        assert!(plan.locate(&crossed,[0.;2],[1.;2],[0,2],&mut b,&c).is_err());
+        Ok(())
     }
 }

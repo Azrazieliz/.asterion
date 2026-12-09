@@ -149,9 +149,13 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-two-way-immersed-tracer/1"},"component":label,"cell":integer_,
         "worldAxis":{**integer_,"maximum":2},"massKg":positive,"liquidDensityKgPerCubicMetre":positive,
         "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
-    schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"]["adjacentWetSupport"]=object_schema({
-        "schema":{"const":"asterion.native-two-cell-immersed-drag-support/1"},
-        "neighbourCell":integer_,"maximumWeightSweepPerSubstep":{**positive,"maximum":1}})
+    sample_weight_sweep={**positive,"maximum":1}
+    schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"]["adjacentWetSupport"]={"oneOf":[
+        object_schema({"schema":{"const":"asterion.native-two-cell-immersed-drag-support/1"},
+            "neighbourCell":integer_,"maximumWeightSweepPerSubstep":sample_weight_sweep}),
+        object_schema({"schema":{"const":"asterion.native-wet-lane-immersed-drag-support/1"},
+            "cells":arr(integer_,limits["coordinates"],2),"maximumWeightSweepPerSubstep":sample_weight_sweep}),
+    ]}
     liquid_palette=arr({**nonnegative,"maximum":1},3,3)
     schema["properties"]["liquidChannel"]["properties"]["grid"]=object_schema({
         "schema":{"const":"asterion.native-conserved-shallow-liquid-rectangular-grid/1"},

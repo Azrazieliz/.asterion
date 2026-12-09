@@ -643,7 +643,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                 }
             }
         }
-        if let Some(particle)=tracer.as_mut(){particle.locate(grid,origin,[dx,dz],[planes[0],planes[1]])?;}
+        if let Some(particle)=tracer.as_mut(){particle.locate(grid,origin,[dx,dz],[planes[0],planes[1]],b,c)?;}
         grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],
             Some((&crests,&original_coordinates)),b,c)?
     }else{grid::BarrierMap::new()};
