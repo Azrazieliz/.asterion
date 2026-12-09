@@ -434,7 +434,7 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 b.reserve(128)?;fused.insert(pixel,point);
             }
         }
-        drop((views,view_index,used_groups));b.live_bytes=scratch;
+        drop((views,view_index));b.live_bytes=scratch;
         b.reserve(u64::try_from(fused.len())?.checked_mul(128).ok_or("E_LIMIT: retained fused original depth rays")?)?;
     }
     let mut mapped=BTreeMap::<usize,usize>::new();
