@@ -3,7 +3,7 @@
 //! independent surface/radial/GLB observations consume the real triangles.
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 type V3=[f64;3];
@@ -23,14 +23,14 @@ struct Frame{origin:V3,u:V3,v:V3,axis:V3}
 impl Frame{
     fn apply(&self,p:V3)->V3{add(self.origin,add(scale(self.u,p[0]),add(scale(self.v,p[1]),scale(self.axis,p[2]))))}
 }
-struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>}
+struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>}
 fn quad(part:&mut MetricPart,a:usize,z:usize,q:usize,w:usize,label:&'static str){
     part.faces.push(([a,z,q],label));
     part.faces.push(([a,q,w],label));
 }
 fn cuboid(dimensions:V3,center:V3)->Result<MetricPart>{
     if dimensions.into_iter().any(|d|d<=0.){return Err("E_RANGE: positive authored rectangular section".into());}
-    let mut part=MetricPart{vertices:Vec::with_capacity(8),faces:Vec::with_capacity(12)};
+    let mut part=MetricPart{vertices:Vec::with_capacity(8),faces:Vec::with_capacity(12),axial:None};
     for p in [[-1.,-1.,-1.],[1.,-1.,-1.],[1.,1.,-1.],[-1.,1.,-1.],
               [-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]]{
         part.vertices.push(std::array::from_fn(|i|center[i]+p[i]*dimensions[i]*0.5));
@@ -46,7 +46,7 @@ fn sleeve(outer:f64,inner:Option<f64>,z0:f64,z1:f64,n:usize,b:&mut Budget,c:&Ato
     // vertex radius. Its polygon therefore circumscribes the requested circle.
     let bore=inner.map(|r|r/libm::cos(std::f64::consts::PI/n as f64));
     if bore.is_some_and(|r|!r.is_finite()||r>=outer){return Err("E_RANGE: actual finite bearing wall thickness".into());}
-    let mut part=MetricPart{vertices:Vec::with_capacity(4*n+2),faces:Vec::with_capacity(8*n)};
+    let mut part=MetricPart{vertices:Vec::with_capacity(4*n+2),faces:Vec::with_capacity(8*n),axial:Some((n,outer))};
     for (r,z) in [(outer,z0),(outer,z1),(bore.unwrap_or(0.),z0),(bore.unwrap_or(0.),z1)]{
         if r==0.{continue;}
         for k in 0..n{
@@ -72,27 +72,55 @@ fn sleeve(outer:f64,inner:Option<f64>,z0:f64,z1:f64,n:usize,b:&mut Budget,c:&Ato
     Ok(part)
 }
 
+// The metric chart is a real continuous local parameterization. Every
+// seam shares the same welded positional IDs, while only the two sides of the
+// unwrapped axial cut intentionally have different UV IDs.
+fn authored_uv(index:usize,face:[usize;3],role:&str,points:&[V3],axial:Option<(usize,f64)>,
+               vertex:usize,k:usize)->Result<(usize,bool,[f64;2])>{
+    if let Some((n,radius))=axial{
+        let match_chart=match role{
+            "outer-wall"=>0,"bore-wall"=>1,"base-annular-ring"|"shaft-base"=>2,
+            "top-annular-ring"|"shaft-end"=>3,
+            _=>return Err("E_BINDING: known actual axially charted part face".into()),
+        };
+        if match_chart>=2{
+            let [x,y,_]=points[vertex];
+            // Base faces look down -Z; preserving positive edit UV orientation
+            // requires mirroring across X in that local section.
+            let flip=if match_chart==2{-1.}else{1.};
+            return Ok((match_chart,false,[0.5+0.48*x/radius,0.5+flip*0.48*y/radius]));
+        }
+        let circumferential=vertex%n;
+        let wrap=circumferential==0&&face.iter().any(|id|id%n==n-1);
+        let u=if wrap{1.}else{circumferential as f64/n as f64};
+        let upper=(vertex/n)%2==1;
+        return Ok((match_chart,wrap,[if match_chart==1{1.-u}else{u},if upper{1.}else{0.}]));
+    }
+    let chart=index/2;
+    let coords=if index%2==0{[[0.,0.],[1.,0.],[1.,1.]]}else{[[0.,0.],[1.,1.],[0.,1.]]};
+    Ok((chart,false,coords[k]))
+}
 fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let f=part.faces.len();let size=part.faces.len().checked_mul(3072).ok_or("E_LIMIT: editable assembly output")?;
     b.reserve(u64::try_from(size)?)?;
     let positions=part.vertices.iter().map(|p|frame.apply(*p)).collect::<Vec<_>>();
     if positions.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite metric assembly vertices".into());}
-    // Each face keeps a disjoint explicit chart cell. Topological seam aliases
-    // preserve true welded incidence independently of the conventional split.
-    let mut width=1usize;
-    while width.checked_mul(width).is_none_or(|v|v<f){width=width.checked_add(1).ok_or("E_LIMIT: editable chart grid")?;}
     let mut vertices=Vec::with_capacity(3*f);let mut normals=Vec::with_capacity(3*f);
     let mut uv=Vec::with_capacity(3*f);let mut faces=Vec::with_capacity(f);
     let mut topology=Vec::with_capacity(3*f);let mut labels=Vec::with_capacity(f);
+    let mut chart_ids=Vec::with_capacity(3*f);let mut atlas_ids=BTreeMap::new();
     for (i,(indices,label)) in part.faces.into_iter().enumerate(){
-        b.charge(96,c)?;
+        b.charge(128,c)?;
         let local=indices.map(|v|positions[v]);
         let normal=unit(cross(sub(local[1],local[0]),sub(local[2],local[0])))?;
         let first=vertices.len();
-        let base=[(i%width)as f64,(i/width)as f64];
-        for (k,[u,v]) in [[0.08,0.08],[0.92,0.08],[0.08,0.92]].into_iter().enumerate(){
-            vertices.push(local[k]);normals.push(normal);topology.push(indices[k]);
-            uv.push([(base[0]+u)/width as f64,(base[1]+v)/width as f64]);
+        for (k,&index) in indices.iter().enumerate(){
+            let (chart,wrap,coordinate)=authored_uv(i,indices,label,&part.vertices,part.axial,index,k)?;
+            let id=atlas_ids.len();
+            chart_ids.push(*atlas_ids.entry((chart,index,wrap)).or_insert(id));
+            vertices.push(local[k]);normals.push(normal);topology.push(index);
+            let base=[(chart%3)as f64,(chart/3)as f64];
+            uv.push(std::array::from_fn::<_,2,_>(|j|(base[j]+0.03+0.94*coordinate[j])/3.0));
         }
         faces.push([first,first+1,first+2]);labels.push(label);
     }
@@ -100,8 +128,8 @@ fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool
         (json!(vec![[0,0,0,0];vertices.len()]),json!(vec![[1.,0.,0.,0.];vertices.len()]))
     }else{(json!([]),json!([]))};
     Ok(json!({"id":id,"material":material,"vertices":vertices,"normals":normals,"triangles":faces,
-        "uv":uv,"topologyVertices":topology,"faceLabels":labels,"weights":w,"joint_indices":ji,
-        "attachedToHinge":attached,"editableChartMethod":"separate-positive-face-charts-with-original-topology-aliases"}))
+        "uv":uv,"uvVertices":chart_ids,"topologyVertices":topology,"faceLabels":labels,"weights":w,"joint_indices":ji,
+        "attachedToHinge":attached,"editableChartMethod":"continuous-section-atlas-with-metric-seam-aliases"}))
 }
 
 pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
