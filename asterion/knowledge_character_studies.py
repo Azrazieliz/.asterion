@@ -292,6 +292,21 @@ def prepare_model(model, native, character, feature_ids, allowed_evidence, budge
             target[path_field] = _source_path(target[path_field], feature_ids, feature)
             if _read(character, target[path_field]) != target[field]:
                 fail("incompatible_study_correspondence", "A drawing landmark's actual canonical frame or units differ from its scoped map", field=field)
+        # A registered anatomical landmark may bind its original side and
+        # orientation in addition to the chart and units. Treat the pair
+        # as one scoped correspondence, not a geometry-only displacement
+        # that could silently migrate to the opposite anatomical side.
+        semantic_fields = ("side", "orientation")
+        if any(field in target or field+"Path" in target for field in semantic_fields):
+            for field in semantic_fields:
+                path_field = field+"Path"
+                if field not in target or path_field not in target or target[field] is None:
+                    fail("incomplete_study_anatomical_authority", "Bind both anatomical side and orientation to actual canonical paths", field=field)
+                target[path_field] = _source_path(target[path_field], feature_ids, feature)
+                if _read(character, target[path_field]) != target[field]:
+                    fail("wrong_study_anatomical_authority", "The enrolled native drawing map must preserve its actual anatomical side and orientation", field=field)
+            if target["side"] not in ("left", "right", "midline", "bilateral"):
+                fail("invalid_study_anatomical_side", "A signed anatomical side must name its actual chart side")
         dimensions = target["sourceDimensions"]
         source = _read(character, target["sourcePath"])
         if type(dimensions) is not int or not 1 <= dimensions <= 3:
@@ -440,7 +455,9 @@ def prepare_model(model, native, character, feature_ids, allowed_evidence, budge
             exterior={**deepcopy(exterior),"width":width,"height":height}
         result["localCorrection"] = {**deepcopy(local), "maximumTargets":maximum, "maximumDisplacement":displacement,
             "protectedInterior":protected_interior,"protectedExterior":exterior}
-    result["triggerPaths"] = sorted({item["target"][field] for item in anchors for field in ("sourcePath", "sourceFramePath", "sourceUnitsPath")}|
+    result["triggerPaths"] = sorted({item["target"][field] for item in anchors
+        for field in ("sourcePath", "sourceFramePath", "sourceUnitsPath", "sidePath", "orientationPath")
+        if field in item["target"]}|
         {item[field] for item in appearances for field in ("sourcePath", "colorSpacePath")})
     return result
 
@@ -468,7 +485,8 @@ def _functions(model, prefix):
                 Map(C([0, 1]), A("div", At(V("projection"), V("axis")), At(V("projection"), C(2))), "axis"), "study-projected-landmark-camera-halfspace")
         name = "target."+declaration["id"]
         define(name, ["knowledge"], L([("source", source)], Require(Both(Q("eq", Len(V("source")), C(target["sourceDimensions"])),
-            *[Q("eq", G(V("knowledge"), target[field+"Path"]), C(target[field])) for field in ("sourceFrame", "sourceUnits")]),
+            *[Q("eq", G(V("knowledge"), target[field+"Path"]), C(target[field]))
+              for field in ("sourceFrame", "sourceUnits", "side", "orientation") if field+"Path" in target]),
             L([("projection", projection)], value), "actual-canonical-feature-dimension")))
         target_rows.append(Merge(C(declaration), R(displacement=sub(call(name, V("after")), call(name, V("before"))))))
     hard = [Merge(C(row), R(displacement=C([0.0, 0.0]))) for row in model["boundHard"]]
@@ -631,12 +649,20 @@ def compile_study_reconstruction(namespace, specification):
 
 def compile_study_verification(namespace, specification):
     functions, checks = {}, []
-    def read(snapshot, identity):
+    def current(identity):
+        # The staged "before" is not an independent authority: other
+        # reconciliation rules or an untrusted caller can have projected
+        # values into it. Reopen the actual current signed study instead.
+        return L([("page", {"op":"native.query", "request":R(operation=C("get"), kind=C("objects"),
+            id=C(identity), revision=C("self"), limit=C(1))})],
+            Require(Both(G(V("page"), "/complete"), Q("eq", Len(G(V("page"), "/records")), C(1))),
+                At(G(V("page"), "/records"), C(0)), "actual-signed-independent-study-verification-source"))
+    def staged(snapshot, identity):
         values = G(snapshot, "/objects", C({}))
         values = T(G({"op":"match", "value":values, "pattern":{"$var":"rows", "$type":"array"}}, "/matched"), values, Map(Entries(values), At(V("item"), C(1))))
-        return L([("matches", Filter(values, Q("eq", G(V("item"), "/id"), C(identity)))),
-            ("matches", T(Q("eq", Len(V("matches")), C(0)), G({"op":"native.query", "request":R(operation=C("get"), kind=C("objects"), id=C(identity), revision=C("self"), limit=C(1))}, "/records"), V("matches")))],
-            Require(Q("eq", Len(V("matches")), C(1)), At(V("matches"), C(0)), "actual-independent-study-verification-record"))
+        return L([("matches", Filter(values, Q("eq", G(V("item"), "/id"), C(identity))))],
+            T(Q("eq", Len(V("matches")), C(0)), current(identity),
+                Require(Q("eq", Len(V("matches")), C(1)), At(V("matches"), C(0)), "unique-staged-independent-study-record")))
     for name, model in sorted(specification["models"].items()):
         prefix = "character.study."+name
         occluded=model.get("kind")=="occluded-native-illustration"
@@ -647,7 +673,7 @@ def compile_study_verification(namespace, specification):
         # never from a producer-supplied "before knowledge" copy.
         before_knowledge = L([("page", {"op":"native.query", "request":R(operation=C("get"), kind=C("objects"),
             id=C(specification["profileObject"]), revision=C("self"), limit=C(1))})],
-            Require(Q("eq", Len(G(V("page"), "/records")), C(1)), G(At(G(V("page"), "/records"), C(0)), "/payload/data/character"),
+            Require(Both(G(V("page"), "/complete"), Q("eq", Len(G(V("page"), "/records")), C(1))), G(At(G(V("page"), "/records"), C(0)), "/payload/data/character"),
                 "actual-current-canonical-study-source"))
         if occluded:
             original,target=V("source"),V("target")
@@ -656,14 +682,14 @@ def compile_study_verification(namespace, specification):
                 ("newObservation",Call(prefix+".observe",G(target,"/payload"),profile))],
                 R(valid=Both(G(V("oldObservation"),"/proof/complete"),G(V("newObservation"),"/proof/complete"),Q("eq",target,expected)),
                     preservedActualClothedArt=C(True),occlusion=V("newObservation")))
-            check=L([("source",read(I("/before"),model["representation"])),("target",read(I("/candidate"),model["representation"])),
+            check=L([("source",current(model["representation"])),("target",staged(I("/candidate"),model["representation"])),
                 ("beforeKnowledge",before_knowledge)],Require(Both(Q("eq",G(original,"/authority"),C(namespace)),
                     Q("eq",G(target,"/authority"),C(namespace))),
                     T(_changed(model,V("beforeKnowledge"),profile),verify,R(valid=Q("eq",original,target),scope=C("unchanged-independent-study"))),
                     "actual-independent-occluded-study-verifier-authority"))
             checks.append(R(model=C(name),verification=check))
             continue
-        check = L([("source", read(I("/before"), model["representation"])), ("target", read(I("/candidate"), model["representation"])),
+        check = L([("source", current(model["representation"])), ("target", staged(I("/candidate"), model["representation"])),
             ("beforeKnowledge", before_knowledge)],
             Require(Both(Q("eq", G(V("source"), "/authority"), C(namespace)), Q("eq", G(V("target"), "/authority"), C(namespace)),
                 Q("eq", G(V("source"), "/id"), G(V("target"), "/id")), Q("eq", G(V("source"), "/kind"), G(V("target"), "/kind")),
