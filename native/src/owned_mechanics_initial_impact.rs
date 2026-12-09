@@ -520,6 +520,36 @@ mod fixtures{
     }
 
     #[test]
+    fn bounded_hybrid_pattern_finds_and_replays_an_exact_event_orbit_from_a_non_event_seed(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let (mut step,mut program)=restitution_fixture(false);
+        let mut law=step.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        law["restitution"]=json!(1.);step["discoverContactImpact"]=law;
+        step["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        step["dt"]=json!(2.);step["damping"]=json!(0.);step["forces"]=json!([-4.]);
+        step["clock"]["end"]=json!({"numerator":2,"denominator":1});
+        program["operation"]=json!("periodic-cycle-stage");
+        program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
+        program["shooting"]=json!({"residualTolerance":1e-8,"differenceStep":1e-5,"pivotTolerance":1e-9,
+            "maximumIterations":4,"maximumLineSearch":4,"allowExactHybridCycle":true,
+            "hybridPattern":{"schema":"asterion.native-hybrid-pattern-shooting/1","maximumRounds":2,
+                "maximumProbes":3,"initialScaledStep":1.,"maximumScaledDisplacement":1.}});
+        let mut input=json!({"initial":{"coordinates":[1.75],"velocity":[0.]},"stateScale":[1.,1.],
+            "fixed":[{"index":0,"value":1.75}],"steps":[step]});
+        let nominated=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(nominated["frontier"]["candidateBits"][1],json!(format!("{:016x}",(-1f64).to_bits())));
+        input["frontier"]=nominated["frontier"].clone();
+        let mut forged=input.clone();
+        forged["frontier"]["candidateBits"][1]=json!(format!("{:016x}",(-3f64).to_bits()));
+        assert!(super::super::execute(&program,&forged,&mut b,&c).is_err());
+        let independently_verified=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        input["frontier"]=independently_verified["frontier"].clone();
+        let result=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(result["solution"]["converged"],true);
+        assert_eq!(result["solution"]["continuousVerification"]["hybridSeam"]["state"],"exact-same-native-phase");
+    }
+
+    #[test]
     fn derives_an_exact_elastic_orbit_from_the_actual_law_not_the_incidental_seed(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
         let (mut step,mut program)=restitution_fixture(false);

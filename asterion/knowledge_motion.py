@@ -117,6 +117,17 @@ def validate_contact_isolation(continuous):
         fail("invalid_motion_dynamics", "Exact polynomial contact needs its bounded degree, integer clock depth and work grant")
 
 
+def validate_hybrid_pattern(shooting):
+    value = shooting.get("hybridPattern")
+    if value is None:
+        return
+    if (not isinstance(value, dict) or value.get("schema") != "asterion.native-hybrid-pattern-shooting/1"
+            or shooting.get("allowExactHybridCycle") is not True or shooting.get("deriveElasticAffineOrbitSeed") is True
+            or any(type(value.get(key)) is not int or value[key] < 1 for key in ("maximumRounds", "maximumProbes"))
+            or not 0 < finite(value.get("initialScaledStep")) <= finite(value.get("maximumScaledDisplacement"))):
+        fail("invalid_motion_dynamics", "Hybrid candidate discovery needs actual separately signed phase and work bounds")
+
+
 def mechanics_program(policy):
     """Retain the Motion file's actual integration and shooting policy."""
     if not isinstance(policy, dict):
@@ -137,6 +148,7 @@ def mechanics_program(policy):
         for field in positive:
             if finite(values[field]) <= 0:
                 fail("invalid_motion_dynamics", "Coupled mechanics needs its explicit numerical scale", field=section + "." + field)
+    validate_hybrid_pattern(result["shooting"])
     trial_step_grant = result["shooting"].get("maximumTrialStepsPerStage")
     if trial_step_grant is not None and (type(trial_step_grant) is not int or trial_step_grant <= 0):
         fail("invalid_motion_dynamics", "A journaled trial stage needs a positive solver-step grant",

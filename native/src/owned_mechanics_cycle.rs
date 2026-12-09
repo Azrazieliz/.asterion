@@ -68,6 +68,7 @@ fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budge
 #[path="owned_mechanics_shooting_journal.rs"]mod newton_journal;
 #[path="owned_mechanics_rotation_seam.rs"]mod rotation_seam;
 #[path="owned_mechanics_multiple_shooting.rs"]mod multiple_shooting;
+#[path="owned_mechanics_hybrid_pattern.rs"]mod hybrid_pattern;
 
 struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>,hybrid:bool,windings:rotation_seam::Windings<'a>}
 impl Schedule<'_>{
@@ -286,6 +287,10 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         return Err("E_SCOPE: exact repeating impact replay requires a complete rational clock and Euclidean phase-space seam".into());
     }
     let derived_elastic=settings["deriveElasticAffineOrbitSeed"]==true;
+    let pattern=hybrid_pattern::Policy::read(settings)?;
+    if pattern.is_some()&&(!hybrid||derived_elastic){
+        return Err("E_SCOPE: signed hybrid pattern search requires actual repeating impacts and no competing seed authority".into());
+    }
     if derived_elastic{
         if !hybrid||n!=1||steps.len()!=1{
             return Err("E_SCOPE: elastic candidate derivation needs one signed scalar hybrid source window".into());
@@ -296,7 +301,15 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         }
         initial.copy_from_slice(&candidate);
     }
+    b.charge(u64::try_from(fixed_values.len())?.checked_mul(u64::from(usize::BITS))
+        .ok_or("E_LIMIT: actual signed phase gauge ordering")?,c)?;
+    fixed_values.sort_unstable_by_key(|row|row.0);
     let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks,hybrid,windings};
+    if let Some(policy)=pattern.as_ref().filter(|_|!staged||inputs["frontier"].is_null()){
+        let retained=hybrid_pattern::select(policy,&schedule,&initial,b,c)?;
+        let released=bytes(initial.capacity(),8)?;
+        initial=retained;b.release(released);
+    }
     let allow_boundary=multiple_shooting::allowed(settings)?&&!hybrid;
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
@@ -330,8 +343,14 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         for (i,value) in candidate.iter().enumerate(){
             b.charge(16,c)?;
             let decoded=exact_float(value)?;
-            if hybrid&&initial[i].to_bits()!=decoded.to_bits(){
-                return Err("E_BINDING: restored exact hybrid replay changed its native initial phase state".into());
+            if hybrid{
+                if let Some(policy)=&pattern{
+                    if !policy.admitted(&schedule,&initial,i,decoded){
+                        return Err("E_BINDING: restored hybrid search candidate outside the signed native phase extent".into());
+                    }
+                }else if initial[i].to_bits()!=decoded.to_bits(){
+                    return Err("E_BINDING: restored exact hybrid replay changed its native initial phase state".into());
+                }
             }
             initial[i]=decoded;
         }
@@ -524,7 +543,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
     if hybrid{
         output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{"exact-same-native-phase"}else{"unresolved"},
             "interiorImpactReplayEnabled":true,"terminalSeamJumpAllowed":false,"smoothNewtonTrialsUsed":false,
-            "initialPhaseSource":if derived_elastic{"derived-from-actual-barrier-force-metric-and-period"}else{"supplied-native-phase"}});
+            "initialPhaseSource":if derived_elastic{"derived-from-actual-barrier-force-metric-and-period"}
+                else if pattern.is_some(){"bounded-derived-phase-candidate-with-exact-final-replay"}else{"supplied-native-phase"}});
     }
     if let Some((_,witness))=winding{output["continuousVerification"]["liftedRotationSeam"]=witness;}
     if !boundary_receipt.is_null(){output["continuousVerification"]["multipleShooting"]=boundary_receipt;}

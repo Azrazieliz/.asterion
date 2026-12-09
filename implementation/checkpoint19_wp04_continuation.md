@@ -3811,3 +3811,16 @@ represented exactly for its explicit-time geometry. Static geometry
 does not acquire that restriction. Independent rate and momentum
 observers receive the directed original clock enclosure rather than
 an unqualified rounded scalar.
+
+### Bounded hybrid phase discovery without smoothing actual impacts
+
+K06/E04 exact hybrid cycles can now enroll a bounded derivative-free
+native search in scaled phase coordinates. Each candidate executes
+actual signed event discovery with ordinary finite geometry and
+momentum observations. Approximate matches never pass the final exact
+periodic seam gate. Resumed final replay rebinds the nominated candidate
+to the signed source phase bounds and its retained flight partition.
+The future fixture starts from a phase with no representable event and
+finds an exact closed elastic orbit under a fixed coordinate. This is
+not universal nonsmooth shooting, and the initial search itself still
+uses one bounded native stage.
