@@ -286,6 +286,9 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     if request.get("attachedBodySamples").is_some_and(|samples|!attach||!samples.is_array()){
         return Err("E_SCOPE: source correspondence queries require an actual enrolled attached body".into());
     }
+    if request["inspectAttachedBodyRigBinding"]==true&&!attach{
+        return Err("E_SCOPE: native rig binding inspection needs the actual enrolled retained body attachment".into());
+    }
     let attachment=policy.get("bodyAttachment").filter(|v|!v.is_null());
     let combined_rig=request["verifyAttachedBodyRig"]==true;
     if combined_rig&&(!attach||attachment.is_none_or(|v|v["rigPoseReadback"].is_null())||

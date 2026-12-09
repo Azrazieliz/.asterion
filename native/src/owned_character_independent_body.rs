@@ -1406,6 +1406,14 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             b.reserve(crate::native_program::value_bytes(&found,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             assembled["attachedBodySamples"]=found;
         }
+        if request["inspectAttachedBodyRigBinding"]==true{
+            let correspondence=attached_rig::original_attachment_digest(&assembled,b,c)?;
+            let geometry=super::body_rig::body_geometry_digest(&assembled["nativeBody"],b,c)?;
+            b.reserve(1024)?;
+            assembled["combinedRigBindingInputs"]=json!({"schema":"asterion.character-combined-body-rig-binding-inputs/1",
+                "attachedRestGeometryDigest":geometry,"attachedSourceCorrespondenceDigest":correspondence,
+                "originalMeasuredOrInferredAuthorityUnchanged":true,"poseVerificationClaimed":false,"canonicalMutation":false});
+        }
         if request["verifyAttachedBodyRig"]==true{
             let verified=attached_rig::verify(&assembled,request,grant,b,c)?;
             b.reserve(crate::native_program::value_bytes(&verified,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
@@ -1564,6 +1572,11 @@ mod tests{
                 "appearance":{"schema":"asterion.character-surface-appearance/1","kind":"vertex-diffuse-albedo",
                     "colorSpace":"linear-srgb","interpolation":"barycentric","inferredVerticesNeverObserved":true,
                     "valuePerVertex":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[0.5,0.5,1.]]}}});
+        let mut inspect=request.clone();inspect["inspectAttachedBodyRigBinding"]=json!(true);
+        let binding=attach_hidden_completion(&completed,&inspect,&grant,&mut b,&c).unwrap();
+        assert_eq!(binding["combinedRigBindingInputs"]["poseVerificationClaimed"],false);
+        assert!(super::super::super::digest_pin(&binding["combinedRigBindingInputs"]["attachedRestGeometryDigest"]).is_ok());
+        assert!(super::super::super::digest_pin(&binding["combinedRigBindingInputs"]["attachedSourceCorrespondenceDigest"]).is_ok());
         let actual=attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap();
         assert_eq!(actual["state"],"independently-checked-inferred-patch-attached-to-retained-body");
         assert_eq!(actual["nativeBody"]["schema"],"asterion.character-inferred-composite-body-mesh/1");

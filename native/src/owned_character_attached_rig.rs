@@ -30,26 +30,63 @@ fn identities<'a>(v:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<[BTreeSet<&'a
     }
     Ok(ids)
 }
+fn shared_identity(left:&[BTreeSet<&str>;4],right:&[BTreeSet<&str>;4],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for a in left{for z in right{
+        b.charge(u64::try_from(a.len().checked_add(z.len()).ok_or("E_LIMIT: exact source identity comparisons")?)?
+            .checked_mul(64).ok_or("E_LIMIT: exact source identity comparison work")?,c)?;
+        if !a.is_disjoint(z){return Ok(true);}
+    }}
+    Ok(false)
+}
+
+fn original_source_pin(v:&Value,ids:&[BTreeSet<&str>;4],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for pin in std::iter::once(&v["evidence"]).chain(
+        ["nativeDepth","nativeColor","nativeMask"].into_iter().flat_map(|key|[&v[key]["sourceRoot"],&v[key]["sha256"]])){
+        if let Some(pin)=pin.as_str(){
+            b.charge(u64::try_from(pin.len())?+32,c)?;
+            if ids.iter().any(|rows|rows.contains(pin)){return Ok(true);}
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn original_attachment_digest(assembled:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    b.with_live_scope(|b|{
+        let _=super::super::digest_pin(&assembled["retainedMeasuredBodySource"]["candidateDigest"])?;
+        let _=super::super::digest_pin(&assembled["inferredPatchSource"]["sourceChartDigest"])?;
+        let fields=["sourceMaps","retainedMeasuredBodySource","inferredPatchSource","registeredMeasuredCollar"];
+        for key in fields{
+            let bytes=crate::native_program::value_bytes(&assembled[key],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(bytes.checked_add(256).ok_or("E_LIMIT: exact retained attachment correspondence extent")?)?;
+            b.charge(bytes.div_ceil(16)+1,c)?;
+        }
+        let source=json!({"faceSources":assembled["sourceMaps"],"retainedMeasuredBodySource":assembled["retainedMeasuredBodySource"],
+            "inferredPatchSource":assembled["inferredPatchSource"],"registeredMeasuredCollar":assembled["registeredMeasuredCollar"]});
+        super::super::body_rig::digest("K01-measured-inferred-attached-body-source-correspondence/v1",&source,b,c)
+    })
+}
+
 fn independent(source:&Value,request:&Value,attached:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let ids=identities(source,b,c)?;
     if ids.iter().any(BTreeSet::is_empty){return Err("E_EVIDENCE: complete independent source work and capture ancestry".into());}
     let collar=&attached["registrationCollar"];
     let earlier=request["vertices"].as_array().into_iter().flatten()
         .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|k|request.get(k)))
+        .chain(request["textureCaptures"].as_array().into_iter().flatten())
         .chain([&attached["poseObservation"],&collar["fit"],&collar["heldout"]]).filter(|v|!v.is_null());
     for prior in earlier{
         b.charge(64,c)?;
         let shares=b.with_live_scope(|b|{
             let prior_ids=identities(prior,b,c)?;
-            Ok(ids.iter().zip(prior_ids).any(|(own,original)|!own.is_disjoint(&original)))
+            Ok(shared_identity(&ids,&prior_ids,b,c)?||original_source_pin(prior,&ids,b,c)?)
         })?;
-        if shares||prior["evidence"]==source["evidenceRoot"]{
+        if shares{
             return Err("E_EVIDENCE: combined rig or pose reuses an original reconstruction source or ancestor".into());
         }
     }
     Ok(())
 }
-fn scoped(record:&Value,pin:&Value,grant:&Value,request:&Value,geometry_digest:&str,domain:&str,
+fn scoped(record:&Value,pin:&Value,grant:&Value,request:&Value,geometry_digest:&str,authority_digest:&str,domain:&str,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     let _=super::super::digest_pin(&record["sourceMediaSha256"])?;
     if record["evidenceRoot"]!=pin["evidenceRoot"]||record["evidenceRoot"]==grant["evidenceRoot"]||
@@ -57,6 +94,7 @@ fn scoped(record:&Value,pin:&Value,grant:&Value,request:&Value,geometry_digest:&
         record["registeredTargetStateSha256"]!=grant["registeredTargetStateSha256"]||record["characterForm"]!=grant["characterForm"]||
         record["component"]!=grant["component"]||record["bareConfigurationSha256"]!=grant["bareConfigurationSha256"]||
         record["frame"]!=request["frame"]||record["units"]!="m"||record["attachedRestGeometryDigest"]!=geometry_digest||
+        record["attachedSourceCorrespondenceDigest"]!=authority_digest||
         super::super::body_rig::digest(domain,record,b,c)?!=super::super::digest_pin(&pin["recordDigest"])?{
         return Err("E_SCOPE: separately signed same-form combined rig, exact native rest geometry and measurement scope".into());
     }
@@ -140,12 +178,13 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         }
         let rest=&assembled["nativeBody"];let maps=array(&assembled["sourceMaps"])?;
         let geometry=super::super::body_rig::body_geometry_digest(rest,b,c)?;
-        scoped(fit,&p["fit"],grant,request,&geometry,"K01-retained-combined-rig-fit/v1",b,c)?;
-        scoped(heldout,&p["heldout"],grant,request,&geometry,"K01-independent-combined-posed-original/v1",b,c)?;
+        let source_authority=original_attachment_digest(assembled,b,c)?;
+        scoped(fit,&p["fit"],grant,request,&geometry,&source_authority,"K01-retained-combined-rig-fit/v1",b,c)?;
+        scoped(heldout,&p["heldout"],grant,request,&geometry,&source_authority,"K01-independent-combined-posed-original/v1",b,c)?;
         independent(fit,request,attached,b,c)?;independent(heldout,request,attached,b,c)?;
         if b.with_live_scope(|b|{
             let a=identities(fit,b,c)?;let z=identities(heldout,b,c)?;
-            Ok(a.iter().zip(z).any(|(x,y)|!x.is_disjoint(&y)))
+            shared_identity(&a,&z,b,c)
         })?{
             return Err("E_EVIDENCE: fit and withheld rig measurements share original ancestry".into());
         }
@@ -159,14 +198,14 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         }
         let segment_record=&attached["rigPoseReadback"]["sweep"];
         let segment=if request["verifyAttachedBodyRigSweep"]==true{
-            scoped(segment_record,&p["sweep"],grant,request,&geometry,"K01-independent-combined-posed-segment/v1",b,c)?;
+            scoped(segment_record,&p["sweep"],grant,request,&geometry,&source_authority,"K01-independent-combined-posed-segment/v1",b,c)?;
             independent(segment_record,request,attached,b,c)?;
             if b.with_live_scope(|b|{
                 let own=identities(segment_record,b,c)?;
                 for original in [fit,heldout]{
                     let shares=b.with_live_scope(|b|{
                         let ids=identities(original,b,c)?;
-                        Ok(own.iter().zip(ids).any(|(x,y)|!x.is_disjoint(&y)))
+                        shared_identity(&own,&ids,b,c)
                     })?;
                     if shares{return Ok(true);}
                 }
@@ -366,7 +405,10 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             "nativePosedBody":{"frame":rest["frame"],"units":"m","space":"world","deformation":"final","components":output},
             "continuousPoseVerification":sweep,
             "actualOriginalSourceSideSeamChecks":seam_checks,"actualDirectedShellPairsChecked":max_pairs-remaining,
-            "originalRestGeometryDigest":geometry,"registeredPoseSha256":held_pose["registeredPoseSha256"],
+            "originalRestGeometryDigest":geometry,"originalAttachmentCorrespondenceDigest":source_authority,
+            "sourceRecordDigests":{"fit":p["fit"]["recordDigest"],"heldout":p["heldout"]["recordDigest"],
+                "sweep":if request["verifyAttachedBodyRigSweep"]==true{&p["sweep"]["recordDigest"]}else{&Value::Null}},
+            "registeredPoseSha256":held_pose["registeredPoseSha256"],
             "actualFitCoordinateErrorUpperMetres":worst,"actualHeldoutCoordinateErrorUpperMetres":heldout_worst,
             "fitEvidenceRoot":fit["evidenceRoot"],"heldoutEvidenceRoot":heldout["evidenceRoot"],
             "retainedRigReplayedWithoutRefitting":true,"heldoutUsedForFitting":false,
@@ -387,9 +429,13 @@ mod tests{
         let joint=|z:f64|json!({"id":"root","parent":null,"translation":[0.,0.,z],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]});
         let native=json!({"frame":"world","units":"m","characterForm":"form","components":[
             {"id":"seam","vertices":points,"triangles":faces}]});
-        let assembly=json!({"nativeBody":native,"sourceMaps":[{"component":"seam","nativeOpenBoundaryEdges":[[0,2],[2,1],[1,3],[3,0]],
+        let assembly=json!({"nativeBody":native,
+            "retainedMeasuredBodySource":{"candidateDigest":"a".repeat(64),"evidenceRoot":"prior"},
+            "inferredPatchSource":{"sourceChartDigest":"b".repeat(64)},
+            "sourceMaps":[{"component":"seam","nativeOpenBoundaryEdges":[[0,2],[2,1],[1,3],[3,0]],
             "faceSources":[{"sourcePatchIndex":0,"sourceFace":0},{"sourcePatchIndex":1,"sourceFace":0}]}]});
         let geometry=super::super::super::body_rig::body_geometry_digest(&assembly["nativeBody"],&mut b,&cancel).unwrap();
+        let authority=original_attachment_digest(&assembly,&mut b,&cancel).unwrap();
         let digest=|domain:&str,v:&Value,b:&mut Budget|super::super::super::body_rig::digest(domain,v,b,&cancel).unwrap();
         let measurement=|point:Point,z:f64|json!({"state":"observed-registered-metric","position":[point[0],point[1],point[2]+z],
             "maximumPositionErrorMetres":0.00001});
@@ -408,7 +454,7 @@ mod tests{
         let signed=|root:&str,work:&str,media:&str|json!({"evidenceRoot":root,"sourceWork":work,"sourceMediaSha256":media,
             "captureLineage":[work],"registeredRestPoseSha256":rest_pose,"registeredTargetStateSha256":target,
             "characterForm":"form","component":"body","frame":"world","units":"m","bareConfigurationSha256":cfg,
-            "attachedRestGeometryDigest":geometry});
+            "attachedRestGeometryDigest":geometry,"attachedSourceCorrespondenceDigest":authority});
         let mut fit=signed("rig-fit","rig-fit-work",&"d".repeat(64));
         fit["schema"]=json!("asterion.character-retained-combined-body-rig-fit/1");
         fit["partition"]=json!("fit");fit["heldoutUsedForFitting"]=json!(false);
@@ -442,6 +488,12 @@ mod tests{
         let result=verify(&assembly,&req,&grant,&mut b,&cancel).unwrap();
         assert_eq!(result["state"],"retained-combined-rig-replayed-and-independently-measured");
         assert_eq!(result["actualOriginalSourceSideSeamChecks"],4);
+        let mut reattributed=assembly.clone();
+        reattributed["inferredPatchSource"]["sourceChartDigest"]=json!("c".repeat(64));
+        assert!(verify(&reattributed,&req,&grant,&mut b,&cancel).is_err());
+        req["occlusionCapture"]=json!({"nativeDepth":{"sourceRoot":"different-alias","sha256":"d".repeat(64)}});
+        assert!(verify(&assembly,&req,&grant,&mut b,&cancel).is_err());
+        req["occlusionCapture"]=Value::Null;
         assert_eq!(result["nativePosedBody"]["components"][0]["vertices"][3],json!([0.,0.,1.5]));
         // A separate withheld camera sequence observes the same actual
         // source-side mesh at 375 ms. The caller asks for a different time.
@@ -484,7 +536,7 @@ mod tests{
         req["attachedRigSampleTimesMicroseconds"]=json!([187500]);
 
         let mut reuse=segment.clone();
-        reuse["captureLineage"]=json!(["rig-fit-work"]);
+        reuse["captureLineage"]=json!(["rig-fit"]);
         grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&reuse,&mut b));
         req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=reuse;
         assert!(verify(&assembly,&req,&grant,&mut b,&cancel).is_err());
