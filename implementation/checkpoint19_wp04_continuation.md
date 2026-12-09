@@ -4931,3 +4931,13 @@ joint event close to another is verified from its proper combined
 scene state instead of a local midpoint that predates a neighboring
 event. The disjoint-clock source fixture checks the intervening exact
 global rational sample; continuous appearance remains a separate gate.
+
+K01 two- and multi-source measured retessellation now streams all actual
+triangle-containment candidates through the existing immutable native
+BVH, rather than comparing every child against every source face.
+Exact membership, ambiguity, oriented partition, incidence and
+intersection checks retain authority. Original pair grants still
+count the actual narrow-phase relations; BVH traversal itself is
+separately metered and releases its stack on a short circuit or error.
+The authored sparse large-domain case checks no false negative,
+reports a genuine broad-phase false positive, and exercises unwind.

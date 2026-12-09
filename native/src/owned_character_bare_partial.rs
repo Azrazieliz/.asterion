@@ -82,6 +82,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
         let mut owners=vec![None;second.oriented.len()];
         let mut covers=vec![Vec::<usize>::new();first.oriented.len()];
         let mut complete=0usize;
+        let mut parent_tree:Option<Bvh>=None;
         for (z,&tri) in second.oriented.iter().enumerate(){
             b.charge(96,c)?;
             let key=canonical_triangle(tri);
@@ -90,23 +91,26 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
                 owners[z]=Some(j);covers[j].push(z);continue;
             }
             let child=tri.map(exact_point);
-            for (a,&support) in first.oriented.iter().enumerate(){
-                b.charge(12,c)?;
-                let parent=support.map(exact_point);
-                if (0..3).any(|axis|{
-                    let lo=parent.iter().map(|p|p[axis]).fold(f64::INFINITY,f64::min);
-                    let hi=parent.iter().map(|p|p[axis]).fold(f64::NEG_INFINITY,f64::max);
-                    child.iter().any(|p|p[axis]<lo||p[axis]>hi)
-                }){continue;}
-                if probes==threshold{return Ok(None);}
-                probes+=1;
-                let mut contained=true;
-                for point in child{
-                    if crate::native_geometry::exact_triangle_weights(point,parent,b,c)?.is_none(){contained=false;break;}
-                }
-                if contained&&owners[z].replace(a).is_some(){return Ok(None);}
+            if parent_tree.is_none(){
+                parent_tree=Some(Bvh::build(first.oriented.len(),8,|i|Ok(first.oriented[i].map(exact_point)),b,c)?);
             }
+            let parents=parent_tree.as_ref().ok_or("E_INVARIANT: actual measured parent BVH")?;
+            let complete=parents.visit_containing(child,|a,b|{
+                if probes==threshold{return Ok(false);}
+                probes+=1;
+                let parent=first.oriented[a].map(exact_point);
+                for point in child{
+                    if crate::native_geometry::exact_triangle_weights(point,parent,b,c)?.is_none(){return Ok(true);}
+                }
+                // Whole membership in more than one oriented parent is
+                // ambiguous, not an invitation to choose the first hit.
+                Ok(owners[z].replace(a).is_none())
+            },b,c)?;
+            if !complete{return Ok(None);}
             if let Some(owner)=owners[z]{covers[owner].push(z);}else{extensions+=1;}
+        }
+        if let Some(tree)=parent_tree{
+            let held=tree.resident_bytes();drop(tree);b.release(held);
         }
         let mut oriented=Vec::new();
         // third component records whether the output is a genuine
@@ -175,6 +179,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             "exactSharedOrientedFaces":exact_shared,"independentlyRetessellatedPrimaryFaces":refinements,
             "actualUniqueExtensionFaces":extensions,"boundaryEdges":boundary,
             "actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
+            "allOrientedSupportCandidatesSpatiallyEnumerated":true,
             "actualCombinedProofPairWork":probes.checked_add(tested).ok_or("E_LIMIT: actual partial chart total work")?,
             "averagedCount":0,"inventedFaces":0,"retainsBothOriginalCharts":true})))
     })?;
@@ -222,21 +227,22 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
         // be tiled completely by the actual final leaves, not merely touched
         // by a third source or covered by an intermediate subdivision.
         let metric=oriented.iter().map(|v|v.map(exact_point)).collect::<Vec<_>>();
-        let bounds=metric.iter().map(|tri|std::array::from_fn::<_,3,_>(|k|
-            [tri.iter().map(|v|v[k]).fold(f64::INFINITY,f64::min),
-             tri.iter().map(|v|v[k]).fold(f64::NEG_INFINITY,f64::max)])).collect::<Vec<_>>();
+        let parent_tree=Bvh::build(metric.len(),8,|i|Ok(metric[i]),b,c)?;
         let mut contains=vec![Vec::<usize>::new();metric.len()];
-        for a in 0..metric.len(){for z in 0..metric.len(){
-            b.charge(16,c)?;
-            if a==z||(0..3).any(|k|bounds[z][k][0]<bounds[a][k][0]||bounds[z][k][1]>bounds[a][k][1]){continue;}
-            if probes==threshold{return Ok(None);}
-            probes+=1;
-            let mut inside=true;
-            for point in metric[z]{
-                if crate::native_geometry::exact_triangle_weights(point,metric[a],b,c)?.is_none(){inside=false;break;}
-            }
-            if inside{b.reserve(24)?;contains[a].push(z);}
-        }}
+        for (z,&child) in metric.iter().enumerate(){
+            let covered=parent_tree.visit_containing(child,|a,b|{
+                if a==z{return Ok(true);}
+                if probes==threshold{return Ok(false);}
+                probes+=1;
+                for point in child{
+                    if crate::native_geometry::exact_triangle_weights(point,metric[a],b,c)?.is_none(){return Ok(true);}
+                }
+                b.reserve(24)?;contains[a].push(z);
+                Ok(true)
+            },b,c)?;
+            if !covered{return Ok(None);}
+        }
+        let held=parent_tree.resident_bytes();drop(parent_tree);b.release(held);
         let mut ancestry=vec![Vec::<(usize,usize,bool)>::new();metric.len()];
         let mut refinements=0usize;
         for (a,children) in contains.iter().enumerate(){
@@ -314,6 +320,7 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,
             "exactSharedOrientedFaces":shared,"independentlyRetessellatedSourceDomains":refinements,"actualUniqueExtensionFaces":extension,
             "boundaryEdges":boundary,"actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
+            "allOrientedSupportCandidatesSpatiallyEnumerated":true,
             "actualCombinedProofPairWork":probes.checked_add(tested).ok_or("E_LIMIT: multi-chart total geometric proof")?,
             "averagedCount":0,"inventedFaces":0,"retainsAllOriginalCharts":true,"originalChartCount":charts.len()})))
     })?;

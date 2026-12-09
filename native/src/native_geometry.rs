@@ -46,6 +46,9 @@ pub struct Hit{
 impl Bounds{
     fn empty()->Self{Self{lower:[f64::INFINITY;3],upper:[f64::NEG_INFINITY;3]}}
     fn include(&mut self,p:Point){for axis in 0..3{self.lower[axis]=self.lower[axis].min(p[axis]);self.upper[axis]=self.upper[axis].max(p[axis]);}}
+    fn contains(self,other:Self)->bool{
+        (0..3).all(|axis|self.lower[axis]<=other.lower[axis]&&self.upper[axis]>=other.upper[axis])
+    }
     fn hit(self,ray:Ray,interval:Interval,upper:f64)->bool{
         let mut low=interval.minimum;let mut high=interval.maximum.min(upper);
         for axis in 0..3{
@@ -303,6 +306,42 @@ impl Bvh{
         budget.release(EXACT_SCRATCH);result
     }
 
+    /// Stream original primitive candidates whose exact (binary64
+    /// input coordinate) box could contain this entire child triangle.
+    /// This is only a broad phase; the caller proves actual triangle
+    /// membership, orientation and incidence separately.
+    pub(crate) fn visit_containing(&self,child:Triangle,mut observer:impl FnMut(usize,&mut Budget)->Result<bool>,
+        budget:&mut Budget,cancel:&AtomicBool)->Result<bool>{
+        budget.charge(12,cancel)?;
+        if child.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite original measured support candidate".into());}
+        let Some(root)=self.root else{return Ok(true);};
+        let mut wanted=Bounds::empty();for p in child{wanted.include(p);}
+        let stack_bytes=128*std::mem::size_of::<usize>() as u64;
+        budget.reserve(stack_bytes)?;
+        let outcome=(||->Result<bool>{
+            let mut pending=[0usize;128];let mut length=1;pending[0]=root;
+            while length>0{
+                length-=1;
+                budget.charge(32,cancel)?;
+                let node=&self.nodes[pending[length]];
+                if !node.bounds.contains(wanted){continue;}
+                if let Some([left,right])=node.children{
+                    if length+2>pending.len(){return Err("E_LIMIT: measured support BVH traversal depth".into());}
+                    pending[length]=right;pending[length+1]=left;length+=2;
+                    continue;
+                }
+                for pos in node.start..node.end{
+                    let index=self.order[pos];
+                    budget.charge(16,cancel)?;
+                    if self.triangles[index].bounds.contains(wanted)&&!observer(index,budget)?{return Ok(false);}
+                }
+            }
+            Ok(true)
+        })();
+        budget.release(stack_bytes);
+        outcome
+    }
+
     /// Exact distance ordering with original input index as the equal-distance
     /// tie break. Exclusions are sorted original indices, never guessed labels.
     pub fn closest(&self,ray:Ray,interval:Interval,excluded:&[usize],budget:&mut Budget,cancel:&AtomicBool)->Result<Option<Hit>>{
@@ -508,6 +547,34 @@ mod tests{
     fn budget()->Budget{Budget::new(32<<20,200_000_000)}
     fn source(id:Value,z:f64)->Value{json!({"id":id,"vertices":[[0.,0.,z],[1.,0.,z],[0.,1.,z]]})}
     fn ray(x:f64,y:f64,z:f64,d:f64,exclude:Value)->Value{json!({"origin":[x,y,z],"direction":[0.,0.,d],"minimum":0.,"maximum":4.,"exclude":exclude})}
+    #[test]
+    fn measured_containment_broad_phase_preserves_every_candidate_and_releases_cancelled_traversal()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=budget();
+        let source=|i:usize|{
+            let x=if i==1024{2000.}else{(4*i)as f64};
+            if i==1024{[[x,0.,0.],[x+1.,0.,0.],[x+1.,1.,0.]]}
+            else{[[x,0.,0.],[x+1.,0.,0.],[x,1.,0.]]}
+        };
+        let tree=Bvh::build(1025,8,|i|Ok(source(i)),&mut b,&c)?;
+        let retained=b.live_bytes;let start=b.work;
+        let child=[[2000.125,0.625,0.],[2000.25,0.625,0.],[2000.125,0.75,0.]];
+        let mut candidates=Vec::new();
+        assert!(tree.visit_containing(child,|i,_|{candidates.push(i);Ok(true)},&mut b,&c)?);
+        candidates.sort_unstable();
+        assert_eq!(candidates,[500,1024]);
+        assert!(b.work-start<1025*8);
+        assert_eq!(b.live_bytes,retained);
+        for point in child{
+            assert!(exact_triangle_weights(point,source(500),&mut b,&c)?.is_some());
+            assert!(exact_triangle_weights(point,source(1024),&mut b,&c)?.is_none());
+        }
+        assert!(!tree.visit_containing(child,|_,_|Ok(false),&mut b,&c)?);
+        let stopped=tree.visit_containing(child,|_,_|Err("E_CANCELLED: test observer".into()),&mut b,&c);
+        assert!(stopped.is_err());
+        assert_eq!(b.live_bytes,retained);
+        Ok(())
+    }
+
     #[test]
     fn actual_id_exclusions_distance_ties_and_ray_parameterization()->Result<()>{
         let c=AtomicBool::new(false);let a=json!({"object":"mesh-a","face":17});let z=json!({"object":"mesh-b","face":4});
