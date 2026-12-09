@@ -810,6 +810,15 @@ def _raster_functions(functions, define, call, plan, policy):
         )
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
+    material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith("/2")
+    material_payload=R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
+        sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
+        completionWasGenerated=C(True),completionSample=V("generated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
+        pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),usesGeneratedBackground=Q("ne",V("originalHit"),C(None)))
+    if composite_receipts:
+        material_payload=Merge(material_payload,R(pigmentLaws=Map(G(V("hit"),"/cell/pigment"),R(value=G(V("item"),"/value"),units=G(V("item"),"/units"),
+                operator=G(V("item"),"/operator"),boundary=G(V("item"),"/boundary"),composition=G(V("item"),"/composition")))))
     warped = L([("position", source_position), ("visible", T(inside, call("hit", V("originalCells"), V("position")), C(None))),
         ("region", G(V("hit"), "/cell/region")),
         ("visibleCentre", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")))),
@@ -839,10 +848,7 @@ def _raster_functions(functions, define, call, plan, policy):
                 Both(Q("lt", V("alpha"), C(1.0)), Q("ne", V("originalHit"), C(None))))),
             inferredReason=T(V("unchanged"),C(None),T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
                 T(Both(Q("lt",V("alpha"),C(1.)),Q("ne",V("originalHit"),C(None))),C("underlying-layer-not-observed"),C(None)))),
-            revealedMaterial=T(V("revealedMaterial"),R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
-                sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
-                completionWasGenerated=C(True),completionSample=V("generated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
-                pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),usesGeneratedBackground=Q("ne",V("originalHit"),C(None))),C(None)),
+            revealedMaterial=T(V("revealedMaterial"),material_payload,C(None)),
             sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
         ("point", xy), ("hit", call("hit", V("cells"), V("point"))), ("originalHit", call("hit", V("originalCells"), V("point"))),
@@ -913,10 +919,10 @@ def _raster_functions(functions, define, call, plan, policy):
     # Retain exact material-coordinate evidence for every revealed sample,
     # not just the first witness or one example per region pair. A sealed
     # native window consumer compares only newly committed actual output.
-    material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
     material_samples=C(None)
     if material_policy is not None:
-        material_samples=R(schema=C("asterion.native-artwork-revealed-material-samples/1"),
+        material_samples=R(schema=C("asterion.native-artwork-revealed-material-samples/2" if composite_receipts
+            else "asterion.native-artwork-revealed-material-samples/1"),
             sourceSha256=G(V("source"),"/sourceSha256"),
             frames=Map(Range(C(0),V("real")),L([
                 ("actualFrame",At(V("measured"),V("local"))),

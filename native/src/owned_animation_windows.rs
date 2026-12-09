@@ -703,7 +703,8 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         observe_committed_sequence(proposal,previous_values,[channels,frames,overlap,plane],[offset,skip,append],&input["frameDelay"],limits,b)?
     }else{Value::Null};
     let (material_frontier,material_observation)=if let Some(policy)=material_policy{
-        material_continuity::observe(policy,material_samples,prior_material,proposal,[channels,frames,width,height],[offset,skip,append],b)?
+        material_continuity::observe(policy,material_samples,prior_material,proposal,&input["originalArtworkPixels"],
+            [channels,frames,width,height],[offset,skip,append],b)?
     }else{(Value::Null,Value::Null)};
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     let (feature_frontier,feature_observation)=if let Some(policy)=feature_policy{
