@@ -22,7 +22,8 @@ _POLICY={"geometry","maximumFeatures","maximumHypotheses","maximumDescriptorDist
 
 
 def validate_discovery(policy):
-    if (not isinstance(policy,dict) or set(policy)!=_POLICY or policy["geometry"] not in ("affine","projective")
+    fields=_POLICY|{"radiometry"} if isinstance(policy,dict) and "radiometry" in policy else _POLICY
+    if (not isinstance(policy,dict) or set(policy)!=fields or policy["geometry"] not in ("affine","projective")
             or type(policy["maximumFeatures"]) is not int or not 16<=policy["maximumFeatures"]<=128
             or type(policy["maximumHypotheses"]) is not int or not 8<=policy["maximumHypotheses"]<=256
             or type(policy["minimumFitInliers"]) is not int or not 5<=policy["minimumFitInliers"]<policy["maximumFeatures"]
@@ -32,6 +33,9 @@ def validate_discovery(policy):
                  ("maximumDescriptorDistance",1.),("descriptorRatio",0.9),("maximumPixelResidual",2.),
                  ("minimumHullFraction",1.)))):
         _fail("Automatic view registration needs signed population, residual, ambiguity and coverage bounds")
+    if "radiometry" in policy:
+        from .animation_view_radiometry import validate_radiometry
+        validate_radiometry(policy["radiometry"])
     return policy
 
 

@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from fractions import Fraction
 from hashlib import sha256
-from math import lcm
+from math import lcm,sqrt
 import itertools
 from pathlib import Path
 import struct
 from zlib import crc32
 
+from .animation_view_radiometry import correct_premultiplied, fit_view_radiometry, to_linear
 from .contracts import OwnedFault
 from .resources import image_pixels
 
@@ -417,32 +418,75 @@ def calibrated_paint_pins(calibration, actual, authorized, evaluation_pins):
     return witness,capture,check,pins,registration,visibility
 
 
-def _premultiplied(byte,channels):
+def _premultiplied(byte,channels,*,linear=False):
     alpha=int(byte[3])/255.
     if channels==3 and alpha!=1.:
         return None
+    if linear:
+        return tuple(to_linear(int(byte[c])/255.)*alpha for c in range(3))+(alpha,)
     return tuple((int(byte[c])/127.5-1.)*alpha for c in range(3))+(alpha,)
 
 
-def _filtered_paint(pixels,p,crop,channels,contrast):
+def _filtered_paint(pixels,p,crop,channels,contrast,*,linear=False):
     # The transform was recovered from measured landmarks using rational
     # arithmetic. Zero-weight taps do not read nonexistent or unseen pixels.
     x,y=p;x0,y0=x.numerator//x.denominator,y.numerator//y.denominator
     x_fraction,y_fraction=x-x0,y-y0
     taps=[]
+    linear_taps=[]
     for dx,wx in ((0,1-x_fraction),(1,x_fraction)):
         for dy,wy in ((0,1-y_fraction),(1,y_fraction)):
             weight=wx*wy
             if weight:
                 if not _inside((x0+dx,y0+dy),crop):
                     return None
-                color=_premultiplied(pixels[y0+dy,x0+dx],channels)
+                texel=pixels[y0+dy,x0+dx]
+                color=_premultiplied(texel,channels)
                 if color is None:
                     return None
                 taps.append((float(weight),color))
+                if linear:
+                    linear_taps.append((float(weight),_premultiplied(texel,channels,linear=True)))
     if not taps or any(max(c[i] for _,c in taps)-min(c[i] for _,c in taps)>contrast for i in range(4)):
         return None
-    return tuple(sum(w*c[i] for w,c in taps) for i in range(4))
+    use=linear_taps if linear else taps
+    return tuple(sum(w*c[i] for w,c in use) for i in range(4))
+
+
+def _calibrate_registered_color(reference,capture,visibility,witness,transform,budget):
+    policy=witness["registrationPolicy"]["radiometry"]
+    rx,ry,width,height=witness["registrationRect"]
+    sx,sy=witness["sourceRect"][:2]
+    maximum=policy["maximumSamples"]
+    columns=max(1,min(width,int(sqrt(maximum*width/height))))
+    rows=max(1,min(height,maximum//columns))
+    reserved=maximum*384
+    budget.charge(reserve=reserved)
+    try:
+        combined=[]
+        for j in range(rows):
+            budget.charge(work=columns*128)
+            y=(2*j+1)*height//(2*rows)
+            for i in range(columns):
+                x=(2*i+1)*width//(2*columns)
+                if visibility is not None and not visibility[y*width+x]:
+                    continue
+                target=_premultiplied(reference[ry+y,rx+x],witness["channels"],linear=True)
+                source_point=transform((sx+x,sy+y))
+                if target is None or target[3]!=1. or source_point is None:
+                    continue
+                actual=_filtered_paint(capture,source_point,witness["captureRect"],witness["channels"],
+                    witness["maximumTapContrast"],linear=True)
+                if actual is None or actual[3]<1.-1.e-12:
+                    continue
+                source=tuple(v/actual[3] for v in actual[:3])
+                if any(not 0.001<=v<=0.999 for v in (*source,*target[:3])):
+                    continue
+                split="check" if (i+2*j)%5==0 else "fit"
+                combined.append((split,source,target[:3]))
+        return fit_view_radiometry(combined,policy,budget)
+    finally:
+        budget.release(reserved)
 
 
 def _visible_mask(evidence,pixels,rect,budget):
@@ -493,6 +537,7 @@ def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_sa
         _fail("Inferred material chart exceeds its complete support and sample budget")
     pixels,retained=_read_capture(capture,maximum_bytes,maximum_pixels,budget)
     output=0
+    transfer=None
     try:
         if registration is None:
             transform,lattice=_projective_capture_sampler(witness,witness["captureRect"],witness["sourceRect"],budget,fractional=True)
@@ -506,6 +551,9 @@ def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_sa
                     mask,occupied=_visible_mask(visibility,reference,witness["registrationRect"],budget)
                 transform,lattice=auto_register_views(reference,witness["registrationRect"],pixels,
                     witness["captureRect"],witness["sourceRect"],witness["registrationPolicy"],budget,visibility=mask)
+                if "radiometry" in witness["registrationPolicy"]:
+                    transfer=_calibrate_registered_color(reference,pixels,mask,witness,transform,budget)
+                    lattice["appearanceTransfer"]=transfer
                 if mask is not None:
                     budget.charge(work=len(mask))
                     lattice["measuredVisibleReferenceTexels"]=sum(mask)
@@ -523,14 +571,17 @@ def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_sa
         values=[0.]* (plane*channels)
         support=[False]*plane
         matched=0;worst=0.
-        per_sample=64+len(lattice.get("supportedHull",()))
+        per_sample=64+len(lattice.get("supportedHull",()))+(64 if transfer is not None else 0)
         for y in range(sh):
             budget.charge(work=per_sample*sw)
             for x in range(sw):
                 projected=transform((sx+x,sy+y))
                 if projected is None:
                     continue
-                inferred=_filtered_paint(pixels,projected,witness["captureRect"],channels,witness["maximumTapContrast"])
+                inferred=_filtered_paint(pixels,projected,witness["captureRect"],channels,
+                    witness["maximumTapContrast"],linear=transfer is not None)
+                if inferred is not None and transfer is not None:
+                    inferred=correct_premultiplied(inferred,transfer)
                 reference=_premultiplied(targets[hy+y,hx+x],channels)
                 if inferred is None or reference is None or inferred[3]<=0. or reference[3]<=0.:
                     continue
