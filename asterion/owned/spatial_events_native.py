@@ -1,18 +1,18 @@
 """Typed E04 anchor event gate shared by finite and journaled production."""
 from .construction_native import all_, and_, or_
 from .production_native import length, native_invocation
-from .resolver_native import bind, branch, call, compare, const, function, get, map_, record, require, var
+from .resolver_native import bind, branch, call, compare, const, function, get, get_or, map_, record, require, var
 
 
 def event_functions(namespace, entry):
     requested, prior = var("requested"), var("prior")
     requirements, animated, solved = var("requirements"), var("animated"), var("solved")
     part=var("nativeVisibilityPart")
-    appearance=record(components=map_(get(animated,"/components",get(animated,"/parts",[])),"nativeVisibilityPart",
+    appearance=record(components=map_(get_or(animated,"/components",get(animated,"/parts",[])),"nativeVisibilityPart",
         record(id=get(part,"/id"),material=get(part,"/material",None),faceMaterials=get(part,"/faceMaterials",None),
-            faces=get(part,"/triangles",get(part,"/faces",[])),colors=get(part,"/colors",None),
+            faces=get_or(part,"/triangles",get(part,"/faces",[])),colors=get(part,"/colors",None),
             uv=get(part,"/uv",None),texcoords=get(part,"/texcoords",None),
-            faceCount=length(get(part,"/triangles",get(part,"/faces",[]))))),materials=get(animated,"/materials",[]))
+            faceCount=length(get_or(part,"/triangles",get(part,"/faces",[]))))),materials=get(animated,"/materials",[]))
     certificate = get(native_invocation(namespace, entry, record(
         requirements=requirements, timeline=get(animated, "/timeline"),
         geometry=get(solved, "/collisionGeometry"), certified=get(solved, "/frames"), view=var("view"), viewport=var("viewport"),

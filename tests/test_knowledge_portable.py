@@ -767,6 +767,21 @@ class PortableKnowledgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"contradictory-periodic-native-contact"):
             self.invoke(program,request,["schedule","response"])
 
+    def test_spatial_event_alternate_face_arrays_are_evaluated_not_emitted_as_syntax(self):
+        from asterion.owned.construction_native import all_
+        from asterion.owned.resolver_native import const, get, get_or, var
+
+        parts=get_or(I(""),"/components",get(I(""),"/parts",[]))
+        faces=Map(parts,get_or(var("item"),"/triangles",get(var("item"),"/faces",[])))
+        positive=all_(I("/eventVerifications"),"observed",Q("eq",var("observed"),const(True)))
+        program=Program(R(faces=faces,allEventsVerified=positive))
+        result=self.invoke(program,{"parts":[{"faces":[[0,1,2]]}],"eventVerifications":[True,False]},
+            ["faces","allEventsVerified"])
+        self.assertEqual(result,{"faces":[[[0,1,2]]],"allEventsVerified":False})
+        result=self.invoke(program,{"components":[{"triangles":[[0,2,1]]}],"parts":[{"faces":[[0,1,2]]}],
+            "eventVerifications":[True]},["faces","allEventsVerified"])
+        self.assertEqual(result,{"faces":[[[0,2,1]]],"allEventsVerified":True})
+
     def test_metric_character_rig_binding_digest_tracks_geometry_not_unrelated_appearance(self):
         from asterion.knowledge_character_metric_surface import metric_rig_geometry_digest
 

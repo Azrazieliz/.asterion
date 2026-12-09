@@ -65,6 +65,15 @@ def map_(value, name, body):
     return {"op": "map", "value": value, "itemName": name, "body": body}
 
 
+def filter_(value, name, predicate):
+    return {"op": "filter", "value": value, "itemName": name, "body": predicate}
+
+
+def get_or(value, path, fallback):
+    """Evaluate a native expression on absence; get's ordinary default is literal."""
+    return {"op": "get", "value": value, "path": path, "default": fallback}
+
+
 def concat(*args):
     return {"op": "concat", "args": list(args)}
 

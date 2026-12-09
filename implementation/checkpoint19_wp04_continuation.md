@@ -4994,3 +4994,12 @@ registered metric witnesses share one execution contract. The authored
 source fixture rejects unapproved captures and caller-authored world
 points; the closed measured route remains separate from the open-sheet
 export stage.
+
+A second static dependency audit found missing shared native expression
+constructors across E03 geometry/skin and E04 contact/action/event paths.
+The canonical resolver now exports filtering, and the construction layer
+exports universal admission on the actual value array. The E04 event
+observer also evaluates alternative surface paths rather than passing a
+literal expression node to its observer when only parts/faces are present.
+An authored future native fixture exercises both surface layouts and a
+real failed event predicate; it remains unexecuted.
