@@ -537,4 +537,41 @@ mod fixtures{
         assert!(NativeAsset::load(&invalid,&json!({}),json!({}),&budget,&c).is_err());
         Ok(())
     }
+    #[test]
+    fn exact_original_animate_gloss_changes_lit_pixels_and_leaves_bind_values_immutable()->Result<()>{
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let seed=asset("/materials/0/pbrMetallicRoughness/baseColorFactor");
+        let binary=gltf::binary::Glb::from_slice(&seed)?;
+        let mut doc:Value=serde_json::from_slice(&binary.json)?;
+        let mut bytes=binary.bin.as_deref().ok_or("fixture original BIN")?[..44].to_vec();
+        bytes.extend([0f32,1.].into_iter().flat_map(f32::to_le_bytes));
+        doc["materials"][0]=json!({"doubleSided":true,"extensions":{"KHR_materials_specular":{
+            "specularFactor":0,"specularColorFactor":[1,0,0]}},"pbrMetallicRoughness":{
+            "baseColorFactor":[0,0,0,1],"metallicFactor":0,"roughnessFactor":0.6}});
+        doc["extensionsUsed"]=json!([EXT,"KHR_materials_specular"]);
+        doc["buffers"][0]["byteLength"]=json!(bytes.len());
+        doc["bufferViews"][2]["byteLength"]=json!(8);
+        doc["accessors"][2]["count"]=json!(2);
+        doc["accessors"][2]["type"]=json!("SCALAR");
+        doc["animations"][0]["samplers"][0]["interpolation"]=json!("LINEAR");
+        doc["animations"][0]["channels"][0]["target"]["extensions"][EXT]["pointer"]=
+            json!("/materials/0/extensions/KHR_materials_specular/specularFactor");
+        let mut json=serde_json::to_vec(&doc)?;while json.len()%4!=0{json.push(b' ');}
+        let mut actual=b"glTF".to_vec();
+        for n in [2,(28+json.len()+bytes.len())as u32,json.len()as u32,0x4e4f534a]{actual.extend_from_slice(&n.to_le_bytes());}
+        actual.extend(json);
+        for n in [bytes.len()as u32,0x004e4942]{actual.extend_from_slice(&n.to_le_bytes());}
+        actual.extend(bytes);
+        let original=NativeAsset::load(&actual,&Value::Null,json!({}),&budget,&c)?;
+        let mut view=NativeView::default();view.animation=Some(0);view.loop_animation=false;
+        let before=original.render(64,64,&view,&budget,&c)?;
+        view.time=0.5;
+        let posed=dynamic::evaluate(&original.asset,&view,&budget,&c,&Cell::new(0))?;
+        assert_eq!(posed.materials[0].specular.as_ref().ok_or("actual posed original material")?.strength,0.5);
+        let after=original.render(64,64,&view,&budget,&c)?;
+        assert!(before.rgba().chunks_exact(4).zip(after.rgba().chunks_exact(4)).any(|(a,b)|b[0]>a[0]));
+        assert_eq!(before.face_ids(),after.face_ids());
+        assert_eq!(original.asset.materials[0].specular.as_ref().ok_or("actual original material")?.strength,0.);
+        Ok(())
+    }
 }
