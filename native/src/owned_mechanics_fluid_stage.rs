@@ -283,6 +283,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         }
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
+        bottom::bind_original(source,&prior["conservation"],b,c)?;
         (step,used)
     };
     let bound=maximum;
@@ -330,6 +331,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     }
     energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
     bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
+    bottom::bind_original(source,&conservation,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["publishedVerifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);

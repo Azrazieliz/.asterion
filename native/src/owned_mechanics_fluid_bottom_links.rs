@@ -2,8 +2,38 @@
 //! are internal forces, never prescribed extra liquid or external body work.
 use super::*;
 
-pub(super) struct Link{pub a:usize,pub z:usize,pub name_a:String,pub name_z:String,pub k:f64,pub damping:f64,pub rest:f64}
-pub(super) fn read(raw:&Value,bodies:&[Body],b:&mut Budget,c:&AtomicBool)->Result<Vec<Link>>{
+struct Anchors{indices:[usize;2],axis:usize,original:[f64;2],horizontal:[f64;2],rest:f64}
+pub(super) struct Link{pub a:usize,pub z:usize,pub name_a:String,pub name_z:String,pub k:f64,pub damping:f64,offset_rest:f64,anchors:Option<Anchors>}
+impl Link{
+    fn extension(&self,states:&[State])->f64{
+        if let Some(q)=&self.anchors{
+            (q.original[1]+states[self.z].offset)-(q.original[0]+states[self.a].offset)-q.rest
+        }else{states[self.z].offset-states[self.a].offset-self.offset_rest}
+    }
+    fn observed_extension(&self,states:&[State])->Range{
+        let e=Range::exact;
+        if let Some(q)=&self.anchors{
+            // Observation uses represented absolute attachment coordinates,
+            // just as native body output does, not a nominal zero-rest offset.
+            e(q.original[1]+states[self.z].offset).sub(e(q.original[0]+states[self.a].offset)).sub(e(q.rest))
+        }else{e(states[self.z].offset).sub(e(states[self.a].offset)).sub(e(self.offset_rest))}
+    }
+    fn displacement(&self,endpoint:usize,old:&[State],new:&[State])->Range{
+        let e=Range::exact;
+        let at=if endpoint==0{self.a}else{self.z};
+        if let Some(q)=&self.anchors{
+            e(q.original[endpoint]+new[at].offset).sub(e(q.original[endpoint]+old[at].offset))
+        }else{e(new[at].offset).sub(e(old[at].offset))}
+    }
+    pub(super) fn has_anchor(&self)->bool{self.anchors.is_some()}
+    pub(super) fn anchor_record(&self)->Value{
+        self.anchors.as_ref().map_or(Value::Null,|a|json!({
+            "firstVertex":a.indices[0],"secondVertex":a.indices[1],"verticalWorldAxis":a.axis,
+            "originalVerticalPositionsMetres":a.original,"sharedHorizontalWorldMetres":a.horizontal,
+            "restSignedVerticalSeparationMetres":a.rest}))
+    }
+}
+pub(super) fn read(raw:&Value,bodies:&[Body],q:&[f64],original:Option<&[Value]>,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Link>>{
     if raw.is_null(){return Ok(Vec::new());}
     let rows=array(raw)?;
     let limit=bodies.len().checked_mul(bodies.len().saturating_sub(1)).ok_or("E_LIMIT: moving bottom pair population")?/2;
@@ -18,10 +48,34 @@ pub(super) fn read(raw:&Value,bodies:&[Body],b:&mut Budget,c:&AtomicBool)->Resul
         if a==z||!keys.insert((a.min(z),a.max(z))){return Err("E_BINDING: isolated unique unordered moving-bottom link".into());}
         let k=real(&r["stiffnessNewtonsPerMetre"])?;
         let damping=real(&r["dampingNewtonSecondsPerMetre"])?;
-        let rest=real(&r["restOffsetDifferenceMetres"])?;
+        let vertex=&r["worldAnchors"];
+        let (offset_rest,anchors)=if vertex.is_null(){(real(&r["restOffsetDifferenceMetres"])?,None)}else{
+            if !r["restOffsetDifferenceMetres"].is_null()||axis>=3{return Err("E_BINDING: one actual rest law and vertical anchor axis".into());}
+            let ids=[size(&vertex["firstVertex"])?,size(&vertex["secondVertex"])?];
+            let pos=|body:&Body,index:usize|->Result<[f64;3]>{
+                let slots=body.vertices.get(&index).ok_or("E_BINDING: suspension anchor is not an owned original rigid body vertex")?;
+                let read=|slot:usize|->Result<f64>{
+                    if let Some(source)=original{real(source.get(slot).ok_or("E_BINDING: restored suspension original coordinate")?)}
+                    else{q.get(slot).copied().ok_or_else(||"E_BINDING: suspension original world coordinate".into())}
+                };
+                Ok([read(slots[0])?,read(slots[1])?,read(slots[2])?])
+            };
+            let x=pos(&bodies[a],ids[0])?;
+            let y=pos(&bodies[z],ids[1])?;
+            b.charge(42,c)?;
+            let mut horizontal=[0.;2];
+            let mut at=0;
+            for i in 0..3{
+                if i==axis{continue;}
+                if x[i]!=y[i]{return Err("E_UNIDENTIFIED: actual suspension world anchors need one exact vertical line of action".into());}
+                horizontal[at]=x[i];at+=1;
+            }
+            let rest=real(&vertex["restSignedVerticalSeparationMetres"])?;
+            (0.,Some(Anchors{indices:ids,axis,original:[x[axis],y[axis]],horizontal,rest}))
+        };
         if k<0.||damping<0.||(k==0.&&damping==0.){return Err("E_SCOPE: passive nontrivial suspension link".into());}
         b.reserve(u64::try_from(bodies[a].name.len().checked_add(bodies[z].name.len()).ok_or("E_LIMIT: reciprocal names")?)?)?;
-        links.push(Link{a,z,name_a:bodies[a].name.clone(),name_z:bodies[z].name.clone(),k,damping,rest});
+        links.push(Link{a,z,name_a:bodies[a].name.clone(),name_z:bodies[z].name.clone(),k,damping,offset_rest,anchors});
     }
     Ok(links)
 }
@@ -47,7 +101,7 @@ pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],gravity:f64,dt:f64,
             let weight=half*(l.damping+half*l.k);
             matrix[a*n+a]+=weight;matrix[z*n+z]+=weight;
             matrix[a*n+z]-=weight;matrix[z*n+a]-=weight;
-            let load=half*l.k*(states[z].offset-states[a].offset-l.rest);
+            let load=half*l.k*l.extension(states);
             rhs[a]+=load;rhs[z]-=load;
         }
         // Positive mass plus a passive graph Laplacian is SPD. Failure to
@@ -92,7 +146,7 @@ pub(super) fn restrict(p:&Plan,states:&[State],volume:Range,g:f64,remaining:f64,
     }
     for l in &p.links{
         b.charge(24,c)?;
-        twice_energy=twice_energy.add(e(l.k).mul(e(states[l.z].offset).sub(e(states[l.a].offset)).sub(e(l.rest)).square()));
+        twice_energy=twice_energy.add(e(l.k).mul(l.observed_extension(states).square()));
     }
     let root=|r:Range,b:&mut Budget|interval::sqrt_range(if r.defined{Range::interval(r.low.max(0.),r.high)}else{r},b,c);
     let s=root(twice_energy,b)?.add(e(remaining).mul(root(drive_squared,b)?));
@@ -123,16 +177,15 @@ pub(super) fn observe(p:&Plan,old:&[State],new:&[State],dt:f64,ledger:&mut Excha
     for l in &p.links{
         b.charge(158,c)?;
         let(a,z)=(l.a,l.z);
-        let extension=|s:&[State]|e(s[z].offset).sub(e(s[a].offset)).sub(e(l.rest));
-        let x=extension(old);
-        let y=extension(new);
+        let x=l.observed_extension(old);
+        let y=l.observed_extension(new);
         let midpoint=|i:usize|e(old[i].velocity).add(e(new[i].velocity)).mul(e(0.5));
         let relative=midpoint(z).sub(midpoint(a));
         let half_stiffness=e(0.5).mul(e(l.k));
         let force=half_stiffness.mul(x.add(y)).add(e(l.damping).mul(relative));
         let j=force.mul(e(dt));
-        let wa=force.mul(e(new[a].offset).sub(e(old[a].offset)));
-        let wz=force.neg().mul(e(new[z].offset).sub(e(old[z].offset)));
+        let wa=force.mul(l.displacement(0,old,new));
+        let wz=force.neg().mul(l.displacement(1,old,new));
         let elastic=half_stiffness.mul(y.square().sub(x.square()));
         let mut diss=e(l.damping).mul(relative.square()).mul(e(dt));
         if diss.defined{diss.low=diss.low.max(0.);}
@@ -167,6 +220,27 @@ pub(super) fn bind(receipt:&Value,policy:&Value,steps:usize,b:&mut Budget,c:&Ato
         b.charge(16,c)?;
         if observed[0]!=r["firstComponent"]||observed[1]!=r["secondComponent"]{return Err("E_BINDING: original reciprocal suspension endpoints changed".into());}
     }
+    let pins=&receipt["ownedWorldAnchors"];
+    if rows.iter().any(|r|!r["worldAnchors"].is_null()){
+        if array(pins)?.len()!=rows.len(){return Err("E_BINDING: actual reciprocal world anchor frontier".into());}
+        for (r,observed) in rows.iter().zip(array(pins)?){
+            b.charge(21,c)?;
+            let anchor=&r["worldAnchors"];
+            if anchor.is_null(){
+                if !observed.is_null(){return Err("E_BINDING: unauthored suspension world anchor".into());}
+                continue;
+            }
+            if ["firstVertex","secondVertex","restSignedVerticalSeparationMetres"].iter().any(|k|observed[*k]!=anchor[*k])
+                ||size(&observed["verticalWorldAxis"])? >=3 {
+                return Err("E_BINDING: signed original world anchor authority".into());
+            }
+            for name in ["originalVerticalPositionsMetres","sharedHorizontalWorldMetres"]{
+                let v=array(&observed[name])?;
+                if v.len()!=2{return Err("E_BINDING: actual suspension anchor coordinates".into());}
+                real(&v[0])?;real(&v[1])?;
+            }
+        }
+    }else if !pins.is_null(){return Err("E_BINDING: unauthored suspension world anchors".into());}
     for key in ["signedFirstEndpointImpulseNewtonSeconds","signedElasticEnergyChangeJoules","dissipatedEnergyJoules","absolutePairWorkResidualJoules"]{
         let v=array(&receipt[key])?;
         if v.len()!=2||real(&v[0])?>real(&v[1])?||(key=="dissipatedEnergyJoules"||key=="absolutePairWorkResidualJoules")&&real(&v[0])?<0.||
@@ -176,9 +250,58 @@ pub(super) fn bind(receipt:&Value,policy:&Value,steps:usize,b:&mut Budget,c:&Ato
     }
     Ok(())
 }
+pub(super) fn bind_original(source:&Value,receipt:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let pins=&receipt["ownedWorldAnchors"];
+    if pins.is_null(){return Ok(());}
+    let bindings=array(&source["bindings"])?;
+    let coordinates=array(&source["initial"]["coordinates"])?;
+    let axis=size(&source["channel"]["verticalAxis"])?;
+    let declared=array(&source["channel"]["movingBottomCoupling"]["suspensionLinks"])?;
+    if axis>=3||bindings.len()!=coordinates.len()||array(pins)?.len()!=declared.len(){
+        return Err("E_BINDING: recovered original anchor world population".into());
+    }
+    for (r,observed) in declared.iter().zip(array(pins)?){
+        if observed.is_null()!=r["worldAnchors"].is_null(){
+            return Err("E_BINDING: exact recovered world-anchor population".into());
+        }
+        if observed.is_null(){continue;}
+        if size(&observed["verticalWorldAxis"])?!=axis{return Err("E_BINDING: original reciprocal anchor vertical axis".into());}
+        let mut world=[[None;3];2];
+        for (i,key) in ["first","second"].into_iter().enumerate(){
+            let component=&r[if key=="first"{"firstComponent"}else{"secondComponent"}];
+            let vertex=&r["worldAnchors"][if key=="first"{"firstVertex"}else{"secondVertex"}];
+            for (bind,value) in bindings.iter().zip(coordinates){
+                b.charge(13,c)?;
+                if &bind["id"]!=component||&bind["vertex"]!=vertex{continue;}
+                let k=size(&bind["axis"])?;
+                if k>=3||bind["kind"]!="component"||bind["frame"]!="world"||bind["unit"]!="m"||world[i][k].replace(real(value)?).is_some(){
+                    return Err("E_BINDING: recovered exact original anchor coordinate incidence".into());
+                }
+            }
+        }
+        let mut other=0;
+        for k in 0..3{
+            let x=world[0][k].ok_or("E_BINDING: original first anchor position")?;
+            let y=world[1][k].ok_or("E_BINDING: original second anchor position")?;
+            if k==axis{
+                if x!=real(&observed["originalVerticalPositionsMetres"][0])?||y!=real(&observed["originalVerticalPositionsMetres"][1])?{
+                    return Err("E_BINDING: recovered original vertical anchor positions changed".into());
+                }
+            }else{
+                if x!=y||x!=real(&observed["sharedHorizontalWorldMetres"][other])?{
+                    return Err("E_BINDING: recovered original common anchor line changed".into());
+                }
+                other+=1;
+            }
+        }
+    }
+    Ok(())
+}
 pub(super) fn merge(before:&mut Value,after:&Value,limit:f64)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
-    if before["schema"]!=after["schema"]||before["orderedEndpoints"]!=after["orderedEndpoints"]{return Err("E_BINDING: shared reciprocal suspension authority".into());}
+    if before["schema"]!=after["schema"]||before["orderedEndpoints"]!=after["orderedEndpoints"]||before["ownedWorldAnchors"]!=after["ownedWorldAnchors"]{
+        return Err("E_BINDING: shared reciprocal suspension and world anchor authority".into());
+    }
     before["observedLinkHalfUpdates"]=json!(size(&before["observedLinkHalfUpdates"])?.checked_add(size(&after["observedLinkHalfUpdates"])?).ok_or("E_LIMIT: total reciprocal link updates")?);
     for key in ["signedFirstEndpointImpulseNewtonSeconds","signedElasticEnergyChangeJoules","dissipatedEnergyJoules","absolutePairWorkResidualJoules"]{
         let parse=|v:&Value|->Result<Range>{Ok(Range::interval(real(&v[0])?,real(&v[1])?))};

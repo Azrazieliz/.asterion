@@ -107,7 +107,7 @@ impl Plan{
             if faces.is_empty(){return Err("E_BINDING: original moving bottom needs actual full-cell faces".into());}
             bodies.push(Body{name:name.into(),mass,force,entry,coordinates,faces,vertices});
         }
-        let links=links::read(&raw["suspensionLinks"],&bodies,b,c)?;
+        let links=links::read(&raw["suspensionLinks"],&bodies,q,original,axis,b,c)?;
         Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.,links}))
     }
     pub(super) fn owns(&self,id:&Value)->bool{self.bodies.iter().any(|p|id==p.name)}
@@ -298,7 +298,7 @@ impl Plan{
             let names=link.name_a.len().checked_add(link.name_z.len()).ok_or("E_LIMIT: linked bottom evidence names")?;
             sum.checked_add(bytes(names,4)?).ok_or_else(||"E_LIMIT: total linked bottom evidence names".into())
         })?;
-        b.reserve(bytes(self.links.len().checked_add(self.bodies.len()).ok_or("E_LIMIT: bottom evidence population")?,512)?
+        b.reserve(bytes(self.links.len(),2048)?.checked_add(bytes(self.bodies.len(),512)?).ok_or("E_LIMIT: bottom evidence population")?
             .checked_add(name_bytes).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: bottom evidence extent")?)?;
         let wire=|r:Range|json!([r.low,r.high]);
         let mut receipt=json!({"schema":"asterion.native-moving-bottom-observation/1",
@@ -311,6 +311,9 @@ impl Plan{
         if !self.links.is_empty(){
             let mut observed=l.links.wire();
             observed["orderedEndpoints"]=json!(self.links.iter().map(|link|[link.name_a.as_str(),link.name_z.as_str()]).collect::<Vec<_>>());
+            if self.links.iter().any(links::Link::has_anchor){
+                observed["ownedWorldAnchors"]=json!(self.links.iter().map(links::Link::anchor_record).collect::<Vec<_>>());
+            }
             receipt["reciprocalSuspension"]=observed;
         }
         Ok(receipt)
@@ -373,6 +376,9 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
     }
     Ok(())
 }
+pub(super) fn bind_original(source:&Value,conservation:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    links::bind_original(source,&conservation["movingBottomExchange"]["reciprocalSuspension"],b,c)
+}
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
     for field in ["schema","components","maximumCumulativeWorkResidualJoules","model"]{
@@ -423,7 +429,7 @@ mod fixtures{
         let policy=json!({"maximumCumulativeWorkResidualJoules":1e-6,
             "suspensionLinks":[{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
                 "dampingNewtonSecondsPerMetre":1.,"restOffsetDifferenceMetres":0.}]});
-        let actual_links=links::read(&policy["suspensionLinks"],&bodies,&mut b,&c).unwrap();
+        let actual_links=links::read(&policy["suspensionLinks"],&bodies,&[],None,1,&mut b,&c).unwrap();
         let p=Plan{bodies,density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,
             total_work_limit:1e-6,axis:1,base:vec![0.,0.],area:1.,links:actual_links};
         let water=[[1.,0.,0.25,0.];2];
@@ -451,5 +457,38 @@ mod fixtures{
         assert!(p.half(&mut state,&water,8.,dt,&mut ledger,&mut b,&denied).is_err());
         assert_eq!(state,before);
         assert_eq!(ledger.links.count,1);
+    }
+    #[test]
+    fn original_world_anchor_preload_moves_both_panels_and_rebinds_exactly(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let bodies=["a","z"].into_iter().enumerate().map(|(i,name)|Body{name:name.into(),mass:1.,force:8.,
+            entry:State{offset:0.,velocity:0.},coordinates:vec![],faces:vec![(i,[2*i,2*i+1])],
+            vertices:BTreeMap::from([(0,[i*3,i*3+1,i*3+2])])}).collect::<Vec<_>>();
+        let raw=json!([{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
+            "dampingNewtonSecondsPerMetre":0.,"worldAnchors":{"firstVertex":0,"secondVertex":0,"restSignedVerticalSeparationMetres":1.}}]);
+        let original=[1.,0.25,2.,1.,0.75,2.];
+        let links=links::read(&raw,&bodies,&original,None,1,&mut b,&c).unwrap();
+        let p=Plan{bodies,density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,
+            total_work_limit:1e-6,axis:1,base:vec![0.25,0.75],area:1.,links};
+        let dt=0.125;
+        let mut state=p.entry();let mut ledger=Ledger::new();
+        p.half(&mut state,&[[1.,0.,0.,0.];2],8.,dt,&mut ledger,&mut b,&c).unwrap();
+        // The geometric separation is 0.5 m, versus an admitted signed
+        // 1 m rest length, so the preloaded force starts at -2 N on panel a.
+        let w=-dt/(1.+2.*dt*dt);
+        assert!((state[0].offset-dt*w).abs()<1e-13);
+        assert!((state[1].offset+dt*w).abs()<1e-13);
+        let mut receipt=p.receipt(ledger,&mut b,&c).unwrap();
+        let bindings=["a","z"].into_iter().flat_map(|id|(0..3).map(move |axis|json!({
+            "id":id,"kind":"component","frame":"world","unit":"m","vertex":0,"axis":axis
+        }))).collect::<Vec<_>>();
+        let source=json!({"bindings":bindings,"initial":{"coordinates":original},"channel":{"verticalAxis":1,
+            "movingBottomCoupling":{"suspensionLinks":raw}}});
+        assert_eq!(receipt["reciprocalSuspension"]["ownedWorldAnchors"][0]["originalVerticalPositionsMetres"],json!([0.25,0.75]));
+        links::bind_original(&source,&receipt["reciprocalSuspension"],&mut b,&c).unwrap();
+        receipt["reciprocalSuspension"]["ownedWorldAnchors"][0]["originalVerticalPositionsMetres"][1]=json!(0.8);
+        assert!(links::bind_original(&source,&receipt["reciprocalSuspension"],&mut b,&c).is_err());
+        let mut mismatched=original;mismatched[3]=0.5;
+        assert!(links::read(&raw,&p.bodies,&mismatched,None,1,&mut b,&c).is_err());
     }
 }
