@@ -45,7 +45,7 @@ pub(super) fn split(
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
     let indices=array(&spec["selectionDepthSources"])?;
-    if (spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY)&&indices.len()<2{
+    if (spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY)&&indices.len()==1{
         return Err("E_EVIDENCE: enclosed void comparison requires two separately enrolled selecting originals".into());
     }
     let mut ids=BTreeSet::new();

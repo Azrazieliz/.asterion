@@ -479,6 +479,8 @@ def test_nested_metric_candidates_require_two_selecting_originals_and_a_separate
     wire=prepare_metric_hidden_completions(enrolled,originals,[0.,0.,0.],1.,128)
     assert wire["schema"]=="asterion.hidden-solid-cavity-families/1"
     assert wire["selectionDepthSources"]==[2,3]
+    preview=prepare_metric_hidden_completions({**enrolled,"selectionOriginalRoots":[]},originals[:2],[0.,0.,0.],1.,128)
+    assert preview["alternatives"]==wire["alternatives"] and preview["selectionDepthSources"]==[]
     laminar={**enrolled,"schema":"asterion.character-hidden-metric-laminar-families/1"}
     assert prepare_metric_hidden_completions(laminar,originals,[0.,0.,0.],1.,128)["schema"]=="asterion.hidden-solid-laminar-families/1"
     with pytest.raises(OwnedFault,match="at least two separately enrolled"):

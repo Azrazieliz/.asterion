@@ -696,7 +696,8 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                 }else if let Some((_,_,_,_,_,_,bytes))=winner.take(){b.release(bytes);}
             }else if base_compatible&&state=="incompatible-selection-originals"{rejected_topologies.insert(topology);}
         }
-        let distinguish=unresolved_count==0&&winner.as_ref().is_some_and(|(_,mesh,_,_,_,_,_)|{
+        let selection_available=!selection.samples.is_empty()||!selection.rays.is_empty();
+        let distinguish=selection_available&&unresolved_count==0&&winner.as_ref().is_some_and(|(_,mesh,_,_,_,_,_)|{
             let signature=mesh.signature();
             rejected_topologies.iter().any(|z|z!=&signature)
         });
@@ -904,6 +905,14 @@ mod future_distinct_topology_fixtures{
         let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(3.);
         p.vertices=100;p.faces=100;p.pairs=10000;
         let mut actual=original.clone();
+        let mut before_spec=spec.clone();
+        before_spec["selectionDepthSources"]=json!([]);
+        let provisional=apply(&mut actual,&before_spec,&base,&Evidence{samples:vec![],rays:vec![],reports:vec![]},
+            domain,&frame,&p,&mut b,&c)?;
+        assert_eq!(provisional["compatibleCount"],2);
+        assert!(provisional["selectedCandidate"].is_null());
+        assert_eq!(provisional["candidateAlternatives"][1]["state"],"compatible-awaiting-independent-cavity-originals");
+        assert_eq!(actual,original);
         let pending=apply(&mut actual,&spec,&base,&selection,domain,&frame,&p,&mut b,&c)?;
         assert!(pending["selectedCandidate"].is_null());
         assert_eq!(pending["candidateAlternatives"][1]["state"],"compatible-awaiting-independent-cavity-originals");
@@ -973,6 +982,14 @@ mod future_distinct_topology_fixtures{
         let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(3.);
         p.vertices=100;p.faces=100;p.pairs=10000;
         let mut actual=original.clone();
+        let mut before_spec=spec.clone();
+        before_spec["selectionDepthSources"]=json!([]);
+        let provisional=apply(&mut actual,&before_spec,&base,&Evidence{samples:vec![],rays:vec![],reports:vec![]},
+            domain,&frame,&p,&mut b,&c)?;
+        assert_eq!(provisional["compatibleCount"],2);
+        assert!(provisional["selectedCandidate"].is_null());
+        assert_eq!(provisional["candidateAlternatives"][1]["state"],"compatible-awaiting-independent-cavity-originals");
+        assert_eq!(actual,original);
         let pending=apply(&mut actual,&spec,&base,&selection,domain,&frame,&p,&mut b,&c)?;
         assert!(pending["selectedCandidate"].is_null());
         assert_eq!(pending["candidateAlternatives"][1]["state"],"compatible-awaiting-independent-nested-originals");

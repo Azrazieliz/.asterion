@@ -317,7 +317,7 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
     if schema in topology_schemas or schema==channel_schema:
         nested=schema in ("asterion.character-hidden-metric-cavity-families/1",
             "asterion.character-hidden-metric-laminar-families/1")
-        if nested and len(depth_indices)<2:
+        if nested and depth_indices and len(depth_indices)<2:
             fail(fault,"Nested material comparison requires at least two separately enrolled selecting originals")
         pin=raw["baseBindingGeometryDigest"]
         indices=raw["replaceFaces"]
