@@ -404,7 +404,8 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
         if entry.is_some_and(|v|v!=level){return Err("E_BINDING: actual mapped liquid cell has conflicting bed heights".into());}
         *entry=Some(level);
     }
-    let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
+    let mut bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
+    if let Some(plan)=particle{plan.hydraulic_bed(&mut bed)?;}
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
         grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,particle,bottom,vertical_axis,b,c)?
@@ -962,6 +963,58 @@ mod future_liquid_source_fixtures{
         assert!(stage(&program,&json!({"source":source,"frontier":altered}),&mut budget(),&c)
             .unwrap_err().to_string().contains("physical tracer state"));
 
+        let mut solid=source.clone();
+        let base=size(&solid["coordinates"]).unwrap();
+        let ordinal=solid["collisionGeometry"]["vertices"].as_array().unwrap().len();
+        solid["coordinates"]=json!(base+3);
+        solid["initial"]["coordinates"].as_array_mut().unwrap().extend([json!(0.),json!(0.375),json!(0.)]);
+        solid["initial"]["velocity"].as_array_mut().unwrap().extend([json!(0.2),json!(0.),json!(0.)]);
+        for axis in 0..3{
+            solid["bindings"].as_array_mut().unwrap().push(json!({"kind":"component","id":"tracer","vertex":3,"axis":axis,
+                "frame":"world","unit":"m"}));
+        }
+        solid["collisionGeometry"]["sourceBindings"]=solid["bindings"].clone();
+        solid["collisionGeometry"]["vertices"].as_array_mut().unwrap().push(json!({
+            "id":{"component":"tracer","vertex":3},"source":{"component":"tracer","vertex":3},
+            "position":(0..3).map(|k|json!({"op":"coordinate","index":base+k})).collect::<Vec<_>>()}));
+        let geometry=solid["collisionGeometry"]["triangles"].as_array_mut().unwrap();
+        let v=[ordinal-3,ordinal-2,ordinal-1,ordinal];
+        geometry[4]["source"]=json!({"component":"tracer","triangle":0});
+        for (i,t) in [[0,3,1],[0,2,3],[1,3,2]].into_iter().enumerate(){
+            geometry.push(json!({"id":{"component":"tracer","triangle":i+1},"source":{"component":"tracer","triangle":i+1},
+                "vertices":t.map(|j|v[j]),"thickness":0.}));
+        }
+        solid["collisionGeometry"]["surfacePhysics"]["tracer"]=json!({"domain":"solid","solidRule":"even-odd"});
+        solid["channel"]["immersedParticle"]["residentDisplacedSolid"]=json!({
+            "schema":"asterion.native-resident-convex-solid-liquid-displacement/1","maximumEquivalentBedErrorMetres":1e-8});
+        let expected=0.03125*0.03125*0.125/6.;
+        // The authored visible water head remains 1 m: only WATER enters
+        // the conserved depth, while the actual tetra volume occupies room.
+        solid["channel"]["initialState"][0][0]=json!(1.-expected);
+        let mut solid_program=program.clone();
+        let grant=&mut solid_program["fluid"]["immersedParticlePolicy"];
+        grant["allowResidentDisplacedSolid"]=json!(true);
+        grant["maximumDisplacedSolidFaces"]=json!(16);
+        grant["maximumDisplacedSolidVolumeCubicMetres"]=json!(0.1);
+        grant["maximumDisplacedSolidBedErrorMetres"]=json!(1e-8);
+        let run=animate(&solid_program,&solid,&mut budget(),&c).unwrap();
+        let liquid=&run["conservation"];
+        let proof=&liquid["immersedParticleExchange"]["residentDisplacedSolid"];
+        assert_eq!(liquid["immersedParticleExchange"]["displacedVolumeModel"],true);
+        assert!(real(&proof["actualSolidVolumeCubicMetres"][0]).unwrap()<=expected
+            &&real(&proof["actualSolidVolumeCubicMetres"][1]).unwrap()>=expected);
+        assert!((real(&liquid["actualCellBedLevelsMetres"][0]).unwrap()-expected).abs()<1e-13);
+        assert_eq!(proof["retainedStateVolume"],"water-only");
+        assert!(real(&liquid["frames"][1]["immersedParticle"]["signedDisplacementMetres"]).unwrap()>0.);
+        let first=stage(&solid_program,&json!({"source":solid,"frontier":null}),&mut budget(),&c).unwrap();
+        let reopened=stage(&solid_program,&json!({"source":solid,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(reopened["conservation"]["frames"],liquid["frames"]);
+        let mut open=solid.clone();
+        open["collisionGeometry"]["triangles"].as_array_mut().unwrap().pop();
+        assert!(animate(&solid_program,&open,&mut budget(),&c).unwrap_err().to_string().contains("closed"));
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["immersedParticleExchange"]["residentDisplacedSolid"]["sourceTriangleIds"]=json!([0,1,2,99]);
+        assert!(stage(&solid_program,&json!({"source":solid,"frontier":forged}),&mut budget(),&c).is_err());
         let mut two=source.clone();
         let mut admitted=program.clone();
         admitted["fluid"]["immersedParticlePolicy"]["allowAdjacentWetSupport"]=json!(true);

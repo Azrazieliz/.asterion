@@ -1,9 +1,11 @@
 //! Reciprocal sub-grid drag coupling of an immersed rigid tracer with its
-//! resident shallow-liquid cell or locally admitted adjacent cell pair. No
-//! displaced volume, rotating solid, buoyancy or arbitrary moving wall is inferred.
+//! resident shallow-liquid cell or locally admitted adjacent cell pair.
+//! A separate one-column route admits measured immersed solid occupancy;
+//! rotating solid, buoyancy and arbitrary moving wall are not inferred.
 use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
+#[path="owned_mechanics_fluid_particle_displacement.rs"]mod displacement;
 pub(super) const PARTIAL_FLOOR_LAW:&str="independently proved actual continuous swept tracer support beneath the two-subarea liquid head and above every reached original moving-floor patch";
 pub(super) fn bind_partial_support(config:&Value,exchange:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let particle=&config["immersedParticle"];
@@ -164,6 +166,7 @@ pub(super) struct Plan<'a>{
     pub coordinates:Vec<(usize,f64)>,
     pub lower:[f64;3],pub upper:[f64;3],pub residence:[f64;2],
     pair:Option<pair::Support>,
+    displacement:Option<displacement::Proof>,
     mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,residence_depth:usize,
 }
 impl<'a> Plan<'a>{
@@ -240,8 +243,12 @@ impl<'a> Plan<'a>{
         if vertices.is_empty()||vertices.values().any(|&v|v!=7){
             return Err("E_BINDING: complete rigid immersed tracer XYZ surface incidence".into());
         }
+        let cell=size(&record["cell"])?;
+        let displacement=if !record["residentDisplacedSolid"].is_null(){
+            Some(displacement::Proof::read(&record["residentDisplacedSolid"],policy,input,name,cell,bindings,positions,baseline,b,c)?)
+        }else{None};
         Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
-            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
+            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
             residence_depth:size(&program["continuous"]["maximumDepth"])?}))
     }
 
@@ -266,6 +273,7 @@ impl<'a> Plan<'a>{
                 return Err("E_EVIDENCE: actual immersed tracer width leaves its resident cell".into());
             }
         }
+        if let Some(displacement)=self.displacement.as_mut(){displacement.locate(spacing)?;}
         if self.entry.displacement<=self.residence[0]||self.entry.displacement>=self.residence[1]{
             return Err("E_EVIDENCE: actual immersed tracer starts outside its signed cell clearance".into());
         }
@@ -283,6 +291,17 @@ impl<'a> Plan<'a>{
     }
 
     pub(super) fn has_distributed_support(&self)->bool{self.pair.is_some()}
+    pub(super) fn has_displaced_solid(&self)->bool{self.displacement.is_some()}
+    pub(super) fn hydraulic_bed(&self,bed:&mut [f64])->Result<()>{
+        if let Some(volume)=&self.displacement{
+            let original=bed.get_mut(self.cell).ok_or("E_BINDING: original solid resident hydraulic cell")?;
+            *original=volume.represented_bed(*original)?;
+        }
+        Ok(())
+    }
+    pub(super) fn displacement_receipt(&self)->Result<Value>{
+        self.displacement.as_ref().map(displacement::Proof::receipt).transpose().map(|v|v.unwrap_or(Value::Null))
+    }
     pub(super) fn adjacent_receipt(&self)->Option<Value>{self.pair.as_ref().map(|plan|plan.receipt())}
     pub(super) fn support_cells(&self)->&[usize]{self.pair.as_ref().map_or(std::slice::from_ref(&self.cell),|p|p.cells())}
     pub(super) fn corridor(&self,vertical:usize,displacement:Range)->Result<[Range;2]>{
@@ -372,7 +391,9 @@ impl<'a> Plan<'a>{
         let bounds=swept_displacement(s(before.displacement),s(v),independent_mean,native_rate,dt,self.residence_depth,b,c)?;
         let swept=Range::interval(bounds.low.min(updated.displacement),bounds.high.max(updated.displacement));
         let depth=old_depth.min(cell[0]);
-        let (head,floor)=proof(depth,swept,b,c)?.unwrap_or_else(||(s(bed).add(s(depth)),s(bed)));
+        let (head,floor)=if let Some(observed)=proof(depth,swept,b,c)?{observed}
+            else if let Some(solid)=&self.displacement{(solid.physical_head(depth)?,s(solid.datum()))}
+            else{(s(bed).add(s(depth)),s(bed))};
         self.verify_clearance(head,floor,vertical)?;
         let position_defect=s(updated.displacement).sub(expected_position);
         if !position_defect.defined||position_defect.low< -self.maximum_position||position_defect.high>self.maximum_position{

@@ -45,7 +45,7 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
     }
     if !next_particle.is_null(){
         let first_particle=&mut before["immersedParticleExchange"];
-        for key in ["schema","component","cell","worldAxis","adjacentWetSupport","relativeLawIndependentlyObserved","displacedVolumeModel"]{
+        for key in ["schema","component","cell","worldAxis","adjacentWetSupport","relativeLawIndependentlyObserved","displacedVolumeModel","residentDisplacedSolid"]{
             if first_particle[key]!=next_particle[key]{
                 return Err("E_BINDING: unchanged actual immersed tracer physical authority".into());
             }
@@ -280,8 +280,10 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         if !source["channel"]["immersedParticle"].is_null(){
             let exchange=&prior["conservation"]["immersedParticleExchange"];
             let body=&prior["conservation"]["frames"][step-1]["immersedParticle"];
+            let expect_solid=!source["channel"]["immersedParticle"]["residentDisplacedSolid"].is_null();
             if exchange["observedSubsteps"]!=prior["verifiedSubsteps"]||exchange["component"]!=source["channel"]["immersedParticle"]["component"]||
-                body!=&prior["immersedParticle"]{
+                body!=&prior["immersedParticle"]||exchange["displacedVolumeModel"]!=expect_solid
+                ||exchange["residentDisplacedSolid"].is_null()==expect_solid{
                 return Err("E_BINDING: resumed physical tracer state or exchange ledger changed".into());
             }
             particle::State::read(body)?;

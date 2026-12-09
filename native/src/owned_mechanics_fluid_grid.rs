@@ -782,19 +782,20 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             }}
             Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt),
                 momentum.map_or(Value::Null,momentum::Ledger::receipt),maximum_crest_sweep,
-                particle.map(|plan|{
+                particle.map(|plan|->Result<Value>{
                     let mut out=json!({"schema":"asterion.native-two-way-immersed-tracer-observation/1",
                     "component":plan.name,"cell":plan.cell,"worldAxis":plan.world_axis,
                     "adjacentWetSupport":plan.adjacent_receipt(),
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false});
+                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":plan.has_displaced_solid()});
+                    if plan.has_displaced_solid(){out["residentDisplacedSolid"]=plan.displacement_receipt()?;}
                     if observed_partial_support>0{
                         out["partialMovingFloorSupport"]=json!({"law":particle::PARTIAL_FLOOR_LAW,"observedSubsteps":observed_partial_support});
                     }
-                    out
-                }).unwrap_or(Value::Null),
+                    Ok(out)
+                }).transpose()?.unwrap_or(Value::Null),
                 bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt()))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
