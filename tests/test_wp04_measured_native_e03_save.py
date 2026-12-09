@@ -16,9 +16,9 @@ from asterion.owned.independent_package import IndependentPackageReader, Limits
 from asterion.store import Fault
 
 
-@pytest.mark.parametrize("optic",["absorption","conductor","mirror"])
+@pytest.mark.parametrize("optic",["absorption","conductor","mirror","dielectric"])
 def test_future_measured_native_optic_owner_save_reopens_without_glb_or_source_session(optic):
-    conductor,mirror=optic=="conductor",optic=="mirror"
+    conductor,mirror,dielectric=optic=="conductor",optic=="mirror",optic=="dielectric"
     variable = "ASTERION_WP04_MEASURED_NATIVE_E03"+("_"+optic.upper() if optic!="absorption" else "")+"_SAVE_CASE"
     location = os.environ.get(variable)
     if not location:
@@ -42,8 +42,10 @@ def test_future_measured_native_optic_owner_save_reopens_without_glb_or_source_s
     def observe(session, object_id, revision):
         scene = session.request({"method": "sceneDescribe", "object": object_id})
         preview = ("measuredNativeConductorPreview" if conductor else "measuredNativeMirrorPreview" if mirror
-                   else "measuredNativeVolumePreview")
-        if mirror:
+                   else "measuredNativeDielectricSlabPreview" if dielectric else "measuredNativeVolumePreview")
+        if dielectric:
+            assert scene[preview]["directionalShadow"]["allowDielectricSlabTransmission"] is True
+        elif mirror:
             assert scene[preview]["directionalShadow"]["allowIdealMirrorTransport"] is True
         elif conductor:
             assert scene[preview]["directionalShadow"]["roughReflectionSamples"] > 0
@@ -58,7 +60,8 @@ def test_future_measured_native_optic_owner_save_reopens_without_glb_or_source_s
         # opaque frame from satisfying fresh-session parity by itself.
         witnesses = case["independentRgbaIntervals"]
         assert len(witnesses) >= 2
-        material_witness = "reflectedEnvironment" if mirror else "reflectingCoupon" if conductor else "throughShell"
+        material_witness = ("reflectedEnvironment" if mirror else "reflectingCoupon" if conductor else
+                            "throughDielectric" if dielectric else "throughShell")
         assert {w["role"] for w in witnesses} >= {material_witness, "unobstructed"}
         with Image.open(BytesIO(image)) as opened_image:
             for witness in witnesses:
@@ -117,10 +120,24 @@ def test_future_measured_native_optic_owner_save_reopens_without_glb_or_source_s
             construction, = get(reopened, ids["construction"])
             assert construction["payload"]["asset"] == retained["payload"]["asset"]
             optical = ("measuredNativeIdealMirror" if mirror else "measuredNativeDirectionalConductor" if conductor
-                       else "measuredNativeAbsorption")
+                       else "measuredNativeDielectricSlab" if dielectric else "measuredNativeAbsorption")
             assert construction["payload"][optical] == retained["payload"][optical]
             actual_reopen = construction["payload"]["nativeSaveVerification"]
-            if mirror:
+            if dielectric:
+                proof=retained["payload"][optical]
+                assert actual_reopen["schema"]=="asterion.e03-native-saved-parallel-dielectric-slab/1"
+                assert actual_reopen["state"]=="reopened-native-structure-and-original-radiance"
+                assert actual_reopen["fitOriginalsReopened"]>=2 and actual_reopen["heldoutOriginalsReopened"]>=1
+                for field in ("sceneOpticalGeometrySha256","worldSurfaceSha256","sealedReplayDigest"):
+                    assert actual_reopen[field]==proof[field]
+                assert actual_reopen["heldoutUsedForFitting"] is False
+                seen={w["resource"]["sha256"] for w in proof["originalWitnesses"]}
+                assert len(seen)==actual_reopen["fitOriginalsReopened"]+actual_reopen["heldoutOriginalsReopened"]
+                assert seen==set(case["independentMeterOriginalDigests"])
+                fit_ids={w["resource"]["sha256"] for w in proof["originalWitnesses"] if w["meter"]["partition"]=="fit"}
+                assert set(case["independentlyHeldOutMeterDigests"]).isdisjoint(fit_ids)
+                assert seen-fit_ids==set(case["independentlyHeldOutMeterDigests"])
+            elif mirror:
                 proof=retained["payload"][optical]
                 assert actual_reopen["schema"]=="asterion.e03-native-saved-ideal-mirror/1"
                 assert actual_reopen["state"]=="reopened-native-structure-and-original-radiance"

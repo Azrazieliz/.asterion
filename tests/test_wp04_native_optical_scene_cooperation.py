@@ -1,5 +1,7 @@
 """Future WP04 native-only optical admission beside unchanged interchange."""
 
+import pytest
+
 
 def _walk(value):
     if isinstance(value,dict):
@@ -55,7 +57,8 @@ def test_world_tangent_conductor_is_a_distinct_native_only_cooperation_scope():
         assert any(n.get("domain")=="E03-to-E04-native-measured-conductor-scope/v1" for n in nodes)
 
 
-def test_future_signed_e04_native_mirror_renders_actual_reflection_from_saved_e03():
+@pytest.mark.parametrize("optic", ["mirror","dielectric"])
+def test_future_signed_e04_renders_actual_optical_rays_from_saved_e03(optic):
     """Requires separately signed saved E03, receiver, original pixels and optical clip grant."""
     from hashlib import sha256
     from io import BytesIO
@@ -65,18 +68,25 @@ def test_future_signed_e04_native_mirror_renders_actual_reflection_from_saved_e0
     import shutil
     import tempfile
 
-    import pytest
     from PIL import Image
 
     from asterion.native_host import NativeLibrary
     from asterion.owned.contracts import OwnedFault
     from asterion.store import Fault
 
-    path=os.environ.get("ASTERION_WP04_MIRROR_E04_REUSE_CASE")
+    dielectric=optic=="dielectric"
+    path=os.environ.get("ASTERION_WP04_"+optic.upper()+"_E04_REUSE_CASE")
     if not path:
-        raise OwnedFault("unacquired_acceptance_case","Enroll exact signed E03 native mirror, signed E04 receiver and separately metered pixels.")
+        raise OwnedFault("unacquired_acceptance_case","Enroll exact signed E03 native optics, signed E04 receiver and separately metered pixels.")
     case=json.loads(Path(path).read_text(encoding="utf-8"))
-    assert case["schema"]=="asterion.wp04.e04-saved-native-mirror/1"
+    assert case["schema"]=="asterion.wp04.e04-saved-native-"+optic+"/1"
+    field="DielectricSlab" if dielectric else "IdealMirror"
+    proof_field="measuredNative"+field
+    extra_field="asterionMeasured"+field
+    saved_schema="asterion.e03-native-saved-"+("parallel-dielectric-slab" if dielectric else "ideal-mirror")+"/1"
+    reason="not-claimed-for-native-"+("angular-dielectric-transmission" if dielectric else "delta-reflection")
+    raster_witness="authoredNativeParallelDielectricSlabTransmission" if dielectric else "authoredNativeGeometricMirror"
+    meter_witness="actualParallelDielectricSlabCrossings" if dielectric else "tracedRays"
     assert {"product_execution","private_fixture_construction","independent_evaluation"}<=set(case["phaseGrants"])
     source,receiver,evaluator=(case[k] for k in ("source","receiver","evaluator"))
     assert len({source["namespace"],receiver["namespace"],evaluator["namespace"]})==3 and receiver["opening"].get("edit") is True
@@ -85,8 +95,8 @@ def test_future_signed_e04_native_mirror_renders_actual_reflection_from_saved_e0
     assert source_id.startswith(source["namespace"]+":") and source["revision"]==case["attachment"]["revision"]
     assert case["attachment"]["method"]=="clipAttach" and case["attachment"]["namespace"]==source["namespace"]
     source_fields={"/type","/payload/asset","/payload/exportVerification/state","/payload/surfaceProducer",
-                   "/payload/nativeSaveVerification","/payload/measuredNativeIdealMirror",
-                   "/payload/asset/extras/asterionMeasuredIdealMirror","/payload/conventionalExport/state","/payload/conventionalExport/reason"}
+                   "/payload/nativeSaveVerification","/payload/"+proof_field,
+                   "/payload/asset/extras/"+extra_field,"/payload/conventionalExport/state","/payload/conventionalExport/reason"}
     policy=case["attachment"]["policy"]
     active,=(row["lease"] for row in policy["leases"] if row["lease"]["id"]==policy["activeLease"])
     assert set(active["operations"])=={"invoke","query"} and not active["effects"] and not active["delegate"]
@@ -97,8 +107,8 @@ def test_future_signed_e04_native_mirror_renders_actual_reflection_from_saved_e0
     with library.open(source["path"],**{**source["opening"],"edit":False,"compute":False,"revision":source["revision"]}) as original:
         read=original.request({"method":"nativeQuery","kind":"objects","operation":"get","id":source_id})
         retained,=(r["payload"] for r in read["records"])
-        assert retained["nativeSaveVerification"]["schema"]=="asterion.e03-native-saved-ideal-mirror/1"
-        assert retained["conventionalExport"]=={"state":"unavailable","reason":"not-claimed-for-native-delta-reflection"}
+        assert retained["nativeSaveVerification"]["schema"]==saved_schema
+        assert retained["conventionalExport"]=={"state":"unavailable","reason":reason}
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="native-E04-optical-") as directory:
         private=Path(directory)/"animation.asterion"
         shutil.copyfile(receiver["path"],private)
@@ -132,11 +142,11 @@ def test_future_signed_e04_native_mirror_renders_actual_reflection_from_saved_e0
             product,=(r["payload"] for r in read["records"])
             scope=product["retainedE03Scene"]
             assert scope["object"]==source_id and scope["revision"]==source["revision"] and len(scope["nativeMeasuredOpticalScope"])==64
-            assert product["scene"]["extras"]["asterionMeasuredIdealMirror"]==retained["measuredNativeIdealMirror"]
+            assert product["scene"]["extras"][extra_field]==retained[proof_field]
             assert product["alternateExportStatus"]["glb"]["state"]=="unavailable"
             frames=product["renderMetadata"]
-            assert len(frames)>=2 and all(r["authoredNativeGeometricMirror"] is True for r in frames)
-            assert sum(r["nativeLightTransportReceipt"]["tracedRays"] for r in frames)>0
+            assert len(frames)>=2 and all(r[raster_witness] is True for r in frames)
+            assert sum(r["nativeLightTransportReceipt"][meter_witness] for r in frames)>0
             exported=session.request({"method":"nativeExport","object":result["outputs"][0]["object"],"format":"apng"})
             size=exported["size"]
             assert 0<size<=case["maximumPlaybackBytes"] and exported["mime"]=="image/apng"
@@ -146,7 +156,7 @@ def test_future_signed_e04_native_mirror_renders_actual_reflection_from_saved_e0
                 assert decoded.n_frames==len(frames) and decoded.width*decoded.height<=case["maximumFramePixels"]
                 observations=case["independentPlaybackPixels"]
                 assert len({row["frame"] for row in observations})>=2
-                assert {row["role"] for row in observations}>={"reflectedEnvironment","unobstructed"}
+                assert {row["role"] for row in observations}>={"throughDielectric" if dielectric else "reflectedEnvironment","unobstructed"}
                 for row in observations:
                     decoded.seek(row["frame"])
                     rgba=decoded.convert("RGBA").getpixel(tuple(row["pixel"]))
