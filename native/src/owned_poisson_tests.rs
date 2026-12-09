@@ -86,12 +86,17 @@ fn actual_depth_raster_features_exclude_heldout_values_before_owned_perception()
         "frame":"world","sourceGroup":"numeric-source-fixture","measurementState":"source-asserted-measured","width":6,"height":6,
         "projection":[[4.,0.,2.5,0.],[0.,4.,2.5,0.],[0.,0.,1.,0.]],"depth":vec![2.;36],"sigma":vec![0.02;36],
         "confidence":vec![0.75;36],"valid":vec![true;36],"freeDepth":vec![Value::Null;36]}});
-    let mut sources=json!([source,source,{"value":{"withheld":"numeric source not exposed to the proposal"}}]);let profile=json!({"extent":[3,3]});
+    let mut second=source.clone();second["sha256"]=json!("d".repeat(64));
+    let mut withheld=json!({"sha256":"e".repeat(64),"value":{"schema":"asterion.depth-observations/1",
+        "sourceGroup":"separate-holdout-fixture","measurementState":"source-asserted-measured",
+        "withheld":"numeric source not exposed to the proposal"}});
+    let mut sources=json!([source,second,withheld]);let profile=json!({"extent":[3,3]});
     let a=conditioning(&sources,&profile,&policy(),&mut budget(),&AtomicBool::new(false))?;
     assert_eq!(a["views"][0]["pixels"]["shape"],json!([1,6,3,3]));assert_eq!(a["views"][2]["active"],false);
     assert_eq!(a["metadata"][2],json!({"index":2,"partition":"heldout"}));
     for value in array(&a["views"][0]["pixels"]["values"])?[..9].iter(){assert_eq!(*value,1.);}
-    sources[2]=json!({"value":{"depth":vec![9000000.;256],"projection":"unavailable to the fit proposal"}});
+    withheld["sha256"]=json!("f".repeat(64));withheld["value"]["depth"]=json!(vec![9000000.;256]);withheld["value"]["projection"]=json!("unavailable to the fit proposal");
+    sources[2]=withheld;
     let z=conditioning(&sources,&profile,&policy(),&mut budget(),&AtomicBool::new(false))?;assert_eq!(a,z);
     sources[0]["value"]["depth"][0]=json!(1.);
     let changed=conditioning(&sources,&profile,&policy(),&mut budget(),&AtomicBool::new(false))?;assert_ne!(a["views"][0]["pixels"],changed["views"][0]["pixels"]);Ok(())

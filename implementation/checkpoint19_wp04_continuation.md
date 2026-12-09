@@ -4657,3 +4657,12 @@ last clock intervals. The final authored liquid pass, including after
 staged warm-pass resume, assesses its real native material tracks and
 vetoes visible seam defects even if raw depth and tracer tolerances pass.
 It does not claim unsampled wet/dry topology or two-way interaction.
+
+For an explicitly partitioned depth portfolio, open E03 multi-view
+fusion now counts independent acquisition families, not camera rows.
+The full admitted original catalog establishes transitive source
+work/group/lineage relationships; even an unselected bridge capture
+cannot turn correlated inputs into two votes. The primary view retains
+its family, other families select a stable enrolled representative,
+and the operative fit uses only their actual selected measurements.
+The authority catalog is checked once per solve across components.

@@ -172,6 +172,73 @@ pub(super) fn registered_primary_texture(registration:&Value,component:&str,mate
         "extent":[width,height],"materialIndex":material_index,"textureCalibrationMutated":false}))
 }
 
+// Different cameras from the same event/work (including transitive
+// derivatives through a third capture) do not count as independent votes.
+fn independent_fit_representatives<'a>(reports:&'a[Value],sources:&'a[Value],primary:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<&'a Value>>{
+    fn root(parent:&mut[usize],mut k:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+        while parent[k]!=k{
+            b.charge(4,c)?;
+            parent[k]=parent[parent[k]];
+            k=parent[k];
+        }
+        Ok(k)
+    }
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(sources.len())?.checked_mul(384).ok_or("E_LIMIT: complete independent fitting depth roster")?)?;
+        let mut parent=(0..sources.len()).collect::<Vec<_>>();
+        let mut clusters=BTreeMap::<(u8,&str),usize>::new();
+        let enrolled=reports.iter().any(|r|r["explicitOriginalPartition"]==true);
+        let mut bind=|kind:u8,name:&'a str,index:usize,b:&mut Budget|->Result<()>{
+            b.charge(24,c)?;
+            if let Some(&other)=clusters.get(&(kind,name)){
+                let a=root(&mut parent,index,b,c)?;
+                let z=root(&mut parent,other,b,c)?;
+                parent[a.max(z)]=a.min(z);
+            }else{b.reserve(192)?;clusters.insert((kind,name),index);}
+            Ok(())
+        };
+        if enrolled{
+            for (index,row) in sources.iter().enumerate(){
+                b.charge(16,c)?;
+                let raw=&row["value"];
+                let partition=&raw["independentPartition"];
+                if partition["role"]!="fit"{continue;}
+                bind(0,raw["sourceGroup"].as_str().ok_or("E_EVIDENCE: actual depth capture group")?,index,b)?;
+                bind(1,partition["sourceWork"].as_str().ok_or("E_EVIDENCE: actual depth work")?,index,b)?;
+                for capture in array(&partition["captureLineage"])?{
+                    bind(2,capture.as_str().ok_or("E_EVIDENCE: actual depth capture lineage")?,index,b)?;
+                }
+            }
+        }else{
+            for row in reports.iter().filter(|r|r["partition"]=="fit"){
+                let index=count(&row["source"])?;
+                if index>=sources.len(){return Err("E_BINDING: actual fitting depth source index".into());}
+                bind(0,row["sourceGroup"].as_str().ok_or("E_EVIDENCE: original fitting capture group")?,index,b)?;
+            }
+        }
+        drop(bind);
+        if primary>=sources.len(){return Err("E_BINDING: actual primary depth fitting source".into());}
+        let mut chosen=BTreeSet::from([root(&mut parent,primary,b,c)?]);
+        let mut candidates=Vec::new();
+        for row in reports.iter().filter(|r|r["partition"]=="fit"&&r["state"]=="source-asserted-measured"){
+            b.charge(16,c)?;
+            let index=count(&row["source"])?;
+            if index>=sources.len(){return Err("E_BINDING: native fitting source index".into());}
+            candidates.push((index,row));
+        }
+        let sorted=u64::try_from(candidates.len())?.checked_mul(u64::from(usize::BITS-candidates.len().leading_zeros()))
+            .and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: independent depth fitting order")?;
+        b.charge(sorted,c)?;
+        candidates.sort_unstable_by_key(|(index,_)|*index);
+        let mut distinct=Vec::new();
+        for (index,row) in candidates{
+            if chosen.insert(root(&mut parent,index,b,c)?){distinct.push(row);}
+        }
+        Ok(distinct)
+    })
+}
+
 pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
     role:&str,p:&Policy,appearance:Option<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
@@ -215,13 +282,10 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         }
         let scratch=b.live_bytes;
         let mut views=Vec::new();let mut view_index=BTreeMap::new();
-        let primary_group=selected["sourceGroup"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact primary fitting view capture group")?;
-        let mut used_groups=BTreeSet::from([primary_group]);
-        for row in evidence.reports.iter().filter(|v|v["partition"]=="fit"&&v["state"]=="source-asserted-measured"){
+        let representatives=independent_fit_representatives(&evidence.reports,sources,primary,b,c)?;
+        b.reserve(u64::try_from(representatives.len())?.checked_mul(16).ok_or("E_LIMIT: retained independent fit representative pointers")?)?;
+        for row in representatives{
             let source=count(&row["source"])?;
-            if source==primary{continue;}
-            let group=row["sourceGroup"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact secondary fitting view capture group")?;
-            if !used_groups.insert(group){continue;}
             let raw=array(&row["camera"])?;
             if raw.len()!=3{return Err("E_CAMERA: actual secondary fitting camera".into());}
             let projection=[vector(&raw[0])?,vector(&raw[1])?,vector(&raw[2])?];
@@ -702,6 +766,23 @@ mod tests{
 
 #[cfg(test)]
 mod future_ray_consensus_fixtures{
+    #[test]
+    fn an_unselected_original_cannot_hide_transitive_capture_dependence()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<24);
+        let source=|work:&str,lineage:&[&str]|json!({"value":{"sourceGroup":work,
+            "independentPartition":{"sourceWork":work,"role":"fit","captureLineage":lineage}}});
+        let reports=[3,2,0].map(|i|json!({"source":i,"partition":"fit","state":"source-asserted-measured",
+            "explicitOriginalPartition":true}));
+        let mut sources=[source("primary",&["left"]),source("not-selected",&["left","right"]),
+            source("appears-independent",&["right"]),source("independent",&["separate"])];
+        let chosen=independent_fit_representatives(&reports,&sources,0,&mut b,&c)?;
+        assert_eq!(chosen.len(),1);assert_eq!(chosen[0]["source"],3);
+        sources[1]["value"]["independentPartition"]["captureLineage"]=json!(["left"]);
+        let chosen=independent_fit_representatives(&reports,&sources,0,&mut b,&c)?;
+        assert_eq!(chosen.iter().map(|v|v["source"].as_u64().unwrap()).collect::<Vec<_>>(),vec![2,3]);
+        Ok(())
+    }
+
     use super::*;
     #[test]
     fn noisy_primary_cannot_turn_two_conflicting_original_depths_into_one_supported_prediction(){

@@ -149,9 +149,19 @@ fn admitted_depth_partitions(sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicB
     b.reserve(u64::try_from(roles.capacity())?.checked_add(64).ok_or("E_LIMIT: retained actual depth role catalog")?)?;
     Ok((Partitions{explicit},roles))
 }
+#[cfg(test)]
 fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,one_sided_signal:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
-    let selected=array(selected)?;let sources=array(sources)?;if selected.is_empty()||selected.len()>p.sources||sources.len()>p.sources{return Err("E_EVIDENCE: bounded original depth source set".into());}
-    let (partition,roles)=admitted_depth_partitions(sources,p,b,c)?;
+    let sources=array(sources)?;
+    let admitted=admitted_depth_partitions(sources,p,b,c)?;
+    selected_evidence(selected,sources,domain,p,one_sided_signal,&admitted,b,c)
+}
+
+fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,one_sided_signal:Option<f64>,admitted:&(Partitions,Vec<bool>),b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
+    let selected=array(selected)?;
+    if selected.is_empty()||selected.len()>p.sources||sources.len()>p.sources||admitted.1.len()!=sources.len(){
+        return Err("E_EVIDENCE: bounded original depth source set".into());
+    }
+    let (partition,roles)=admitted;
     let mut used=BTreeSet::new();let mut samples=Vec::new();let mut rays=Vec::new();let mut reports=Vec::new();let mut pixels_total=0usize;
     for id in selected{b.charge(1,c)?;let id=count(id)?;if !used.insert(id){return Err("E_EVIDENCE: duplicate source in a solid fit".into());}
         let source=sources.get(id).ok_or("E_EVIDENCE: selected actual depth source is absent")?;let hash=digest(&source["sha256"])?;
@@ -299,7 +309,9 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             .and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual open depth reconstruction workspace")?
     }else{p.workspace(input)?};
     b.reserve(workspace)?;
-    let result=(||->Result<Value>{let mut output=asset.clone();let mut reports=Vec::new();let mut open_evidence=Vec::new();let mut closed_evidence=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
+    let result=(||->Result<Value>{let sources_catalog=array(sources)?;
+        let admitted=admitted_depth_partitions(sources_catalog,&p,b,c)?;
+        let mut output=asset.clone();let mut reports=Vec::new();let mut open_evidence=Vec::new();let mut closed_evidence=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
         for row in rows{b.charge(1,c)?;let component=label(&row["component"],&p)?;if !used.insert(component.clone()){return Err("E_SCOPE: solid component was requested twice".into());}
             let selected=originals.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: solid replacement requires one actual named native component".into());}
             let(index,original)=selected[0];if !array(&original["weights"])?.is_empty()||!array(&original["joint_indices"])?.is_empty(){return Err("E_UNSUPPORTED: reconstructing an already bound skin requires its explicit skin-transfer fit".into());}
@@ -313,7 +325,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 if !open{return Err("E_SCOPE: one-sided measured normals only apply to explicitly registered open-sheet geometry".into());}
                 positive(&spec["minimumTangentSignalSigma"])
             }).transpose()?;
-            let evidence=evidence(&row["depthSources"],sources,domain,&remaining,one_sided,b,c)?;
+            let evidence=selected_evidence(&row["depthSources"],sources_catalog,domain,&remaining,one_sided,&admitted,b,c)?;
             for source in array(&row["depthSources"])?{consumed.insert(count(source)?);}
             if evidence.reports[0]["frame"]!=asset["frame"]{return Err("E_FRAME: original depth and native asset frames require an explicit transformation".into());}
             if !open&&p.closed_heldout_first_hit_sigma.is_some()&&evidence.reports.iter().any(|r|
