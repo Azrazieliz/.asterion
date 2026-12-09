@@ -30,7 +30,8 @@ pub(super) fn read(grant:&Value,request:&Value,index:usize,vertices:&mut usize,f
         }
         let current=record["captureLineage"].as_str().ok_or("E_EVIDENCE: actual collar survey capture lineage")?;
         let original_inputs=request["vertices"].as_array().into_iter().flatten()
-            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|k|request.get(k)).filter(|v|!v.is_null()));
+            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|k|request.get(k)).filter(|v|!v.is_null()))
+            .chain(super::prior_completion_captures(request));
         for measured in original_inputs{
             b.charge(32,c)?;
             if measured["evidence"]==record["evidenceRoot"]||
