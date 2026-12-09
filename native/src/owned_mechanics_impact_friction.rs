@@ -24,6 +24,7 @@ pub(super) struct Tangent<'a>{
     effective:[f64;3],
     coupling:[f64;2],
     normal_margin:f64,
+    pinned_tangents:[bool;2],
     sliding:bool,
 }
 pub(super) fn apply<'a>(constraint:&'a Value,normal:&expression::SparseGradient,normal_direction:&[(usize,f64)],
@@ -39,13 +40,23 @@ pub(super) fn apply<'a>(constraint:&'a Value,normal:&expression::SparseGradient,
     let mut gradients=Vec::new();
     let mut directions=Vec::new();
     let mut diagonal=[0.;2];
+    let mut pinned_tangents=[false;2];
     let mut slip=[0.;2];
     let mut coupling=[0.;2];
     for (axis,equation) in equations.iter().enumerate(){
         let (_,gradient)=expression::sparse(equation,state,program,b,c)?;
         if !gradient.velocity.is_empty(){return Err("E_SCOPE: physical displacement may not depend on impulse velocity".into());}
         let (effective,direction)=metric.direction(&gradient.coordinates,b,c)?;
-        if effective<=0.||!effective.is_finite(){return Err("E_SCOPE: actual movable material tangent".into());}
+        if effective<0.||!effective.is_finite(){return Err("E_SCOPE: actual nonnegative material tangent mobility".into());}
+        if effective==0.{
+            // A true prescribed generalized axis has zero free mobility,
+            // but its actual relative slip still participates in the full
+            // Coulomb disk. Do not equate an underflowed free mode to a pin.
+            if !direction.is_empty()||gradient.coordinates.iter().any(|(i,_)|!metric.fixed(*i)){
+                return Err("E_UNIDENTIFIED: unresolved unpinned material tangent mobility".into());
+            }
+            pinned_tangents[axis]=true;
+        }
         diagonal[axis]=effective;
         slip[axis]=gradient.time;
         for &(key,value) in &gradient.coordinates{
@@ -88,8 +99,17 @@ pub(super) fn apply<'a>(constraint:&'a Value,normal:&expression::SparseGradient,
         // residual. Weak/strongly coupled singular cases stay unresolved.
         let e=Range::exact;
         let high_cross=e(cross0.abs().max(cross1.abs()));
-        let minimum=e(diagonal[0].min(diagonal[1])).sub(high_cross);
-        let maximum=e(diagonal[0].max(diagonal[1])).add(high_cross);
+        let (minimum,maximum)=if let Some(axis)=pinned_tangents.iter().position(|v|*v){
+            if slip[axis]!=0.||cross0!=0.||cross1!=0.||coupling[axis]!=0.||pinned_tangents[1-axis]{
+                return Err("E_UNIDENTIFIED: moving pinned tangent with normal coupling needs an independent monotonicity bound".into());
+            }
+            // With zero pinned slip, the null component has zero impulse;
+            // the effective normal response uses the remaining true mode.
+            let active=e(diagonal[1-axis]);(active,active)
+        }else{
+            (e(diagonal[0].min(diagonal[1])).sub(high_cross),
+             e(diagonal[0].max(diagonal[1])).add(high_cross))
+        };
         let sensitivity=cn.div(minimum).add(e(coefficient).mul(maximum.div(minimum)));
         let margin=e(w).sub(cn.mul(sensitivity));
         let compressive=e(w).sub(cn.mul(e(coefficient)));
@@ -125,15 +145,30 @@ pub(super) fn apply<'a>(constraint:&'a Value,normal:&expression::SparseGradient,
     for axis in 0..2{for &(index,value) in &directions[axis]{
         b.charge(16,c)?;after[index]+=impulse[axis]*value;
     }}
-    Ok((normal_impulse,Tangent{equations,impulse,radius,slip_factor,effective,coupling,normal_margin,sliding}))
+    Ok((normal_impulse,Tangent{equations,impulse,radius,slip_factor,effective,coupling,normal_margin,pinned_tangents,sliding}))
 }
 fn tangent_candidate(effective:[f64;3],slip:[f64;2],radius:f64,b:&mut Budget,c:&AtomicBool)->Result<([f64;2],f64,bool)>{
     if !radius.is_finite()||radius<=0.{return Err("E_SCOPE: positive material impulse disk".into());}
-    let solve=|shift:f64|friction::solve_disk_linear_system(effective,slip.map(|v|-v),shift,1e-12);
+    let exact_null=effective[1]==0.&&(effective[0]==0.||effective[2]==0.);
+    let solve=|shift:f64|->Result<Option<[f64;2]>>{
+        if !exact_null{return friction::solve_disk_linear_system(effective,slip.map(|v|-v),shift,1e-12);}
+        let mut candidate=[0.;2];
+        for (i,axis) in [effective[0],effective[2]].into_iter().enumerate(){
+            let denominator=axis+shift;
+            if denominator==0.{
+                if slip[i]!=0.{return Ok(None);}
+            }else{
+                candidate[i]= -slip[i]/denominator;
+            }
+        }
+        if candidate.iter().any(|x|!x.is_finite()){return Ok(None);}
+        Ok(Some(candidate))
+    };
     let speed=norm(slip);
     if !speed.is_finite(){return Err("E_NUMERIC: actual material tangential speed after normal projection".into());}
-    let free=solve(0.)?.ok_or("E_EVIDENCE: actual tangent effective inertia is singular")?;
-    let result=if norm(free)<=radius{(free,0.,false)}else{
+    let free=solve(0.)?;
+    if free.is_none()&&!exact_null{return Err("E_EVIDENCE: actual tangent effective inertia is singular".into());}
+    let result=if let Some(free)=free.filter(|v|norm(*v)<=radius){(free,0.,false)}else{
         let mut upper=speed/radius;
         if !upper.is_finite()||upper<=0.{return Err("E_NUMERIC: actual impact cone multiplier bracket".into());}
         let mut inside=None;
@@ -162,11 +197,21 @@ fn tangent_candidate(effective:[f64;3],slip:[f64;2],radius:f64,b:&mut Budget,c:&
 
 impl Tangent<'_>{
     pub(super) fn observe(&self,before:&interval::State<'_>,after:&interval::State<'_>,
-        tolerances:[f64;2],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Value)>{
+        tolerances:[f64;2],metric:&Metric,coordinates:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Value)>{
         let e=Range::exact;
         let mut observed_before=[[0.;2];2];let mut observed_after=[[0.;2];2];
         let mut work=e(0.);
         for axis in 0..2{
+            if self.pinned_tangents[axis]{
+                for i in 0..coordinates{
+                    b.charge(4,c)?;
+                    if metric.fixed(i){continue;}
+                    let (_,partial)=interval::evaluate_with_coordinate_partial(self.equations[axis],before,i,program,b,c)?;
+                    if !partial.defined||partial.low!=0.||partial.high!=0.{
+                        return Err("E_EVIDENCE: independently observed free work forbids a zero-mobility impact tangent".into());
+                    }
+                }
+            }
             let (_,a)=interval::evaluate_with_rate(self.equations[axis],before,&|_|Ok(e(0.)),program,b,c)?;
             let (_,z)=interval::evaluate_with_rate(self.equations[axis],after,&|_|Ok(e(0.)),program,b,c)?;
             let residual=z.add(e(self.slip_factor).mul(e(self.impulse[axis])));
@@ -187,6 +232,7 @@ impl Tangent<'_>{
             "coneRadiusNewtonSeconds":self.radius,"beforeRelativeMetresPerSecond":observed_before,
             "afterRelativeMetresPerSecond":observed_after,"tangentInverseMassPackedSymmetric":self.effective,
             "normalTangentEffectiveCoupling":self.coupling,"monotoneNormalResidualSlopeLowerBound":self.normal_margin,
+            "zeroFreeMobilityTangentChannels":self.pinned_tangents,
             "workJoules":[work.low,work.high],"independentConeAndStationarity":true});
         Ok((work,output))
     }

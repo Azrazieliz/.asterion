@@ -339,7 +339,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         let mut tangent_receipts=Vec::new();
         for (index,tangent) in tangential.iter().enumerate(){
             if let Some(tangent)=tangent{
-                let (work,mut receipt)=tangent.observe(&before_phase,&after_phase,[speed_tolerance,momentum_tolerance],program,b,c)?;
+                let (work,mut receipt)=tangent.observe(&before_phase,&after_phase,[speed_tolerance,momentum_tolerance],&metric,length,program,b,c)?;
                 dissipated=dissipated.add(work);
                 receipt["signedConstraint"]=json!(verified[index].id);
                 tangent_receipts.push(receipt);
@@ -978,6 +978,25 @@ mod fixtures{
         assert!(apply(&coupled,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
         inputs["constraints"][0]["friction"]["basisVectors"][0][0]["value"]=json!(0.5);
         assert!(apply(&inputs,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_planar_impacts_keep_prescribed_slip_inside_the_complete_tangent_disk(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<28);
+        let(mut input,mut program)=restitution_fixture(true);
+        input["inverseMass"]["diagonal"][2]=json!(0.);
+        program["continuous"]["maximumImpactWorkResidualJoules"]=json!(1e-8);
+        let (after,proof)=apply(&input,&program,&[1.,0.,0.],&[-2.,0.25,0.],&mut b,&c).unwrap().unwrap();
+        assert_eq!(after,vec![1.,0.,0.]);
+        assert_eq!(proof["coulombTangentialImpulse"]["zeroFreeMobilityTangentChannels"],json!([false,true]));
+        assert_eq!(proof["coulombTangentialImpulse"]["kind"],"sticking");
+        let (moved,proof)=apply(&input,&program,&[1.,0.,0.],&[-2.,0.25,0.25],&mut b,&c).unwrap().unwrap();
+        let direction=&proof["coulombTangentialImpulse"];
+        assert_eq!(direction["kind"],"sliding");
+        assert_eq!(moved[2],0.25);
+        assert!(direction["actualTangentImpulseNewtonSeconds"][1].as_f64().unwrap()<0.);
+        assert_eq!(proof["workBalance"]["state"],"proved-to-signed-joule-tolerance");
+        assert!(proof["workBalance"]["prescribedBoundaryWorkBoundsJoules"][0].as_f64().unwrap()>0.);
     }
 
     #[test]
