@@ -399,11 +399,14 @@ def calibrated_paint_pins(calibration, actual, authorized, evaluation_pins):
         visibility,pins["visibility"]=admit("visibilityOriginal")
         native=visibility.get("native")
         field=native.get("visibleMaterialChart") if isinstance(native,dict) else None
+        schema=field.get("schema") if isinstance(field,dict) else None
+        native_artwork=schema=="asterion.native-visible-material-chart/2"
+        content_key="artwork" if native_artwork else "runs"
+        observation="original-enrolled-editable-planar-layer-ownership" if native_artwork else "measured-opaque-visible-material-ownership"
         if (visibility.get("mime")!="application/asterion-native+json" or not isinstance(field,dict)
-                or set(field)!={"schema","derivative","partition","observationKind","artworkSha256","region","sourceRect","runs"}
-                or field["schema"]!="asterion.native-visible-material-chart/1" or field["derivative"]!="E04"
-                or field["partition"]!="protected-independent"
-                or field["observationKind"]!="measured-opaque-visible-material-ownership"
+                or set(field)!={"schema","derivative","partition","observationKind","artworkSha256","region","sourceRect",content_key}
+                or schema not in ("asterion.native-visible-material-chart/1","asterion.native-visible-material-chart/2")
+                or field["derivative"]!="E04" or field["partition"]!="protected-independent" or field["observationKind"]!=observation
                 or any(field[key]!=witness[key] for key in ("artworkSha256","region","sourceRect"))):
             _fail("Composite fit may only use independently witnessed visible ownership of the exact source layer")
     all_digests={witness["artworkSha256"],*(p["mediaSha256"] for p in pins.values())}
@@ -444,8 +447,12 @@ def _filtered_paint(pixels,p,crop,channels,contrast):
 
 def _visible_mask(evidence,pixels,rect,budget):
     """Expand only bounded observed membership, without inspecting hidden pixels."""
+    field=evidence["native"]["visibleMaterialChart"]
+    if field["schema"]=="asterion.native-visible-material-chart/2":
+        from .animation_visibility_raster import raster_visible_ownership
+        return raster_visible_ownership(field["artwork"],field["region"],rect,pixels,budget)
     x0,y0,width,height=rect
-    rows=evidence["native"]["visibleMaterialChart"]["runs"]
+    rows=field["runs"]
     if (x0+width>pixels.shape[1] or y0+height>pixels.shape[0]
             or not isinstance(rows,list) or not 1<=len(rows)<=min(width*height,65536)):
         _fail("Visible-layer crop or actual run population lies outside its admitted original")

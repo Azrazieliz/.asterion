@@ -488,3 +488,17 @@ class PlanarRegisteredMaterialRoster(unittest.TestCase):
             mask_record["runs"]=[runs[0],runs[0],*runs[1:]]
             with self.assertRaises(OwnedFault):
                 enroll()
+            def geometry_layer(name,depth,lo,hi):
+                x0,y0=lo;x1,y1=hi
+                return {"id":name,"layer":depth,"opacity":1.,
+                    "points":[{"position":p} for p in ([x0,y0],[x1,y0],[x1,y1],[x0,y1])],
+                    "faces":[[0,1,2],[0,2,3]]}
+            mask_record.pop("runs")
+            mask_record.update(schema="asterion.native-visible-material-chart/2",
+                observationKind="original-enrolled-editable-planar-layer-ownership",
+                artwork={"schema":"asterion.artwork-motion/1","regions":[
+                    geometry_layer("rear",0,[0,0],[width-1,height-1]),geometry_layer("mask",1,[23,23],[40,40])]})
+            reconstructed,recovered_budget=enroll()
+            assert reconstructed["sourceTransform"]["measuredVisibleReferenceTexels"]==width*height-18*18
+            assert reconstructed["support"]==tile["support"] and reconstructed["values"]==tile["values"]
+            assert recovered_budget.reservations==width*height*5*40
