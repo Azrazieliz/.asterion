@@ -28,3 +28,25 @@ def test_native_character_choices_bind_real_owner_exports_and_distinguish_frozen
         assert any(n.get("path")=="/"+required for n in nodes)
         assert any(n.get("code")=="actual sovereign K01 anatomy, material and articulation under exact signed scope" for n in nodes)
         assert not any(n.get("op")=="native.query" for n in nodes)
+
+
+def test_measured_geometry_without_a_rig_uses_exact_owned_reader_and_diagnostic_appearance():
+    from asterion.owned.character_reconstruction_native import (
+        METRIC_FROZEN_OPERATION, METRIC_FROZEN_PATH, METRIC_FROZEN_SCHEMA, METRIC_OPERATION,
+        metric_frozen_contract, portable_metric_frozen_program,
+    )
+    from asterion.owned.closure_native import full_file_program
+    import inspect
+
+    program=portable_metric_frozen_program()
+    nodes=list(walk(program))
+    assert metric_frozen_contract()==character_scene_contract(frozen=True)
+    assert any(n.get("value")==METRIC_FROZEN_PATH for n in nodes)
+    assert any(n.get("op")=="native.invoke" for n in nodes)
+    assert any(n.get("value")==METRIC_OPERATION for n in nodes)
+    assert any(n.get("domain")=="K01-measured-body-bind-geometry/v1" for n in nodes)
+    assert any(n.get("domain")=="K01-retained-frozen-metric-no-attachment/v1" for n in nodes)
+    assert any(n.get("value")=="k01-unobserved-appearance-diagnostic-only" for n in nodes)
+    assert any(n.get("value")==METRIC_FROZEN_SCHEMA for n in nodes)
+    assert "METRIC_FROZEN_OPERATION" in inspect.getsource(full_file_program)
+    assert METRIC_FROZEN_OPERATION!=METRIC_OPERATION

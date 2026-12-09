@@ -248,7 +248,8 @@ def full_file_program(namespace, plan, operations):
     if derivative == "K01":
         from .character_reconstruction_native import (METRIC_FIT, METRIC_OPERATION, metric_reconstruction_contract,
             METRIC_SCENE_OPERATION, METRIC_SCENE_SCHEMA, METRIC_SCENE_RECORD_SCHEMA, METRIC_SCENE_STATE, METRIC_SCENE_DOMAIN,
-            metric_scene_contract, portable_metric_scene_program)
+            metric_scene_contract, portable_metric_scene_program, METRIC_FROZEN_OPERATION, METRIC_FROZEN_SCHEMA,
+            metric_frozen_contract, portable_metric_frozen_program)
         from .creator_character_elements import OPERATION as MEASURED_ELEMENT_OPERATION, ROLES as ELEMENT_ROLES, element_contract, portable_element_program
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
@@ -313,6 +314,8 @@ def full_file_program(namespace, plan, operations):
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         *([("metric_fit_available", compare("in",const(METRIC_FIT),keys(call("closure.fit-catalog")))),
             ("metric_fit_role",const("creator-measured-K01-source")),
+            ("metric_frozen_read_role",const("creator-measured-K01-frozen-metric-reader")),
+            ("metric_frozen_candidate",branch(var("metric_fit_available"),get(at(call("closure.fit-catalog"),const(METRIC_FIT)),"/value"),const(None))),
             ("metric_scene_role",const("creator-measured-K01-native-scene")),
             ("metric_scene_read_role",const("creator-measured-K01-native-scene-reader")),
             ("metric_element_role",const("creator-measured-K01-elements")),
@@ -330,8 +333,12 @@ def full_file_program(namespace, plan, operations):
                 compare("eq",get(var("metric_scene"),"/schema",None),const(METRIC_SCENE_RECORD_SCHEMA)),
                 compare("eq",get(var("metric_scene"),"/state",None),const(METRIC_SCENE_STATE)),
                 compare("eq",get(var("metric_scene"),"/canonicalMutation",None),const(False)))),
+            ("metric_frozen_bound",and_(var("metric_fit_available"),{"op":"not","value":var("metric_scene_bound")})),
             ("proposal",branch(var("metric_fit_available"),require(and_(
                 {"op":"not","value":compare("in",const(METRIC_OPERATION),keys(get(proposal,"/operations")))},
+                branch(var("metric_frozen_bound"),and_(
+                    {"op":"not","value":compare("in",const(METRIC_FROZEN_OPERATION),keys(get(proposal,"/operations")))},
+                    {"op":"not","value":compare("in",const(METRIC_FROZEN_OPERATION),keys(get(proposal,"/exports")))}),const(True)),
                 {"op":"not","value":compare("in",const(METRIC_OPERATION),keys(get(proposal,"/exports")))},
                 branch(var("metric_scene_bound"),and_(
                     {"op":"not","value":compare("in",const(METRIC_SCENE_OPERATION),keys(get(proposal,"/operations")))},
@@ -374,11 +381,14 @@ def full_file_program(namespace, plan, operations):
                     mechanisms=concat(get(proposal,"/mechanisms"),array(record(
                     key=var("metric_fit_role"),kernel=const("native.program"),mode=const("deterministic"),
                     program=const({"nativeFitProgram":METRIC_FIT}),contract=const(metric_reconstruction_contract()))),
+                    branch(var("metric_frozen_bound"),array(record(key=var("metric_frozen_read_role"),kernel=const("native.program"),
+                        mode=const("deterministic"),program=const(portable_metric_frozen_program()),contract=const(metric_frozen_contract()))),const([])),
                     branch(var("metric_scene_bound"),array(record(key=var("metric_scene_read_role"),kernel=const("native.program"),
                         mode=const("deterministic"),program=const(portable_metric_scene_program()),contract=const(metric_scene_contract()))),const([])),
                     branch(var("metric_elements_available"),array(record(key=var("metric_element_role"),kernel=const("native.program"),
                         mode=const("deterministic"),program=const(portable_element_program()),contract=const(element_contract()))),const([]))),
                     operations=merge(get(proposal,"/operations"),record(**{METRIC_OPERATION:record(nativeRef=var("metric_fit_role"))}),
+                        branch(var("metric_frozen_bound"),record(**{METRIC_FROZEN_OPERATION:record(nativeRef=var("metric_frozen_read_role"))}),const({})),
                         branch(var("metric_scene_bound"),record(**{METRIC_SCENE_OPERATION:record(nativeRef=var("metric_scene_read_role"))}),const({})),
                         branch(var("metric_elements_available"),
                             record(**{MEASURED_ELEMENT_OPERATION:record(nativeRef=var("metric_element_role"))}),const({}))),
@@ -408,6 +418,11 @@ def full_file_program(namespace, plan, operations):
                                     originalBitmapProvenance=get(var("item"),"/illustration/originalBitmapProvenance",[])),const(None)),
                                 e04Selectable=get(var("item"),"/e04Selectable"),
                                 providerOperation=const(MEASURED_ELEMENT_OPERATION))),
+                            frozenGeometry=branch(var("metric_frozen_bound"),record(schema=const(METRIC_FROZEN_SCHEMA),
+                                operation=const(METRIC_FROZEN_OPERATION),requiresExactClippedRevision=const(True),
+                                candidateDigest=get(var("metric_frozen_candidate"),"/candidateDigest"),
+                                bindingGeometryDigest=get(var("metric_frozen_candidate"),"/rigBindingGeometryDigest"),
+                                permitsClaimsOnRigOrAppearance=const(False)),const(None)),
                             riggedScene=branch(var("metric_scene_bound"),record(
                                 object=record(nativeRef=var("metric_scene_role")),
                                 schema=const(METRIC_SCENE_SCHEMA),
@@ -522,6 +537,13 @@ def full_file_program(namespace, plan, operations):
             record(**{METRIC_OPERATION:record(object=at(var("ids"),var("metric_fit_role")),
                 contract=const(metric_reconstruction_contract()),policy=get(inputs,"/objective/export_policy"),
                 closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_fit_role")))))}),const({}))))]
+            if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(var("metric_frozen_bound"),
+            record(**{METRIC_FROZEN_OPERATION:record(object=at(var("ids"),var("metric_frozen_read_role")),contract=const(metric_frozen_contract()),
+                policy=get(inputs,"/objective/export_policy"),
+                closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_frozen_read_role"))),
+                    record(table=const("mechanisms"),id=at(var("ids"),var("metric_fit_role"))),
+                    record(table=const("objects"),id=var("profile_id"))))}),const({}))))]
             if derivative=="K01" else []),
         *([("exports",merge(var("exports"),branch(var("metric_scene_bound"),
             record(**{METRIC_SCENE_OPERATION:record(object=at(var("ids"),var("metric_scene_read_role")),contract=const(metric_scene_contract()),

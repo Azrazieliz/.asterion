@@ -54,7 +54,10 @@ def invoke_character_cooperation(frozen=False):
         allowed=["asterion.character-editable-frozen-spatial-source/1","asterion.character-adjusted-frozen-spatial-source/1"]
         # The adjusted schema is owned by the original publication contract.
         from ..knowledge_character_edit_publication import SPATIAL_SCHEMA
+        from .character_reconstruction_native import METRIC_FROZEN_SCHEMA
         allowed[1]=SPATIAL_SCHEMA
+        allowed.append(METRIC_FROZEN_SCHEMA)
+        diagnostic=compare("eq",get(source,"/schema"),const(METRIC_FROZEN_SCHEMA))
         constraints=and_(compare("in",get(source,"/schema"),const(allowed)),
             compare("eq",get(body,"/space"),const("world")),compare("eq",get(body,"/deformation"),const("final")),
             compare("eq",length(get(body,"/joints")),const(0)),
@@ -62,12 +65,18 @@ def invoke_character_cooperation(frozen=False):
                 compare("eq",length(get(var("part"),"/weights")),const(0)),
                 compare("eq",length(get(var("part"),"/joint_indices")),const(0)))),
             compare("eq",get(source,"/attachmentCorrespondenceDigest"),get(result,"/attachmentCorrespondenceDigest")),
-            *[compare("eq",get(source,"/"+key),get(result,"/reconstructionIdentity/"+key)) for key in fields])
+            branch(diagnostic,and_(compare("eq",get(result,"/state"),const("measured-original-fit-frozen-geometry-no-rig-authority")),
+                compare("eq",length(get(source,"/metricScopeDigest")),const(64)),
+                compare("eq",get(source,"/metricScopeDigest"),get(result,"/reconstructionIdentity/metricScopeDigest")),
+                compare("eq",get(result,"/appearanceCoverage/independentlySupportedFaces"),const(0)),
+                compare("eq",get(result,"/inferenceAndEvidence/diagnosticColorOnly"),const(True))),
+                and_(*[compare("eq",get(source,"/"+key),get(result,"/reconstructionIdentity/"+key)) for key in fields])))
         scene=merge(body,record(lengthUnit=const("m")))
         more=record(rigCatalogDigest=const(None),affectsPose=const(False),measuredWholeBodyClaim=const(False),
             appearanceCoverage=get(result,"/appearanceCoverage"),reconstructionIdentity=get(result,"/reconstructionIdentity"),
             attachmentCorrespondenceDigest=get(result,"/attachmentCorrespondenceDigest"),
-            ownerAdjustedFrozenGeometry=compare("eq",get(source,"/schema"),const(SPATIAL_SCHEMA)))
+            ownerAdjustedFrozenGeometry=compare("eq",get(source,"/schema"),const(SPATIAL_SCHEMA)),
+            diagnosticGeometryOnly=diagnostic)
     else:
         allowed=["asterion.character-matched-spatial-source/1","asterion.character-metric-matched-spatial-source/1",
             "asterion.character-composed-matched-spatial-source/1","asterion.character-reconstructed-rig-spatial-source/1"]

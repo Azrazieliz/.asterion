@@ -83,6 +83,67 @@ def portable_metric_scene_program():
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
 
 
+METRIC_FROZEN_OPERATION="character.surface.read-measured-frozen-geometry"
+METRIC_FROZEN_SCHEMA="asterion.character-measured-geometry-frozen-spatial-source/1"
+METRIC_FROZEN_PATH="/payload/data/character/measuredMetricAcquisition/frozenGeometry"
+
+
+def portable_metric_frozen_program():
+    from ..knowledge_character_metric_surface import metric_candidate_digest, metric_rig_geometry_digest
+    profile=C({"nativeRef":"$profile"})
+    page=V("page");enrollment=V("enrollment");candidate=V("candidate")
+    geometry=V("geometry");scope=G(candidate,"/scope")
+    scope_digest={"op":"digest","domain":"K01-retained-frozen-measured-scope/v1","value":scope}
+    no_attachments={"op":"digest","domain":"K01-retained-frozen-metric-no-attachment/v1","value":R(
+        scope=scope_digest,geometry=G(candidate,"/rigBindingGeometryDigest"),attachmentAuthority=C(False))}
+    body=R(units=C("m"),space=C("world"),deformation=C("final"),frame=G(scope,"/frame"),
+        joints=C([]),materials=List(R(id=C("k01-unobserved-appearance-diagnostic-only"),
+            base_color=C([.6,.6,.6,1.]),roughness=C(1.),metallic=C(0.))),
+        components=List(R(id=G(scope,"/component"),vertices=G(geometry,"/vertices"),
+            triangles=G(geometry,"/triangles"),normals=G(geometry,"/normals"),material=C(0),
+            weights=C([]),joint_indices=C([]))),
+        geometryProvenance=R(epistemic=C("source-backed-inferred-geometry"),measurementCandidate=G(candidate,"/candidateDigest"),
+            rigAcquired=C(False),appearanceAcquired=C(False),claimsCanonicalTruth=C(False)))
+    frozen=R(characterForm=G(scope,"/canonicalForm"),metricScopeDigest=scope_digest,frame=G(scope,"/frame"),
+        registeredPose=G(scope,"/registeredPose"),bareConfigurationSha256=G(scope,"/registeredConfigurationSha256",None))
+    return Program(L([
+        ("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
+            id=profile,pointer=C(METRIC_FROZEN_PATH))}),
+        ("enrollment",G(At(Require(Both(Q("eq",G(page,"/complete"),C(True)),Q("eq",Len(G(page,"/records")),C(1))),
+            G(page,"/records"),"exact retained original-observed Character geometry enrollment"),C(0)),"/value")),
+        ("exact",Require(Both(Q("eq",G(enrollment,"/schema"),C(METRIC_FROZEN_SCHEMA)),
+            Q("eq",G(enrollment,"/requiresExactClippedRevision"),C(True)),
+            Q("eq",G(I("/request"),"/candidateDigest",G(enrollment,"/candidateDigest")),
+                G(enrollment,"/candidateDigest"))),C(True),"one immutable original-observed Character geometry candidate")),
+        ("candidate",G({"op":"native.invoke","request":R(operation=C(METRIC_OPERATION),revision=C("self"),
+            inputs=R(request=R(candidateDigest=G(enrollment,"/candidateDigest"))))},"/result")),
+        ("geometry",Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),Q("eq",G(candidate,"/state"),C(METRIC_READY)),
+            Q("eq",G(candidate,"/canonicalMutation"),C(False)),Q("eq",G(candidate,"/candidateDigest"),G(enrollment,"/candidateDigest")),
+            Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(scope,G(candidate,"/representation"),G(candidate,"/diagnostics"))),
+            Q("eq",G(candidate,"/rigBindingGeometryDigest"),G(enrollment,"/bindingGeometryDigest")),
+            Q("eq",G(candidate,"/rigBindingGeometryDigest"),metric_rig_geometry_digest(scope,G(candidate,"/representation"))),
+            Q("eq",G(candidate,"/representation/units"),C("m")),
+            Q("gt",Len(G(candidate,"/representation/triangles")),C(0))),
+            G(candidate,"/representation"),"actual retained exact geometry, not an asserted rig or measured texture")),
+        ("handle",R(namespace=G(page,"/namespace"),revision=G(page,"/revision"),object=profile)),
+    ],R(state=C("measured-original-fit-frozen-geometry-no-rig-authority"),asset=body,
+        bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),attachmentCorrespondenceDigest=no_attachments,
+        inferenceAndEvidence=R(originals=G(candidate,"/diagnostics/sources"),canonical=C(False),
+            rigUsed=C(False),diagnosticColorOnly=C(True)),inferredEditRegions=C([]),
+        appearanceCoverage=R(independentlySupportedFaces=C(0),unresolvedFaces=Len(G(geometry,"/triangles")),
+            unresolvedFacesUseDiagnosticAppearanceOnly=C(True),wholeCharacterAppearanceCertified=C(False)),
+        reconstructionIdentity=frozen,
+        spatialSceneSource=Merge(frozen,R(schema=C(METRIC_FROZEN_SCHEMA),handle=V("handle"),
+            candidateDigest=G(candidate,"/candidateDigest"),bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),
+            attachmentCorrespondenceDigest=no_attachments)),
+        source=Merge(V("handle"),R(candidateDigest=G(candidate,"/candidateDigest"))),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False)))
+
+
+def metric_frozen_contract():
+    from .character_scene_cooperation import character_scene_contract
+    return character_scene_contract(frozen=True)
+
 def metric_fit_program():
     # The target K01 executes its own retained field/candidate, without a
     # dependency on the E09 producer or its model.
