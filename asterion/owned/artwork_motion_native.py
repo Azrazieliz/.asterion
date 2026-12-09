@@ -910,6 +910,21 @@ def _raster_functions(functions, define, call, plan, policy):
     real_values = Map(G(At(V("measured"), V("local")), "/pixels"), At(G(V("item"), "/values"), V("channel")))
     window_values = _flat(Map(Range(C(0), C(channels)),
         _flat(Map(Range(C(0), C(frames)), T(Q("lt", V("local"), V("real")), real_values, padding), "local")), "channel"))
+    # Retain exact material-coordinate evidence for every revealed sample,
+    # not just the first witness or one example per region pair. A sealed
+    # native window consumer compares only newly committed actual output.
+    material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
+    material_samples=C(None)
+    if material_policy is not None:
+        material_samples=R(schema=C("asterion.native-artwork-revealed-material-samples/1"),
+            sourceSha256=G(V("source"),"/sourceSha256"),
+            frames=Map(Range(C(0),V("real")),L([
+                ("actualFrame",At(V("measured"),V("local"))),
+                ("samples",Filter(Map(Range(C(0),C(count)),L([
+                    ("sample",G(At(G(V("actualFrame"),"/pixels"),V("pixel")),"/revealedMaterial",C(None)))],
+                    T(Q("eq",V("sample"),C(None)),C(None),Merge(V("sample"),R(pixelIndex=V("pixel"))))),"pixel"),
+                    Q("ne",V("item"),C(None)))),
+            ],R(frame=Z("add",V("origin"),V("local")),sampleCount=Len(V("samples")),samples=V("samples"))),"local"))
     define("render-window", ["artwork", "sampled", "solved", "source", "completion", "origin"], L([
         ("real", T(Q("le", Z("add", V("origin"), C(frames)), G(V("sampled"), "/frameCount")), C(frames),
             Z("sub", G(V("sampled"), "/frameCount"), V("origin")))),
@@ -924,7 +939,8 @@ def _raster_functions(functions, define, call, plan, policy):
         ("values", window_values),
     ], R(media=R(shape=C([1, channels, frames, height, width]), values=V("values")),
         inspection=At(V("measured"), C(0)), inferredPixels=_sum(Map(V("measured"), G(V("item"), "/inferredPixels"))),
-        frameProvenance=Map(Range(C(0),V("real")),call("frame-provenance",At(V("measured"),V("item")),Z("add",V("origin"),V("item")))))))
+        frameProvenance=Map(Range(C(0),V("real")),call("frame-provenance",At(V("measured"),V("item")),Z("add",V("origin"),V("item")))),
+        materialSamples=material_samples)))
     define("render-terminal", ["artwork", "sampled", "solved", "source", "completion"], L([
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
         ("exact", Require(Q("eq", G(V("completion"), "/shape"), C([1, channels, 1, height, width])),

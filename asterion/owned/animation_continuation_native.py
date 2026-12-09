@@ -14,10 +14,11 @@ def animation_window_policy(value, extent, factor):
     errors = ("maximumOverlapRms","maximumOverlapAbsolute")
     transitions=("maximumOverlapTransitionRms","maximumOverlapTransitionAbsolute")
     join=("maximumCommittedJoinRateChangeRmsPerSecond","maximumCommittedJoinRateChangeAbsolutePerSecond")
+    sequence=("maximumCommittedSequenceRateChangeRmsPerSecond","maximumCommittedSequenceRateChangeAbsolutePerSecond")
     required=set(sizes+errors)
-    optional=set(transitions+join+("committedFeatureTracking",))
+    optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity"))
     if (not isinstance(value,dict) or not required<=set(value) or not set(value)<=(required|optional)
-            or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join))
+            or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join,sequence))
             or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
         raise OwnedFault("invalid_resource_profile","Long planar animation needs actual window, overlap and output limits")
     if (value["maximumFrames"]<extent[0] or value["maximumFrames"]>=2**32-1
@@ -31,7 +32,18 @@ def animation_window_policy(value, extent, factor):
     if join[0] in value and (value["overlapFrames"]<2 or
             any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in join)):
         raise OwnedFault("invalid_resource_profile","A committed animation join needs two shared frames and both calibrated per-second rate-change bounds")
+    if sequence[0] in value and (value["overlapFrames"]<2 or
+            any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in sequence)):
+        raise OwnedFault("invalid_resource_profile","Every committed raster transition needs two real retained samples and calibrated per-second bounds")
     out=dict(value)
+    if "revealedMaterialContinuity" in out:
+        material=out["revealedMaterialContinuity"]
+        if (not isinstance(material,dict) or set(material)!={"schema","maximumAtlasSamples","maximumWindowSamples","maximumAppearanceDifference"}
+                or material["schema"]!="asterion.native-revealed-material-continuity-policy/1"
+                or any(type(material[k]) is not int or not 1<=material[k]<=1_048_576 for k in ("maximumAtlasSamples","maximumWindowSamples"))
+                or type(material["maximumAppearanceDifference"]) not in (int,float)
+                or not math.isfinite(material["maximumAppearanceDifference"]) or not 0<=material["maximumAppearanceDifference"]<=2):
+            raise OwnedFault("invalid_resource_profile","Disoccluded material continuity needs independently calibrated appearance bounds and retained sample limits")
     if "committedFeatureTracking" in out:
         from .animation_feature_tracking_native import checked_feature_tracks
         out["committedFeatureTracking"]=checked_feature_tracks(out["committedFeatureTracking"], extent)
@@ -570,6 +582,9 @@ def window_program(namespace, plan, entries, functions):
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"),frameDelay=G(state,"/delay"),
             latent=V("latent"),correction=V("correction"),
+            artworkMaterialSamples=T(Both(has_motion,C("revealedMaterialContinuity" in policy)),
+                Require(Q("ne",G(V("rendered"),"/materialSamples",C(None)),C(None)),
+                    G(V("rendered"),"/materialSamples"),"actual-enrolled-complete-material-correspondence-roster"),C(None)),
             deferFrameProjection=progressive)))),
         ("phaseExit",T(Both(C(phased),Q("eq",G(V("retained"),"/nextIndex"),G(state,"/total"))),
             Require(Q("ge",G(V("retained"),"/nativeWindow/frameCount"),C(factor)),
@@ -601,7 +616,11 @@ def window_program(namespace, plan, entries, functions):
             sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),sampleClock=G(V("native"),"/sampleClock")),
             T(Q("eq",V("retainedArtworkProvenance"),C(None)),R(),R(artworkFrameProvenance=V("retainedArtworkProvenance"))),
             T(Q("eq",G(V("native"),"/committedLocalFeatureObservation",C(None)),C(None)),R(),
-                R(committedLocalFeatureObservation=G(V("native"),"/committedLocalFeatureObservation"))))),
+                R(committedLocalFeatureObservation=G(V("native"),"/committedLocalFeatureObservation"))),
+            T(Q("eq",G(V("native"),"/committedMaterialContinuityObservation",C(None)),C(None)),R(),
+                R(committedMaterialContinuityObservation=G(V("native"),"/committedMaterialContinuityObservation"))),
+            T(Q("eq",G(V("native"),"/committedSequenceObservation",C(None)),C(None)),R(),
+                R(committedSequenceObservation=G(V("native"),"/committedSequenceObservation"))))),
         ("projection",T(progressive,Require(Both(Q("eq",Len(V("outputs")),C(0)),
             Q("eq",G(V("windowRecord"),"/firstFrame"),G(state,"/offset")),
             Q("gt",G(V("windowRecord"),"/frameCount"),C(0)),

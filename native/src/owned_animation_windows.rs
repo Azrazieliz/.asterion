@@ -3,6 +3,7 @@ use crate::{operative::{tasks::TaskReadBinding,Budget},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 #[path="owned_animation_feature_track.rs"]mod feature_track;
+#[path="owned_animation_material_continuity.rs"]mod material_continuity;
 
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact animation window count")?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: actual finite animation window sample".into())}
@@ -482,6 +483,64 @@ fn observe_committed_join(proposal:&[Value],prior:&[Value],shape:[usize;4],offse
         "units":"signed-raster-units-per-second","signedBounds":limits,"usesPreviouslyCommittedRasterSamples":true}))
 }
 
+/// Every newly committed triple on the actual global clock. Samples before
+/// the frontier come exclusively from authenticated committed history;
+/// generated overlap and artificial phase preroll are never substituted.
+fn observe_committed_sequence(proposal:&[Value],prior:Option<&[Value]>,shape:[usize;4],clock:[usize;3],
+    delay:&Value,limits:[f64;2],b:&mut Budget<'_>)->Result<Value>{
+    use crate::owned_mechanics::interval::Range;
+    let [channels,frames,overlap,plane]=shape;let [offset,skip,append]=clock;
+    if overlap<2||skip>overlap||append==0||skip.checked_add(append).is_none_or(|v|v>frames)||plane==0||channels==0
+        ||proposal.len()!=product(&[channels,frames,plane])?||offset!=0&&prior.is_none_or(|v|v.len()!=channels*overlap*plane){
+        return Err("E_BINDING: actual committed sequence transition domain".into());
+    }
+    let duration=checked_frame_delay(delay)?;
+    let next=offset.checked_add(append).ok_or("E_LIMIT: committed sequence frame clock")?;
+    let at=|ch:usize,global:usize,pixel:usize|->Result<Range>{
+        let value=if global<offset{
+            let history=prior.ok_or("E_BINDING: actual previously committed sequence samples")?;
+            let distance=offset-global;
+            if distance>overlap{return Err("E_BINDING: actual committed sequence history extent".into());}
+            &history[(ch*overlap+overlap-distance)*plane+pixel]
+        }else{&proposal[(ch*frames+skip+global-offset)*plane+pixel]};
+        Ok(Range::exact(finite(value)?))
+    };
+    let mut largest=0f64;let mut worst_rms=0f64;let mut worst=None;
+    let first=offset.max(2);
+    for global in first..next{
+        let mut sum=Range::exact(0.);let mut absolute=0f64;
+        for ch in 0..channels{for pixel in 0..plane{
+            if pixel%1024==0{b.charge(u64::try_from((plane-pixel).min(1024))?.checked_mul(112).ok_or("E_LIMIT: actual committed temporal verification")?,0)?;}
+            let a=at(ch,global-2,pixel)?;let m=at(ch,global-1,pixel)?;let z=at(ch,global,pixel)?;
+            let change=z.sub(m).sub(m.sub(a)).div(duration);
+            if !change.defined{return Err("E_NUMERIC: directed actual sequence rate change".into());}
+            absolute=absolute.max(change.low.abs().max(change.high.abs()));
+            sum=sum.add(change.square());
+        }}
+        let mean=sum.div(Range::exact(product(&[channels,plane])? as f64));
+        if !mean.defined||!mean.high.is_finite()||absolute>limits[1]{
+            return Err("E_UNACCEPTED: committed native sequence exceeds signed absolute rate-change bound".into());
+        }
+        let target=mean.high.max(0.);let mut rms=libm::sqrt(target);
+        if rms!=0.{
+            let mut certified=false;
+            for _ in 0..8{
+                if Range::exact(rms).square().low>=target{certified=true;break;}
+                rms=f64::from_bits(rms.to_bits()+1);
+            }
+            if !certified{return Err("E_NUMERIC: independent outward committed sequence RMS".into());}
+        }
+        if rms>limits[0]{return Err("E_UNACCEPTED: committed native sequence exceeds signed per-transition RMS".into());}
+        if worst.is_none()||absolute>largest{worst=Some(global);}
+        largest=largest.max(absolute);worst_rms=worst_rms.max(rms);
+    }
+    Ok(json!({"schema":"asterion.native-committed-sequence-observation/1",
+        "firstFrame":offset,"frameCount":append,"actualAdjacentTriples":next.saturating_sub(first),
+        "maximumAbsoluteRateChangeUpper":largest,"maximumRateChangeRmsUpper":worst_rms,
+        "maximumAbsoluteTripleEndsAtFrame":worst,"signedBounds":limits,"exactFrameDelay":delay,
+        "usesOnlyActualCommittedSamples":true,"continuousSubframeOrOccludedMaterialProof":false}))
+}
+
 const RETAINED_RASTER_TAIL:&str="asterion.planar-exact-retained-raster-tail/1";
 
 fn copy_actual_tail(proposal:&[Value],prior:Option<&[Value]>,channels:usize,frames:usize,overlap:usize,plane:usize,
@@ -547,7 +606,15 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         },
         _=>return Err("E_SCOPE: both calibrated committed animation join bounds are required".into()),
     };
-    if join_limits.is_some(){checked_frame_delay(&input["frameDelay"])?;}
+    let sequence_limits=match (program.get("maximumCommittedSequenceRateChangeRmsPerSecond"),program.get("maximumCommittedSequenceRateChangeAbsolutePerSecond")){
+        (None,None)=>None,
+        (Some(rms),Some(maximum)) if overlap>=2=>{
+            let result=[finite(rms)?,finite(maximum)?];
+            if result.iter().any(|v|*v<=0.){return Err("E_RANGE: signed positive actual committed sequence bounds".into());}Some(result)
+        },
+        _=>return Err("E_SCOPE: both calibrated committed sequence rate-change bounds are required".into()),
+    };
+    if join_limits.is_some()||sequence_limits.is_some(){checked_frame_delay(&input["frameDelay"])?;}
     if total==0||total>count(&program["maximumFrames"])?||offset>=total||!phase&&offset!=0&&offset<overlap
         ||phase&&!input["correction"].is_null(){
         return Err("E_SCOPE: actual global animation window extent".into());
@@ -593,13 +660,21 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     }
     let replay_scratch=if prior_blocks.is_null(){0}else{value_count.checked_mul(64).ok_or("E_LIMIT: actual signed sample replay tensor")?};
     let index_scratch=product(&[channels,append,plane.div_ceil(SAMPLE_BLOCK),1024])?;
+    let material_policy=program.get("revealedMaterialContinuity");
+    let material_samples=&input["artworkMaterialSamples"];
+    let prior_material=&previous["committedMaterialFrontier"];
+    if material_policy.is_none()&&(!material_samples.is_null()||!prior_material.is_null()){
+        return Err("E_SCOPE: actual artwork material samples need acquired continuity authority".into());
+    }
+    let material_workspace=material_policy.map(|policy|material_continuity::workspace(policy,material_samples,prior_material,b)).transpose()?.unwrap_or(0);
     let feature_policy=program.get("committedFeatureTracking");
     let feature_workspace=feature_policy.map(|policy|feature_track::workspace(policy,channels,append,b)).transpose()?.unwrap_or(0);
     let staging=retain_count.checked_add(anchor_count).and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(append.checked_mul(8192)?))
         .and_then(|n|n.checked_add(per_frame)).and_then(|n|n.checked_add(appearance_scratch))
         .and_then(|n|n.checked_add(replay_scratch)).and_then(|n|n.checked_add(index_scratch))
         .ok_or("E_LIMIT: live codec, native tail, exact replay and appearance composite space")?;
-    let reserved=u64::try_from(staging)?.checked_add(feature_workspace).ok_or("E_LIMIT: simultaneous feature observation and native window staging")?;
+    let reserved=u64::try_from(staging)?.checked_add(feature_workspace).and_then(|v|v.checked_add(material_workspace))
+        .ok_or("E_LIMIT: simultaneous feature, material observation and native window staging")?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
     let result=(||->Result<Value>{
@@ -624,6 +699,12 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         json!({"rms":rms,"maximum":max,"samples":prior.len(),"transitionObservation":transitions,
             "committedJoinObservation":join,"policy":"compare-against-original-committed-overlap; never-replace-or-blend-earlier-samples"})
     }else{Value::Null};
+    let sequence_observation=if let Some(limits)=sequence_limits{
+        observe_committed_sequence(proposal,previous_values,[channels,frames,overlap,plane],[offset,skip,append],&input["frameDelay"],limits,b)?
+    }else{Value::Null};
+    let (material_frontier,material_observation)=if let Some(policy)=material_policy{
+        material_continuity::observe(policy,material_samples,prior_material,proposal,[channels,frames,width,height],[offset,skip,append],b)?
+    }else{(Value::Null,Value::Null)};
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     let (feature_frontier,feature_observation)=if let Some(policy)=feature_policy{
         feature_track::observe(policy,proposal,&previous["committedFeatureFrontier"],[channels,frames,width,height],[offset,skip,append],b)?
@@ -633,6 +714,8 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     // writes only small serialized ranges from the already live proposal.
     let mut native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),deferred,binding,namespace,revision,b)?;
     if !feature_observation.is_null(){native_window["committedLocalFeatureObservation"]=feature_observation;}
+    if !sequence_observation.is_null(){native_window["committedSequenceObservation"]=sequence_observation;}
+    if !material_observation.is_null(){native_window["committedMaterialContinuityObservation"]=material_observation;}
     let mut retained=Vec::new();if !deferred{retained.try_reserve_exact(append)?;}
     for (out,frame) in (skip..if deferred{skip}else{skip+append}).enumerate(){
         let mut rgba=vec![0u8;product(&[plane,4])?];
@@ -662,6 +745,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
             "globalFrameStart":start,"committedAt":next,"phasePreRollFrames":preroll,"frameDelay":input["frameDelay"]});
         record["values"]=Value::Array(values);
         if !feature_frontier.is_null(){record["committedFeatureFrontier"]=feature_frontier;}
+        if !material_frontier.is_null(){record["committedMaterialFrontier"]=material_frontier;}
         record
     };
     let anchor=if anchor_count==0{Value::Null}else{
@@ -927,6 +1011,21 @@ pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn actual_committed_triples_do_not_use_regenerated_overlap_and_check_interior(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let prior=json!([0.,0.25]);let proposal=json!([0.5,0.75,0.5,0.75]);
+        let delay=json!({"numerator":1,"denominator":1});
+        let result=observe_committed_sequence(proposal.as_array().unwrap(),Some(prior.as_array().unwrap()),
+            [1,4,2,1],[2,2,2],&delay,[0.01,0.01],&mut b).unwrap();
+        assert_eq!(result["actualAdjacentTriples"],2);
+        let bad=json!([0.5,0.75,0.5,-0.75]);
+        assert!(observe_committed_sequence(bad.as_array().unwrap(),Some(prior.as_array().unwrap()),
+            [1,4,2,1],[2,2,2],&delay,[0.01,0.01],&mut b).is_err());
+    }
+
     #[test]
     fn signed_phase_origin_and_two_actual_cut_bands_are_independent(){
         let c=AtomicBool::new(false);
