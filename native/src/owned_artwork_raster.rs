@@ -124,6 +124,33 @@ impl<'a> Field<'a>{
         }
         Ok(field)
     }
+    /// A frame with no warp still has to admit its actual semantic layer
+    /// order. Only tiles containing incompatible same-depth declarations
+    /// need pixel readback; benign repeated tessellation and disjoint
+    /// depths do not turn an exact retained image into a generated frame.
+    fn verify_unwarped_order(&self,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        for (index,tile) in self.tile_map.iter().enumerate(){
+            b.charge(16,c)?;
+            let mut possible_conflict=false;
+            for pair in tile.windows(2){
+                b.charge(48,c)?;
+                let a=&self.cells[pair[0]];let z=&self.cells[pair[1]];
+                if a.layer==z.layer&&(a.region!=z.region||a.opacity!=z.opacity||a.flow!=z.flow||
+                    a.pigment!=z.pigment||a.pigment_count!=z.pigment_count){
+                    possible_conflict=true;break;
+                }
+            }
+            if !possible_conflict{continue;}
+            let x=(index%self.columns)*TILE;let y=(index/self.columns)*TILE;
+            for row in y..y.saturating_add(TILE).min(self.height){
+                for column in x..x.saturating_add(TILE).min(self.width){
+                    b.charge(16,c)?;
+                    self.hit([column as f64,row as f64],b,c)?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn hit(&self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<(&Cell<'a>,[f64;3])>>{
         self.hit_under(p,None,b,c)
     }
@@ -388,13 +415,19 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     reserve(b,frames.len(),2048)?;
     let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
     let mut records=Vec::new();
+    let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
         let summary=b.with_live_scope(|b|->Result<Value>{
             let posing=Field::read(fields,width,height,cap,minimum,b,c)?;
             let untouched=posing.cells.len()==original.cells.len()&&posing.cells.iter().zip(&original.cells).all(|(a,z)|
                 a.region==z.region&&a.layer==z.layer&&a.points==z.points&&a.original==z.original
-                &&a.opacity==z.opacity&&a.flow==[0.;2]&&a.pigment.is_none());
+                &&a.opacity==z.opacity&&a.flow==[0.;2]&&z.flow==[0.;2]
+                &&a.pigment.is_none()&&z.pigment.is_none()&&a.pigment_count==z.pigment_count);
             b.charge(u64::try_from(posing.cells.len())?.checked_mul(96).ok_or("E_LIMIT: actual unchanged artwork state comparison")?,c)?;
+            if untouched&&!original_order_verified{
+                original.verify_unwarped_order(b,c)?;
+                original_order_verified=true;
+            }
             let mut pixel_hash=Sha256::new();
             pixel_hash.update(b"asterion-e04-native-planar-frame-f64le/1\0");
             for v in [width,height,channels]{pixel_hash.update(u64::try_from(v)?.to_le_bytes());}
@@ -523,7 +556,7 @@ mod future_indexed_artwork_raster_fixtures{
         let front=cell("front",3,0.5,same,same);
         let lower=cell("lower",1,0.6,same,same);
         let conflict=cell("unrelated",1,1.,same,same);
-        let ambiguous=json!([front.clone(),lower.clone(),conflict]);
+        let ambiguous=json!([front.clone(),lower.clone(),conflict.clone()]);
         let field=Field::read(&ambiguous,6,3,16,0.01,&mut b,&c).unwrap();
         assert!(field.hit([1.,0.],&mut b,&c).is_err());
         let make=|pixels:[Pixel;18]|(0..4).flat_map(|k|pixels.into_iter().map(move |p|p[k])).collect::<Vec<_>>();
@@ -540,6 +573,14 @@ mod future_indexed_artwork_raster_fixtures{
             "maximumFrames":1,"maximumCells":16,"minimumArea":0.01});
         let out=render(&program,&input,&mut b,&c).unwrap();
         for(k,truth)in pixels[1].into_iter().enumerate(){assert_eq!(out["media"]["values"][18*k+1],truth);}
+        let mut unchanged=input.clone();
+        unchanged["originalCells"]=ambiguous.clone();
+        unchanged["frames"]=json!([ambiguous]);
+        assert!(render(&program,&unchanged,&mut b,&c).is_err());
+        let mut static_ok=input.clone();
+        static_ok["frames"]=json!([static_ok["originalCells"]]);
+        let static_out=render(&program,&static_ok,&mut b,&c).unwrap();
+        for(k,truth)in pixels[1].into_iter().enumerate(){assert_eq!(static_out["media"]["values"][18*k+1],truth);}
         let mut changed=input.clone();
         changed["frames"][0][0]["flow"]=json!([0.25,0.]);
         assert!(render(&program,&changed,&mut b,&c).is_err());
