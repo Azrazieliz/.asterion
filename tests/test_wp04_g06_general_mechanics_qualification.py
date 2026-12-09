@@ -262,7 +262,7 @@ def test_future_ordinary_g06_spatial_journal_mechanics_and_actual_playback(varia
                 assert _swept(negative["check"],case["sweptPolicy"],budget)["actualCheckedFacetIntervals"]>=1
 
 
-@pytest.mark.parametrize("variant",["SWEEP","WET","PAIRED"])
+@pytest.mark.parametrize("variant",["SWEEP","WET","PAIRED","EDGE_BEARING"])
 def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
     from asterion.owned.conventional_observation import observe_outputs
     from asterion.owned.contracts import NativeHandle, Offer
@@ -283,7 +283,7 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
     grants=frozenset(case.get("phaseGrants",()))
     if (case.get("schema")!="asterion.wp04.g06-native-enrolled-product/1"
             or not {"product_execution","independent_evaluation"}<=grants
-            or case["recipe"]["binding"]["kind"]!=variant.lower()):
+            or case["recipe"]["binding"]["kind"]!=variant.lower().replace("_","-")):
         raise OwnedFault("execution_not_authorized","G06 uses the actual later authorized signed procedure and original task recipe.")
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
@@ -340,6 +340,35 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
                 for metric in row["instruments"].values():
                     outcome=instruments[metric["identity"]].measure(scoped,None,observed,budget)
                     assert outcome["verdict"]=="true" and outcome["receipt"]
+                if variant=="EDGE_BEARING":
+                    assert measured["actualIndependentEdgeIntervals"]>=2
+                    assert measured["actualCoupledLoadRows"]>=2*measured["actualIndependentEdgeIntervals"]
+                    # Alter the two native reaction pins without changing
+                    # the original force schedule or independently decoded
+                    # actual retained APNG bytes.
+                    forged=deepcopy(native.native_state)
+                    result=forged["steps"]["ordinary-mechanics"]["result"]["result"]
+                    construction=next(x["payload"] for x in result["objects"] if x["id"]==result["construction"])
+                    mechanical=construction["mechanicalResult"]
+                    force=mechanical["frames"][0]["continuousVerification"]["continuousManifoldForceBalance"]
+                    force["intervals"][0]["actualFiniteLoadSupport"][0]["normalLoadNewtons"]=[0.,0.]
+                    with pytest.raises(OwnedFault,match="independently recovered edge load"):
+                        observe_g06_mechanics(forged,conventional.records,protected,budget,outcome=native)
+                    forged=deepcopy(native.native_state)
+                    result=forged["steps"]["ordinary-mechanics"]["result"]["result"]
+                    construction=next(x["payload"] for x in result["objects"] if x["id"]==result["construction"])
+                    geometry=construction["mechanicalResult"]["collisionGeometry"]
+                    scope=protected["mechanics"]
+                    body=scope["body"]
+                    triangle=next(row for row in geometry["triangles"] if row["source"]==body)
+                    corner=next(iter(set(range(3))-{lane["corner"] for lane in scope["lanes"]}))
+                    position=geometry["vertices"][triangle["vertices"][corner]]["position"]
+                    for axis,value in enumerate(scope["normal"]):
+                        direction=float(rational(value)) if isinstance(value,(dict,list)) else value
+                        if direction:
+                            position[axis]={"op":"sub","args":[position[axis],1024*direction]}
+                    with pytest.raises(OwnedFault,match="positive whole-interval finite clearance"):
+                        observe_g06_mechanics(forged,conventional.records,protected,budget,outcome=native)
 
 
 def test_future_actual_paired_spatial_rigid_glb_and_apng_preserve_calibrated_movement_and_lens():
