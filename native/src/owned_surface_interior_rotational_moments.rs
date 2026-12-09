@@ -1,7 +1,7 @@
 //! Exact preservation of the old skinned triangle's positional field at an
 //! interior split. Positional moments in the common bind transform may vary
 //! along a true rotation axis, but must cancel independently perpendicular
-//! to it. This is not a guarantee of lit-normal interpolation equivalence.
+//! to it. Lit direction proofs are separate and use actual prepared fields.
 use super::{BTreeSet,Joint,Palette,Rig,Track,Vec3,common_interior_partition,common_linear,coords,rotating,rows};
 use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::Value;
@@ -169,9 +169,6 @@ fn verify_independent_moments(field:&Value,ids:[usize;4],bary:Vec3,palette:&Pale
 // inverse-transpose normals, including the inverse transpose of the blend.
 fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
     domains:&[(usize,Option<Vec3>)],track:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    if !part["tangents"].is_null(){
-        return Err("E_UNIDENTIFIED: lit rotating interior tangent field needs its own invariant proof".into());
-    }
     let [base,z,q,m]=source_points(&part["normals"],ids)?;
     if base==[0.;3]||[z,q,m].into_iter().any(|v|v!=base){
         return Err("E_UNIDENTIFIED: lit rotating interior needs a common nonzero actual normal".into());
@@ -193,6 +190,11 @@ fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
             return Err("E_UNIDENTIFIED: lit rotating interior normal is not fixed by every actual joint direction map".into());
         }
     }
+    certify_collinear_morphs(part,ids,"normals",base,track,b,c)
+}
+
+fn certify_collinear_morphs(part:&Value,ids:[usize;4],field:&str,base:Vec3,
+    track:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let Some(targets)=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null()) else{
         if track.is_some(){return Err("E_BINDING: lit rotating interior track lacks morph targets".into());}
         return Ok(());
@@ -205,11 +207,8 @@ fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
     let mut coefficients=Vec::new();coefficients.try_reserve_exact(targets.len())?;
     for target in targets{
         b.charge(16,c)?;
-        if !target["tangents"].is_null(){
-            return Err("E_UNIDENTIFIED: lit rotating interior has a tangent morph".into());
-        }
-        let coefficient=if target["normals"].is_null(){0.}else{
-            let [a,z,q,m]=source_points(&target["normals"],ids)?;
+        let coefficient=if target[field].is_null(){0.}else{
+            let [a,z,q,m]=source_points(&target[field],ids)?;
             if [z,q,m].into_iter().any(|v|v!=a)||!parallel(base,a,b,c)?{
                 return Err("E_UNIDENTIFIED: actual lit rotating interior direction morph is not spatially constant and axial".into());
             }
@@ -219,14 +218,14 @@ fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
     }
     let mut scratch=Vec::new();scratch.try_reserve_exact(targets.len())?;
     let pose=|weights:&[Value],initial:f64,scratch:&mut Vec<f64>,b:&mut Budget|->Result<Range>{
-        if weights.len()!=coefficients.len(){return Err("E_BINDING: actual lit rotating normal morph weight extent".into());}
+        if weights.len()!=coefficients.len(){return Err("E_BINDING: actual lit rotating direction morph weight extent".into());}
         scratch.clear();
         for row in weights{b.charge(8,c)?;scratch.push(super::finite(row)?);}
         let [lo,hi]=exact_affine_enclosure(&coefficients,scratch,initial,b,c)?;
         Ok(Range::interval(lo,hi))
     };
     let positive=|r:Range|->Result<()>{
-        if !r.defined||r.low<=0.{return Err("E_UNIDENTIFIED: actual lit rotating normal morph cancels or reverses".into());}
+        if !r.defined||r.low<=0.{return Err("E_UNIDENTIFIED: actual lit rotating direction morph cancels or reverses".into());}
         Ok(())
     };
     if let Some(default)=part.get("morphWeights").or_else(||part.get("morph_weights")).filter(|v|!v.is_null()){
@@ -254,6 +253,111 @@ fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
     Ok(())
 }
 
+fn quaternion(value:&[Value])->Result<[f64;4]>{
+    let [x,y,z,w]=value else{return Err("E_BINDING: actual rotating quaternion control extent".into());};
+    Ok([super::finite(x)?,super::finite(y)?,super::finite(z)?,super::finite(w)?])
+}
+fn mirror(mut q:[f64;4],mirrored:bool)->[f64;4]{
+    if mirrored{for x in &mut q[..3]{*x= -*x;}}
+    q
+}
+fn same_signed(a:[f64;4],z:[f64;4])->Option<f64>{
+    if a==z{Some(1.)}else if a==z.map(|x|-x){Some(-1.)}else{None}
+}
+fn same_angular_law(a:&Joint<'_>,z:&Joint<'_>,mirrored:bool,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(64,c)?;
+    if same_signed(a.rotation,mirror(z.rotation,mirrored)).is_none(){return Ok(false);}
+    let (a,z)=match (a.rotation_path.as_ref(),z.rotation_path.as_ref()){
+        (None,None)=>return Ok(true),(Some(a),Some(z))=>(a,z),_=>return Ok(false),
+    };
+    if a.mode!=z.mode||a.clock.len()!=z.clock.len(){return Ok(false);}
+    let slot=a.value_slot();
+    let Some(sign)=same_signed(quaternion(a.sample(0,slot)?)?,mirror(quaternion(z.sample(0,slot)?)?,mirrored))else{return Ok(false);};
+    let slots=if a.mode=="CUBICSPLINE"{3}else{1};
+    for k in 0..a.clock.len(){
+        b.charge(24,c)?;
+        if a.clock[k]!=z.clock[k]{return Ok(false);}
+        for slot in 0..slots{
+            b.charge(64,c)?;
+            if quaternion(a.sample(k,slot)?)?!=mirror(quaternion(z.sample(k,slot)?)?,mirrored).map(|x|sign*x){
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+// For rotations about the fixed normal axis, mirror phases have identical
+// cosine and opposite sine. Exact per-vertex balance cancels each phase's
+// skew term independently even if phases have unrelated clocks or totals.
+// In the identity-centered cone, the remaining tangent-plane scale is
+// positive at every pose, so per-vertex normalization cannot alter the
+// interpolant under the common parent frame.
+fn certify_mirror_balance(joints:&[Joint<'_>],domains:&[(usize,Option<Vec3>)],palette:&Palette,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    rotating::quaternion_cone_from(joints,[0.,0.,0.,1.],b,c)?;
+    b.reserve(u64::try_from(joints.len())?.checked_mul(32).ok_or("E_LIMIT: exact rotating tangent mirror support")?)?;
+    let mut visited=Vec::new();visited.try_reserve_exact(joints.len())?;visited.resize(joints.len(),false);
+    let mut members=Vec::new();members.try_reserve_exact(joints.len())?;
+    let mut terms=Vec::new();terms.try_reserve_exact(joints.len())?;
+    let mut signs=Vec::new();signs.try_reserve_exact(joints.len())?;
+    for (i,(id,axis)) in domains.iter().enumerate(){
+        b.charge(16,c)?;
+        if visited[i]||axis.is_none(){continue;}
+        visited[i]=true;
+        members.clear();signs.clear();members.push(*id);signs.push(1.);
+        for (k,(id,axis)) in domains.iter().enumerate().skip(i+1){
+            b.charge(16,c)?;
+            if visited[k]||axis.is_none(){continue;}
+            let sign=if same_angular_law(&joints[i],&joints[k],false,b,c)?{1.}
+                else if same_angular_law(&joints[i],&joints[k],true,b,c)?{-1.}
+                else{continue;};
+            visited[k]=true;
+            members.push(*id);signs.push(sign);
+        }
+        for row in palette{
+            terms.clear();
+            for id in &members{b.charge(16,c)?;terms.push(row.get(id).copied().unwrap_or(0.));}
+            if exact_affine_enclosure(&signs,&terms,0.,b,c)?!=[0.,0.]{
+                return Err("E_UNIDENTIFIED: actual tangent palette has an unbalanced rotating angular phase".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn certify_lit_frame(part:&Value,ids:[usize;4],joints:&[Joint<'_>],domains:&[(usize,Option<Vec3>)],palette:&Palette,
+    track:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if part["tangents"].is_null(){
+        if let Some(targets)=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null()){
+            for target in rows(targets)?{
+                b.charge(8,c)?;
+                if !target["tangents"].is_null(){return Err("E_BINDING: rotating tangent morph has no authored basis".into());}
+            }
+        }
+        return Ok(());
+    }
+    let tangents=rows(&part["tangents"])?;
+    let tangent=|id:usize|coords::<4>(tangents.get(id).ok_or("E_BINDING: actual rotating tangent incidence")?);
+    let [x,y,z,sign]=tangent(ids[0])?;
+    let base=[x,y,z];
+    if base==[0.;3]||sign.abs()!=1.{
+        return Err("E_BINDING: actual lit rotating tangent direction or handedness".into());
+    }
+    for id in ids{
+        b.charge(32,c)?;
+        if tangent(id)?!=[x,y,z,sign]{return Err("E_UNIDENTIFIED: actual lit rotating tangent frame is not spatially constant".into());}
+    }
+    let [normal,..]=source_points(&part["normals"],ids)?;
+    // The independently proved B^T*axis parallel normal makes this
+    // bind-space orthogonality also hold for B*t in the rotation frame.
+    if exact_affine_enclosure(&normal,&base,0.,b,c)?!=[0.,0.]{
+        return Err("E_UNIDENTIFIED: actual lit rotating tangent leaves the protected normal plane".into());
+    }
+    certify_mirror_balance(joints,domains,palette,b,c)?;
+    certify_collinear_morphs(part,ids,"tangents",base,track,b,c)
+}
+
 pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,lit:Option<Option<&Track<'_>>>,
     b:&mut Budget,c:&AtomicBool)->Result<usize>{
     common_interior_partition(palette,b,c)?;
@@ -279,8 +383,13 @@ pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bar
     while let Some(p)=parent{b.charge(64,c)?;parent=rig.joint(p,false,b,c)?.parent;}
     // Joint axes and clocks can be different. Their convex directional
     // maps stay nonsingular by a common quaternion cone, not axis equality.
-    rotating::shared_quaternion_cone(&joints,b,c)?;
-    if let Some(track)=lit{b.with_live_scope(|b|certify_axial_normal(part,ids,a,first.scale,&domains,track,b,c))?;}
+    // The full lit-frame path proves its own identity-centered cone
+    // inside the per-vertex balance proof; do not impose a second center.
+    if lit.is_none()||part["tangents"].is_null(){rotating::shared_quaternion_cone(&joints,b,c)?;}
+    if let Some(track)=lit{
+        b.with_live_scope(|b|certify_axial_normal(part,ids,a,first.scale,&domains,track,b,c))?;
+        b.with_live_scope(|b|certify_lit_frame(part,ids,&joints,&domains,palette,track,b,c))?;
+    }
     b.with_live_scope(|b|verify_independent_moments(&part["vertices"],ids,bary,palette,first,&domains,b,c))?;
     let targets=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null());
     if let Some(targets)=targets{

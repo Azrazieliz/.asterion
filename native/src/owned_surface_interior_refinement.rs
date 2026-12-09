@@ -180,12 +180,15 @@ fn rotating_appearance(asset:&Value,part:&Value,reopened:Option<&Value>,b:&mut B
         if wire_schema&&material.pointer("/extensions/KHR_materials_unlit").is_some_and(Value::is_object){
             return Ok(RotatingAppearance::Unlit);
         }
-        // Renderers may synthesize vertex tangents at bind. Do not equate
-        // an omitted tangent accessor with an invariant tangent frame when
-        // the actual material consumes a normal map or an extension.
-        if !material["normalTexture"].is_null()||!material["extensions"].is_null()&&
-            material["extensions"].as_object().is_none_or(|v|!v.is_empty()){
-            return Err("E_UNIDENTIFIED: lit rotating interior material needs a separate tangent/extension proof".into());
+        // A core normal map may use the protected authored tangent frame.
+        // Generated bind-space tangents, and unknown material extensions,
+        // are not equivalent merely because the surface normal survived.
+        if !material["extensions"].is_null()&&material["extensions"].as_object().is_none_or(|v|!v.is_empty()){
+            return Err("E_UNIDENTIFIED: lit rotating interior material extension needs a separate shading proof".into());
+        }
+        if !material["normalTexture"].is_null()&&
+            (!material["normalTexture"].is_object()||part["tangents"].is_null()){
+            return Err("E_UNIDENTIFIED: lit rotating interior normal map needs an actual authored tangent frame".into());
         }
         Ok(RotatingAppearance::AxialNormal)
     };
@@ -223,7 +226,9 @@ fn grouped_or_axis_skin(source:&Value,part:&Value,support:[usize;4],bary:Point,b
             if appearance==RotatingAppearance::AxialNormal{
                 let track=morph_path::native_track(&source["timeline"],part,b,c)?;
                 let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,Some(track.as_ref()),b,c)?;
-                return Ok(("certified-varying-rotation-moments-with-axial-lit-normal",None,Some(count)));
+                let law=if part["tangents"].is_null(){"certified-varying-rotation-moments-with-axial-lit-normal"}
+                    else{"certified-varying-rotation-moments-with-mirror-balanced-lit-frame"};
+                return Ok((law,None,Some(count)));
             }
             match diagonal_skin::native_interior_axis_moments(source,part,support,bary,b,c){
                 Ok(axis)=>Ok(("certified-varying-rotation-axial-moments-unlit",Some(axis),None)),
@@ -529,7 +534,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
             }
         }
     }
-    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;let mut grouped_skin_domains=0usize;let mut grouped_cells=0usize;let mut axial_domains=0usize;let mut independent_axis_domains=0usize;let mut lit_axis_domains=0usize;
+    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;let mut grouped_skin_domains=0usize;let mut grouped_cells=0usize;let mut axial_domains=0usize;let mut independent_axis_domains=0usize;let mut lit_axis_domains=0usize;let mut lit_frame_domains=0usize;
     for row in history{
         b.charge(128,c)?;b.reserve(96)?;
         if row["schema"]!="asterion.surface-interior-subdivision/1"{return Err("E_BINDING: actual interior history schema".into());}
@@ -571,7 +576,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                 "certified-grouped-linear-over-independent-articulated-hierarchies"|
                 "certified-varying-rotation-axial-moments-unlit"|
                 "certified-varying-rotation-independent-moments-unlit"|
-                "certified-varying-rotation-moments-with-axial-lit-normal"))=>{
+                "certified-varying-rotation-moments-with-axial-lit-normal"|
+                "certified-varying-rotation-moments-with-mirror-balanced-lit-frame"))=>{
                 let (asset,glb)=scene.ok_or("E_EXPORT: moving interior refinement requires the actual reopened scene")?;
                 if joints.is_empty(){return Err("E_EXPORT: independently reopened moving-interior lost original supports".into());}
                 let corners=[ids[0],ids[1],ids[2],m];
@@ -579,7 +585,11 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                 let grouped=law=="certified-grouped-linear-over-independent-articulated-hierarchies";
                 let axial=law=="certified-varying-rotation-axial-moments-unlit";
                 let independent_axes=law=="certified-varying-rotation-independent-moments-unlit";
-                let lit=law=="certified-varying-rotation-moments-with-axial-lit-normal";
+                let frame=law=="certified-varying-rotation-moments-with-mirror-balanced-lit-frame";
+                let lit=frame||law=="certified-varying-rotation-moments-with-axial-lit-normal";
+                if lit&&frame==decoded["tangents"].is_null(){
+                    return Err("E_EXPORT: active tangent frame does not match the retained lit rotating proof class".into());
+                }
                 if independent_axes||lit{
                     let expected=if lit{RotatingAppearance::AxialNormal}else{RotatingAppearance::Unlit};
                     if b.with_live_scope(|b|rotating_appearance(asset,component,Some(glb),b,c))?!=expected{
@@ -589,8 +599,12 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                     if row["actualIndependentJointMomentDomains"].as_u64()!=Some(u64::try_from(count)?){
                         return Err("E_EXPORT: independently recovered fixed-axis support roster differs from protected source".into());
                     }
-                    if lit{lit_axis_domains=lit_axis_domains.checked_add(1)
-                        .ok_or("E_LIMIT: reopened lit rotating interior moment domains")?;}
+                    if lit{
+                        lit_axis_domains=lit_axis_domains.checked_add(1)
+                            .ok_or("E_LIMIT: reopened lit rotating interior moment domains")?;
+                        if frame{lit_frame_domains=lit_frame_domains.checked_add(1)
+                            .ok_or("E_LIMIT: reopened lit rotating tangent frame domains")?;}
+                    }
                     else{independent_axis_domains=independent_axis_domains.checked_add(1)
                         .ok_or("E_LIMIT: reopened independent axes interior moment domains")?;}
                 }else if axial{
@@ -634,7 +648,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
         "actualGroupedIndependentArticulationInteriorDomains":grouped_skin_domains,"actualGroupedInteriorRankCells":grouped_cells,
         "actualVaryingRotationalMomentUnlitDomains":axial_domains,
         "actualVaryingIndependentAxisMomentUnlitDomains":independent_axis_domains,
-        "actualVaryingRotationalMomentLitNormalDomains":lit_axis_domains}))
+        "actualVaryingRotationalMomentLitNormalDomains":lit_axis_domains,
+        "actualVaryingRotationalMomentLitTangentFrameDomains":lit_frame_domains}))
 }
 
 #[cfg(test)]
@@ -876,6 +891,63 @@ mod tests{
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
         source["components"][0]["normals"]=json!(vec![[0.,0.,1.];4]);
         source["components"][0]["morphTargets"][0]["positions"][1][0]=json!(2.);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_normal_mapped_glb_preserves_a_mirror_balanced_varying_tangent_frame(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let mut source=fixture();
+        let joint=|name:&str,parent:Value|json!({"id":name,"parent":parent,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        source["joints"]=json!([joint("root",Value::Null),joint("forward",json!(0)),joint("mirror",json!(0))]);
+        let bind=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        source["inverse_bind_matrices"]=json!(vec![bind;3]);
+        let part=&mut source["components"][0];
+        part["vertices"]=json!([[0.,0.,0.],[0.,0.,2.],[2.,0.,0.],[0.,-2.,0.]]);
+        part["joint_indices"]=json!([[0,1,2],[0,1,2],[0,1,2],[0]]);
+        part["weights"]=json!([[0.75,0.125,0.125],[0.375,0.3125,0.3125],[0.625,0.1875,0.1875],[1.]]);
+        part["material"]=json!(0);part["faceMaterials"]=json!([0,0]);
+        part["morphTargets"][0]["normals"]=json!(vec![[0.,0.,0.25];4]);
+        part["morphTargets"][0]["tangents"]=json!(vec![[0.25,0.,0.];4]);
+        source["materials"]=json!([{"id":"normal-mapped","base_color":[1.,0.8,0.6,1.],"metallic":0.0,"roughness":0.8,
+            "normalTexture":{"shape":[1,1,3],"values":[150,110,251],"uvSet":1,
+                "strength":0.75,"sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"mirror"}}}]);
+        let z=f64::from(0.38268343f32);let w=f64::from(0.9238795f32);
+        let angular=|id:&str,sign:f64|json!({"target":{"kind":"joint","id":id},"path":"rotation",
+            "times":[0.,1.],"interpolation":"CUBICSPLINE","samples":[
+                [[0.,0.,0.,0.],[0.,0.,0.,1.],[0.,0.,0.25*sign,0.]],
+                [[0.,0.,0.125*sign,0.],[0.,0.,z*sign,w],[0.,0.,0.,0.]] ]});
+        source["timeline"]["channels"]=json!([angular("forward",1.),angular("mirror",-1.),
+            {"target":{"kind":"component","id":"surface"},"path":"weights",
+                "times":[0.,1.],"interpolation":"LINEAR","samples":[[0.],[1.]]}]);
+        let edited=apply(&source,&scope(),&mut b,&c).unwrap();
+        let asset=&edited["asset"];let part=&asset["components"][0];
+        assert_eq!(part["surfaceInteriorSubdivisions"][0]["skinLaw"],"certified-varying-rotation-moments-with-mirror-balanced-lit-frame");
+        assert_eq!(part["weights"][4],json!([0.625,0.1875,0.1875]));
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":asset}),&mut b,&c).unwrap();
+        let mut reopened=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        let materials=crate::owned_surface::verify_export_materials(asset,&reopened,&mut b,&c).unwrap();
+        assert_eq!(materials["nativeTexturesDecodedAndCompared"],1);
+        assert_eq!(materials["authoredMapObservations"][0]["uvSet"],1);
+        let ids=vec![vec![0,1,2],vec![0,1,2],vec![0,1,2],vec![0],vec![0,1,2]];
+        let weights=vec![vec![0.75,0.125,0.125],vec![0.375,0.3125,0.3125],vec![0.625,0.1875,0.1875],
+            vec![1.],vec![0.625,0.1875,0.1875]];
+        let read=|glb:&Value,b:&mut Budget|->Result<Value>{
+            let track=verify_active_component_program(asset,glb,part,0,b,&c)?;
+            observe(part,&glb["parts"][0],&ids,&weights,Some((asset,glb)),track.as_ref(),b,&c)
+        };
+        assert_eq!(read(&reopened,&mut b).unwrap()["actualVaryingRotationalMomentLitTangentFrameDomains"],1);
+        reopened["parts"][0]["tangents"][4][3]=json!(-1.);
+        assert!(read(&reopened,&mut b).is_err());
+        source["timeline"]["channels"][1]["samples"][0][2][2]=json!(-0.125);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err()); // same endpoints and exact position moments are insufficient
+        source["timeline"]["channels"][1]=angular("mirror",-1.);
+        source["components"][0]["weights"][0]=json!([0.75,0.1875,0.0625]);
+        source["components"][0]["weights"][1]=json!([0.375,0.1875,0.4375]);
+        // Both moving joints still have their exact off-axis position
+        // moment (the barycentric means are unchanged), but not balance.
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
     }
 
