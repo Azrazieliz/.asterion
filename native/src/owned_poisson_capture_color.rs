@@ -53,7 +53,8 @@ impl<'a> Lamp<'a>{
     }
 }
 struct Capture<'a>{width:usize,depth:&'a [Value],sigma:&'a [Value],valid:&'a [Value],confidence:&'a [Value],rgb:&'a [Value],
-    origin:Point,intrinsics:[Point;3],heldout:bool,digest:&'a Value,lamp:Option<Lamp<'a>>,gloss:Option<gloss::Observation<'a>>,calibration_pixels:&'a [Value]}
+    origin:Point,intrinsics:[Point;3],heldout:bool,digest:&'a Value,lamp:Option<Lamp<'a>>,gloss:Option<gloss::Observation<'a>>,
+    calibration_pixels:&'a [Value],maximum_linear_radiance:f64}
 
 impl<'a> Capture<'a>{
     fn read(original:&'a Value,receipt:&'a Value,frame:&Value,p:&Policy)->Result<Option<Self>>{
@@ -92,11 +93,20 @@ impl<'a> Capture<'a>{
         if gloss.is_some()&&lamp.is_some(){
             return Err("E_EVIDENCE: one original exposure cannot be both an isolated diffuse fit and an independent total specular view".into());
         }
+        // Display color stays in the established normalized domain. A
+        // metered gloss observation may instead have legitimate scene-
+        // linear radiance above display white, within its sensor receipt.
+        let maximum_linear_radiance=if gloss.is_some(){
+            color["calibration"].get("maximumMeasuredLinearRadiance").map(positive).transpose()?.unwrap_or(1.)
+        }else{1.};
+        if maximum_linear_radiance>f64::from(f32::MAX){
+            return Err("E_EVIDENCE: calibrated finite scene radiance sensor extent".into());
+        }
         let calibration_pixels=if receipt["calibrationRegistration"].is_null(){&[][..]}else{
             array(&receipt["calibrationRegistration"]["actualCalibrationWorldLandmarks"])?.as_slice()
         };
         if calibration_pixels.len()>n{return Err("E_LIMIT: excluded original calibration pixels exceed the actual captured lattice".into());}
-        Ok(Some(Self{width,depth,sigma,valid,confidence,rgb,origin,intrinsics,heldout,digest:&original["sha256"],lamp,gloss,calibration_pixels}))
+        Ok(Some(Self{width,depth,sigma,valid,confidence,rgb,origin,intrinsics,heldout,digest:&original["sha256"],lamp,gloss,calibration_pixels,maximum_linear_radiance}))
     }
     fn observe(&self,faces:&[SceneFace],owner:usize,tree:&Bvh,p:&Policy,b:&mut Budget,c:&AtomicBool,
         mut use_sample:impl FnMut(Sample,&mut Budget)->Result<()>) -> Result<usize>{
@@ -116,6 +126,9 @@ impl<'a> Capture<'a>{
             for i in 0..self.rgb.len(){
                 b.charge(96,c)?;
                 if excluded.binary_search(&i).is_ok()||self.rgb[i].is_null()||self.valid[i]!=true{continue;}
+                if let Some(gloss)=&self.gloss{
+                    if !gloss.clipped[i].as_bool().ok_or("E_EVIDENCE: independently calibrated unclipped angular pixel")?{continue;}
+                }
                 let origin=self.origin;let direction=mul(self.intrinsics,[(i%self.width) as f64,(i/self.width) as f64,1.]);
                 let depth=positive(&self.depth[i])?;
                 let confidence=real(&self.confidence[i])?;
@@ -124,7 +137,9 @@ impl<'a> Capture<'a>{
                 let upper=depth+radius;let lower=depth-radius;
                 if !upper.is_finite()||lower<=p.min_depth{continue;}
                 let color:Point=vector(&self.rgb[i])?;
-                if color.into_iter().any(|v|!(0. ..=1.).contains(&v)){return Err("E_EVIDENCE: finite calibrated linear color range".into());}
+                if color.into_iter().any(|v|!(0. ..=self.maximum_linear_radiance).contains(&v)){
+                    return Err("E_EVIDENCE: actual linear radiance outside its independently calibrated capture range".into());
+                }
                 let ray=Ray{origin,direction};
                 let Some(hit)=tree.closest(ray,Interval::closed(p.min_depth,upper),&[],b,c)? else{continue};
                 let face=&faces[hit.index];
@@ -672,10 +687,14 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         let actual_tint=[1.6,0.7,0.25];let actual_strength=0.76;
         for (i,(digest,tag,light)) in fixtures.into_iter().enumerate(){
             let mut item=angular_view(&digest.repeat(64),tag,light,exact,1.5);
+            let actual_radiance=if i==0{12.}else{0.6};
+            item["value"]["registeredLinearRgb"]["calibration"]["maximumMeasuredLinearRadiance"]=json!(16.);
+            item["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]["linearRadiance"]=json!([actual_radiance;3]);
             item["value"]["registeredLinearRgb"]["pixels"]=json!(
-                angular_pixels(&|_|(light,[0.6;3]),exact,1.5,Some((actual_strength,actual_tint))));
+                angular_pixels(&|_|(light,[actual_radiance;3]),exact,1.5,Some((actual_strength,actual_tint))));
             colored_originals[i+2]=item;
         }
+        assert!(real(&colored_originals[2]["value"]["registeredLinearRgb"]["pixels"][0][0])?>1.);
         let mut colored_policy=policy.clone();
         colored_policy["directionalGloss"]["fitColoredSpecular"]=json!({"knownRoughness":exact,"knownDielectricIor":1.5,
             "minimumSpecularStrength":0.2,"maximumCompatibleFresnelCoefficientWidth":0.12});
