@@ -135,7 +135,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
                 oriented.push(second.oriented[z]);origins.push(vec![(0,a,subdivided),(1,z,false)]);
             }
         }
-        if complete==0||extensions==0{return Ok(None);}
+        if extensions==0{return Ok(None);}
         for (z,owner) in owners.into_iter().enumerate(){
             b.charge(32,c)?;
             if owner.is_none(){
@@ -151,6 +151,13 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             }
             faces.push(face);
         }
+        let mut chart_links=ChartLinks::new(2,b,c)?;
+        let seam_count=if complete==0{
+            let owners=origins.iter().map(|rows|rows.iter().map(|row|row.0).collect()).collect::<Vec<Vec<usize>>>();
+            let Some(seams)=chart_links.link_exact_boundaries(&faces,&owners,b,c)?else{return Ok(None);};
+            if !chart_links.connected(){return Ok(None);}
+            seams
+        }else{0};
         let Some(boundary)=shell_support(&faces,vertices.len(),true,b,c)?else{return Ok(None);};
         let metric=faces.iter().map(|f|f.map(|i|vertices[i])).collect::<Vec<_>>();
         if boundary==0&&crate::native_geometry::shell_orientation(&metric,b,c)?!=std::cmp::Ordering::Greater{
@@ -184,6 +191,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","geometry":{"vertices":vertices,"triangles":faces,
             "frame":first.frame,"units":"m","closed":boundary==0},"originalRegionSeed":first.region,"actualIndependentFaceSources":face_provenance,
             "exactSharedOrientedFaces":exact_shared,"independentlyRetessellatedPrimaryFaces":refinements,
+            "exactJoinedBoundaryEdges":seam_count,
             "actualUniqueExtensionFaces":extensions,"boundaryEdges":boundary,
             "actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
             "allOrientedSupportCandidatesSpatiallyEnumerated":true,
@@ -280,7 +288,6 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             if support[slot].len()>1{shared+=1;}
             selected.push(oriented[slot]);references.push(sources);
         }
-        if !chart_links.connected(){return Ok(None);}
         if extension==0{return Ok(None);}
         let mut indices=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();
         for tri in selected{
@@ -291,6 +298,12 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             }
             faces.push(face);
         }
+        let seam_count=if !chart_links.connected(){
+            let owners=references.iter().map(|rows|rows.iter().map(|row|row.0).collect()).collect::<Vec<Vec<usize>>>();
+            let Some(seams)=chart_links.link_exact_boundaries(&faces,&owners,b,c)?else{return Ok(None);};
+            if !chart_links.connected(){return Ok(None);}
+            seams
+        }else{0};
         let Some(boundary)=shell_support(&faces,vertices.len(),true,b,c)?else{return Ok(None)};
         let remaining=threshold-probes;
         if remaining==0{return Ok(None);}
@@ -324,6 +337,7 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":boundary==0},
             "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,
             "exactSharedOrientedFaces":shared,"independentlyRetessellatedSourceDomains":refinements,"actualUniqueExtensionFaces":extension,
+            "exactJoinedBoundaryEdges":seam_count,
             "boundaryEdges":boundary,"actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
             "allOrientedSupportCandidatesSpatiallyEnumerated":true,
             "closedByComplementaryOriginalsWithoutSynthesis":boundary==0,

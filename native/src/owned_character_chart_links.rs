@@ -31,5 +31,44 @@ impl ChartLinks{
         if a!=z{self.parent[a.max(z)]=a.min(z);self.remaining-=1;}
         Ok(())
     }
+    /// Reopen cross-original seams from the actual reversed oriented edges.
+    /// No distance join, unknown vertex identity, or face coverage claim
+    /// can create a link. Shared-face links remain separate.
+    pub(super) fn link_exact_boundaries(&mut self,faces:&[[usize;3]],owners:&[Vec<usize>],
+        b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+        use std::collections::BTreeMap;
+        if faces.len()!=owners.len()||faces.is_empty(){return Ok(None);}
+        b.with_live_scope(|b|{
+            let mut edges=BTreeMap::<[usize;2],(usize,bool,bool)>::new();
+            let mut seams=0usize;
+            for (face,&tri) in faces.iter().enumerate(){
+                if owners[face].is_empty(){return Ok(None);}
+                for corner in 0..3{
+                    b.charge(48,c)?;
+                    let (a,z)=(tri[corner],tri[(corner+1)%3]);
+                    if a==z{return Ok(None);}
+                    let key=[a.min(z),a.max(z)];
+                    let forward=a<z;
+                    if let Some((other,direction,complete))=edges.get_mut(&key){
+                        if *complete||*direction==forward||*other==face{return Ok(None);}
+                        *complete=true;
+                        let prior=&owners[*other];let next=&owners[face];
+                        let lookup=u64::from(usize::BITS-next.len().leading_zeros())+1;
+                        b.charge(u64::try_from(prior.len())?.checked_mul(lookup)
+                            .ok_or("E_LIMIT: actual independent original seam ownership")?,c)?;
+                        if prior.iter().all(|owner|next.binary_search(owner).is_err()){
+                            self.link(prior[0],next[0],b,c)?;
+                            seams=seams.checked_add(1).ok_or("E_LIMIT: actual cross-original measured seams")?;
+                        }
+                    }else{
+                        b.reserve(144)?;
+                        edges.insert(key,(face,forward,false));
+                    }
+                }
+            }
+            Ok(Some(seams))
+        })
+    }
+
     pub(super) fn connected(&self)->bool{self.remaining==1}
 }

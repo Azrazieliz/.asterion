@@ -1045,6 +1045,11 @@ mod tests{
 
     #[test]
     fn complementary_open_originals_can_close_one_outward_measured_component_without_caps(){
+        check_complementary_closed_originals(true);
+        check_complementary_closed_originals(false);
+    }
+
+    fn check_complementary_closed_originals(shared_face:bool){
         let a=verified_patch(0.,2,"fit-a",'a',false);
         let z=verified_patch(0.,2,"fit-z",'b',false);
         let source=|mut row:Value,faces:Vec<[usize;3]>,offset:usize|{
@@ -1056,13 +1061,16 @@ mod tests{
             row
         };
         let primary=json!([source(a,vec![[0,2,1],[0,1,3]],10)]);
+        let mut upper=vec![[1,2,3],[2,0,3]];
+        if shared_face{upper.insert(0,[0,2,1]);}
         let alternate=[json!({"sourceFitPair":"fit-z","sourceFitBareSha256":"b".repeat(64),
-            "patches":[source(z,vec![[0,2,1],[1,2,3],[2,0,3]],20)]})];
+            "patches":[source(z,upper,20)]})];
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<29);
         let support=select_supplement(&primary,&alternate,64,256,0.001,None,true,0,0.,&mut b,&c).unwrap();
         let evidence=&support["partialExactSupportMerges"][0]["evidence"];
         assert_eq!(evidence["geometry"]["closed"],true);
-        assert_eq!(evidence["exactSharedOrientedFaces"],1);
+        assert_eq!(evidence["exactSharedOrientedFaces"],if shared_face{1}else{0});
+        assert_eq!(evidence["exactJoinedBoundaryEdges"],if shared_face{0}else{4});
         assert_eq!(evidence["boundaryEdges"],0);
         let observed=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
             "alternateFitCharts":alternate,"multiViewSupplement":support});
@@ -1078,6 +1086,11 @@ mod tests{
         assert_eq!(native["sourceAuthority"]["reopenedMeasuredClosure"]["totalGenus"],0);
         assert_eq!(native["sourceAuthority"]["reopenedMeasuredClosure"]["syntheticCaps"],false);
         assert_eq!(result["wholeBodyCoverageCertified"],false);
+        if !shared_face{
+            let mut falsified=observed.clone();
+            falsified["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["exactJoinedBoundaryEdges"]=json!(3);
+            assert!(compose(&falsified,&mut b).unwrap_err().to_string().contains("reopened original face catalog"));
+        }
         let mut tampered=observed;
         tampered["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["inventedFaces"]=json!(1);
         assert!(compose(&tampered,&mut b).is_err());

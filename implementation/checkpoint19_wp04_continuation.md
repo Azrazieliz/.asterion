@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 03:57 UTC)
+## Current source continuation (2026-12-09 06:24 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the following source additions: `444eb239c38ba2404f2b643a9180eaa5c93f6086`.
+checkpoint before the latest exact-boundary addition: `eceecd717c89e6297867b1515d8a20357788d54e`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5104,3 +5104,20 @@ journal recovery. Future source fixtures check the drag-free
 analytical integral, shallow and finite drag, changed dynamics, exact
 staged/direct continuation, and rejection of nonlinear force on this
 profile. Non-affine and reciprocal fluid/solid coupling stay open.
+
+Restored the original-face validation in the exact-rational body
+consumer: the misplaced rational check had displaced the actual
+triangle read and used identifiers outside their scope. The consumer
+now checks exact rational identity within the original-face branch.
+The exact-seam fixture initializer and original archive locator were
+also brought back in line with the current source model.
+
+Independently held-out, registered bare-body charts can now join at
+exact paired edges even when they share no identical face. The graph
+links only reversed oriented edges belonging to distinct complete
+originals; it neither moves vertices nor invents faces. The body
+consumer rebuilds the exact seam count and verifies the reopened
+manifold and surface intersections. Authored future tetrahedral
+fixtures cover partial charts with and without a shared face,
+independent closed-shell proof and a forged seam count. This does
+not infer missing topology or authorize gaps or near edges.

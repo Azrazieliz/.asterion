@@ -179,6 +179,15 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     let mut complete_partitions=BTreeMap::<(usize,usize),Vec<[Point;3]>>::new();
     let mut rational_partitions=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();
     let mut links=ChartLinks::new(stages.len(),b,c)?;
+    let verify_seams=evidence.get("exactJoinedBoundaryEdges").map(count).transpose()?.unwrap_or(0);
+    let mut seam_faces=Vec::new();let mut seam_sources=Vec::new();
+    if verify_seams>0{
+        if !evidence["commonRefinement"].is_null()||!evidence["reciprocalPartialMatch"].is_null(){
+            return Err("E_BINDING: exact independent original seam cannot substitute projected or near-rebound geometry".into());
+        }
+        let storage=u64::try_from(triangles.len())?.checked_mul(112).ok_or("E_LIMIT: reopened cross-original seam incidence")?;
+        b.reserve(storage)?;seam_faces.try_reserve_exact(triangles.len())?;seam_sources.try_reserve_exact(triangles.len())?;
+    }
     let reciprocal=&evidence["reciprocalPartialMatch"];
     let mut observed_near=BTreeMap::new();
     let mut admitted=0.;
@@ -390,6 +399,12 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
         }
         let first=*sides.iter().next().ok_or("E_BINDING: actual original chart incidence is nonempty")?;
         for &side in &sides{if side!=first{links.link(first,side,b,c)?;}}
+        if verify_seams>0{
+            let row=merged.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: reopened literal seam triangle")?;
+            seam_faces.push([count(&row[0])?,count(&row[1])?,count(&row[2])?]);
+            b.reserve(u64::try_from(sides.len())?.checked_mul(16).ok_or("E_LIMIT: reopened original seam owners")?)?;
+            seam_sources.push(sides.into_iter().collect::<Vec<_>>());
+        }
         let mut bytes=128u64;
         for row in refs{
             bytes=bytes.checked_add(crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?)
@@ -428,6 +443,24 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     if !observed_near.is_empty()||!changed_faces.is_empty()||used_moves.len()!=seam_moves.len()||
         used_moves.iter().any(|key|!alternate_changed.contains(key))||alternate_retained.iter().any(|key|alternate_changed.contains(key)){
         return Err("E_BINDING: reciprocal partial joining changed an exact extension seam or dropped a near witness".into());
+    }
+    if verify_seams>0{
+        let observed=links.link_exact_boundaries(&seam_faces,&seam_sources,b,c)?;
+        if observed!=Some(verify_seams){
+            return Err("E_BINDING: retained exact seam count does not match the reopened original face catalog".into());
+        }
+        let vertices=mesh["vertices"].as_array().ok_or("E_BINDING: actual reopened seam coordinates")?;
+        b.reserve(u64::try_from(vertices.len())?.checked_mul(24).ok_or("E_LIMIT: independently reopened seam coordinates")?)?;
+        let points=vertices.iter().map(tuple::<3>).collect::<Result<Vec<_>>>()?;
+        let boundary=verify_attachment_topology(&seam_faces,&points,b,c)?
+            .ok_or("E_EVIDENCE: reopened measured seam is not an oriented manifold")?;
+        if boundary.len()!=count(&evidence["boundaryEdges"])?{
+            return Err("E_BINDING: independently reopened measured seam boundary changed".into());
+        }
+        let tree=Bvh::build(seam_faces.len(),8,|i|Ok(seam_faces[i].map(|v|points[v])),b,c)?;
+        if !tree.surface_intersections(&seam_faces,pair_limit,1,b,c)?.1.is_empty(){
+            return Err("E_EVIDENCE: independently reopened exact seam intersects itself".into());
+        }
     }
     if seen.len()!=total||!links.connected(){
         return Err("E_BINDING: joined chart lost original faces or lacks a connected independent overlap proof".into());
