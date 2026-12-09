@@ -352,7 +352,7 @@ fn draw_mesh(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4]
     let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["orbit"]=json!(true);
     ui.interaction(f,r,q,Some(("image","Interactive native mesh")))
 }
-fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)->Result<f32>{
+fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,paired_asset:Option<&str>)->Result<f32>{
     let mut y=r[1];let value=body(&card["palette"]);let swatches=value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array());
     if let Some(swatches)=swatches{let width=(r[2]/swatches.len().clamp(1,8) as f32).min(160.);let mut x=r[0];
         let mut registered=std::collections::BTreeMap::<&str,&str>::new();
@@ -385,7 +385,10 @@ fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)-
             let title=label(swatch);ui.text(f,x,y+34.,12.,title,MUTED,width-8.,Face::Sans)?;
             let observed_feature=swatch["id"].as_str().and_then(|id|registered.get(id).copied());
             if let Some(feature)=swatch["feature"].as_str().or_else(||swatch["target"].as_str()).or(observed_feature){
-                let mut q=select_action(snapshot,card["id"].as_str().ok_or("E_TYPE: card identity")?);q["feature"]=json!(feature);
+                let id=paired_asset.or_else(||card["id"].as_str()).ok_or("E_TYPE: card identity")?;
+                let mut q=select_action(snapshot,id);q["feature"]=json!(feature);q["pane"]=json!("representation");
+                // A related swatch selects the same feature in both genuine
+                // representations. Keep the paired card open during review.
                 ui.interaction(f,[x,y,width-8.,40.],q,Some(("button",title)))?;
             }x+=width;
         }y+=45.;
@@ -489,13 +492,14 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     if medium=="independent-asset"{
         let gap=16.;let half=(r[2]-gap)*0.5;
         draw_image(s,snapshot,&card["illustration"],f,[r[0],r[1],half,r[3]-84.],expanded,grant,held,c)?;
-        palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-76.,half,76.],&ui)?;
+        palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-76.,half,76.],&ui,
+            card["id"].as_str())?;
         return draw_mesh(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c);
     }
     if is_image(snapshot,card){
         let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}else{84.};
         draw_image(s,snapshot,card,f,[r[0],r[1],r[2],(r[3]-palette_height).max(1.)],expanded,grant,held,c)?;
-        if palette_height>0.{palette(snapshot,card,f,[r[0],r[1]+r[3]-palette_height+8.,r[2],palette_height-8.],&ui)?;}
+        if palette_height>0.{palette(snapshot,card,f,[r[0],r[1]+r[3]-palette_height+8.,r[2],palette_height-8.],&ui,None)?;}
         return Ok(());
     }
     if music::available(v){return music::draw(s,snapshot,card,f,r,grant,held,c);}
