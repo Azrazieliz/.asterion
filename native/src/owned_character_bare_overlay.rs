@@ -1,15 +1,16 @@
 //! Exact common refinement of two independently measured planar charts.
 //! A split adds only incidence on existing original material triangles;
 //! it may not invent unobserved geometry or round a crossing off its plane.
-use super::{exact_point,shell,ExactPatch,MetricPosition};
 use crate::{native_geometry::{exact_planar_partition,Bvh,RationalPlane,RationalVertex},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
-const MAX_SOURCE_FACES:usize=64;
-const MAX_LINES:usize=128;
-const MAX_POLYGONS:usize=4096;
-const MAX_VERTICES:usize=8192;
+const MAX_SOURCE_FACES:usize=4096;
+const MAX_LINES:usize=512;
+const MAX_POLYGONS:usize=16_384;
+const MAX_VERTICES:usize=32_768;
+pub(crate) type MetricPosition=[u64;3];
+fn exact_point(point:MetricPosition)->[f64;3]{point.map(f64::from_bits)}
 #[derive(Clone,Copy)]struct Witness{side:usize,face:usize}
 struct Grant{initial:usize,remaining:usize}
 impl Grant{
@@ -25,7 +26,7 @@ fn intern(v:RationalVertex,vertices:&mut Vec<RationalVertex>,known:&mut BTreeMap
     let at=vertices.len();vertices.push(v.clone());known.insert(v,at);Ok(Some(at))
 }
 struct PlaneBank{
-    axis:usize,orientation:Ordering,side_mask:u8,source:Vec<([usize;3],Witness)>,
+    axis:usize,orientation:Ordering,side_mask:u16,source:Vec<([usize;3],Witness)>,
 }
 struct Region{axis:usize,orientation:Ordering,corners:Vec<usize>,witness:Witness}
 fn canonical(triangle:[usize;3])->[usize;3]{
@@ -148,18 +149,23 @@ fn conform(polygon:&[usize],points:&[[f64;3]],bounds:&[[Range;3]],vertices:&[Rat
     Ok(Some(output))
 }
 
-pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
-    maximum:usize,projection_tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if first.root==second.root||first.media==second.media||first.frame!=second.frame||(first.region!=second.region||first.region_seed!=second.region_seed)
-        ||first.oriented.is_empty()||second.oriented.is_empty()
-        ||first.oriented.len().saturating_add(second.oriented.len())>MAX_SOURCE_FACES||maximum==0{return Ok(None);}
-    let result=b.with_live_scope(|b|->Result<Option<Value>>{
+pub(crate) struct Refined{
+    pub points:Vec<[f64;3]>,pub faces:Vec<[usize;3]>,pub provenance:Vec<Vec<(usize,usize,bool)>>,
+    pub rational:Value,pub shared:usize,pub extension:usize,pub planes:usize,pub common_planes:usize,
+    pub pairs:usize,pub work:usize,
+}
+
+pub(crate) fn refine(inputs:&[&[[MetricPosition;3]]],maximum:usize,projection_tolerance:f64,
+    require_unique_extension:bool,source_face_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Refined>>{
+    if !(2..=8).contains(&inputs.len())||inputs.iter().any(|v|v.is_empty())||
+        inputs.iter().map(|v|v.len()).sum::<usize>()>source_face_limit.min(MAX_SOURCE_FACES)||maximum==0{return Ok(None);}
+    let result=b.with_live_scope(|b|->Result<Option<Refined>>{
         let mut grant=Grant{initial:maximum,remaining:maximum};
         let mut groups=BTreeMap::<RationalPlane,PlaneBank>::new();
         let mut vertices=Vec::new();let mut known=BTreeMap::new();
         let mut input=BTreeMap::<MetricPosition,usize>::new();
-        for (side,chart) in [first,second].into_iter().enumerate(){
-            for (face,&tri) in chart.oriented.iter().enumerate(){
+        for (side,chart) in inputs.iter().enumerate(){
+            for (face,&tri) in chart.iter().enumerate(){
                 if !grant.take(4,b,c)?{return Ok(None);}
                 let actual=tri.map(exact_point);
                 let plane=RationalPlane::from_triangle(actual,b,c)?;
@@ -181,18 +187,18 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
                 }
                 let group=groups.entry(plane).or_insert_with(||PlaneBank{axis,orientation,side_mask:0,source:Vec::new()});
                 if group.orientation!=orientation{return Ok(None);}
-                group.side_mask|=1<<side;
+                group.side_mask|=1u16<<side;
                 b.reserve(128)?;group.source.push((ids,Witness{side,face}));
             }
         }
-        let shared_planes=groups.values().filter(|group|group.side_mask==0b11).count();
+        let shared_planes=groups.values().filter(|group|group.side_mask.count_ones()>1).count();
         if shared_planes==0{return Ok(None);}
         let mut regions=Vec::new();
         for (plane,bank) in &groups{
             let mut lines=BTreeSet::new();
-            if bank.side_mask==0b11{
+            if bank.side_mask.count_ones()>1{
                 for &(_,witness) in &bank.source{
-                    let tri=[first,second][witness.side].oriented[witness.face].map(exact_point);
+                    let tri=inputs[witness.side][witness.face].map(exact_point);
                     for k in 0..3{
                         if !grant.take(1,b,c)?{return Ok(None);}
                         let partition=plane.edge_partition([tri[k],tri[(k+1)%3]],b,c)?;
@@ -248,12 +254,22 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
                 assignments.entry((region.witness.side,region.witness.face)).or_default().push(child);
             }
         }
-        let shared=output.values().filter(|r|r.len()==2).count();
+        let mut joins=[0u16;8];let mut shared=0;
+        for entries in output.values(){
+            if !grant.take(entries.len(),b,c)?{return Ok(None);}
+            let mask=entries.iter().fold(0u16,|mask,entry|mask|(1u16<<entry.side));
+            if entries.len()>1{shared+=1;for entry in entries{joins[entry.side]|=mask;}}
+        }
         let extension=output.len()-shared;
-        if shared==0||extension==0{return Ok(None);}
+        if shared==0||require_unique_extension&&extension==0{return Ok(None);}
+        let mut reached=1u16;
+        for _ in inputs{
+            reached=joins.iter().enumerate().fold(reached,|out,(i,join)|if out&(1u16<<i)!=0{out|*join}else{out});
+        }
+        if reached!=(1u16<<inputs.len())-1{return Ok(None);}
         for ((side,face),children) in &assignments{
             if !grant.take(children.len().saturating_add(1),b,c)?{return Ok(None);}
-            let original=[first,second][*side].oriented[*face];
+            let original=inputs[*side][*face];
             let source=original.map(exact_point);
             b.reserve(u64::try_from(children.len())?.checked_mul(96).ok_or("E_LIMIT: measured planar source partition proof")?)?;
             if rounded{
@@ -271,7 +287,6 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             if !grant.take(1,b,c)?{return Ok(None);}
             faces.push(tri.map(|at|*retained.entry(at).or_insert_with(||{let i=geometry.len();geometry.push(positions[at]);i})));
         }
-        let Some(boundary)=shell(&faces,geometry.len(),b,c)?else{return Ok(None);};
         let mut rational=Value::Null;
         if rounded{
             let mut bounds=vec![[Range::exact(0.);3];geometry.len()];
@@ -299,27 +314,24 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
         for (tri,sources) in output{
             let mut actual=Vec::new();
             for source in sources{
-                let chart=[p,q][source.side];
-                let proof=&chart["actualFaceEvidence"][source.face];
-                let measured=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-                b.reserve(measured.checked_add(768).ok_or("E_LIMIT: original measured overlay facet provenance")?)?;
-                let from=[first,second][source.side].oriented[source.face].map(exact_point);
+                b.charge(96,c)?;b.reserve(96)?;
+                let from=inputs[source.side][source.face].map(exact_point);
                 let actual_points=tri.map(|id|positions[id]);
                 let direct=(0..3).any(|k|actual_points==[from[k],from[(k+1)%3],from[(k+2)%3]]);
-                actual.push(json!({"inputChart":source.side,"actualPatchFace":source.face,"sourceFitPair":chart["sourceFitPair"],
-                    "sourceFitBareSha256":chart["sourceFitBareSha256"],"actualFaceEvidence":proof,
-                    "relation":if direct{"exact-original-triangle"}else{"exact-oriented-partition-of-original"}}));
+                actual.push((source.side,source.face,direct));
             }
-            provenance.push(Value::Array(actual));
+            provenance.push(actual);
         }
-        Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","commonRefinement":if rounded{"exact-rational-planar-common-refinement"}else{"exact-dyadic-planar-common-refinement"},
-            "rationalRefinement":rational,"geometry":{"vertices":geometry,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
-            "originalRegionSeed":first.region_seed,"originalRegionKey":first.region,"actualIndependentFaceSources":provenance,"exactSharedOrientedFaces":shared,
-            "actualUniqueExtensionFaces":extension,"actualSupportingPlanes":groups.len(),"actualCommonSupportingPlanes":shared_planes,
-            "actualSurfacePairsInspected":pairs,"boundaryEdges":boundary,
-            "actualCombinedProofPairWork":grant.initial-grant.remaining,"averagedCount":0,"inventedFaces":0,
-            "addsExactlySupportedPlanarIncidence":true,"retainsBothOriginalCharts":true})))
+        Ok(Some(Refined{points:geometry,faces,provenance,rational,shared,extension,planes:groups.len(),
+            common_planes:shared_planes,pairs,work:grant.initial-grant.remaining}))
     })?;
-    if let Some(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    if let Some(value)=&result{
+        let proof=crate::native_program::value_bytes(&value.rational,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let references=value.provenance.iter().try_fold(0usize,|sum,row|sum.checked_add(row.len()).ok_or("E_LIMIT: exact original fold references"))?;
+        let geometry=value.points.len().checked_add(value.faces.len()).and_then(|n|n.checked_add(references))
+            .ok_or("E_LIMIT: emitted exact folded proof")?;
+        b.reserve(proof.checked_add(u64::try_from(geometry)?.checked_mul(96).ok_or("E_LIMIT: exact retained fold geometry")?)
+            .ok_or("E_LIMIT: exact folded proof and live provenance")?)?;
+    }
     Ok(result)
 }

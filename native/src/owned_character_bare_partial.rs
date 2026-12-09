@@ -7,11 +7,40 @@ use crate::{native_geometry::Bvh,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
-#[path="owned_character_bare_overlay.rs"]mod overlay;
+use crate::owned_poisson::registered_overlay as overlay;
 
 pub(super) fn stitch_overlay(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
     maximum:usize,projection_tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    overlay::stitch(first,second,p,q,maximum,projection_tolerance,b,c)
+    if first.root==second.root||first.media==second.media||first.frame!=second.frame||
+        first.region!=second.region||first.region_seed!=second.region_seed{return Ok(None);}
+    let result=b.with_live_scope(|b|{
+        let Some(mesh)=overlay::refine(&[&first.oriented,&second.oriented],maximum,projection_tolerance,true,64,b,c)?
+            else{return Ok(None);};
+        let Some(boundary)=shell(&mesh.faces,mesh.points.len(),b,c)?else{return Ok(None);};
+        let mut provenance=Vec::new();
+        for entries in mesh.provenance{
+            let mut independent=Vec::new();
+            for (side,face,direct) in entries{
+                let chart=[p,q][side];let proof=&chart["actualFaceEvidence"][face];
+                let measured=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(measured.checked_add(768).ok_or("E_LIMIT: original measured overlay facet provenance")?)?;
+                independent.push(json!({"inputChart":side,"actualPatchFace":face,"sourceFitPair":chart["sourceFitPair"],
+                    "sourceFitBareSha256":chart["sourceFitBareSha256"],"actualFaceEvidence":proof,
+                    "relation":if direct{"exact-original-triangle"}else{"exact-oriented-partition-of-original"}}));
+            }
+            provenance.push(independent);
+        }
+        let state=if mesh.rational.is_null(){"exact-dyadic-planar-common-refinement"}else{"exact-rational-planar-common-refinement"};
+        Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","commonRefinement":state,
+            "rationalRefinement":mesh.rational,"geometry":{"vertices":mesh.points,"triangles":mesh.faces,"frame":first.frame,"units":"m","closed":false},
+            "originalRegionSeed":first.region_seed,"originalRegionKey":first.region,"actualIndependentFaceSources":provenance,"exactSharedOrientedFaces":mesh.shared,
+            "actualUniqueExtensionFaces":mesh.extension,"actualSupportingPlanes":mesh.planes,"actualCommonSupportingPlanes":mesh.common_planes,
+            "actualSurfacePairsInspected":mesh.pairs,"boundaryEdges":boundary,
+            "actualCombinedProofPairWork":mesh.work,"averagedCount":0,"inventedFaces":0,
+            "addsExactlySupportedPlanarIncidence":true,"retainsBothOriginalCharts":true})))
+    })?;
+    if let Some(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    Ok(result)
 }
 
 fn exact_point(point:MetricPosition)->[f64;3]{point.map(f64::from_bits)}

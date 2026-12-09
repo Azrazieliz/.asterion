@@ -562,7 +562,8 @@ def prepare_metric_surface(source, identity, form, authorized):
                 request["hiddenCompletions"]=completion
         else:
             fields={"schema","fittingOriginalRoot","maximumPatchEdgeMetres","maximumHeldoutRayErrorSigma"}
-            options={"boundaryLoops","minimumOneSidedTangentSignalSigma","fittingViewFusion","complementaryFittingOriginalRoots","registeredOverlapRefinement"}
+            options={"boundaryLoops","minimumOneSidedTangentSignalSigma","fittingViewFusion","complementaryFittingOriginalRoots","registeredOverlapRefinement",
+                "registeredFoldedRefinement"}
             if (not isinstance(patch,dict) or not fields<=set(patch) or set(patch)-fields-options
                     or patch["schema"]!="asterion.character-observed-original-metric-patch/1"
                     or not isinstance(patch["fittingOriginalRoot"],str)
@@ -601,6 +602,18 @@ def prepare_metric_surface(source, identity, form, authorized):
                         or not 0<finite(overlap["maximumOverlapThicknessMetres"])<=.05):
                     fail(fault,"Require a distinct measured Character chart bank, independent replay and bounded registered overlap")
                 request["registeredCharacterOverlap"]=deepcopy(overlap)
+            if "registeredFoldedRefinement" in patch:
+                fold=patch["registeredFoldedRefinement"]
+                fields={"schema","maximumProofSteps","maximumSourceFaces","maximumCoordinatePresentationErrorMetres"}
+                if (not isinstance(fold,dict) or set(fold)!=fields
+                        or fold["schema"]!="asterion.character-registered-folded-overlap/1"
+                        or not 2<=len(request.get("characterObservedChartSources",[]))<=8
+                        or "registeredOverlapRefinement" in patch or "fittingViewFusion" in patch
+                        or type(fold["maximumProofSteps"]) is not int or not 1<=fold["maximumProofSteps"]<=16_777_216
+                        or type(fold["maximumSourceFaces"]) is not int or not 2<=fold["maximumSourceFaces"]<=4096
+                        or not 0<finite(fold["maximumCoordinatePresentationErrorMetres"])<=.001):
+                    fail(fault,"Require separate folded originals, a single exact refinement policy and bounded geometric proof work")
+                request["registeredCharacterFold"]=deepcopy(fold)
             if "minimumOneSidedTangentSignalSigma" in patch:
                 tangent=finite(patch["minimumOneSidedTangentSignalSigma"])
                 if tangent<=0:

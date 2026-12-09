@@ -113,6 +113,12 @@ pub(crate) fn character_surface_bank(evidence:&Evidence,sources:&Value,domain:Do
         }
         order.push(id);
     }
+    if request.get("registeredCharacterFold").is_some(){
+        if request.get("registeredCharacterOverlap").is_some(){
+            return Err("E_SCOPE: distinguish exact folded reconstruction from one-axis metric refinement".into());
+        }
+        return overlap::folded(evidence,sources,domain,original,request,role,p,&order,b,c);
+    }
     if request.get("registeredCharacterOverlap").is_some(){
         return overlap::surface(evidence,sources,domain,original,request,role,p,&order,b,c);
     }
@@ -305,6 +311,70 @@ mod future_fixtures{
         for role in [1,2,3]{assert!(masks.iter().any(|row|*row==role));}
         let mut b=Budget::new(1<<28,1<<29);
         assert!(run(0.02,&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn separately_registered_folded_rasters_keep_two_surface_planes_and_original_rays()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let sample=|point,normal,pixel,source,heldout|Sample{point,depth_camera:None,pixel,source,heldout,
+            normal,area:0.01,sigma:0.002,weight:1.};
+        let run=|negative:bool,b:&mut Budget|->Result<Value>{
+            let left_normal=[0.,0.,-1.];
+            let fold_normal=[1.,0.,0.];
+            let seam=[std::f64::consts::FRAC_1_SQRT_2,0.,-std::f64::consts::FRAC_1_SQRT_2];
+            let mut rows=Vec::new();
+            for (source,(left,tip,ys)) in [(0.125,0.75,[0.125,0.25,0.375]),(0.0625,0.8125,[0.0625,0.25,0.4375])]
+                .into_iter().enumerate(){
+                for (y,wy) in ys.into_iter().enumerate(){
+                    for (x,(wx,z,n)) in [(left,0.5,left_normal),(0.25,0.5,seam),(0.25,tip,fold_normal)].into_iter().enumerate(){
+                        rows.push(sample([wx,wy,z],n,y*3+x,source,false));
+                    }
+                }
+            }
+            // Third original observes both analytic material planes from
+            // an independent camera. Neither ray placement nor reference
+            // depths come from the emitted triangles or their incidence.
+            for j in 0..127{for k in 0..127{
+                let u=(j as f64+0.37)/127.;let v=(k as f64+0.53)/127.;let px=j*127+k;
+                let y=0.0625+0.375*v;
+                rows.push(sample([0.0625+0.1875*u,y,0.5],left_normal,2*px,2,true));
+                rows.push(sample([0.25,y,0.5+0.3125*u],fold_normal,2*px+1,2,true));
+            }}
+            let captures=(0..3).map(|i|{
+                let group=format!("independent-fold-{i}");let sha=["a","b","c"][i].repeat(64);
+                let projection=json!([[1.,0.,0.,[-1.,-0.8,-1.2][i]],[0.,1.,0.,[0.01,-0.01,-0.02][i]],[0.,0.,1.,0.]]);
+                let pin=json!({"namespace":"original","object":format!("original:{group}"),"revision":"fixed","sha256":sha});
+                (json!({"source":i,"partition":if i==2{"heldout"}else{"fit"},"width":3,"height":3,
+                    "state":"source-asserted-measured","frame":"world","sourceGroup":group,"resourcePin":pin,"sha256":sha,"camera":projection}),
+                 json!({"value":{"projection":projection},"sha256":sha,"resourcePin":pin}))
+            }).collect::<Vec<_>>();
+            let ray=Ray{origin:[1.2,0.02,0.],end:[0.18,0.27,0.51],source:2,pixel:32516,heldout:true};
+            let evidence=Evidence{samples:rows,rays:if negative{vec![ray]}else{vec![]},
+                reports:captures.iter().map(|(r,_)|r.clone()).collect()};
+            let sources=Value::Array(captures.into_iter().map(|(_,v)|v).collect());
+            let mut p=Policy::read(&super::super::super::tests::policy())?;
+            p.vertices=512;p.faces=512;p.pairs=16384;p.min_area=1e-10;p.min_normal=0.4;
+            let owner=json!({"id":"body","material":null});
+            let scope=json!({"retainObservedCharacterPatch":true,"keepIndependentlyObservedSubset":true,
+                "topologySource":0,"characterObservedChartSources":[0,1],"allowTriangularObservedCells":true,
+                "connectedComponents":1,"maximumPatchEdgeMetres":0.41,"maximumHeldoutRayErrorSigma":2.0,
+                "registeredCharacterFold":{"schema":"asterion.character-registered-folded-overlap/1",
+                    "maximumProofSteps":250000,"maximumSourceFaces":32,"maximumCoordinatePresentationErrorMetres":1e-10}});
+            character_surface_bank(&evidence,&sources,Domain{origin:[0.;3],size:1.},&owner,&scope,"observed-body",&p,b,&cancel)
+        };
+        let mut budget=Budget::new(1<<32,1<<31);
+        let actual=run(false,&mut budget)?;
+        assert_eq!(actual["report"]["verifiedObservedCharacterTopology"]["connectedComponents"],1);
+        assert_eq!(actual["report"]["heldoutReopenedAgainstCompleteNativeUnion"]["state"],"verified-reopened-open-depth-surface");
+        let proof=&actual["component"]["reconstructionEvidence"]["registeredOriginalFoldProof"];
+        assert_eq!(proof["actualSupportingPlanes"],2);
+        assert_eq!(proof["actualCommonSupportingPlanes"],2);
+        assert_eq!(proof["oneGlobalChartAxisRequired"],false);
+        assert!(proof["exactSharedOrientedFaces"].as_u64().unwrap_or(0)>0);
+        assert!(proof["actualUniqueExtensionFaces"].as_u64().unwrap_or(0)>0);
+        let mut budget=Budget::new(1<<32,1<<31);
+        assert!(run(true,&mut budget).unwrap_err().to_string().contains("free space"));
         Ok(())
     }
 

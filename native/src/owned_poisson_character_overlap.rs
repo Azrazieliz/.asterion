@@ -173,26 +173,33 @@ fn fit(inputs:Vec<Input>,grant:&Grant,edge_limit:f64,min_area:f64,p:&Policy,b:&m
     Ok(out)
 }
 
-pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
-    role:&str,p:&Policy,selected:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let grant=Grant::read(&request["registeredCharacterOverlap"])?;
+fn fitting_inputs(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
+    role:&str,p:&Policy,selected:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Vec<Input>>{
     if request.get("fitViewFusion").is_some()||selected.len()>MAX_VIEWS{
         return Err("E_SCOPE: registered nonmatching original Character fusion must not start from pre-fused camera estimates".into());
     }
+    let mut captured=Vec::new();
+    b.reserve(u64::try_from(selected.len())?.checked_mul(96).ok_or("E_LIMIT: admitted source chart roster")?)?;
+    for &source in selected{
+        b.charge(64,c)?;
+        let proposal=b.with_live_scope(|b|{
+            let size=crate::native_program::value_bytes(request,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(size.checked_add(512).ok_or("E_LIMIT: one open Character fitting chart request")?)?;
+            let mut local=request.clone();local["topologySource"]=json!(source);
+            let chart=fitting_chart(evidence,sources,domain,original,&local,role,p,b,c)?;
+            input(&chart,source,b,c)
+        })?;
+        b.reserve(u64::try_from(proposal.geometry.len())?.checked_mul(240).ok_or("E_LIMIT: combined actual original chart facets")?)?;
+        captured.push(proposal);
+    }
+    Ok(captured)
+}
+
+pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
+    role:&str,p:&Policy,selected:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let grant=Grant::read(&request["registeredCharacterOverlap"])?;
     let result=b.with_live_scope(|b|{
-        let mut captured=Vec::new();
-        for &source in selected{
-            b.charge(64,c)?;
-            let proposal=b.with_live_scope(|b|{
-                let size=crate::native_program::value_bytes(request,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-                b.reserve(size.checked_add(512).ok_or("E_LIMIT: one open Character fitting chart request")?)?;
-                let mut local=request.clone();local["topologySource"]=json!(source);
-                let chart=fitting_chart(evidence,sources,domain,original,&local,role,p,b,c)?;
-                input(&chart,source,b,c)
-            })?;
-            b.reserve(u64::try_from(proposal.geometry.len())?.checked_mul(240).ok_or("E_LIMIT: combined actual original chart facets")?)?;
-            captured.push(proposal);
-        }
+        let captured=fitting_inputs(evidence,sources,domain,original,request,role,p,selected,b,c)?;
         let fitted=fit(captured,&grant,positive(&request["maximumPatchEdgeMetres"])?,p.min_area*domain.size*domain.size,p,b,c)?;
         let topology=crate::owned_surface::inspect_measured_open_topology(&fitted.vertices,&fitted.faces,b,c)?;
         for (i,key) in ["connectedComponents","boundaryLoops","genusSum"].iter().enumerate(){
@@ -242,6 +249,92 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 "verifiedObservedCharacterTopology":{"connectedComponents":topology[0],"boundaryLoops":topology[1],
                     "genusSum":topology[2],"closedVertexLinkTopology":false},
                 "eachTriangleIndependentlyObserved":true,"actualSelfIntersectionPairChecks":pairs,
+                "heldoutReopenedAgainstCompleteNativeUnion":heldout,"unobservedBridgeConstructed":false,"independentAcceptance":"pending"}}))
+    })?;
+    b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    Ok(result)
+}
+
+
+/// A fold can wrap or have mixed directions relative to every single image
+/// axis. Construct a common arrangement separately on each *actual* material
+/// plane, conform shared boundaries in exact arithmetic, then reopen the
+/// complete oriented surface against disjoint original capture rays.
+pub(super) fn folded(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
+    role:&str,p:&Policy,selected:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let grant=&request["registeredCharacterFold"];
+    let maximum=count(&grant["maximumProofSteps"])?;
+    let source_limit=count(&grant["maximumSourceFaces"])?;
+    let coordinate_tolerance=positive(&grant["maximumCoordinatePresentationErrorMetres"])?;
+    if grant["schema"]!="asterion.character-registered-folded-overlap/1"||grant.as_object().map_or(0,|v|v.len())!=4||
+        !(1..=16_777_216).contains(&maximum)||!(2..=4096).contains(&source_limit)||coordinate_tolerance>0.001{
+        return Err("E_SCOPE: bounded independently observed folded Character partition policy".into());
+    }
+    let result=b.with_live_scope(|b|{
+        let captured=fitting_inputs(evidence,sources,domain,original,request,role,p,selected,b,c)?;
+        let count_faces=captured.iter().map(|v|v.geometry.len()).sum::<usize>();
+        if count_faces>source_limit||count_faces>p.faces{
+            return Err("E_LIMIT: actual registered Character folded fitting facets".into());
+        }
+        b.reserve(u64::try_from(count_faces)?.checked_mul(112).ok_or("E_LIMIT: exact enrolled folded chart coordinates")?)?;
+        let bits=captured.iter().map(|input|input.geometry.iter().map(|f|
+            f.map(|p|p.map(|v|if v==0.{0}else{v.to_bits()}))).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let source_bits=bits.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let refined=crate::owned_poisson::registered_overlay::refine(&source_bits,maximum,coordinate_tolerance,false,
+            source_limit,b,c)?.ok_or("E_UNACCEPTED: original folded charts do not prove one complete compatible refinement")?;
+        let v=refined.points.len();let f=refined.faces.len();
+        if v>p.vertices||f>p.faces||refined.pairs>p.pairs||refined.planes<2{
+            return Err("E_UNACCEPTED: actual editable folded Character state exceeds limits or contains no observed fold".into());
+        }
+        let topology=crate::owned_surface::inspect_measured_open_topology(&refined.points,&refined.faces,b,c)?;
+        for (i,key) in ["connectedComponents","boundaryLoops","genusSum"].iter().enumerate(){
+            if !request[*key].is_null()&&count(&request[*key])?!=topology[i]{
+                return Err("E_UNACCEPTED: registered folded Character topology differs from signed enrollment".into());
+            }
+        }
+        let witness=registered_chart_witness(evidence,sources,domain,original,
+            positive(&request["maximumHeldoutRayErrorSigma"])?,p,b,c)?;
+        let heldout=observe_reopened(&witness,&refined.points,&refined.faces,b,c)?;
+        b.reserve(u64::try_from(v)?.checked_mul(512).and_then(|n|n.checked_add(u64::try_from(f).ok()?.checked_mul(384)?))
+            .ok_or("E_LIMIT: retained editable registered folded Character geometry")?)?;
+        let mut normals=vec![[0.;3];v];let mut lineage=Vec::new();
+        for (row,references) in refined.faces.iter().zip(refined.provenance){
+            b.charge(48,c)?;
+            let [a,z,u]=row.map(|i|refined.points[i]);let area=cross(sub(z,a),sub(u,a));
+            for &i in row{normals[i]=add(normals[i],area);}
+            let mut originals=Vec::new();
+            for (cap,face,direct) in references{
+                let source=captured[cap].source;
+                b.charge(48,c)?;b.reserve(768)?;
+                originals.push(json!({"fittingSource":source,"sourceTriangle":face,
+                    "originalOrderedVertexPixels":captured[cap].pixels[face],
+                    "relation":if direct{"exact-original-triangle"}else{"exact-oriented-partition-of-original"}}));
+            }
+            lineage.push(originals);
+        }
+        for normal in &mut normals{
+            b.charge(16,c)?;
+            let l=finite(norm(*normal))?;
+            if l==0.{return Err("E_UNACCEPTED: unable to resolve the actual folded Character normal".into());}
+            *normal=scale(*normal,1./l);
+        }
+        let proof=json!({"schema":"asterion.character-registered-folded-original-proof/1","originalFittingSources":selected,
+            "actualSupportingPlanes":refined.planes,"actualCommonSupportingPlanes":refined.common_planes,
+            "exactSharedOrientedFaces":refined.shared,"actualUniqueExtensionFaces":refined.extension,
+            "actualCompletePartitionWork":refined.work,"retainedOriginalFaceSources":lineage,
+            "rationalRefinement":refined.rational,"oneGlobalChartAxisRequired":false,
+            "heldoutUsedForProposals":false,"unobservedBridgeConstructed":false,"wholeCharacterCoverageCertified":false});
+        Ok(json!({"component":{"id":original["id"],"vertices":refined.points,"triangles":refined.faces,"normals":normals,
+            "uv":vec![[0.;2];v],"material":null,"weights":[],"joint_indices":[],"faceLabels":vec![role;f],
+            "reconstructionEvidence":{"schema":"asterion.open-depth-sheet-kept-observations/1","registeredOriginalFoldProof":proof,
+                "heldoutHitsPerFace":heldout["strictInteriorHeldoutHitsPerDecodedFace"],
+                "maximumHeldoutRaySigma":heldout["maximumHeldoutRayErrorSigma"],
+                "canonicalFact":false,"unobservedRegionAuthority":"not constructed by exact folded original refinement"}},
+            "exportEvidence":witness,
+            "report":{"kind":"registered-exact-multiplane-original-character-fold",
+                "verifiedObservedCharacterTopology":{"connectedComponents":topology[0],"boundaryLoops":topology[1],
+                    "genusSum":topology[2],"closedVertexLinkTopology":false},
+                "eachTriangleIndependentlyObserved":true,"actualSelfIntersectionPairChecks":refined.pairs,
                 "heldoutReopenedAgainstCompleteNativeUnion":heldout,"unobservedBridgeConstructed":false,"independentAcceptance":"pending"}}))
     })?;
     b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;

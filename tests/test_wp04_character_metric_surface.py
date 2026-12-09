@@ -1020,6 +1020,17 @@ def test_direct_character_nonmatching_reconstruction_preserves_the_signed_cohort
     wire=choices["body"]["request"]["components"][0]
     assert wire["registeredCharacterOverlap"]==overlap
     assert {choices["body"]["originals"][n]["evidenceRoot"] for n in wire["characterObservedChartSources"]}=={"fit-root","fit-other"}
+    folded={"schema":"asterion.character-registered-folded-overlap/1","maximumProofSteps":128,
+        "maximumSourceFaces":64,"maximumCoordinatePresentationErrorMetres":1e-6}
+    patch["registeredFoldedRefinement"]=folded
+    with pytest.raises(OwnedFault,match="single exact refinement policy"):
+        prepare_metric_surface(source,"CH000123","base",roots)
+    del patch["registeredOverlapRefinement"]
+    choices,_,_=prepare_metric_surface(source,"CH000123","base",roots)
+    wire=choices["body"]["request"]["components"][0]
+    assert wire["registeredCharacterFold"]==folded
+    del patch["registeredFoldedRefinement"]
+    patch["registeredOverlapRefinement"]=overlap
     patch["fittingViewFusion"]={"maximumReprojectionPixels":1.,"maximumDisagreementSigma":2.,"minimumAdditionalFittingViews":1}
     with pytest.raises(OwnedFault,match="bounded registered overlap"):
         prepare_metric_surface(source,"CH000123","base",roots)
