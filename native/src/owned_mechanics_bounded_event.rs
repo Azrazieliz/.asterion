@@ -502,25 +502,91 @@ fn certify_cell(cell:&Value,actual:[Range;5],physical_start:Range,acceleration:f
     Ok([position,velocity,accel,start_error.max(end_error)])
 }
 
-pub(in super::super) fn verify_cycle(program:&Value,definition:&Value,initial:&[f64],frame:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn replay_cells(frame:&Value)->Result<&[Value]>{
+    match optional(frame,"segmentFrames"){
+        Some(value)=>value.as_array().filter(|v|!v.is_empty()).map(Vec::as_slice)
+            .ok_or_else(||"E_BINDING: nonempty physical flight partition for each authored window".into()),
+        None=>Ok(std::slice::from_ref(frame)),
+    }
+}
+
+// Discover the one actually executed impact from the retained replay and
+// rebind all windows to a single physical law. A non-impact window is not
+// assumed identical merely because it uses the same dimensional extent.
+fn replay_source<'a>(definitions:&'a[Value],history:&'a[Value],b:&mut Budget,c:&AtomicBool)
+    ->Result<(&'a Value,&'a Value,usize,usize)>{
+    if definitions.is_empty()||definitions.len()!=history.len(){
+        return Err("E_BINDING: one retained physical replay frame for every authored interval".into());
+    }
+    let mut event=None;
+    for (step,frame) in history.iter().enumerate(){
+        let cells=replay_cells(frame)?;
+        let mut pending=None;
+        for (index,cell) in cells.iter().enumerate(){
+            b.charge(96,c)?;
+            let integration=&cell["integration"];
+            let incoming=optional(integration,"initialContactImpact");
+            if optional(integration,"terminalContactImpact").is_some(){
+                return Err("E_SCOPE: no additional terminal physical impact is admitted in propagated replay".into());
+            }
+            if let Some(prior)=pending.take(){
+                let prior:&Value=prior;
+                if incoming!=Some(&prior["representativeImpulse"])||
+                    integration["incomingBoundedInwardEvent"]!=*prior||
+                    integration["sourceClock"]["start"]!=prior["executionClock"]{
+                    return Err("E_BINDING: actual replay does not apply the proved representative impulse at its execution key".into());
+                }
+            }else if incoming.is_some()||optional(integration,"incomingBoundedInwardEvent").is_some(){
+                return Err("E_SCOPE: another unpropagated physical impact is present in the replay".into());
+            }
+            if let Some(receipt)=optional(integration,"boundedInwardEvent"){
+                if event.is_some(){return Err("E_SCOPE: only one bounded physical impact can propagate around this orbit".into());}
+                if receipt["schema"]!="asterion.native-executed-bounded-inward-event/1"||
+                    receipt["incomingContinuousCollisionAndConstraintProof"]!=true||
+                    receipt["executionClockIsPhysicalRoot"]!=false||
+                    integration["sourceClock"]["end"]!=receipt["executionClock"]{
+                    return Err("E_BINDING: retained physical impact does not certify its actual incoming path".into());
+                }
+                event=Some((receipt,step,index));
+                pending=Some(receipt);
+            }
+        }
+        if pending.is_some(){return Err("E_BINDING: bounded impact is missing its same-window outgoing flight".into());}
+    }
+    let (receipt,event_step,event_cell)=event.ok_or("E_BINDING: no executed bounded physical impact to propagate")?;
+    let definition=&definitions[event_step];
+    let law=&definition["discoverContactImpact"];
+    if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||real(&law["restitution"])?!=1.{
+        return Err("E_SCOPE: bounded cyclic physical replay needs one elastic, frictionless impact".into());
+    }
+    for window in definitions{
+        b.charge(128,c)?;
+        if real(&window["damping"])?!=0.||
+            window["clock"]["units"]!="s"||window["trajectory"]["interpolation"]!="cubic-hermite"||
+            window["coordinateUnits"]!=json!(["m"])||window["forceUnits"]!=json!(["N"])||
+            ["forceExpressions","massMatrix","viscousMetric","potentialExpression","initialContactImpact","contactImpactBoundary"]
+                .into_iter().any(|key|optional(window,key).is_some())||
+            optional(window,"discoverContactImpact").is_some_and(|candidate|candidate!=law)||
+            window["controlReceipts"].as_array().is_some_and(|rows|!rows.is_empty()){
+            return Err("E_SCOPE: each physical replay window needs the same stationary constant-force and contact law".into());
+        }
+        for key in ["collisionGeometry","constraints","inverseMass","forces"]{
+            super::super::held(&window[key],b,c)?;
+            if window[key]!=definition[key]{
+                return Err("E_SCOPE: actual finite geometry, force, inertia or constraints changed between replay windows".into());
+            }
+        }
+    }
+    Ok((definition,receipt,event_step,event_cell))
+}
+
+pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial:&[f64],history:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let policy=Policy::read(&program["continuous"])?.ok_or("E_SCOPE: no signed physical replay error budgets")?;
-        if program["shooting"]["allowBoundedInwardEventCycle"]!=true||initial.len()!=2||
-            definition["discoverContactImpact"]["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||
-            real(&definition["discoverContactImpact"]["restitution"])?!=1.||
-            real(&definition["damping"])?!=0.||
-            ["forceExpressions","massMatrix","viscousMetric","potentialExpression"].into_iter().any(|key|optional(definition,key).is_some()){
-            return Err("E_SCOPE: bounded cyclic physical replay needs signed single elastic constant-force scalar authority".into());
+        if program["shooting"]["allowBoundedInwardEventCycle"]!=true||initial.len()!=2{
+            return Err("E_SCOPE: bounded cyclic physical replay needs signed scalar propagation authority".into());
         }
-        let cells=frame["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("E_SCOPE: one bounded physical impact and two retained flight cells")?;
-        let event=&cells[0]["integration"]["boundedInwardEvent"];
-        if event["schema"]!="asterion.native-executed-bounded-inward-event/1"||
-            event["incomingContinuousCollisionAndConstraintProof"]!=true||
-            event["representativeImpulse"]!=cells[1]["integration"]["initialContactImpact"]
-            ||optional(&cells[1]["integration"],"terminalContactImpact").is_some()
-            ||optional(&cells[1]["integration"],"boundedInwardEvent").is_some(){
-            return Err("E_BINDING: exact incidence of the single local event receipt and both actual replay cells".into());
-        }
+        let (definition,event,event_step,event_cell)=replay_source(definitions,history,b,c)?;
         let one=|row:&Value|->Result<f64>{
             let v=row.as_array().filter(|v|v.len()==1).ok_or("E_SCOPE: scalar certified physical replay value")?;
             real(&v[0])
@@ -534,8 +600,8 @@ pub(in super::super) fn verify_cycle(program:&Value,definition:&Value,initial:&[
         if inv<=0.||!accel.is_finite()||accel==0.||&aa*&dyadic!=dyadic_scaled(inv)*dyadic_scaled(forces){
             return Err("E_SCOPE: exact nonzero constant scalar acceleration".into());
         }
-        let start=cycle::rational(&definition["clock"]["start"])?;
-        let end=cycle::rational(&definition["clock"]["end"])?;
+        let start=cycle::rational(&definitions[0]["clock"]["start"])?;
+        let end=cycle::rational(&definitions[definitions.len()-1]["clock"]["end"])?;
         let duration=subtract(&fraction(end),&fraction(start));
         let nominal=cycle::rational(&event["executionClock"])?;
         let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
@@ -577,7 +643,6 @@ pub(in super::super) fn verify_cycle(program:&Value,definition:&Value,initial:&[
         }
         let dt=ratio(&duration)?;
         let t=ratio(&hit)?;
-        let remaining=ratio(&subtract(&duration,&hit))?;
         let exact=Range::exact;
         let incoming=exact(v0).add(exact(accel).mul(t));
         let outgoing=incoming.neg();
@@ -593,20 +658,72 @@ pub(in super::super) fn verify_cycle(program:&Value,definition:&Value,initial:&[
         let clock_error=bound(ratio(&subtract(&hit,&subtract(&fraction(nominal),&origin)))?,
             policy.clock,"continuous event-aligned replay clock")?;
         let source_origin=ratio(&origin)?;
-        let pre=certify_cell(&cells[0],[exact(q0),exact(v0),exact(q_hit),incoming,t],
-            source_origin,accel,&policy,b,c)?;
-        let post=certify_cell(&cells[1],[exact(q_hit),outgoing,exact(q0),exact(v0),remaining],
-            source_origin.add(t),accel,&policy,b,c)?;
+        let endpoint_state=|time:&Fraction,post:bool|->Result<[Range;2]>{
+            if order(time,&hit).is_eq(){return Ok([exact(q_hit),if post{outgoing}else{incoming}]);}
+            if order(time,&zero).is_eq()||order(time,&duration).is_eq(){return Ok([exact(q0),exact(v0)]);}
+            let (q,v,elapsed)=if post{(exact(q_hit),outgoing,ratio(&subtract(time,&hit))?)}
+                else{(exact(q0),exact(v0),ratio(time)?)};
+            Ok([q.add(v.mul(elapsed)).add(exact(0.5).mul(exact(accel)).mul(elapsed.square())),
+                v.add(exact(accel).mul(elapsed))])
+        };
+        let mut latest=start;
+        let mut physical_cursor=zero.clone();
+        let mut maxima=[0f64,0.,0.,clock_error];
+        let mut verified_cells=0usize;
+        for (step,(window,frame)) in definitions.iter().zip(history).enumerate(){
+            let begin=cycle::rational(&window["clock"]["start"])?;
+            let finish=cycle::rational(&window["clock"]["end"])?;
+            if begin!=latest||!begin.compare(&finish)?.is_lt(){
+                return Err("E_BINDING: authored physical replay windows must exactly partition their period".into());
+            }
+            for (index,cell) in replay_cells(frame)?.iter().enumerate(){
+                let source=&cell["integration"]["sourceClock"];
+                let source_start=cycle::rational(&source["start"])?;
+                let source_end=cycle::rational(&source["end"])?;
+                if source["units"]!="s"||source_start!=latest||!source_start.compare(&source_end)?.is_lt()
+                    ||source_end.compare(&finish)?.is_gt(){
+                    return Err("E_BINDING: actual replay cells must exactly partition their authored window".into());
+                }
+                let proof=&cell["continuousVerification"];
+                super::super::held(&proof["geometry"]["geometry"],b,c)?;
+                if proof["geometry"]["geometry"]!=window["collisionGeometry"]||proof["path"]["sourceClock"]!=*source
+                    ||cell["forceVerification"]["state"]!="converged"{
+                    return Err("E_BINDING: a retained flight loses its actual signed clock, finite surface geometry or force proof".into());
+                }
+                let boundary=(step,index)==(event_step,event_cell);
+                let post=(step,index)>(event_step,event_cell);
+                let physical_end=if boundary{hit.clone()}else{subtract(&fraction(source_end),&origin)};
+                if !order(&physical_cursor,&physical_end).is_lt()
+                    || (!post&&order(&physical_end,&hit).is_gt())
+                    || (post&&order(&physical_cursor,&hit).is_lt()){
+                    return Err("E_EVIDENCE: exact physical contact cannot be aligned to the corresponding closed replay window".into());
+                }
+                let [left,left_velocity]=endpoint_state(&physical_cursor,post)?;
+                let [right,right_velocity]=endpoint_state(&physical_end,post)?;
+                let numerical=certify_cell(cell,[left,left_velocity,right,right_velocity,
+                    ratio(&subtract(&physical_end,&physical_cursor))?],source_origin.add(ratio(&physical_cursor)?),
+                    accel,&policy,b,c)?;
+                for i in 0..4{maxima[i]=maxima[i].max(numerical[i]);}
+                latest=source_end;
+                physical_cursor=physical_end;
+                verified_cells=verified_cells.checked_add(1).ok_or("E_LIMIT: actual verified physical flight cells")?;
+            }
+            if latest!=finish{return Err("E_BINDING: an actual retained replay window is missing its final phase".into());}
+        }
+        if latest!=end||!order(&physical_cursor,&duration).is_eq(){
+            return Err("E_BINDING: physical replay is missing its exact period end".into());
+        }
         Ok(json!({"schema":"asterion.native-physical-hybrid-replay-proof/1","state":"proved",
             "physicalPhaseReturnsExactly":true,"physicalAdditionalContactExcluded":true,
-            "nonAccumulatingPhysicalSeam":true,"verifiedCells":2,"exactEventTimeAfterOrigin":wire(&hit),
-            "maximumEventAlignedClockErrorSeconds":clock_error.max(pre[3]).max(post[3]),
-            "maximumWholeReplayPositionErrorMetres":pre[0].max(post[0]),
-            "maximumWholeReplayVelocityErrorMetresPerSecond":pre[1].max(post[1]),
-            "maximumWholeReplayAccelerationErrorMetresPerSecondSquared":pre[2].max(post[2]),
+            "nonAccumulatingPhysicalSeam":true,"verifiedCells":verified_cells,"verifiedAuthoredWindows":definitions.len(),
+            "boundedEventWindow":event_step,"boundedEventCell":event_cell,"exactEventTimeAfterOrigin":wire(&hit),
+            "maximumEventAlignedClockErrorSeconds":maxima[3],
+            "maximumWholeReplayPositionErrorMetres":maxima[0],
+            "maximumWholeReplayVelocityErrorMetresPerSecond":maxima[1],
+            "maximumWholeReplayAccelerationErrorMetresPerSecondSquared":maxima[2],
             "outgoingNormalSpeedLowerMetresPerSecond":departure.low,
             "seamFiniteClearanceLowerMetres":endpoint.low,
-            "scope":"single elastic scalar constant-force orbit; entire event-aligned piecewise Hermite replay"}))
+            "scope":"single elastic scalar constant-force orbit; all unchanged-law authored windows and their event-aligned Hermite flights"}))
     })
 }
 
@@ -707,8 +824,7 @@ mod deferred{
         assert!(error.to_string().contains("nonconstant coordinate at the physical root"));
         Ok(())
     }
-    #[test]
-    fn exact_physical_repeat_is_bound_to_retained_whole_flights_not_a_small_native_endpoint() -> Result<()>{
+    fn repeating_fixture()->(Value,Value){
         fn scalarize(v:&mut Value){
             if v["op"]=="coordinate"{
                 *v=if v["index"]==0{json!({"op":"constant","value":0.})}else{json!({"op":"coordinate","index":0})};
@@ -734,10 +850,16 @@ mod deferred{
         input["clock"]=json!({"start":{"numerator":1000000000000000001i64,"denominator":4000000000000000001u64},
             "end":{"numerator":9000000000000000003i64,"denominator":4000000000000000001u64},"units":"s"});
         program["shooting"]=json!({"allowBoundedInwardEventCycle":true});
+        (input,program)
+    }
+
+    #[test]
+    fn exact_physical_repeat_is_bound_to_retained_whole_flights_not_a_small_native_endpoint() -> Result<()>{
+        let (input,mut program)=repeating_fixture();
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<29,1<<34);
         let frame=super::super::super::execute(&program,&input,&mut b,&c)?;
-        let proof=verify_cycle(&program,&input,&[5.,-3.],&frame,&mut b,&c)?;
+        let proof=verify_cycle(&program,std::slice::from_ref(&input),&[5.,-3.],std::slice::from_ref(&frame),&mut b,&c)?;
         assert_eq!(proof["physicalPhaseReturnsExactly"],true);
         assert_eq!(proof["verifiedCells"],2);
         let event=&proof["exactEventTimeAfterOrigin"];
@@ -745,10 +867,52 @@ mod deferred{
             event["denominator"].as_str().unwrap().parse::<BigInt>()?*2u8);
         let mut damaged=frame.clone();
         damaged["segmentFrames"][1]["continuousVerification"]["path"]["endVelocity"]=json!([-3.00001]);
-        assert!(verify_cycle(&program,&input,&[5.,-3.],&damaged,&mut b,&c).is_err());
-        assert!(verify_cycle(&program,&input,&[5.00001,-3.],&frame,&mut b,&c).is_err());
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&[5.,-3.],&[damaged],&mut b,&c).is_err());
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&[5.00001,-3.],std::slice::from_ref(&frame),&mut b,&c).is_err());
         program["shooting"]["allowBoundedInwardEventCycle"]=json!(false);
-        assert!(verify_cycle(&program,&input,&[5.,-3.],&frame,&mut b,&c).is_err());
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&[5.,-3.],std::slice::from_ref(&frame),&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn physical_cycle_replays_actual_ballistic_windows_before_and_after_the_middle_impact()->Result<()>{
+        let (input,program)=repeating_fixture();
+        let early_end=json!({"numerator":6000000000000000003i64,"denominator":8000000000000000002u64});
+        let middle_end=json!({"numerator":5000000000000000002i64,"denominator":4000000000000000001u64});
+        let mut definitions=[input.clone(),input.clone(),input];
+        definitions[0]["clock"]["end"]=early_end.clone();
+        definitions[1]["clock"]["start"]=early_end;
+        definitions[1]["clock"]["end"]=middle_end.clone();
+        definitions[2]["clock"]["start"]=middle_end;
+        definitions[0].as_object_mut().unwrap().remove("discoverContactImpact");
+        definitions[2].as_object_mut().unwrap().remove("discoverContactImpact");
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<29,1<<34);
+        let mut frames=Vec::new();
+        let mut state=json!({"coordinates":[5.],"velocity":[-3.]});
+        for (window,(start,dt)) in definitions.iter_mut().zip([(0.25,0.5),(0.75,0.5),(1.25,1.)]){
+            window["time"]=json!(start);
+            window["dt"]=json!(dt);
+            window["state"]=state;
+            let response=super::super::super::execute(&program,window,&mut b,&c)?;
+            state=json!({"coordinates":response["state"]["coordinates"],"velocity":response["state"]["velocity"]});
+            frames.push(response);
+        }
+        let proof=verify_cycle(&program,&definitions,&[5.,-3.],&frames,&mut b,&c)?;
+        assert_eq!(proof["verifiedAuthoredWindows"],3);
+        assert_eq!(proof["verifiedCells"],4);
+        assert_eq!(proof["boundedEventWindow"],1);
+        assert_eq!(proof["nonAccumulatingPhysicalSeam"],true);
+        let mut altered=definitions.clone();
+        altered[2]["forces"][0]=json!(-8.);
+        assert!(verify_cycle(&program,&altered,&[5.,-3.],&frames,&mut b,&c).is_err());
+        let mut altered=frames.clone();
+        altered[2]["continuousVerification"]["path"]["endVelocity"]=json!([-2.999]);
+        assert!(verify_cycle(&program,&definitions,&[5.,-3.],&altered,&mut b,&c).is_err());
+        let mut altered=frames.clone();
+        altered.swap(0,2);
+        assert!(verify_cycle(&program,&definitions,&[5.,-3.],&altered,&mut b,&c).is_err());
+        assert!(verify_cycle(&program,&definitions,&[5.,-3.],&frames[..2],&mut b,&c).is_err());
         Ok(())
     }
 

@@ -637,12 +637,10 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
     let physical_replay=if !bounded_event_replay{Value::Null}
         else if settings["allowBoundedInwardEventCycle"]!=true{
             json!({"state":"unresolved","reason":"missing separate signed physical replay authority"})
-        }else if steps.len()!=1||history.len()!=1{
-            json!({"state":"unresolved","reason":"global physical replay currently requires one authored interval, one elastic event and two actual flight cells"})
         }else{
             // Use the entire verified replay, including restored cells, not
             // serialized claims of an already accepted global certificate.
-            match super::affine_impact::verify_bounded_cycle(program,&steps[0],&initial,&history[0],b,c){
+            match super::affine_impact::verify_bounded_cycle(program,steps,&initial,&history,b,c){
                 Ok(proof)=>proof,
                 Err(error) if error.to_string().starts_with("E_EVIDENCE:")||error.to_string().starts_with("E_SCOPE:")=>
                     json!({"state":"unresolved","reason":error.to_string()}),
