@@ -4332,3 +4332,12 @@ retains the largest measured sweep rather than hiding it on restart.
 Future native source independently compares the actual resumed frame,
 fluid state, exact clock, substep count and sweep against uninterrupted
 production; a changed crest key must invalidate the original frontier.
+
+Moving crest frames additionally carry independently reconstructed
+signed horizontal impulse per native face and original component.
+This compares actual solved interface pressure against a separate
+source-state pressure law, excluding the ordinary bed contribution
+from the published increment. The receipt follows the exact source
+window and survives native continuation. The source still prescribes
+motion; it does not integrate an immersed body or imply two-way load
+feedback.

@@ -657,6 +657,8 @@ mod future_liquid_source_fixtures{
                 "boundary":"reflecting","minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,
                 "linearDragPerSecond":0.,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.,0.],
                 "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+                "momentumVerification":{"schema":"asterion.native-shallow-liquid-momentum-policy/1",
+                    "maximumMomentumResidualPerDensityPerSubstep":1e-9},
                 "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,
                 "maximumPeriodicDyeDifference":1e-6,"coordinateTargets":targets,
                 "initialState":[[1.25,0.,0.625,0.],[0.125,0.,0.,0.],[1.25,0.,0.625,0.],[0.125,0.,0.,0.]]}});
@@ -672,6 +674,13 @@ mod future_liquid_source_fixtures{
         assert_eq!(produced["conservation"]["actualPrescribedMovingCrests"],1);
         assert!(real(&produced["conservation"]["maximumObservedMovingCrestSweepPerSubstepMetres"]).unwrap()<=0.25);
         assert!(produced["conservation"]["verifiedSubsteps"].as_u64().unwrap()>=5);
+        let load=&produced["conservation"]["frames"][0]["independentlyObservedMovingCrestImpulse"]["faces"][0];
+        assert_eq!(load["component"],"glass");
+        assert_eq!(load["topCoordinates"],json!([top,top+1]));
+        // At the first substep the held full-height wall sees a signed
+        // pressure difference although no water crosses that interface.
+        assert!(real(&load["signedImpulsePerDensity"][0]).unwrap()>0.);
+
         let mut window_budget=Budget::new(1<<28,1<<31);
         let opening=stage::stage(&program,&json!({"source":input,"frontier":null}),&mut window_budget,&c).unwrap();
         assert_eq!(opening["complete"],false);

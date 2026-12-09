@@ -58,6 +58,7 @@ impl<'a>Crests<'a>{
     pub(super) fn scope(&self,coordinate:usize)->Option<&str>{self.controls.get(&coordinate).map(|r|r.0)}
     pub(super) fn source_vertex(&self,coordinate:usize)->Option<u64>{self.controls.get(&coordinate).map(|r|r.1)}
     pub(super) fn get(&self,key:(usize,usize))->Option<&Track<'a>>{self.rows.get(&key)}
+    pub(super) fn faces(&self)->impl Iterator<Item=(&(usize,usize),&Track<'a>)>{self.rows.iter()}
     pub(super) fn initialize_pose(&self,key:usize,pose:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
         for (&axis,&(_,_,heights)) in &self.controls{
             b.charge(40,c)?;

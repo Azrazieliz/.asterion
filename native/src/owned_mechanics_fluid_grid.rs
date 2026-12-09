@@ -363,7 +363,13 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
             let mut crest_transport=[[interval::Range::exact(0.);2];2];
             let mut partition_residual=[0f64;2];
             let mut maximum_crest_sweep=0f64;
+            if moving_crests>0&&momentum.is_none(){
+                return Err("E_EVIDENCE: actual moving crest needs independent signed liquid momentum verification".into());
+            }
+            b.reserve(bytes(moving_crests,32)?)?;
+            let mut imposed_face_impulse=vec![interval::Range::exact(0.);moving_crests];
             for (i,times) in clock.windows(2).enumerate(){
+                imposed_face_impulse.fill(interval::Range::exact(0.));
                 let (_,duration)=cycle::clock_projection(&times[0],&times[1])?;
                 let ax=real(config["accelerationMetresPerSecondSquared"].get(i).ok_or("E_CLOCK: actual longitudinal liquid acceleration")?)?;
                 let az=real(&cross[i])?;
@@ -418,6 +424,22 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         }
                         zflux[rows*columns+col]=if wrapped{zflux[col]}else{wall(water[last],bed[last],1,true,gravity,floor)?};
                     }
+                    if let Some(scope)=crests.filter(|scope|!scope.is_empty()){
+                        let observer=momentum.as_ref().ok_or("E_EVIDENCE: original moving crest momentum observer")?;
+                        for (((direction,a),_),sum) in scope.faces().zip(&mut imposed_face_impulse){
+                            b.charge(160,c)?;
+                            let solid=*active_baffles.get(&(*direction,*a)).ok_or("E_BINDING: actual moving crest face in solved grid")?;
+                            let (z,flux,k,width)=match *direction{
+                                0=>(*a+1,xflux[(*a/columns)*(columns+1)+(*a%columns)+1],1,dz),
+                                1=>(*a+columns,zflux[*a+columns],3,dx),
+                                _=>return Err("E_BINDING: invalid native crest incidence axis".into())
+                            };
+                            let impulse=observer.verify_moving_face([water[*a],water[z]],[bed[*a],bed[z]],solid,
+                                [gravity,dt,width],[flux[0][k],flux[1][k]],b,c)?;
+                            *sum=sum.add(impulse);
+                            if !sum.defined{return Err("E_NUMERIC: cumulative actual moving crest interface impulse".into());}
+                        }
+                    }
                     let (attenuation,impulse)=source_integral(drag,dt)?;
                     let mut energy_step=energy::Step::empty();
                     for row in 0..rows{for col in 0..columns{
@@ -462,7 +484,22 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                     elapsed=if dt==remaining{duration}else{elapsed+dt};
                 }
                 b.reserve(bytes(n,384)?.checked_add(1024).ok_or("E_LIMIT: checked native liquid grid output step")?)?;
-                frames.push(json!({"time":times[1],"state":water}));
+                let mut frame=json!({"time":times[1],"state":water});
+                if let Some(scope)=crests.filter(|scope|!scope.is_empty()){
+                    b.reserve(bytes(moving_crests,480)?)?;
+                    let mut impulse=Vec::with_capacity(moving_crests);
+                    for (((axis,cell),track),observed) in scope.faces().zip(&imposed_face_impulse){
+                        b.charge(96,c)?;
+                        impulse.push(json!({"gridAxis":axis,"lowerCell":cell,"component":track.component,
+                            "topCoordinates":track.coordinates,"signedImpulsePerDensity":[observed.low,observed.high]}));
+                    }
+                    frame["independentlyObservedMovingCrestImpulse"]=json!({
+                        "sourceClock":{"start":times[0],"end":times[1],"units":"s"},
+                        "units":"m4/s per liquid density",
+                        "scope":"native interface increment over uncapped bed; no body integration",
+                        "faces":impulse});
+                }
+                frames.push(frame);
             }
             let mut seam=[0f64;4];
             for (a,z) in entry.iter().zip(&water){for k in 0..4{

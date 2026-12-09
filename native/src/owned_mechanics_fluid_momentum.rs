@@ -135,6 +135,43 @@ fn hydrostatic_net(a:f64,z:f64,beds:[f64;2],crest:f64,g:f64)->Range{
     };
     scalar(g).mul(scalar(0.5)).mul(deficit(z,beds[1]).sub(deficit(a,beds[0])))
 }
+fn barrier_net<const N:usize>(a:[f64;N],z:[f64;N],beds:[f64;2],solid:super::grid::Barrier,g:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let q=if solid.axis==0{1}else{3};
+    let wall=|b:&mut Budget|->Result<Range>{
+        Ok(reflected_pressure(z[0],z[q],g,false,b,c)?.sub(reflected_pressure(a[0],a[q],g,true,b,c)?))
+    };
+    if !solid.allows_overflow{return wall(b);}
+    let heads=[scalar(beds[0]).add(scalar(a[0])),scalar(beds[1]).add(scalar(z[0]))];
+    let crest=||hydrostatic_net(a[0],z[0],beds,beds[0].max(beds[1]).max(solid.top),g);
+    if heads.iter().all(|x|x.defined&&x.high<=solid.top){wall(b)}
+    else if heads.iter().any(|x|x.defined&&x.low>solid.top){Ok(crest())}
+    else{
+        let a=wall(b)?;let z=crest();
+        if !a.defined||!z.defined{return Err("E_NUMERIC: independent liquid crest momentum transition".into());}
+        Ok(Range::interval(a.low.min(z.low),a.high.max(z.high)))
+    }
+}
+
+impl Ledger{
+    pub(super) fn verify_moving_face(&self,states:[[f64;4];2],beds:[f64;2],solid:super::grid::Barrier,
+        numerics:[f64;3],actual:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        let [g,dt,width]=numerics;
+        let integrate=|p:Range|p.mul(scalar(dt)).mul(scalar(width));
+        let reconstructed=integrate(barrier_net(states[0],states[1],beds,solid,g,b,c)?.neg());
+        let flux=integrate(scalar(actual[0]).sub(scalar(actual[1])));
+        let residual=flux.sub(reconstructed);
+        if !residual.defined||residual.low< -self.allowance||residual.high>self.allowance{
+            return Err("E_EVIDENCE: actual moving crest face reaction disagrees with independent source-state pressure".into());
+        }
+        // Increment over the same independently reconstructed ordinary bed
+        // face. Positive is along the lower-to-upper cell direction.
+        let bed_only=integrate(hydrostatic_net(states[0][0],states[1][0],beds,beds[0].max(beds[1]),g).neg());
+        let excess=reconstructed.sub(bed_only);
+        if !excess.defined{return Err("E_NUMERIC: independently reconstructed moving crest increment".into());}
+        Ok(excess)
+    }
+}
 fn spatial_boundary<const N:usize>(states:&[[f64;N]],d:&Domain<'_>,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let q=if axis==0{1}else{3};
     let (lines,length,stride,line_stride)=if axis==0{(d.rows,d.columns,1,d.columns)}else{(d.columns,d.rows,d.columns,1)};
@@ -154,21 +191,7 @@ fn spatial_boundary<const N:usize>(states:&[[f64;N]],d:&Domain<'_>,axis:usize,b:
             let a=first+i*stride;let z=a+stride;
             let beds=[d.bed[a],d.bed[z]];let depths=[states[a][0],states[z][0]];
             let net=if let Some(solid)=d.barriers.and_then(|m|m.get(&(axis,a))){
-                let wall=|b:&mut Budget|->Result<Range>{
-                    Ok(reflected_pressure(depths[1],states[z][q],d.gravity,false,b,c)?
-                        .sub(reflected_pressure(depths[0],states[a][q],d.gravity,true,b,c)?))
-                };
-                if !solid.allows_overflow{wall(b)?}else{
-                    let heads=[scalar(beds[0]).add(scalar(depths[0])),scalar(beds[1]).add(scalar(depths[1]))];
-                    let crest=||hydrostatic_net(depths[0],depths[1],beds,beds[0].max(beds[1]).max(solid.top),d.gravity);
-                    if heads.iter().all(|x|x.defined&&x.high<=solid.top){wall(b)?}
-                    else if heads.iter().any(|x|x.defined&&x.low>solid.top){crest()}
-                    else{
-                        let a=wall(b)?;let z=crest();
-                        if !a.defined||!z.defined{return Err("E_NUMERIC: independent liquid crest momentum transition".into());}
-                        Range::interval(a.low.min(z.low),a.high.max(z.high))
-                    }
-                }
+                barrier_net(states[a],states[z],beds,*solid,d.gravity,b,c)?
             }else{hydrostatic_net(depths[0],depths[1],beds,beds[0].max(beds[1]),d.gravity)};
             summed=summed.add(net);
         }
@@ -253,6 +276,19 @@ pub(super) fn merge(first:&mut Value,last:&Value,b:&mut Budget,c:&AtomicBool)->R
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn independently_observes_signed_original_crest_load_and_rejects_substituted_face_flux(){
+        let policy=json!({"momentumVerification":{"schema":POLICY,"maximumMomentumResidualPerDensityPerSubstep":1e-10}});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let observer=Ledger::read(&policy,2).unwrap().unwrap();
+        let wall=super::super::grid::Barrier{axis:0,lower:0,bottom:0.,top:2.,allows_overflow:true};
+        let states=[[1.,0.,0.,0.],[0.5,0.,0.,0.]];
+        // Analytic g h^2 / 2 gives 4 and 1. A quarter second and
+        // width two yield signed +1.5 per unit liquid density.
+        let observed=observer.verify_moving_face(states,[0.;2],wall,[8.,0.25,2.],[4.,1.],&mut b,&c).unwrap();
+        assert!(observed.low<=1.5&&observed.high>=1.5&&observed.high-observed.low<1e-10);
+        assert!(observer.verify_moving_face(states,[0.;2],wall,[8.,0.25,2.],[1.,4.],&mut b,&c).is_err());
+    }
     #[test]
     fn restarting_cannot_reset_the_cumulative_absolute_momentum_budget(){
         let policy=json!({"momentumVerification":{"schema":POLICY,"maximumMomentumResidualPerDensityPerSubstep":0.01,
