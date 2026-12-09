@@ -3915,3 +3915,9 @@ rather than reserving for unrelated policy maxima. Exact signed
 policy maxima still cap execution, and per-original temporary raster
 residency stays in the reservation. A future source fixture covers
 small originals under a much larger valid plan limit.
+
+E03 now transfers the actual produced component and its full export
+witness into the result instead of holding a second clone. Temporary
+measured sample and ray vectors are dropped before forming the
+retained source report. The historical original component and exact
+witness content are still preserved.

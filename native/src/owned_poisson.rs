@@ -211,7 +211,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             let evidence=evidence(&row["depthSources"],sources,domain,&remaining,b,c)?;
             for source in array(&row["depthSources"])?{consumed.insert(count(source)?);}
             if evidence.reports[0]["frame"]!=asset["frame"]{return Err("E_FRAME: original depth and native asset frames require an explicit transformation".into());}
-            let (extracted,details)=if open{
+            let (mut extracted,details)=if open{
                 if evidence.reports.iter().any(|r|r["resourcePin"]["sha256"]!=r["sha256"]||r["resourcePin"]["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")){
                     return Err("E_EVIDENCE: open-surface source evidence requires exact pinned original calibrated captures".into());
                 }
@@ -251,23 +251,41 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             let requirements=json!({"component":component,"faceLabels":vec![role.clone();array(&extracted["component"]["triangles"])?.len()],
                 "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],"connectedComponents":row["connectedComponents"],
                 "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},"genusSum":row["genusSum"],"uvMode":"recover"});
-            output["components"][index]=extracted["component"].clone();
-            if open{open_evidence.push(extracted["exportEvidence"].clone());}
+            // Both measured open sheets and volumetric components can be
+            // large. Transfer the original produced JSON trees, not copies
+            // held concurrently with the original extraction workspace.
+            output["components"][index]=extracted.get_mut("component").map(Value::take)
+                .ok_or("E_INVARIANT: actual reconstructed component ownership")?;
+            if open{open_evidence.push(extracted.get_mut("exportEvidence").map(Value::take)
+                .ok_or("E_INVARIANT: exact open reconstruction witness ownership")?);}
             let requirements_rows=output["surfaceConstruction"]["components"].as_array_mut().ok_or("E_TYPE: existing operative surface requirements")?;
             let wanted=requirements_rows.iter_mut().filter(|r|r["component"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if wanted.len()!=1{return Err("E_SCOPE: reconstructed topology target must replace exactly its own component requirements".into());}
             *wanted.into_iter().next().ok_or("E_INVARIANT: native solid requirements")?=requirements;
-            let mut report=json!({"component":component,"sources":evidence.reports,"domain":row["domain"],"targetCellSize":row["targetCellSize"],
-                "surface":extracted["report"],"sourceComponent":original,"sourceRequest":row,"canonicalFactsCreated":false,
+            let Evidence{reports:source_reports,samples,rays}=evidence;
+            drop((samples,rays));
+            let surface=extracted.get_mut("report").map(Value::take).ok_or("E_INVARIANT: actual reconstructed surface report")?;
+            let mut report=json!({"component":component,"sources":null,"domain":row["domain"],"targetCellSize":row["targetCellSize"],
+                "surface":null,"sourceComponent":original,"sourceRequest":row,"canonicalFactsCreated":false,
                 "independentGeometryAcceptance":"pending"});
-            let details=details.as_object().ok_or("E_INVARIANT: actual depth reconstruction detail record")?;
-            report.as_object_mut().ok_or("E_INVARIANT: actual depth reconstruction source receipt")?.extend(details.clone());
+            report["sources"]=Value::Array(source_reports);
+            report["surface"]=surface;
+            let Value::Object(details)=details else{return Err("E_INVARIANT: actual depth reconstruction detail record".into());};
+            report.as_object_mut().ok_or("E_INVARIANT: actual depth reconstruction source receipt")?.extend(details);
             reports.push(report);
         }
         let unconsumed=(0..array(sources)?.len()).filter(|i|!consumed.contains(i)).collect::<Vec<_>>();
-        Ok(json!({"state":"reconstructed","asset":output,"components":reports,"method":if open_only{"registered-open-depth-patches"}else if rows.iter().any(|v|v["mode"]=="open-depth-patch"){
+        let mut result=json!({"state":"reconstructed","asset":null,"components":null,"method":if open_only{"registered-open-depth-patches"}else if rows.iter().any(|v|v["mode"]=="open-depth-patch"){
                 "per-component-closed-solid-or-open-depth-patch"}else{"weighted-screened-poisson-conforming-FEM"},"unconsumedDepthSources":unconsumed,
-            "openDepthEvidence":if open_evidence.is_empty(){Value::Null}else{json!({"schema":"asterion.open-depth-export-evidence/1","components":open_evidence})},
-            "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"}))
+            "openDepthEvidence":null,
+            "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"});
+        result["asset"]=output;
+        result["components"]=Value::Array(reports);
+        if !open_evidence.is_empty(){
+            let mut witness=json!({"schema":"asterion.open-depth-export-evidence/1","components":null});
+            witness["components"]=Value::Array(open_evidence);
+            result["openDepthEvidence"]=witness;
+        }
+        Ok(result)
     })();b.live_bytes=baseline;if let Ok(v)=&result{let n=crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;}result
 }
 
