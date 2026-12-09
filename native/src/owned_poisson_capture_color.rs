@@ -2,12 +2,13 @@
 //! Unknown lighting stays radiance. Only calibrated independent original
 //! Lambertian exposure measurements may support relightable diffuse color.
 use super::{array,count,dot,finite,inverse,mul,positive,real,vector,Point,Policy};
-use crate::{native_geometry::{Bvh,Interval,Ray},owned_inference::Budget,Result};
+use crate::{native_geometry::{Bvh,Hit,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
+#[path="owned_poisson_capture_gloss.rs"]mod gloss;
 
 struct SceneFace{owner:usize,local:[usize;3],points:[Point;3]}
-struct Sample{indices:[usize;3],weights:Point,color:Point,gain:Point,gain_error:Point,radiance_error:Point}
+struct Sample{indices:[usize;3],weights:Point,color:Point,gain:Point,gain_error:Point,radiance_error:Point,hit:Hit,ray:Ray,pixel:usize}
 struct Lamp<'a>{
     calibration:&'a str,exposure:&'a str,scale:&'a str,gain:&'a [Value],gain_error:&'a [Value],
     radiance_error:&'a [Value],unclipped:&'a [Value],
@@ -42,7 +43,7 @@ impl<'a> Lamp<'a>{
     }
 }
 struct Capture<'a>{width:usize,depth:&'a [Value],sigma:&'a [Value],valid:&'a [Value],confidence:&'a [Value],rgb:&'a [Value],
-    origin:Point,intrinsics:[Point;3],heldout:bool,digest:&'a Value,lamp:Option<Lamp<'a>>}
+    origin:Point,intrinsics:[Point;3],heldout:bool,digest:&'a Value,lamp:Option<Lamp<'a>>,gloss:Option<gloss::Observation<'a>>}
 
 impl<'a> Capture<'a>{
     fn read(original:&'a Value,receipt:&'a Value,frame:&Value,p:&Policy)->Result<Option<Self>>{
@@ -68,7 +69,11 @@ impl<'a> Capture<'a>{
         let intrinsics=inverse(camera.map(|r|[r[0],r[1],r[2]]),p)?;
         let origin=mul(intrinsics,camera.map(|r|-r[3]));
         let lamp=color.get("registeredLampTransfer").filter(|v|!v.is_null()).map(|v|Lamp::read(v,p,n)).transpose()?;
-        Ok(Some(Self{width,depth,sigma,valid,confidence,rgb,origin,intrinsics,heldout,digest:&original["sha256"],lamp}))
+        let gloss=color.get("registeredDirectionalGloss").filter(|v|!v.is_null()).map(|v|gloss::Observation::read(v,p,n)).transpose()?;
+        if gloss.is_some()&&lamp.is_some(){
+            return Err("E_EVIDENCE: one original exposure cannot be both an isolated diffuse fit and an independent total specular view".into());
+        }
+        Ok(Some(Self{width,depth,sigma,valid,confidence,rgb,origin,intrinsics,heldout,digest:&original["sha256"],lamp,gloss}))
     }
     fn observe(&self,faces:&[SceneFace],owner:usize,tree:&Bvh,p:&Policy,b:&mut Budget,c:&AtomicBool,
         mut use_sample:impl FnMut(Sample,&mut Budget)->Result<()>) -> Result<usize>{
@@ -85,7 +90,8 @@ impl<'a> Capture<'a>{
             if !upper.is_finite()||lower<=p.min_depth{continue;}
             let color:Point=vector(&self.rgb[i])?;
             if color.into_iter().any(|v|!(0. ..=1.).contains(&v)){return Err("E_EVIDENCE: finite calibrated linear color range".into());}
-            let Some(hit)=tree.closest(Ray{origin,direction},Interval::closed(p.min_depth,upper),&[],b,c)? else{continue};
+            let ray=Ray{origin,direction};
+            let Some(hit)=tree.closest(ray,Interval::closed(p.min_depth,upper),&[],b,c)? else{continue};
             let face=&faces[hit.index];
             if face.owner!=owner||!hit.front_facing||hit.parameter_bounds[0]<lower||hit.parameter_bounds[1]>upper{continue;}
             let weights=hit.barycentric;
@@ -94,7 +100,7 @@ impl<'a> Capture<'a>{
                 let Some(triple)=lamp.pixel(i)? else{continue};
                 triple
             }else{([1.;3],[0.;3],[1.;3])};
-            use_sample(Sample{indices:face.local,weights,color,gain,gain_error,radiance_error},b)?;
+            use_sample(Sample{indices:face.local,weights,color,gain,gain_error,radiance_error,hit,ray,pixel:i},b)?;
             count+=1;
         }
         Ok(count)
@@ -152,15 +158,20 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 }
             }
             if captures.is_empty(){continue;}
-            if !captures.iter().any(|v|!v.heldout)||!captures.iter().any(|v|v.heldout){
+            let has_gloss=captures.iter().any(|capture|capture.gloss.is_some());
+            let diffuse=captures.iter().filter(|v|v.gloss.is_none());
+            if !diffuse.clone().any(|v|!v.heldout)||!diffuse.clone().any(|v|v.heldout){
                 return Err("E_EVIDENCE: color reconstruction requires both fitted and separate original held-out captures".into());
             }
-            let relightable=captures.iter().any(|capture|capture.lamp.is_some());
+            let relightable=diffuse.clone().any(|capture|capture.lamp.is_some());
+            if has_gloss&&!relightable{
+                return Err("E_EVIDENCE: independent directional specular fitting requires calibrated separate diffuse evidence, not captured display color".into());
+            }
             let mut reference_scale=None;
             if relightable{
                 if maximum_normalized.is_none(){return Err("E_AUTHORITY: no signed held-out reflectance verification threshold".into());}
                 let (mut fit,mut heldout)=(std::collections::BTreeSet::new(),std::collections::BTreeSet::new());
-                for capture in &captures{
+                for capture in diffuse.clone(){
                     b.charge(32,c)?;
                     let lamp=capture.lamp.as_ref().ok_or("E_EVIDENCE: measured-light and unknown-light originals may not share one diffuse fit")?;
                     if reference_scale.replace(lamp.scale).is_some_and(|p|p!=lamp.scale){
@@ -182,7 +193,7 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 b.reserve(u64::try_from(n)?.checked_mul(384).ok_or("E_LIMIT: calibrated appearance accumulation")?)?;
                 let mut accum=vec![[[0.;3];2];n];
                 let mut normal=vec![BTreeMap::<usize,Point>::new();n];
-                for capture in captures.iter().filter(|v|!v.heldout){
+                for capture in diffuse.clone().filter(|v|!v.heldout){
                     capture.observe(&faces,owner,&tree,&p,b,c,|s,b|{
                         for (v,w) in s.indices.into_iter().zip(s.weights).filter(|(_,w)|*w>0.){
                             b.charge(32,c)?;
@@ -236,7 +247,7 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 }
                 if relightable&&!converged{return Err("E_INCOMPLETE: bounded diffuse reconstruction did not settle on an observed field".into());}
                 let mut checks=Vec::new();let mut compared=0usize;
-                for capture in captures.iter().filter(|v|v.heldout){
+                for capture in diffuse.clone().filter(|v|v.heldout){
                     let(mut count,mut square,mut maximum,mut maximum_sigma)=(0usize,0f64,0f64,0f64);
                     let hits=capture.observe(&faces,owner,&tree,&p,b,c,|s,_|{
                         if s.indices.into_iter().zip(s.weights).any(|(v,w)|w>0.&&accum[v][1].contains(&0.)){return Ok(());}
@@ -268,17 +279,24 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
             let returned=u64::try_from(colors.len())?.checked_mul(264).and_then(|n|n.checked_add(u64::try_from(checks.len()).ok()?.checked_mul(768)?))
                 .ok_or("E_LIMIT: simultaneously retained editable appearance and original checks")?;
             b.reserve(returned)?;
+            let gloss=if has_gloss{
+                let got=gloss::fit(&captures,asset,mesh,owner,&colors,&observed,&faces,&tree,&p,&policy["directionalGloss"],b,c)?;
+                b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;got
+            }else{Value::Null};
+            let roughness=gloss["roughness"].as_f64().unwrap_or(1.);
             diagnostics.push(json!({"component":&name,"authority":if relightable{"original-calibrated-diffuse-reflectance-candidate"}else{"captured-linear-radiance-not-intrinsic-reflectance"},
                 "initialFitObservedVertexIndices":observed_vertices,"initialFitUnobservedVertexCount":colors.len()-observed_vertices.len(),
                 "unknownDisplayColor":[0.5,0.5,0.5,1.], "heldoutViews":checks,
-                "displayLaw":if relightable{"glTF-diffuse-base-color-approximation-not-an-exact-native-scattering-law"}else{"unlit-captured-linear-radiance-not-relightable-material"},
+                "displayLaw":if has_gloss{"calibrated-ordinary-dielectric-GGX-with-known-Fresnel"}
+                    else if relightable{"glTF-diffuse-base-color-approximation-not-an-exact-native-scattering-law"}else{"unlit-captured-linear-radiance-not-relightable-material"},
+                "directionalGloss":gloss,
                 "reflectanceScale":reference_scale,"maximumHeldoutReflectanceResidualSigma":if relightable{maximum_normalized}else{None},
                 "fitMethod":"box-constrained-barycentric-original-view-least-squares","fitIterations":fit_iterations,"fitConverged":fit_converged,"heldoutUsedForFit":false,
-                "originalFitSha256":captures.iter().filter(|v|!v.heldout).map(|v|v.digest).collect::<Vec<_>>(),
+                "originalFitSha256":diffuse.filter(|v|!v.heldout).map(|v|v.digest).collect::<Vec<_>>(),
                 "empiricalAcceptance":"pending"}));
             mesh["colors"]=json!(colors);
             attachments.push((mesh["id"].clone(),json!({"id":format!("captured-appearance:{name}"),"base_color":[1.,1.,1.,1.],
-                "unlit":!relightable,"metallic":0.,"roughness":1.})));
+                "unlit":!relightable,"metallic":0.,"roughness":roughness})));
         }
         for (name,material) in attachments{
             let materials=result["materials"].as_array_mut().ok_or("E_TYPE: calibrated native appearance material catalogue")?;
@@ -304,11 +322,11 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
     }
     let parts=array(&decoded["parts"])?;
     let document_nodes=array(&decoded["nodes"])?;
-    let mut verified=0usize;
+    let mut verified=0usize;let mut observed_gloss=0usize;
     for (i,component) in array(&asset["components"])?.iter().enumerate(){
         b.charge(32,c)?;
         let name=&component["id"];
-        if !array(report)?.iter().any(|r|&r["component"]==name){continue;}
+        let Some(observation)=array(report)?.iter().find(|r|&r["component"]==name)else{continue;};
         let mut meshes=parts.iter().filter(|part|part["mesh"].as_u64()==Some(i as u64));
         let part=meshes.next().ok_or("E_EXPORT: missing original RGB-D mesh")?;
         // The conventional verifier already checks every material partition
@@ -322,6 +340,16 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         if wanted_unlit!=reopened_unlit{
             return Err("E_EXPORT: conventional reopening changed the admitted captured-radiance or diffuse material law".into());
         }
+        if !observation["directionalGloss"].is_null(){
+            let lobe=&observation["directionalGloss"];
+            let optical=&decoded["document"]["materials"][material]["pbrMetallicRoughness"];
+            if lobe["schema"]!="asterion.e03-observed-ordinary-dielectric-ggx/1"||wanted_unlit||
+                optical["metallicFactor"].as_f64()!=Some(0.)||optical["roughnessFactor"].as_f64()!=lobe["roughness"].as_f64()||
+                asset["materials"][material]["roughness"]!=lobe["roughness"]{
+                return Err("E_EXPORT: independently reopened ordinary angular-scattering parameters differ from the qualified fit".into());
+            }
+            observed_gloss+=1;
+        }
         let source=array(&component["colors"])?;let actual=array(&part["colors"]["0"])?;
         if source.len()!=actual.len(){return Err("E_EXPORT: captured appearance vertex count changed".into());}
         for (x,y) in source.iter().zip(actual){
@@ -333,7 +361,8 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         verified=verified.checked_add(1).ok_or("E_LIMIT: decoded RGB-D components")?;
     }
     if verified!=array(report)?.len(){return Err("E_EXPORT: missing or repeated captured appearance component".into());}
-    Ok(Some(json!({"actualDecodedColorComponents":verified,"nativeAppearanceProvenancePreserved":true})))
+    Ok(Some(json!({"actualDecodedColorComponents":verified,"actualDecodedDirectionalGlossComponents":observed_gloss,
+        "nativeAppearanceProvenancePreserved":true})))
 }
 
 #[cfg(test)] mod tests{
@@ -386,6 +415,81 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert!(apply(&asset,&report,&json!([&fit,same]),&policy,&mut b,&c).is_err());
         Ok(())
     }
+    #[test]
+    fn original_angular_exposures_identify_editable_dielectric_roughness_and_reopen_its_actual_lobe()->Result<()>{
+        let diffuse=[0.35,0.28,0.41];
+        let exact=0.52f64;
+        let diffuse_view=|hex:&str,light:&str,transfer:Point|{
+            let mut item=original(hex,std::array::from_fn(|i|transfer[i]*diffuse[i]));
+            item["value"]["registeredLinearRgb"]["registeredLampTransfer"]=json!({
+                "schema":"asterion.registered-lambertian-radiance-transfer/1","illuminantIdentity":light,
+                "calibrationSha256":"a".repeat(64),"reflectanceScale":"registered-Lambertian-white-reference",
+                "transfer":vec![transfer;9],"transferSigma":vec![[1e-5;3];9],"radianceSigma":vec![[1e-5;3];9],"unclipped":vec![true;9]});
+            item
+        };
+        // Closed-form fixture radiometry is authored independently of the
+        // fitted interval code. Pixels face the view and a suite of actual
+        // controlled directional illuminants at different half angles.
+        let angular_view=|hex:&str,identity:&str,light:Point,roughness:f64|{
+            let mut item=original(hex,[0.;3]);
+            let colors=(0..9).map(|p|{
+                let x=(p%3)as f64;let y=(p/3)as f64;let d=(x*x+y*y+1.).sqrt();
+                let view=[-x/d,-y/d,-1./d];let axial=view[2]+light[2];
+                let half_length=((view[0]+light[0]).powi(2)+(view[1]+light[1]).powi(2)+axial.powi(2)).sqrt();
+                let hn=-axial/half_length;
+                let vh=(1.+dot(view,light))/half_length;
+                let a=roughness.powi(4);let d=a/(std::f64::consts::PI*(1.+hn*hn*(a-1.)).powi(2));
+                let l=-light[2];let v=-view[2];let k=(1.+roughness).powi(2)/8.;
+                let f=0.04+0.96*(1.-vh).powi(5);
+                let specular=d*f/(4.*(l*(1.-k)+k)*(v*(1.-k)+k));
+                diffuse.map(|albedo| 0.6*l*((1.-f)*albedo/std::f64::consts::PI+specular))
+            }).collect::<Vec<_>>();
+            item["value"]["registeredLinearRgb"]["pixels"]=json!(colors);
+            item["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]=json!({
+                "schema":"asterion.registered-directional-linear-gloss/1","calibrationSha256":"b".repeat(64),
+                "illuminationIdentity":identity,"irradianceConvention":"absolute-directional-radiance-before-cosine",
+                "ambientAndUnmodeledLightAbsent":true,"directionToLight":light,"linearRadiance":[0.6;3],
+                "radianceSigma":vec![[2e-5;3];9],"unclipped":vec![true;9]});
+            item
+        };
+        let originals=vec![diffuse_view(&"1".repeat(64),"diffuse-A",[0.45,0.6,0.7]),
+            diffuse_view(&"2".repeat(64),"diffuse-held",[0.8,0.7,0.6]),
+            angular_view(&"3".repeat(64),"specular-axis",[0.,0.,-1.],exact),
+            angular_view(&"4".repeat(64),"specular-oblique",[-0.6,0.,-0.8],exact),
+            angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],exact)];
+        let receipts=originals.iter().enumerate().map(|(i,source)|receipt(i,source,if i==1||i==4{"heldout"}else{"fit"})).collect::<Vec<_>>();
+        let report=json!({"components":[{"component":"sheet","sources":receipts}]});
+        let asset=json!({"frame":"world","materials":[{"id":"unmeasured-diagnostic-surface"}],"components":[{
+            "id":"sheet","material":0,"vertices":[[-1.,-1.,1.],[-1.,8.,1.],[8.,-1.,1.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,-1.],[0.,0.,-1.],[0.,0.,-1.]]}]});
+        let mut policy=crate::owned_poisson::tests::policy();
+        policy["maximumClosedHeldoutFirstHitSigma"]=json!(2.);policy["maximumHeldoutReflectanceResidualSigma"]=json!(3.);
+        policy["requireExplicitDepthPartition"]=json!(true);policy["minimumHeldoutSamples"]=json!(1);
+        policy["directionalGloss"]=json!({"schema":"asterion.e03-ordinary-dielectric-gloss-acquisition/1",
+            "maximumRetainedAngularSamples":32,"maximumFitIntervals":50000,"minimumDepthMatchedPixelsPerView":4,
+            "minimumFitIlluminationViews":2,"maximumRadianceResidualSigma":3.,"maximumCompatibleRoughnessWidth":0.015,
+            "fitIntervalResolution":0.00001,"minimumFitHalfAngleCosineSpan":0.08,"minimumInteriorBarycentricWeight":0.04,
+            "minimumHeldoutLightDirectionCosineDeficit":0.01});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let got=apply(&asset,&report,&json!(originals),&policy,&mut b,&c)?;
+        let material=&got["asset"]["materials"][1];let estimated=real(&material["roughness"])?;
+        assert!((estimated-exact).abs()<0.003);
+        let proof=&got["asset"]["extras"]["asterionCapturedAppearance"][0]["directionalGloss"];
+        assert_eq!(proof["fitViews"].as_array().unwrap().len(),2);
+        assert_eq!(proof["heldoutViews"][0]["originalSha256"],originals[4]["sha256"]);
+        assert_eq!(proof["heldoutUsedForFit"],false);
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let bytes=crate::owned_codec::encode(&codec,&json!({"actual":got["asset"]}),&mut b,&c)?;
+        let mut decoded=crate::owned_codec::decode(&codec,&json!({"bytes":bytes["bytes"]}),&mut b,&c)?;
+        assert_eq!(verify_reopened(&got["asset"],&decoded,&mut b,&c)?.unwrap()["actualDecodedDirectionalGlossComponents"],1);
+        decoded["document"]["materials"][1]["pbrMetallicRoughness"]["roughnessFactor"]=json!(0.9);
+        assert!(verify_reopened(&got["asset"],&decoded,&mut b,&c).is_err());
+        let mut mismatched=originals;
+        mismatched[4]=angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],0.9);
+        assert!(apply(&asset,&report,&json!(mismatched),&policy,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn fit_rgbd_does_not_learn_or_report_color_from_heldout_or_occluded_sources()->Result<()>{
         let fit=original("fit",[0.2,0.3,0.4]);let hold=original("hold",[0.9,0.3,0.4]);
