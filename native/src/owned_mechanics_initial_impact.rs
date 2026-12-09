@@ -326,6 +326,9 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
 mod fixtures{
     use super::*;
     fn restitution_fixture(coulomb:bool)->(Value,Value){
+        restitution_fixture_with_barrier(coulomb,json!({"op":"constant","value":0.}))
+    }
+    fn restitution_fixture_with_barrier(coulomb:bool,altitude:Value)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
         let a=[[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]].map(|p|{
@@ -333,7 +336,7 @@ mod fixtures{
                 else{constant(p[axis])};
             [point(0),point(1),json!({"op":"coordinate","index":0})]
         });
-        let z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
+        let z=[[0.,0.],[2.,0.],[0.,2.]].map(|p|[constant(p[0]),constant(p[1]),altitude.clone()]);
         let weights=[0.25,0.25,0.5];
         let anchor=|face:&[[Value;3];3],k:usize|expr("add",(0..3).map(|i|expr("mul",vec![constant(weights[i]),face[i][k].clone()])).collect());
         let edge=|i:usize,k:usize|expr("sub",vec![z[i][k].clone(),z[0][k].clone()]);
@@ -388,6 +391,26 @@ mod fixtures{
         }
         (inputs,program)
     }
+    #[test]
+    fn moving_original_boundary_uses_its_own_exact_clock_and_material_relative_speed(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<30);
+        let (mut inputs,program)=restitution_fixture_with_barrier(false,json!({"op":"time"}));
+        let law=inputs.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        inputs["discoverContactImpact"]=law;
+        inputs["state"]=json!({"coordinates":[2.],"velocity":[-1.],"multipliers":[0.]});
+        inputs["stateScale"]=json!([1.,1.]);inputs["forces"]=json!([0.]);
+        inputs["damping"]=json!(0.);inputs["dt"]=json!(1.);inputs["time"]=json!(0.25);
+        inputs["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        inputs["clock"]["start"]=json!({"numerator":1,"denominator":4});
+        inputs["clock"]["end"]=json!({"numerator":5,"denominator":4});
+        let result=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        let cells=result["segmentFrames"].as_array().unwrap();
+        assert_eq!(cells.len(),2);
+        assert_eq!(cells[1]["integration"]["discoveredImpactClock"],json!({"numerator":5,"denominator":8}));
+        assert_eq!(cells[1]["integration"]["initialContactImpact"]["originalVelocity"],json!([-1.]));
+        assert_eq!(cells[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([2.]));
+    }
+
     #[test]
     fn exact_original_triangle_contact_resolves_actual_restitution_and_rejects_receding_motion(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);

@@ -32,7 +32,7 @@ type Quadratic=[BigInt;3];
 type Polynomial=[BigInt;7];
 fn degree<const N:usize>(p:&[BigInt;N])->usize{p.iter().rposition(|v|v.sign()!=Sign::NoSign).unwrap_or(0)}
 fn constant_polynomial(p:&Polynomial)->bool{degree(p)==0}
-fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
+fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
     // Exact dyadic coefficient arithmetic on the real owned gap expression.
     // Nonlinear configuration laws are not replaced by guessed derivatives.
     *visited=visited.checked_add(1).ok_or("E_LIMIT: automatic impact expression nodes")?;
@@ -44,6 +44,11 @@ fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[
     if expr.is_number()||expr["op"]=="constant"{
         return Ok([value(if expr.is_number(){expr}else{&expr["value"]})?,zero(),zero(),zero(),zero(),zero(),zero()]);
     }
+    if expr["op"]=="time"{
+        let origin=clock_origin.ok_or("E_SCOPE: explicit moving boundary requires a verified source clock")?;
+        let start=exact_div(&one*BigInt::from(origin.numerator),&BigInt::from(origin.denominator))?;
+        return Ok([start,one,zero(),zero(),zero(),zero(),zero()]);
+    }
     if expr["op"]=="coordinate"{
         let i=size(&expr["index"])?;
         if i>=half_acceleration.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
@@ -51,7 +56,7 @@ fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[
     }
     let op=expr["op"].as_str().ok_or("E_TYPE: actual affine contact equation")?;
     let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact contact operands")?;
-    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,cubic_displacement,limits,degree_limit,depth+1,visited,b,c);
+    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,cubic_displacement,clock_origin,limits,degree_limit,depth+1,visited,b,c);
     let mut a=recurse(&args[0],b)?;
     match op{
         "neg" if args.len()==1=>a=a.map(|v|-v),
@@ -517,7 +522,7 @@ pub(super) fn elastic_orbit_seed(program:&Value,step:&Value,b:&mut Budget,c:&Ato
         let equation=&bound["expression"];
         let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
         let mut visited=0;
-        let p=along(equation,&json!({"coordinates":[0.],"velocity":[1.]}),&[0.],&[],limits,2,0,&mut visited,b,c)?;
+        let p=along(equation,&json!({"coordinates":[0.],"velocity":[1.]}),&[0.],&[],None,limits,2,0,&mut visited,b,c)?;
         if degree(&p)!=1{return Err("E_SCOPE: exact elastic orbit requires a nonconstant affine material gap".into());}
         let origin=super::expression::State{coordinates:&[0.],velocity:&[0.],time:Some(start)};
         let (offset,gradient)=super::expression::sparse(equation,origin,program,b,c)?;
@@ -647,6 +652,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     loop{
         let (result,next_boundary)=b.with_live_scope(|b|->Result<(Value,Option<(Value,Value)>)>{
             b.charge(128,c)?;
+            let origin=cycle::rational(&cursor)?;
             let (time,remaining)=cycle::clock_projection(&cursor,&clock["end"])?;
             let mut interval=copy(inputs,b,c)?;
             interval.as_object_mut().ok_or("E_TYPE: actual affine event step")?.remove("discoverContactImpact");
@@ -706,7 +712,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
                     let permitted=polynomial_policy.map_or(2,|(_,_,degree)|degree);
-                    let polynomial=along(equation,&preview,square,cube,limits,permitted,0,&mut visited,b,c)?;
+                    let polynomial=along(equation,&preview,square,cube,Some(origin),limits,permitted,0,&mut visited,b,c)?;
                     if degree(&polynomial)>permitted{
                         return Err("E_SCOPE: actual free-flight gap exceeds the signed polynomial degree".into());
                     }
@@ -845,7 +851,7 @@ mod source_fixtures{
             {"op":"sub","args":[0.75,{"op":"coordinate","index":0}]},
             {"op":"add","args":[1.,{"op":"coordinate","index":0}]}]});
         let state=json!({"coordinates":[0.],"velocity":[1.]});
-        let mut visited=0;let p=along(&term,&state,&[0.],&[],[16,128],4,0,&mut visited,&mut b,&c).unwrap();
+        let mut visited=0;let p=along(&term,&state,&[0.],&[],None,[16,128],4,0,&mut visited,&mut b,&c).unwrap();
         assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(hit));
         let one_third=[1.,-3.,1.,-3.,0.,0.,0.].map(dyadic_scaled); // (1-3u)*(1+u^2)
         assert_eq!(polynomial_clock(&start,&end,one_third,128,28,&mut b,&c).unwrap(),
@@ -900,12 +906,12 @@ mod source_fixtures{
         let equation=json!({"op":"sub","args":[0.015625,{"op":"mul","args":[q,q]}]});
         let state=json!({"coordinates":[0.],"velocity":[0.]});
         let mut visited=0;
-        let signed=along(&equation,&state,&[0.],&[1.],[16,128],6,0,&mut visited,&mut b,&c).unwrap();
+        let signed=along(&equation,&state,&[0.],&[1.],None,[16,128],6,0,&mut visited,&mut b,&c).unwrap();
         assert_eq!(degree(&signed),6);
         assert_eq!(polynomial_clock(&start,&end,signed,128,28,&mut b,&c).unwrap(),
             Some(json!({"numerator":1,"denominator":2})));
         visited=0;
-        assert!(along(&equation,&state,&[0.],&[1.],[16,128],4,0,&mut visited,&mut b,&c).is_err());
+        assert!(along(&equation,&state,&[0.],&[1.],None,[16,128],4,0,&mut visited,&mut b,&c).is_err());
         let irrational=[0.5,0.,0.,0.,0.,0.,-1.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,irrational,128,24,&mut b,&c).is_err());
         // (3t-1)^2 (3-4t)(1+t^3) has an earlier rational non-dyadic graze.

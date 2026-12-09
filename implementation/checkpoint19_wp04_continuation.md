@@ -3691,3 +3691,13 @@ and checked on the disconnected held-out originals. Rank, physical
 admission, score ordering, rival identities and uncertainty rejection
 remain unchanged. This adds one fit of the selected hypothesis, not
 another read or decode of the media.
+
+### Moving original surfaces use absolute source time at impact
+
+The exact discovery equation now resolves explicit absolute time from
+the current original rational flight clock, independently at each
+restart. A translated moving boundary need not be frozen at the
+beginning of the clip or silently treated as a relative time source.
+The connected future fixture enrolls an original moving finite sheet,
+verifies its exact nonzero source clock, and observes its separately
+computed pre- and post-impact material-relative speed.
