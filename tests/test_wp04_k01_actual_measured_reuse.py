@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 
 import pytest
@@ -70,11 +71,18 @@ def test_future_actual_measured_k01_E09_signed_stage_then_ordinary_consumers():
             opening={**record["opening"]}
             assert not opening.get("dependencies")
             effects=frozenset()
+            path=Path(record["path"])
+            writable=None
             if role in ("geometry","animation"):
+                if opening.get("edit") is not True:
+                    raise OwnedFault("execution_not_authorized","Private consumer clip attachment requires the host to grant edit on its disposable fixture.")
                 opening["dependencies"]=[{"path":str(prepared.experiment_file.path),"revision":prepared.experiment_file.revision}]
                 effects=frozenset({"clipAttach"})
-            files[role]=ExperimentFile(Path(record["path"]),record["namespace"],record["revision"],record["profile"],opening,
-                                       allowed_effects=effects)
+                writable=scratch
+                path=scratch/(role+"-private.asterion")
+                shutil.copyfile(record["path"],path)
+            files[role]=ExperimentFile(path,record["namespace"],record["revision"],record["profile"],opening,
+                                       writable_root=writable,allowed_effects=effects)
         compiled=compile_k01_measured_reuse(binding=binding,**case["independentEvaluatorPolicy"])
         evaluator=case["instrumentFile"]
         with library.open(evaluator["path"],**{**evaluator["openOptions"],"revision":evaluator["revision"]}) as evaluator_session:
