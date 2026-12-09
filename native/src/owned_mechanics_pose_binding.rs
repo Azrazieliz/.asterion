@@ -2,7 +2,7 @@
 //! primitive vertex with the actual renderer's post-deformation world point.
 //! The observer does not derive positions from renderer metadata or certify
 //! interpolation between observed times.
-use super::{continuous::Path,rotor_replay as rotor,interval::{Range,State,evaluate},real,vector,Budget,Result,Value};
+use super::{continuous::Path,rotor_replay as rotor,spatial_rigid_replay as rigid,interval::{Range,State,evaluate},real,vector,Budget,Result,Value};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
@@ -91,6 +91,12 @@ pub(crate) fn verify(
         let angular=rotor::bound_at(rows,&model,elapsed,b,c)?;
         Some((model,angular))
     }else{None};
+    let spatial=if time>a&&time<z&&!segment["spatialRigidWindow"].is_null(){
+        let (raw,rows)=rigid::rows(&segment["spatialRigidWindow"],&segment["sourceClock"])?;
+        let model=rigid::Model::read(raw)?;
+        let elapsed=((time-a)/(z-a)).clamp(0.,1.)*dt;
+        Some((model,rigid::piece_at(rows,model,elapsed,b,c)?,elapsed))
+    }else{None};
     let mut maximum=0f64;
     for (index,vertex) in vertices.iter().enumerate(){
         b.charge(16,c)?;
@@ -108,9 +114,23 @@ pub(crate) fn verify(
             }
             Some(rotor::project_bound(original,model,*angle,*speed,b,c)?.0)
         }else{None};
+        let spatial_position=if let Some((model,hold,elapsed))=spatial.filter(|(m,_,_)|vertex["source"]["component"]==m.name){
+            b.charge(376,c)?;
+            let mut original=[0.;3];
+            for (world,term) in source.iter().enumerate(){
+                let at=usize::try_from(term["index"].as_u64().ok_or("E_BINDING: exact original spatial body direct XYZ coordinate")?)?;
+                let binding=bindings.get(at).ok_or("E_BINDING: actual spatial body direct coordinate identity")?;
+                if term["op"]!="coordinate"||binding["id"]!=model.name||binding["vertex"]!=vertex["source"]["vertex"]||
+                    binding["axis"].as_u64()!=Some(world as u64)||binding["frame"]!="world"||binding["unit"]!="m"{
+                    return Err("E_BINDING: exact rigid replay observation cannot use a substituted original surface expression".into());
+                }
+                original[world]=real(&states[0]["coordinates"][at])?;
+            }
+            Some(hold.observe(elapsed,model,original)?)
+        }else{None};
         for axis in 0..3{
             let baseline=b.live_bytes;
-            let bound=if let Some(pose)=rotor_position{Ok(pose[axis])}else{evaluate(&source[axis],&state,policy,b,c)};
+            let bound=if let Some(pose)=spatial_position.or(rotor_position){Ok(pose[axis])}else{evaluate(&source[axis],&state,policy,b,c)};
             b.live_bytes=baseline;
             maximum=maximum.max(discrepancy(bound?,f64::from(actual[axis]),absolute,relative)?);
         }
@@ -118,8 +138,11 @@ pub(crate) fn verify(
     b.reserve(4096)?;
     Ok(json!({"state":"observed-agreement","sampleSeconds":time,"clockInterval":[&times[low],&times[high]],
         "vertices":vertices.len(),"maxCoordinateDifferenceEnclosureMetres":maximum,"absoluteToleranceMetres":absolute,
-        "relativeTolerance":relative,"comparison":"all rendered world coordinates against bounded independent collision expressions",
-        "mountedRotorAnalyticObservation":rotor.is_some(),"continuousSurfaceEquivalence":false}))
+        "relativeTolerance":relative,"comparison":if spatial.is_some(){
+            "independent exact-clock spatial rigid half-hold evaluation for the body; directed collision expressions for other surfaces"
+        }else{"all rendered world coordinates against bounded independent collision expressions"},
+        "mountedRotorAnalyticObservation":rotor.is_some(),"spatialRigidObservation":spatial.is_some(),
+        "continuousSurfaceEquivalence":false}))
 }
 
 #[cfg(test)]
@@ -223,6 +246,7 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
     let direct=if full{direct_world_coordinates(geometry,coordinates,b,c)?}else{Vec::new()};
     let mut maximum_display_conversion=0f64;
     let mut rotor_segments=0usize;let mut previous_angle=None;
+    let mut spatial_segments=0usize;let mut spatial_phase=None;let mut previous_spatial_model=None;
     let match_vectors=|a:&Value,z:&Value,b:&mut Budget|->Result<bool>{
         let a=a.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact certified state vector")?;
         let z=z.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact retained renderer state vector")?;
@@ -304,6 +328,32 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             }
             if cursor!=dt{return Err("E_CLOCK: source rotor hold coverage does not match actual native interval".into());}
             rotor_segments=rotor_segments.checked_add(1).ok_or("E_LIMIT: exact mounted rotor trajectory segments")?;
+        }
+        let actual_spatial=&segment["spatialRigidWindow"];
+        if actual_spatial!=&integration["spatialRigidWindow"]{
+            return Err("E_BINDING: exact solved spatial pressure phases were lost or substituted in native replay".into());
+        }
+        if !actual_spatial.is_null(){
+            if !full||expected_kind!="linear-coordinate"||timeline["periodic"]==true||!actual_rotor.is_null()||
+                !source_impulse.is_null()||!segment["terminalContactImpulse"].is_null(){
+                return Err("E_SCOPE: spatial pressure hold replay cannot reuse another solver event or a periodic closing basis".into());
+            }
+            let (raw,rows)=rigid::rows(actual_spatial,&segment["sourceClock"])?;
+            if previous_spatial_model.is_some_and(|p|p!=raw){
+                return Err("E_BINDING: actual original spatial pressure mapping changed across windows".into());
+            }
+            previous_spatial_model=Some(raw);
+            let model=rigid::Model::read(raw)?;
+            let mut cursor=0.;
+            for row in rows{
+                let p=rigid::Piece::read(row,model,b,c)?;
+                if p.start!=cursor||spatial_phase.is_some_and(|old|p.initial!=old)||spatial_phase.is_none()&&!p.initial.initial(){
+                    return Err("E_BINDING: actual spatial pressure holds do not retain exact native half- and whole-key continuity".into());
+                }
+                spatial_phase=Some(p.terminal);cursor=p.end;
+            }
+            if cursor!=dt{return Err("E_CLOCK: native spatial pressure holds do not cover the exact projected interval".into());}
+            spatial_segments=spatial_segments.checked_add(1).ok_or("E_LIMIT: exact native spatial replay window count")?;
         }
         if segment["discoveredContactClock"]!=integration["discoveredImpactClock"]||
             segment["discoveredContactExecutionClock"]!=integration["discoveredImpactExecutionClock"]||
@@ -438,19 +488,21 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             maximum_display_conversion=maximum_display_conversion.max(observation?);
         }
     }
-    if rotor_segments!=0&&rotor_segments!=intervals.len(){
-        return Err("E_BINDING: mixed exact rotor and unsupported coordinate trajectory".into());
+    if rotor_segments!=0&&rotor_segments!=intervals.len()||spatial_segments!=0&&spatial_segments!=intervals.len(){
+        return Err("E_BINDING: mixed exact immersed path and unsupported coordinate trajectory".into());
     }
     b.reserve(4096)?;
     Ok(json!({"complete":true,"segments":intervals.len(),"coordinates":count,
         "verifiedStepInterval":[intervals.start,intervals.end],"coversWholeTrajectory":full,
         "scope":if rotor_segments!=0{"linear-liquid-collision-basis-with-separately-proved-original-mounted-rotor-rigid-trajectory"}
+            else if spatial_segments!=0{"original-pair-collision-proof-is-for-chords; separate-spatial-rigid-numerical-replay-and-hydraulic-sphere-clearance"}
             else if full{"every-retained-renderer-coordinate-polynomial-matches-its-independently-certified-solver-cell"}
             else{"exact-requested-world-event-segments-match-their-independently-certified-solver-cells"},
         "worldSurfaceTransformEquivalence":"requires-renderer-binding-and-separate-surface-observation",
-        "exactNativeImmersedRotorWindows":rotor_segments,
+        "exactNativeImmersedRotorWindows":rotor_segments,"nativeSpatialRigidReplayWindows":spatial_segments,
+        "spatialRigidCurvedPairCollisionEquivalenceClaimed":false,
         "directWorldDisplay":{"fullIntervalCoordinates":direct.len(),"maximumBinary32CastErrorMetres":
-            (!direct.is_empty()&&rotor_segments==0).then_some(maximum_display_conversion),"pathEvaluatorRoundoffIncluded":false,"indirectSkinningIncluded":false},
+            (!direct.is_empty()&&rotor_segments==0&&spatial_segments==0).then_some(maximum_display_conversion),"pathEvaluatorRoundoffIncluded":false,"indirectSkinningIncluded":false},
         "rasterOrMaterialEquivalence":false}))
 }
 

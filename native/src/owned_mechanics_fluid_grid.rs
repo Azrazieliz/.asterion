@@ -579,7 +579,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 let force_cap=affine.map_or([ax.abs(),az.abs()],|row|row.peak);
                 let driven_step=crests.map(|scope|scope.substep_bound(i,duration,b,c)).transpose()?.unwrap_or(duration);
                 let mut elapsed=0.;
-                let mut rotor_holds=Vec::new();
+                let mut rotor_holds=Vec::new();let mut spatial_holds=Vec::new();
                 while elapsed<duration{
                     if total_steps==max_steps{return Err("E_LIMIT: actual bounded rectangular liquid substep work".into());}
                     total_steps+=1;
@@ -672,6 +672,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     }else{None};
                     let planar_middle=if let (Some(hull),Some(previous))=(planar,planar_phase){
                         let (next,effective)=hull.half(previous,&mut water,original_bed,gravity,dt*0.5,false,&mut planar_ledger,b,c)?;
+                        if hull.has_spatial_rigid(){
+                            spatial_holds.try_reserve(2)?;
+                            spatial_holds.push(hull.spatial_replay_hold(previous,next,[elapsed,elapsed+dt*0.5],dt*0.5,b,c)?);
+                        }
                         planar_phase=Some(next);
                         Some(effective.ok_or("E_BINDING: actual original planar hull transport occupancy missing")?)
                     }else{None};
@@ -850,7 +854,12 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }
                     }
                     if let (Some(hull),Some(previous))=(planar,planar_phase){
-                        planar_phase=Some(hull.half(previous,&mut updated,original_bed,gravity,dt*0.5,true,&mut planar_ledger,b,c)?.0);
+                        let (next,_)=hull.half(previous,&mut updated,original_bed,gravity,dt*0.5,true,&mut planar_ledger,b,c)?;
+                        if hull.has_spatial_rigid(){
+                            let end=if dt==remaining{duration}else{elapsed+dt};
+                            spatial_holds.push(hull.spatial_replay_hold(previous,next,[elapsed+dt*0.5,end],dt*0.5,b,c)?);
+                        }
+                        planar_phase=Some(next);
                         for &cell in hull.cells(){
                             b.charge(96,c)?;
                             let q=*updated.get(cell).ok_or("E_BINDING: actual changed planar hydraulic support")?;
@@ -916,6 +925,12 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 if let (Some(hull),Some(state))=(planar,planar_phase){
                     b.reserve(1536)?;
                     frame["immersedPlanarSolid"]=state.wire();
+                    if let Some(model)=hull.spatial_replay_model(){
+                        use crate::owned_mechanics::spatial_rigid_replay as replay;
+                        b.reserve(2304)?;
+                        frame["spatialRigidWindow"]=json!({"schema":replay::SCHEMA,"scope":replay::SCOPE,
+                            "clock":{"start":times[0],"end":times[1],"units":"s"},"model":model,"holds":spatial_holds});
+                    }
                     let (effective,wet)=b.with_live_scope(|b|{
                         let (effective,wet)=hull.render_beds(state,&water,bed,b,c)?;
                         b.reserve(bytes(effective.len(),128)?)?;

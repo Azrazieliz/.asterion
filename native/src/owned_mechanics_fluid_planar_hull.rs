@@ -261,6 +261,13 @@ impl<'a> Hull<'a>{
     pub(super) fn has_spatial_rigid(&self)->bool{self.rigid.is_some()}
     pub(super) fn can_cross_surface(&self)->bool{self.spec.vertical.is_some_and(|p|p.floating.is_some())||
         self.spec.rigid.and_then(rigid::Policy::free_surface_error).is_some()}
+    pub(super) fn spatial_replay_model(&self)->Option<Value>{self.rigid.as_ref().map(|r|r.replay_model(self))}
+    pub(super) fn spatial_replay_hold(&self,initial:State,terminal:State,clock:[f64;2],dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let r=self.rigid.as_ref().ok_or("E_BINDING: actual spatial hull pressure hold exists without its native solver")?;
+        b.reserve(4096)?;b.charge(480,c)?;
+        Ok(json!({"rangeSeconds":clock,"integratedHalfStepSeconds":dt,
+            "initial":r.replay_phase(self,initial)?,"terminal":r.replay_phase(self,terminal)?}))
+    }
     pub(super) fn free_surface_wave_factor(&self,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         if let Some(route)=&self.rigid{return route.wave_factor(self,b,c);}
         if self.can_cross_surface(){floating::wave_factor(self,b,c)}else{Ok(1.)}

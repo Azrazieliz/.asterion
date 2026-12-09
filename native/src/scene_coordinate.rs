@@ -2,7 +2,7 @@
 //! values, derivatives and integration dt are retained as binary64, instead
 //! of being replaced by separately inferred quaternion or surface keyframes.
 use super::{check,Instance,Node,Property,RetainedScene,Result,Value};
-use crate::owned_mechanics::rotor_replay as rotor;
+use crate::owned_mechanics::{rotor_replay as rotor,spatial_rigid_replay as rigid};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone)]struct JointBinding{node:usize,property:Property,axis:usize,coordinate:usize}
@@ -10,8 +10,10 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[derive(Clone,Copy)]struct LogFactor{indices:[Option<usize>;3],radius:f64}
 #[derive(Clone)]
 struct RotorPath{pivot:[f64;3],axis:usize,vertices:Vec<([usize;3],[f64;3])>,windows:Vec<Vec<rotor::Piece>>}
+#[derive(Clone)]
+struct RigidPath{centre:[f64;3],vertices:Vec<([usize;3],[f64;3])>,windows:Vec<Vec<rigid::Piece>>}
 #[derive(Clone)]pub(super) struct Track{
-    coordinates:Vec<Vec<f64>>,velocities:Vec<Vec<f64>>,outgoing:Vec<Option<Vec<f64>>>,dt:Vec<f64>,times:Vec<f64>,cubic:bool,rotor:Option<RotorPath>,
+    coordinates:Vec<Vec<f64>>,velocities:Vec<Vec<f64>>,outgoing:Vec<Option<Vec<f64>>>,dt:Vec<f64>,times:Vec<f64>,cubic:bool,rotor:Option<RotorPath>,rigid:Option<RigidPath>,
     joints:Vec<JointBinding>,log_joints:BTreeMap<usize,[Option<usize>;3]>,lift_joints:BTreeMap<usize,AxisLift>,chain_joints:BTreeMap<usize,[LogFactor;2]>,surfaces:BTreeMap<(usize,usize),Vec<[usize;3]>>,dimension:usize,
 }
 fn real(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: actual retained mechanical scalar".into())}
@@ -252,8 +254,56 @@ impl Track{
             }
             Some(RotorPath{pivot:model.pivot,axis:model.axis,vertices,windows})
         }else{None};
+        let rigid=if segments.iter().any(|v|!v["spatialRigidWindow"].is_null()){
+            if cubic||rotor.is_some(){return Err("E_BINDING: solved spatial pressure holds cannot use cubic coordinates or another immersed trajectory".into());}
+            let model_wire=&segments[0]["spatialRigidWindow"]["model"];
+            let model=rigid::Model::read(model_wire)?;
+            let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==model.name);
+            let (part,_)=matching.next().ok_or("E_BINDING: exact native solved spatial renderer surface")?;
+            if matching.next().is_some(){return Err("E_BINDING: duplicate native spatial renderer surface identity".into());}
+            let instance=instances.get(part).ok_or("E_BINDING: actual spatial renderer instance")?;
+            let layout=surfaces.get(&(instance.node,instance.primitive)).ok_or("E_BINDING: complete original spatial body vertex binding")?;
+            reserve(bytes,layout.len().checked_mul(96).and_then(|v|v.checked_add(segments.len().checked_mul(32)?))
+                .ok_or("E_LIMIT: actual native spatial replay vertices and window storage")?,limit)?;
+            let mut vertices=Vec::new();vertices.try_reserve_exact(layout.len())?;
+            for &ids in layout{
+                admit(128)?;
+                let point=ids.map(|i|coordinates[0][i]);
+                model.original_point(point)?;
+                vertices.push((ids,point));
+            }
+            let mut windows=Vec::new();windows.try_reserve_exact(segments.len())?;
+            let mut phase=None;
+            for (i,segment) in segments.iter().enumerate(){
+                let (scope,rows)=rigid::rows(&segment["spatialRigidWindow"],&segment["sourceClock"])?;
+                if scope!=model_wire{return Err("E_BINDING: original spatial sphere and pose law changed across source keys".into());}
+                reserve(bytes,rows.len().checked_mul(std::mem::size_of::<rigid::Piece>()).ok_or("E_LIMIT: retained spatial pressure hold extent")?,limit)?;
+                let mut pieces=Vec::new();pieces.try_reserve_exact(rows.len())?;
+                let mut cursor=0.;
+                for raw in rows{
+                    admit(2200)?;
+                    let mut proof=crate::owned_inference::Budget::new(1<<15,2200);
+                    let piece=rigid::Piece::read(raw,model,&mut proof,c)?;
+                    if piece.start!=cursor||phase.is_some_and(|old|old!=piece.initial)||phase.is_none()&&!piece.initial.initial(){
+                        return Err("E_BINDING: original native spatial half-hold phases do not join exactly".into());
+                    }
+                    cursor=piece.end;phase=Some(piece.terminal);pieces.push(piece);
+                }
+                if cursor!=dt[i]{return Err("E_CLOCK: spatial pressure holds do not cover exact native source interval".into());}
+                let phase=phase.ok_or("E_BINDING: actual terminal spatial replay phase")?;
+                for &(ids,point) in &vertices{
+                    admit(240)?;
+                    let end=phase.project(point,model.centre)?;
+                    if (0..3).any(|k|(end[k]-coordinates[i+1][ids[k]]).abs()>model.projection){
+                        return Err("E_BINDING: actual rigidly transformed native source key and rendered vertex disagree".into());
+                    }
+                }
+                windows.push(pieces);
+            }
+            Some(RigidPath{centre:model.centre,vertices,windows})
+        }else{None};
         admit(times.len()as u64)?;
-        Ok(Self{coordinates,velocities,outgoing,dt,times:times.to_vec(),cubic,rotor,joints,log_joints,lift_joints,chain_joints,surfaces,dimension})
+        Ok(Self{coordinates,velocities,outgoing,dt,times:times.to_vec(),cubic,rotor,rigid,joints,log_joints,lift_joints,chain_joints,surfaces,dimension})
     }
     pub fn sample(&self,time:f64,c:&AtomicBool)->Result<Vec<f64>>{
         check(c)?;let lower=self.times.partition_point(|t|*t<=time).saturating_sub(1).min(self.times.len()-1);let upper=(lower+1).min(self.times.len()-1);
@@ -279,6 +329,19 @@ impl Track{
                     let pose=rotor::project(p,rotor.pivot,rotor.axis,angle);
                     if pose.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: posed mounted rotor overflow".into());}
                     for k in 0..3{result[ids[k]]=pose[k];}
+                }
+            }
+        }
+        if let Some(rigid)=&self.rigid{
+            if u>0.&&u<1.{
+                let elapsed=u*self.dt[lower];
+                let pieces=&rigid.windows[lower];
+                let at=pieces.partition_point(|p|p.end<=elapsed).min(pieces.len()-1);
+                let pose=pieces[at].sample(elapsed)?;
+                for (i,&(ids,p)) in rigid.vertices.iter().enumerate(){
+                    if i%4096==0{check(c)?;}
+                    let posed=pose.project(p,rigid.centre)?;
+                    for k in 0..3{result[ids[k]]=posed[k];}
                 }
             }
         }
@@ -328,6 +391,10 @@ impl Track{
         if let Some(rotor)=&self.rotor{
             retained.vec(&rotor.vertices)?;retained.vec(&rotor.windows)?;
             for window in &rotor.windows{retained.vec(window)?;}
+        }
+        if let Some(rigid)=&self.rigid{
+            retained.vec(&rigid.vertices)?;retained.vec(&rigid.windows)?;
+            for window in &rigid.windows{retained.vec(window)?;}
         }
         retained.add((self.surfaces.len()as u64).checked_mul(256).ok_or("E_LIMIT: actual coordinate map retention")?)?;for rows in self.surfaces.values(){retained.vec(rows)?;}Ok(())
     }

@@ -934,7 +934,9 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                     row["integration"]["floatingHullWetState"]=super::copy(&frame["floatingHullWetState"],b,c)?;
                 }
                 row["integration"]["immersedPlanarSolidVisualPath"]=if hull.has_spatial_rigid(){
-                    json!("original pressure force and torque drive six-axis rigid source keys; full rotational/translated clearance independently bounded; display between source keys is a chord, not exact rigid replay")
+                    if frame["spatialRigidWindow"].is_null(){return Err("E_BINDING: solved six-axis rigid motion lost its actual native pressure holds".into());}
+                    row["integration"]["spatialRigidWindow"]=super::copy(&frame["spatialRigidWindow"],b,c)?;
+                    json!("six-axis pressure half-hold numerical replay with an independently bounded body-sphere hydraulic path; generic pair-collision witness is only for source-key chords")
                 }else if hull.has_fixed_bearing(){
                     json!("original pressure torque drives exact rigid source keys; full bearing sweep bounded independently; display between source keys is a chord, not exact rigid replay")
                 }else{json!("physical two-axis native pressure substeps checked separately; bound source-key chord in original rigid geometry playback")};
@@ -1524,6 +1526,22 @@ mod future_liquid_source_fixtures{
         let last=stage(&free_program,&json!({"source":free,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(last["frame"],native["frames"][1]);
         assert_eq!(last["conservation"]["frames"],liquid["frames"]);
+        let output=&native["frames"][0]["integration"];
+        let packet=&output["spatialRigidWindow"];
+        let (model,holds)=super::super::spatial_rigid_replay::rows(packet,&output["sourceClock"]).unwrap();
+        let model=super::super::spatial_rigid_replay::Model::read(model).unwrap();
+        let hold=super::super::spatial_rigid_replay::Piece::read(&holds[0],model,&mut budget(),&c).unwrap();
+        let sample=0.5*(hold.start+hold.end);
+        let pose=hold.sample(sample).unwrap();
+        let point=|start|std::array::from_fn(|k|real(&free["initial"]["coordinates"][start+k]).unwrap());
+        let a=point(base-9);let z=point(base-6);
+        let a_sample=pose.project(a,model.centre).unwrap();
+        let z_sample=pose.project(z,model.centre).unwrap();
+        let distance=|a:[f64;3],z:[f64;3]|(a[0]-z[0]).hypot(a[1]-z[1]).hypot(a[2]-z[2]);
+        assert!((distance(a_sample,z_sample)-distance(a,z)).abs()<1e-12);
+        let first_stage_proof=&first["frame"]["integration"]["spatialRigidWindow"];
+        assert_eq!(first_stage_proof,packet);
+        assert_eq!(last["frame"]["integration"]["spatialRigidWindow"],native["frames"][1]["integration"]["spatialRigidWindow"]);
         let mut forged=first["frontier"].clone();
         forged["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["observedWorldCentreCrossExteriorImpulse"][0]=json!([1.,1.]);
         assert!(stage(&free_program,&json!({"source":free,"frontier":forged}),&mut budget(),&c).is_err());

@@ -512,6 +512,9 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     let segments=row(&track["segments"])?;
     for segment in segments{
         b.charge(16,c)?;
+        if !segment["spatialRigidWindow"].is_null(){
+            return Err(unsupported("retained six-axis pressure half-holds require a separately qualified standard GLB approximation; a linear mesh chord is not equivalent"));
+        }
         if !segment["immersedRotorWindow"].is_null(){
             return Err(unsupported("exact submerged rotor exponential playback has no equivalent glTF key interpolation"));
         }

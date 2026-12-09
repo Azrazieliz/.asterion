@@ -169,6 +169,19 @@ impl Binding{
             .ok_or("E_LIMIT: retained original spatial source geometry and calibrated material mass witnesses")?)?;
         Ok(result)
     }
+    pub(super) fn replay_model(&self,h:&Hull<'_>)->Value{
+        json!({"schema":"asterion.native-spatial-rigid-replay-model/1","component":h.name,
+            "originalCentreOfMassMetres":self.policy.centre,"verifiedSolidSphereRadiusMetres":self.radius,
+            "maximumRigidProjectionErrorMetres":self.policy.projection,"maximumTranslationResidualMetres":h.spec.position_error,
+            "maximumQuaternionChartResidual":self.policy.chart})
+    }
+    pub(super) fn replay_phase(&self,h:&Hull<'_>,state:State)->Result<Value>{
+        let pose=self.pose(h,state)?;
+        let rigid=state.rigid.ok_or("E_BINDING: actual native spatial phase for replay")?;
+        let mut velocity=h.translate(state.velocity);velocity[h.vertical]=rigid.vertical_speed;
+        Ok(json!({"displacementWorldMetres":pose.shift,"velocityWorldMetresPerSecond":velocity,
+            "unitQuaternionChart":rigid.chart,"angularVelocityWorldRadiansPerSecond":rigid.angular}))
+    }
     fn pose(&self,h:&Hull<'_>,state:State)->Result<occupancy::RigidPose>{
         let p=state.rigid.ok_or("E_BINDING: exact retained spatial rigid pose")?;
         self.policy.check(p)?;
@@ -541,7 +554,8 @@ impl Ledger{
             "maximumAngularImpulseErrorNewtonMetreSeconds":policy.impulse,"maximumCoupledWorkResidualJoules":policy.work,
             "absoluteCoupledWorkResidualJoules":row(self.absolute),"maximumObservedImplicitAngularImpulseError":self.implicit,
             "maximumObservedExteriorAngularImpulseError":self.actual,"legacyPlanarWorkFieldsNotApplicable":true,
-            "linearAndAngularLiquidMomentumClosureClaimed":false,"interKeyRigidbodyRendererEquivalenceClaimed":false});
+             "linearAndAngularLiquidMomentumClosureClaimed":false,"interKeyRigidbodyRendererEquivalenceClaimed":false,
+            "interKeyRigidNumericalReplayRetained":true});
         if let Some(p)=policy.free_surface{v["freeSurface"]=json!({"schema":wet::SCHEMA,"headToleranceMetres":p.error});}
         if let Some(i)=policy.inertia.scalar(){v["isotropicMomentOfInertiaKgMetresSquared"]=json!(i);}
         else{
@@ -560,7 +574,7 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before["schema"]!=RECEIPT||after["schema"]!=RECEIPT||
         ["originalCentreOfMassMetres", "isotropicMomentOfInertiaKgMetresSquared","calibratedTensor","freeSurface","maximumAngularImpulseErrorNewtonMetreSeconds",
             "maximumCoupledWorkResidualJoules","legacyPlanarWorkFieldsNotApplicable","linearAndAngularLiquidMomentumClosureClaimed",
-            "interKeyRigidbodyRendererEquivalenceClaimed"].into_iter().any(|k|before[k]!=after[k]){
+            "interKeyRigidbodyRendererEquivalenceClaimed","interKeyRigidNumericalReplayRetained"].into_iter().any(|k|before[k]!=after[k]){
         return Err("E_BINDING: original independently admitted spatial rigid authority changed at recovery".into());
     }
     before["observedPressureHalfSteps"]=json!(add_count(&before["observedPressureHalfSteps"],&after["observedPressureHalfSteps"])?);
@@ -595,7 +609,7 @@ pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;
         value["isotropicMomentOfInertiaKgMetresSquared"]!=json!(p.inertia.scalar())||value["calibratedTensor"]!=p.inertia.evidence()||
         real(&value["maximumAngularImpulseErrorNewtonMetreSeconds"])?!=p.impulse||real(&value["maximumCoupledWorkResidualJoules"])?!=p.work||
         value["legacyPlanarWorkFieldsNotApplicable"]!=true||value["linearAndAngularLiquidMomentumClosureClaimed"]!=false||
-        value["interKeyRigidbodyRendererEquivalenceClaimed"]!=false{
+        value["interKeyRigidbodyRendererEquivalenceClaimed"]!=false||value["interKeyRigidNumericalReplayRetained"]!=true{
         return Err("E_BINDING: actual bound spatial rigid inertia and original six-DOF pressure schedule".into());
     }
     let vector=|key:&str|->Result<V>{
