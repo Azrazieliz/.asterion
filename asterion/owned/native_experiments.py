@@ -606,6 +606,18 @@ class NativeExperimentSession:
                             transient.claim(request)
                             result, observation = self._invoke(role, request, deadline, owner, rejected_dispatch=rejected_dispatch)
                             request = None
+                    elif kind in {"d24Task","d24AcceptedPlate"}:
+                        from .wp04_d24_task_runner import bind_edited_plate,run_durable
+                        allowed={"id","kind","file","request"}|({"controller","artifacts"} if kind=="d24Task" else set())
+                        if execution_scope is None or set(step)-allowed or expected_error is not None:
+                            fail("invalid_experiment", "D24 durable calls require their exact admitted closed host scope")
+                        with MemoryOwner(self.budget) as transient:
+                            request=resolve_observed(step["request"],results,self.budget)
+                            transient.claim(request)
+                            if kind=="d24Task":
+                                result,observation=run_durable(self,role,request,step["controller"],deadline,owner)
+                            else:
+                                result,observation=bind_edited_plate(self,role,request,deadline,owner)
                     elif kind == "reopen":
                         if set(step) - {"id", "kind", "file"}:
                             fail("invalid_experiment", "Reopen cannot replace a captured source or its policy")
@@ -780,6 +792,13 @@ class NativeExperimentSession:
                     identity = export["id"]
                     if identity in artifacts or not isinstance(identity, str) or not identity:
                         fail("invalid_artifact", "Trial export must select a unique actual native artifact identity")
+                    if export.get("kind")=="d24-task-codec":
+                        from .wp04_d24_task_runner import capture_durable
+                        if kind!="d24Task" or execution_scope is None:
+                            fail("invalid_artifact", "D24 retained bytes require their actual dedicated ordinary task")
+                        artifacts[identity]=capture_durable(self,role,result,handle,export,step["controller"],deadline)
+                        owner.claim(artifacts)
+                        continue
                     if export.get("kind") == "inline-codec":
                         artifacts[identity] = self._capture_inline_codec(handle, export, role)
                         owner.claim(artifacts)

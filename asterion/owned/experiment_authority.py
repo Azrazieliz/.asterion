@@ -19,7 +19,7 @@ TRUST = frozenset({"/trustedKeys", "/revokedKeys", "/minimumEpochs"})
 CONSTRUCTION = TRUST | {"/path", "/signingKeyFile", "/construct", "/edit", "/namespace",
     "/profile", "/nexusOriginals", "/maximumCandidateBytes"}
 HOST_METHODS = {
-    "nativeTask": TRUST | {"/journal", "/files", "/schedulerPolicy", "/taskGrant", "/executionAuthorized"},
+    "nativeTask": TRUST | {"/journal", "/files", "/schedulerPolicy", "/taskGrant", "/executionAuthorized", "/worker"},
     "nativeConstruct": CONSTRUCTION,
     "nativeStageCandidate": CONSTRUCTION | {"/stagingPath", "/baseFile"},
     "nativePublishCandidate": TRUST | {"/path", "/candidateFile", "/namespace", "/construct", "/edit", "/publicationGrant", "/maximumCandidateBytes"},

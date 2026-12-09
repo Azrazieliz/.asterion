@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -216,6 +216,27 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             fail("D09 must attach the actual signed depth owner to the ordinary E03 receiver")
         recipe=tuple((stage,role,methods,(*deps,"d09-attach-depth") if stage=="reconstruct" else deps)
                      for stage,role,methods,deps in recipe)
+    if d24_native is not None:
+        from .wp04_d24_qualification import ATTACH_AT, validate_d24_native
+        if fixture!="D24":
+            fail("D24 ordinary adoption and signed task receipts cannot replace another worked trace")
+        validate_d24_native(d24_native,stages)
+        existing={row[0]:row for row in recipe}
+        # Actual accepted E01 plate must independently reopen before either
+        # of the ordinary E04 codec tasks is allowed to see its source lease.
+        recipe=tuple(existing[key] for key in ("plate","mask","mark","motion-mask"))+(
+            ("character-feature","character",_QUERY,()),("theme-construction","theme",_STUDY,()),
+            ("style-construction","art-style",_STUDY,("character-feature","theme-construction")),
+            ("new-flat","artwork",_PRODUCE,("character-feature","theme-construction","style-construction")),
+            existing["unclipped-flat"],
+            ("edit","artwork",_PRODUCE,("plate","mask","d24-artwork-original")),
+            ("accepted","original",_QUERY,("edit",)),
+            existing["hair"],existing["ribbon"],
+            ("animate","animation",_PRODUCE,("accepted","hair","ribbon","motion-mask","d24-animation-original",
+                "d24-animation-hair","d24-animation-ribbon")),
+            ("ugoira","animation",_PRODUCE,("accepted","hair","ribbon","motion-mask","d24-animation-original",
+                "d24-animation-hair","d24-animation-ribbon")))
+        outputs={**outputs,"apng":("animate",_APNG)}
     if not isinstance(stages, dict) or set(stages) != {row[0] for row in recipe}:
         fail("Worked trace needs every actual native stage", fixture=fixture)
     if not isinstance(exports, dict) or set(exports) != set(outputs) or not isinstance(readers, dict) or set(readers) != set(outputs):
@@ -254,6 +275,12 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                     fail("D10 must use actual signed native attach operations")
                 identity="d10-attach-"+clip_role
                 steps.append({"id":identity,"kind":"request","file":role,"request":deepcopy(attachment)})
+                available.add(identity)
+                origin[identity]=identity
+        if d24_native is not None:
+            for attachment in ATTACH_AT.get(stage,()):
+                identity="d24-"+attachment
+                steps.append({"id":identity,"kind":"request","file":role,"request":deepcopy(d24_native["attachments"][attachment])})
                 available.add(identity)
                 origin[identity]=identity
         if d08_enrollment is not None and stage=="before":
@@ -347,6 +374,11 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             # their actual result/lease/revision references.
             sources.update(origin[name] for name in refs)
             step = {"id": identity, "file": role, "kind": "request", **deepcopy(row)}
+            if d24_native is not None:
+                if stage in d24_native["tasks"]:
+                    step.update(kind="d24Task",controller=deepcopy(d24_native["tasks"][stage]))
+                elif stage=="accepted":
+                    step["kind"]="d24AcceptedPlate"
             steps.append(step)
             available.add(identity)
             origin[identity] = stage
@@ -383,12 +415,14 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if origin.get(step_id) != stage:
             fail("Conventional output must originate in its actual worked production/read stage", output=identity)
         kind = export.get("kind")
-        if set(export) - {"pointer", "step", "kind"} or kind not in (None, "inline-codec"):
+        if set(export) - {"pointer", "step", "kind"} or kind not in (None, "inline-codec", "d24-task-codec"):
             fail("Worked export cannot supply a literal file, bytes or authority", output=identity)
         selector = {"id": identity, "pointer": export["pointer"]}
-        if kind == "inline-codec":
+        if kind in {"inline-codec","d24-task-codec"}:
             selector.update(kind=kind, mediaTypes=deepcopy(reader["mediaTypes"]), maximumBytes=maximum)
         step = next(item for item in steps if item["id"] == step_id)
+        if (kind=="d24-task-codec")!=(step["kind"]=="d24Task"):
+            fail("D24 journal artifact must be read from its exact completed ordinary native task")
         if step.get("expectedError"):
             fail("A negative probe cannot stand in for an accepted output", output=identity)
         step.setdefault("artifacts", []).append(selector)
@@ -404,7 +438,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None):
+                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -428,6 +462,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d10_attachments"]=deepcopy(d10_attachments)
     if d09_attachment is not None:
         binding["d09_attachment"]=deepcopy(d09_attachment)
+    if d24_native is not None:
+        binding["d24_native"]=deepcopy(d24_native)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -446,7 +482,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -1422,10 +1458,16 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         motion_probes["actualNativeExecution"] = observe_flat_motion_execution(
             native_state, records["edited-plate"].get("sha256"), motion_reference,
             (truth or {}).get("wp04FlatMotionExecution"), budget)
-    return {"plate_extent_pixels": list(extent), "protected_pixel_rgba": protected,
-            "period_frame_count": [6, 120], "frame_milliseconds": [50]*len(apng),
+    result={"plate_extent_pixels": list(extent), "protected_pixel_rgba": protected,
+            "period_frame_count": [sum(rational(frame["duration"]) for frame in apng).numerator, len(apng)],
+            "frame_milliseconds": [int(rational(frame["duration"])*1000) for frame in apng],
             "localEdit": edit_check, "actualFramesDifferingFromAcceptedPlate": differing,
             "decodedApngUgoiraPixelEquality": all("rgba" in frame for frame in apng),
             "decodedApngUgoiraFullPixelSha256Match": all("rgba" not in frame for frame in apng),
             "actualProtectedPixelsPreserved": True,
             "actualSampledMotionProbes": motion_probes}
+    enrolled=(truth or {}).get("wp04D24Enrollment")
+    if enrolled is not None:
+        from .wp04_d24_qualification import observe_d24_enrollment
+        result.update(observe_d24_enrollment(native_state, records, result, enrolled,truth,budget))
+    return result
