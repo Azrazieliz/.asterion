@@ -158,7 +158,7 @@ def _d24_flat_motion_observation_fixture():
     plate = frame(7,7)
     frames = [frame({10:13,30:1}.get(k,7), {15:11,45:3}.get(k,7), k==15) for k in range(120)]
     mask = bytearray([255]*(width*height))
-    truth = {"hair":{"anchor":[0,0], "tip":[7,0], "axis":[1,0], "anchorRgba":list(anchor), "tipRgba":list(hair)},
+    truth = {"nativeWindowsPointer":"/construction/nativeWindows", "hair":{"anchor":[0,0], "tip":[7,0], "axis":[1,0], "anchorRgba":list(anchor), "tipRgba":list(hair)},
              "ribbon":{"anchor":[0,1], "tip":[7,1], "axis":[1,0], "anchorRgba":list(anchor), "tipRgba":list(ribbon)},
              "reveal":{"frame":15, "point":[5,2], "occludedRgba":list(cover)}}
     return plate,frames,mask,truth
@@ -193,3 +193,29 @@ def test_d24_any_animation_is_not_evidence_for_both_motions_and_revealed_paint(s
         mask[13] = 0
     with pytest.raises(OwnedFault):
         _d24_observe_motion_probes(plate,frames,mask,truth,Budget(1<<20,1000,0))
+
+
+def test_d24_reveal_must_be_observed_at_the_same_native_pixel_and_not_canonical():
+    from asterion.owned.checkpoint19_wp04_scenarios import _d24_observe_motion_probes, _d24_observe_native_reveal
+    from asterion.owned.contracts import Budget
+    plate,frames,mask,truth = _d24_flat_motion_observation_fixture()
+    budget = Budget(1<<20,5000,0)
+    reveal = _d24_observe_motion_probes(plate,frames,mask,truth,budget)["reveal"]
+    rows = [{"schema":"asterion.native-artwork-frame-provenance/1", "frame":i,
+             "completionIsCanonicalObservation":False, "firstNewlyUncovered":None,
+             "newlyUncoveredPixels":0, "revealedMaterialWitnesses":[]} for i in range(len(frames))]
+    row = rows[reveal["actualFrame"]]
+    row.update(firstNewlyUncovered=35,newlyUncoveredPixels=1)
+    windows = [{"firstFrame":0,"frameCount":80,"artworkFrameProvenance":rows[:80]},
+               {"firstFrame":80,"frameCount":40,"artworkFrameProvenance":rows[80:]}]
+    state = {"steps":{"animate":{"result":{"construction":{"nativeWindows":windows}}}}}
+    pointer = truth["nativeWindowsPointer"]
+    seen = _d24_observe_native_reveal(state,frames,reveal,pointer,budget)
+    assert seen == {"actualRetainedArtworkFrames":120,"revealMatchedNativeInferredWitness":True}
+    row["firstNewlyUncovered"] = 34
+    with pytest.raises(OwnedFault):
+        _d24_observe_native_reveal(state,frames,reveal,pointer,budget)
+    row["firstNewlyUncovered"] = 35
+    row["completionIsCanonicalObservation"] = True
+    with pytest.raises(OwnedFault):
+        _d24_observe_native_reveal(state,frames,reveal,pointer,budget)

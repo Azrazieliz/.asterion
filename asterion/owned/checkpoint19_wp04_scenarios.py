@@ -14,6 +14,7 @@ import math
 from .contracts import OwnedFault
 from .conformance import protected_pixels, rational, reserved
 from .checkpoint19_worked_fixtures import SPECIFICATION_SHA256, REQUIRED_OBSERVATIONS
+from .native_experiments import exact_pointer
 
 
 def fail(message, **details):
@@ -172,6 +173,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                     fail("Only the designated negative probe can expect rejection", stage=stage)
                 if not isinstance(row["expectedError"], str) or not row["expectedError"]:
                     fail("Negative rejection must bind an actual error code", stage=stage)
+            if stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
+                fail("D09 must actually reject the independently specified under-clearance candidate before export")
             identity = stage if index == len(rows)-1 else f"{stage}:{index}"
             refs = _references(request, available)
             # Retain dependencies across multi-step task workflows, including
@@ -383,7 +386,7 @@ def _d24_observe_motion_probes(plate, frames, mask, reference, budget):
     """Distinguish both independently localized Motion phases from arbitrary edits."""
     if len(frames) != 120 or len(mask) != plate["width"]*plate["height"]:
         fail("D24 motion probes require the actual six-second frame roster and full edit mask")
-    if not isinstance(reference, dict) or set(reference) != {"hair", "ribbon", "reveal"}:
+    if not isinstance(reference, dict) or set(reference) != {"hair", "ribbon", "reveal", "nativeWindowsPointer"}:
         fail("D24 requires independently frozen feature rays for both Motion files and disocclusion")
     observed = {}
     # Positive then negative peak (native frame k represents k/20 seconds).
@@ -428,6 +431,53 @@ def _d24_observe_motion_probes(plate, frames, mask, reference, budget):
     observed["reveal"] = {"actualFrame": reveal["frame"], "point": list(reveal["point"]),
                           "originalRgba": list(occluded), "revealedRgba": list(revealed)}
     return observed
+
+
+def _d24_observe_native_reveal(native_state, frames, reveal, pointer, budget):
+    """Bind the independently decoded reveal ray to real retained E04 provenance."""
+    outcome = native_state["steps"]["animate"]["result"]
+    windows = exact_pointer(outcome, pointer)
+    if not isinstance(windows, list) or not 0 < len(windows) <= len(frames):
+        fail("D24 needs the actual native artwork continuation roster")
+    k = reveal["actualFrame"]
+    x, y = reveal["point"]
+    pixel_index = y*frames[k]["width"] + x
+    end = 0
+    witnessed = False
+    for window in windows:
+        budget.charge(work=1)
+        if not isinstance(window, dict):
+            fail("D24 artwork provenance is not an actual retained window")
+        first, count = window.get("firstFrame"), window.get("frameCount")
+        entries = window.get("artworkFrameProvenance")
+        if (type(first) is not int or first != end or type(count) is not int
+                or not 0 < count <= len(frames)-first or not isinstance(entries, list) or len(entries) != count):
+            fail("D24 actual retained artwork provenance has a gap, overlap or missing frame")
+        for index, row in enumerate(entries, first):
+            budget.charge(work=1)
+            if (not isinstance(row, dict) or type(row.get("frame")) is not int or row["frame"] != index
+                    or row.get("schema") != "asterion.native-artwork-frame-provenance/1"
+                    or row.get("completionIsCanonicalObservation") is not False):
+                fail("D24 actual frame provenance failed native scope or overclaimed canonical evidence", frame=index)
+            if index != k:
+                continue
+            uncovered = row.get("firstNewlyUncovered")
+            count_uncovered = row.get("newlyUncoveredPixels")
+            pairs = row.get("revealedMaterialWitnesses")
+            if not isinstance(pairs, list):
+                fail("D24 frame has no typed newly visible material roster")
+            matched = False
+            for witness in pairs:
+                budget.charge(work=1)
+                if (isinstance(witness, dict) and type(witness.get("pixelIndex")) is int
+                        and witness["pixelIndex"] == pixel_index and witness.get("completionWasGenerated") is True):
+                    matched = True
+            witnessed = matched or (type(uncovered) is int and uncovered == pixel_index
+                                    and type(count_uncovered) is int and count_uncovered > 0)
+        end += count
+    if end != len(frames) or not witnessed:
+        fail("D24 independently decoded reveal does not match the actual native inferred-completion witness", frame=k)
+    return {"actualRetainedArtworkFrames": end, "revealMatchedNativeInferredWitness": True}
 
 
 def _mask(frame, extent, budget):
@@ -610,6 +660,14 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         return {"canonicalRevisionBefore": before["revision"], "canonicalRevisionAfter": after["revision"],
                 "originalClosureRetainedBeforePublication": True, "actualHistoricalQueryUnchanged": True}
     if fixture == "D09":
+        adverse = native_state["steps"]["adverse"]
+        rejection = adverse.get("observation", {})
+        outcome = adverse.get("result", {})
+        failure = outcome.get("actualError")
+        if (failure != "E_EVIDENCE" or rejection.get("actualCode") != failure
+                or rejection.get("expectedFailureObserved") is not True
+                or "radial clearance" not in outcome.get("message", "").casefold()):
+            fail("D09 adverse radial-clearance candidate was not actually rejected")
         observed = {}
         for name in _OUTPUTS[fixture]:
             artifact = records.get(name, {})
@@ -630,7 +688,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             fail("D09 original radial clearance needs the independently reopened unedited asset")
         clearance=_radial_clearance(constructed,constructed["poses"][0],reference["clearance"],budget)
         hinge=_hinge_edit(reconstructed,reconstructed["poses"][0],reconstructed["poses"][1],reference["hinge"],budget)
-        return {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge}
+        return {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
+                "actualAdverseRejection": failure}
     if fixture == "D10":
         clock = {}
         for name in ("apng", "ugoira", "video"):
@@ -693,7 +752,10 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             differing += a["rgba"] != edited["rgba"]
         if not differing:
             fail("D24 decoded animation contains no actual temporal movement")
-        motion_probes = _d24_observe_motion_probes(edited, apng, motion, (truth or {}).get("wp04FlatMotionProbes"), budget)
+        motion_reference = (truth or {}).get("wp04FlatMotionProbes")
+        motion_probes = _d24_observe_motion_probes(edited, apng, motion, motion_reference, budget)
+        motion_probes["actualInferredProvenance"] = _d24_observe_native_reveal(
+            native_state, apng, motion_probes["reveal"], motion_reference["nativeWindowsPointer"], budget)
     return {"plate_extent_pixels": list(extent), "protected_pixel_rgba": protected,
             "period_frame_count": [6, 120], "frame_milliseconds": [50]*len(apng),
             "localEdit": edit_check, "actualFramesDifferingFromAcceptedPlate": differing,
