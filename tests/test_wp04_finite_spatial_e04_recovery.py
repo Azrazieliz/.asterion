@@ -3,13 +3,17 @@ from contextlib import ExitStack
 from fractions import Fraction
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
 
+import pytest
+
 from asterion.native_host import NativeLibrary
 from asterion.owned.conformance import decode_images,png_schedule,rational,reserved
 from asterion.owned.contracts import Budget,OwnedFault
+from asterion.owned.independent_glb import IndependentGLB
 
 
 def _hash_frames(raw,budget,limits,*,png=False):
@@ -40,6 +44,39 @@ def _read(library,host,task,stage,identity,expected,maximum,budget,consume):
         return consume(bytes(data))
 
 
+def _observe_glb(raw,budget,case,timeline):
+    proof=case["glbWitness"]
+    actual=[]
+    with IndependentGLB(raw,budget,**case["glbReaderLimits"]) as reader:
+        assert len(reader.document["animations"])==1
+        document=reader.document
+        nodes=document["nodes"]
+        clip=document["animations"][0]
+        lanes={(nodes[row["target"]["node"]]["name"],row["target"]["path"]):row for row in clip["channels"]}
+        assert len(lanes)==len(clip["channels"])==len(timeline["channels"])
+        for lane in timeline["channels"]:
+            actual_lane=lanes[(lane["target"]["id"],lane["path"])]
+            definition=clip["samplers"][actual_lane["sampler"]]
+            assert definition.get("interpolation","LINEAR")==lane["interpolation"]
+            knots=[float(rational(k)) for k in lane.get("times",timeline["times"])]
+            observed=[row[0] for row in reader.accessor(definition["input"])]
+            assert len(observed)==len(knots) and all(a<b for a,b in zip(observed,observed[1:]))
+            assert all(abs(a-b)<=proof["maximumClockErrorSeconds"] for a,b in zip(observed,knots,strict=True))
+        assert len(proof["observedPoses"])>=3
+        assert any(rational(p["time"]) not in {rational(k) for k in timeline["times"]} for p in proof["observedPoses"])
+        for row in proof["observedPoses"]:
+            time=float(rational(row["time"]))
+            mesh=reader.pose(animation=0,time=time,include_geometry=True)
+            primitive,=tuple(p for p in mesh["primitives"] if nodes[p["node"]]["name"]==row["node"]
+                and p["primitive"]==row["primitive"])
+            if row["skinned"]:
+                assert primitive["skinJoints"]>0
+            observed=primitive["actualPositions"][row["originalVertexOrdinal"]]
+            assert math.dist(observed,row["independentlyMeasuredWorldMetres"])<=proof["maximumPoseErrorMetres"]
+            actual.append(observed)
+    return (sha256(raw).hexdigest(),actual)
+
+
 def _observe(library,case,root,budget,*,interrupt):
     host={**case["hostOptions"],"journal":str(root)}
     specification=case["taskSpecification"]
@@ -53,6 +90,7 @@ def _observe(library,case,root,budget,*,interrupt):
     assert request["finiteMotionSource"]["revision"]==case["independentlyEnrolledMotion"]["revision"]
     accepted=library.task({**host,"operation":"submit","spec":specification})["task"]
     assert accepted["status"]=="queued" and accepted["stage"]==0
+    wants_glb=request.get("includeAnimatedGlb",False)
     paused=None
     with ExitStack() as stack:
         session=stack.enter_context(library.open(case["executable"],**case["openOptions"]))
@@ -107,17 +145,29 @@ def _observe(library,case,root,budget,*,interrupt):
             lambda data:_hash_frames(data,budget,limits,png=True))
         assert picture==[display]
     assert elapsed==rational(timeline["duration"])
-    return timeline,playback,construction["frameJournal"]
+    if wants_glb:
+        glb,=tuple(row for row in product["artifacts"] if row["filename"].endswith(".glb"))
+        assert construction["alternateExportStatus"]["glb"]["state"]=="available"
+        assert checkpoint["native_state"]["outputs"]==product["outputs"]
+        output,=tuple(row for row in product["objects"] if row["id"]==product["outputs"][0])
+        assert {"format":"glb","resource":glb["id"],"filename":glb["filename"]} in output["payload"]["exports"]
+        scene_file=_read(library,host,task,stage,ids[glb["taskArtifactName"]],glb["sha256"],limits["maximumGlbBytes"],budget,
+            lambda data:_observe_glb(data,budget,case,timeline))
+    else:
+        scene_file=None
+    return timeline,playback,construction["frameJournal"],scene_file
 
 
-def test_recover_same_signed_finite_timeline_and_reopen_every_native_and_conventional_frame():
-    path=os.environ.get("ASTERION_WP04_FINITE_SPATIAL_RECOVERY_CASE")
+@pytest.mark.parametrize("environment",["ASTERION_WP04_FINITE_SPATIAL_RECOVERY_CASE","ASTERION_WP04_FINITE_GLB_RECOVERY_CASE"])
+def test_recover_same_signed_finite_timeline_and_reopen_every_native_and_conventional_frame(environment):
+    path=os.environ.get(environment)
     if not path:
         raise OwnedFault("unacquired_acceptance_case","Enroll actual E04, the exact signed finite K06 source and scoped private task lease.")
     case=json.loads(Path(path).read_text(encoding="utf-8"))
     if (case["schema"]!="asterion.wp04.finite-spatial-recovery-cohort/1"
             or not {"product_execution","independent_evaluation","private_fixture_construction"}<=set(case["phaseGrants"])):
         raise OwnedFault("execution_not_authorized","Finite spatial recovery and readback belong only to later physical qualification.")
+    assert case["taskSpecification"]["request"].get("includeAnimatedGlb",False)==(environment=="ASTERION_WP04_FINITE_GLB_RECOVERY_CASE")
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="wp04-finite-native-journal-") as directory:

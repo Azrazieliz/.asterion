@@ -124,8 +124,11 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
         acquisition_state=C("finite-observed-kinematic-candidate"))
     available=Q("eq",G(portable,"/state",C(None)),C("available"))
     saved=G(portable,"/pin")
-    verified_scene=T(available,Q("eq",Len(Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(saved,"/name")),
-        Q("eq",G(V("item"),"/sha256"),G(saved,"/sha256"))))),C(1)),C(True))
+    verified_scene=T(available,Both(
+        Q("eq",Len(Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(saved,"/name")),
+            Q("eq",G(V("item"),"/sha256"),G(saved,"/sha256"))))),C(1)),
+        Q("eq",Len(Filter(prior_artifacts,Both(Q("eq",G(V("item"),"/id"),G(saved,"/id")),
+            Q("eq",G(V("item"),"/sha256"),G(saved,"/sha256"))))),C(1))),C(True))
     obj=V("object")
     output_objects=Map(G(V("out"),"/objects"),T(Both(available,Q("eq",G(obj,"/type"),C("media:animation"))),
         Merge(obj,R(payload=Merge(G(obj,"/payload"),R(exports=Concat(G(obj,"/payload/exports"),
