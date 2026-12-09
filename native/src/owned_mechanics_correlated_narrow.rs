@@ -109,14 +109,26 @@ impl<'a> Source<'a>{
     }
 
     pub(super) fn enclose(&self,state:&interval::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Cell>>{
+        self.enclose_basis(true,b,c,|term,b|interval::evaluate(term,state,program,b,c))
+    }
+
+    pub(super) fn enclose_rate(&self,state:&interval::State<'_>,acceleration:&impl Fn(usize)->Result<Range>,
+        program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Cell>>{
+        self.enclose_basis(false,b,c,|term,b|Ok(interval::evaluate_with_rate(term,state,acceleration,program,b,c)?.1))
+    }
+
+    fn enclose_basis(&self,include_constant:bool,b:&mut Budget,c:&AtomicBool,
+        mut evaluate:impl FnMut(&Value,&mut Budget)->Result<Range>)->Result<Option<Cell>>{
         let difference=|a:f64,z:f64|if a==z{Range::exact(0.)}else{Range::exact(a).sub(Range::exact(z))};
         b.charge(6*5*3/2,c)?;
         let mut delta=[[ZERO;VERTICES];VERTICES];
-        for i in 0..VERTICES{for j in 0..i{
-            delta[i][j]=std::array::from_fn(|axis|difference(self.constant[j][axis],self.constant[i][axis]));
-        }}
+        if include_constant{
+            for i in 0..VERTICES{for j in 0..i{
+                delta[i][j]=std::array::from_fn(|axis|difference(self.constant[j][axis],self.constant[i][axis]));
+            }}
+        }
         for (term,coefficients,_) in &self.terms{
-            let value=interval::evaluate(term,state,program,b,c)?;
+            let value=evaluate(term,b)?;
             if !value.defined{return Ok(None);}
             b.charge(6*5*3/2,c)?;
             for i in 0..VERTICES{for j in 0..i{for axis in 0..3{
@@ -185,6 +197,31 @@ impl Cell{
         cross(self.delta[face][face+1],self.delta[face][face+2])
     }
 
+
+    /// Prove strict departure from or approach to a zero-thickness
+    /// vertex-on-face endpoint. The actual unnormalized face can move and
+    /// deform; separating the vertex velocities alone omits its normal rate.
+    pub(super) fn finite_endpoint_gap(&self,rates:&Cell,point_side:usize,vertex:usize,starts_here:bool,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],f64)>>{
+        b.charge(192,c)?;
+        let Some(_) = self.vertex_on_open_face_support(point_side,vertex,b,c)?else{return Ok(None);};
+        let (point,face)=if point_side==0{(0,3)}else{(3,0)};
+        let x=self.delta[face][face+1];let z=self.delta[face][face+2];
+        let dx=rates.delta[face][face+1];let dz=rates.delta[face][face+2];
+        let normal=cross(x,z);
+        let one=cross(dx,z);let two=cross(x,dz);
+        let dn=std::array::from_fn(|k|one[k].add(two[k]));
+        let d=self.delta[face][point+vertex];let dd=rates.delta[face][point+vertex];
+        let rate=dot(dn,d).add(dot(normal,dd));
+        let margin=if starts_here{rate.low}else{-rate.high};
+        if !rate.defined||margin<=0.{return Ok(None);}
+        let norm2=normal.into_iter().fold(Range::exact(0.),|value,v|value.add(v.square()));
+        let norm=interval::sqrt_range(norm2,b,c)?;
+        if !norm.defined||norm.low<=0.{return Ok(None);}
+        let bound=dot(normal,d).div(norm);
+        if !bound.defined||bound.high<0.{return Ok(None);}
+        Ok(Some(([0.,bound.high],margin)))
+    }
     /// The touching vertex itself is tied to the exact authored point.
     /// Both other original corners must stay strictly above the actual
     /// oriented opposing face, making this the only contact of the pair.

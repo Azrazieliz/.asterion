@@ -23,7 +23,7 @@ fn position_only(root:&Value,exact_clock:bool,program:&Value,b:&mut Budget,c:&At
     let mut seen=0;
     walk(root,0,&mut seen,[max_depth,max_nodes],exact_clock,b,c)
 }
-fn rest_position(expression:&Value,state:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+pub(super) fn rest_position(expression:&Value,state:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
     position_only(expression,exact_clock,program,b,c)?;
     let (value,derivative)=expression::sparse(expression,state,program,b,c)?;
     if !derivative.velocity.is_empty(){return Err("E_EVIDENCE: geometry cannot move instantaneously as a function of impact velocity".into());}

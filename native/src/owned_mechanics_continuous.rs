@@ -130,6 +130,9 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let oblique=if timed.is_some(){
         geometry.as_ref().map(|value|super::collision::exact_uniform_plane_zero_cells(value,b,c)).transpose()?
     }else{None};
+    let verified_endpoints=if policy["automaticFiniteFaceFeatures"].is_object(){
+        geometry.as_ref().map(|value|super::collision::exact_finite_endpoint_nonnegative(value,b,c)).transpose()?
+    }else{None};
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut all_proved=true;let mut any_violating=false;
     for(index,constraint)in source.iter().enumerate(){b.charge(1,c)?;if real(&constraint["compliance"])?!=0.{continue;}
         let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: continuous predicate identity")?;let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: continuous predicate relation".into())};
@@ -150,7 +153,10 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
             // certificate even when a budget policy stops subdivision.
             let extent=maximum.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: continuous partition extent")?;
             let oblique_cells=oblique.as_ref().and_then(|rows|rows.get(id)).map(Vec::as_slice).unwrap_or(&[]);
-            let clock_extent=oblique_cells.len().checked_mul(2).and_then(|v|v.checked_add(depth+2))
+            let endpoint_cells=if unilateral{
+                verified_endpoints.as_ref().and_then(|rows|rows.get(id)).map(Vec::as_slice).unwrap_or(&[])
+            }else{&[]};
+            let clock_extent=oblique_cells.len().checked_add(endpoint_cells.len()).and_then(|v|v.checked_mul(2)).and_then(|v|v.checked_add(depth+2))
                 .ok_or("E_LIMIT: exact oblique continuous partition extent")?;
             let extent=extent.checked_add(clock_extent).ok_or("E_LIMIT: exact oblique retained predicate extent")?;
             b.reserve(bytes(clock_extent,std::mem::size_of::<Segment>()+16)?
@@ -158,6 +164,7 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
             let mut queue=Vec::new();queue.try_reserve_exact(clock_extent)?;
             let mut cuts=Vec::new();cuts.try_reserve_exact(clock_extent)?;cuts.extend([0.,1.]);
             for range in oblique_cells{b.charge(4,c)?;cuts.extend(*range);}
+            for (range,_) in endpoint_cells{b.charge(4,c)?;cuts.extend(*range);}
             b.charge(u64::try_from(cuts.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: oblique hard-gap cut ordering")?,c)?;
             cuts.sort_unstable_by(f64::total_cmp);cuts.dedup();
             for window in cuts.windows(2).rev(){
@@ -171,9 +178,13 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
                 if !oblique_cells.is_empty(){b.charge(u64::from(usize::BITS),c)?;}
                 let seat=oblique_cells.get(oblique_cells.partition_point(|v|v[1]<=u.low));
                 let exact_oblique=seat.is_some_and(|range|range[0]<=u.low&&range[1]>=u.high);
+                if !endpoint_cells.is_empty(){b.charge(u64::from(usize::BITS),c)?;}
+                let endpoint=endpoint_cells.get(endpoint_cells.partition_point(|(range,_)|range[1]<=u.low))
+                    .filter(|(range,_)|range[0]<=u.low&&range[1]>=u.high);
                 let bound=if visited<maximum{
                     visited+=1;
                     if exact_oblique{Range::exact(0.)}
+                    else if let Some((_,high))=endpoint{Range::interval(0.,*high)}
                     else if let Some(affine)=&affine{b.charge(32,c)?;affine(u)}
                     else{interval::evaluate(&constraint["expression"],&state,program,b,c)?}
                 }else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};

@@ -1511,6 +1511,31 @@ mod initial_separating_fixture{
     }
 }
 
+fn exact_zero_sheet_focal_endpoint(ids:[usize;6],sources:&[Value],path:&Path<'_>,time:f64,starts:bool,
+    side:usize,vertex:usize,weights:[f64;3],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let state=if starts{
+        super::expression::State{coordinates:path.previous,velocity:path.previous_velocity,time:Some(time)}
+    }else{
+        super::expression::State{coordinates:path.current,velocity:path.current_velocity,time:Some(time+path.dt)}
+    };
+    let point=|id:usize,b:&mut Budget|->Result<[f64;3]>{
+        let mut result=[0.;3];
+        for (k,v) in result.iter_mut().enumerate(){
+            *v=super::initial_impact::rest_position(&sources[id]["position"][k],state,true,program,b,c)?;
+        }
+        Ok(result)
+    };
+    let support=3*(1-side);
+    let at=point(ids[3*side+vertex],b)?;
+    let plane=[point(ids[support],b)?,point(ids[support+1],b)?,point(ids[support+2],b)?];
+    // Prove material incidence at the original executable vertex and
+    // strict interior barycentrics, not a phase/pose sample from the UI.
+    if weights.iter().any(|&v|v<=0.||v>=1.)||
+        !crate::native_geometry::exact_barycentric_point(at,plane,weights,b,c)?{return Ok(false);}
+    let actual=crate::native_geometry::exact_triangle_weights(at,plane,b,c)?;
+    Ok(actual.is_some_and(|row|row.into_iter().zip(weights).all(|(w,p)|w==[p,p])))
+}
+
 fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     law:Option<BoundaryLaw<'_>>,collar_fraction:Option<f64>,window:[f64;2],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let admitted_constraint=law.map(|law|law.id);
@@ -1559,6 +1584,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let mut correlated_crossing=false;
         let mut focal_source_margins=None;
         let mut focal_normal_gradient=None;
+        let mut zero_sheet_endpoint=None;
         let mut cell_coplanar_anchor=false;
         let mut cell_sliding_patch_axis=None;
         let mut cell_fixed_oblique_axis=None;
@@ -2035,6 +2061,34 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                 }
             }
+            if zero_thickness&&(segment.low==0.||segment.high==1.)&&axis.is_none()&&moving.is_none()&&crossing.is_none()&&
+                program["continuous"]["automaticFiniteFaceFeatures"].is_object(){
+                if let (Some(cell),Some(Some(model)),Some((point_side,vertex,weights)))=
+                    (relative_cell.as_ref(),paired_source.as_ref(),law.and_then(vertex_face_anchors)){
+                    if law.is_some_and(|row|row.ordered_second_face==Some(1-point_side)){
+                        let coordinates=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                        let state=interval::State{coordinate:&coordinates,velocity:&velocity,
+                            time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                        let rates=b.with_live_scope(|b|{
+                            b.reserve(bytes(2,std::mem::size_of::<correlated_narrow::Cell>())?)?;
+                            model.enclose_rate(&state,&|i|path.acceleration(i,u),program,b,c)
+                        })?;
+                        if let Some(rate)=rates.as_ref(){
+                            for starts in [true,false]{
+                                if starts&&segment.low!=0.||!starts&&segment.high!=1.{continue;}
+                                if let Some((gap,margin))=cell.finite_endpoint_gap(rate,point_side,vertex,starts,b,c)?{
+                                    let coincident=b.with_live_scope(|b|exact_zero_sheet_focal_endpoint(
+                                        [a0,a1,a2,z0,z1,z2],sources,path,time,starts,point_side,vertex,weights,program,b,c))?;
+                                    if coincident{
+                                        zero_sheet_endpoint=Some((starts,point_side,vertex,weights,gap,margin));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if !zero_thickness&&segment.low==0.&&axis.is_none()&&moving.is_none()&&crossing.is_none()
                 &&collar_proof.is_none()&&!admitted_thick{
                 if let Some(anchor)=law.and_then(|law|law.anchor_rows){
@@ -2168,7 +2222,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Less)
             ||normalized_envelope.is_some_and(|(p,_,_)|p.relation==Ordering::Less)
             ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some()||swept_order==Some(Ordering::Less);
-        let band_settled=thick_separated||admitted_thick||separating_impact_boundary.is_some()||approaching_impact_boundary.is_some()||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()||normalized_envelope.is_some()
+        let band_settled=zero_sheet_endpoint.is_some()||thick_separated||admitted_thick||separating_impact_boundary.is_some()||approaching_impact_boundary.is_some()||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()||normalized_envelope.is_some()
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
         let admitted_point=isolated_point.is_some_and(|(i,j,_)|
@@ -2179,7 +2233,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||moving.is_some()||topological.is_some()||thick_separated;
-        proved&=separated||admitted_patch||admitted_thick||separating_impact_boundary.is_some()||approaching_impact_boundary.is_some()||admitted_edge||anchored_edge.is_some()||sliding_edge.is_some()||admitted_point||interior_contact.is_some()||collar_proof.is_some();
+        proved&=zero_sheet_endpoint.is_some()||separated||admitted_patch||admitted_thick||separating_impact_boundary.is_some()||approaching_impact_boundary.is_some()||admitted_edge||anchored_edge.is_some()||sliding_edge.is_some()||admitted_point||interior_contact.is_some()||collar_proof.is_some();
         penetration|=crossing.is_some()||thick_overlap;
         let witness=crossing.map(|(side,edge,bounds)|json!({
             "edgeOfTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
@@ -2254,6 +2308,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
                 else if collar_proof.is_some(){"proved-only-authorized-joined-thickness-collar"}
+                else if zero_sheet_endpoint.is_some_and(|v|v.0){"proved-admitted-exact-separating-material-vertex-face"}
+                else if zero_sheet_endpoint.is_some(){"proved-admitted-exact-approaching-material-vertex-face"}
                 else if separating_impact_boundary.is_some(){"proved-admitted-exact-separating-initial-contact"}
                 else if approaching_impact_boundary.is_some(){"proved-admitted-exact-approaching-terminal-contact"}
                 else if admitted_patch{"proved-admitted-opposed-zero-thickness-contact"}
@@ -2279,6 +2335,13 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     else if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
                 }else{"unresolved-overlap"},
             "exactFiniteLoadSupport":loaded_support,
+            "exactZeroSheetEndpoint":zero_sheet_endpoint.map(|(starts,side,vertex,weights,gap,margin)|json!({
+                "atInitialBoundary":starts,"vertexTriangle":if side==0{first}else{second},
+                "faceTriangle":if side==0{second}else{first},"vertexCorner":vertex,
+                "exactFaceBarycentric":weights,"admittedConstraint":admitted_constraint,
+                "orientedNormalGapMetres":gap,"minimumDirectedOrientedVolumeRate":margin,
+                "scope":"original-directed-deforming-support-witness-only-at-endpoint",
+                "continuousLoadTransferProved":false})),
             "exactInitialContactThenSeparating":separating_impact_boundary.map(|(axis,sign,lower)|json!({
                 "worldAxis":axis,"positiveDirection":sign,"minimumSeparationRateMetresPerSecond":lower,
                 "admittedConstraint":admitted_constraint,"actualInitialMaterialAnchorsAtMinimum":true,
@@ -2525,7 +2588,7 @@ pub(super) fn contact_windows<'a>(policy:&'a Value,inputs:&Value,b:&mut Budget,c
     }
     Ok(windows)
 }
-fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
+fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],automatic_boundary:bool,b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
     let mut admitted=std::collections::BTreeMap::<(usize,usize),Vec<TimedLaw<'a>>>::new();
     if policy["allowBoundSurfaceContact"]!=true{
         if !policy["contactLawWindows"].is_null(){return Err("E_SCOPE: timed boundary contact windows need signed bound-contact admission".into());}
@@ -2582,7 +2645,7 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
             }else{None}
         };
         let law=BoundaryLaw{id:identity,vertex_anchors,anchor_rows,sliding_normal,
-            ordered_second_face:(!signed_fixed_cross&&declared_window.is_some()).then_some(if first<second{1}else{0}),
+            ordered_second_face:(!signed_fixed_cross&&(declared_window.is_some()||automatic_boundary)).then_some(if first<second{1}else{0}),
             frictionless_finite_patch:binding.is_object()&&constraint["friction"]["coefficient"].as_f64()==Some(0.)};
         admitted.entry((first.min(second),first.max(second))).or_default().push(TimedLaw{law,range});
     }
@@ -2692,6 +2755,42 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
     }
     Ok(result)
 }
+pub(super) fn exact_finite_endpoint_nonnegative<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<BTreeMap<&'a str,Vec<([f64;2],f64)>>>{
+    let mut result=BTreeMap::<&str,Vec<([f64;2],f64)>>::new();
+    if geometry["state"]!="proved"||geometry["coverageComplete"]!=true{return Ok(result);}
+    let pairs=geometry["pairs"].as_array().ok_or("E_INVARIANT: actual finite endpoint collision pair roster")?;
+    for pair in pairs{
+        let intervals=pair["intervals"].as_array().ok_or("E_INVARIANT: actual finite endpoint collision partition")?;
+        for cell in intervals{
+            b.charge(16,c)?;
+            let receipt=&cell["exactZeroSheetEndpoint"];
+            if receipt.is_null(){continue;}
+            let key=receipt["admittedConstraint"].as_str().ok_or("E_INVARIANT: actual focal endpoint law source")?;
+            let [from,to]=[real(&cell["parameter"][0])?,real(&cell["parameter"][1])?];
+            let at_start=receipt["atInitialBoundary"].as_bool().ok_or("E_INVARIANT: exact terminal or initial law direction")?;
+            let l=real(&receipt["orientedNormalGapMetres"][0])?;
+            let h=real(&receipt["orientedNormalGapMetres"][1])?;
+            let v=&receipt["vertexTriangle"];let f=&receipt["faceTriangle"];let indices=&pair["triangles"];
+            if !(0.<=from&&from<to&&to<=1.)||(if at_start{from!=0.}else{to!=1.})||l!=0.||h<0.||
+                real(&receipt["minimumDirectedOrientedVolumeRate"])?<=0.||v==f||
+                ![v,f].into_iter().all(|i|i==&indices[0]||i==&indices[1]){
+                return Err("E_INVARIANT: exact finite focal gap matches its original retained support cell".into());
+            }
+            b.reserve(128)?;
+            let lanes=result.entry(key).or_default();
+            lanes.try_reserve(1)?;lanes.push(([from,to],h));
+        }
+    }
+    for cells in result.values_mut(){
+        b.charge(bytes(cells.len(),usize::BITS as usize)?,c)?;
+        cells.sort_unstable_by(|a,z|a.0[0].total_cmp(&z.0[0]));
+        if cells.windows(2).any(|p|p[0].0[1]>p[1].0[0]){
+            return Err("E_INVARIANT: overlapping original focal endpoint proof cells".into());
+        }
+    }
+    Ok(result)
+}
 pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     verify_with_footprints(program,inputs,path,time,None,b,c)
 }
@@ -2722,7 +2821,13 @@ fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,f
     b.reserve(bytes(triangles.len(),std::mem::size_of::<Value>())?)?;let mut primitive_validity=Vec::new();primitive_validity.try_reserve_exact(triangles.len())?;let mut primitives_complete=true;
     for(index,triangle)in triangles.iter().enumerate(){let baseline=b.live_bytes;let result=primitive(index,triangle,vertices_source,path,time,program,policy,b,c)?;primitives_complete&=result["state"]=="proved";
         b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;primitive_validity.push(result);}
-    let admitted=admitted_pairs(policy,inputs,triangle_source,b,c)?;
+    let automatic_boundary=if program["continuous"]["automaticFiniteFaceFeatures"].is_object()
+        &&program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]!=true&&inputs["clock"]["units"]=="s"{
+        let start=interval::rational_clock_key(super::cycle::rational(&inputs["clock"]["start"])?);
+        let end=interval::rational_clock_key(super::cycle::rational(&inputs["clock"]["end"])?);
+        start.defined&&end.defined&&start.low==time&&start.high==time&&end.low==time+path.dt&&end.high==end.low
+    }else{false};
+    let admitted=admitted_pairs(policy,inputs,triangle_source,automatic_boundary,b,c)?;
     let footprints=footprints.map(|record|super::wet_topology::footprints::collision_cells(record,source,&bounded,b,c)).transpose()?;
     let collars=joined_collar_policy(policy,b,c)?;
     let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;

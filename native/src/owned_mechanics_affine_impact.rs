@@ -16,6 +16,7 @@ pub(super) fn dyadic_scaled(value:f64)->BigInt{
     if bits>>63==0{magnitude}else{-magnitude}
 }
 #[path="owned_mechanics_bounded_event.rs"]mod bounded_event;
+#[path="owned_mechanics_auto_finite_features.rs"]mod auto_features;
 pub(super) use bounded_event::verify_cycle as verify_bounded_cycle;
 pub(super) use bounded_event::observe_finite_bracket;
 type Quadratic=[BigInt;3];
@@ -1442,6 +1443,10 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
     }
     let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
     let polynomial_policy=isolation_policy(&program["continuous"])?;
+    let automatic=auto_features::Policy::read(program)?;
+    if automatic.is_some()&&polynomial_policy.is_none(){
+        return Err("E_SCOPE: original geometric feature discovery requires exact plane root isolation".into());
+    }
     let allow_normalizer=optional(&program["continuous"],"allowVariableContactNormalization")
         .map(|value|value.as_bool().ok_or("E_SCOPE: typed original moving contact normalization authority"))
         .transpose()?.unwrap_or(false);
@@ -1464,16 +1469,18 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
     let mut state=copy(state,b,c)?;
     let mut cursor=copy(&clock["start"],b,c)?;
     let mut pending=copy(&Value::Null,b,c)?;
+    let mut pending_features=Vec::<Value>::new();
     let retained_values=|items:[&Value;3],b:&mut Budget|->Result<u64>{
         items.into_iter().try_fold(0u64,|total,value|{
             total.checked_add(super::held(value,b,c)?).ok_or_else(||"E_LIMIT: retained native affine discovery boundary state".into())
         })
     };
     let mut retained_boundary=retained_values([&state,&cursor,&pending],b)?;
+    let mut retained_feature_bytes=0;
     let mut frames:Vec<Value>=Vec::new();
     loop{
         let reopened=retained_frames.get(frames.len());
-        let (result,next_boundary)=b.with_live_scope(|b|->Result<(Value,Option<(Value,Value)>)>{
+        let (result,next_boundary,outgoing_features)=b.with_live_scope(|b|->Result<(Value,Option<(Value,Value)>,Vec<Value>)>{
             b.charge(128,c)?;
             let origin=cycle::rational(&cursor)?;
             let (time,remaining)=cycle::clock_projection(&cursor,&clock["end"])?;
@@ -1492,6 +1499,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             interval["time"]=json!(time);interval["dt"]=json!(remaining);
             interval["clock"]["start"]=cursor.clone();
             if ballistic&&affine_time.is_none(){interval["signedBallisticFlight"]=json!(true);}
+            if automatic.is_some(){auto_features::install(&mut interval,&pending_features,&[],None,b,c)?;}
             let current_velocity=b.with_live_scope(|b|->Result<_>{
                 let q=super::vector(&state["coordinates"],n,b)?;
                 let v=super::vector(&state["velocity"],n,b)?;
@@ -1535,7 +1543,16 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             let accel=time_coefficients.as_ref().map_or(acceleration.as_slice(),|value|value.0.as_slice());
             let jerk=time_coefficients.as_ref().map_or(&[][..],|value|value.1.as_slice());
             let preview=json!({"coordinates":state["coordinates"],"velocity":current_velocity});
-            let exact_nomination=nominate_exact_boundaries(&staged,&clock["end"],|equation,end,b|{
+            let features=if let Some(policy)=&automatic{
+                auto_features::nominate(&staged,&catalog,&interval,program,&preview,accel,jerk,limits,
+                    polynomial_policy.ok_or("E_INVARIANT: admitted original feature plane polynomial policy")?,policy,b,c)?
+            }else{Vec::new()};
+            let exact_nomination=if automatic.is_some(){
+                b.reserve(bytes(features.len(),1024)?)?;
+                let mut candidates=Vec::new();candidates.try_reserve_exact(features.len())?;
+                for feature in &features{candidates.push((copy(&feature.clock,b,c)?,feature.request));}
+                Ok((candidates,Vec::new()))
+            }else{nominate_exact_boundaries(&staged,&clock["end"],|equation,end,b|{
                 b.with_live_scope(|b|->Result<_>{
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
@@ -1553,7 +1570,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                         quadratic_clock(&cursor,end,[p0,p1,p2],b,c)
                     }
                 })
-            },b,c);
+            },b,c)};
             let mut bounded=None;
             let (candidates,past_prefix)=match exact_nomination{
                 Ok(value)=>value,
@@ -1582,8 +1599,15 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             if next.is_none()&&reopened.is_some(){
                 return Err("E_BINDING: retained impact prefix contains a terminal or invented event cell".into());
             }
+            let outgoing_features=if automatic.is_some(){
+                auto_features::install(&mut interval,&pending_features,&features,next.as_ref().map(|(key,_)|*key),b,c)?
+            }else{Vec::new()};
             if next.is_none()&&frames.is_empty(){
-                let mut output=integration::step(program,&interval,b,c)?;output["segmentFrames"]=Value::Null;return Ok((output,None));
+                let mut output=integration::step(program,&interval,b,c)?;
+                if automatic.is_some()&&output["converged"]!=true{
+                    return Err("E_EVIDENCE: original event-free candidate did not prove whole-scene collision clearance".into());
+                }
+                output["segmentFrames"]=Value::Null;return Ok((output,None,Vec::new()));
             }
             let mut next_law=Value::Null;
             if let Some((boundary,active))=next{
@@ -1633,7 +1657,15 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                     result["integration"]["incomingBoundedInwardEvent"]=copy(receipt,b,c)?;
                 }else{result["integration"]["discoveredImpactClock"]=copy(&cursor,b,c)?;}
             }
-            if next_law.is_null(){return Ok((result,None));}
+            if next_law.is_null(){return Ok((result,None,Vec::new()));}
+            if automatic.is_some(){
+                b.reserve(bytes(features.len(),1024)?)?;
+                let mut actual=Vec::new();actual.try_reserve_exact(features.len())?;
+                for feature in &features{
+                    if feature.clock==interval["clock"]["end"]{actual.push(copy(&feature.witness,b,c)?);}
+                }
+                result["integration"]["independentlyReboundFiniteContactFeatures"]=Value::Array(actual);
+            }
             let boundary=copy(&interval["clock"]["end"],b,c)?;
             result["integration"]["discoveredImpactSourceClock"]=copy(&interval["clock"],b,c)?;
             b.reserve(bytes(candidates.len(),1024)?)?;
@@ -1677,7 +1709,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                 })?;
                 let retained=super::held(&contact,b,c)?;b.reserve(retained)?;
                 result["integration"]["terminalContactImpact"]=contact;
-                return Ok((result,None));
+                return Ok((result,None,Vec::new()));
             }
             if let Some(saved)=reopened{
                 let reopened_bytes=super::held(saved,b,c)?;
@@ -1686,7 +1718,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                     return Err("E_BINDING: original impact root selection or boundary receipt does not reobserve".into());
                 }
             }
-            Ok((result,Some((boundary,next_law))))
+            Ok((result,Some((boundary,next_law)),outgoing_features))
         })?;
         let result_bytes=super::held(&result,b,c)?;
         b.reserve(result_bytes.checked_add(128).ok_or("E_LIMIT: retained independently advanced flight cell")?)?;
@@ -1696,6 +1728,11 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                 .ok_or("E_LIMIT: actual next affine contact boundary grant")?;
             b.reserve(clock_and_law)?;
             let next_bytes=retained_values([&next_state,&next_clock,&next_law],b)?;
+            let bytes=outgoing_features.iter().try_fold(0u64,|size,value|
+                size.checked_add(super::held(value,b,c)?).ok_or_else(||"E_LIMIT: retained original point features".into()))?;
+            b.reserve(bytes)?;
+            pending_features=outgoing_features;
+            b.release(retained_feature_bytes);retained_feature_bytes=bytes;
             state=next_state;cursor=next_clock;pending=next_law;
             b.release(retained_boundary);retained_boundary=next_bytes;
             frames.push(result);

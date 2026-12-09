@@ -174,7 +174,7 @@ fn exact_contact_coordinate(position:f64,velocity:f64,acceleration:f64,jerk:f64,
 // Reopen the admitted source as exact rational expressions over the
 // original rational clock; the native integrator's rounded acceleration
 // and jerk are not authority for the physical root.
-fn exact_source_accelerations(interval:&Value,start:Rational,mass:&[f64],forces:&[f64],accel:&[f64],
+pub(super) fn exact_source_accelerations(interval:&Value,start:Rational,mass:&[f64],forces:&[f64],accel:&[f64],
     jerk:&[f64],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
     let dyadic=BigInt::from(1u8)<<1074usize;
     let n=mass.len();
