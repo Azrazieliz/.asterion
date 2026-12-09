@@ -544,6 +544,30 @@ pub(super) fn elastic_orbit_seed(program:&Value,step:&Value,b:&mut Budget,c:&Ato
     })
 }
 
+fn isolation_policy(continuous:&Value)->Result<Option<(usize,usize,usize)>>{
+    let key=["maximumContactPolynomialDegree","maximumContactIsolationDepth","maximumContactIsolationCells"];
+    let supplied=key.map(|k|optional(continuous,k).map(size).transpose());
+    let [degree,depth,cells]=supplied;
+    let (degree,depth,cells)=(degree?,depth?,cells?);
+    let enable=match optional(continuous,"allowPolynomialContactDiscovery"){
+        Some(value)=>value.as_bool().ok_or("E_TYPE: signed polynomial contact authority")?,
+        None=>false,
+    };
+    if !enable{
+        if degree.is_some()||depth.is_some()||cells.is_some(){
+            return Err("E_SCOPE: contact-isolation limits alone do not grant polynomial impact discovery".into());
+        }
+        return Ok(None);
+    }
+    let degree=degree.unwrap_or(4);
+    let depth=match depth{Some(v)=>v,None=>size(&continuous["maximumDepth"])?};
+    let cells=match cells{Some(v)=>v,None=>size(&continuous["maximumIntervals"])?};
+    if !(3..=6).contains(&degree)||!(1..=63).contains(&depth)||cells==0{
+        return Err("E_LIMIT: signed exact polynomial isolation degree, depth and cell grants".into());
+    }
+    Ok(Some((cells,depth,degree)))
+}
+
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(law)=optional(inputs,"discoverContactImpact")else{
         let mut output=integration::step(program,inputs,b,c)?;output["segmentFrames"]=Value::Null;return Ok(output);
@@ -627,16 +651,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
         half_acceleration.push(half);
     }
     let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
-    let continuous=&program["continuous"];
-    let degree_grant=optional(continuous,"maximumContactPolynomialDegree").map(size).transpose()?;
-    let polynomial_policy=if continuous["allowPolynomialContactDiscovery"]==true{
-        let degree=degree_grant.unwrap_or(4);
-        if !(3..=6).contains(&degree){return Err("E_SCOPE: signed exact contact polynomial degree must be between three and six".into());}
-        Some((size(&continuous["maximumIntervals"])?,size(&continuous["maximumDepth"])?,degree))
-    }else{
-        if degree_grant.is_some(){return Err("E_SCOPE: a polynomial degree is not an automatic contact grant".into());}
-        None
-    };
+    let polynomial_policy=isolation_policy(&program["continuous"])?;
     let admitted_events=size(&program["continuous"]["maximumIntervals"])?;
     if admitted_events==0{return Err("E_LIMIT: admitted exact impact discovery event extent".into());}
     let mut state=copy(state,b,c)?;
@@ -815,6 +830,16 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
 #[cfg(test)]
 mod source_fixtures{
     use super::*;
+    #[test]
+    fn exact_contact_clock_isolation_has_separate_signed_limits_from_numeric_geometry(){
+        let policy=json!({"allowPolynomialContactDiscovery":true,"maximumDepth":24,"maximumIntervals":512,
+            "maximumContactIsolationDepth":63,"maximumContactIsolationCells":96,"maximumContactPolynomialDegree":6});
+        assert_eq!(isolation_policy(&policy).unwrap(),Some((96,63,6)));
+        assert!(isolation_policy(&json!({"maximumContactIsolationDepth":63})).is_err());
+        assert!(isolation_policy(&json!({"allowPolynomialContactDiscovery":true,"maximumIntervals":96,
+            "maximumContactIsolationDepth":64})).is_err());
+    }
+
     #[test]
     fn exact_earliest_event_keeps_every_tied_original_and_no_later_contact(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);

@@ -98,6 +98,25 @@ def period_functions(functions):
         "nonempty-native-motion-period-schedule"))
 
 
+def validate_contact_isolation(continuous):
+    """Keep the exact integer event clock distinct from binary64 geometry depth."""
+    permit = continuous.get("allowPolynomialContactDiscovery")
+    keys = ("maximumContactPolynomialDegree", "maximumContactIsolationDepth", "maximumContactIsolationCells")
+    if permit is not None and type(permit) is not bool:
+        fail("invalid_motion_dynamics", "Polynomial contact discovery requires an explicit boolean authority")
+    if permit is not True:
+        if any(continuous.get(key) is not None for key in keys):
+            fail("invalid_motion_dynamics", "Contact isolation limits do not authorize polynomial contact discovery")
+        return
+    degree, depth, cells = (continuous.get(key) for key in keys)
+    degree = 4 if degree is None else degree
+    depth = continuous.get("maximumDepth") if depth is None else depth
+    cells = continuous.get("maximumIntervals") if cells is None else cells
+    if (type(degree) is not int or not 3 <= degree <= 6 or type(depth) is not int or not 1 <= depth <= 63
+            or type(cells) is not int or cells < 1):
+        fail("invalid_motion_dynamics", "Exact polynomial contact needs its bounded degree, integer clock depth and work grant")
+
+
 def mechanics_program(policy):
     """Retain the Motion file's actual integration and shooting policy."""
     if not isinstance(policy, dict):
@@ -136,6 +155,9 @@ def mechanics_program(policy):
         fail("invalid_motion_dynamics", "Owned mechanical pivot/relaxation policy is outside its domain")
     if result.get("continuous") is not None:
         continuous = result["continuous"]
+        if not isinstance(continuous, dict):
+            fail("invalid_motion_dynamics", "Continuous native constraints require their typed numerical policy")
+        validate_contact_isolation(continuous)
         if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"] <= 0 or
                 type(continuous.get("maximumDepth")) is not int or not 1 <= continuous["maximumDepth"] <= 53 or
                 not 0 < finite(continuous["minimumParameterWidth"]) <= 1 or finite(continuous["scaledTolerance"]) < 0):

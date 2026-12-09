@@ -3701,3 +3701,9 @@ beginning of the clip or silently treated as a relative time source.
 The connected future fixture enrolls an original moving finite sheet,
 verifies its exact nonzero source clock, and observes its separately
 computed pre- and post-impact material-relative speed.
+
+K06 and E04 signed owner profiles can now grant exact contact isolation
+depth and work separately from numerical geometry. This makes the
+existing deep integer event keys reachable without raising the binary64
+geometric subdivision limit. Native admission and package-side profile
+validation agree: a degree, depth or cell cap alone grants no discovery.
