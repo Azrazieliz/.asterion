@@ -459,6 +459,26 @@ def install_editable_reconstructed_body(assembly, character, authorized):
         ordinary_contract("character","surface-adjust-inferred-reconstruction",["request"],["state","asset",
             "source","editReceipts","changedNativeVertices","independentGeometryChecks","appearanceClaim",
             "canonicalMutation","empiricalAcceptance"]))
+    view=grant.get("portableView")
+    if view is not None:
+        counts={"maximumSubdivisions":128,"maximumVertices":1048576,"maximumTriangles":1048576,
+            "maximumEncodedBytes":64<<20,"maximumReopenedIntersectionPairs":16777216}
+        errors={"maximumLinearChannelError":1.,"maximumCoordinateErrorMetres":0.01}
+        if (not isinstance(view,dict) or set(view)!={"schema",*counts,*errors}
+                or view.get("schema")!="asterion.character-conventional-diffuse-view-policy/1"
+                or any(type(view.get(key)) is not int or not 1<=view[key]<=hi for key,hi in counts.items())):
+            fail(fault,"An actual conventional view needs an explicit bounded vertex, face, subdivision, byte and readback grant")
+        computed={key:finite(view.get(key)) for key in errors}
+        if any(not 0<computed[key]<=hi for key,hi in errors.items()):
+            fail(fault,"An explicit conventional diffuse view needs calibrated metric and linear-color error limits")
+        spec={"schema":view["schema"],**{key:view[key] for key in counts},**computed}
+        export=Program(L([("body",read)],{"op":"geometry.complete-character-surface",
+            "request":R(schema=C("asterion.character-export-editable-reconstruction/1"),candidate=body),
+            "policy":R(candidateDigest=C(grant["candidateDigest"]),view=C(spec))}))
+        assembly.program("character.surface.export-editable-reconstruction",export,
+            ordinary_contract("character","surface-export-editable-reconstruction",["request"],
+                ["state","artifact","verification","source","nativeExactBodyChanged","canonicalMutation","empiricalAcceptance"],
+                nullable=["artifact","verification","source"]))
 
 
 def install_surface_completion(assembly, character, authorized):

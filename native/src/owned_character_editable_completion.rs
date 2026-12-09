@@ -2,6 +2,11 @@
 //! Original coverage, independently supported charts, extrapolation and
 //! diagnostic display remain separate authorities, even on one triangle.
 use super::*;
+#[path="owned_character_editable_portable.rs"]mod portable;
+
+pub(super) fn export_portable(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    portable::export(request,policy,b,c)
+}
 
 const CHART_RGB:&str="asterion.native-triangular-bernstein-diffuse/1";
 const SOURCE_SCHEMA:&str="asterion.character-editable-reconstructed-body/1";

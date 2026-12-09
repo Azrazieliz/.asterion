@@ -277,6 +277,9 @@ fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Val
 
 pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
+    if request["schema"]=="asterion.character-export-editable-reconstruction/1"{
+        return crate::owned_character_hull::export_editable_reconstruction(request,policy,b,c);
+    }
     if request["schema"]=="asterion.character-edit-inferred-reconstruction/1"{
         return crate::owned_character_hull::edit_hidden_completion(request,policy,b,c);
     }

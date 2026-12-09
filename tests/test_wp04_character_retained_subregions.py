@@ -120,12 +120,16 @@ def test_editable_character_read_reopens_same_record_for_native_choice_and_adjus
         "candidate":{"namespace":"body-scope","revision":"exact-signed-revision","object":"body-scope:reconstruction"},
         "evidenceRoot":"original-attached-result","candidateDigest":"a"*64,"bindingGeometryDigest":"b"*64,
         "attachmentCorrespondenceDigest":"c"*64,"registeredPoseSha256":"d"*64,"bareConfigurationSha256":"e"*64}
+    grant["portableView"]={"schema":"asterion.character-conventional-diffuse-view-policy/1","maximumSubdivisions":16,
+        "maximumVertices":1024,"maximumTriangles":1024,"maximumEncodedBytes":1<<20,"maximumReopenedIntersectionPairs":32768,
+        "maximumLinearChannelError":0.02,"maximumCoordinateErrorMetres":1e-6}
     form={"identity":{"canonicalForm":"actual-form"},"nativeEditableReconstructedBody":grant}
     install_editable_reconstructed_body(operations,form,{"original-attached-result"})
     read,contract=operations.operations["character.surface.read-editable-reconstruction"]
     edit,_=operations.operations["character.surface.adjust-inferred-reconstruction"]
+    export,export_contract=operations.operations["character.surface.export-editable-reconstruction"]
     spatial=editable_character_scene_function()
-    for executable in (read,edit,{"schema":"asterion.program/1","body":spatial["body"],"functions":{}}):
+    for executable in (read,edit,export,{"schema":"asterion.program/1","body":spatial["body"],"functions":{}}):
         _validate_program(executable,set())
         terms=list(nodes(executable))
         assert terms.count(EDITABLE_BODY_POINTER)==1
@@ -133,6 +137,8 @@ def test_editable_character_read_reopens_same_record_for_native_choice_and_adjus
         assert any(isinstance(entry,dict) and entry.get("domain")==EDITABLE_BODY_RECORD_DOMAIN for entry in terms)
     assert "spatialSceneSource" in contract["outputs"]
     assert "geometry.complete-character-surface" in list(nodes(edit))
+    assert "asterion.character-export-editable-reconstruction/1" in list(nodes(export))
+    assert "nativeExactBodyChanged" in export_contract["outputs"]
     assert "not-substituted-by-editable-frozen-body" in list(nodes(spatial))
     grant["candidate"]["revision"]="self"
     with pytest.raises(OwnedFault,match="exact immutable"):

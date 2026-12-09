@@ -16,6 +16,10 @@ pub(crate) fn attach_hidden_completion(completed:&Value,request:&Value,policy:&V
     appearance::attach_hidden_completion(completed,request,policy,b,c)
 }
 
+pub(crate) fn export_editable_reconstruction(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    appearance::export_editable_reconstruction(request,policy,b,c)
+}
+
 pub(crate) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     appearance::edit_hidden_completion(request,policy,b,c)
 }

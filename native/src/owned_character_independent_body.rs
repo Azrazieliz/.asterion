@@ -1290,6 +1290,10 @@ pub(super) fn editable_attachment_digest(source:&Value,b:&mut Budget,c:&AtomicBo
     attached_rig::original_attachment_digest(source,b,c)
 }
 
+pub(super) fn export_editable_reconstruction(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    editable_completion::export_portable(request,policy,b,c)
+}
+
 pub(super) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     editable_completion::edit(request,policy,b,c)
 }
