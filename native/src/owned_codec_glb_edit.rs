@@ -757,6 +757,40 @@ fn guard_edited_world(raw:&[u8],edited:&[u8],scene:usize,receipts:&[Value],p:&Po
     }
     Ok(Value::Array(witnesses))
 }
+fn world_sweep_axes(value:&Value)->Result<(usize,crate::operative::contracts::Rational,crate::operative::contracts::Rational)>{
+    use crate::operative::contracts::Rational;
+    if value.as_object().is_none_or(|fields|fields.len()!=3){
+        return Err("E_SCOPE: whole original sweep requires one actual clip and two rational bounds".into());
+    }
+    let clip=index(&value["clip"])?;
+    let start:Rational=serde_json::from_value(value["start"].clone())?;
+    let end:Rational=serde_json::from_value(value["end"].clone())?;
+    if start.numerator<0||!start.compare(&end)?.is_lt(){
+        return Err("E_CLOCK: positive exact original world sweep extent".into());
+    }
+    Ok((clip,start,end))
+}
+fn guard_swept_world(raw:&[u8],edited:&[u8],scene:usize,receipts:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut witnessed=Vec::new();let mut selected=BTreeSet::new();
+    for receipt in receipts{
+        if let Some(sweep)=receipt.get("worldSweep"){
+            let (clip,start,end)=world_sweep_axes(sweep)?;let node=index(&receipt["node"])?;
+            b.charge(256,c)?;b.reserve(256)?;
+            if !selected.insert((node,clip,start.numerator,start.denominator,end.numerator,end.denominator)){continue;}
+            let proof=b.with_live_scope(|b|{
+                let original=crate::scene_asset::original_world_guard::scoped_world_sweep(raw,scene,clip,start,end,node,p.pairs,b,c)?;
+                let actual=crate::scene_asset::original_world_guard::scoped_world_sweep(edited,scene,clip,start,end,node,p.pairs,b,c)?;
+                if original["actualTriangles"]!=actual["actualTriangles"]{
+                    return Err("E_INTEGRITY: actual independently reopened swept triangle census changed".into());
+                }
+                Ok(json!({"oracle":"independent complete original and edited world-surface bounds on the same signed interval",
+                    "boundaryOnly":true,"original":original,"reopenedEdited":actual}))
+            })?;
+            reserve_tree(&proof,b,c)?;witnessed.push(proof);
+        }
+    }
+    Ok(Value::Array(witnessed))
+}
 fn verify_changed_lanes(doc:&Value,raw:&[u8],receipts:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     b.with_live_scope(|b|{
         let mut complete=BTreeSet::<(usize,usize,usize,&str)>::new();let mut total=0usize;
@@ -845,6 +879,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
                 "set-source-pinned-roughness"=>&["node","primitive"],
                 "set-material-map"=>&["node","primitive","textureSlot","property"],"set-alpha-mode"=>&["node","primitive"],
                 "set-world-guarded-vertex-position"=>&["node","primitive","vertex","pose"],
+                "set-world-swept-vertex-position"=>&["node","primitive","vertex","sweep"],
                 "set-camera-yfov"=>&["node"],"set-vertex-position"=>&["node","primitive","vertex"],
                 "set-key-value"=>&["clip","channel","key"],
                 _=>return Err("E_SCOPE: unknown scoped independently editable scene action".into()),
@@ -871,6 +906,12 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
                     receipt["worldGuardPose"]=json!({"clip":clip,"time":{"numerator":numerator,"denominator":denominator}});
                     receipt
                 },
+                Some("set-world-swept-vertex-position")=>{
+                    let (clip,start,end)=world_sweep_axes(&change["sweep"])?;
+                    let mut receipt=vertex_position(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?;
+                    receipt["worldSweep"]=json!({"clip":clip,"start":start,"end":end});
+                    receipt
+                },
                 Some("set-key-value")=>animation_key(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?,
                 _=>return Err("E_SCOPE: unknown scoped independently editable scene action".into()),
             };
@@ -892,6 +933,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
         let mut proof=verify_preservation(&original,&readback,&original_scope,&receipts,bin,outgoing,b,c)?;
         proof["independentlyReopenedFinalChangedLanes"]=json!(verify_changed_lanes(&readback,outgoing,&receipts,&p,b,c)?);
         proof["independentWorldMotionPoseGuard"]=guard_edited_world(&raw,&edited,scene,&receipts,&p,b,c)?;
+        proof["independentContinuousOriginalWorldGuard"]=guard_swept_world(&raw,&edited,scene,&receipts,&p,b,c)?;
         let sizes=|key:&str|readback[key].as_array().map_or(0,Vec::len);
         let view=readback["nodes"].as_array().ok_or("E_SHAPE: actual reopened scene graph")?;
         b.reserve(u64::try_from(view.len())?.checked_mul(384).ok_or("E_LIMIT: retained editable graph view")?)?;
@@ -1040,5 +1082,35 @@ mod tests{
         request["edits"][0].as_object_mut().unwrap().remove("pose");
         let only_local=revise(&bytes,&digest,&request,&policy(),&mut b,&c).unwrap();
         assert_eq!(only_local["proof"]["independentWorldMotionPoseGuard"],json!([]));
+    }
+    #[test]
+    fn real_translating_sibling_can_hit_between_the_otherwise_clear_original_edit_endpoints(){
+        let stop=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<33);
+        let template=original(&mut b,&stop);let core=original_core(&template).unwrap();
+        let mut document:Value=serde_json::from_slice(&core.json).unwrap();
+        let mut bin=core.bin.as_deref().unwrap().to_vec();
+        document["animations"][0]["channels"][0]["target"]["node"]=json!(2);
+        for (i,n) in [-5f32,0.,-0.5,5.,0.,-0.5].into_iter().enumerate(){
+            let offset=44+i*4;bin[offset..offset+4].copy_from_slice(&n.to_le_bytes());
+        }
+        let raw=material_glb::serialize(&document,&bin,&[],&mut b,&stop).unwrap();
+        let digest=json!(format!("{:x}",Sha256::digest(&raw)));let bytes=json!({"nativeBytes":raw});
+        let mut extremes=policy();extremes["maximumChangedGeometryPairs"]=json!(1024);
+        let mut request=json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[{
+            "action":"set-world-swept-vertex-position","node":1,"primitive":0,"vertex":0,"expected":[-1,-1,0],"value":[-1,-1,-0.25],
+            "sweep":{"clip":0,"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1}}}]});
+        let valid=revise(&bytes,&digest,&request,&extremes,&mut b,&stop).unwrap();
+        assert_eq!(valid["proof"]["independentContinuousOriginalWorldGuard"][0]["reopenedEdited"]
+            ["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"],true);
+        request["edits"][0]["value"]=json!([-1,-1,-1]);
+        assert!(revise(&bytes,&digest,&request,&extremes,&mut b,&stop).is_err());
+        let selected=&mut request["edits"][0];
+        selected["action"]=json!("set-world-guarded-vertex-position");selected.as_object_mut().unwrap().remove("sweep");
+        for numerator in [0,1]{
+            request["edits"][0]["pose"]=json!({"clip":0,"time":{"numerator":numerator,"denominator":1}});
+            assert!(revise(&bytes,&digest,&request,&extremes,&mut b,&stop).is_ok(),"endpoints alone both miss the original moving collision");
+        }
+        request["edits"][0]["pose"]=json!({"clip":0,"time":{"numerator":1,"denominator":2}});
+        assert!(revise(&bytes,&digest,&request,&extremes,&mut b,&stop).unwrap_err().to_string().contains("world-boundary intersection"));
     }
 }

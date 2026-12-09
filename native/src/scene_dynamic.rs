@@ -1,6 +1,7 @@
 //! glTF-owned articulation, morphs and animation evaluation. The bind state is
 //! immutable; time selection produces disposable geometry for the exact frame.
 use super::*;
+#[path="scene_dynamic_world_sweep.rs"]pub(super) mod world_sweep;
 #[path="scene_coordinate.rs"]mod coordinate;
 
 #[derive(Clone,Default)]

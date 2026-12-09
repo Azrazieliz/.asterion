@@ -7,6 +7,83 @@ use std::{cell::Cell,collections::BTreeSet,sync::{atomic::AtomicBool,Arc}};
 
 type Face=[usize;3];
 type Pair=[Face;2];
+use crate::{operative::contracts::Rational,owned_mechanics::interval::{rational_clock_key,Range}};
+
+pub(crate) fn scoped_world_sweep(raw:&[u8],scene:usize,clip:usize,start:Rational,end:Rational,target:usize,maximum:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=b.with_live_scope(|b|{
+        if start.numerator<0||!start.compare(&end)?.is_lt()||maximum<2{
+            return Err("E_CLOCK: exact nonempty authored world sweep window".into());
+        }
+        let first=rational_clock_key(start);let last=rational_clock_key(end);
+        let time=Range::interval(first.low,last.high);
+        let mut caps=RenderBudget::default();
+        caps.resource_bytes=raw.len();
+        caps.decoded_bytes=caps.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
+        caps.fragment_work=caps.fragment_work.min(b.max_work.saturating_sub(b.work));
+        let observed=Cell::new(0);
+        let source=NativeAsset::load_observed(raw,&json!({"scene":scene}),json!({}),&caps,c,&observed);
+        b.charge(observed.get(),c)?;let source=source?;
+        if source.describe()["renderSupported"]!=true||!source.asset.instances.iter().any(|entry|entry.node==target){
+            return Err("E_BINDING: swept proof requires all active original surface primitives and its particular edited node".into());
+        }
+        b.reserve(source.resident_bytes()?)?;
+        let rig=source.asset.rig.as_ref().ok_or("E_SCOPE: real original conventional animation required by the swept guard")?;
+        let active=dynamic::world_sweep::ancestry(rig,&source.asset,b,c)?;
+        let (vertices,triangles)=source.asset.instances.iter().try_fold((0usize,0usize),|(vertices,triangles),entry|
+            ->Result<(usize,usize)>{
+            b.charge(96,c)?;
+            Ok((vertices.checked_add(entry.geometry.positions.len()).ok_or("E_LIMIT: original swept world vertices")?,
+                triangles.checked_add(entry.geometry.triangles.len()).ok_or("E_LIMIT: original swept world triangles")?))
+        })?;
+        if vertices==0||triangles==0||!time.defined{return Err("E_SHAPE: complete original swept world proof extent".into());}
+        b.reserve(u64::try_from(vertices)?.checked_mul(80).and_then(|n|n.checked_add(u64::try_from(triangles).ok()?.checked_mul(32)?))
+            .ok_or("E_LIMIT: actual original swept topology/indexed directions")?)?;
+        let mut faces=Vec::new();faces.try_reserve_exact(triangles)?;
+        let mut base=0usize;
+        for entry in &source.asset.instances{
+            for triangle in &entry.geometry.triangles{
+                b.charge(48,c)?;faces.push(triangle.map(|v|base+v as usize));
+            }
+            base+=entry.geometry.positions.len();
+        }
+        let mut points=Vec::new();points.try_reserve_exact(vertices)?;
+        b.reserve(128)?;let mut pending=vec![time];let mut visited=0usize;let mut proven=0usize;let mut remaining=maximum;
+        while let Some(window)=pending.pop(){
+            b.charge(128,c)?;
+            visited=visited.checked_add(1).filter(|n|*n<=maximum)
+                .ok_or("E_SCOPE: original swept source could not certify its whole window within the signed cell budget")?;
+            points.clear();
+            let cleared=b.with_live_scope(|b|{
+                let world=dynamic::world_sweep::bounds(rig,clip,window,&active,b,c)?;
+                for entry in &source.asset.instances{
+                    let matrix=world[entry.node];
+                    for &vertex in &entry.geometry.positions{
+                        b.charge(256,c)?;points.push(dynamic::world_sweep::position(matrix,vertex));
+                    }
+                }
+                crate::owned_mechanics::verify_directed_shell_cell(&points,&faces,maximum,&mut remaining,b,c)
+            })?;
+            if cleared{proven+=1;continue;}
+            let middle=window.low*0.5+window.high*0.5;
+            if middle<=window.low||middle>=window.high{
+                return Err("E_SCOPE: exact world sweep cannot prove separation for an unresolved actual time cell".into());
+            }
+            // Charge any early-failure prefix before extending the bounded
+            // frontier. A midpoint shared by both closed cells is covered.
+            b.reserve(2*std::mem::size_of::<Range>() as u64)?;
+            pending.try_reserve(2)?;
+            pending.extend([Range::interval(middle,window.high),Range::interval(window.low,middle)]);
+        }
+        Ok(json!({"scene":scene,"clip":clip,"start":start,"end":end,"editedOriginalNode":target,
+            "authoredBinary32PoseEnclosure":[time.low,time.high],"closedTimeCellsCertified":proven,"visitedCells":visited,
+            "wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence":true,"actualTriangles":triangles,"testedNarrowCells":maximum-remaining,
+            "authority":"independently reopened actual original native placement and standard translation/scale curves; no sampled-frame equivalence",
+            "solidContainmentCertified":false}))
+    })?;
+    let size=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(size)?;Ok(result)
+}
 pub(crate) struct WorldBoundaryWitness{pub tested:usize,pub pairs:BTreeSet<Pair>,pub triangles:usize,pub edited_components:usize}
 pub(crate) fn scoped_world_witness(raw:&[u8],scene:usize,clip:Option<usize>,seconds:f64,targets:&BTreeSet<usize>,pairs:usize,
     b:&mut Budget,c:&AtomicBool)->Result<WorldBoundaryWitness>{
