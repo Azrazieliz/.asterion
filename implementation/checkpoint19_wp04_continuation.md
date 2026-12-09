@@ -4808,3 +4808,11 @@ convex-hull property certify each derived chord; the signed curve
 error is included in the independent raster overlap guard. Unsupported
 curves or an exhausted subdivision allowance abstain instead of
 claiming new hidden contours.
+
+Projective registration can independently certify a larger supported
+hull using exact outside-hull pruning and bounded directed Jacobian
+subdivision. The verifier uses the actual homography determinant over
+the cubed positive denominator and analytically reduced derivatives,
+rather than a single conservative bound on an unrelated bounding box.
+Insufficient conditioning, excessive stretch or unavailable proof
+remain explicit unresolved outcomes.

@@ -30,7 +30,7 @@ fn positive(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&*v>0.).ok
 fn strkey(v:&Value)->Result<&str>{v.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or_else(||"E_EVIDENCE: exact registration landmark or provenance identity".into())}
 fn inside_extent(point:Point,extent:Point)->bool{(0..2).all(|k|point[k]>=0.&&point[k]<=extent[k])}
 #[derive(Clone,Copy)]struct Landmark{prototype:Point,target:Point,error:f64}
-struct Calibration{projective:Option<projective::Projective>,curve:Option<projective::CurvePolicy>,scale:f64,linear:[Point;2],stretch:Point,mode:&'static str,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
+struct Calibration{projective:Option<projective::Projective>,curve:Option<projective::CurvePolicy>,projective_verification:Value,scale:f64,linear:[Point;2],stretch:Point,mode:&'static str,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
 impl Calibration{
     fn payload(&self,catalog:&Value)->Value{
         json!({"model":self.mode,"scale":self.scale,"principalStretches":self.stretch,
@@ -38,6 +38,7 @@ impl Calibration{
             "linearSimilarity":(self.projective.is_none()&&!self.mode.starts_with("proper measured planar affine")).then_some(self.linear),
             "projectiveTransform":self.projective.map(|model|model.payload()),
             "projectiveCurveErrorBoundPixels":self.curve.map(|rule|rule.pixels),
+            "independentJacobianVerification":self.projective_verification,
             "offsetPixels":self.projective.is_none().then_some(self.offset),"admittedHoldoutConvexHull":self.held_hull,"envelopePixels":self.uncertainty,
             "rasterUncertaintyPaddingPixels":self.pad,"maximumFittingResidualWithUncertainty":self.fit,
             "maximumHeldoutResidualWithUncertainty":self.holdout,"calibrationEvidence":catalog["geometricRegistration"]["calibrationEvidence"],
@@ -203,7 +204,11 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
             +(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
         let pad=padding.checked_add(1).ok_or("E_LIMIT: calibrated projective raster guard")?;
         if pad>count(&policy["maximumRasterPaddingPixels"])?{return Ok(None);}
-        return Ok(Some(Calibration{projective:Some(model),curve,scale:proof.area_scale,linear:[[0.;2];2],offset:[0.;2],
+        return Ok(Some(Calibration{projective:Some(model),curve,
+            projective_verification:json!({"checkedHullCells":proof.checked_cells,"certifiedHullLeaves":proof.certified_leaves,
+                "exactOutsideHullPrunedCells":proof.pruned_outside_hull,
+                "minimumNormalizedDenominator":proof.minimum_denominator,"actualJacobianOrientationPreserved":true}),
+            scale:proof.area_scale,linear:[[0.;2];2],offset:[0.;2],
             stretch:[proof.minimum_scale,proof.maximum_scale],mode:"proper measured planar projective; no hidden extrapolation",
             rotation:Some(proof.rotation),held_hull,pad,holdout:heldout,fit:fitting,uncertainty:displacement}));
     }
@@ -265,7 +270,7 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     let padding=(displacement+(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
     let pad=padding.checked_add(1).ok_or("E_LIMIT: calibrated raster guard")?;
     if pad>count(&policy["maximumRasterPaddingPixels"])?{return Ok(None);}
-    Ok(Some(Calibration{projective:None,curve:None,scale,linear,stretch:[smallest,largest],mode,rotation,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
+    Ok(Some(Calibration{projective:None,curve:None,projective_verification:Value::Null,scale,linear,stretch:[smallest,largest],mode,rotation,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
 }
 fn position_registered(raw:&Value,model:&Calibration,canvas:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let point=coordinate(raw)?;b.charge(32,c)?;

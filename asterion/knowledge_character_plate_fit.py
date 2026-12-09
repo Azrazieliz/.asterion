@@ -157,6 +157,14 @@ def _calibrated_registration(spec, allowed, *, source, prototype, frame, extent,
         if not 0<pivot<1 or not 0<denominator<=1 or maximum<7:
             fail("invalid_character_plate_features","Projective registration needs signed source-rank and normalized denominator bounds")
         approved.update(minimumProjectivePivotRatio=pivot,minimumProjectiveDenominator=denominator)
+        verification=spec.get("projectiveVerification")
+        if verification is not None:
+            if (not isinstance(verification,dict) or set(verification)!={"schema","maximumCells","maximumDepth"}
+                    or verification.get("schema")!="asterion.character-projective-jacobian-verification/1"
+                    or type(verification.get("maximumDepth")) is not int or not 0<=verification["maximumDepth"]<=48
+                    or type(verification.get("maximumCells")) is not int or verification["maximumCells"]<=0):
+                fail("invalid_character_plate_features","Adaptive verified projective hull needs a signed finite subdivision grant")
+            approved["projectiveVerification"]=deepcopy(verification)
         curve=spec.get("projectiveCurveApproximation")
         if curve is not None:
             if (not isinstance(curve,dict) or set(curve)!={"schema","maximumProjectionErrorPixels","maximumSubdivisionDepth","maximumProjectedSegments"}
@@ -166,7 +174,7 @@ def _calibrated_registration(spec, allowed, *, source, prototype, frame, extent,
                     or finite(curve.get("maximumProjectionErrorPixels"))<=0):
                 fail("invalid_character_plate_features","Rational projective curves need signed pixel and subdivision budgets")
             approved["projectiveCurveApproximation"]=deepcopy(curve)
-    elif any(spec.get(key) is not None for key in ("minimumProjectivePivotRatio","minimumProjectiveDenominator","projectiveCurveApproximation")):
+    elif any(spec.get(key) is not None for key in ("minimumProjectivePivotRatio","minimumProjectiveDenominator","projectiveCurveApproximation","projectiveVerification")):
         fail("invalid_character_plate_features","Projective bounds cannot silently authorize a different registration")
     if approved["minimumScale"]>approved["maximumScale"]:
         fail("invalid_character_plate_features","Contradictory physical scale limits in calibration policy")

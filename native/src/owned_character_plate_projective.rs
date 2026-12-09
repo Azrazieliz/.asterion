@@ -37,11 +37,16 @@ impl Projective{
     }
     fn derivative(&self,domain:[Range;2])->Option<([[Range;2];2],Range)>{
         let [x,y]=self.normalized(domain);
-        let (uv,w)=self.numerator(x,y);
+        let (_,w)=self.numerator(x,y);
         if !w.defined||w.low<=0.{return None;}
-        let scale=Range::exact(self.output_scale).div(Range::exact(self.input_scale));
-        let j=std::array::from_fn(|k|std::array::from_fn(|a|Range::exact(self.terms[k*3+a]).mul(w)
-            .sub(uv[k].mul(Range::exact(self.terms[6+a]))).div(w.square()).mul(scale)));
+        let scale=Range::exact(self.output_scale).div(Range::exact(self.input_scale)).div(w.square());
+        let g=Range::exact(self.terms[6]);
+        let h=Range::exact(self.terms[7]);
+        let j=std::array::from_fn(|k|{
+            let [a,z,q]=[self.terms[k*3],self.terms[k*3+1],self.terms[k*3+2]].map(Range::exact);
+            [a.sub(q.mul(g)).add(a.mul(h).sub(z.mul(g)).mul(y)).mul(scale),
+             z.sub(q.mul(h)).add(z.mul(g).sub(a.mul(h)).mul(x)).mul(scale)]
+        });
         j.iter().flatten().all(|v|v.defined).then_some((j,w))
     }
 }
@@ -134,7 +139,8 @@ pub(super) fn flatten(model:Projective,points:&[Point],policy:CurvePolicy,used:&
     })
 }
 
-pub(super) struct Proof{pub minimum_scale:f64,pub maximum_scale:f64,pub area_scale:f64,pub rotation:f64}
+pub(super) struct Proof{pub minimum_scale:f64,pub maximum_scale:f64,pub area_scale:f64,pub rotation:f64,
+    pub checked_cells:usize,pub certified_leaves:usize,pub pruned_outside_hull:usize,pub minimum_denominator:f64}
 
 pub(super) fn fit(samples:&[Landmark],origin:Point,target:Point,input_scale:f64,output_scale:f64,policy:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Projective>>{
@@ -180,25 +186,86 @@ pub(super) fn prove(model:Projective,points:&[Point],policy:&Value,b:&mut Budget
     let angle=positive(&policy["maximumRotationRadians"])?;
     let denominator_floor=positive(&policy["minimumProjectiveDenominator"])?;
     if ratio_limit<1.||angle>PI||denominator_floor>1.{return Ok(None);}
-    let domain=std::array::from_fn(|k|Range::interval(points.iter().map(|v|v[k]).fold(f64::INFINITY,f64::min),
+    let config=&policy["projectiveVerification"];
+    let (maximum_cells,maximum_depth)=if config.is_null(){(1,0)}else{
+        if config["schema"]!="asterion.character-projective-jacobian-verification/1"
+            ||config.as_object().is_none_or(|v|v.len()!=3){
+            return Err("E_SCOPE: actual signed projective Jacobian enclosure policy".into());
+        }
+        let cells=super::count(&config["maximumCells"])?;
+        let depth=super::count(&config["maximumDepth"])?;
+        if cells==0||depth>48{return Err("E_LIMIT: actual bounded projective hull coverage".into());}
+        (cells,depth)
+    };
+    let domain:[Range;2]=std::array::from_fn(|k|Range::interval(points.iter().map(|v|v[k]).fold(f64::INFINITY,f64::min),
         points.iter().map(|v|v[k]).fold(f64::NEG_INFINITY,f64::max)));
-    let Some(([[a,z],[q,d]],w))=model.derivative(domain)else{return Ok(None);};
-    let determinant=a.mul(d).sub(z.mul(q));
-    let upper=sqrt_range(a.add(d).square().add(q.sub(z).square()),b,c)?
-        .add(sqrt_range(a.sub(d).square().add(q.add(z).square()),b,c)?).mul(Range::exact(0.5));
-    let lower=determinant.div(upper);
-    let relative=upper.div(lower);
-    let rotation=atan2_range(q.sub(z),a.add(d),b,c)?;
-    if w.low<denominator_floor||!determinant.defined||determinant.low<=0.||!lower.defined||!upper.defined||
-        lower.low<minimum||upper.high>maximum||!relative.defined||relative.high>ratio_limit||
-        !rotation.defined||rotation.low< -angle||rotation.high>angle{return Ok(None);}
-    let exact=model.derivative(model.origin.map(Range::exact));
-    let Some(([[a,z],[q,d]],_))=exact else{return Ok(None);};
-    let area=sqrt_range(a.mul(d).sub(z.mul(q)),b,c)?;
-    let local=atan2_range(q.sub(z),a.add(d),b,c)?;
-    if !area.defined||!local.defined{return Ok(None);}
-    Ok(Some(Proof{minimum_scale:lower.low,maximum_scale:upper.high,area_scale:(area.low+area.high)*0.5,
-        rotation:(local.low+local.high)*0.5}))
+    let [a,z,g0,q,d,g1,h0,h1]=model.terms.map(Range::exact);
+    let determinant=a.mul(d.sub(g1.mul(h1))).sub(z.mul(q.sub(g1.mul(h0))))
+        .add(g0.mul(q.mul(h1).sub(d.mul(h0))))
+        .mul(Range::exact(model.output_scale).div(Range::exact(model.input_scale)).square());
+    if !determinant.defined||determinant.low<=0.{return Ok(None);}
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(maximum_depth+2)?.checked_mul(512).ok_or("E_LIMIT: actual projective Jacobian workset")?)?;
+        let mut pending=vec![(domain,0)];
+        let mut processed=0usize;
+        let mut skipped=0usize;let mut certified=0usize;
+        let mut min_scale=f64::INFINITY;let mut max_scale=0f64;let mut min_w=f64::INFINITY;
+        while let Some((cell,depth))=pending.pop(){
+            b.charge(128,c)?;
+            if processed>=maximum_cells{return Ok(None);}
+            processed+=1;
+            let [x,y]=cell;
+            let corners=[[x.low,y.low],[x.high,y.low],[x.high,y.high],[x.low,y.high]];
+            let mut outside=false;
+            for (i,&point) in points.iter().enumerate(){
+                let next=points[(i+1)%points.len()];
+                let mut strict=true;
+                for corner in corners{
+                    if crate::native_geometry::orientation_2d([point,next,corner],b,c)?!=std::cmp::Ordering::Less{
+                        strict=false;break;
+                    }
+                }
+                if strict{outside=true;break;}
+            }
+            if outside{skipped+=1;continue;}
+            let quality=if let Some(([[a,z],[q,d]],w))=model.derivative(cell){
+                // det(J)=det(H) times the scale conversion divided by w^3.
+                // This avoids hiding genuine area behind correlated Jacobian
+                // products in the determinant while retaining directed bounds.
+                let area=determinant.div(w.square().mul(w));
+                let upper=sqrt_range(a.add(d).square().add(q.sub(z).square()),b,c)?
+                    .add(sqrt_range(a.sub(d).square().add(q.add(z).square()),b,c)?).mul(Range::exact(0.5));
+                let lower=area.div(upper);
+                let relative=upper.div(lower);
+                let rotation=atan2_range(q.sub(z),a.add(d),b,c)?;
+                if w.low>=denominator_floor&&area.defined&&area.low>0.&&lower.defined&&upper.defined&&
+                    lower.low>=minimum&&upper.high<=maximum&&relative.defined&&relative.high<=ratio_limit&&
+                    rotation.defined&&rotation.low>= -angle&&rotation.high<=angle {
+                    Some((lower.low,upper.high,w.low))
+                }else{None}
+            }else{None};
+            if let Some((lower,upper,w))=quality{
+                min_scale=min_scale.min(lower);max_scale=max_scale.max(upper);min_w=min_w.min(w);certified+=1;
+                continue;
+            }
+            if depth>=maximum_depth{return Ok(None);}
+            let axis=usize::from(cell[1].high-cell[1].low>cell[0].high-cell[0].low);
+            let range=cell[axis];
+            let center=range.low*0.5+range.high*0.5;
+            if !(range.low<center&&center<range.high){return Ok(None);}
+            let mut first=cell;let mut second=cell;
+            first[axis]=Range::interval(range.low,center);second[axis]=Range::interval(center,range.high);
+            pending.push((second,depth+1));pending.push((first,depth+1));
+        }
+        if !min_scale.is_finite()||!min_w.is_finite(){return Ok(None);}
+        let exact=model.derivative(model.origin.map(Range::exact));
+        let Some(([[a,z],[q,d]],_))=exact else{return Ok(None);};
+        let area=sqrt_range(determinant,b,c)?;
+        let local=atan2_range(q.sub(z),a.add(d),b,c)?;
+        if !area.defined||!local.defined{return Ok(None);}
+        Ok(Some(Proof{minimum_scale:min_scale,maximum_scale:max_scale,area_scale:(area.low+area.high)*0.5,
+            rotation:(local.low+local.high)*0.5,checked_cells:processed-skipped,certified_leaves:certified,pruned_outside_hull:skipped,minimum_denominator:min_w}))
+    })
 }
 
 #[cfg(test)]
@@ -233,6 +300,25 @@ mod future_projective_originals{
         }
         let mut limited=0;
         assert!(flatten(model,&source,CurvePolicy{max_segments:1,..rule},&mut limited,&mut budget,&c)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn independently_enclosed_hull_subdivision_certifies_an_admitted_moving_scale()->Result<()>{
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<24,1<<28);
+        let model=Projective{origin:[0.;2],target:[0.;2],input_scale:1.,output_scale:1.,
+            terms:[1.,0.,0.,0.,1.,0.,0.05,0.]};
+        let hull=[[0.,0.],[5.,0.],[5.,1.],[0.,1.]];
+        let policy=json!({"minimumScale":0.6,"maximumScale":1.1,"maximumPrincipalStretchRatio":2.5,
+            "maximumRotationRadians":0.3,"minimumProjectiveDenominator":0.5,
+            "projectiveVerification":{"schema":"asterion.character-projective-jacobian-verification/1",
+                "maximumCells":256,"maximumDepth":12}});
+        let proof=prove(model,&hull,&policy,&mut budget,&c)?.unwrap();
+        assert!(proof.minimum_scale>=0.6&&proof.maximum_scale<=1.1);
+        assert!(proof.certified_leaves>=1&&proof.minimum_denominator>=0.5);
+        let mut too_small=policy;
+        too_small["maximumScale"]=json!(0.95);
+        assert!(prove(model,&hull,&too_small,&mut budget,&c)?.is_none());
         Ok(())
     }
 
