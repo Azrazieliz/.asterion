@@ -15,6 +15,7 @@ import os
 import struct
 import unittest
 import zlib
+import zipfile
 
 from asterion.knowledge_providers import C, I, R, Call, Program
 from asterion.owned.artwork_motion_native import artwork_functions
@@ -286,6 +287,60 @@ def read_apng_clock(data):
     return frames
 
 
+def observe_d24_independent_playback(apng, ugoira, original, admitted_editable, mark_pixels):
+    """Observe actual D24 artifact pixels without retaining decoded sequences."""
+    from PIL import Image, ImageChops, ImageSequence
+
+    assert original.size == (1600, 2400)
+    assert admitted_editable.size == original.size and admitted_editable.mode == "L"
+    counts = admitted_editable.histogram()
+    assert counts[0] > 0 and counts[255] > 0 and not any(counts[1:255])
+    protected = ImageChops.invert(admitted_editable)
+    assert protected.getpixel((400,600)) == 255
+    assert mark_pixels and all(protected.getpixel(tuple(point)) == 255 for point in mark_pixels)
+    apng_clock = read_apng_clock(apng)
+    assert apng_clock == [Fraction(1, 20)]*120
+    max_expanded_member = original.width*original.height*5 + (1<<20)
+    with Image.open(io.BytesIO(apng)) as video, zipfile.ZipFile(io.BytesIO(ugoira)) as archive:
+        entries = archive.infolist()
+        assert video.n_frames == 120 and len(entries) == 121
+        assert len({member.filename for member in entries}) == 121
+        schedule_row = archive.getinfo("animation.json")
+        assert 0 < schedule_row.file_size <= 1<<16
+        with archive.open(schedule_row) as stream:
+            schedule=json.load(stream)
+        assert set(schedule)=={"frames"} and isinstance(schedule["frames"],list) and len(schedule["frames"])==120
+        names=[]
+        for key in schedule["frames"]:
+            assert set(key)=={"file","delay"} and type(key["delay"]) is int and key["delay"]==50
+            name=key["file"]
+            assert isinstance(name,str) and name.endswith(".png") and "/" not in name and "\\" not in name and name not in names
+            names.append(name)
+        assert {member.filename for member in entries}=={"animation.json",*names}
+        first=None
+        motion=False
+        for i,apng_frame in enumerate(ImageSequence.Iterator(video)):
+            assert i < len(names) and apng_frame.size==original.size
+            apng_frame=apng_frame.convert("RGBA")
+            entry=archive.getinfo(names[i])
+            assert 0 < entry.file_size <= max_expanded_member
+            with archive.open(entry) as stream, Image.open(stream) as png:
+                assert png.format=="PNG" and png.size==original.size and png.n_frames==1
+                final=png.convert("RGBA")
+            # Compare every decoded byte across independent containers,
+            # including RGB stored under alpha and all protected pixels.
+            assert all(band.getbbox() is None for band in ImageChops.difference(apng_frame,final).split())
+            delta=ImageChops.difference(original,final).split()
+            assert all(ImageChops.multiply(band,protected).getbbox() is None for band in delta)
+            assert all(final.getpixel(tuple(point))==original.getpixel(tuple(point)) for point in mark_pixels)
+            fingerprint=sha256(final.tobytes()).digest()
+            if first is None:
+                first=fingerprint
+            else:
+                motion|=first!=fingerprint
+        assert motion
+
+
 def test_frozen_two_file_motion_consumption_and_actual_independent_output():
     """Later execution requires a frozen real E04/K06 acquisition case.
 
@@ -323,7 +378,16 @@ def test_frozen_two_file_motion_consumption_and_actual_independent_output():
             selected.append({key: matches[0][key] for key in ("namespace", "revision", "operation", "lease", "lease_epoch", "generation", "binding")})
         request["inputs"]["motionSources"] = selected
         assert len(selected) >= 2 and len({row["namespace"] for row in selected}) == len(selected)
+        d24 = case.get("controllingFixture") == "D24"
+        if d24:
+            request["inputs"].update({"deterministic":True,"outputFormat":"apng"})
+            assert len(selected)==2 and request["inputs"].get("nativeScene") is None
+            assert "geometry" not in request["inputs"]["nativeInputs"]
         result = session.request(request)["result"]
+        other_result = None
+        if d24:
+            request["inputs"]["outputFormat"]="ugoira"
+            other_result = session.request(request)["result"]
     construction = next(row["payload"] for row in result["objects"] if row["id"] == result["construction"])
     motion = construction["motionConstruction"]
     assert len(motion["sampled"]["calls"]) == len(selected)
@@ -336,10 +400,30 @@ def test_frozen_two_file_motion_consumption_and_actual_independent_output():
     clock = read_apng_clock(data)
     assert len(clock) == case["expectedFrameCount"] and sum(clock) == Fraction(*case["expectedDuration"])
     original = Image.open(case["originalImage"]).convert("RGBA")
-    decoded = [frame.convert("RGBA").copy() for frame in ImageSequence.Iterator(Image.open(io.BytesIO(data)))]
-    assert len(decoded) == len(clock)
-    for point in case["protectedPixels"]:
-        assert all(frame.getpixel(tuple(point)) == original.getpixel(tuple(point)) for frame in decoded)
-    assert any(decoded[0].tobytes() != frame.tobytes() for frame in decoded[1:])
+    if d24:
+        alternate = next(row for row in other_result["artifacts"] if row["filename"].endswith((".ugoira",".zip")))
+        archive = bytes(alternate["bytes"]["nativeBytes"])
+        assert sha256(archive).hexdigest() == alternate["sha256"]
+        mask_case = case["independentEditableRegionWithTransitionBand"]
+        mask_bytes = Path(mask_case["path"]).read_bytes()
+        assert sha256(mask_bytes).hexdigest() == mask_case["sha256"]
+        with Image.open(io.BytesIO(mask_bytes)) as mask:
+            assert mask.format == "PNG"
+            observe_d24_independent_playback(data,archive,original,mask,case["independentLeftEyeMarkPixels"])
+        assert original.getpixel((400,600)) == (28,44,72,255)
+    else:
+        first, motion_observed, count = None, False, 0
+        with Image.open(io.BytesIO(data)) as image:
+            for frame in ImageSequence.Iterator(image):
+                rgba = frame.convert("RGBA")
+                for point in case["protectedPixels"]:
+                    assert rgba.getpixel(tuple(point)) == original.getpixel(tuple(point))
+                fingerprint=sha256(rgba.tobytes()).digest()
+                if first is None:
+                    first=fingerprint
+                else:
+                    motion_observed|=first!=fingerprint
+                count+=1
+        assert count == len(clock) and motion_observed
     assert construction["empiricalAcceptance"] == "pending"
     assert result["state"] == "unaccepted-candidate"

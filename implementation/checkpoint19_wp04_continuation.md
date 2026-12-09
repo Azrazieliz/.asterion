@@ -4708,3 +4708,12 @@ and phase, and includes an actual zero-start transient rejection.
 This is authored source for the stiffness/damping subfixture only;
 two-source nonlinear garment contact, tracked appearance and all D10
 independent product export qualifications still remain.
+
+D24's frozen actual-product fixture now independently decodes both
+owner-required APNG and Ugoira from the actual two-file E04 operation.
+Each 120-frame, exact 20 fps sequence and all decoded channels are
+compared without retaining every frame. An independent immutable mask
+protects the entire unaffected source region, including the exact
+specified (400,600) sample and the inspected left-eye mark. This
+qualifies no fixture in this phase; native creation and qualitative
+disocclusion and appearance still have separate obligations.
