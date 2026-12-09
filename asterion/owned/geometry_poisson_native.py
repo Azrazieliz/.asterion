@@ -191,10 +191,10 @@ def direct_depth_presets(value, policy, authorized=()):
             from .geometry_depth_frame_native import validate_frame_registration
             if not isinstance(registrations,dict) or not registrations or len(registrations)>p["maximumSources"]:
                 raise OwnedFault("unscoped_local_depth_frame_registration","Choose bounded enrollment of exact original capture digests")
-            compatible={row["component"] for row in rows if row.get("mode") is None}
+            compatible={row["component"] for row in rows}
             for digest,registration in registrations.items():
                 validate_frame_registration(registration,digest,scope["frame"],authorized,label)
                 if (not label(registration.get("registeredSubject")) or not label(registration.get("component"))
                         or registration["component"] not in compatible):
-                    raise OwnedFault("unscoped_local_depth_frame_registration","Choose the actual subject and signed closed reconstruction component")
+                    raise OwnedFault("unscoped_local_depth_frame_registration","Choose the actual subject and signed reconstruction component")
     return deepcopy(value)

@@ -5003,3 +5003,13 @@ observer also evaluates alternative surface paths rather than passing a
 literal expression node to its observer when only parts/faces are present.
 An authored future native fixture exercises both surface layouts and a
 real failed event predicate; it remains unexecuted.
+
+The shared signed local-depth registration now also drives E03 open
+measured patches, including primary/secondary reprojection, UV pointers
+to actual primary pixels, and held-out/free-space ray verification.
+The conventional readback re-derives registered ray centres from the
+retained camera matrix tied to the exact original digest and rejects
+any use of calibration-only pixels as independent geometry evidence.
+A future source fixture runs the open producer and reopen path against
+a moved local camera, and falsifies changed ray origin and apertures.
+Independent open and closed routes still make different topology claims.

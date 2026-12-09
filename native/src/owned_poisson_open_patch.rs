@@ -5,13 +5,29 @@ use super::*;
 use crate::native_geometry::{Bvh,Interval,Ray as GeometricRay};
 use crate::owned_mechanics::interval::Range;
 
-fn camera_center(source:&Value,p:&Policy)->Result<Point>{
-    let rows=array(&source["value"]["projection"])?;
+fn camera_center(projection:&Value,rank:f64)->Result<Point>{
+    let rows=array(projection)?;
     if rows.len()!=3{return Err("E_CAMERA: actual depth projection rows".into());}
     let matrix=[vector::<4>(&rows[0])?,vector::<4>(&rows[1])?,vector::<4>(&rows[2])?];
-    let inv=inverse(matrix.map(|r|[r[0],r[1],r[2]]),p)?;
+    let inv=inverse_with_rank(matrix.map(|r|[r[0],r[1],r[2]]),rank)?;
     Ok(scale(mul(inv,matrix.map(|r|r[3])),-1.))
 }
+
+fn source_report_camera<'a>(source:&Value,report:&'a Value)->Result<&'a Value>{
+    if source["sha256"]!=report["sha256"]||source["resourcePin"]!=report["resourcePin"]{
+        return Err("E_BINDING: actual open-depth camera must belong to the same pinned original capture".into());
+    }
+    let original=&source["value"]["projection"];
+    let derived=&report["calibrationRegistration"];
+    if if derived.is_null(){&report["camera"]!=original}
+        else{derived["schema"]!="asterion.verified-depth-frame-registration/1"||
+            derived["exactOriginalSha256"]!=source["sha256"]||&derived["originalProjection"]!=original||
+            derived["targetFrame"]!=report["frame"]||derived["registeredProjection"]!=report["camera"]}{
+        return Err("E_BINDING: open-depth reprojection must consume the exact independently registered original camera".into());
+    }
+    Ok(&report["camera"])
+}
+
 fn edge(a:usize,z:usize)->[usize;2]{if a<z{[a,z]}else{[z,a]}}
 
 struct FitView<'a>{projection:[[f64;4];3],width:usize,height:usize,by_pixel:BTreeMap<usize,&'a Sample>}
@@ -262,15 +278,24 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     }
     let width=count(&selected["width"])?;let height=count(&selected["height"])?;
     let sources=array(sources)?;
-    let mut holding=BTreeMap::new();
-    for report in evidence.reports.iter().filter(|v|v["partition"]=="heldout"){
+    let mut holding=BTreeMap::new();let mut registered_centers=BTreeMap::new();
+    for report in &evidence.reports{
         b.charge(128,c)?;
         let index=count(&report["source"])?;
-        if report["state"]!="source-asserted-measured"{
-            return Err("E_EVIDENCE: inferred depth is not independent measured open-surface support".into());
-        }
         let source=sources.get(index).ok_or("E_EVIDENCE: actual independent patch capture")?;
-        holding.insert(index,camera_center(source,p)?);
+        let projection=source_report_camera(source,report)?;
+        let is_registered=!report["calibrationRegistration"].is_null();
+        let is_heldout=report["partition"]=="heldout";
+        if is_registered||is_heldout{
+            let centre=camera_center(projection,p.rank)?;
+            if is_registered{b.reserve(128)?;registered_centers.insert(index,centre);}
+            if is_heldout{
+                if report["state"]!="source-asserted-measured"{
+                    return Err("E_EVIDENCE: inferred depth is not independent measured open-surface support".into());
+                }
+                b.reserve(128)?;holding.insert(index,centre);
+            }
+        }
     }
     if holding.is_empty(){return Err("E_EVIDENCE: an independent calibrated open-surface view is required".into());}
     let by_pixel=evidence.samples.iter().filter(|v|v.source==primary&&!v.heldout).map(|s|(s.pixel,s)).collect::<BTreeMap<_,_>>();
@@ -286,7 +311,7 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         b.reserve(u64::try_from(representatives.len())?.checked_mul(16).ok_or("E_LIMIT: retained independent fit representative pointers")?)?;
         for row in representatives{
             let source=count(&row["source"])?;
-            let raw=array(&row["camera"])?;
+            let raw=array(source_report_camera(sources.get(source).ok_or("E_EVIDENCE: actual secondary fitting capture")?,row)?)?;
             if raw.len()!=3{return Err("E_CAMERA: actual secondary fitting camera".into());}
             let projection=[vector(&raw[0])?,vector(&raw[1])?,vector(&raw[2])?];
             b.reserve(384)?;
@@ -306,7 +331,7 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 }
             }
         }
-        let origin=camera_center(sources.get(primary).ok_or("E_EVIDENCE: exact primary fitting view")?,p)?;
+        let origin=camera_center(source_report_camera(sources.get(primary).ok_or("E_EVIDENCE: exact primary fitting view")?,selected)?,p.rank)?;
         for (&pixel,sample) in &by_pixel{
             b.charge(32,c)?;
             if let Some(point)=fitting_depth(domain.world(sample.point)?,sample,origin,&views,domain,fusion,p.min_normal,b,c)?{
@@ -445,7 +470,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         for ray in &evidence.rays{
             b.charge(64,c)?;
             if !measured.contains(&ray.source){non_measured_free+=1;continue;}
-            let origin=domain.world(ray.origin)?;let end=domain.world(ray.end)?;
+            let origin=if let Some(origin)=registered_centers.get(&ray.source){*origin}else{domain.world(ray.origin)?};
+            let end=domain.world(ray.end)?;
             let direction=sub(end,origin);
             free.push(json!({"origin":origin,"direction":direction,"originalSource":ray.source,"originalPixel":ray.pixel}));
             if direction.iter().all(|v|*v==0.){return Err("E_EVIDENCE: open-surface free-space ray has no extent".into());}
@@ -483,7 +509,11 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             "registeredSourceAppearance":appearance.as_ref().map(|source|json!({
                 "registration":source,"fitDepthSource":primary,"fitPixels":fit_pixels})),
             "pinnedCaptures":evidence.reports.iter().map(|report|json!({"source":report["source"],"partition":report["partition"],
-                "resourcePin":report["resourcePin"],"measurementState":report["state"]})).collect::<Vec<_>>()},
+                "resourcePin":report["resourcePin"],"measurementState":report["state"],
+                "registeredCamera":(!report["calibrationRegistration"].is_null()).then(||json!({
+                    "originalSha256":report["sha256"],"positiveCameraRankThreshold":p.rank,
+                    "registeredProjection":report["camera"],"calibrationLandmarks":report["calibrationRegistration"]["actualCalibrationWorldLandmarks"]
+                }))})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"threeCornerObservedCells":triangular_cells,
         "boundaryEdges":boundary_edges,
         "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,
@@ -586,14 +616,30 @@ pub(crate) fn observe_reopened_texture(witness:&Value,component:&Value,decoded_u
 // actual prepared, material-partition-reassembled conventional geometry.
 // An initial patch result, a prior native mesh or a selected hit at a shared
 // edge does not establish a final decoded face's depth support.
+struct ReopenedCapture{
+    heldout:bool,measured:bool,centre:Option<Point>,calibration_pixels:BTreeSet<usize>
+}
+impl ReopenedCapture{
+    fn check_ray(&self,ray:&Value)->Result<Point>{
+        let origin=vector(&ray["origin"])?;
+        if let Some(centre)=self.centre{
+            if centre!=origin||self.calibration_pixels.contains(&count(&ray["originalPixel"])?){
+                return Err("E_BINDING: reopened ray no longer starts at its derived camera or reuses a calibration pixel".into());
+            }
+        }
+        Ok(origin)
+    }
+}
 pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let cap=positive(&witness["maximumHeldoutRayErrorSigma"])?;
     let cosine=positive(&witness["minimumFacingCosine"])?;
     if cosine>1.||vertices.is_empty()||faces.is_empty(){return Err("E_TYPE: actual reopened open-depth mesh and angular tolerance".into());}
+    let baseline=b.live_bytes;
+    let result=(||->Result<Value>{
     let mut capture=BTreeMap::new();
     for row in array(&witness["pinnedCaptures"])?{
-        b.charge(64,c)?;b.reserve(128)?;
+        b.charge(64,c)?;b.reserve(224)?;
         let index=count(&row["source"])?;
         let pin=&row["resourcePin"];
         digest(&pin["sha256"])?;
@@ -604,24 +650,36 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
             None if row["measurementState"].is_null()=>heldout, // Prior signed writer only admitted measured held-out rows.
             _=>return Err("E_BINDING: exact reopened original depth measurement role".into()),
         };
+        let registered=&row["registeredCamera"];
+        let mut calibration_pixels=BTreeSet::new();
+        let centre=if registered.is_null(){None}else{
+            if !measured||registered["originalSha256"]!=pin["sha256"]{return Err("E_BINDING: registered ray source lost its exact original measurement".into());}
+            let rank=positive(&registered["positiveCameraRankThreshold"])?;
+            if rank>=1.{return Err("E_SCOPE: original camera rank admission".into());}
+            for landmark in array(&registered["calibrationLandmarks"])?{
+                b.charge(32,c)?;b.reserve(96)?;
+                if !calibration_pixels.insert(count(&landmark["pixel"])?){
+                    return Err("E_BINDING: duplicate independent calibration pixel on reopened source".into());
+                }
+            }
+            if calibration_pixels.is_empty(){return Err("E_BINDING: registered camera omitted its original calibration aperture".into());}
+            Some(camera_center(&registered["registeredProjection"],rank)?)
+        };
         if pin["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")||
             pin["namespace"].as_str().is_none_or(str::is_empty)||pin["object"].as_str().is_none_or(str::is_empty)||
             !matches!(row["partition"].as_str(),Some("fit"|"heldout"))||
-            capture.insert(index,(heldout,measured)).is_some(){
+            capture.insert(index,ReopenedCapture{heldout,measured,centre,calibration_pixels}).is_some(){
             return Err("E_BINDING: exact independent original open-depth capture identity".into());
         }
     }
-    let baseline=b.live_bytes;
-    let result=(||->Result<Value>{
         b.reserve(u64::try_from(faces.len())?.checked_mul(64).ok_or("E_LIMIT: actual decoded open-depth coverage table")?)?;
         let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
         let mut covered=vec![0usize;faces.len()];let mut edge_only=0usize;let mut outside=0usize;let mut error=0f64;
         for row in array(&witness["heldout"])?{
             b.charge(128,c)?;
-            if capture.get(&count(&row["originalSource"])?)!=Some(&(true,true)){
-                return Err("E_BINDING: only original measured held-out captures may qualify final open faces".into());
-            }
-            let origin=vector(&row["origin"])?;let direction=vector(&row["direction"])?;
+            let source=capture.get(&count(&row["originalSource"])?).filter(|r|r.heldout&&r.measured)
+                .ok_or("E_BINDING: only original measured held-out captures may qualify final open faces")?;
+            let origin=source.check_ray(row)?;let direction=vector(&row["direction"])?;
             let sigma=positive(&row["sigmaParameter"])?;let normal=vector(&row["normal"])?;
             if norm(direction)<=0.||!(0.99..=1.01).contains(&norm(normal)){
                 return Err("E_EVIDENCE: actual retained original depth ray and observed unit normal".into());
@@ -646,10 +704,10 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
         let mut free_count=0usize;let mut skipped_unproved_free=0usize;
         for row in array(&witness["free"])?{
             b.charge(64,c)?;
-            let &(_,measured)=capture.get(&count(&row["originalSource"])?)
+            let source=capture.get(&count(&row["originalSource"])?)
                 .ok_or("E_BINDING: actual open-surface free-space measurement is not from its original captures")?;
-            if !measured{skipped_unproved_free+=1;continue;}
-            let origin=vector(&row["origin"])?;let direction=vector(&row["direction"])?;
+            if !source.measured{skipped_unproved_free+=1;continue;}
+            let origin=source.check_ray(row)?;let direction=vector(&row["direction"])?;
             if norm(direction)<=0.||tree.closest(GeometricRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){
                 return Err("E_UNACCEPTED: actual decoded open surface contradicts signed measured free space".into());
             }
@@ -659,6 +717,7 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
             "strictInteriorHeldoutHitsPerDecodedFace":covered,"maximumHeldoutRayErrorSigma":error,"checkedFreeSpaceRays":free_count,
             "freeSpaceHypothesesNotUsedForIndependentProof":skipped_unproved_free,
             "boundaryOnlyHoldoutRays":edge_only,"outsideHoldoutRays":outside,
+            "independentlyReboundRegisteredCameraCount":capture.values().filter(|r|r.centre.is_some()).count(),
             "scope":"original calibrated held-out first-hit replay against actual decoded world geometry"}))
     })();
     b.live_bytes=baseline;
@@ -729,7 +788,12 @@ mod tests{
                     "resourcePin":{"namespace":"fixture","object":"fitting","revision":"exact-fit","sha256":"a".repeat(64)}}),
                 json!({"source":1,"partition":"heldout","width":3,"height":3,"state":"source-asserted-measured",
                     "resourcePin":{"namespace":"fixture","object":"checking","revision":"exact-check","sha256":"b".repeat(64)}})]};
-        let sources=json!([{},{"value":{"projection":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]}}]);
+        let projection=json!([[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]);
+        let sources=Value::Array(evidence.reports.iter_mut().map(|report|{
+            report["camera"]=projection.clone();report["frame"]=json!("world");
+            report["sha256"]=report["resourcePin"]["sha256"].clone();
+            json!({"value":{"projection":projection},"sha256":report["sha256"],"resourcePin":report["resourcePin"]})
+        }).collect());
         let request=json!({"topologySource":0,"maximumPatchEdgeMetres":0.5,"maximumHeldoutRayErrorSigma":2.,"boundaryLoops":1});
         let p=Policy::read(&super::super::tests::policy()).unwrap();
         let domain=Domain{origin:[0.,0.,0.],size:1.};let prior=json!({"id":"cloth","material":null});
@@ -749,6 +813,23 @@ mod tests{
         let indices=serde_json::from_value::<Vec<[usize;3]>>(result["component"]["triangles"].clone()).unwrap();
         let retained=&result["exportEvidence"];
         assert_eq!(observe_reopened(retained,&world,&indices,&mut b,&c).unwrap()["state"],"verified-reopened-open-depth-surface");
+        // Exercise producer-to-reopened-camera binding independently of
+        // the registered original fixture that tests pose recovery.
+        let mut local=sources.clone();
+        local[1]["value"]["projection"][0][3]=json!(-0.25);
+        let mut registered=Evidence{samples:evidence.samples.clone(),rays:evidence.rays.clone(),reports:evidence.reports.clone()};
+        registered.reports[1]["calibrationRegistration"]=json!({"schema":"asterion.verified-depth-frame-registration/1",
+            "originalProjection":local[1]["value"]["projection"],"targetFrame":"world","exactOriginalSha256":local[1]["sha256"],
+            "registeredProjection":projection,"actualCalibrationWorldLandmarks":[{"pixel":8}]});
+        let produced=surface(&registered,&local,domain,&prior,&request,"fabric",&p,None,&mut b,&c).unwrap();
+        let signed=&produced["exportEvidence"];
+        assert_eq!(observe_reopened(signed,&world,&indices,&mut b,&c).unwrap()["independentlyReboundRegisteredCameraCount"],1);
+        let mut wrong=signed.clone();
+        wrong["heldout"][0]["originalPixel"]=json!(8);
+        assert!(observe_reopened(&wrong,&world,&indices,&mut b,&c).is_err());
+        let mut false_camera=signed.clone();
+        false_camera["heldout"][0]["origin"][0]=json!(0.25);
+        assert!(observe_reopened(&false_camera,&world,&indices,&mut b,&c).is_err());
         let mut forged=retained.clone();
         forged["pinnedCaptures"][1]["measurementState"]=json!("owned-inferred");
         assert!(observe_reopened(&forged,&world,&indices,&mut b,&c).is_err());

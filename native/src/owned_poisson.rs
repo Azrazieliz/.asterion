@@ -85,8 +85,9 @@ impl Domain{
     fn local(&self,v:Point)->Point{scale(sub(v,self.origin),1./self.size)}
     fn world(&self,v:Point)->Result<Point>{let p=add(self.origin,scale(v,self.size));if p.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: actual explicit surface coordinate".into());}Ok(p)}
 }
-fn inverse(a:[Point;3],p:&Policy)->Result<[Point;3]>{let s=a.iter().flat_map(|r|r.iter()).fold(0f64,|x,v|x.max(v.abs()));if s==0.{return Err("E_CAMERA: singular depth projection".into());}
-    let a=a.map(|r|scale(r,1./s));let determinant=dot(a[0],cross(a[1],a[2]));if !determinant.is_finite()||determinant.abs()<=p.rank{return Err("E_CAMERA: depth backprojection requires a resolved perspective camera".into());}
+fn inverse(a:[Point;3],p:&Policy)->Result<[Point;3]>{inverse_with_rank(a,p.rank)}
+fn inverse_with_rank(a:[Point;3],rank:f64)->Result<[Point;3]>{let s=a.iter().flat_map(|r|r.iter()).fold(0f64,|x,v|x.max(v.abs()));if s==0.{return Err("E_CAMERA: singular depth projection".into());}
+    let a=a.map(|r|scale(r,1./s));let determinant=dot(a[0],cross(a[1],a[2]));if !determinant.is_finite()||determinant.abs()<=rank{return Err("E_CAMERA: depth backprojection requires a resolved perspective camera".into());}
     let columns=[cross(a[1],a[2]),cross(a[2],a[0]),cross(a[0],a[1])];let out=std::array::from_fn(|i|std::array::from_fn(|j|columns[j][i]/determinant/s));
     Ok(out)
 }
@@ -351,10 +352,6 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             if targets.len()!=1||!array(&targets[0]["protectedVertices"])?.is_empty()||!array(&targets[0]["featureEdges"])?.is_empty(){
                 return Err("E_SCOPE: protected prior points or feature loops require actual correspondence before solid topology replacement".into());}
             let open=row["mode"]=="open-depth-patch";
-            if open&&array(&row["depthSources"])?.iter().any(|id|count(id).ok().and_then(|i|sources_catalog.get(i))
-                .is_some_and(|r|r.get("frameRegistration").is_some_and(|q|!q.is_null()))){
-                return Err("E_SCOPE: rigid depth-source registration currently binds the independent closed-solid observation route".into());
-            }
             if !open&&!row["mode"].is_null(){return Err("E_TYPE: actual supported depth reconstruction mode".into());}
             let domain=Domain::read(&row["domain"])?;let role=label(&row["surfaceRole"],&p)?;
             let one_sided=row.get("oneSidedMeasuredNormals").filter(|v|!v.is_null()).map(|spec|{
