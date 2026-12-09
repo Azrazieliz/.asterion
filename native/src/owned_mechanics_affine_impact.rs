@@ -485,6 +485,109 @@ fn rational_cell_root(p:&Polynomial,degree:usize,slot:u64,depth:usize,width_num:
     })
 }
 
+fn bernstein_controls(p:&Polynomial,width_num:&BigInt,width_den:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
+    let n=degree(p);
+    // Common positive factor n! * denominator^n converts every
+    // Bernstein control on [0,1] to an integer of identical scale.
+    let mut power:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    for j in 0..=n{
+        b.charge(1024,c)?;
+        power[j]=&p[j]*width_num.pow(j as u32)*width_den.pow((n-j)as u32);
+    }
+    let factorial=(1..=n as u32).product::<u32>();
+    let mut controls:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    for i in 0..=n{for j in 0..=i{
+        b.charge(512,c)?;
+        controls[i]+=&power[j]*BigInt::from(binomial(i,j)*(factorial/binomial(n,j)));
+    }}
+    Ok(controls)
+}
+
+fn split_controls(controls:Polynomial,n:usize,b:&mut Budget,c:&AtomicBool)->Result<(Polynomial,Polynomial)>{
+    // de Casteljau midpoint subdivision; shift each level by its
+    // missing powers of two, preserving both positive scales.
+    let mut work=controls;
+    let mut left:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    let mut right:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    left[0]=&work[0]<<n;right[n]=&work[n]<<n;
+    for i in 1..=n{
+        for j in 0..=n-i{
+            b.charge(384,c)?;
+            let midpoint=&work[j]+&work[j+1];work[j]=midpoint;
+        }
+        left[i]=&work[0]<<(n-i);right[n-i]=&work[n-i]<<(n-i);
+    }
+    Ok((left,right))
+}
+
+// Remove a top-level scale only when its derived polynomial is proved
+// to have one strict sign on the complete candidate flight. A sample,
+// a declared normal bound, or contact-end positivity alone is insufficient.
+fn strict_normalizer_sign(p:Polynomial,start:&Value,end:&Value,limit:(usize,usize,usize),
+    b:&mut Budget,c:&AtomicBool)->Result<Sign>{
+    let (maximum_cells,maximum_depth,maximum_degree)=limit;
+    let n=degree(&p);
+    if n>maximum_degree{return Err("E_LIMIT: actual moving normalizer polynomial extent".into());}
+    let a=cycle::rational(start)?;let z=cycle::rational(end)?;
+    let width_num=BigInt::from(z.numerator)*BigInt::from(a.denominator)-BigInt::from(a.numerator)*BigInt::from(z.denominator);
+    let width_den=BigInt::from(a.denominator)*BigInt::from(z.denominator);
+    if width_num.sign()!=Sign::Plus{return Err("E_CLOCK: positive moving normalizer flight interval".into());}
+    let sign=p[0].sign();
+    if sign==Sign::NoSign{return Err("E_UNIDENTIFIED: moving contact normalizer vanishes at flight entry".into());}
+    b.with_live_scope(|b|{
+        b.reserve(bytes(maximum_depth+4,8192)?)?;
+        let controls=bernstein_controls(&p,&width_num,&width_den,b,c)?;
+        let mut pending=Vec::new();pending.try_reserve_exact(maximum_depth+2)?;
+        pending.push((0,controls));
+        let mut cells=0;
+        while let Some((depth,controls))=pending.pop(){
+            b.charge(512,c)?;
+            if cells>=maximum_cells{return Err("E_LIMIT: actual moving normalizer cells".into());}
+            cells+=1;
+            if controls[0].sign()!=sign||controls[n].sign()!=sign{
+                return Err("E_UNIDENTIFIED: moving contact normalizer vanishes or changes sign within the original flight".into());
+            }
+            if controls[..=n].iter().all(|v|v.sign()==sign){continue;}
+            if depth>=maximum_depth{
+                return Err("E_UNIDENTIFIED: cannot prove strict moving contact normalizer sign over the admitted flight".into());
+            }
+            let (left,right)=split_controls(controls,n,b,c)?;
+            pending.push((depth+1,right));pending.push((depth+1,left));
+        }
+        Ok(sign)
+    })
+}
+
+// Only an outer division can preserve contact zeros under a varying
+// scale. The full original expression remains authoritative to the
+// geometry/impulse verifier; this routine only proposes exact clocks.
+fn normalized_contact_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:&[f64],
+    clock:[&Value;2],origin:crate::operative::contracts::Rational,limits:[usize;2],
+    isolation:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
+    let mut visited=0;
+    let p=if expr["op"]=="div"{
+        let rows=expr["args"].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: actual moving normalizer division")?;
+        visited+=1;
+        let sqrt=rows[1]["op"]=="sqrt";
+        let denominator=if sqrt{
+            visited+=1;
+            let input=rows[1]["args"].as_array().filter(|v|v.len()==1).ok_or("E_SHAPE: actual squared moving normal length")?;
+            &input[0]
+        }else{&rows[1]};
+        let d=b.with_live_scope(|b|->Result<Sign>{
+            let poly=along_jets(denominator,preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,
+                1+usize::from(sqrt),&mut visited,b,c)?;
+            strict_normalizer_sign(poly,clock[0],clock[1],isolation,b,c)
+        })?;
+        if sqrt&&d!=Sign::Plus{return Err("E_EVIDENCE: real contact normal length must be strictly positive".into());}
+        let p=along_jets(&rows[0],preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,1,&mut visited,b,c)?;
+        if d==Sign::Minus{p.map(|v|-v)}else{p}
+    }else{
+        along_jets(expr,preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,0,&mut visited,b,c)?
+    };
+    Ok(p)
+}
+
 /// Propose only an exact strictly descending polynomial root. Certification
 /// of contact and the subsequent momentum change remain separate. Bernstein
 /// signs prove no earlier inward zero; a scale-free dyadic time partition
@@ -548,19 +651,7 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
     let width_num=BigInt::from(end.numerator)*BigInt::from(start.denominator)-BigInt::from(start.numerator)*BigInt::from(end.denominator);
     let width_den=BigInt::from(start.denominator)*BigInt::from(end.denominator);
     if width_num.sign()!=Sign::Plus{return Err("E_CLOCK: actual positive polynomial contact window".into());}
-    // Common positive factor n! * denominator^n converts every
-    // Bernstein control on [0,1] to an integer of identical scale.
-    let mut power:Polynomial=std::array::from_fn(|_|BigInt::from(0));
-    for j in 0..=n{
-        b.charge(1024,c)?;
-        power[j]=&p[j]*width_num.pow(j as u32)*width_den.pow((n-j)as u32);
-    }
-    let factorial=(1..=n as u32).product::<u32>();
-    let mut controls:Polynomial=std::array::from_fn(|_|BigInt::from(0));
-    for i in 0..=n{for j in 0..=i{
-        b.charge(512,c)?;
-        controls[i]+=&power[j]*BigInt::from(binomial(i,j)*(factorial/binomial(n,j)));
-    }}
+    let controls=bernstein_controls(&p,&width_num,&width_den,b,c)?;
     if controls[0].sign()==Sign::Minus{return Err("E_EVIDENCE: polynomial impact search starts penetrated".into());}
     if controls[0].sign()==Sign::NoSign&&controls[1].sign()==Sign::Minus{
         return Err("E_EVIDENCE: approaching initial polynomial contact needs its own signed boundary".into());
@@ -589,19 +680,7 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
             }
         }
         if depth==maximum_depth{return Err("E_UNIDENTIFIED: earliest polynomial impact has no verified exact key in the admitted partition".into());}
-        // de Casteljau midpoint subdivision; shift each level by its
-        // missing powers of two, preserving both positive scales.
-        let mut work=controls;
-        let mut left:Polynomial=std::array::from_fn(|_|BigInt::from(0));
-        let mut right:Polynomial=std::array::from_fn(|_|BigInt::from(0));
-        left[0]=&work[0]<<n;right[n]=&work[n]<<n;
-        for i in 1..=n{
-            for j in 0..=n-i{
-                b.charge(384,c)?;
-                let midpoint=&work[j]+&work[j+1];work[j]=midpoint;
-            }
-            left[i]=&work[0]<<(n-i);right[n-i]=&work[n-i]<<(n-i);
-        }
+        let (left,right)=split_controls(controls,n,b,c)?;
         pending.push((slot*2+1,depth+1,right));pending.push((slot*2,depth+1,left));
     }
     Ok(None)
@@ -794,6 +873,12 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
     let polynomial_policy=isolation_policy(&program["continuous"])?;
+    let allow_normalizer=optional(&program["continuous"],"allowVariableContactNormalization")
+        .map(|value|value.as_bool().ok_or("E_SCOPE: typed original moving contact normalization authority"))
+        .transpose()?.unwrap_or(false);
+    if allow_normalizer&&polynomial_policy.is_none(){
+        return Err("E_SCOPE: variable contact normalization requires signed exact polynomial isolation".into());
+    }
     let admitted_events=size(&program["continuous"]["maximumIntervals"])?;
     if admitted_events==0{return Err("E_LIMIT: admitted exact impact discovery event extent".into());}
     let mut state=copy(state,b,c)?;
@@ -866,7 +951,10 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
                     let permitted=polynomial_policy.map_or(2,|(_,_,degree)|degree);
-                    let polynomial=along_jets(equation,&preview,accel,jerk,[2,6],Some(origin),limits,permitted,0,&mut visited,b,c)?;
+                    let polynomial=if allow_normalizer{
+                        normalized_contact_polynomial(equation,&preview,accel,jerk,[&cursor,&clock["end"]],
+                            origin,limits,polynomial_policy.ok_or("E_SCOPE: exact moving contact normalizer grant")?,b,c)?
+                    }else{along_jets(equation,&preview,accel,jerk,[2,6],Some(origin),limits,permitted,0,&mut visited,b,c)?};
                     if degree(&polynomial)>permitted{
                         return Err("E_SCOPE: actual free-flight gap exceeds the signed polynomial degree".into());
                     }
@@ -977,6 +1065,30 @@ mod source_fixtures{
         assert!(isolation_policy(&json!({"maximumContactIsolationDepth":63})).is_err());
         assert!(isolation_policy(&json!({"allowPolynomialContactDiscovery":true,"maximumIntervals":96,
             "maximumContactIsolationDepth":64})).is_err());
+    }
+
+    #[test]
+    fn whole_flight_normalizer_sign_preserves_exact_contact_keys_without_crossing_a_pole()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        let origin=cycle::rational(&start)?;
+        let preview=json!({"coordinates":[1.],"velocity":[-2.]});
+        let difference=json!({"op":"sub","args":[{"op":"time"},0.5]});
+        let square=json!({"op":"mul","args":[difference,difference]});
+        let normal=json!({"op":"sqrt","args":[{"op":"add","args":[1.,square]}]});
+        let numerator=json!({"op":"coordinate","index":0});
+        let polynomial=normalized_contact_polynomial(&json!({"op":"div","args":[numerator,normal]}),
+            &preview,&[0.],&[],[&start,&end],origin,[12,64],(72,20,4),&mut b,&c)?;
+        assert_eq!(polynomial_clock(&start,&end,polynomial,72,20,&mut b,&c)?,Some(json!({"numerator":1,"denominator":2})));
+        let pole=json!({"op":"sqrt","args":[square]});
+        assert!(normalized_contact_polynomial(&json!({"op":"div","args":[numerator,pole]}),
+            &preview,&[0.],&[],[&start,&end],origin,[12,64],(72,20,4),&mut b,&c).is_err());
+        let negative=json!({"op":"neg","args":[{"op":"add","args":[1.,square]}]});
+        let opposite=json!({"op":"neg","args":[numerator]});
+        let polynomial=normalized_contact_polynomial(&json!({"op":"div","args":[opposite,negative]}),
+            &preview,&[0.],&[],[&start,&end],origin,[12,64],(72,20,4),&mut b,&c)?;
+        assert_eq!(polynomial_clock(&start,&end,polynomial,72,20,&mut b,&c)?,Some(json!({"numerator":1,"denominator":2})));
+        Ok(())
     }
 
     #[test]

@@ -4674,3 +4674,16 @@ an exact candidate, scope and original authority are enrolled, K01
 can reopen its intrinsic mesh from the prior immutable revision
 through the digest-bound native port, without reopening original
 media, rerunning the fitter or training a receiver.
+
+### Closed flight clocks support independently proved moving normal scales
+
+Native K06/E04 exact contact discovery can now admit an original outer
+division by a moving polynomial normalizer, including a real square
+root of a positive squared-length polynomial. Over each complete
+restart flight on the exact source clock, a shared integer Bernstein
+basis proves the divisor never vanishes and gives its strict sign
+before the numerator can propose an event. This does not alter the
+actual expression, finite-contact binding, relative-velocity or
+impulse acceptance paths. Singular domains and unrepresentable inward
+event clocks remain unresolved. Regarded source fixtures include both
+positive and negative normalization and a pole inside the flight.

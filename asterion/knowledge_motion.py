@@ -107,6 +107,9 @@ def validate_contact_isolation(continuous):
     keys = ("maximumContactPolynomialDegree", "maximumContactIsolationDepth", "maximumContactIsolationCells")
     if permit is not None and type(permit) is not bool:
         fail("invalid_motion_dynamics", "Polynomial contact discovery requires an explicit boolean authority")
+    normalize = continuous.get("allowVariableContactNormalization")
+    if normalize is not None and (type(normalize) is not bool or normalize and permit is not True):
+        fail("invalid_motion_dynamics", "Moving contact normalization requires signed exact polynomial isolation")
     if permit is not True:
         if any(continuous.get(key) is not None for key in keys):
             fail("invalid_motion_dynamics", "Contact isolation limits do not authorize polynomial contact discovery")
