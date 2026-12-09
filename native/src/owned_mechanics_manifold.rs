@@ -828,10 +828,18 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             if finite.is_some()&&!finite_row&&optional(&source["friction"],"geometryBinding").is_some(){
                 return unresolved("geometry-bound-normal-row-missing-from-finite-support-roster",b);
             }
-            if finite_row&&(!unilateral||compliance!=0.||source["friction"]["coefficient"].as_f64()!=Some(0.)){
-                return unresolved("finite-window-support-needs-an-actual-rigid-normal-only-law",b);
-            }
-            if !finite_row&&optional(source,"friction").is_some(){
+            let finite_mu=if finite_row{
+                if !unilateral||compliance!=0.||optional(&source["friction"],"geometryBinding").is_none(){
+                    return unresolved("finite-window-support-needs-an-actual-rigid-geometry-bound-law",b);
+                }
+                let coefficient=real(&source["friction"]["coefficient"])?;
+                if coefficient<0.{return Err("E_TYPE: finite support has a negative friction coefficient".into());}
+                Some(coefficient)
+            }else{None};
+            // For a positive coefficient, use the same independently
+            // rebound basis, signed material velocities and virtual work
+            // columns as ordinary non-windowed physical Coulomb contacts.
+            if finite_mu!=Some(0.)&&optional(source,"friction").is_some(){
                 if let Some(([first,second],coefficient,basis_error))=super::super::friction::fixed_affine_friction_frame(source,program,b,c)?{
                     let (Some(a),Some(z))=(Affine::read(first,n,program,b,c)?,Affine::read(second,n,program,b,c)?)else{
                         return unresolved("actual-friction-displacement-is-not-provably-affine",b);
@@ -894,6 +902,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
         let mut relative_dissipation=exact(0.);
         let mut stiffness_actuator_work=exact(0.);
         let mut actuator_coverage=has_actuator;
+        let mut loaded_finite_coulomb=false;
         let duration=if (has_dashpot||has_actuator)&&!inputs["clock"].is_null(){
             let time=|endpoint|->Result<Range>{Ok(super::super::interval::rational_clock_key(
                 super::super::cycle::rational(&inputs["clock"][endpoint])?))};
@@ -943,10 +952,17 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                 for (i,law) in problem.laws.iter().enumerate(){
                     if let Some(seat)=support.seat(law.id,Range::interval(left,right),b,c)?{
                         let load=evidence.loads.as_ref().and_then(|v|v.get(i)).copied().and_then(bounds);
-                        b.reserve(512)?;
+                        let tangent=evidence.tangent.as_ref().and_then(|v|v.get(i)).copied().flatten()
+                            .map(|each|each.map(bounds));
+                        let friction=evidence.friction_state.as_ref().and_then(|v|v.get(i)).copied().flatten();
+                        let proved=evidence.state==Status::Bound;
+                        loaded_finite_coulomb|=proved&&tangent.is_some()&&load.is_some_and(|v|v[0]>0.);
+                        b.reserve(1024)?;
                         finite_cells.push(json!({"constraint":law.id,"actualTriangles":seat.pair,
                             "sourceParameter":seat.range,"kind":seat.kind,
-                            "normalLoadNewtons":if evidence.state==Status::Bound{load}else{None}}));
+                            "normalLoadNewtons":if proved{load}else{None},
+                            "tangentLoadNewtons":if proved{tangent}else{None},
+                            "frictionRegime":if proved{friction}else{None}}));
                     }
                 }
             }
@@ -972,7 +988,8 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,
             "finiteSupportClockConstrained":problem.finite.is_some(),
             "scheduledFiniteSupportRows":problem.finite.as_ref().map(|v|v.names().collect::<Vec<_>>()),
-            "finiteSupportScope":"normal duals only on independently observed exact finite seats; no force at unloaded or uncovered cells",
+            "loadedFiniteCoulombProved":overall==Status::Bound&&loaded_finite_coulomb,
+            "finiteSupportScope":"normal and admitted Coulomb traction duals only on independently observed exact finite seats; no force at unloaded or uncovered cells",
             "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),
             "timePrescribedFrictionFrames":prescribed_frames,
             "timePrescribedCoulombProved":overall==Status::Bound&&!prescribed_frames.is_empty(),
@@ -1006,13 +1023,24 @@ mod tests{
                 {"id":"oblique-b","kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,"expression":gap(1,2)}],
             "forces":[-2.,-5.,-3.]}))
     }
-    fn finite_support_fixture()->(Value,Value){
+    fn finite_support_fixture(frictional:bool)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
-        let q=json!({"op":"coordinate","index":0});
+        let q=|index|json!({"op":"coordinate","index":index});
         let mut a=[[0.,0.,0.],[0.,2.,0.],[2.,0.,0.]].map(|p|p.map(constant));
-        for v in &mut a{v[2]=q.clone();}
-        let z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
+        for v in &mut a{
+            v[2]=q(0);
+            if frictional{
+                for k in 0..2{v[k]=expr("add",vec![v[k].clone(),q(k+1)]);}
+            }
+        }
+        let mut z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
+        if frictional{
+            // The independently anchored material support face actually
+            // changes its span with a generalized coordinate. Its full
+            // normalized normal remains part of the virtual-work chart.
+            z[1][0]=expr("add",vec![constant(2.),q(1)]);
+        }
         let first=json!({"component":"loaded","triangle":0});let second=json!({"component":"support","triangle":0});
         let edge=|i:usize,k:usize|expr("sub",vec![z[i][k].clone(),z[0][k].clone()]);
         let cross=(0..3).map(|k|{
@@ -1028,7 +1056,11 @@ mod tests{
         let scoped=|id:&str,wa:[f64;3],wz:[f64;3]|{
             let displacement=(0..3).map(|k|expr("sub",vec![anchor(&a,wa,k),anchor(&z,wz,k)])).collect::<Vec<_>>();
             let tangents=[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant));
-            let friction=json!({"coefficient":0.,"normalOffset":constant(0.),"normalVector":normals,
+            let friction=json!({"coefficient":if frictional{0.75}else{0.},
+                "unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
+                "frame":{"schema":"asterion.native-material-virtual-work-frame/1",
+                    "transport":"differentiate-signed-material-coordinates","id":id},
+                "normalOffset":constant(0.),"normalVector":normals,
                 "relativeDisplacement":displacement,"basisVectors":tangents,
                 "expressions":tangents.iter().map(|t|dot(t,&displacement)).collect::<Vec<_>>(),
                 "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":first,"second":second,
@@ -1048,8 +1080,13 @@ mod tests{
             "minimumParameterWidth":0.01,"allowBoundSurfaceContact":true,
             "contactLawWindows":[{"constraint":"early-contact","startParameter":0.,"endParameter":0.5},
                 {"constraint":"late-contact","startParameter":0.5,"endParameter":1.}]});
-        inputs["inverseMass"]=json!({"diagonal":[1.]});inputs["coordinateUnits"]=json!(["m"]);inputs["forceUnits"]=json!(["N"]);
-        inputs["forces"]=json!([-2.]);
+        if frictional{
+            inputs["inverseMass"]=json!({"diagonal":[1.,1.,1.]});
+            inputs["forces"]=json!([-2.,1.,0.]);
+        }else{
+            inputs["inverseMass"]=json!({"diagonal":[1.]});inputs["coordinateUnits"]=json!(["m"]);
+            inputs["forceUnits"]=json!(["N"]);inputs["forces"]=json!([-2.]);
+        }
         inputs["constraints"]=json!([scoped("early-contact",[1.,0.,0.],[1.,0.,0.]),
             scoped("late-contact",[0.,1.,0.],[0.,0.,1.])]);
         inputs["collisionGeometry"]=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
@@ -1062,7 +1099,7 @@ mod tests{
     #[test]
     fn actual_finite_anchor_handoff_solves_independent_normal_load_in_each_clock_cell(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (program,inputs)=finite_support_fixture();
+        let (program,inputs)=finite_support_fixture(false);
         let zero=[0.];
         let certificate=super::super::super::continuous::verify(&program,&inputs,&zero,&zero,&zero,&zero,&mut b,&c).unwrap();
         assert_eq!(certificate["state"],"proved");
@@ -1082,9 +1119,34 @@ mod tests{
     }
 
     #[test]
+    fn exact_finite_material_handoff_recovers_coupled_traction_and_checks_its_cone(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,mut inputs)=finite_support_fixture(true);
+        let still=[0.;3];
+        let run=|value:&Value,b:&mut Budget|super::super::super::continuous::verify(
+            &program,value,&still,&still,&still,&still,b,&c).unwrap();
+        let proved=run(&inputs,&mut b);
+        assert_eq!(proved["state"],"proved");
+        let witnessed=&proved["continuousManifoldForceBalance"];
+        assert_eq!(witnessed["loadedFiniteCoulombProved"],true);
+        for (i,id) in ["early-contact","late-contact"].into_iter().enumerate(){
+            let row=&witnessed["intervals"][i]["actualFiniteLoadSupport"][0];
+            assert_eq!(row["constraint"],id);
+            assert_eq!(row["frictionRegime"],"stick-in-moving-material-frame");
+            let tangent=&row["tangentLoadNewtons"][0];
+            assert!(tangent[0].as_f64().unwrap()<=-1.&&tangent[1].as_f64().unwrap()>=-1.);
+        }
+        inputs["forces"][1]=json!(2.);
+        let outside=run(&inputs,&mut b);
+        assert_eq!(outside["geometry"]["state"],"proved");
+        assert_ne!(outside["continuousManifoldForceBalance"]["state"],"proved");
+        assert_eq!(outside["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],false);
+    }
+
+    #[test]
     fn finite_windows_cannot_supply_force_under_separation_or_an_unsigned_clock_gap(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (mut program,inputs)=finite_support_fixture();
+        let (mut program,inputs)=finite_support_fixture(false);
         let run=|p:&Value,q:&[f64;1],b:&mut Budget|super::super::super::continuous::verify(
             p,&inputs,q,&[0.],q,&[0.],b,&c).unwrap();
         let separated=run(&program,&[1.],&mut b);
