@@ -19,7 +19,7 @@ def edit_source_functions(namespace, operation, *, staged_depth=None, stereo=Non
             compare("ne",get(prior,"/nativeCharacterSource/candidateDigest",None),const(None)),
             compare("eq",get(prior,"/nativeCharacterSource/receiverTrainingRequired",None),const(False))))
     if assembly is not None:
-        admitted=or_(admitted,and_(compare("eq",get(prior,"/surfaceProducer"),const(assembly)),
+        admitted=or_(admitted,and_(compare("in",get(prior,"/surfaceProducer"),const([assembly] if isinstance(assembly,str) else assembly)),
             compare("eq",get(prior,"/nativeAssembly/schema",None),const("asterion.native-axis-assembly/1"))))
     return {"surface.closed-original-replay":closed_original_replay(), "surface.edit.source":function(["edit"],bind([
         ("schema",require(compare("eq",get(edit,"/schema"),const("asterion.surface-correction/1")),

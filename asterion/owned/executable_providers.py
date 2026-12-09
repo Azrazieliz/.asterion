@@ -1596,13 +1596,28 @@ class ExecutableNativeConstructor:
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
                 native_entries["depth_fields"]=tensor(prefix+"depth-fields","geometry.depth-context",{"media":[1,6,*depth_extent]},outputs=["context"])
+                from .geometry_axis_assembly_native import enrolled_axis_assemblies
                 axis_assembly="produce/axis-assembly/"+label
-                plans.append({**base,"operation":axis_assembly,"kind":"native-editable-axis-assembly",
+                axis_defaults={**base,"kind":"native-editable-axis-assembly",
                     "surface_preparation":preparation,"surface_limits":deepcopy(profile["surface_limits"]),
-                    "entries":{key:native_entries[key] for key in ("export","export_decode")},
-                    "mode":"creative","input_defaults":{},
-                    "contract":contract(axis_assembly,["revision","seed","assembly"],
-                        ["artifacts","objects","outputs","construction","state"])})
+                    "entries":{key:native_entries[key] for key in ("export","export_decode")},"mode":"creative"}
+                axis_outputs=["artifacts","objects","outputs","construction","state"]
+                plans.append({**axis_defaults,"operation":axis_assembly,"input_defaults":{},
+                    "contract":contract(axis_assembly,["revision","seed","assembly"],axis_outputs)})
+                axis_presets=enrolled_axis_assemblies(profile.get("axis_assembly_presets"),profile["surface_limits"])
+                plan["axis_assembly_producers"]=[axis_assembly]
+                for preset_id,preset in axis_presets.items():
+                    operation=axis_assembly+"/"+preset_id
+                    controls_=[row[3] for row in preset["controls"]]
+                    defaults_={c["id"]:c["default"] for c in controls_}
+                    plans.append({**axis_defaults,"operation":operation,"axis_assembly_preset":preset,"input_defaults":defaults_,
+                        "contract":contract(operation,["revision","seed",*defaults_],axis_outputs)})
+                    plan["axis_assembly_producers"].append(operation)
+                    assembly.object("production/axis-assembly/"+label+"/"+preset_id,"owned:production-interface",{
+                        "title":preset["title"],"description":"Change dimensions, check actual clearances, and create separate editable 3D parts.",
+                        "actions":{"produce":{"operation":operation,"mode":"creative"}},
+                        "actionLabels":{"produce":"Build editable assembly"},"inputSlots":[],"parameterControls":controls_,
+                        "inputDefaults":defaults_,"nativeStateRetained":True},role="executable.production")
                 from .geometry_character_native import character_geometry_slots
                 inherited="produce/from-character/"+label
                 character_defaults={"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeCharacterElements":None}

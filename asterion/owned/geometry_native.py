@@ -29,7 +29,7 @@ def surface_program(namespace,plan,operations):
     inherited="produce/from-character/"+plan["operation"].rsplit("/",1)[-1]
     assembly="produce/axis-assembly/"+plan["operation"].rsplit("/",1)[-1]
     functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None,stereo=stereo,
-        character=inherited,assembly=assembly))
+        character=inherited,assembly=plan.get("axis_assembly_producers",[assembly])))
     acquisition=reference_policy(plan["reference_acquisition"])
     bundle_policy=acquisition.get("bundle_adjustment")
     if bundle_policy is not None:
