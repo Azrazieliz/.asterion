@@ -562,7 +562,10 @@ class ExecutableNativeConstructor:
                                     if minimum<=maximum and terminal_lead+factor<=extent[0] and extent[0]-overlap>=factor:
                                         phase_retainer=prefix+"retain-phase-animation-window"
                                         calibrated_phase_features=None
-                                        phase_window_policy={k:v for k,v in window_policy.items() if k not in ("committedFeatureTracking","learnedLayerCompletion")}
+                                        # Rendering-only source maps remain solely in the producer, and a
+                                        # phase retainer owns a different learned overlap observation lane.
+                                        phase_window_policy={k:v for k,v in retention_policy.items()
+                                            if k not in ("committedFeatureTracking","learnedLayerCompletion")}
                                         if "animation_phase_feature_tracking" in assets:
                                             from .animation_feature_tracking_native import phase_feature_enrollment
                                             calibrated_phase_features=phase_feature_enrollment(assets["animation_phase_feature_tracking"],phase,lift,
@@ -570,7 +573,8 @@ class ExecutableNativeConstructor:
                                             phase_window_policy["committedFeatureTracking"]=calibrated_phase_features["tracks"]
                                             phase_window_policy["featureTrackingPeriodFrames"]=calibrated_phase_features["periodFrames"]
                                         codecs.append({**window_codec,"operation":phase_retainer,
-                                            "program":{**{k:v for k,v in window_codec["program"].items() if k!="committedFeatureTracking"},
+                                            "program":{**{k:v for k,v in window_codec["program"].items() if k not in
+                                                ("committedFeatureTracking","learnedLayerCompletion")},
                                                 **phase_window_policy,"cyclicFirstWindow":True},
                                             "contract":contract(phase_retainer,["media"],["nextIndex","nativeTail","anchor","retained",
                                                 "overlapObservation","nativeWindow","correctionObservation"],

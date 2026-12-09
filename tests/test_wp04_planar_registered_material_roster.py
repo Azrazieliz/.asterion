@@ -72,6 +72,8 @@ class PlanarRegisteredMaterialRoster(unittest.TestCase):
             "evidenceRoot":"backing","revision":"exact-capture-revision",
             "mediaSha256":"b"*64,"partition":"protected-independent"}
         assert "registeredMaterialRoster" not in first
+        assert first["sourceChartFallback"]=={"schema":"asterion.native-planar-source-chart-candidate-policy/1",
+            "radiusPx":8,"maximumPremultipliedDisagreement":0.035,"maximumCandidatesPerFrame":12}
         assert self.profile==original
         self.records["backing"]["source"]["revision"]="changed"
         with self.assertRaises(OwnedFault):

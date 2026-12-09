@@ -664,6 +664,13 @@ def _validated_window_policy(value,extent,factor):
             raise OwnedFault("invalid_layer_backings","Measured backing stacks need bounded ordered ray and actual triangle populations")
         if material["schema"].endswith(("/9","/10","/11")):
             _check_held_out_rays(material["heldOutRayTraces"],extent,value["maximumFrames"],material["maximumBackedLayersPerRay"])
+        if material["schema"].endswith("/11") and "sourceChartFallback" not in out:
+            # Ordinary tiled E04 already applies this non-canonical same-chart
+            # solver. Enrolling richer material verification must not turn it
+            # off for every region outside the admitted alternate-view set.
+            out["sourceChartFallback"]={"schema":"asterion.native-planar-source-chart-candidate-policy/1",
+                "radiusPx":8,"maximumPremultipliedDisagreement":0.035,
+                "maximumCandidatesPerFrame":min(material["maximumWindowSamples"],extent[1]*extent[2],65536)}
     if "learnedLayerCompletion" in out:
         layer=out["learnedLayerCompletion"]
         if (not isinstance(layer,dict) or set(layer)!={"schema","maximumRegions","overlapProbePixels",
