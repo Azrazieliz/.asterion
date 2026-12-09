@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid_crest.rs"]mod crest;
 #[path="owned_mechanics_fluid_energy.rs"]mod energy;
 #[path="owned_mechanics_fluid_momentum.rs"]mod momentum;
+#[path="owned_mechanics_fluid_particle_momentum.rs"]mod particle_momentum;
 #[path="owned_mechanics_fluid_drive.rs"]mod drive;
 #[path="owned_mechanics_fluid_particle.rs"]mod particle;
 #[path="owned_mechanics_fluid_bottom.rs"]mod bottom;
@@ -983,6 +984,19 @@ mod future_liquid_source_fixtures{
         assert_eq!(second["conservation"]["frames"],whole["conservation"]["frames"]);
         assert_eq!(second["conservation"]["immersedParticleExchange"]["observedSubsteps"],
             whole["conservation"]["verifiedSubsteps"]);
+        for proof in [&whole["conservation"],&second["conservation"]]{
+            let combined=&proof["immersedParticleExchange"]["wholeHorizontalMomentum"];
+            assert_eq!(combined["observedSubsteps"],proof["verifiedSubsteps"]);
+            assert_eq!(combined["worldAxes"],json!([0,2]));
+            assert!(real(&combined["actualLiquidMomentumDeltaNewtonSeconds"][0][0]).unwrap()>0.);
+            assert!(real(&combined["actualBodyMomentumDeltaNewtonSeconds"][0][1]).unwrap()<0.);
+            assert_eq!(combined["independentlyReconstructedExternalImpulseNewtonSeconds"],json!([[0.,0.],[0.,0.]]));
+        }
+        let mut wrong_impulse=first["frontier"].clone();
+        wrong_impulse["conservation"]["immersedParticleExchange"]["wholeHorizontalMomentum"]
+            ["actualLiquidMomentumDeltaNewtonSeconds"][0]=json!([1.,1.]);
+        assert!(stage(&program,&json!({"source":source,"frontier":wrong_impulse}),&mut budget(),&c)
+            .unwrap_err().to_string().contains("lost actual liquid/body endpoints"));
         let mut altered=first["frontier"].clone();altered["immersedParticle"]["velocityMetresPerSecond"]=json!(0.02);
         assert!(stage(&program,&json!({"source":source,"frontier":altered}),&mut budget(),&c)
             .unwrap_err().to_string().contains("physical tracer state"));
@@ -1120,6 +1134,8 @@ mod future_liquid_source_fixtures{
         let last=stage(&solid_program,&json!({"source":reciprocal,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(last["frame"],driven["frames"][1]);
         assert_eq!(last["conservation"]["frames"],flow["frames"]);
+        assert_eq!(last["conservation"]["immersedParticleExchange"]["wholeHorizontalMomentum"]["observedSubsteps"],
+            flow["verifiedSubsteps"]);
         let mut changed=first["frontier"].clone();
         changed["conservation"]["immersedParticleExchange"]["reciprocalCrossColumnExchange"]["observedDragHalfSteps"]=json!(0);
         assert!(stage(&solid_program,&json!({"source":reciprocal,"frontier":changed}),&mut budget(),&c).is_err());
@@ -1147,6 +1163,7 @@ mod future_liquid_source_fixtures{
         let flow=&moved["conservation"];
         let receipt=&flow["immersedParticleExchange"]["reciprocalCrossColumnExchange"];
         assert_eq!(receipt["hydrostaticHorizontalRecoilResolved"],true);
+        assert!(flow["immersedParticleExchange"]["wholeHorizontalMomentum"].is_null());
         assert_eq!(receipt["hydrostaticRecoil"]["pressureVerifier"],"oriented clipped original wet faces; excludes newly created column caps");
         assert!(real(&receipt["hydrostaticRecoil"]["maximumIndependentExteriorImpulseResidualNewtonSeconds"]).unwrap()<=1e-12);
         assert_eq!(receipt["observedDragHalfSteps"],0);

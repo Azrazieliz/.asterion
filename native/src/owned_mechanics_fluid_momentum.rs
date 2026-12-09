@@ -38,10 +38,10 @@ impl Ledger{
     #[cfg(test)]
     pub(super) fn observe<const N:usize>(&mut self,before:&[[f64;N]],after:&[[f64;N]],domain:&Domain<'_>,dt:f64,
         acceleration:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
-        self.observe_with_force(before,after,domain,dt,acceleration,None,b,c)
+        self.observe_with_force(before,after,domain,dt,acceleration,None,b,c).map(|_|())
     }
     pub(super) fn observe_with_force<const N:usize>(&mut self,before:&[[f64;N]],after:&[[f64;N]],domain:&Domain<'_>,dt:f64,
-        acceleration:[f64;2],affine:Option<(&super::drive::Schedule,f64)>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        acceleration:[f64;2],affine:Option<(&super::drive::Schedule,f64)>,b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
         if before.len()!=after.len()||domain.bed.len()!=before.len()||domain.rows.checked_mul(domain.columns)!=Some(before.len())
             ||domain.columns==0||domain.rows==0||N!=(if self.axes==1{3}else{4}){
             return Err("E_BINDING: exact independent liquid momentum domain incidence".into());
@@ -61,6 +61,7 @@ impl Ledger{
         let actual=if let Some((law,elapsed))=affine{
             law.independent_impulse(elapsed,domain.drag,dt,impulse,b,c)?
         }else{acceleration.map(|driver|impulse.mul(scalar(driver)))};
+        let mut increment=[scalar(0.);2];
         for k in 0..self.axes{
             let net=spatial_boundary(before,domain,k,b,c)?.mul(scalar(dt)).mul(scalar(domain.spacing[1-k]));
             let old=initial[k].mul(area);
@@ -81,6 +82,7 @@ impl Ledger{
                 return Err("E_EVIDENCE: independently accumulated absolute liquid momentum error exceeds its signed budget".into());
             }
             let applied_drag=advected.mul(decay.sub(scalar(1.)));
+            increment[k]=net.add(applied_drag).add(drive);
             self.boundary[k]=self.boundary[k].add(net);
             self.drag[k]=self.drag[k].add(applied_drag);
             self.drive[k]=self.drive[k].add(drive);
@@ -90,7 +92,7 @@ impl Ledger{
             }
         }
         self.steps=self.steps.checked_add(1).ok_or("E_LIMIT: independent liquid momentum substeps")?;
-        Ok(())
+        Ok(increment)
     }
     pub(super) fn receipt(self)->Value{
         json!({"schema":RECEIPT,"units":"m4/s per liquid density","axes":self.axes,"observedSubsteps":self.steps,

@@ -540,6 +540,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut residual=[0f64;2];
             let mut energy=energy_policy.map(energy::Policy::ledger);
             let mut momentum=momentum::Ledger::read(config,2)?;
+            let mut passive_momentum=particle_momentum::Spec::read(config,program)?.map(particle_momentum::Ledger::new);
             let mut reaction=[interval::Range::exact(0.);2];
             let mut crest_reaction=[interval::Range::exact(0.);2];
             let mut crest_transport=[[interval::Range::exact(0.);2];2];
@@ -609,6 +610,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             }
                         }
                     }
+                    let passive_entry=if passive_momentum.is_some(){
+                        Some((particle_momentum::discharges(&water,b,c)?,tracer_state
+                            .ok_or("E_BINDING: original combined passive water/body entry")?.velocity))
+                    }else{None};
                     let actual_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
                         p.half(s,&water,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds_for(s,|cell|Ok(water[cell][0]))?)
                     }else{None};
@@ -711,10 +716,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         updated[at]=q;
                     }}
                     if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
-                    if let Some(ledger)=&mut momentum{
+                    let external_impulse=if let Some(ledger)=&mut momentum{
                         let actual=momentum::Domain{bed,barriers:Some(active_baffles),rows,columns,spacing:[dx,dz],wrapped,gravity,drag};
-                        ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?;
-                    }
+                        Some(ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?)
+                    }else{None};
                     if let (Some(plan),Some(previous))=(particle.filter(|p|p.cross.is_none()),tracer_state){
                         let moving_clearance=|cell:usize,depth:f64,path:interval::Range,b:&mut Budget,c:&AtomicBool|match (bottom,&bottom_state){
                             (Some(p),Some(s))=>p.particle_clearance(s,plan,cell,depth,path,b,c),_=>Ok(None),
@@ -781,6 +786,12 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }else{end});
                         Some(effective)
                     }else{None};
+                    if let Some(ledger)=&mut passive_momentum{
+                        let (entry,velocity)=passive_entry.ok_or("E_BINDING: exact pre-exchange passive fluid/body state")?;
+                        let end=tracer_state.ok_or("E_BINDING: actual terminal passive rigid momentum")?.velocity;
+                        ledger.observe(entry,&updated,[velocity,end],
+                            external_impulse.ok_or("E_BINDING: independent external liquid impulse for complete passive solve")?,b,c)?;
+                    }
                     let bed=cross_end.as_deref().or(end_beds.as_deref()).unwrap_or(bed);
                     for solid in active_baffles.values(){
                         b.charge(16,c)?;
@@ -860,6 +871,9 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     "relativeLawIndependentlyObserved":(plan.cross.is_none()||reciprocal)&&plan.has_drag(),"displacedVolumeModel":plan.has_displaced_solid()});
                     if let Some(cross)=&plan.cross{
                         out[cross.receipt_key()]=cross.receipt(cross_ledger);
+                    }
+                    if let Some(ledger)=passive_momentum{
+                        out["wholeHorizontalMomentum"]=ledger.receipt();
                     }
                     if plan.has_displaced_solid(){out["residentDisplacedSolid"]=plan.displacement_receipt()?;}
                     if observed_partial_support>0{

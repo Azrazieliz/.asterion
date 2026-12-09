@@ -77,6 +77,7 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
                 particle::cross::merge(&mut first_particle[key],&next_particle[key])?;
             }
         }
+        particle_momentum::merge(&mut first_particle["wholeHorizontalMomentum"],&next_particle["wholeHorizontalMomentum"])?;
         first_particle["observedSubsteps"]=json!(count);
     }
     for key in ["stationaryBaffleReactionImpulsePerDensity","crestAndBedReactionImpulsePerDensity"]{
@@ -310,6 +311,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         particle::bind_partial_support(&source["channel"],&prior["conservation"]["immersedParticleExchange"],used,b,c)?;
         bottom::bind_original(source,&prior["conservation"],b,c)?;
         particle::cross::bind(&source["channel"],&prior["conservation"],used,b,c)?;
+        particle_momentum::bind(source,program,&prior["conservation"],used,b,c)?;
         (step,used)
     };
     let bound=maximum;
@@ -360,6 +362,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     particle::bind_partial_support(&source["channel"],&conservation["immersedParticleExchange"],total,b,c)?;
     bottom::bind_original(source,&conservation,b,c)?;
     particle::cross::bind(&source["channel"],&conservation,total,b,c)?;
+    particle_momentum::bind(source,program,&conservation,total,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["publishedVerifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);
