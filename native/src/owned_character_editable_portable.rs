@@ -117,10 +117,11 @@ fn point_bounds(part:&Value,points:&[Point],b:&mut Budget,c:&AtomicBool)->Result
     let rows=exact["exactVertices"].as_array().filter(|v|v.len()==points.len())
         .ok_or("E_BINDING: original exact rational source vertex roster for conventional view")?;
     let mut bounds=Vec::with_capacity(rows.len());
-    for row in rows{
+    for (row,display) in rows.iter().zip(points){
         b.charge(32,c)?;
-        let p=b.with_live_scope(|b|RationalVertex::read(row,b,c)?.presentation(b,c))?;
-        bounds.push(p.1.map(|[lo,hi]|Range::interval(lo,hi)));
+        let (actual,range)=b.with_live_scope(|b|RationalVertex::read(row,b,c)?.presentation(b,c))?;
+        if actual!=*display{return Err("E_BINDING: actual rational formal coordinates must match the current owned presentation".into());}
+        bounds.push(range.map(|[lo,hi]|Range::interval(lo,hi)));
     }
     Ok(bounds)
 }

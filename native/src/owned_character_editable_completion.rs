@@ -348,6 +348,88 @@ fn mesh_rows(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Point>,Vec<
     Ok((points,faces))
 }
 
+fn advance_rational_edit(part:&mut Value,base:&[Point],changed:&[Point],touched:&[bool],faces:&[[usize;3]],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let Some(exact)=part.pointer_mut("/sourceAuthority/rationalRefinement").filter(|v|!v.is_null())
+        else{return Ok(());};
+    if exact["schema"]!="asterion.character-exact-rational-chart-refinement/1"||exact["completeDirectedShellProof"]!=true{
+        return Err("E_BINDING: actual exact coordinate authority for editable reconstruction".into());
+    }
+    let rows=exact["exactVertices"].as_array_mut().filter(|v|v.len()==base.len()&&v.len()==changed.len()&&v.len()==touched.len())
+        .ok_or("E_BINDING: exact source point roster for adjusted anatomy")?;
+    let mut original=Vec::new();original.try_reserve_exact(rows.len())?;
+    let mut next=Vec::new();next.try_reserve_exact(rows.len())?;
+    b.reserve(u64::try_from(rows.len())?.checked_mul(192).ok_or("E_LIMIT: original and adjusted rational coordinate enclosures")?)?;
+    for (i,row) in rows.iter_mut().enumerate(){
+        b.charge(64,c)?;
+        let (presentation,enclosure)=b.with_live_scope(|b|RationalVertex::read(row,b,c)?.presentation(b,c))?;
+        if presentation!=base[i]{return Err("E_BINDING: original exact point does not match its independently retained presentation".into());}
+        let prior=enclosure.map(|pair|Range::interval(pair[0],pair[1]));
+        original.push(prior);
+        if touched[i]{
+            let wire=b.with_live_scope(|b|RationalVertex::from_binary64(changed[i],b,c)?.wire(b,c))?;
+            let bytes=crate::native_program::value_bytes(&wire,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(bytes)?;
+            *row=wire;
+            next.push(changed[i].map(Range::exact));
+        }else{next.push(prior);}
+    }
+    fn norm(t:[[Range;3];3])->[Range;3]{
+        let a:[Range;3]=std::array::from_fn(|i|t[1][i].sub(t[0][i]));
+        let z:[Range;3]=std::array::from_fn(|i|t[2][i].sub(t[0][i]));
+        std::array::from_fn(|i|a[(i+1)%3].mul(z[(i+2)%3]).sub(a[(i+2)%3].mul(z[(i+1)%3])))
+    }
+    for &face in faces{
+        b.charge(16,c)?;
+        if !face.iter().any(|&i|touched[i]){continue;}
+        let old=norm(face.map(|i|original[i]));let new=norm(face.map(|i|next[i]));
+        let cosine=(0..3).fold(Range::exact(0.),|total,i|total.add(old[i].mul(new[i])));
+        if !cosine.defined||cosine.low<=0.{return Err("E_UNRESOLVED: original exact and adjusted face orientation is not certified".into());}
+    }
+    exact["coordinateDerivation"]=json!("unchanged exact source atoms plus explicitly owner-adjusted dyadic inferred atoms");
+    // This bit is only restored after a whole native surface check below.
+    exact["completeDirectedShellProof"]=json!(false);
+    if let Some(source)=part["sourceAuthority"].as_object_mut(){
+        if let Some(receipt)=source.remove("reopenedMeasuredClosure"){
+            source.insert("preAdjustmentMeasuredClosure".to_owned(),receipt);
+        }
+    }
+    Ok(())
+}
+
+fn directed_adjusted_surface(parts:&[Value],faces:&[[usize;3]],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let mut points=Vec::new();
+        for part in parts{
+            let display=part["vertices"].as_array().ok_or("E_BINDING: actual native adjusted coordinate roster")?;
+            let authority=&part["sourceAuthority"]["rationalRefinement"];
+            let exact=if authority.is_null(){None}else{
+                Some(authority["exactVertices"].as_array().filter(|v|v.len()==display.len())
+                    .ok_or("E_BINDING: actual rational coordinate roster after adjustment")?)
+            };
+            b.reserve(u64::try_from(display.len())?.checked_mul(96).ok_or("E_LIMIT: adjusted full directed geometry coordinates")?)?;
+            points.try_reserve_exact(display.len())?;
+            for (i,v) in display.iter().enumerate(){
+                b.charge(32,c)?;
+                let p=tuple::<3>(v)?;
+                let range=if let Some(rows)=exact{
+                    b.with_live_scope(|b|{
+                        let (shown,limits)=RationalVertex::read(&rows[i],b,c)?.presentation(b,c)?;
+                        if shown!=p{return Err("E_BINDING: adjusted rational coordinate cannot use a stale original vertex".into());}
+                        Ok(limits.map(|[a,z]|Range::interval(a,z)))
+                    })?
+                }else{p.map(Range::exact)};
+                points.push(range);
+            }
+        }
+        let mut remaining=maximum;
+        if !crate::owned_mechanics::verify_directed_shell_cell(&points,faces,maximum,&mut remaining,b,c)?{
+            return Err("E_UNRESOLVED: whole adjusted exact rational surface could not prove nonintersection".into());
+        }
+        Ok(maximum-remaining)
+    })
+}
+
 pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use std::{cmp::Reverse,collections::BinaryHeap};
     use crate::native_geometry::exact_point_radius_order;
@@ -451,6 +533,7 @@ pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Re
         b.reserve(source_size.checked_add(8192).ok_or("E_LIMIT: actual derived editable body asset")?)?;
         let mut asset=old.clone();
         let geometry=&mut asset["components"][index];
+        advance_rational_edit(geometry,&base,&changed,&touched,&faces,b,c)?;
         geometry["vertices"]=json!(changed);
         for (i,adjusted) in touched.iter().copied().enumerate(){
             if adjusted{geometry["normals"][i]=json!(normal(normals[i])?);}
@@ -471,15 +554,26 @@ pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Re
                     offset.checked_add(f[2]).ok_or("E_LIMIT: body intersection index")?]);
             }
         }
-        let h=Bvh::build(incidence.len(),8,|i|Ok(incidence[i].map(|v|global_points[v])),b,c)?;
-        let (tested,hits)=h.surface_intersections(&incidence,pairs,1,b,c)?;
-        if !hits.is_empty(){return Err("E_UNACCEPTED: actual globally reconstructed Character surfaces intersect after adjustment".into());}
+        let parts=asset["components"].as_array().ok_or("E_BINDING: actual derived native parts")?;
+        let directed=parts.iter().any(|v|!v["sourceAuthority"]["rationalRefinement"].is_null());
+        let tested=if directed{
+            directed_adjusted_surface(parts,&incidence,pairs,b,c)?
+        }else{
+            let h=Bvh::build(incidence.len(),8,|i|Ok(incidence[i].map(|v|global_points[v])),b,c)?;
+            let (tested,hits)=h.surface_intersections(&incidence,pairs,1,b,c)?;
+            if !hits.is_empty(){return Err("E_UNACCEPTED: actual globally reconstructed Character surfaces intersect after adjustment".into());}
+            tested
+        };
+        if let Some(actual)=asset["components"][index].pointer_mut("/sourceAuthority/rationalRefinement").filter(|v|!v.is_null()){
+            actual["completeDirectedShellProof"]=json!(true);
+        }
         asset["geometryProvenance"]=json!({"state":"owner-adjusted-inferred-candidate","topologyUnchanged":true,
             "sameMaterialCoordinates":true,"originalObservationsReverified":false,"canonicalMutation":false});
         Ok(json!({"state":"adjusted-inferred-native-body","asset":asset,"source":{"editableDigest":source["editableDigest"],
                 "bindingGeometryDigest":source["bindingGeometryDigest"],"attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"]},
             "editReceipts":{"component":edit_component,"region":edit_region,"changedFaces":changed_faces,"originalMeasuredAtomsUnchanged":true},
-            "changedNativeVertices":actual,"independentGeometryChecks":{"actualPairs":tested,"intersection":false,"originalFaceOrientationRetained":true},
+            "changedNativeVertices":actual,"independentGeometryChecks":{"actualPairs":tested,"intersection":false,"originalFaceOrientationRetained":true,
+                "directedRationalCoordinateBoundsUsed":directed},
             "appearanceClaim":"original-bound-material-coordinates-retained; adjusted geometry not reobservation",
             "canonicalMutation":false,"empiricalAcceptance":"pending"}))
     })
