@@ -1588,6 +1588,21 @@ class ExecutableNativeConstructor:
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
                 native_entries["depth_fields"]=tensor(prefix+"depth-fields","geometry.depth-context",{"media":[1,6,*depth_extent]},outputs=["context"])
+                from .geometry_character_native import character_geometry_slots
+                inherited="produce/from-character/"+label
+                character_defaults={"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeCharacterElements":None}
+                plans.append({**base,"operation":inherited,"kind":"native-editable-character-surface",
+                    "surface_preparation":preparation,"surface_limits":deepcopy(profile["surface_limits"]),
+                    "entries":{key:native_entries[key] for key in ("export","export_decode")},
+                    "mode":"creative","input_defaults":character_defaults,
+                    "contract":contract(inherited,["revision","seed",*character_defaults],
+                        ["artifacts","objects","outputs","construction","state"],nullable=character_defaults)})
+                assembly.object("production/from-character/"+label,"owned:production-interface",{
+                    "title":"Native Character scene","description":"Use a clipped Character's actual editable body, appearance and available rig.",
+                    "actions":{"produce":{"operation":inherited,"mode":"creative"}},
+                    "actionLabels":{"produce":"Open as an editable 3D scene"},"inputSlots":[],
+                    "cooperationSlots":character_geometry_slots(),"parameterControls":[],
+                    "inputDefaults":character_defaults,"nativeStateRetained":True},role="executable.production")
                 if profile.get("stereo_reconstruction") is not None:
                     from .geometry_stereo_native import stereo_enrollment
                     enrollment=stereo_enrollment(profile["stereo_reconstruction"],profile["maximum_source_bytes"],profile["surface_limits"])

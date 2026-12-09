@@ -681,6 +681,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-editable-depth-task":
         from .geometry_depth_task_native import measured_depth_task_program
         return measured_depth_task_program(namespace,plan,operations)
+    if plan.get("kind") == "native-editable-character-surface":
+        from .geometry_character_native import inherited_character_geometry_program
+        return inherited_character_geometry_program(namespace,plan,operations)
     if plan.get("kind") == "native-editable-stereo-surface":
         from .geometry_stereo_native import stereo_program
         return stereo_program(namespace,plan,operations)
