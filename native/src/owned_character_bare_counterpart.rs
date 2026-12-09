@@ -620,10 +620,12 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
         }
         let mut exact_reconciliations=Vec::new();
         let mut aliases=BTreeMap::<usize,Vec<usize>>::new();
+        let mut exact_pair_checks=0usize;
         for (key,indices) in keys{
             b.charge(u64::try_from(indices.len())?.checked_mul(16).ok_or("E_LIMIT: qualified counterpart duplicate groups")?,c)?;
             if indices.len()<2{continue;}
-            if indices.len()>5||indices.iter().filter(|&&i|i<fixed).count()>1{continue;}
+            if indices.iter().filter(|&&i|i<fixed).count()>1||indices.len()-1>maximum-exact_pair_checks{continue;}
+            b.reserve(u64::try_from(indices.len())?.checked_mul(192).ok_or("E_LIMIT: actual independent exact alias roster")?)?;
             let mut work=BTreeSet::new();let mut originals=BTreeSet::new();
             let supports=indices.iter().map(|&i|proofs[i].as_ref().ok_or("E_INTEGRITY: exact measured counterpart topology index"))
                 .collect::<std::result::Result<Vec<_>,_>>()?;
@@ -632,6 +634,7 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
             let mut mappings=Vec::new();let mut complete=true;
             for k in 1..indices.len(){
                 b.charge(64,c)?;
+                exact_pair_checks+=1;
                 let Some(mapping)=exact_support_correspondence(supports[k],supports[0],b,c)?else{complete=false;break;};
                 b.reserve(1024)?;
                 mappings.push(json!({"source":locator(indices[k]),"actualCorrespondence":mapping}));
@@ -645,7 +648,7 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                     "geometryAveragedOrWelded":false,"actualMetricPositionsChanged":false}));
             }
         }
-        let mut planar_pair_checks=0usize;let mut planar_triangle_checks=0usize;
+        let mut planar_pair_checks=exact_pair_checks;let mut planar_triangle_checks=0usize;
         if exact_partial_support{
             let extent=|proof:&ExactPatch<'_>,b:&mut Budget|->Result<[[f64;2];3]>{
                 let mut extent=[[f64::INFINITY,f64::NEG_INFINITY];3];
@@ -681,7 +684,6 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                     planar_triangle_checks=planar_triangle_checks.checked_add(spent).filter(|v|*v<=maximum_triangles)
                         .ok_or("E_LIMIT: aggregate measured coplanar proof pair count")?;
                     if let Some(proof)=proof{
-                        if members.len()==5{bounded=false;break;}
                         b.reserve(1024)?;
                         originals.insert(second.media);fit_roots.insert(second.root);members.push(z);
                         reconciled.push(json!({"source":locator(z),"actualCorrespondence":proof}));
@@ -1303,6 +1305,25 @@ mod tests{
         assert_eq!(alias["actualCorrespondence"]["sourceFaceToRepresentativeFace"][0]["representativeCornerRotation"],2);
         assert_eq!(group["geometryAveragedOrWelded"],false);
     }
+    #[test]
+    fn complete_exact_alias_groups_use_grants_instead_of_a_five_capture_ceiling(){
+        let primary=json!([verified_patch(0.,2,"primary",'a',false)]);
+        let alternate=b"bcdef0".iter().copied().map(|salt|{
+            let salt=char::from(salt);let identity=format!("fit-{salt}");
+            json!({"sourceFitPair":identity,"sourceFitBareSha256":salt.to_string().repeat(64),
+                "patches":[verified_patch(0.,2,&identity,salt,false)]})
+        }).collect::<Vec<_>>();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let accepted=select_disjoint(&primary,&alternate,64,0,0.001,&mut b,&c).unwrap();
+        assert_eq!(accepted["exactSupportReconciliations"][0]["independentlyHeldoutVerifiedAliases"].as_array().unwrap().len(),6);
+        assert_eq!(accepted["comparisons"],6);
+        assert_eq!(accepted["patches"],json!([]));
+        assert_eq!(accepted["overlappingAlternatives"],json!([]));
+        let short=select_disjoint(&primary,&alternate,5,0,0.001,&mut b,&c).unwrap();
+        assert_eq!(short["exactSupportReconciliations"],json!([]));
+        assert_eq!(short["patches"],json!([]));
+    }
+
     #[test]
     fn exact_duplicate_alternate_fits_contribute_only_one_new_native_patch(){
         let primary=json!([verified_patch(6.,2,"primary", 'a',false)]);

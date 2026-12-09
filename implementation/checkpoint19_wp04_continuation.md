@@ -5121,3 +5121,12 @@ manifold and surface intersections. Authored future tetrahedral
 fixtures cover partial charts with and without a shared face,
 independent closed-shell proof and a forged seam count. This does
 not infer missing topology or authorize gaps or near edges.
+
+Exact redundant Character charts now reconcile under the actual
+signed aggregate comparison grant rather than an arbitrary
+five-original ceiling. A group is not partially admitted when the
+whole fit roster cannot be checked, and the same grant also bounds
+subsequent planar equivalence and new-support screening. Future
+fixtures cover a seven-original duplicate group and an undersized
+grant. The static Rust import check also removed a duplicate Value
+import from the liquid provider.

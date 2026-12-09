@@ -1,7 +1,7 @@
 //! File-owned Saint-Venant channel dynamics for E04. The same numerical
 //! mass and tracer flux cross each finite-volume face once. The resulting
 //! actual heights can drive explicitly bound native surface coordinates.
-use super::{bytes,cycle,interval,real,size,Budget,Result,Value};
+use super::{bytes,cycle,interval,real,size,Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
