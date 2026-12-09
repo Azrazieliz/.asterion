@@ -50,10 +50,24 @@ fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
     };
     Ok((index(&row["material"])?,factor,interpolation))
 }
-pub(super) fn check_profile(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn harmonic_policy(policy:&Value)->Result<f64>{
+    if policy.is_null(){
+        return Err(unsupported("native harmonic material factors require a signed bounded conventional approximation"));
+    }
+    if policy["schema"]!="asterion.native-harmonic-material-glb-policy/1"||policy.as_object().is_none_or(|v|v.len()!=2){
+        return Err("E_TYPE: actual signed harmonic material GLB policy".into());
+    }
+    let limit=number(&policy["maximumAbsoluteNativeFactorError"])?;
+    if limit<=0.{return Err("E_RANGE: positive portable harmonic factor error grant".into());}
+    Ok(limit)
+}
+pub(super) fn check_profile(source:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let tracks=rows(&source["timeline"]["materialChannels"]["channels"])?;
     if tracks.is_empty(){return Err("E_TYPE: actual nonempty material animation".into());}
-    for track in tracks{b.charge(32,c)?;output_shape(track)?;}
+    for track in tracks{
+        b.charge(32,c)?;
+        if track["interpolation"]=="harmonic-periodic"{harmonic_policy(policy)?;}else{output_shape(track)?;}
+    }
     Ok(())
 }
 fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
@@ -465,7 +479,67 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
         "foreignRendererLightingOrPixelsVerified":false}))
 }
 
-pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    let timeline=&source["timeline"];
+    let tracks=rows(&timeline["materialChannels"]["channels"])?;
+    if !tracks.iter().any(|row|row["interpolation"]=="harmonic-periodic"){return extend_linear(source,core,b,c);}
+    let limit=harmonic_policy(policy)?;
+    let result=b.with_live_scope(|b|->Result<_>{
+        use crate::owned_mechanics::interval::Range;
+        let key=rows(&timeline["times"])?;
+        let declared=rows(&timeline["materialChannels"]["times"])?;
+        if timeline["materialChannels"]["schema"]!="asterion.native-material-timeline/1"
+            ||timeline["materialChannels"].as_object().is_none_or(|v|v.len()!=3)||key.len()<2||key.len()!=declared.len(){
+            return Err("E_BINDING: exact original harmonic and represented material clock".into());
+        }
+        b.reserve(u64::try_from(key.len())?.checked_mul(1024)
+            .and_then(|v|v.checked_add(u64::try_from(tracks.len()).ok()?.checked_mul(1024)?))
+            .ok_or("E_LIMIT: retained harmonic portable clock and curve authority")?)?;
+        let times=glb_times(&timeline["times"])?;
+        for ((key,declared),time) in key.iter().zip(declared).zip(times.iter().copied()){
+            if !mechanical_glb::exact_clock_key(key,time,b,c)?||!mechanical_glb::exact_clock_key(declared,time,b,c)?{
+                return Err(unsupported("harmonic material alternate requires the original equally represented native clock keys"));
+            }
+        }
+        if !mechanical_glb::exact_clock_key(&timeline["duration"],*times.last().ok_or("E_CLOCK: actual terminal GLB time")?,b,c)?{
+            return Err(unsupported("harmonic material alternate terminal duration differs from the original native clock"));
+        }
+        let mut converted=Vec::new();let mut bound=0f64;let mut harmonic=0usize;
+        for row in tracks{
+            b.charge(64,c)?;
+            if row["interpolation"]=="harmonic-periodic"{
+                let (samples,error)=crate::scene_asset::material_timeline::portable_harmonic_keys(row,&timeline["duration"],&times,b,c)?;
+                bound=bound.max(error);harmonic+=1;
+                converted.push(json!({"component":row["component"],"material":row["material"],"property":row["property"],
+                    "interpolation":"linear","values":samples}));
+            }else{
+                let resident=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(resident)?;b.charge(resident.div_ceil(16)+1,c)?;
+                converted.push(row.clone());
+            }
+        }
+        if bound>limit{return Err(unsupported("native harmonic curvature exceeds the signed portable factor error at original frame cadence"));}
+        let projected=json!({"timeline":{"times":timeline["times"],"materialChannels":{
+            "schema":"asterion.native-material-timeline/1","times":timeline["materialChannels"]["times"],"channels":converted}}});
+        let (bytes,mut proof)=extend_linear(&projected,core,b,c)?;
+        let encoding=number(&proof["decodedFullIntervalAbsoluteFactorErrorBound"])?;
+        let total=Range::exact(bound).add(Range::exact(encoding));
+        if !total.defined||total.high>limit{
+            return Err(unsupported("reopened GLB factor curves exceed the signed native harmonic error grant"));
+        }
+        proof["harmonicApproximation"]=json!({"actualHarmonicChannels":harmonic,"nativeHarmonicLawUnmodified":true,
+            "equivalentNativeLaw":false,"portableInterpolation":"piecewise-linear-on-original-exact-clock-keys",
+            "wholeIntervalNativeChordErrorBound":bound,"reopenedFullIntervalAbsoluteNativeFactorErrorBound":total.high,
+            "signedMaximumAbsoluteNativeFactorError":limit,"reference":"exact-real-authored-harmonic-factor",
+            "samplesReopenedIndependently":true,"foreignRendererPixelParity":false});
+        Ok((bytes,proof))
+    })?;
+    let retained=crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(u64::try_from(result.0.capacity())?.checked_add(retained).ok_or("E_LIMIT: retained directed portable harmonic output")?)?;
+    Ok(result)
+}
+
+fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let blob=parsed(core)?;
@@ -611,6 +685,50 @@ mod fixtures{
         assert!(verify(&mesh,&base_doc,base.bin.as_deref().ok_or("fixture original buffer")?,&altered,&mut b,&c).is_err());
         mesh["timeline"]["materialChannels"]["channels"][0]["values"][1]=json!([0.5]);
         assert!(super::super::glb(&mesh,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn actual_harmonic_factor_alternate_requires_signed_whole_cell_error_and_reopens_curve()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mesh=json!({"joints":[{"id":"wheel","translation":[0.,0.,0.],
+            "rotationAxisLift":{"schema":"asterion.native-joint-axis-lift/1","axis":2,"maximumAbsRadians":7.}}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "components":[{"id":"surface","material":0,"vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],
+            "materials":[{"id":"paint","base_color":[1.,0.5,0.25,1.],"roughness":0.5,
+                "gltf":{"name":"paint","pbrMetallicRoughness":{"roughnessFactor":0.5}}}],
+            "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
+                    {"component":"surface","material":0,"property":"roughness-factor","interpolation":"harmonic-periodic",
+                     "period":{"numerator":8,"denominator":1},"offset":[0.5],
+                     "terms":[{"order":1,"sin":[0.1],"cos":[0.]}]}]},
+                "coordinatePath":{
+                    "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear",
+                    "states":[{"coordinates":[0.],"velocity":[0.]},{"coordinates":[0.5],"velocity":[0.5]}],
+                    "bindings":[{"kind":"joint","id":"wheel","path":"rotation-axis-lift","axis":2,"frame":"local","unit":"rad","maximumAbsRadians":7.}],
+                    "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]}}});
+        let grant=|error:f64|json!({"schema":"asterion.native-harmonic-material-glb-policy/1","maximumAbsoluteNativeFactorError":error});
+        assert!(super::super::glb(&mesh,&mut b,&c).unwrap_err().is::<mechanical_glb::Unavailable>());
+        assert!(super::super::glb_with_material_policy(&mesh,&grant(0.001),&mut b,&c)
+            .unwrap_err().is::<mechanical_glb::Unavailable>());
+        let (encoded,receipt)=super::super::glb_with_material_policy(&mesh,&grant(0.01),&mut b,&c)?;
+        let proof=&receipt["materialFactorCurveObservation"]["harmonicApproximation"];
+        assert_eq!(proof["equivalentNativeLaw"],false);
+        assert!(number(&proof["reopenedFullIntervalAbsoluteNativeFactorErrorBound"])?<0.01);
+        let binary=parsed(&encoded)?;let doc:Value=serde_json::from_slice(&binary.json)?;
+        let channel=rows(&doc["animations"][0]["channels"])?.iter().find(|row|
+            row["target"]["extensions"][EXT]["pointer"]=="/materials/0/pbrMetallicRoughness/roughnessFactor")
+            .ok_or("fixture actual standard roughness factor path")?;
+        let sampler=&doc["animations"][0]["samplers"][index(&channel["sampler"])?];
+        assert_eq!(sampler["interpolation"],"LINEAR");
+        let raw=binary.bin.as_deref().ok_or("fixture actual animated roughness data")?;
+        let keys=samples(&doc,raw,&sampler["output"],2,"SCALAR",1,0,&mut b,&c)?;
+        let midpoint=(f64::from(f32_at(keys,0))+f64::from(f32_at(keys,1)))*0.5;
+        let actual=0.5+0.1*libm::sin(std::f64::consts::PI/8.);
+        assert!((actual-midpoint).abs()<number(&proof["reopenedFullIntervalAbsoluteNativeFactorErrorBound"])?);
+        assert_eq!(mesh["timeline"]["materialChannels"]["channels"][0]["interpolation"],"harmonic-periodic");
         Ok(())
     }
 

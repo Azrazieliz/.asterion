@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current diffuse-transfer batch:
-`2b3b3a885cf4fb1d615bef1b8a6b0bfac9120d54`.
+WP04 remains source-open. Latest verified remote checkpoint before the current conventional material batch:
+`420314f45cd4e719925ae2c630e52c027a485487`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5322,3 +5322,13 @@ and new independent RGB-D rays must still qualify the actual child.
 No new material is invented in unobserved areas and nothing is
 published canonically. Direct numerical and original-visible replay
 fixture source is authored, not executed.
+
+E04 conventional GLB can optionally lower actual harmonic material
+channels under an owned finite absolute factor error grant. Portable
+timestamps still exactly match the native source keys. Reopened
+conventional key/curve checks compose with a directed whole-cell
+harmonic curvature bound and independently observed original key
+values. Too-coarse cadence or absent authority leaves the alternate
+unavailable, never changes native harmonic evaluation. This is a
+bounded portable factor approximation, not an exact harmonic spline
+or foreign renderer pixel-equivalence claim.

@@ -1,8 +1,55 @@
 //! Typed authored E04 material factors. Native rendering applies sampled
 //! state to its disposable materials, never replacing an original catalog row.
 use super::*;
+use crate::owned_inference::Budget;
 #[path="scene_material_harmonic.rs"]mod harmonic;
 
+/// Sample the actual native law on separately admitted exact portable
+/// timestamps. The chord error uses a directed curvature envelope over
+/// every point between keys, not observations at selected interior times.
+pub(crate) fn portable_harmonic_keys(raw:&Value,duration:&Value,times:&[f32],b:&mut Budget,c:&AtomicBool)
+    ->Result<(Vec<Value>,f64)>{
+    use crate::owned_mechanics::interval::Range;
+    let property=Property::parse(&raw["property"])?;
+    let result=b.with_live_scope(|b|->Result<_>{
+        b.reserve(u64::try_from(harmonic::Law::retained_size(harmonic::Law::len(raw)?)?)?)?;
+        b.reserve(u64::try_from(times.len())?.checked_mul(384).ok_or("E_LIMIT: exact-clock harmonic factor projections")?)?;
+        let law=harmonic::Law::read(raw,property,|work|b.charge(work,c))?;
+        let closed=law.closes(duration)?;
+        let curvature=law.second_derivative_bound(b,c)?;
+        let mut keys=Vec::new();keys.try_reserve_exact(times.len())?;
+        let mut numeric_error=0f64;let mut max_chord=0f64;
+        for (i,key) in times.iter().copied().enumerate(){
+            let time=f64::from(key);
+            let terminal=closed&&i+1==times.len();
+            b.charge(u64::try_from(harmonic::Law::len(raw)?)?.checked_mul(128).ok_or("E_LIMIT: native harmonic sample work")?,c)?;
+            let produced=law.evaluate(time,terminal,&|_|{
+                if c.load(std::sync::atomic::Ordering::Relaxed){Err("E_CANCELLED: native harmonic portability sampling".into())}
+                else{Ok(())}
+            })?;
+            let (exact,_)=law.independently_observe(time,terminal,b,c)?;
+            let mut row=Vec::new();
+            for k in 0..property.width(){
+                let defect=exact[k].sub(Range::exact(produced[k]));
+                if !defect.defined{return Err("E_EVIDENCE: actual harmonic source key cannot be independently enclosed".into());}
+                numeric_error=numeric_error.max(defect.low.abs()).max(defect.high.abs());
+                row.push(produced[k]);
+            }
+            if i!=0{
+                let step=Range::exact(time).sub(Range::exact(f64::from(times[i-1])));
+                let error=step.square().mul(Range::exact(curvature)).div(Range::exact(8.));
+                if !error.defined||step.low<=0.{return Err("E_CLOCK: nonpositive actual portable harmonic clock cell".into());}
+                max_chord=max_chord.max(error.high);
+            }
+            keys.push(json!(row));
+        }
+        let bound=Range::exact(numeric_error).add(Range::exact(max_chord));
+        if !bound.defined{return Err("E_EVIDENCE: finite actual portable harmonic chord bound".into());}
+        Ok((keys,bound.high))
+    })?;
+    b.reserve(u64::try_from(times.len())?.checked_mul(384).ok_or("E_LIMIT: retained harmonic factor projections")?)?;
+    Ok(result)
+}
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
 enum Property{Color,Emissive,Opacity,Visibility,Metallic,Roughness,BaseUvOffset,NormalMapScale,OcclusionMapStrength}
 impl Property{

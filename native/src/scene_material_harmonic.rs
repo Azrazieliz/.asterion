@@ -95,6 +95,29 @@ impl Law{
         if out.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual harmonic material evaluation".into());}
         Ok(out)
     }
+    pub(super) fn second_derivative_bound(&self,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        // The periods are parsed from u64 source words. The adjacent
+        // float interval encloses any nonrepresentable integer endpoint.
+        let integer=|v:u128|{
+            let x=v as f64;
+            if x as u128==v{Range::exact(x)}else if (x as u128)<v{
+                Range::interval(x,f64::from_bits(x.to_bits()+1))
+            }else{Range::interval(f64::from_bits(x.to_bits()-1),x)}
+        };
+        let period=integer(self.period[0]).div(integer(self.period[1]));
+        let tau=Range::interval(std::f64::consts::TAU,f64::from_bits(std::f64::consts::TAU.to_bits()+1));
+        let base=tau.div(period);let mut total=[Range::exact(0.);3];
+        for term in &self.terms{
+            b.charge(96,c)?;
+            let speed2=base.mul(Range::exact(f64::from(term.order))).square();
+            for k in 0..self.world_width{
+                let amplitude=Range::exact(term.sine[k].abs()).add(Range::exact(term.cosine[k].abs()));
+                total[k]=total[k].add(amplitude.mul(speed2));
+            }
+        }
+        if total.iter().any(|r|!r.defined){return Err("E_EVIDENCE: finite whole-cell harmonic curvature".into());}
+        Ok(total.into_iter().map(|r|r.high).fold(0.,f64::max))
+    }
     pub(super) fn independently_observe(&self,time:f64,terminal_phase_zero:bool,b:&mut Budget,c:&AtomicBool)->Result<([Range;3],f64)>{
         let exact_integer=|v:u128|{
             let shown=v as f64;

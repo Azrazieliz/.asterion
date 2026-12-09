@@ -801,9 +801,19 @@ class ExecutableNativeConstructor:
                                 "absoluteMetres":1e-5,"relative":4e-6},
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
                             "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
+                        harmony=spatial.get("conventional_harmonic_material")
+                        if harmony is not None:
+                            from math import isfinite
+                            if (not isinstance(harmony,dict) or set(harmony)!={"schema","maximumAbsoluteNativeFactorError"}
+                                or harmony["schema"]!="asterion.native-harmonic-material-glb-policy/1"
+                                or type(harmony["maximumAbsoluteNativeFactorError"]) not in (int,float)
+                                or not 0<harmony["maximumAbsoluteNativeFactorError"]<=3.402823466e38
+                                or not isfinite(harmony["maximumAbsoluteNativeFactorError"])):
+                                raise OwnedFault("invalid_resource_profile", "Harmonic GLB needs an explicit finite native-factor error grant.")
                         native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb",optionalMechanicalExport=True,
                             **({"conventionalSampleParity":spatial["conventional_sample_parity"]}
-                                if "conventional_sample_parity" in spatial else {}))
+                                if "conventional_sample_parity" in spatial else {}),
+                            **({"harmonicMaterialApproximation":harmony} if harmony is not None else {}))
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),

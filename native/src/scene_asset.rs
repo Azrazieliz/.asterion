@@ -14,7 +14,7 @@ pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Va
     native::Textures::portable_texture_parameters(value)
 }
 
-#[path="scene_material_timeline.rs"]mod material_timeline;
+#[path="scene_material_timeline.rs"]pub(crate) mod material_timeline;
 #[path="scene_gltf_material_pointer.rs"]mod portable_material;
 
 type V3=[f32;3];type M4=[[f32;4];4];

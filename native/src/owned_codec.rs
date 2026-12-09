@@ -603,8 +603,11 @@ fn part_weights_are_not_empty(value:Option<&Value>)->bool{
 #[path="owned_codec_timed_light_glb.rs"]pub(crate) mod timed_light_glb;
 #[path="owned_codec_render_parity.rs"]mod render_parity;
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    glb_with_material_policy(mesh,&Value::Null,b,c)
+}
+fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
-    if !mesh["timeline"]["materialChannels"].is_null(){material_glb::check_profile(mesh,b,c)?;}
+    if !mesh["timeline"]["materialChannels"].is_null(){material_glb::check_profile(mesh,harmonic_policy,b,c)?;}
     if mesh.get("vertices").is_some()&&mesh.get("parts").is_none()&&mesh.get("components").is_none(){
         if !mesh["timeline"]["materialChannels"].is_null(){return Err("E_UNSUPPORTED: flat surface has no independently bound animated component".into());}
         let native=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -1089,7 +1092,7 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     if !original["timeline"]["materialChannels"].is_null(){
         if !mechanical{return Err("E_UNSUPPORTED: native material pointer export requires a separately verified mechanical timeline".into());}
         let base_bytes=u64::try_from(out.capacity())?;b.reserve(base_bytes)?;
-        let next=material_glb::extend(original,&out,b,c);
+        let next=material_glb::extend(original,&out,harmonic_policy,b,c);
         drop(out);b.release(base_bytes);
         let (bytes,material)=next?;out=bytes;
         observation["materialFactorCurveObservation"]=material;
@@ -1181,7 +1184,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
         }
         let baseline=b.live_bytes;
-        return match glb(input,b,c){
+        return match glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c){
             Ok((bytes,shading))=>{
                 let parity=if let Some(policy)=program.get("conventionalSampleParity").filter(|v|!v.is_null()){
                     render_parity::observe(input,&bytes,policy,b,c)?
