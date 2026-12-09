@@ -326,3 +326,160 @@ pub(in crate::owned_mechanics) fn coupled_lanes<'a>(cell:&'a Value,pair:&Value,b
 pub(in crate::owned_mechanics) fn coupled_seat_matches_cell(seat:&Value,cell:&Value,pair:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     Ok(coupled_lanes(cell,pair,b,c)?.iter().any(|member|std::ptr::eq(seat,member)))
 }
+
+/// Separate exact-clock terminal law. The measured normal rows are not
+/// sustained load windows, and no pressure concentration is inferred
+/// from the rest of the geometric edge/face contact locus.
+pub(super) fn admitted_terminal<'a>(program:&Value,laws:&[TimedLaw<'a>])->Result<Option<Bearing<'a>>>{
+    if program["collision"]["allowMeasuredSimultaneousTerminalMaterialPoints"]!=true||
+        program["frictionSolve"]["allowMeasuredTerminalMaterialFriction"]!=true||
+        !program["continuous"]["forceBalance"].is_null()||!matches!(laws.len(),2|3)||
+        laws.iter().any(|entry|!entry.law.measured_terminal_material||entry.range!=[0.,1.]||
+            entry.law.transition_endpoint.is_some()||entry.law.impact_rotation_chart.is_some()||entry.law.moving_edge_event.is_some()){
+        return Ok(None);
+    }
+    let head=laws[0].law;
+    let Some((side,corner,_))=vertex_face_anchors(head)else{return Ok(None);};
+    let read=|row:&TimedLaw<'a>|->Option<(&'a str,usize)>{
+        let (body,next,_)=vertex_face_anchors(row.law)?;
+        (body==side&&row.law.ordered_second_face==Some(1-side)&&next!=corner&&row.law.id!=head.id)
+            .then_some((row.law.id,next))
+    };
+    if head.ordered_second_face!=Some(1-side){return Ok(None);}
+    let Some(second)=read(&laws[1])else{return Ok(None);};
+    let features=if laws.len()==3{
+        let Some(third)=read(&laws[2])else{return Ok(None);};
+        if third.0==second.0||third.1==second.1{return Ok(None);}
+        let mut lanes=[(head.id,corner),second,third];lanes.sort_unstable_by_key(|lane|lane.1);Features::Face(lanes)
+    }else{
+        let mut lanes=[(head.id,corner),second];lanes.sort_unstable_by_key(|lane|lane.1);Features::Edge(lanes)
+    };
+    let map=program["collision"]["measuredTerminalSupportDirections"].as_object()
+        .ok_or("E_SCOPE: signed independent metric directions for the measured terminal load points")?;
+    let read_direction=|id:&str|->Result<[f64;3]>{
+        let row=map.get(id).and_then(Value::as_array).filter(|v|v.len()==3)
+            .ok_or("E_SCOPE: actual declared terminal point direction is absent")?;
+        Ok([real(&row[0])?,real(&row[1])?,real(&row[2])?])
+    };
+    let direction=read_direction(head.id)?;
+    for (id,_) in features.lanes(){if read_direction(id)?!=direction{return Ok(None);}}
+    let chart=super::super::cartesian_face_slide::Chart::verified_fixed_direction(direction)?;
+    Ok(Some(Bearing{chart,side,coulomb:true,features}))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn terminal_path(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,
+    program:&Value,policy:&Value,bearing:&Bearing<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if triangles[first].radius!=0.||triangles[second].radius!=0.||contact_gap(policy)?.is_some()||
+        path.previous.len()<bearing.features.lanes().len(){return Ok(None);}
+    let chart=bearing.chart;
+    let direction=chart.direction();
+    let normal=direction.map(Range::exact);
+    let length=interval::sqrt_range(dot(normal,normal),b,c)?;
+    if !length.defined||length.low<=0.{return Ok(None);}
+    let mut positions=[[&Value::Null;3];6];
+    for (row,vertex) in positions.iter_mut().zip(triangles[first].vertices.into_iter().chain(triangles[second].vertices)){
+        let p=sources[vertex]["position"].as_array().filter(|v|v.len()==3)
+            .ok_or("E_BINDING: original simultaneous terminal material surface corner")?;
+        *row=[&p[0],&p[1],&p[2]];
+    }
+    let Some(model)=correlated_narrow::Source::read_bound_positions(positions,size(&program["maximumExpressionDepth"])?,b,c)?
+        else{return Ok(None);};
+    let locals=3*bearing.side;let support=3*(1-bearing.side);
+    let support_terms=[positions[support],positions[support+1],positions[support+2]];
+    let mut phase_controls=[[Range::exact(0.);4];3];
+    let count=if path.cubic{4}else{2};
+    let h=Range::exact(path.dt).div(Range::exact(3.));
+    for (corner,controls) in phase_controls.iter_mut().enumerate(){
+        let found=b.with_live_scope(|b|{
+            let Some(gap)=super::prepare_fixed_normal_gap(positions[locals+corner],support_terms,direction,program,b,c)?
+                else{return Ok(None);};
+            let Some([at_start,v0])=gap.affine_endpoint(path.previous,path.previous_velocity,time,b,c)?else{return Ok(None);};
+            let Some([at_end,v1])=gap.affine_endpoint(path.current,path.current_velocity,time+path.dt,b,c)?else{return Ok(None);};
+            let points=if path.cubic{[at_start,at_start.add(h.mul(v0)),at_end.sub(h.mul(v1)),at_end]}
+                else{[at_start,at_end,Range::exact(0.),Range::exact(0.)]};
+            Ok(Some(points.map(|v|v.div(length))))
+        })?;
+        let Some(found)=found else{return Ok(None);};*controls=found;
+        let seated=bearing.features.lanes().iter().any(|lane|lane.1==corner);
+        let edge=controls[count-1];
+        // Positive first basis and nonnegative remaining coefficients
+        // certify strict clearance for every open incoming phase time.
+        if controls[0].low<=0.||controls[..count].iter().any(|v|!v.defined||v.low<0.)||
+            (if seated{edge.low!=0.||edge.high!=0.}else{edge.low<=0.}){return Ok(None);}
+    }
+    let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;
+    let min_width=real(&policy["minimumParameterWidth"])?;
+    if maximum==0||depth==0||depth>53||min_width<=0.||min_width>1.{
+        return Err("E_TYPE: actual simultaneous terminal support interval grant".into());
+    }
+    b.reserve(bytes(depth+1,std::mem::size_of::<Segment>())?.checked_add(bytes(maximum,256)?).ok_or("E_LIMIT: actual terminal proof cells")?)?;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+1)?;
+    let mut observed=Vec::new();observed.try_reserve_exact(maximum)?;
+    let mut count_tested=0usize;let mut coverage=0.;
+    pending.push(Segment{low:0.,high:1.,depth:0});
+    while let Some(cell)=pending.pop(){
+        b.charge(32,c)?;
+        if count_tested==maximum{return Ok(None);}count_tested+=1;
+        let q=Range::interval(cell.low,cell.high);
+        let coordinate=|i|path.value(i,q,false);let velocity=|i|path.value(i,q,true);
+        let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(q.mul(Range::exact(path.dt))))};
+        let admitted=b.with_live_scope(|b|{
+            for p in positions{for term in p{if !interval::evaluate(term,&state,program,b,c)?.defined{return Ok(false);}}}
+            let Some(current)=model.enclose(&state,program,b,c)?else{return Ok(false);};
+            current.fixed_face_orientation_positive(bearing.side,chart.axis,chart.sign,b,c)
+        })?;
+        if admitted{
+            if coverage!=cell.low||cell.high<=cell.low{return Err("E_INVARIANT: actual simultaneous terminal support partition".into());}
+            coverage=cell.high;observed.push([cell.low,cell.high]);
+        }else{
+            let m=cell.low+(cell.high-cell.low)*0.5;
+            if cell.depth>=depth||cell.high-cell.low<=min_width||m<=cell.low||m>=cell.high{return Ok(None);}
+            pending.push(Segment{low:m,high:cell.high,depth:cell.depth+1});
+            pending.push(Segment{low:cell.low,high:m,depth:cell.depth+1});
+        }
+    }
+    if coverage!=1.{return Ok(None);}
+    let coordinate=|i|path.current.get(i).copied().map(Range::exact).ok_or_else(||"E_BINDING: original terminal point coordinate".into());
+    let velocity=|i|path.current_velocity.get(i).copied().map(Range::exact).ok_or_else(||"E_BINDING: original terminal point velocity".into());
+    let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time+path.dt))};
+    let Some(terminal)=observe_cell(&model,&state,bearing,path.current.len(),program,b,c)?else{return Ok(None);};
+    let lanes=bearing.features.lanes();
+    let ordered=[first,second];let body=ordered[bearing.side];let support=ordered[1-bearing.side];
+    let extent=bytes(path.current.len(),512)?.checked_add(12288).ok_or("E_LIMIT: actual simultaneous terminal geometry witness")?;
+    b.reserve(extent)?;
+    let points=terminal.rows.into_iter().zip(lanes).map(|(row,&(id,corner))|json!({
+        "constraint":id,"originalBodyCorner":corner,"actualTerminalMaterialWeights":row.weights.map(bounds),
+        "actualNormalGradientBounds":row.gradient.into_iter().map(bounds).collect::<Vec<_>>(),
+        "onlyAtTerminalClock":true
+    })).collect::<Vec<_>>();
+    let locus=match terminal.locus{
+        Locus::Edge{remaining,clear,length}=>json!({"kind":"complete-finite-edge","originalOpenCorner":remaining,
+            "nonseatedCornerGapMetres":bounds(clear),"lengthMetres":bounds(length)}),
+        Locus::Face{area}=>json!({"kind":"complete-finite-face","areaSquareMetres":bounds(area)}),
+    };
+    Ok(Some(json!({"triangles":ordered,"state":"proved","coverageComplete":true,"parameter":[0.,1.],
+        "testedTemporalCells":count_tested,"intervals":[{"parameter":[0.,1.],"depth":0,
+            "classification":"proved-open-incoming-flight-with-simultaneous-measured-terminal-points",
+            "exactMeasuredTerminalMaterialPoints":{
+                "actualTriangles":ordered,"bodyTriangle":body,"supportTriangle":support,
+                "supportDirection":direction,"strictOpenPhaseClearanceForAllOriginalCorners":true,
+                "signedMetreGapBernsteinControls":phase_controls.map(|row|row[..count].iter().copied().map(bounds).collect::<Vec<_>>()),
+                "supportOrientationClockCells":observed,"terminalLocus":locus,
+                "independentNormalWorkMinor":{"coordinates":&terminal.minor.coordinates[..lanes.len()],
+                    "determinant":bounds(terminal.minor.value)},
+                "lanes":points,"pressureDistributionIdentified":false,"noContinuousFrictionForceClaim":true
+            }}]})))
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn observe_terminal(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,
+    program:&Value,policy:&Value,bearing:Bearing<'_>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let out=b.with_live_scope(|b|terminal_path(first,second,triangles,sources,path,time,program,policy,&bearing,b,c))?;
+    if let Some(value)=out{
+        let retained=super::super::held(&value,b,c)?;b.reserve(retained)?;return Ok(value);
+    }
+    b.reserve(2048)?;
+    Ok(json!({"triangles":[first,second],"intervals":[{"parameter":[0.,1.],
+        "classification":"unresolved-actual-simultaneous-terminal-material-points"}],"coverageComplete":true,
+        "parameter":[0.,1.],"testedTemporalCells":0,"state":"unresolved"}))
+}

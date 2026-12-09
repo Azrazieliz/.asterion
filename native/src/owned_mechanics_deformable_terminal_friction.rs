@@ -54,26 +54,56 @@ pub(in super::super) fn admits(row:&Value,inputs:&Value,program:&Value,b:&mut Bu
     }
     Ok(())
 }
-fn certified_seat(proof:&Value,first:usize,second:usize,id:&str,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+#[derive(Clone,Copy)]
+enum SeatEvidence{Ordinary,SimultaneousOriginalMaterialPoints}
+fn certified_seat(proof:&Value,first:usize,second:usize,id:&str,corner:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<SeatEvidence>>{
     let pairs=rows(&proof["pairs"],"E_BINDING: complete independent original swept pair roster")?;
     let key=[first.min(second),first.max(second)];
     for pair in pairs{
         b.charge(32,c)?;
         let ids=&pair["triangles"];
         if ids[0].as_u64()!=Some(u64::try_from(key[0])?)||ids[1].as_u64()!=Some(u64::try_from(key[1])?){continue;}
-        let Some(cell)=pair["intervals"].as_array().and_then(|v|v.last())else{return Ok(false);};
-        if cell["parameter"][1].as_f64()!=Some(1.){return Ok(false);}
+        let Some(cell)=pair["intervals"].as_array().and_then(|v|v.last())else{return Ok(None);};
+        if cell["parameter"][1].as_f64()!=Some(1.){return Ok(None);}
+        let simultaneous=&cell["exactMeasuredTerminalMaterialPoints"];
+        if !simultaneous.is_null(){
+            if cell["classification"]!="proved-open-incoming-flight-with-simultaneous-measured-terminal-points"||
+                simultaneous["bodyTriangle"].as_u64()!=Some(u64::try_from(first)?)||
+                simultaneous["supportTriangle"].as_u64()!=Some(u64::try_from(second)?)||
+                &simultaneous["actualTriangles"]!=ids||simultaneous["strictOpenPhaseClearanceForAllOriginalCorners"]!=true||
+                simultaneous["noContinuousFrictionForceClaim"]!=true||simultaneous["pressureDistributionIdentified"]!=false{
+                return Ok(None);
+            }
+            let lanes=rows(&simultaneous["lanes"],"E_INVARIANT: independent actual simultaneous terminal material points")?;
+            if !matches!(lanes.len(),2|3){return Ok(None);}
+            let mut selected=false;let mut previous=None;
+            for (i,lane) in lanes.iter().enumerate(){
+                b.charge(32,c)?;
+                let vertex=size(&lane["originalBodyCorner"])?;
+                let binding=identity(lane,"constraint")?;
+                let weight=rows(&lane["actualTerminalMaterialWeights"],"E_INVARIANT: certified terminal original material coordinates")?;
+                if vertex>=3||previous.is_some_and(|p|p>=vertex)||lane["onlyAtTerminalClock"]!=true||weight.len()!=3||
+                    lanes[..i].iter().any(|entry|entry["constraint"]==binding){return Ok(None);}
+                for range in weight{
+                    let [lo,hi]=finite::<2>(range)?;
+                    if lo<=0.||hi>=1.||hi<lo{return Ok(None);}
+                }
+                previous=Some(vertex);
+                selected|=binding==id&&vertex==corner;
+            }
+            return Ok(selected.then_some(SeatEvidence::SimultaneousOriginalMaterialPoints));
+        }
         for field in ["movingVertexFaceContact","coplanarContactWitness","exactZeroSheetEndpoint","exactTerminalContactAfterApproaching",
             "exactFiniteEnvelope","exactMovingAnchorEnvelope","exactNormalizedAnchorEnvelope","exactRotatingAnchorEnvelope","parallelThicknessEnvelope"]{
             b.charge(8,c)?;
             if cell[field]["admittedConstraint"]==id&&
                 !(field=="exactZeroSheetEndpoint"&&cell[field]["atInitialBoundary"]!=false){
-                return Ok(true);
+                return Ok(Some(SeatEvidence::Ordinary));
             }
         }
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(false)
+    Ok(None)
 }
 struct FrozenRow{coordinate:Vec<f64>,bias:f64}
 fn inner(a:&[f64],z:&[f64],b:&mut Budget,c:&AtomicBool)->Result<f64>{
@@ -140,7 +170,7 @@ fn constrained(metric:&Metric,row:&[f64],hard:&[Protected],b:&mut Budget,c:&Atom
     Ok(out)
 }
 struct MaterialContact<'a>{index:usize,id:&'a str,model:Policy,a:FaceKey<'a>,z:FaceKey<'a>,corner:usize,
-    weight:Vector,numeric_gap:f64, radius:f64, rows:[FrozenRow;2], directions:[Vec<f64>;2],matrix:[f64;3], impulse:[f64;2]}
+    weight:Vector,numeric_gap:f64, radius:f64, seat:SeatEvidence,rows:[FrozenRow;2], directions:[Vec<f64>;2],matrix:[f64;3], impulse:[f64;2]}
 type FaceKey<'a>=(&'a str,usize);
 fn world(source:&[Value],state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vector>{
     let mut p=[0.;3];for (out,term)in p.iter_mut().zip(source){*out=expression::scalar(term,state,program,b,c)?;}Ok(p)
@@ -162,10 +192,10 @@ fn reopen<'a>(index:usize,row:&'a Value,normal:f64,dt:f64,scene:&'a Value,geomet
     }
     let a_index=*indices.get(&first).ok_or("E_BINDING: actual original garment friction face index")?;
     let z_index=*indices.get(&second).ok_or("E_BINDING: actual original body friction face index")?;
-    if !certified_seat(collision,a_index,z_index,id,b,c)?{return Ok(None);}
     let first_weight=finite::<3>(&enrollment["anchors"]["first"]["barycentric"])?;
     let Some(corner)=first_weight.iter().position(|v|*v==1.)else{return Ok(None);};
     if first_weight.iter().enumerate().any(|(i,&w)|if i==corner{w!=1.}else{w!=0.}){return Ok(None);}
+    let Some(seat)=certified_seat(collision,a_index,z_index,id,corner,b,c)?else{return Ok(None);};
     let a=corners(geometry,first)?;let z=corners(geometry,second)?;
     let p=world(a[corner],state,program,b,c)?;
     let posed=[world(z[0],state,program,b,c)?,world(z[1],state,program,b,c)?,world(z[2],state,program,b,c)?];
@@ -202,7 +232,7 @@ fn reopen<'a>(index:usize,row:&'a Value,normal:f64,dt:f64,scene:&'a Value,geomet
     let cap=model.coefficient*(normal/dt);
     if !cap.is_finite()||cap<=0.||matrix[0]<0.||matrix[2]<0.{return Err("E_NUMERIC: positive finite actual tangent inertia and impulse cone".into());}
     Ok(Some(MaterialContact{index,id,model,a:first,z:second,corner,weight,numeric_gap:distance-radius,
-        radius:cap,rows:rows_tangent,directions:[d0,d1],matrix,impulse:[0.;2]}))
+        radius:cap,seat,rows:rows_tangent,directions:[d0,d1],matrix,impulse:[0.;2]}))
 }
 fn norm(v:[f64;2])->f64{libm::hypot(v[0],v[1])}
 fn minimize(matrix:[f64;3],rhs:[f64;2],cap:f64,pivot:f64,maximum:usize,epsilon:f64,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
@@ -331,6 +361,7 @@ pub(in super::super) fn apply(program:&Value,inputs:&Value,collision:&Value,coor
             b.reserve(3072)?;
             rows.push(json!({"constraint":row.id,"sourceConstraintIndex":row.index,"clothFace":[row.a.0,json!(row.a.1)],
                 "bodyFace":[row.z.0,json!(row.z.1)],"originalClothCorner":row.corner,"reopenedBodyMaterialWeights":row.weight,
+                "sameFaceSimultaneousOriginalMaterialPoint":matches!(row.seat,SeatEvidence::SimultaneousOriginalMaterialPoints),
                 "metreSeatResidual":row.numeric_gap,"signedSeatCalibrationMetres":row.model.seat_error,
                 "coefficient":row.model.coefficient,"sourceNormalImpulseNewtonSeconds":normal[row.index]/dt,
                 "coulombRadiusNewtonSeconds":row.radius,"tangentImpulseNewtonSeconds":row.impulse,
@@ -439,6 +470,66 @@ mod future_terminal {
         assert_eq!(staged["solution"]["integration"]["terminalMaterialFriction"],*terminal);
         assert_eq!(staged["solution"]["state"],direct["state"]);
         program["frictionSolve"]["allowMeasuredTerminalMaterialFriction"]=Value::Bool(false);
+        assert!(run(&program,&inputs,&mut b,&cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_original_terminal_points_apply_opposing_measured_tangent_impulses()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<32);
+        let (mut program,mut inputs)=case(&mut b,&cancel)?;
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let cloth=[
+            [q(0),json!(0.5),q(1)],
+            [q(2),json!(0.5),q(3)],
+            [json!(0.25),json!(1.125),json!(0.375)],
+        ];
+        let body=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|row|row.map(|v|json!(v)));
+        for (i,p) in cloth.iter().enumerate(){inputs["collisionGeometry"]["vertices"][i]["position"]=json!(p);}
+        let calibration=inputs["constraints"][0]["friction"]["frame"].clone();
+        let geometry=&inputs["collisionGeometry"];
+        let mut contacts=Vec::new();
+        for (corner,(id,weights)) in [("edge-A",[0.4375,0.3125,0.25]),("edge-B",[0.3125,0.4375,0.25])].into_iter().enumerate(){
+            contacts.push(compile_contact(geometry,"fabric",0,cloth.each_ref().map(|v|&v[..]),"skin",0,body.each_ref().map(|v|&v[..]),
+                corner,weights,0.,1e-8,id,json!({}),Some(&calibration),&mut b,&cancel)?);
+        }
+        inputs["constraints"]=json!(contacts);
+        inputs["state"]["coordinates"]=json!([0.5,0.125,1.,0.125]);
+        inputs["state"]["velocity"]=json!([0.125,-0.25,-0.125,-0.25]);
+        inputs["inverseMass"]["diagonal"]=json!([1.,1.,1.,1.]);
+        inputs["coordinateUnits"]=json!(["m","m","m","m"]);inputs["forces"]=json!([0.,0.,0.,0.]);
+        program["collision"]["allowMeasuredSimultaneousTerminalMaterialPoints"]=json!(true);
+        program["collision"]["measuredTerminalSupportDirections"]=json!({"edge-A":[0.,0.,1.],"edge-B":[0.,0.,1.]});
+        let run=super::super::super::execute;
+        let direct=run(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        assert_eq!(direct["state"]["coordinates"],json!([0.625,0.,0.875,0.]));
+        assert_eq!(direct["continuousVerification"]["path"]["endVelocity"],json!([0.125,-0.125,-0.125,-0.125]));
+        assert_eq!(direct["state"]["velocity"],json!([0.0625,-0.125,-0.0625,-0.125]));
+        let witness=&direct["continuousVerification"]["geometry"]["pairs"][0]["intervals"][0]["exactMeasuredTerminalMaterialPoints"];
+        assert_eq!(witness["independentNormalWorkMinor"]["coordinates"],json!([1,3]));
+        assert_eq!(witness["strictOpenPhaseClearanceForAllOriginalCorners"],true);
+        assert_eq!(witness["pressureDistributionIdentified"],false);
+        let response=&direct["integration"]["terminalMaterialFriction"];
+        let rows=response["contacts"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        for (row,(index,tangent)) in rows.iter().zip([(0,-0.0625),(1,0.0625)]){
+            assert_eq!(row["originalClothCorner"],json!(index));
+            assert_eq!(row["sameFaceSimultaneousOriginalMaterialPoint"],true);
+            assert_eq!(row["tangentImpulseNewtonSeconds"],json!([tangent,0.]));
+            assert!(row["relativeWorkJoulesEnclosure"][1].as_f64().is_some_and(|x|x<0.));
+        }
+        assert!(matches_phase(response,&inputs["clock"]["end"],
+            &direct["continuousVerification"]["path"]["endVelocity"],&direct["state"]["velocity"]));
+        assert_eq!(response["continuousFrictionForceCertified"],false);
+        program["operation"]=json!("constrained-step-stage");
+        let stage=run(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(stage["state"],"completed");
+        assert_eq!(stage["solution"]["integration"]["terminalMaterialFriction"],*response);
+        let mut earlier_overlap=inputs.clone();
+        earlier_overlap["state"]["coordinates"][3]=json!(-0.125);
+        assert!(!matches!(run(&program,&earlier_overlap,&mut b,&cancel),Ok(v) if v["solution"]["converged"]==true));
+        program["collision"]["measuredTerminalSupportDirections"]["edge-B"]=json!([0.,0.,-1.]);
         assert!(run(&program,&inputs,&mut b,&cancel).is_err());
         Ok(())
     }

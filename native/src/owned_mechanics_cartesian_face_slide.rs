@@ -16,6 +16,16 @@ const TRANSPORT:&str="reopen-actual-support-material-point";
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,pub rotation_axis:Option<usize>,pub body_rotation_axis:Option<usize>,pub body_local_rotor_axis:Option<usize>,pub impact_pivot_corner:Option<usize>,axial_impact:bool,proper_spatial:bool,independent_body_spatial:bool,solved_rotor:bool,reference_axis:Option<usize>}
 impl Chart{
+    pub(super) fn verified_fixed_direction(direction:[f64;3])->Result<Self>{
+        let mut axis=0;
+        for i in 1..3{if direction[i].abs()>direction[axis].abs(){axis=i;}}
+        if direction[axis]==0.||direction.iter().any(|x|!x.is_finite()){
+            return Err("E_TYPE: actual nonzero signed finite terminal support direction".into());
+        }
+        Ok(Self{axis,sign:direction[axis].signum(),direction:Some(direction),rotation_axis:None,body_rotation_axis:None,
+            body_local_rotor_axis:None,impact_pivot_corner:None,axial_impact:false,proper_spatial:false,
+            independent_body_spatial:false,solved_rotor:false,reference_axis:None})
+    }
     pub fn direction(self)->[f64;3]{self.direction.unwrap_or_else(||std::array::from_fn(|i|if i==self.axis{self.sign}else{0.}))}
     fn tangent(self)->[usize;2]{[(self.axis+1)%3,(self.axis+2)%3]}
     fn scale(self,row:usize)->f64{if row==0{1.}else{self.sign}}
