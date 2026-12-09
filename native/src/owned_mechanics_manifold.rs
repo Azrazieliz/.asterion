@@ -1171,7 +1171,13 @@ pub(in crate::owned_mechanics) mod tests{
                 let local=[p[0].clone(),p[1].clone(),constant(0.)];
                 *p=std::array::from_fn(|axis|{
                     let mut terms=(0..3).map(|k|expr("mul",vec![face_matrix[axis][k].clone(),local[k].clone()])).collect::<Vec<_>>();
-                    terms.push(if translated&&axis==2{q(0)}else{constant(0.)});
+                    let offset=if rotation==3{
+                        let mut local_shift=(0..3).map(|k|expr("mul",vec![face_matrix[axis][k].clone(),
+                            if translated&&k==0{q(1)}else if translated&&k==2{q(0)}else{constant(0.)}])).collect::<Vec<_>>();
+                        local_shift.push(constant(0.));
+                        expr("add",local_shift)
+                    }else if translated&&axis==2{q(0)}else{constant(0.)};
+                    terms.push(offset);
                     expr("add",terms)
                 });
             }}
@@ -1445,6 +1451,35 @@ pub(in crate::owned_mechanics) mod tests{
         // Same posed plane at q=0, but its source orientation now depends
         // on a generalized coordinate and the pressure point can matter.
         assert_ne!(run(&program,&unproved,&[0.],&mut b)["state"],"proved");
+    }
+
+    #[test]
+    fn actual_overlap_evolves_with_tangential_motion_in_the_prescribed_rotating_frame(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<33);
+        let (mut program,mut inputs)=finite_patch_fixture(false,false,false,false,3);
+        program["continuous"]["maximumIntervals"]=json!(512);
+        program["continuous"]["maximumDepth"]=json!(10);
+        program["continuous"]["minimumParameterWidth"]=json!(0.0005);
+        program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.12);
+        program["frictionSolve"]["basisTolerance"]=json!(0.04);
+        inputs["inverseMass"]=json!({"diagonal":[1.,1.,1.]});
+        inputs["coordinateUnits"]=json!(["m","m","m"]);inputs["forceUnits"]=json!(["N","N","N"]);
+        inputs["forces"]=json!([-2.,0.,0.]);
+        let run=|a:&[f64;3],z:&[f64;3],v:&[f64;3],b:&mut Budget|
+            super::super::super::continuous::verify(&program,&inputs,a,v,z,v,b,&c).unwrap();
+        let actual=run(&[0.,0.125,0.],&[0.,0.25,0.],&[0.,0.125,0.],&mut b);
+        assert_eq!(actual["state"],"proved");
+        let cells=actual["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
+        assert!(cells.iter().all(|cell|cell["exactFiniteLoadSupport"]["actualRotatingReferenceTangentialTranslationChecked"]==true));
+        let loads=actual["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
+        for row in loads{
+            let seat=&row["actualFiniteLoadSupport"][0];let load=&seat["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+        }
+        assert_ne!(run(&[0.125,0.125,0.],&[0.125,0.25,0.],&[0.,0.125,0.],&mut b)["state"],"proved");
+        // Facing and local height alone cannot support a translated patch
+        // after its current finite projected overlap disappears.
+        assert_ne!(run(&[0.,4.,0.],&[0.,4.125,0.],&[0.,0.125,0.],&mut b)["state"],"proved");
     }
 
     #[test]

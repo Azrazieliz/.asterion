@@ -1023,7 +1023,33 @@ fn fixed_oblique_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],
     if let Some(value)=result.as_ref(){b.reserve(bytes(value.separation_terms.capacity(),16)?.checked_add(128).ok_or("E_LIMIT: oblique finite patch model")?)?;}
     Ok(result)
 }
-struct PrescribedPatch<'a>{matrix:AffineMatrix<'a>,translations:[[&'a Value;3];2],projection_axis:usize}
+struct PrescribedPatch<'a>{matrix:AffineMatrix<'a>,translations:[[&'a Value;3];2],projection_axis:usize,
+    reference:[[Point;3];2],local_translations:Option<[[&'a Value;3];2]>}
+fn exact_rotated_translation_pair<'a>(a:&AffineBinding<'a>,z:&AffineBinding<'a>,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<[[&'a Value;3];2]>>{
+    static ABSENT:Value=Value::Null;
+    let mut local=[[&ABSENT;3];2];
+    let same=|x:&Value,y:&Value,b:&mut Budget|->Result<bool>{
+        let work=crate::native_program::value_bytes(x,b.max_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(y,b.max_bytes,0)?)
+            .ok_or("E_LIMIT: exact prescribed translation expression comparison")?;
+        b.charge(work,c)?;Ok(x==y)
+    };
+    for world in 0..3{
+        let (Some(first),Some(second))=(transform_args(a.offsets[world],"add",4),
+            transform_args(z.offsets[world],"add",4)) else{return Ok(None);};
+        // A shared world offset is irrelevant. Every other displacement
+        // must be the same actual rotation times the face's local shift.
+        if !same(&first[3],&second[3],b)?{return Ok(None);}
+        for (face,args) in [first,second].into_iter().enumerate(){for axis in 0..3{
+            let Some(factors)=transform_args(&args[axis],"mul",2)else{return Ok(None);};
+            if !same(&factors[0],a.matrix[world][axis],b)?{return Ok(None);}
+            if world==0{local[face][axis]=&factors[1];}
+            else if !same(local[face][axis],&factors[1],b)?{return Ok(None);}
+        }}
+    }
+    Ok(Some(local))
+}
 fn prescribed_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],program:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Option<PrescribedPatch<'a>>>{
     for row in weights{
@@ -1059,30 +1085,52 @@ fn prescribed_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],pro
     let an=cross(subtract(local_a[1],local_a[0]),subtract(local_a[2],local_a[0]));
     let zn=cross(subtract(local_z[1],local_z[0]),subtract(local_z[2],local_z[0]));
     let opposed=dot(an,zn);
-    if !opposed.defined||opposed.high>=0.||
-        coplanar_contact(local_a,local_z,[false;3],Some(axis),b,c)?.is_none()&&
-        !projected_sat_overlap(local_a,local_z,an,zn,b,c)?{return Ok(None);}
-    Ok(Some(PrescribedPatch{matrix:a.matrix,translations:[a.offsets,z.offsets],projection_axis:axis}))
+    if !opposed.defined||opposed.high>=0.{return Ok(None);}
+    let level=local_a[0][axis].low;
+    let local_translations=if local_a.iter().chain(&local_z).all(|p|p[axis].low==level&&p[axis].high==level){
+        exact_rotated_translation_pair(&a,&z,b,c)?
+    }else{None};
+    Ok(Some(PrescribedPatch{matrix:a.matrix,translations:[a.offsets,z.offsets],projection_axis:axis,
+        reference:[local_a,local_z],local_translations}))
 }
 fn admitted_prescribed_patch(model:&PrescribedPatch<'_>,state:&interval::State<'_>,program:&Value,
-    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b:&mut Budget,c:&AtomicBool)->Result<Option<bool>>{
     let mut evaluate=|term:&Value,b:&mut Budget|interval::evaluate(term,state,program,b,c);
     if !rigid_reference::prove(model.matrix,size(&program["maximumExpressionDepth"])?,&mut evaluate,b,c)?{
-        return Ok(false);
+        return Ok(None);
     }
-    // A prescribed orthogonal matrix contributes no generalized-coordinate
-    // partial, and each actual face translation is shared by all its
-    // corners. Coincidence is checked over the whole retained cell, not a
-    // midpoint or assumed equality of the two translations off the path.
-    for (a,z) in model.translations[0].into_iter().zip(model.translations[1]){
-        let x=evaluate(a,b)?;
-        if !x.defined{return Ok(false);}
-        if a==z{continue;}
-        b.charge(crate::native_program::value_bytes(z,b.max_bytes,0)?,c)?;
-        let y=evaluate(z,b)?;
-        if !y.defined||x.low!=x.high||y.low!=y.high||x.low!=y.low{return Ok(false);}
-    }
-    Ok(true)
+    let [base_a,base_z]=model.reference;
+    let an=cross(subtract(base_a[1],base_a[0]),subtract(base_a[2],base_a[0]));
+    let zn=cross(subtract(base_z[1],base_z[0]),subtract(base_z[2],base_z[0]));
+    let same_directed_constant=|x:Range,y:Range|x.defined&&y.defined&&x.low==x.high&&y.low==y.high&&x.low==y.low;
+    let k=model.projection_axis;
+    let (a,z,tangent_motion)=if let Some(local)=model.local_translations{
+        let mut shifts=[[Range::exact(0.);3];2];
+        for i in 0..2{for j in 0..3{
+            shifts[i][j]=evaluate(local[i][j],b)?;
+            if !shifts[i][j].defined{return Ok(None);}
+        }}
+        let [a,z]=shifts;
+        if local[0][k]!=local[1][k]&&!same_directed_constant(a[k],z[k]){return Ok(None);}
+        // Exact equal local-plane displacement permits different tangential
+        // motion. Strict open overlap must be re-observed from the actual
+        // moving local face bounds, not inherited from the authored pose.
+        (base_a.map(|p|std::array::from_fn(|j|p[j].add(a[j]))),
+         base_z.map(|p|std::array::from_fn(|j|p[j].add(z[j]))),true)
+    }else{
+        // A prescribed orthogonal matrix contributes no generalized partial.
+        // Common world translation still requires actual relocation
+        // coincidence over the entire cell, never just sampled agreement.
+        for (a,z) in model.translations[0].into_iter().zip(model.translations[1]){
+            let x=evaluate(a,b)?;
+            if !x.defined{return Ok(None);}
+            b.charge(crate::native_program::value_bytes(z,b.max_bytes,0)?,c)?;
+            if a!=z&&!same_directed_constant(x,evaluate(z,b)?){return Ok(None);}
+        }
+        (base_a,base_z,false)
+    };
+    Ok((coplanar_contact(a,z,[false;3],Some(k),b,c)?.is_some()||
+        projected_sat_overlap(a,z,an,zn,b,c)?).then_some(tangent_motion))
 }
 fn exact_cell_anchor_coincidence(a:[Point;3],z:[Point;3],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     // Exact constant enclosures over the entire cell, not a sampled pose.
@@ -1358,6 +1406,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let mut cell_sliding_patch_axis=None;
         let mut cell_fixed_oblique_axis=None;
         let mut cell_prescribed_rotation_axis=None;
+        let mut cell_prescribed_rotation_local_motion=false;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1491,9 +1540,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                             if let Some(Some(model))=&prescribed_model{
                                 let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
                                 let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
-                                if b.with_live_scope(|b|admitted_prescribed_patch(model,&state,program,b,c))?{
+                                if let Some(local_motion)=b.with_live_scope(|b|admitted_prescribed_patch(model,&state,program,b,c))?{
                                     let axis=model.projection_axis;
                                     cell_prescribed_rotation_axis=Some(axis);
+                                    cell_prescribed_rotation_local_motion=local_motion;
                                     planar_contact=Some((axis,"exact-prescribed-shared-rotation-rest-plane",0,0));
                                 }
                             }
@@ -1901,6 +1951,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     "uniformNormalCovectorAxis":cell_sliding_patch_axis,
                     "obliquePressureProjectionAxis":cell_fixed_oblique_axis,
                     "prescribedRotationReferenceProjectionAxis":cell_prescribed_rotation_axis,
+                    "actualRotatingReferenceTangentialTranslationChecked":cell_prescribed_rotation_local_motion,
                     "pressureDistributionIdentified":false,"forceNotYetProved":true}))}
             }else{None}
         }else{None};
