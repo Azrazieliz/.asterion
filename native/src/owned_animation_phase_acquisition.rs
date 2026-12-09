@@ -2,7 +2,8 @@
 //! state. The result is provisional and never confers production authority.
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::sync::atomic::AtomicBool;
+use sha2::{Digest,Sha256};
+use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 const BASIS:&str="cos-then-sin-for-each-increasing-harmonic";
 fn integer(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual phase extent")?)?)}
@@ -101,26 +102,52 @@ pub(crate) fn project_window(decoded:&mut Value,alignment:&Value,p:&Value,b:&mut
     b.reserve(8192)?;
     let mut retained=Vec::new();
     if !transferred{b.reserve(tariff(extent,64)?)?;retained.try_reserve_exact(extent)?;}
-    let mut varies=false;
+    // Exact motion fingerprints come from the actual decoded tensor in the
+    // same pass as the crop. A different container or shifted subset is not
+    // enough to hide reuse of two identical changing, nonuniform frames.
+    let fingerprint_memory=tariff(expected,448)?.checked_add(8192).ok_or("E_LIMIT: actual decoded phase fingerprint scratch")?;
+    b.reserve(fingerprint_memory)?;
+    let mut frame_hashes=Vec::new();frame_hashes.try_reserve_exact(expected)?;
+    let mut nonuniform=vec![false;expected];
+    let seed=|domain:&[u8]|{
+        let mut hash=Sha256::new();hash.update(domain);
+        for axis in [w,h,channels]{hash.update((axis as u64).to_le_bytes());}
+        hash
+    };
+    for _ in 0..expected{frame_hashes.push(seed(b"ASTERION/native-exact-phase-frame/v1\0"));}
+    let mut hash_bytes=[0u8;8192];
     for channel in 0..channels{
         let start=count(channel*retained_count+local_first,area)?;
-        if !transferred{
-            for chunk in values[start..start+frame_band].chunks(1024){
-                b.charge(tariff(chunk.len(),4)?,c)?;
-                retained.extend_from_slice(chunk);
-            }
-        }
-        if !varies{
-            for frame in 1..expected{
-                for (a,z) in values[start..start+area].chunks(1024)
-                    .zip(values[start+frame*area..start+(frame+1)*area].chunks(1024)){
-                    b.charge(tariff(a.len(),8)?,c)?;
-                    if a!=z{varies=true;break;}
+        for frame in 0..expected{
+            let first=start+count(frame,area)?;
+            let pixels=&values[first..first+area];
+            let mut origin=None;
+            for chunk in pixels.chunks(1024){
+                b.charge(tariff(chunk.len(),24)?,c)?;
+                if !transferred{retained.extend_from_slice(chunk);}
+                for (i,value) in chunk.iter().enumerate(){
+                    let v=real(value)?;
+                    if !(-1. ..=1.).contains(&v){return Err("E_RANGE: decoded original phase sample outside its signed codec domain".into());}
+                    let bits=if v==0.{0}else{v.to_bits()};
+                    if let Some(first)=origin{nonuniform[frame]|=first!=bits;}else{origin=Some(bits);}
+                    hash_bytes[i*8..(i+1)*8].copy_from_slice(&bits.to_le_bytes());
                 }
-                if varies{break;}
+                frame_hashes[frame].update(&hash_bytes[..chunk.len()*8]);
             }
         }
     }
+    let frames=frame_hashes.into_iter().map(|value|<[u8;32]>::from(value.finalize())).collect::<Vec<_>>();
+    let varies=frames.windows(2).any(|row|row[0]!=row[1]);
+    let mut transitions=Vec::new();
+    for (i,pair) in frames.windows(2).enumerate(){
+        b.charge(128,c)?;
+        if pair[0]==pair[1]||!nonuniform[i]||!nonuniform[i+1]{continue;}
+        let mut digest=seed(b"ASTERION/native-exact-phase-changing-pair/v1\0");
+        digest.update(pair[0]);digest.update(pair[1]);
+        transitions.push(format!("{:x}",digest.finalize()));
+    }
+    drop((frames,nonuniform));b.release(fingerprint_memory);
+    b.reserve(tariff(transitions.len(),128)?)?;
     let origin=i64::try_from(i128::try_from(begin)?-i128::try_from(zero)?)?;
     let mut result=json!({"media":{"shape":[1,channels,expected,h,w],"values":null,"dtype":"f32"},
         "observation":{"sourceSha256":decoded["sourceSha256"],"originFrame":origin,"periodFrames":period,
@@ -128,7 +155,8 @@ pub(crate) fn project_window(decoded:&mut Value,alignment:&Value,p:&Value,b:&mut
             "startTime":source_positions[begin],"endTime":source_positions[last],"cadence":alignment["cadence"],
             "track":decoded["native"]["source"]["track"],"container":container,
             "vp8DependencyPacketWindow":decoded["native"]["source"]["phaseDependencyPacketWindow"],
-            "actualPacketClock":true,"materializedSourcePixelFrames":retained_count,"transferredRetainedPixelStorage":transferred,"temporalPixelsVary":varies,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
+            "actualPacketClock":true,"materializedSourcePixelFrames":retained_count,"transferredRetainedPixelStorage":transferred,"temporalPixelsVary":varies,
+            "exactChangingNonuniformFramePairs":transitions,"sourceWindowFrames":expected,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
     result["media"]["values"]=if transferred{decoded["frames"]["values"].take()}else{Value::Array(retained)};
     Ok(result)
 }
@@ -166,7 +194,7 @@ pub(crate) fn summarize(value:&Value,p:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         "spatialResidualRetained":true}))
 }
 
-struct Rows<'a>{phase:&'a [Value],moments:&'a[Value],root:&'a str,partition:&'a str}
+struct Rows<'a>{phase:&'a [Value],moments:&'a[Value],root:&'a str,partition:&'a str,transitions:&'a[Value]}
 fn evidence<'a>(row:&'a Value,p:&Value,features:usize,times:usize,channels:usize,area:usize,b:&mut Budget,c:&AtomicBool)->Result<Rows<'a>>{
     b.charge(128,c)?;
     let phase=&row["phase"];
@@ -181,7 +209,13 @@ fn evidence<'a>(row:&'a Value,p:&Value,features:usize,times:usize,channels:usize
     let moments=statistics["moments"].as_array().filter(|v|count(channels,times).ok()==Some(v.len())).ok_or("E_SHAPE: native observed latent moments")?;
     let root=row["root"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: stable phase evidence root")?;
     let p=row["partition"].as_str().filter(|p|matches!(*p,"fit"|"calibrate"|"check")).ok_or("E_BINDING: actual disjoint capture partition")?;
-    Ok(Rows{phase,moments,root,partition:p})
+    let transitions=row["observation"]["exactChangingNonuniformFramePairs"].as_array()
+        .ok_or("E_BINDING: actual independently decoded temporal transition evidence")?;
+    let frames=positive(&p["sourceWindowFrames"])?;
+    if positive(&row["observation"]["sourceWindowFrames"])?!=frames||transitions.len()>=frames{
+        return Err("E_BINDING: temporal transition evidence disagrees with signed decoded frame count".into());
+    }
+    Ok(Rows{phase,moments,root,partition:p,transitions})
 }
 fn features(row:&Rows<'_>,time:usize,times:usize,target:&mut[f64])->Result<()>{
     target[0]=1.;
@@ -281,13 +315,27 @@ fn fit_scoped(input:&Value,p:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut observed=Vec::new();observed.try_reserve_exact(input.len())?;
     for row in input{observed.push(evidence(row,p,terms-1,times,channels,area,b,c)?);}
     let mut sizes=[0usize;3];
+    let mut transition_owners=BTreeMap::<&str,&str>::new();
     for(index,row)in observed.iter().enumerate(){
         for old in &observed[..index]{
             b.charge((row.root.len()as u64).saturating_add(16),c)?;
             if row.root==old.root{return Err("E_BINDING: repeated capture root in actual phase fit".into());}
         }
+        for value in row.transitions{
+            b.charge(288,c)?;
+            let digest=value.as_str().filter(|s|s.len()==64&&s.as_bytes().iter().all(|n|matches!(*n,b'0'..=b'9'|b'a'..=b'f')))
+                .ok_or("E_BINDING: canonical actual temporal transition fingerprint")?;
+            match transition_owners.entry(digest){
+                std::collections::btree_map::Entry::Occupied(prior) if *prior.get()!=row.root=>
+                    return Err("E_EVIDENCE: distinct phase histories reuse an exact changing original frame pair".into()),
+                std::collections::btree_map::Entry::Vacant(new)=>{b.reserve(192)?;new.insert(row.root);},
+                _=>{},
+            }
+        }
         sizes[match row.partition{"fit"=>0,"calibrate"=>1,_=>2}]+=1;
     }
+    let examined=transition_owners.len();
+    drop(transition_owners);b.release(tariff(examined,192)?);
     let alpha_n=positive(&p["miscoverageNumerator"])?;let alpha_d=positive(&p["miscoverageDenominator"])?;
     if alpha_n>=alpha_d{return Err("E_RANGE: exact conformal miscoverage policy".into());}
     let k=count(sizes[1].checked_add(1).ok_or("E_LIMIT: actual independent calibration count")?,alpha_d-alpha_n)?.div_ceil(alpha_d);
@@ -300,7 +348,8 @@ fn fit_scoped(input:&Value,p:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         return Err("E_RANGE: actual enrolled phase fit and independent evidence policy".into());
     }
     let unresolved=|reason|json!({"state":reason,"bias":null,"coefficients":null,"minimumPivotRatio":null,
-        "calibratedRmse":null,"calibration":[],"checks":[],"partitionSizes":sizes,"checkedOperator":false});
+        "calibratedRmse":null,"calibration":[],"checks":[],"partitionSizes":sizes,
+        "distinctDecodedChangingFramePairs":examined,"checkedOperator":false});
     for (i,key) in ["minimumFitHistories","minimumCalibrationHistories","minimumCheckHistories"].iter().enumerate(){
         if sizes[i]<positive(&p[*key])?{return Ok(unresolved("insufficient-independent-captures"));}
     }
@@ -335,7 +384,8 @@ fn fit_scoped(input:&Value,p:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let coefficients=beta.chunks_exact(terms).map(|row|&row[1..]).collect::<Vec<_>>();
     Ok(json!({"state":if passed{"measured-candidate-with-disjoint-checks"}else{"heldout-phase-lift-not-supported"},
         "bias":bias,"coefficients":coefficients,"minimumPivotRatio":rank,"calibratedRmse":uncertainty,
-        "calibration":calibration,"checks":checks,"partitionSizes":sizes,"checkedOperator":passed,
+        "calibration":calibration,"checks":checks,"partitionSizes":sizes,
+        "distinctDecodedChangingFramePairs":examined,"checkedOperator":passed,
         "numericMethod":"unregularized-capture-fit-and-split-conformal-residual-rank",
         "miscoverage":{"numerator":alpha_n,"denominator":alpha_d},"finiteCalibrationRank":k,
         "comparison":"source-codec-latent-capture-rmse-vs-fixed-shuffled-phase",
@@ -375,12 +425,34 @@ mod tests{
             "phase":{"channelOrder":BASIS,"phase":{"shape":[1,2,4],"values":[1.,0.,-1.,0.,0.,1.,0.,-1.]}},
             "statistics":{"latentShape":[1,1,4,1,2],"cellsPerMoment":2,"spatialResidualRetained":true,
                 "moments":[[3.+offset,0.04],[2.+offset,0.04],[-1.+offset,0.04],[0.+offset,0.04]]},
-            "observation":{"actualPacketClock":true,"temporalPixelsVary":true}})
+            "observation":{"actualPacketClock":true,"temporalPixelsVary":true,"sourceWindowFrames":4,"exactChangingNonuniformFramePairs":[]}})
     }
-    fn policy()->Value{json!({"latentShape":[1,1,4,1,2],"harmonics":1,"maximumHistories":8,"miscoverageNumerator":1,
+    fn policy()->Value{json!({"latentShape":[1,1,4,1,2],"sourceWindowFrames":4,"harmonics":1,"maximumHistories":8,"miscoverageNumerator":1,
         "miscoverageDenominator":2,"minimumFitHistories":1,"minimumCalibrationHistories":2,"minimumCheckHistories":1,
         "minimumPivotRatio":0.1,"maximumCoefficientMagnitude":4.,"maximumSourceMagnitude":5.,
         "maximumHeldoutRmse":0.4,"minimumShuffleImprovement":0.01})}
+    #[test]
+    fn rewrapped_shifted_windows_with_the_same_real_changing_pair_cannot_cross_fit_and_check()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<27);
+        let p=json!({"width":2,"height":1,"windowFrames":4,"codecFactor":1,"channels":3});
+        let make=|pin:&str,begin:usize|{
+            let mut src=capture();src["native"]["width"]=json!(2);src["sourceSha256"]=json!(pin.repeat(64));
+            src["frames"]["shape"]=json!([1,4,8,1,2]);
+            let pixels=(0..4).flat_map(|ch|(0..8).flat_map(move |i|[i as f64/16.+ch as f64/32.,1.-i as f64/16.])).collect::<Vec<_>>();
+            src["frames"]["values"]=json!(pixels);
+            let mut alignment=alignment();alignment["startFrame"]=json!(begin);(src,alignment)
+        };
+        let (mut a,aa)=make("a",1);let (mut z,zz)=make("b",2);
+        let left=project_window(&mut a,&aa,&p,&mut b,&c)?;
+        let right=project_window(&mut z,&zz,&p,&mut b,&c)?;
+        assert_ne!(left["media"],right["media"]);
+        let mut first=row("distinct-fit-root","fit",0.);let mut second=row("distinct-check-root","check",0.);
+        first["observation"]=left["observation"].clone();second["observation"]=right["observation"].clone();
+        let input=json!([first,row("cal-a","calibrate",0.1),row("cal-b","calibrate",0.15),second]);
+        assert!(fit(&input,&policy(),&mut b,&c).unwrap_err().to_string().contains("reuse an exact changing original frame pair"));
+        Ok(())
+    }
+
     #[test]
     fn independent_capture_calibration_retains_spatial_loss_and_does_not_change_fit()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);

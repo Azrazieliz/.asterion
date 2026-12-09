@@ -469,7 +469,7 @@ class ExecutableNativeConstructor:
                                             ["bias","coefficients","minimumPivotRatio","calibratedRmse"])):
                                         codecs.append({"operation":operation_,"program":{**phase_policy,
                                             "schema":"asterion.planar-phase-acquisition-kernel/1","layout":layout,
-                                            "latentShape":profile["latent_shape"],"harmonics":phase_fit["harmonics"]},
+                                            "latentShape":profile["latent_shape"],"harmonics":phase_fit["harmonics"],"sourceWindowFrames":extent[0]},
                                             "kernel":"media.encode","max_input_bytes":maximum_input,
                                             "contract":contract(operation_,[port],outputs_,nullable=nullable_)})
                                     acquire="acquire/planar-phase-lift/"+label

@@ -16,7 +16,7 @@ from .production_native import native_invocation, resource_functions, scoped_req
 PHASE_FIT_OUTPUTS = ("schema", "state", "candidateLift", "measurements", "fit", "enrollment",
             "sourceAcquisitionAuthorized", "productionQualification", "productionRepeatAuthorized")
 FIT_OUTPUTS = ("state", "bias", "coefficients", "minimumPivotRatio", "calibratedRmse", "calibration", "checks",
-               "partitionSizes", "checkedOperator")
+               "partitionSizes", "distinctDecodedChangingFramePairs", "checkedOperator")
 ROOTS = {"fit":"fittingEvidence", "calibrate":"calibrationEvidence", "check":"checkingEvidence"}
 _COUNT_LIMITS = ("maximumHistories", "maximumCaptureLineage", "maximumSourceBytes",
                  "minimumFitHistories", "minimumCalibrationHistories", "minimumCheckHistories",

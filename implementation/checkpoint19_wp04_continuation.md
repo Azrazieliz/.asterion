@@ -4144,3 +4144,14 @@ The observer also optionally enforces a cumulative absolute momentum
 residual limit. Opposite signed errors cannot cancel across frames
 or reset when a native stage resumes; an authored fixture deliberately
 splits two opposite errors that individually fit the signed limits.
+
+### Prevent shifted original video reuse from biasing E04 learning evidence
+
+The actual decoded phase crop now fingerprints changing consecutive
+nonuniform frames in the same source pass. The native fit refuses
+separate capture histories that share such a pair, before estimating
+or calibrating the phase operator. This catches shifted windows and
+lossless rewrapping even when the whole media digest is different.
+Uniform screens do not claim shared visual lineage. Future source
+uses actual differing windows with common measured transitions.
+This is exact overlap evidence, not a general near-duplicate model.
