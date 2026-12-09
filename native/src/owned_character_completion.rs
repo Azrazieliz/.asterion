@@ -302,6 +302,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         !combined_rig&&!request["retainedBodyAttachment"]["rigPoseReadback"].is_null(){
         return Err("E_SCOPE: separately enrolled combined rig fit and heldout originals".into());
     }
+    let material=request["verifyAttachedBodyMaterial"]==true;
+    let material_records=&request["retainedBodyAttachment"]["materialReplay"];
+    if material&&(!combined_rig||attachment.is_none_or(|v|v["materialReplay"].is_null())||material_records.is_null())||
+        !material&&!material_records.is_null(){
+        return Err("E_SCOPE: composed rest material and actual separately observed pose require the enrolled native rig and source fields".into());
+    }
     let sweep=request["verifyAttachedBodyRigSweep"]==true;
     let sweep_record=&request["retainedBodyAttachment"]["rigPoseReadback"]["sweep"];
     if sweep&&(!combined_rig||attachment.is_none_or(|v|v["rigPoseReadback"]["sweep"].is_null())||sweep_record.is_null())||
