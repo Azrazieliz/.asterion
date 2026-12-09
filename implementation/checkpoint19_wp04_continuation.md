@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current mixed continuous-balance batch:
-`b8bb00d3ad444dfc93945a0329f3b9536fb938a4`.
+WP04 remains source-open. Latest verified remote checkpoint before the current retained-element cooperation batch:
+`69a05cc78713353beeb61d97c1d062e1adb5aa39`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5448,3 +5448,17 @@ the actual equality residual and force cap are separately checked.
 No solver multiplier or unproved load is substituted. This is a
 limited exact-authority reaction scope, not generalized unilateral
 mixed contact or arbitrary simultaneous load reconstruction.
+
+
+E04 now also accepts a visual-picker-ready
+`asterion.e04-k01-native-element-selection/1` through the same
+supplement slot. It pins the Character profile, the separately
+consumable element ID and exact element object, the receiver body
+digest and an instance ID. It invokes the original K01
+`character.element` operation determined from that immutable profile,
+rather than asking the owner to supply a mesh. Material and component
+catalogs remain independent. Existing isolated rig influences map by
+actual joint identity, parent, transform and inverse-bind equality,
+not name or index alone. Authored receiver fixture checks a nontrivial
+palette remap and rejects a substituted inverse bind. Unsupported
+frames and unavailable independent materials are not fabricated.

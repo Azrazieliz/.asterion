@@ -783,6 +783,26 @@ class PortableKnowledgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"unique-native-character-supplement"):
             self.invoke(program,{"body":body,"cloth":duplicate},["composed"])
 
+    def test_independent_element_bind_palette_remaps_by_measured_joint_and_preserves_weights(self):
+        from asterion.owned.motion_native import retained_character_element_functions
+
+        joints=[{"id":"torso","parent":None},{"id":"wrist","parent":0},{"id":"chest","parent":0}]
+        identity=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
+        body={"joints":joints,"inverse_bind_matrices":[identity]*3,"matrixConvention":"row-major"}
+        item={"joints":[joints[0],joints[2]],"inverse_bind_matrices":[identity]*2,"matrixConvention":"row-major",
+            "space":"rig-bind-world","vertices":[[0,0,0],[1,0,0],[0,1,0]],"joint_indices":[[0,1],[1],[1]],
+            "weights":[[0.2,0.8],[1.0],[1.0]]}
+        functions=retained_character_element_functions()
+        program=Program(R(skin=Call("motion.rebind-retained-element-skin",I("/body"),I("/element"))),
+            {"motion.rebind-retained-element-skin":functions["motion.rebind-retained-element-skin"]})
+        result=self.invoke(program,{"body":body,"element":item},["skin"])["skin"]
+        self.assertEqual(result["joint_indices"],[[0,2],[2],[2]])
+        self.assertEqual(result["weights"],item["weights"])
+        altered=deepcopy(item)
+        altered["inverse_bind_matrices"][1][0][3]=.1
+        with self.assertRaisesRegex(Exception,"exact-shared-original-joint"):
+            self.invoke(program,{"body":body,"element":altered},["skin"])
+
     def test_d05_reduced_motion_response_keeps_the_root_and_advances_the_relative_fabric_field(self):
         functions=motion_program_functions()
         period_functions(functions)

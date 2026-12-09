@@ -586,7 +586,10 @@ def character_scene_supplement_function(limits):
             branch(rig_fields,compare("eq",get(supplement,"/rigCatalogDigest",None),
                 get(character,"/nativeCharacterSource/rigCatalogDigest")),const(True)))),
         all_(local_materials,"material",and_(kind_is(get(material,"/id"),"string"),
-            compare("gt",length(get(material,"/id")),const(0)),compare("eq",get(material,"/gltf",None),const(None)))))
+            compare("gt",length(get(material,"/id")),const(0)),
+            *[compare("eq",get(material,path,None),const(None)) for path in (
+                "/gltf/normalTexture","/gltf/occlusionTexture","/gltf/emissiveTexture",
+                "/gltf/pbrMetallicRoughness/baseColorTexture","/gltf/pbrMetallicRoughness/metallicRoughnessTexture")])))
     composed=bind([
         ("localMaterials",get(supplement,"/materials")),
         ("checked",require(proof,const(True),"native-character-supplement-must-use-the-authorized-metric-body-and-rig")),
@@ -602,9 +605,111 @@ def character_scene_supplement_function(limits):
             nativeCharacterSupplement=record(sourceDigest={"op":"digest","domain":"owned-E04-character-authorized-supplement/v1","value":supplement},
                 nativeCharacterGeometryUnchanged=const(True),nativeCharacterRigUnchanged=const(True),
                 independentAdditionalComponentIds=column(var("appended"),"/id"),
+                independentCharacterElementSource=get(supplement,"/source",None),originalIsolation=get(supplement,"/sourceIsolation",None),
                 existingMaterialSlotsUnchanged=const(True),canonicalMutation=const(False)))),
         "unique-native-character-supplement-identities-and-combined-geometry-grants"))
     return function(["character","supplement"],branch(compare("eq",supplement,const(None)),character,composed))
+
+
+def retained_character_element_functions():
+    """Clip the existing Character-owned isolated-element operation directly."""
+    functions={}
+    character,native,selection=var("character"),var("element"),var("selection")
+    basis=get(character,"/nativeCharacterSource")
+    local=var("localJoints")
+    original=get(character,"/joints")
+    source_joint=var("joint")
+    joint_id=lambda joint:get(joint,"/id")
+    parent=lambda bank,index:bind([("parent",get(at(bank,index),"/parent",None))],
+        branch(compare("eq",var("parent"),const(None)),const(None),branch(kind_is(var("parent"),"integer"),
+            joint_id(at(bank,var("parent"))),var("parent"))))
+    match=filter_(range_(length(original)),"index",
+        compare("eq",joint_id(at(original,var("index"))),joint_id(source_joint)))
+    mapped=map_(range_(length(local)),"localIndex",bind([
+        ("joint",at(local,var("localIndex"))),("matches",match),
+        ("target",at(require(compare("eq",length(var("matches")),const(1)),var("matches"),
+            "exact-shared-joint-identity-for-isolated-element"),const(0))),
+    ],require(and_(
+        compare("eq",merge(source_joint,record(parent=const(None))),merge(at(original,var("target")),record(parent=const(None)))),
+        compare("eq",parent(local,var("localIndex")),parent(original,var("target"))),
+        compare("eq",at(get(native,"/inverse_bind_matrices"),var("localIndex")),
+            at(get(character,"/inverse_bind_matrices"),var("target")))),
+        var("target"),"exact-shared-original-joint-transform-parent-and-inverse-bind")))
+    slot=var("slot")
+    skin=bind([
+        ("legacy",get(native,"/skeleton",None)),
+        ("localJoints",branch(compare("eq",var("legacy"),const(None)),get(native,"/joints"),var("legacy"))),
+        ("indices",branch(compare("ne",get(native,"/joint_indices",None),const(None)),get(native,"/joint_indices"),get(native,"/joints"))),
+        ("bound",require(and_(compare("eq",get(native,"/space"),const("rig-bind-world")),
+            compare("eq",get(native,"/matrixConvention"),get(character,"/matrixConvention")),
+            compare("eq",length(get(native,"/inverse_bind_matrices")),length(local)),
+            compare("eq",length(var("indices")),length(get(native,"/vertices"))),
+            compare("eq",length(get(native,"/weights")),length(get(native,"/vertices")))),
+            const(True),"isolated-skin-requires-common-world-bind-and-complete-incidence")),
+        ("jointMap",mapped),
+    ],record(joint_indices=map_(var("indices"),"palette",map_(var("palette"),"slot",
+        at(var("jointMap"),slot))),weights=get(native,"/weights")))
+    functions["motion.rebind-retained-element-skin"]=function(["character","element"],
+        branch(compare("eq",length(get(native,"/weights",[])),const(0)),const({}),skin))
+    # Retain actual independent native attributes. The catalog and local
+    # skeleton are handled separately, never installed over the body.
+    carry=["vertices","normals","tangents","uv","uvSets","texcoords","colors","morphTargets","morph_targets",
+           "morphWeights","morph_weights","faceMaterials","faceLabels","faceOwnership","sourceFaces","topologyVertices",
+           "topologyFaces","uvVertices","uvMode","sourceVertexWeights","surfaceFeatureIndexSpace","isolation"]
+    inherited={"op":"object","entries":filter_({"op":"entries","value":native},"entry",
+        compare("in",at(var("entry"),const(0)),const(carry)))}
+    materials=get(native,"/materials",[])
+    own_material=get(native,"/material",None)
+    inline=kind_is(own_material,"object")
+    private_materials=branch(inline,concat(materials,array(own_material)),materials)
+    material_catalog=map_(range_(length(private_materials)),"materialIndex",bind([
+        ("retainedMaterial",at(private_materials,var("materialIndex")))],
+        merge(var("retainedMaterial"),record(id=concat(get(selection,"/componentId"),const(":isolated-native-material:"),
+            {"op":"digest","domain":"owned-E04-element-local-material-identity/v1","value":record(source=var("elementSource"),slot=var("materialIndex"))}),
+            originalCharacterMaterialId=get(var("retainedMaterial"),"/id",None)))))
+    component=merge(inherited,record(id=get(selection,"/componentId"),triangles=get(native,"/faces"),
+            material=branch(inline,length(materials),branch(kind_is(own_material,"integer"),own_material,
+                at(require(compare("gt",length(get(native,"/faceMaterials",[])),const(0)),get(native,"/faceMaterials"),
+                    "actual-independent-element-native-material-required"),const(0))))),
+        call("motion.rebind-retained-element-skin",character,native))
+    handle=var("elementHandle")
+    actual=var("consumed")
+    source=get(actual,"/source")
+    functions["motion.resolve-character-supplement"]=function(["character","selection"],branch(
+        compare("eq",get(selection,"/schema",None),const("asterion.e04-k01-native-element-selection/1")),
+        bind([
+            ("elementHandle",get(selection,"/handle")),
+            ("scope",require(and_(compare("eq",get(handle,"/namespace"),get(basis,"/namespace")),
+                compare("ne",get(handle,"/revision"),const("self")),
+                compare("eq",get(selection,"/bindingGeometryDigest"),get(basis,"/bindingGeometryDigest"))),
+                const(True),"exact-owner-K01-element-and-receiving-body-source")),
+            ("profile",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+                id=get(handle,"/object"),pointer=const("/payload/operations/character.element"))}),
+            ("binding",get(at(require(and_(get(var("profile"),"/complete"),compare("eq",length(get(var("profile"),"/records")),const(1))),
+                get(var("profile"),"/records"),"actual-pinned-K01-character-element-operation"),const(0)),"/value")),
+            ("consumed",get({"op":"native.invoke","request":scoped_request(handle,operation=var("binding"),
+                inputs=record(element=get(selection,"/element"),dimension=const("3d")))},"/result")),
+            ("element",get(actual,"/native")),("elementSource",source),
+            ("admitted",require(and_(compare("eq",get(source,"/namespace"),get(handle,"/namespace")),
+                compare("eq",get(source,"/revision"),get(handle,"/revision")),
+                compare("eq",get(source,"/object"),get(selection,"/elementObject")),
+                compare("eq",get(actual,"/bodyRequired"),const(False)),
+                compare("eq",get(actual,"/receiverTrainingRequired"),const(False)),
+                compare("eq",get(actual,"/canonicalMutation"),const(False)),
+                compare("eq",get(native,"/isolation/schema"),const("asterion.element-isolation/1")),
+                compare("eq",get(native,"/isolation/owner"),get(selection,"/element")),
+                compare("eq",get(native,"/frame"),get(character,"/frame")),compare("eq",get(native,"/units"),const("m")),
+                compare("in",get(native,"/space"),const(["rig-bind-world","world"])),
+                compare("in",get(native,"/transform",None),const([None,[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]]))),
+                const(True),"exact-independent-native-element-geometry-and-world-bind-frame")),
+            ("supplement",record(schema=const("asterion.e04-native-character-scene-supplement/1"),
+                bindingGeometryDigest=get(basis,"/bindingGeometryDigest"),rigCatalogDigest=get(basis,"/rigCatalogDigest"),
+                frame=get(native,"/frame"),units=const("m"),space=const("rig-bind-world"),
+                components=array(component),materials=material_catalog,
+                source=source,sourceIsolation=get(native,"/isolation"))),
+        ],call("motion.compose-character-supplement",character,var("supplement"))),
+        call("motion.compose-character-supplement",character,selection)))
+    return functions
 
 
 def spatial_motion_program(namespace,plan,operations):
@@ -641,6 +746,7 @@ def spatial_motion_program(namespace,plan,operations):
     functions.update(event_functions(namespace,entries["spatial_events"]))
     functions["motion.read-native-character-scene"]=character_scene_function()
     functions["motion.compose-character-supplement"]=character_scene_supplement_function(profile["surface_limits"])
+    functions.update(retained_character_element_functions())
     from .spatial_action_constraints_native import constraint_functions as action_constraint_functions
     functions.update(action_constraint_functions())
     authored_materials=branch(compare("eq",var("prior"),const(None)),get(var("scene"),"/timeline/materialChannels",None),
@@ -721,7 +827,7 @@ def spatial_motion_program(namespace,plan,operations):
                 get(var("prior_spatial"),"/spatialRevision/restScene"),"spatial-correction-consumes-its-actual-pinned-rest-scene"),
             branch(compare("ne",var("characterSceneSelection"),const(None)),
                 require(compare("eq",var("imported_geometry"),const(None)),
-                    call("motion.compose-character-supplement",
+                    call("motion.resolve-character-supplement",
                         call("motion.read-native-character-scene",var("characterSceneSelection")),get(inputs,"/nativeScene",None)),
                     "one-authoritative-native-Character-source-plus-explicit-native-environment"),
                 branch(compare("eq",var("imported_geometry"),const(None)),
