@@ -958,6 +958,25 @@ fn anchor_row(value:&Value)->Option<[f64;3]>{
     let values=value.as_array().filter(|v|v.len()==3)?;
     Some([values[0].as_f64()?,values[1].as_f64()?,values[2].as_f64()?])
 }
+fn exact_cell_anchor_coincidence(a:[Point;3],z:[Point;3],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    // Exact constant enclosures over the entire cell, not a sampled pose.
+    // These can coincide along the retained path whilst the authored
+    // coordinates remain independently movable in the virtual-work law.
+    for row in weights{
+        if row.iter().any(|w|!w.is_finite()||*w<0.)||
+            crate::native_geometry::exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]{return Ok(false);}
+    }
+    let [x,y]=weights;
+    let coefficients=[x[0],x[1],x[2],-y[0],-y[1],-y[2]];
+    for k in 0..3{
+        let points=[a[0][k],a[1][k],a[2][k],z[0][k],z[1][k],z[2][k]];
+        if points.iter().any(|p|!p.defined||p.low!=p.high)||
+           crate::native_geometry::exact_affine_enclosure(&coefficients,&points.map(|p|p.low),0.,b,c)?!=[0.,0.]{
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 fn exact_vertex_anchor(value:&Value)->Option<usize>{
     let row=value.as_array().filter(|v|v.len()==3)?;
     let index=row.iter().position(|v|v.as_f64()==Some(1.))?;
@@ -1207,8 +1226,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let mut exact_sliding_edge=None;
     let mut exact_collinear_anchor_coincidence=None;
     let mut affine_local_distance=None;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
+        let mut cell_coplanar_anchor=false;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1281,6 +1301,16 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                         let zn=cross(subtract(z[1],z[0]),subtract(z[2],z[0]));
                         let opposed=dot(an,zn);
                         admitted_patch=opposed.defined&&opposed.high<0.;
+                        if admitted_patch&&program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
+                            if let Some(weights)=law.and_then(|law|law.anchor_rows){
+                                let symbolic=if let Some(value)=symbolic_patch_anchor{value}else{
+                                    let value=anchored_edge_contact::coincident_weights(&triangles[first],&triangles[second],weights,sources,
+                                        size(&program["maximumExpressionDepth"])?,b,c)?;
+                                    symbolic_patch_anchor=Some(value);value
+                                };
+                                cell_coplanar_anchor=symbolic||exact_cell_anchor_coincidence(a,z,weights,b,c)?;
+                            }
+                        }
                     }
                     if planar_contact.is_none(){
                         if let Some(anchors)=edge_anchors{
@@ -1642,6 +1672,27 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let grazing=if let Some((proof,_,false))=normalized_envelope{
             if let Some((_,margin))=proof.margin{observed_grazing_margin(margin,path,time,segment,width,program,b,c)?}else{None}
         }else{None};
+        // A geometric permission alone is not a finite load seat. Retain
+        // only positive-duration exact focal contact backed by the actual
+        // admitted anchors, never merely a proximity or endpoint event.
+        let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
+            &&!separated&&!thick_overlap&&crossing.is_none(){
+            if let Some(law)=law{
+                let proof=if interior_contact.is_some(){"exact-vertex-on-open-face"}
+                    else if anchored_edge.is_some(){"exact-interior-edge-anchors"}
+                    else if admitted_edge&&moving_edge.is_some_and(|(_,_,_,_,anchor)|anchor.is_some()){
+                        "exact-closed-edge-anchors"
+                    }else if admitted_point{"exact-isolated-material-corner"}
+                    else if cell_coplanar_anchor{"exact-coincident-anchors-on-opposed-faces"}
+                    else if admitted_thick&&(exact_envelope.as_ref().is_some_and(|p|p.author_anchors_at_minimum)
+                         ||anchor_envelope.is_some()||harmonic_envelope.is_some()
+                         ||normalized_envelope.is_some_and(|(p,_,_)|p.margin.is_none())){
+                        "exact-finite-thickness-material-minimum"
+                    }else{""};
+                if proof.is_empty(){None}else{Some(json!({"constraint":law.id,"actualTriangles":[first,second],
+                    "parameter":[segment.low,segment.high],"kind":proof,"forceNotYetProved":true}))}
+            }else{None}
+        }else{None};
         let contact_patch=planar_contact.map(|(axis,kind,a,z)|json!({"planeAxis":axis,"predicate":kind,
             "localWitness":[a,z],"exactCommonAffinePlane":exact_affine_plane,
             "planeAxisFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
@@ -1674,6 +1725,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     if common_frame.is_some(){"proved-common-affine-boundary-contact"}
                     else if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
                 }else{"unresolved-overlap"},
+            "exactFiniteLoadSupport":loaded_support,
             "exactInitialContactThenSeparating":separating_impact_boundary.map(|(axis,sign,lower)|json!({
                 "worldAxis":axis,"positiveDirection":sign,"minimumSeparationRateMetresPerSecond":lower,
                 "admittedConstraint":admitted_constraint,"actualInitialMaterialAnchorsAtMinimum":true,

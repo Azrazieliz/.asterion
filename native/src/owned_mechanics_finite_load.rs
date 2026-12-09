@@ -1,0 +1,70 @@
+//! Admission and refinement of actual geometric support seats for the
+//! independent force observer. The caller passes only the certificate just
+//! produced by the native collision verifier on this same retained path.
+use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
+
+pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str}
+pub(super) struct Support<'a>{named:BTreeMap<&'a str,Vec<Seat<'a>>>,pub cuts:Vec<f64>}
+impl<'a> Support<'a>{
+    pub fn contains(&self,id:&str)->bool{self.named.contains_key(id)}
+    pub fn seat(&self,id:&str,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<&Seat<'a>>>{
+        let Some(seats)=self.named.get(id)else{return Ok(None);};
+        b.charge(u64::from(usize::BITS),c)?;
+        let at=seats.partition_point(|entry|entry.range[1]<=u.low);
+        Ok(seats.get(at).filter(|entry|entry.range[0]<=u.low&&entry.range[1]>=u.high))
+    }
+    pub fn names(&self)->impl Iterator<Item=&'a str>+'_ {self.named.keys().copied()}
+}
+
+pub(super) fn read<'a>(program:&'a Value,geometry:&'a Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Support<'a>>>{
+    if geometry["schema"]!="asterion.mechanical-collision-verification/1"||geometry["coverageComplete"]!=true||geometry["state"]!="proved"
+        ||program["collision"]["allowBoundSurfaceContact"]!=true{
+        return Ok(None);
+    }
+    let Some(rows)=program["collision"]["contactLawWindows"].as_array().filter(|v|!v.is_empty())else{return Ok(None);};
+    let mut support=Support{named:BTreeMap::new(),cuts:Vec::new()};
+    b.reserve(bytes(rows.len(),128)?.checked_add(128).ok_or("E_LIMIT: actual finite support roster")?)?;
+    support.cuts.extend([0.,1.]);
+    for row in rows{
+        b.charge(16,c)?;
+        let id=row["constraint"].as_str().ok_or("E_TYPE: actual finite support identity")?;
+        if support.named.insert(id,Vec::new()).is_some(){return Err("E_TYPE: distinct finite support identities".into());}
+    }
+    let Some(pairs)=geometry["pairs"].as_array()else{return Ok(None);};
+    for pair in pairs{
+        b.charge(16,c)?;
+        let indices=&pair["triangles"];
+        let pair_key=[size(&indices[0])?,size(&indices[1])?];
+        let cells=pair["intervals"].as_array().ok_or("E_INVARIANT: actual finite contact pair intervals")?;
+        for cell in cells{
+            b.charge(12,c)?;
+            let proof=&cell["exactFiniteLoadSupport"];
+            if proof.is_null(){continue;}
+            let id=proof["constraint"].as_str().ok_or("E_INVARIANT: actual finite support source identity")?;
+            let Some(seats)=support.named.get_mut(id)else{continue;};
+            let phase=&proof["parameter"];
+            let range=[real(&phase[0])?,real(&phase[1])?];
+            let kind=proof["kind"].as_str().ok_or("E_INVARIANT: actual finite contact support kind")?;
+            if !(0.<=range[0]&&range[0]<range[1]&&range[1]<=1.)||phase!=&cell["parameter"]
+                ||&proof["actualTriangles"]!=indices||proof["forceNotYetProved"]!=true{
+                return Err("E_INVARIANT: genuine finite support receipt matches the borrowed collision cell".into());
+            }
+            b.reserve(128)?;
+            seats.try_reserve(1)?;support.cuts.try_reserve(2)?;
+            seats.push(Seat{range,pair:pair_key,kind});
+            support.cuts.extend(range);
+        }
+    }
+    let charged=|n:usize|->Result<u64>{Ok(u64::try_from(n)?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: actual finite support ordering")?)};
+    b.charge(charged(support.cuts.len())?,c)?;
+    support.cuts.sort_unstable_by(f64::total_cmp);support.cuts.dedup();
+    if support.cuts.len().saturating_sub(1)>maximum{return Ok(None);}
+    for seats in support.named.values_mut(){
+        b.charge(charged(seats.len())?,c)?;
+        seats.sort_unstable_by(|a,z|a.range[0].total_cmp(&z.range[0]));
+        if seats.windows(2).any(|p|p[0].range[1]>p[1].range[0]){
+            return Err("E_INVARIANT: one actual finite support identity cannot occupy overlapping collision cells".into());
+        }
+    }
+    Ok(Some(support))
+}

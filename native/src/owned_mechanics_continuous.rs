@@ -165,15 +165,15 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let joints=super::joints::verify(program,inputs,&path,start,b,c)?;
     all_proved&=joints.as_ref().is_none_or(|value|value["state"]=="proved");
     any_violating|=joints.as_ref().is_some_and(|value|value["state"]=="violating");
-    let reactions=if include_frames{super::reactions::observe(program,inputs,&path,start,b,c)?}else{None};
-    all_proved&=reactions.as_ref().is_none_or(|value|value["state"]=="proved");
-    any_violating|=reactions.as_ref().is_some_and(|value|value["state"]=="violating");
     let geometry=match footprints{
         Some(record)=>super::collision::verify_fluid(program,inputs,&path,start,record,b,c)?,
         None=>super::collision::verify(program,inputs,&path,start,b,c)?,
     };
     let geometry_proved=geometry.as_ref().is_none_or(|value|value["state"]=="proved");all_proved&=geometry_proved;
     any_violating|=geometry.as_ref().is_some_and(|value|value["state"]=="violating");
+    let reactions=if include_frames{super::reactions::observe(program,inputs,&path,start,geometry.as_ref(),b,c)?}else{None};
+    all_proved&=reactions.as_ref().is_none_or(|value|value["state"]=="proved");
+    any_violating|=reactions.as_ref().is_some_and(|value|value["state"]=="violating");
     let friction=if include_frames{super::friction::verify_frame_path(program,inputs,previous,previous_velocity,current,current_velocity,b,c)?}else{None};
     all_proved&=friction.as_ref().is_none_or(|value|value["state"]=="proved");any_violating|=friction.as_ref().is_some_and(|value|value["state"]=="violating");
     let units=copy(&inputs["coordinateUnits"],b,c)?;let source_clock=inputs.get("clock").map(|value|copy(value,b,c)).transpose()?;

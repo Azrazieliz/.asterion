@@ -54,10 +54,10 @@ fn unknown(reason:&str,b:&mut Budget)->Result<Option<Value>>{
     b.reserve(1024)?;
     Ok(Some(json!({"state":"unresolved","reason":reason,"scope":"explicit Cartesian diagonal axis-unilateral native dynamics"})))
 }
-pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,geometry:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(policy)=super::optional(&program["continuous"],"forceBalance")else{return Ok(None);};
     if policy["schema"]=="asterion.native-affine-manifold-force-balance-policy/1"{
-        return manifold::observe(program,inputs,path,time,policy,b,c);
+        return manifold::observe_on_geometry(program,inputs,path,time,policy,geometry,b,c);
     }
     if policy["schema"]=="asterion.native-axis-friction-balance-policy/1"{
         return axis_friction::observe(program,inputs,path,time,policy,b,c);

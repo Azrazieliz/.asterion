@@ -8,6 +8,8 @@ use crate::native_geometry::exact_affine_enclosure;
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
+#[path="owned_mechanics_finite_load.rs"]mod finite_load;
+
 fn exact(v:f64)->Range{Range::exact(v)}
 fn zero(x:Range)->bool{x.defined&&x.low==0.&&x.high==0.}
 fn unresolved(reason:&str,b:&mut Budget)->Result<Option<Value>>{
@@ -364,7 +366,7 @@ impl Local{
 struct Problem<'a,'p>{
     path:&'a Path<'p>,time:f64,metric:Kinetic<'a>,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
     damping:f64,external:Option<&'a[Value]>,laws_external:Option<&'a[Value]>,potential:Option<PositionLaw<'a>>,tolerance:f64,
-    original_clock:Option<[Range;2]>,
+    original_clock:Option<[Range;2]>,finite:Option<finite_load::Support<'a>>,
 }
 /// On a signed one-dimensional slip direction, a zero endpoint need
 /// not force division by speed. A kinetic cone-boundary reaction is also
@@ -582,7 +584,11 @@ impl Problem<'_,'_>{
         let mut moving_rigid_slip=BTreeMap::new();
         let mut nonlinear_rigid=BTreeMap::new();
         for (i,law) in self.laws.iter().enumerate(){
-            if law.compliance==0.&&matches!(&law.normal,Normal::Nonlinear{..})&&zero(gaps[i]){
+            let finite=if let Some(support)=self.finite.as_ref().filter(|v|v.contains(law.id)){
+                Some(support.seat(law.id,u,b,c)?.is_some())
+            }else{None};
+            if law.compliance==0.&&zero(gaps[i])
+                &&finite.unwrap_or_else(||matches!(&law.normal,Normal::Nonlinear{..})){
                 b.reserve(bytes(n,2*std::mem::size_of::<Range>())?.checked_add(192).ok_or("E_LIMIT: nonlinear rigid directional proof")?)?;
                 let mut gradient=Vec::new();gradient.try_reserve_exact(n)?;
                 for j in 0..n{
@@ -745,7 +751,12 @@ impl Problem<'_,'_>{
         Ok(Local{state:balance.merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power,actuator_power})
     }
 }
-pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+#[cfg(test)]
+fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    observe_on_geometry(program,inputs,path,time,policy,None,b,c)
+}
+pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,policy:&Value,
+    geometry:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let tolerance=real(&policy["absoluteToleranceNewtons"])?;
     if tolerance<0.{return Err("E_TYPE: nonnegative manifold force balance tolerance".into());}
     let partition=&program["continuous"];
@@ -775,6 +786,13 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
     if external.is_none()&&laws_external.is_none()&&declared_potential.is_none(){return unresolved("missing-actual-force-authority",b);}
     let baseline=b.live_bytes;
     let result=(||->Result<Option<Value>>{
+        let finite=if policy["requireFiniteLoadSupportWindows"]==true{
+            let Some(geometry)=geometry else{return unresolved("missing-actual-finite-support-collision-proof",b);};
+            let Some(support)=finite_load::read(program,geometry,maximum,b,c)?else{
+                return unresolved("finite-support-needs-proved-geometry-and-bounded-signed-windows",b);
+            };
+            Some(support)
+        }else{None};
         let Some(metric)=Kinetic::read(inputs,n,program,b,c)?else{return unresolved("actual-kinetic-metric-needs-a-verified-symmetric-position-time-authority",b);};
         let potential=if let Some(expression)=declared_potential{
             let Some(coordinates)=position_support(expression,n,program,b,c)?else{
@@ -806,7 +824,14 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                 Normal::Nonlinear{expression:&source["expression"],coordinates}
             };
             let (mut tangent,mut moving_tangent)=(None,None);
-            if optional(source,"friction").is_some(){
+            let finite_row=finite.as_ref().is_some_and(|v|v.contains(id));
+            if finite.is_some()&&!finite_row&&optional(&source["friction"],"geometryBinding").is_some(){
+                return unresolved("geometry-bound-normal-row-missing-from-finite-support-roster",b);
+            }
+            if finite_row&&(!unilateral||compliance!=0.||source["friction"]["coefficient"].as_f64()!=Some(0.)){
+                return unresolved("finite-window-support-needs-an-actual-rigid-normal-only-law",b);
+            }
+            if !finite_row&&optional(source,"friction").is_some(){
                 if let Some(([first,second],coefficient,basis_error))=super::super::friction::fixed_affine_friction_frame(source,program,b,c)?{
                     let (Some(a),Some(z))=(Affine::read(first,n,program,b,c)?,Affine::read(second,n,program,b,c)?)else{
                         return unresolved("actual-friction-displacement-is-not-provably-affine",b);
@@ -822,12 +847,15 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                 }else{return unresolved("actual-friction-frame-not-independently-fixed-time-prescribed-or-signed-holonomic",b);}
             }
             let law=laws.len();
-            let rigid_active=compliance==0.&&matches!(&normal,Normal::Affine(_,gap) if gap.always_zero());
+            let rigid_active=!finite_row&&compliance==0.&&matches!(&normal,Normal::Affine(_,gap) if gap.always_zero());
             if rigid_active{active.push(law);directions.push(Axis{law,tangent:None});}
             if tangent.is_some()&&(rigid_active||compliance>0.){
                 directions.extend([Axis{law,tangent:Some(0)},Axis{law,tangent:Some(1)}]);
             }
             laws.push(ForceLaw{id,normal,compliance,normal_damping,prescribed_compliance,unilateral,tangent,moving_tangent});
+        }
+        if finite.as_ref().is_some_and(|support|support.names().any(|id|!ids.contains(id))){
+            return unresolved("finite-support-policy-names-no-actual-normal-row",b);
         }
         let dual=if directions.is_empty(){None}else{gram(&laws,&directions,b,c)?};
         let original_clock=if inputs["clock"].is_null(){None}else{
@@ -835,8 +863,13 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                 .map(super::super::interval::rational_clock_key));
             let [start,end]=values;Some([start?,end?])
         };
-        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance,original_clock};
-        let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push((0.,1.,0usize));
+        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance,original_clock,finite};
+        let mut queue=Vec::new();
+        if let Some(support)=&problem.finite{
+            let extent=support.cuts.len().checked_add(depth+2).ok_or("E_LIMIT: exact finite-load clock partition")?;
+            b.reserve(bytes(extent,64)?)?;queue.try_reserve_exact(extent)?;
+            for w in support.cuts.windows(2).rev(){b.charge(6,c)?;queue.push((w[0],w[1],0usize));}
+        }else{queue.try_reserve_exact(depth+2)?;queue.push((0.,1.,0usize));}
         let mut rows=Vec::new();let mut visited=0usize;let mut edge=0.;
         let mut overall=Status::Bound;
         let identifiers=problem.laws.iter().map(|r|r.id).collect::<Vec<_>>();
@@ -904,10 +937,23 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             }
             b.reserve(bytes(n.checked_add(problem.laws.len()).ok_or("E_LIMIT: actual dual observation extent")?,512)?
                 .checked_add(4096).ok_or("E_LIMIT: actual manifold interval observation")?)?;
+            let mut finite_cells=Vec::new();
+            if let Some(support)=&problem.finite{
+                finite_cells.try_reserve_exact(problem.laws.len())?;
+                for (i,law) in problem.laws.iter().enumerate(){
+                    if let Some(seat)=support.seat(law.id,Range::interval(left,right),b,c)?{
+                        let load=evidence.loads.as_ref().and_then(|v|v.get(i)).copied().and_then(bounds);
+                        b.reserve(512)?;
+                        finite_cells.push(json!({"constraint":law.id,"actualTriangles":seat.pair,
+                            "sourceParameter":seat.range,"kind":seat.kind,
+                            "normalLoadNewtons":if evidence.state==Status::Bound{load}else{None}}));
+                    }
+                }
+            }
             let row=json!({"parameter":[left,right],"state":evidence.state.text(),"gapMetres":evidence.gaps.iter().copied().map(bounds).collect::<Vec<_>>(),
                 "dualCoefficientsNewtons":if evidence.state==Status::Bound{evidence.loads.as_ref().map(|r|r.iter().copied().map(bounds).collect::<Vec<_>>())}else{None},
                 "tangentCoefficientsNewtons":if evidence.state==Status::Bound{evidence.tangent.as_ref().map(|r|r.iter().map(|v|v.map(|p|p.map(bounds))).collect::<Vec<_>>())}else{None},
-                "frictionState":evidence.friction_state,
+                "frictionState":evidence.friction_state,"actualFiniteLoadSupport":finite_cells,
                 "stiffnessActuatorPowerWatts":if evidence.state==Status::Bound{evidence.actuator_power.as_ref()
                     .map(|rows|rows.iter().map(|v|(*v).and_then(bounds)).collect::<Vec<_>>())}else{None},
                 "relativeDashpotPowerWatts":if evidence.state==Status::Bound{evidence.dashpot_power.as_ref()
@@ -924,6 +970,9 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             "coordinateTimeKineticMetricIndependentlyBound":overall==Status::Bound&&matches!(&problem.metric,Kinetic::Configuration(_)),
             "independentPotentialGradientBound":overall==Status::Bound&&problem.potential.is_some(),
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,
+            "finiteSupportClockConstrained":problem.finite.is_some(),
+            "scheduledFiniteSupportRows":problem.finite.as_ref().map(|v|v.names().collect::<Vec<_>>()),
+            "finiteSupportScope":"normal duals only on independently observed exact finite seats; no force at unloaded or uncovered cells",
             "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),
             "timePrescribedFrictionFrames":prescribed_frames,
             "timePrescribedCoulombProved":overall==Status::Bound&&!prescribed_frames.is_empty(),
@@ -957,6 +1006,94 @@ mod tests{
                 {"id":"oblique-b","kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,"expression":gap(1,2)}],
             "forces":[-2.,-5.,-3.]}))
     }
+    fn finite_support_fixture()->(Value,Value){
+        let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let constant=|v:f64|json!({"op":"constant","value":v});
+        let q=json!({"op":"coordinate","index":0});
+        let mut a=[[0.,0.,0.],[0.,2.,0.],[2.,0.,0.]].map(|p|p.map(constant));
+        for v in &mut a{v[2]=q.clone();}
+        let z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
+        let first=json!({"component":"loaded","triangle":0});let second=json!({"component":"support","triangle":0});
+        let edge=|i:usize,k:usize|expr("sub",vec![z[i][k].clone(),z[0][k].clone()]);
+        let cross=(0..3).map(|k|{
+            let (i,j)=((k+1)%3,(k+2)%3);
+            expr("sub",vec![expr("mul",vec![edge(1,i),edge(2,j)]),expr("mul",vec![edge(1,j),edge(2,i)])])
+        }).collect::<Vec<_>>();
+        let norm=expr("sqrt",vec![expr("add",cross.iter().map(|n|expr("mul",vec![n.clone(),n.clone()])).collect())]);
+        let normals=cross.iter().map(|n|expr("div",vec![n.clone(),norm.clone()])).collect::<Vec<_>>();
+        let anchor=|face:&[[Value;3];3],w:[f64;3],k:usize|expr("add",(0..3).map(|i|
+            expr("mul",vec![constant(w[i]),face[i][k].clone()])).collect());
+        let dot=|x:&[Value],y:&[Value]|expr("add",(0..3).map(|k|
+            expr("mul",vec![x[k].clone(),y[k].clone()])).collect());
+        let scoped=|id:&str,wa:[f64;3],wz:[f64;3]|{
+            let displacement=(0..3).map(|k|expr("sub",vec![anchor(&a,wa,k),anchor(&z,wz,k)])).collect::<Vec<_>>();
+            let tangents=[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant));
+            let friction=json!({"coefficient":0.,"normalOffset":constant(0.),"normalVector":normals,
+                "relativeDisplacement":displacement,"basisVectors":tangents,
+                "expressions":tangents.iter().map(|t|dot(t,&displacement)).collect::<Vec<_>>(),
+                "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":first,"second":second,
+                    "anchors":{"first":{"component":"loaded","triangle":0,"barycentric":wa},
+                        "second":{"component":"support","triangle":0,"barycentric":wz}}}});
+            json!({"id":id,"kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+                "expression":expr("add",vec![dot(&normals,&displacement),constant(0.)]),"friction":friction})
+        };
+        let vertices=a.iter().chain(&z).enumerate().map(|(i,p)|json!({
+            "id":i,"position":p,"source":{"component":if i<3{"loaded"}else{"support"}}})).collect::<Vec<_>>();
+        let (mut program,mut inputs)=data();
+        program["maximumExpressionNodes"]=json!(4096);
+        program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]=json!(true);
+        program["frictionSolve"]=json!({"basisTolerance":1e-8});
+        program["collision"]=json!({"maximumVertices":6,"maximumTriangles":2,"maximumPairs":1,
+            "maximumCoverageCells":4,"leafTriangles":2,"maximumIntervals":8,"maximumDepth":4,
+            "minimumParameterWidth":0.01,"allowBoundSurfaceContact":true,
+            "contactLawWindows":[{"constraint":"early-contact","startParameter":0.,"endParameter":0.5},
+                {"constraint":"late-contact","startParameter":0.5,"endParameter":1.}]});
+        inputs["inverseMass"]=json!({"diagonal":[1.]});inputs["coordinateUnits"]=json!(["m"]);inputs["forceUnits"]=json!(["N"]);
+        inputs["forces"]=json!([-2.]);
+        inputs["constraints"]=json!([scoped("early-contact",[1.,0.,0.],[1.,0.,0.]),
+            scoped("late-contact",[0.,1.,0.],[0.,0.,1.])]);
+        inputs["collisionGeometry"]=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+            "vertices":vertices,"surfacePhysics":{"loaded":{"domain":"surface"},"support":{"domain":"surface"}},
+            "triangles":[{"id":"a","source":first,"vertices":[0,1,2],"thickness":0.},
+                         {"id":"z","source":second,"vertices":[3,4,5],"thickness":0.}]});
+        (program,inputs)
+    }
+
+    #[test]
+    fn actual_finite_anchor_handoff_solves_independent_normal_load_in_each_clock_cell(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,inputs)=finite_support_fixture();
+        let zero=[0.];
+        let certificate=super::super::super::continuous::verify(&program,&inputs,&zero,&zero,&zero,&zero,&mut b,&c).unwrap();
+        assert_eq!(certificate["state"],"proved");
+        let witnessed=&certificate["continuousManifoldForceBalance"];
+        assert_eq!(witnessed["finiteSupportClockConstrained"],true);
+        assert_eq!(witnessed["certifiedExactActiveRows"],json!([]));
+        assert_eq!(witnessed["intervals"][0]["parameter"],json!([0.,0.5]));
+        assert_eq!(witnessed["intervals"][1]["parameter"],json!([0.5,1.]));
+        for (i,id) in ["early-contact","late-contact"].into_iter().enumerate(){
+            let row=&witnessed["intervals"][i];
+            assert_eq!(row["actualFiniteLoadSupport"][0]["constraint"],id);
+            assert_eq!(row["actualFiniteLoadSupport"][0]["actualTriangles"],json!([0,1]));
+            assert_eq!(row["dualCoefficientsNewtons"][1-i],json!([0.,0.]));
+            let load=&row["dualCoefficientsNewtons"][i];
+            assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+        }
+    }
+
+    #[test]
+    fn finite_windows_cannot_supply_force_under_separation_or_an_unsigned_clock_gap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (mut program,inputs)=finite_support_fixture();
+        let run=|p:&Value,q:&[f64;1],b:&mut Budget|super::super::super::continuous::verify(
+            p,&inputs,q,&[0.],q,&[0.],b,&c).unwrap();
+        let separated=run(&program,&[1.],&mut b);
+        assert_eq!(separated["geometry"]["state"],"proved");
+        assert_ne!(separated["continuousManifoldForceBalance"]["state"],"proved");
+        program["collision"]["contactLawWindows"][0]["endParameter"]=json!(0.25);
+        assert_ne!(run(&program,&[0.],&mut b)["state"],"proved");
+    }
+
     #[test]
     fn exact_moving_oblique_manifold_solves_coupled_native_reactions_without_multipliers(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);let (program,inputs)=data();
