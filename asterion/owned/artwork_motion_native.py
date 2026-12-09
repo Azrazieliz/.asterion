@@ -820,8 +820,12 @@ def _raster_functions(functions, define, call, plan, policy):
                 _all(V("taps"),call("tap-observed",V("item"),V("originalCells"),V("region")))))),
         ("unchanged", Both(V("stationary"), Q("eq", G(V("hit"), "/cell/opacity"), C(1.0)),
             Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)))),
-        ("inferredReason", T(V("known"), C(None),
-            T(V("visibleCentre"),C("occlusion-crosses-source-filter-footprint"),C("no-observed-source-at-inverse-coordinate")))),
+        ("revealedMaterial",Both(Q("eq",V("known"),C(False)),Q("ne",V("visible"),C(None)),
+            Q("ne",G(V("visible"),"/cell/region",C(None)),V("region")),
+            Q("eq",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),
+            Q("gt",G(V("visible"),"/cell/layer",C(-1)),G(V("hit"),"/cell/layer")))),
+        ("inferredReason", T(V("known"), C(None),T(V("revealedMaterial"),C("newly-revealed-originally-occluded-material"),
+            T(V("visibleCentre"),C("occlusion-crosses-source-filter-footprint"),C("no-observed-source-at-inverse-coordinate"))))),
         ("sample", T(V("stationary"),V("original"),T(V("known"),call("bilinear-visible",V("source"),V("taps")), V("generated")))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
         ("background", T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated"))),
@@ -835,6 +839,9 @@ def _raster_functions(functions, define, call, plan, policy):
                 Both(Q("lt", V("alpha"), C(1.0)), Q("ne", V("originalHit"), C(None))))),
             inferredReason=T(V("unchanged"),C(None),T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
                 T(Both(Q("lt",V("alpha"),C(1.)),Q("ne",V("originalHit"),C(None))),C("underlying-layer-not-observed"),C(None)))),
+            revealedMaterial=T(V("revealedMaterial"),R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
+                sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
+                completionWasGenerated=C(True)),C(None)),
             sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
         ("point", xy), ("hit", call("hit", V("cells"), V("point"))), ("originalHit", call("hit", V("originalCells"), V("point"))),
@@ -848,6 +855,7 @@ def _raster_functions(functions, define, call, plan, policy):
         Merge(V("sample"), R(values=T(V("editable"), G(V("sample"), "/values"), V("original")),
             inferred=Both(V("editable"),G(V("sample"),"/inferred")),
             inferredReason=T(V("editable"),G(V("sample"),"/inferredReason"),C(None)),
+            revealedMaterial=T(V("editable"),G(V("sample"),"/revealedMaterial",C(None)),C(None)),
             protectedConflict=V("conflict"), originalPixelRetained={"op": "not", "value": V("editable")}))))
     frame = L([("positions", G(At(G(V("solved"), "/frames"), V("sampleIndex")), "/points")),
         ("cells", call("cells", V("artwork"), V("positions"), G(V("sampled"), "/fields"), V("sampleIndex"))),
@@ -861,18 +869,32 @@ def _raster_functions(functions, define, call, plan, policy):
     any_tag=G(V("item"),"/inferred")
     new_tag=Q("eq",G(V("item"),"/inferredReason",C(None)),C("newly-uncovered-original-foreground"))
     seen=V("acc")
-    witnesses=Fold(G(V("frame"),"/pixels"),R(index=C(0),first=C(None),newlyUncovered=C(None),newlyUncoveredCount=C(0)),R(
+    material_tag=Q("ne",G(V("item"),"/revealedMaterial",C(None)),C(None))
+    distinct_exposure=Q("eq",Len(Filter(G(seen,"/revealedPairs"),Both(
+        Q("eq",G(V("witness"),"/region"),G(V("item"),"/revealedMaterial/region")),
+        Q("eq",G(V("witness"),"/originalOccluder"),G(V("item"),"/revealedMaterial/originalOccluder"))),"witness")),C(0))
+    witnesses=Fold(G(V("frame"),"/pixels"),R(index=C(0),first=C(None),newlyUncovered=C(None),newlyUncoveredCount=C(0),
+        firstRevealedMaterial=C(None),revealedMaterialCount=C(0),revealedPairs=C([])),R(
         index=Z("add",G(seen,"/index"),C(1)),
         first=T(Both(any_tag,Q("eq",G(seen,"/first"),C(None))),
             R(pixelIndex=G(seen,"/index"),reason=G(V("item"),"/inferredReason")),G(seen,"/first")),
         newlyUncovered=T(Both(any_tag,new_tag,Q("eq",G(seen,"/newlyUncovered"),C(None))),G(seen,"/index"),G(seen,"/newlyUncovered")),
-        newlyUncoveredCount=Z("add",G(seen,"/newlyUncoveredCount"),T(Both(any_tag,new_tag),C(1),C(0)))))
+        newlyUncoveredCount=Z("add",G(seen,"/newlyUncoveredCount"),T(Both(any_tag,new_tag),C(1),C(0))),
+        firstRevealedMaterial=T(Both(any_tag,material_tag,Q("eq",G(seen,"/firstRevealedMaterial"),C(None))),
+            Merge(G(V("item"),"/revealedMaterial"),R(pixelIndex=G(seen,"/index"))),G(seen,"/firstRevealedMaterial")),
+        revealedMaterialCount=Z("add",G(seen,"/revealedMaterialCount"),T(Both(any_tag,material_tag),C(1),C(0))),
+        revealedPairs=T(Both(any_tag,material_tag,distinct_exposure),
+            Concat(G(seen,"/revealedPairs"),List(Merge(G(V("item"),"/revealedMaterial"),R(pixelIndex=G(seen,"/index"))))),
+            G(seen,"/revealedPairs"))))
     define("frame-provenance",["frame","index"],L([
         ("witnesses",witnesses),
     ],R(schema=C("asterion.native-artwork-frame-provenance/1"),frame=V("index"),
         inferredPixels=G(V("frame"),"/inferredPixels"),protectedConflicts=G(V("frame"),"/protectedConflicts"),
         firstInferred=G(V("witnesses"),"/first"),firstNewlyUncovered=G(V("witnesses"),"/newlyUncovered"),
-        newlyUncoveredPixels=G(V("witnesses"),"/newlyUncoveredCount"),completionIsCanonicalObservation=C(False))))
+        newlyUncoveredPixels=G(V("witnesses"),"/newlyUncoveredCount"),
+        firstRevealedMaterial=G(V("witnesses"),"/firstRevealedMaterial"),
+        revealedMaterialWitnesses=G(V("witnesses"),"/revealedPairs"),
+        newlyRevealedMaterialPixels=G(V("witnesses"),"/revealedMaterialCount"),completionIsCanonicalObservation=C(False))))
     frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
         V("source"), V("completion"), V("originalCells"), index, local)
     protected = lambda rendered: Require(Q("eq", _sum(Map(rendered, G(V("item"), "/protectedConflicts"))), C(0)), C(True),

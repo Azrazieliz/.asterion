@@ -4247,3 +4247,14 @@ its full mesh, or the complete exact pinned native rig catalogue.
 The owner need not hand-author a joint list for each vertex. Native
 pose fitting still chooses and verifies each vertex's support
 independently, with the same full search and held-out gates.
+
+### D24 distinguishes revealed ribbon material from empty turned-away pixels
+
+Native artwork rendering now records when the inverse sample of a
+newly visible lower layer was actually hidden by an opaque higher
+original layer. The exact inferred paint stays generated and is not
+promoted to original observation. The deferred D24 harness independently
+recomputes active face order and inverse triangle coordinates from
+native geometry and the exact original, then requires changed decoded
+ribbon pixels under the pinned edit mask in both playback exports.
+This is a separate witness from background newly uncovered by a warp.

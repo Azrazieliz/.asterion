@@ -191,6 +191,62 @@ def test_future_d24_independent_geometry_observer_rejects_only_interior_fold():
     assert not _positive_exact_polynomial((Fraction(1),Fraction(-8),Fraction(8)))
 
 
+def _point_face_weights(point, triple):
+    a, b, c = triple
+    ab, ac, ap = _difference(b, a), _difference(c, a), _difference(point, a)
+    cross = lambda left, right: left[0]*right[1]-left[1]*right[0]
+    determinant = cross(ab, ac)
+    assert determinant != 0
+    v, w = cross(ap, ac)/determinant, cross(ab, ap)/determinant
+    return (1-v-w, v, w)
+
+
+def independent_revealed_material(motion, frame, receipt, case):
+    regions=motion["artwork"]["regions"]
+    original_points=[tuple(map(Fraction,row["position"])) for region in regions for row in region["points"]]
+    current_points=[tuple(map(Fraction,row)) for row in motion["solved"]["frames"][frame]["points"]]
+
+    def foremost(points, sample):
+        found=[]
+        for region in regions:
+            base=region["pointOffset"]
+            for face in region["faces"]:
+                indices=tuple(base+i for i in face)
+                weights=_point_face_weights(sample,tuple(points[i] for i in indices))
+                if min(weights)>=0:
+                    found.append((region["layer"],region,indices,weights))
+        if not found:
+            return None
+        layer=max(x[0] for x in found)
+        visible=[row for row in found if row[0]==layer]
+        assert len({row[1]["id"] for row in visible})==1
+        return visible[0]
+
+    offset=receipt["pixelIndex"]
+    x,y=offset%SIZE[0],offset//SIZE[0]
+    assert 0<=y<SIZE[1]
+    result=foremost(current_points,(Fraction(x),Fraction(y)))
+    assert result is not None
+    layer,region,face,weights=result
+    assert region["id"]==receipt["region"] and layer==receipt["currentLayer"]
+    coordinates=tuple(sum(original_points[i][k]*w for i,w in zip(face,weights,strict=True)) for k in (0,1))
+    # Include any typed native flow on this region on the exact sampled
+    # source frame. No generator pixel or inferred provenance is used.
+    for field in motion["sampled"]["fields"]:
+        if field["effect"]=="flow" and field["mapping"]["region"]==region["id"]:
+            vector=field["samples"][frame]["value"]
+            assert field["units"]=="px"
+            coordinates=tuple(q+Fraction(d) for q,d in zip(coordinates,vector,strict=True))
+    compare_vec(coordinates,receipt["sourceCoordinate"],case["anchorTolerancePixels"])
+    prior=foremost(original_points,coordinates)
+    assert prior is not None
+    observed_layer,occluder,_,_=prior
+    assert observed_layer>layer and observed_layer==receipt["sourceCoverLayer"]
+    assert occluder["opacity"]==1 and occluder["id"]==receipt["originalOccluder"]
+    assert receipt["completionWasGenerated"] is True
+    return (x,y),region["id"],occluder["id"]
+
+
 def observe_motion(motion, observer, case, original_sha):
     assert observer["complete"] and observer["coherent"]
     before=motion["sampled"];actual=motion["solved"]
@@ -259,7 +315,18 @@ def qualified_source(library, constructed, target, maximum, input_sha, case):
         assert [item["frame"] for item in provenance]==list(range(PLAYBACK_COUNT))
         assert all(row["schema"]=="asterion.native-artwork-frame-provenance/1" and not row["completionIsCanonicalObservation"]
                    and row["protectedConflicts"]==0 for row in provenance)
-        return provenance
+        independently_revealed={}
+        for row in provenance:
+            if row["newlyRevealedMaterialPixels"]>0:
+                witnesses=row["revealedMaterialWitnesses"]
+                assert witnesses and row["firstRevealedMaterial"]==witnesses[0]
+                verified=[independent_revealed_material(motion,row["frame"],receipt,case) for receipt in witnesses]
+                assert len({(region,occluder) for _,region,occluder in verified})==len(witnesses)
+                assert len(witnesses)<=row["newlyRevealedMaterialPixels"]
+                independently_revealed[row["frame"]]=verified
+            else:
+                assert row["firstRevealedMaterial"] is None and row["revealedMaterialWitnesses"]==[]
+        return provenance,independently_revealed
 
 
 def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira():
@@ -276,8 +343,8 @@ def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira
         for path,resource in ((plate,case["original"]), (mask_file,case["editableMask"])):
             with library.open(resource["package"],**resource["openOptions"]) as session:
                 pinned_bytes_to_file(session,resource,path,case["maximumSourceBytes"])
-        expected=qualified_source(library,case["apng"],apng,case["maximumEncodedBytes"],case["original"]["sha256"],case)
-        assert expected==qualified_source(library,case["ugoira"],ugo,case["maximumEncodedBytes"],case["original"]["sha256"],case)
+        expected,material_witnesses=qualified_source(library,case["apng"],apng,case["maximumEncodedBytes"],case["original"]["sha256"],case)
+        assert (expected,material_witnesses)==qualified_source(library,case["ugoira"],ugo,case["maximumEncodedBytes"],case["original"]["sha256"],case)
         independent_apng_clock(apng)
         with Image.open(plate) as raw,Image.open(mask_file) as mask:
             assert raw.size==mask.size==SIZE and mask.mode=="L"
@@ -286,7 +353,7 @@ def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira
             authorized=mask.copy()
         protect=ImageOps.invert(authorized)
         assert protect.getpixel((400,600))==255 and original.getpixel((400,600))==(28,44,72,255)
-        names=[f"{i:08}.png" for i in range(PLAYBACK_COUNT)];proved_change=False
+        names=[f"{i:08}.png" for i in range(PLAYBACK_COUNT)];proved_ribbon_material=False
         with zipfile.ZipFile(ugo) as archive,Image.open(apng) as animated:
             assert animated.size==SIZE and animated.n_frames==PLAYBACK_COUNT
             assert archive.namelist()==[*names,"animation.json"]
@@ -310,7 +377,10 @@ def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira
                     index=row["firstNewlyUncovered"]
                     x,y=index%SIZE[0],index//SIZE[0]
                     assert 0<=y<SIZE[1] and authorized.getpixel((x,y))==255
-                    proved_change|=frame.getpixel((x,y))!=original.getpixel((x,y))
                 else:
                     assert row["firstNewlyUncovered"] is None
-        assert proved_change
+                for point,region,occluder in material_witnesses.get(i,[]):
+                    assert authorized.getpixel(point)==255
+                    if region==case["ribbonTip"]["region"] and occluder==case["hairTip"]["region"]:
+                        proved_ribbon_material|=frame.getpixel(point)!=original.getpixel(point)
+        assert proved_ribbon_material
