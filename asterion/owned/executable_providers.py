@@ -445,7 +445,7 @@ class ExecutableNativeConstructor:
                                     "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True,
                                     "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
                                     {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                                    "requiredContract":vector_motion_contract(),"multiple":True,"required":False}],
+                                     "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False}],
                                 "parameterControls":vector_parameters,"inputDefaults":vector_input_defaults,
                                 "nativeStateRetained":True},role="executable.production")
                         phase_long=None

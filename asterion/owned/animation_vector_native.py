@@ -123,7 +123,7 @@ def vector_program(namespace,plan,operations):
         ("delay",{"op":"rational","value":G(I(),"/duration"),"scale":C({"numerator":1,"denominator":count})}),
         ("durations",Map(Range(C(0),C(count)),V("delay"))),
         ("times",Map(Range(C(0),C(count+1)),_rational(V("delay"),scale=V("item")))),
-        ("motions",Call("vector.motion.fields",clips,source,V("times"),_rational(G(I(),"/duration")))),
+        ("motions",Call("vector.motion.fields",clips,source,V("pin"),V("times"),_rational(G(I(),"/duration")))),
         ("motionBinding",motion_digest),
         ("priorGeometry",T(Q("eq",previous,C(None)),C(None),Require(Both(
             Q("eq",G(previous,"/schema"),C("asterion.native-vector-animation-state/1")),
@@ -143,7 +143,7 @@ def vector_program(namespace,plan,operations):
             revisedConstruction=T(Q("eq",previous,C(None)),C(None),previous_id),
             motionBinding=V("motionBinding"),motionClips=Map(V("motions"),R(source=G(V("item"),"/source"),
                 driver=G(V("item"),"/driver"),layer=G(V("item"),"/layer"),period=G(V("item"),"/period"),
-                nativeLawDigest=G(V("item"),"/nativeLawDigest"))),
+                nativeLawDigest=G(V("item"),"/nativeLawDigest"),correspondenceDigest=G(V("item"),"/correspondenceDigest"))),
             vectorTimeline=G(V("raster"),"/timeline"),durations=V("durations"),playback=V("playback"),
             rendererObservation=G(V("raster"),"/observation"),empiricalAcceptance=C("pending"))),
     ],native_result("E04",namespace,plan,payload=R(native2D=C(True),vectorAnimation=C(True),vectorProducer=C(plan["operation"]),frameCount=C(count),

@@ -1,0 +1,67 @@
+"""Future native-source regression for E01 vector -> actual K06 retarget sampling."""
+from copy import deepcopy
+import unittest
+
+from asterion.knowledge_motion import compile_motion_mechanical_fields
+from asterion.knowledge_motion_retarget import compile_motion_retarget
+from asterion.knowledge_motion_samples import compile_motion_samples, sample_contract
+from asterion.knowledge_providers import C, Call, G, I, L, List, Program, R, V, ordinary_contract
+from asterion.owned.animation_vector_motion import vector_motion_functions
+from test_knowledge_portable import PortableKnowledgeTests
+
+
+class VectorMotionCorrespondence(unittest.TestCase):
+    _seed=PortableKnowledgeTests._seed
+    _public=PortableKnowledgeTests._public
+    setUp=PortableKnowledgeTests.setUp
+    invoke=PortableKnowledgeTests.invoke
+    write_fixture=PortableKnowledgeTests.write_fixture
+
+    def test_live_required_rotation_uses_real_source_and_receiver_anchors_before_sampling(self):
+        prototype=self.assembly.object("source-ribbon-chart","native:illustration",{
+            "role":"ribbon","frame":"prototype-plane","units":"px","points":[[0.,0.],[2.,0.]],"anchors":[0,1],
+            "localFrame":{"basis":[[1.,0.],[0.,1.]],"layout":"columns"}})
+        role_rules={"required":True,"dimension":2,"valueKind":"offset","scaleBehavior":"length",
+            "quantityKind":"length","admittedScale":[1.,4.]}
+        motion={"drivers":{"ribbon-swing":{"target":"ribbon","frame":"prototype-plane","units":"px",
+            "effect":"displacement","basis":"harmonic","period":[2,1],"phase":0.,"offset":[0.,0.],
+            "harmonics":[{"order":1,"sin":[2.,0.],"cos":[0.,0.]}],"weightKnots":[[0.,0.],[1.,1.]],
+            "composition":"additive","retarget":role_rules}},
+            "retargeting":{"schema":"asterion.motion-retargeting/1","evidence":["frozen-authored-prototype"],
+            "basisTolerance":1e-12,"weightSumTolerance":1e-12,"fidelityTolerance":1e-12,"methods":["basis"],
+            "applicability":C(True),"prototypes":{"ribbon-swing":prototype}}}
+        logical={"frame":"canvas-plane","layers":[{"id":"selected-paint","role":"ribbon","independentPlanar":True,
+            "regions":[{"id":"selected-paint","commands":[{"op":"move","point":[2.,2.]},{"op":"line","point":[2.,8.]},
+                {"op":"line","point":[4.,8.]},{"op":"close"}]}],
+            "motionAnchors":{"attachment":{"command":0,"coordinate":"point"},"distal":{"command":1,"coordinate":"point"}}}]}
+        clock=[{"numerator":n,"denominator":d} for n,d in ((0,1),(1,2),(1,1),(3,2),(2,1))]
+
+        def setup(assembly):
+            rw=["receiver","correspondence","receiverState","correspondenceState","drivers"]
+            assembly.program("motion.retarget",compile_motion_retarget(motion,self.profile_id),
+                ordinary_contract("motion","retarget",rw,["state","mapped","missing","missingDependencies","source","receiver",
+                    "correspondence","receiverModified","sourceAuthorityUnchanged","empiricalMorphologyAcceptance"],nullable=rw),
+                dependencies=[prototype,self.profile_id])
+            m_name=assembly.operation("motion.retarget")
+            assembly.program("motion.mechanical-fields",compile_motion_mechanical_fields(motion,self.profile_id,m_name),
+                ordinary_contract("motion","mechanical-fields",["start","end",*rw,"periods"],
+                    ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
+                    nullable=[*rw,"periods"]),dependencies=[self.profile_id,m_name])
+            own=assembly.operation("motion.mechanical-fields")
+            assembly.program("motion.sample-fields",compile_motion_samples(own),sample_contract(),dependencies=[self.profile_id,own])
+
+        req=R(operation=C("get"),kind=C("objects"),revision=C("self"),id=C(self.profile_id),limit=C(1))
+        fn=vector_motion_functions({"maximumCycles":8,"limits":{"drivers":4,"motion_sources":2}})
+        p=Program(L([("page",{"op":"native.query","request":req}),
+            ("pin",R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),object=C(self.profile_id)))],
+            R(fields=Call("vector.motion.fields",List(R(namespace=G(V("pin"),"/namespace"),revision=G(V("pin"),"/revision"),
+                operation=C("motion.sample-fields"))),I("/drawing"),V("pin"),C(clock),C(clock[-1])))),fn)
+        field,=self.invoke(p,{"drawing":logical},["fields"],setup=setup,data={"motion":motion})["fields"]
+        assert field["layer"]=="selected-paint" and field["frame"]=="canvas-plane"
+        assert field["period"]==[2,1] and len(field["correspondenceDigest"])==64
+        assert abs(field["samples"][1]["value"][0])<1e-10 and abs(field["samples"][1]["value"][1]-6.)<1e-10
+        assert abs(field["samples"][3]["value"][1]+6.)<1e-10
+        assert field["samples"][0]["derivative"]==field["samples"][-1]["derivative"]
+        forgotten=deepcopy(logical);del forgotten["layers"][0]["motionAnchors"]
+        with self.assertRaisesRegex(Exception,"true-signed-E01-attachment-and-distal"):
+            self.invoke(p,{"drawing":forgotten},["fields"],setup=setup,data={"motion":motion})
