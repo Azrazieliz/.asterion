@@ -219,3 +219,17 @@ def test_d24_reveal_must_be_observed_at_the_same_native_pixel_and_not_canonical(
     row["completionIsCanonicalObservation"] = True
     with pytest.raises(OwnedFault):
         _d24_observe_native_reveal(state,frames,reveal,pointer,budget)
+
+
+def test_d09_requires_independently_decoded_noncollapsed_editable_uv():
+    from asterion.owned.checkpoint19_wp04_scenarios import _d09_editable_uv
+    from asterion.owned.contracts import Budget
+    row = {"actualIndices":[0,1,2], "attributes":["POSITION","TEXCOORD_0"]}
+    budget = Budget(1<<20,1000,0)
+    with pytest.raises(OwnedFault):
+        _d09_editable_uv([row],budget)
+    row["actualTextureCoordinates"] = {"TEXCOORD_0":{"wireSha256":"a"*64,"actualTriangles":1,"collapsedTriangles":1}}
+    with pytest.raises(OwnedFault):
+        _d09_editable_uv([row],budget)
+    row["actualTextureCoordinates"]["TEXCOORD_0"]["collapsedTriangles"] = 0
+    _d09_editable_uv([row],budget)

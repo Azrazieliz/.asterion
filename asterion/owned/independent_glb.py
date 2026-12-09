@@ -458,6 +458,30 @@ class IndependentGLB:
                     summaries[-1]["mode"] = mode
                     summaries[-1]["actualPositions"] = actual_positions
                     summaries[-1]["actualIndices"] = [row[0] for row in indices]
+                    # Read actual two-dimensional accessor values and retain
+                    # compact, pose-independent chart evidence, not accessor names.
+                    texcoords = {}
+                    for attribute, accessor in attributes.items():
+                        if not attribute.startswith("TEXCOORD_"):
+                            continue
+                        mapping = self.accessor(accessor)
+                        require(all(len(uv) == 2 for uv in mapping), "Actual texture coordinates are not two-dimensional")
+                        uv_digest = sha256()
+                        for uv in mapping:
+                            self.budget.charge(work=16)
+                            uv_digest.update(struct.pack("<dd", *uv))
+                        collapsed = 0
+                        if mode == 4:
+                            for offset in range(0, len(indices), 3):
+                                self.budget.charge(work=24)
+                                a,b,c = (mapping[indices[offset+k][0]] for k in range(3))
+                                area = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+                                require(math.isfinite(area), "Actual texture chart area is nonfinite")
+                                collapsed += area == 0
+                        self._retain(512 + len(attribute)*4)
+                        texcoords[attribute] = {"wireSha256":uv_digest.hexdigest(),
+                            "actualTriangles":triangles if mode == 4 else None, "collapsedTriangles":collapsed if mode == 4 else None}
+                    summaries[-1]["actualTextureCoordinates"] = texcoords
         result = {"source": "actual independent GLB accessor, animation, morph and skin re-import", "animation": animation, "time": time, "scene": scene,
                 "vertices": total_vertices, "triangles": total_triangles, "primitives": summaries, "materialCount": len(self.document.get("materials", [])),
                 "materialSha256": sha256(canonical(self.document.get("materials", []))).hexdigest(),

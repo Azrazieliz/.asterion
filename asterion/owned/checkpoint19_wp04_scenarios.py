@@ -549,6 +549,24 @@ def _component(decoded, pose, name, budget):
     return matches[0],rows
 
 
+def _d09_editable_uv(rows, budget):
+    for row in rows:
+        bank = row.get("actualTextureCoordinates")
+        if not isinstance(bank, dict) or not bank:
+            fail("D09 editable component has no actual independently decoded texture chart")
+        available = False
+        for observed in bank.values():
+            budget.charge(work=1)
+            if (not isinstance(observed, dict) or not isinstance(observed.get("wireSha256"), str)
+                    or len(observed["wireSha256"]) != 64):
+                fail("D09 actual editable UV chart has no decoded coordinate identity")
+            available |= (observed.get("actualTriangles") == len(row["actualIndices"])//3
+                          and observed.get("collapsedTriangles") == 0)
+        if not available:
+            fail("D09 actual independently decoded UVs collapse triangles of an editable counterpart")
+
+
+
 def _projected_triangle_distance(points):
     def cross(a,b): return a[0]*b[1]-a[1]*b[0]
     a,b,c=points
@@ -568,6 +586,7 @@ def _projected_triangle_distance(points):
 def _radial_clearance(decoded, pose, truth, budget):
     outer,outer_rows=_component(decoded,pose,truth["outerComponent"],budget)
     inner,inner_rows=_component(decoded,pose,truth["innerComponent"],budget)
+    _d09_editable_uv(outer_rows, budget)
     if outer==inner:
         fail("D09 actual pin and eyelet are not independently editable parts")
     axis=_unit(_vector(truth["axisDirection"])); origin=_vector(truth["axisOriginMetres"])
@@ -607,11 +626,15 @@ def _hinge_edit(decoded, before, after, truth, budget):
     for role, name in (("fixed",truth["fixedComponent"]),("moving",truth["pinComponent"])):
         old_id,old=_component(decoded,before,name,budget)
         new_id,new=_component(decoded,after,name,budget)
+        _d09_editable_uv(old, budget)
+        _d09_editable_uv(new, budget)
         if old_id!=new_id or len(old)!=len(new):
             fail("D09 edit replaced the active native component")
         for a,b in zip(old,new,strict=True):
-            if a["primitive"]!=b["primitive"] or a["actualIndices"]!=b["actualIndices"] or len(a["actualPositions"])!=len(b["actualPositions"]):
-                fail("D09 edit changed the original native topology")
+            if (a["primitive"]!=b["primitive"] or a["actualIndices"]!=b["actualIndices"]
+                    or a["actualTextureCoordinates"]!=b["actualTextureCoordinates"]
+                    or len(a["actualPositions"])!=len(b["actualPositions"])):
+                fail("D09 edit changed the independently reopened topology or editable UV chart")
             budget.charge(work=len(a["actualIndices"]))
             for p,q in zip(a["actualPositions"],b["actualPositions"],strict=True):
                 budget.charge(work=96)
