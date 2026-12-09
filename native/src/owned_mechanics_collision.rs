@@ -2498,8 +2498,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let rotating_material=rotating_face_frame.map(|(axes,normal,rate,body)|json!({"rotationAndLocalNormalAxes":axes,
             "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":[rate.low,rate.high],
             "independentWorldBodyRotationAxis":body.map(|value|value.0),
-            "independentBodyAngleRateRadiansPerSecond":body.map(|(_,(_,value))|[value.low,value.high]),
-            "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_))|margins.map(|v|[v.low,v.high])),
+            "independentBodyAngleRateRadiansPerSecond":body.map(|(_,(_,value,_))|[value.low,value.high]),
+            "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_,_))|margins.map(|v|[v.low,v.high])),
+            "actualIndependentBodyMaterialAnchorMetres":body.map(|(_,(_,_,anchor))|anchor),
             "relativeGaugeRateCanceledByExactCoincidence":true}));
         let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
             &&!separated&&!thick_overlap&&crossing.is_none(){
@@ -3115,8 +3116,11 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         let body=&frame["independentWorldBodyRotationAxis"];
         let body_rate=&frame["independentBodyAngleRateRadiansPerSecond"];
         let body_margins=&frame["actualIndependentBodyCornerNormalGapMetres"];
+        let body_anchor=&frame["actualIndependentBodyMaterialAnchorMetres"];
         if kind==Some(FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND){
             if size(body)?>=3{return Ok(false);}
+            let anchor=body_anchor.as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: signed independent rotating body's actual material anchor")?;
+            for coordinate in anchor{real(coordinate)?;}
             let interval=body_rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: independently rotating body's angular velocity witness")?;
             let (lo,hi)=(real(&interval[0])?,real(&interval[1])?);
             if lo>hi||lo<=0.&&hi>=0.{return Ok(false);}
@@ -3126,7 +3130,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
                     return Ok(false);
                 }
             }
-        }else if !body.is_null()||!body_rate.is_null()||!body_margins.is_null(){return Ok(false);}
+        }else if !body.is_null()||!body_rate.is_null()||!body_margins.is_null()||!body_anchor.is_null(){return Ok(false);}
 
     }
     let Some(weights)=seat["actualSlidingFaceMaterialWeights"].as_array().filter(|v|v.len()==3)else{return Ok(false);};

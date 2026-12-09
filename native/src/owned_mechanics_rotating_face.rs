@@ -10,8 +10,8 @@ pub(super) struct Carrier<'a>{
     body:Option<IndependentBody<'a>>,
 }
 #[derive(Clone,Copy)]
-struct IndependentBody<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],offsets:[[&'a Value;3];3],focal:usize}
-type MotionBounds=([Range;3],Range,Option<([Range;2],Range)>);
+struct IndependentBody<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],offsets:[[&'a Value;3];3],focal:usize,anchor:[f64;3]}
+type MotionBounds=([Range;3],Range,Option<([Range;2],Range,[f64;3])>);
 type Parts<'a>=([[&'a Value;3];3],[&'a Value;3],[&'a Value;3]);
 
 fn parts<'a>(point:[&'a Value;3],b:&mut Budget,c:&AtomicBool)->Result<Parts<'a>>{
@@ -63,6 +63,36 @@ fn valid_angle(angle:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 fn literal_zero(term:&Value)->bool{
     if term["op"]=="constant"{term["value"].as_f64()==Some(0.)}else{term.as_f64()==Some(0.)}
 }
+pub(super) fn focal_world_target<'a>(shift:[&'a Value;3],anchor:[&Value;3])->Result<[&'a Value;3]>{
+    if anchor.into_iter().all(literal_zero){return Ok(shift);}
+    let mut target=[&Value::Null;3];
+    for (i,value) in shift.into_iter().enumerate(){
+        let args=super::collision::transform_args(value,"sub",2).ok_or("E_BINDING: nonzero signed material contact point needs actual body origin minus its rotated offset")?;
+        target[i]=&args[0];
+    }
+    Ok(target)
+}
+fn verify_anchor_recenter(body:[[&Value;3];3],shift:[&Value;3],anchor:[&Value;3],b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
+    let mut original=[0.;3];
+    for (i,value) in anchor.into_iter().enumerate(){
+        original[i]=if value["op"]=="constant"{super::real(&value["value"])?}else{super::real(value)?};
+    }
+    if original==[0.;3]{return Ok(original);}
+    for i in 0..3{
+        let parent=super::collision::transform_args(shift[i],"sub",2).ok_or("E_BINDING: actual body-origin recenter equation")?;
+        let terms=super::collision::transform_args(&parent[1],"add",3).ok_or("E_BINDING: actual rotated material anchor sum")?;
+        for k in 0..3{
+            let pair=super::collision::transform_args(&terms[k],"mul",2).ok_or("E_BINDING: actual rotated material anchor factor")?;
+            let extent=super::held(&terms[k],b,c)?.checked_add(super::held(body[i][k],b,c)?)
+                .and_then(|v|v.checked_add(32)).ok_or("E_LIMIT: actual original material anchor binding")?;
+            b.charge(extent,c)?;
+            if &pair[0]!=body[i][k]||&pair[1]!=anchor[k]{
+                return Err("E_BINDING: actual body compensation must apply the same rotation to exactly its original signed contact vertex".into());
+            }
+        }
+    }
+    Ok(original)
+}
 impl<'a> Carrier<'a>{
     pub fn read(points:[[&'a Value;3];6],chart:Chart,point_side:usize,focal:usize,program:&Value,
         b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -86,11 +116,10 @@ impl<'a> Carrier<'a>{
             // actual support pose. Its original transform is not inferred
             // from a sampled point, and its actual material coordinate is
             // free to move over the whole original support triangle.
-            let (body_matrix,pivot,offset)=parts(points[point+focal],b,c)?;
-            if !offset.into_iter().all(literal_zero){
-                return Err("E_BINDING: independently rotating body's actual contact vertex must be its signed material pivot".into());
-            }
-            let (pivot_matrix,pivot_shift,local_pivot)=parts(pivot,b,c)?;
+            let (body_matrix,body_shift,offset)=parts(points[point+focal],b,c)?;
+            let anchor=verify_anchor_recenter(body_matrix,body_shift,offset,b,c)?;
+            let target=focal_world_target(body_shift,offset)?;
+            let (pivot_matrix,pivot_shift,local_pivot)=parts(target,b,c)?;
             if !equal_frame(matrix,shift,pivot_matrix,pivot_shift,b,c)?{
                 return Err("E_BINDING: actual body pivot must be bound to the support's original proper coordinate transform".into());
             }
@@ -100,7 +129,7 @@ impl<'a> Carrier<'a>{
             let mut offsets=[offset;3];
             for k in 0..3{
                 let (other,delta,actual)=parts(points[point+k],b,c)?;
-                if !equal_frame(body_matrix,pivot,other,delta,b,c)?{
+                if !equal_frame(body_matrix,body_shift,other,delta,b,c)?{
                     return Err("E_BINDING: all actual body corners must share its own proper pose about the same moving pivot".into());
                 }
                 offsets[k]=actual;
@@ -109,7 +138,7 @@ impl<'a> Carrier<'a>{
                 // independently rotating original world offsets below.
                 locals[point+k]=local_pivot;
             }
-            Some(IndependentBody{angle:body_angle,matrix:body_matrix,offsets,focal})
+            Some(IndependentBody{angle:body_angle,matrix:body_matrix,offsets,focal,anchor})
         }else{
             for k in 0..3{
                 let (other,delta,local)=parts(points[point+k],b,c)?;
@@ -167,11 +196,14 @@ impl<'a> Carrier<'a>{
                 for (i,term) in offset.into_iter().enumerate(){
                     b.charge(8,c)?;
                     let x=interval::evaluate(term,state,program,b,c)?;
-                    margins[k]=margins[k].add(direction[i].mul(x));
+                    let anchor=Range::exact(body.anchor[i]);
+                    let relative=if x.defined&&x.low==anchor.low&&x.high==anchor.high{Range::exact(0.)}
+                        else{x.sub(anchor)};
+                    margins[k]=margins[k].add(direction[i].mul(relative));
                 }
                 if !margins[k].defined||margins[k].low<=0.{return Ok(None);}
             }
-            Some((margins,body_rate))
+            Some((margins,body_rate,body.anchor))
         }else{None};
         Ok(Some((normal,rate,independent)))
     }

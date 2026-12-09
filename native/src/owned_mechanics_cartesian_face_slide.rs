@@ -308,8 +308,10 @@ impl<'a> Feature<'a>{
             Ok([&args(&sum[0],"mul",2)?[1],&args(&sum[1],"mul",2)?[1],&args(&sum[2],"mul",2)?[1]])
         };
         let p=if chart.body_rotation_axis.is_some(){
-            let world_pivot=[&args(world[corner][0],"add",4)?[3],&args(world[corner][1],"add",4)?[3],&args(world[corner][2],"add",4)?[3]];
-            local(world_pivot)?
+            let point=args(world[corner][0],"add",4)?;
+            let offsets=[&args(&point[0],"mul",2)?[1],&args(&point[1],"mul",2)?[1],&args(&point[2],"mul",2)?[1]];
+            let shift=[&point[3],&args(world[corner][1],"add",4)?[3],&args(world[corner][2],"add",4)?[3]];
+            local(super::rotating_face::focal_world_target(shift,offsets)?)?
         }else{local(world[corner])?};
         let body=[local(world[3])?,local(world[4])?,local(world[5])?];
         Ok(Some(Self{chart,p,body,basis,world:chart.rotation_axis.map(|_|world),focal:corner}))
@@ -621,11 +623,16 @@ mod future_sustained_friction{
                 [q(qx),c(0.75),e("add",vec![q(qz),c(0.25)])]];
             let point=if independent{
                 let pivot=world(local[0].clone());
+                let body_anchor=[1.,-0.25,0.5];
+                let origin: [Value;3]=std::array::from_fn(|i|{
+                    let offset=e("add",(0..3).map(|j|e("mul",vec![body_carrier[i][j].clone(),c(body_anchor[j])])).collect());
+                    e("sub",vec![pivot[i].clone(),offset])
+                });
                 let offset=if tilted&&slot==1{-0.25}else{0.25};
-                [[0.,0.,0.],[0.25,0.,offset],[0.,0.25,0.25]].map(|local|{
+                [[0.,0.,0.],[0.25,0.,offset],[0.,0.25,0.25]].map(|relative|{
                     std::array::from_fn(|i|{
-                        let mut terms=(0..3).map(|j|e("mul",vec![body_carrier[i][j].clone(),c(local[j])])).collect::<Vec<_>>();
-                        terms.push(pivot[i].clone());
+                        let mut terms=(0..3).map(|j|e("mul",vec![body_carrier[i][j].clone(),c(body_anchor[j]+relative[j])])).collect::<Vec<_>>();
+                        terms.push(origin[i].clone());
                         e("add",terms)
                     })
                 })
@@ -761,6 +768,9 @@ mod future_sustained_friction{
             .collect::<Vec<_>>();
         assert!(!body_proofs.is_empty());
         assert!(body_proofs.iter().all(|rows|rows.iter().all(|bound|bound[0].as_f64().is_some_and(|x|x>0.))));
+        let material=geometry["pairs"].as_array().unwrap().iter().flat_map(|v|v["intervals"].as_array().unwrap())
+            .find_map(|cell|cell["exactFiniteLoadSupport"]["actualCoRotatingMaterialFrame"].as_object()).unwrap();
+        assert_eq!(material["actualIndependentBodyMaterialAnchorMetres"],json!([1.,-0.25,0.5]));
         program["operation"]=json!("constrained-step-stage");
         let stage=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
         assert_eq!(stage["state"],"completed");
