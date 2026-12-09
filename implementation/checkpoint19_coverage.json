@@ -3326,7 +3326,9 @@
         "native/src/owned_character_bare_partial.rs",
         "native/src/owned_character_bare_overlay.rs",
         "native/src/owned_character_bare_near.rs",
-        "native/src/owned_character_independent_body.rs"
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs"
       ],
       "future_tests": [
         "tests/test_character_native_studies.py",
@@ -3344,13 +3346,14 @@
         "C19-RESUME-30",
         "C19-RESUME-39",
         "C19-RESUME-46",
-        "WP04-independent-partial-membership-and-bare-reconstruction"
+        "WP04-independent-partial-membership-and-bare-reconstruction",
+        "WP04-composed-measured-body-and-equipment-source-regions"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "_character -> actual mesh/2D/native articulation/correspondence -> knowledge_projection.compile_character_project_graph -> native geometry/deformation/view. Articulated fit -> held-out posed/occluded correspondence -> both E08 consumers is connected by C19-RESUME-46.",
-        "conclusion": "Actual articulated perspective/pose fitting and material-aware occlusion are connected with held-out scoring, preserving direct affine/2D. Full independent representation/body-isolation admission and applicable identity/appearance projection breadth remain under reconciliation; no global or runtime quality proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance.",
+        "conclusion": "Actual articulated perspective/pose fitting and material-aware occlusion are connected with held-out scoring, preserving direct affine/2D. Full independent representation/body-isolation admission and applicable identity/appearance projection breadth remain under reconciliation; no global or runtime quality proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -3385,7 +3388,10 @@
         "native/src/owned_character_bare_partial.rs",
         "native/src/owned_character_bare_overlay.rs",
         "native/src/owned_character_bare_near.rs",
-        "native/src/owned_character_independent_body.rs"
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -3396,7 +3402,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "_character independent 2D/3D asset records -> native export/isolated handles and palette placement -> native asset inspection.",
-        "conclusion": "Separate usable artifacts are real, but admission still trusts independentConsumption:true; actual body-exclusion/isolation witnesses remain required. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance.",
+        "conclusion": "Separate usable artifacts are real, but admission still trusts independentConsumption:true; actual body-exclusion/isolation witnesses remain required. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
         "source_complete": false,
         "runtime_verified": false
       },
@@ -3404,7 +3410,8 @@
       "connected_source_changes": [
         "C19-RESUME-39",
         "C19-FINAL-09",
-        "WP04-independent-partial-membership-and-bare-reconstruction"
+        "WP04-independent-partial-membership-and-bare-reconstruction",
+        "WP04-composed-measured-body-and-equipment-source-regions"
       ]
     },
     {
@@ -3503,7 +3510,12 @@
         "native/src/native_program.rs",
         "native/src/neutral_view.rs",
         "tests/test_articulated_character_projection.py",
-        "tests/test_native_knowledge_reconstruction.py"
+        "tests/test_native_knowledge_reconstruction.py",
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs",
+        "native/src/owned_character_equipment_membership.rs"
       ],
       "future_tests": [
         "native/src/native_graph_tests.rs",
@@ -3522,13 +3534,14 @@
         "C19-RESUME-13",
         "C19-RESUME-30",
         "C19-RESUME-39",
-        "C19-RESUME-46"
+        "C19-RESUME-46",
+        "WP04-composed-measured-body-and-equipment-source-regions"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "native reconstruction fits -> knowledge_character inverse/shape verification -> native correspondence/independent studies -> knowledge.reconcile -> guarded native edit/publication. Articulated fit -> held-out posed/occluded correspondence -> both E08 consumers is connected by C19-RESUME-46.",
-        "conclusion": "Actual articulated projection/occlusion is connected. Proved historical vocal-closure rebinding and complete cross-representation independence witnesses remain.",
+        "conclusion": "Actual articulated projection/occlusion is connected. Proved historical vocal-closure rebinding and complete cross-representation independence witnesses remain. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -4589,7 +4602,10 @@
         "native/src/owned_transport_sampling.rs",
         "native/tests/checkpoint19_surface_preparation.rs",
         "tests/test_character_isolation.py",
-        "tests/test_native_surface_production.py"
+        "tests/test_native_surface_production.py",
+        "native/src/native_geometry_exact_planes.rs",
+        "native/src/owned_surface_semantic_refinement.rs",
+        "native/src/owned_surface_topology_edit.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -4603,13 +4619,14 @@
         "Explicit independent original depth partitions now gate closed extraction and the independently reopened final GLB component even after editable surface preparation. General perceptual and empirical acceptance remain open.",
         "C19-RESUME-19",
         "C19-RESUME-44",
-        "C19-FINAL-10"
+        "C19-FINAL-10",
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress.",
+        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -6716,7 +6733,10 @@
         "native/src/owned_character_bare_partial.rs",
         "native/src/owned_character_bare_overlay.rs",
         "native/src/owned_character_bare_near.rs",
-        "native/src/owned_character_independent_body.rs"
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs"
       ],
       "future_tests": [
         "tests/test_character_native_studies.py",
@@ -6735,7 +6755,8 @@
         "C19-RESUME-32",
         "C19-RESUME-39",
         "C19-RESUME-44",
-        "WP04-independent-partial-membership-and-bare-reconstruction"
+        "WP04-independent-partial-membership-and-bare-reconstruction",
+        "WP04-composed-measured-body-and-equipment-source-regions"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -6749,7 +6770,7 @@
         ],
         "source_complete": false,
         "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance."
+        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open."
       }
     },
     {
@@ -6774,7 +6795,10 @@
         "asterion/owned/training.py",
         "native/src/native_camera_fit.rs",
         "native/src/native_independent_metrics.rs",
-        "native/src/native_program.rs"
+        "native/src/native_program.rs",
+        "native/src/native_geometry_exact_planes.rs",
+        "native/src/owned_surface_semantic_refinement.rs",
+        "native/src/owned_surface_topology_edit.rs"
       ],
       "future_tests": [
         "tests/test_checkpoint19_worked_fixtures.py",
@@ -6789,7 +6813,8 @@
       "connected_source_changes": [
         "C19-RESUME-19",
         "C19-RESUME-20",
-        "C19-RESUME-32"
+        "C19-RESUME-32",
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -6803,7 +6828,7 @@
         ],
         "source_complete": false,
         "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture."
+        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open."
       }
     },
     {
@@ -9209,7 +9234,13 @@
     "native/src/owned_character_bare_partial.rs",
     "native/src/owned_character_bare_overlay.rs",
     "native/src/owned_character_bare_near.rs",
-    "native/src/owned_character_independent_body.rs"
+    "native/src/owned_character_independent_body.rs",
+    "native/src/owned_character_membership_attach.rs",
+    "native/src/owned_character_exact_body_seam.rs",
+    "native/src/owned_character_independent_body_appearance.rs",
+    "native/src/native_geometry_exact_planes.rs",
+    "native/src/owned_surface_semantic_refinement.rs",
+    "native/src/owned_surface_topology_edit.rs"
   ],
   "source_status": "active incomplete source implementation; phone acceleration, bounded Nexus acquisition, derivative production and retained recognition mechanisms are connected in source; exact remaining defects and external dependencies remain open, with no execution or empirical acceptance",
   "current_resumption": {
@@ -14650,7 +14681,10 @@
         "native/src/owned_character_bare_partial.rs",
         "native/src/owned_character_bare_overlay.rs",
         "native/src/owned_character_bare_near.rs",
-        "native/src/owned_character_independent_body.rs"
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -14664,13 +14698,14 @@
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
         "C19-RESUME-18",
-        "WP04-independent-partial-membership-and-bare-reconstruction"
+        "WP04-independent-partial-membership-and-bare-reconstruction",
+        "WP04-composed-measured-body-and-equipment-source-regions"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "individual Annex clause static connected source inspection",
         "entrypoint_trace": "_character -> actual mesh/2D/native articulation/correspondence -> knowledge_projection.compile_character_project_graph -> native geometry/deformation/view. Actual articulated camera/joint fitting, frozen held-out projection and posed-ray occlusion are connected.",
-        "conclusion": "The prior affine-only gap now has connected articulated fitting and held-out occlusion. Remaining clause-specific independence, actual body-isolation, evidence/identity coverage and historical voice-closure reuse remain where applicable. No executed visual-quality or identity proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance.",
+        "conclusion": "The prior affine-only gap now has connected articulated fitting and held-out occlusion. Remaining clause-specific independence, actual body-isolation, evidence/identity coverage and historical voice-closure reuse remain where applicable. No executed visual-quality or identity proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
         "source_complete": false,
         "runtime_verified": false,
         "dependent_requirement_keys": [
@@ -14797,7 +14832,10 @@
         "native/src/owned_character_bare_partial.rs",
         "native/src/owned_character_bare_overlay.rs",
         "native/src/owned_character_bare_near.rs",
-        "native/src/owned_character_independent_body.rs"
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -14811,13 +14849,14 @@
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
         "C19-RESUME-18",
-        "WP04-independent-partial-membership-and-bare-reconstruction"
+        "WP04-independent-partial-membership-and-bare-reconstruction",
+        "WP04-composed-measured-body-and-equipment-source-regions"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "individual Annex clause static connected source inspection",
         "entrypoint_trace": "_character independent 2D/3D asset records -> native export/isolated handles and palette placement -> native asset inspection. Actual articulated camera/joint fitting, frozen held-out projection and posed-ray occlusion are connected.",
-        "conclusion": "The prior affine-only gap now has connected articulated fitting and held-out occlusion. Remaining clause-specific independence, actual body-isolation, evidence/identity coverage and historical voice-closure reuse remain where applicable. No executed visual-quality or identity proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance.",
+        "conclusion": "The prior affine-only gap now has connected articulated fitting and held-out occlusion. Remaining clause-specific independence, actual body-isolation, evidence/identity coverage and historical voice-closure reuse remain where applicable. No executed visual-quality or identity proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
         "source_complete": false,
         "runtime_verified": false,
         "dependent_requirement_keys": [
@@ -15033,7 +15072,10 @@
         "native/src/owned_character_bare_partial.rs",
         "native/src/owned_character_bare_overlay.rs",
         "native/src/owned_character_bare_near.rs",
-        "native/src/owned_character_independent_body.rs"
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -15046,13 +15088,14 @@
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
         "C19-RESUME-18",
-        "WP04-independent-partial-membership-and-bare-reconstruction"
+        "WP04-independent-partial-membership-and-bare-reconstruction",
+        "WP04-composed-measured-body-and-equipment-source-regions"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "individual Annex clause static connected source inspection",
         "entrypoint_trace": "native reconstruction fits -> knowledge_character inverse/shape verification -> native correspondence/independent studies -> knowledge.reconcile -> guarded native edit/publication.",
-        "conclusion": "Existing exported 3D/KKBP and original images/text/audio are consumed without external conversion; general visual reconstruction and proved prior vocal-closure reuse remain incomplete. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance.",
+        "conclusion": "Existing exported 3D/KKBP and original images/text/audio are consumed without external conversion; general visual reconstruction and proved prior vocal-closure reuse remain incomplete. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
         "source_complete": false,
         "runtime_verified": false,
         "dependent_requirement_keys": [
@@ -16915,7 +16958,10 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/native_geometry_exact_planes.rs",
+        "native/src/owned_surface_semantic_refinement.rs",
+        "native/src/owned_surface_topology_edit.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -16925,13 +16971,14 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
-        "C19-RESUME-19"
+        "C19-RESUME-19",
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "Enrolled metric radial fit is observed on native triangles before encoding and separately on active decoded world-root triangles. ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress.",
+        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -16955,7 +17002,10 @@
         "native/src/owned_surface_plane_cap.rs",
         "native/src/owned_surface_export.rs",
         "native/src/owned_surface_cap_arrangement.rs",
-        "native/src/owned_surface_convex_trim.rs"
+        "native/src/owned_surface_convex_trim.rs",
+        "native/src/native_geometry_exact_planes.rs",
+        "native/src/owned_surface_semantic_refinement.rs",
+        "native/src/owned_surface_topology_edit.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -16965,13 +17015,14 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
-        "C19-RESUME-19"
+        "C19-RESUME-19",
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Strictly contained cavities and bounded arbitrary oriented planar unions/intersections/differences are connected through exact rational arrangements with independently observed, explicitly bounded portable coordinate admission. Preserved textured/protected retessellation, general deforming closure and broader inverse reconstruction remain open.",
+        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Strictly contained cavities and bounded arbitrary oriented planar unions/intersections/differences are connected through exact rational arrangements with independently observed, explicitly bounded portable coordinate admission. Preserved textured/protected retessellation, general deforming closure and broader inverse reconstruction remain open. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -16990,7 +17041,10 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/native_geometry_exact_planes.rs",
+        "native/src/owned_surface_semantic_refinement.rs",
+        "native/src/owned_surface_topology_edit.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -17000,13 +17054,14 @@
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
-        "C19-RESUME-19"
+        "C19-RESUME-19",
+        "WP04-exact-diagonal-material-point-and-signed-scope-preservation"
       ],
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.; derivatives::schema -> native_session derivative/action/selection routes -> neutral_view + Android PackageView and web studio.",
-        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress.",
+        "conclusion": "Actual content selection and domain media viewers are connected; this full interface clause still needs complete domain-specific studies, overlays, comparisons, edit/reopen/player detail and protected owner UX/quality review. Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress. Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed. Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -20591,6 +20646,50 @@
       "state": "connected-partial-source",
       "runtime_verified": false,
       "tests_executed": false
+    },
+    {
+      "id": "WP04-composed-measured-body-and-equipment-source-regions",
+      "commits": [
+        "b0ee0a81bd278895dbc4aefa0a25b57dcf71ffa8"
+      ],
+      "requirements": [
+        "K01.2",
+        "K01.3",
+        "K01.5",
+        "D08"
+      ],
+      "paths": [
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_exact_body_seam.rs",
+        "native/src/owned_character_independent_body_appearance.rs",
+        "native/src/owned_character_equipment_membership.rs"
+      ],
+      "trace": "Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed.",
+      "remaining": "General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "WP04-exact-diagonal-material-point-and-signed-scope-preservation",
+      "commits": [
+        "38b47f87d862cfdbbbdc4583259b5a6376426247"
+      ],
+      "requirements": [
+        "E03.1",
+        "D09"
+      ],
+      "paths": [
+        "native/src/native_geometry_exact_planes.rs",
+        "native/src/owned_surface_semantic_refinement.rs",
+        "native/src/owned_surface_topology_edit.rs"
+      ],
+      "trace": "Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed.",
+      "remaining": "Rebind and independently verify original point/feature/contact authority in actual reopened GLB under signed portable tolerance; support exact affine morph diagonal replacement and independently verify fields. General protected retessellation, nonlinear acquired articulated cap deformation, continuous cap agreement and D09/G acceptance remain open.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
     }
   ],
   "owner_clarifications": [
@@ -20814,9 +20913,9 @@
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
   },
   "last_remote_preservation": {
-    "commit": "12fdb3cd0ea37edfb45e0d4d673b901f1287144a",
-    "tree": "602177625d1b57b814ae2a26ea934e8950667705",
-    "local_checkpoint": "12fdb3cd0ea37edfb45e0d4d673b901f1287144a",
+    "commit": "38b47f87d862cfdbbbdc4583259b5a6376426247",
+    "tree": "748a072da46002f8053f1b7f20518e0f46753bcd",
+    "local_checkpoint": "38b47f87d862cfdbbbdc4583259b5a6376426247",
     "phase": "strictly-code-only",
     "date": "2026-12-09"
   },
@@ -21570,7 +21669,7 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "wp04_latest_verified_implementation_parent": "12fdb3cd0ea37edfb45e0d4d673b901f1287144a",
+      "wp04_latest_verified_implementation_parent": "38b47f87d862cfdbbbdc4583259b5a6376426247",
       "continuous_oblique_quaternion_readback": "9f955a1d25887a848b94b938ab7ac94464b7d6be",
       "exact_whole_cell_contact_and_flat_grazes": "d8b61c0e8c3befc210462f90ffc9fa8947b1f8d3",
       "signed_native_exact_harmonic_response": "356aa6bc8dff53eb49c92cb8d4138b52871835a7",
@@ -21679,7 +21778,9 @@
       "staged_conventional_alternate": "b1b38060123f92166d02bf9d1d55c16a250906bd",
       "closed_form_contact_handoffs_on_absolute_source_clocks": "6b4718a122e8b8518adae05b193201b2f38e64ec",
       "partial_character_membership": "f214a44bd6f4fb537f84b57e203ec1b0d6c4abe0",
-      "measured_bare_behind_partial_equipment": "12fdb3cd0ea37edfb45e0d4d673b901f1287144a"
+      "measured_bare_behind_partial_equipment": "12fdb3cd0ea37edfb45e0d4d673b901f1287144a",
+      "composed_measured_body_regions": "b0ee0a81bd278895dbc4aefa0a25b57dcf71ffa8",
+      "exact_diagonal_material_point_rebinding": "38b47f87d862cfdbbbdc4583259b5a6376426247"
     },
     "source_witnesses": [
       "native/src/owned_character_bare_counterpart.rs",
@@ -21730,14 +21831,19 @@
       "native/src/owned_codec_mechanical_glb.rs",
       "native/src/owned_codec_mechanical_normals.rs",
       "native/src/owned_character_membership_subfacets.rs",
-      "native/src/owned_character_bare_near.rs"
+      "native/src/owned_character_bare_near.rs",
+      "native/src/owned_character_membership_attach.rs",
+      "native/src/native_geometry_exact_planes.rs",
+      "native/src/owned_surface_semantic_refinement.rs",
+      "native/src/owned_surface_topology_edit.rs"
     ],
     "remaining_source": [
       "K01: nonmatching seams without verifiable original correspondence, crossings without an admissible exact or signed rational projection, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
       "E03: arbitrary protected retessellation, general nonlinear cap interiors, multi-stage fit and continuous agreement beyond admitted decoded hierarchical TRS and verified source skin",
       "E04: nonlinear gaps beyond the admitted exact polynomial profiles through degree six, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, nonhomogeneous or scattering and refracting volume optics, spectral transport, general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations.",
-      "K01: independently reconcile newly retained local body children/attached patches with whole body and measured bare charts; preserve actual cross-domain conflicts, identity and appearance authority and complete independent reusable equipment beyond existing verified local domains."
+      "K01: extend scoped assembled partial source regions to independently reusable complete equipment and semantic/appearance/rig authority under nonmatching or folded views; preserve measured alternatives.",
+      "E03: independently rebind signed source point/feature/contact witnesses through actual reopened GLB after diagonal edits, preserving exact native point authority and signed portable error; admit exact affine morph diagonal replacement with independent decoded coefficient checks, then general nonlinear cap interiors and continuous verification."
     ],
     "deferred_integration": [
       "WP09 combined acceptance fixtures and gates",

@@ -6,6 +6,21 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
+### Takeover source checkpoint — composed partial regions and material-point diagonal correction
+
+Verified source commits:
+- `b0ee0a81bd278895dbc4aefa0a25b57dcf71ffa8`: Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed.
+- `38b47f87d862cfdbbbdc4583259b5a6376426247`: Actual native edge-flip consumer now rebinds signed triangle-barycentric point selectors using exact homogeneous rational evaluation of original and replacement material geometry, with no intermediate binary64 point rounding. Replacement locator is accepted only when exactly representable and the rational material point is identical. Whole-face scopes must match on both old faces with multiplicity and signed authority retained; one-sided or conflicting authority vetoes the edit. Unaffected selectors stay unchanged. Authored fixtures cover remapping to the opposite face, unchanged unrelated scope, conflicting authority, and invalid barycentric partition. Not executed.
+
+WP04 remains source-open. Neither of these scoped implementations establishes D08 or D09 acceptance. The controlling uploaded original was SHA-256 verified as `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`. No test/build/product execution, acquisition, migration, training, inference, benchmarking, CI dispatch or device operation is authorized or performed.
+
+Exact next source changes:
+1. In `owned_surface_semantic_refinement.rs::flip_bindings`, retain per-binding original rational point authority and stable identity across successive edits. Carry final native binding and authority into the actual conventional correspondence envelope; in `owned_surface_export.rs::verify_export_with_evidence`, rederive points using independently reopened active triangle incidence, compare exact native points and signed portable tolerance, reject stale indices and altered evidence. Extend `owned_surface_topology_edit.rs::triangle_fields` to admit proved affine morph fields without altering protected shading or nonuniform rig state; independently check decoded coefficients.
+2. In `owned_surface_cap_fit.rs`, `owned_skin_cap_measurements.rs` and `owned_skin_cap_direct.rs`, connect general nonlinear acquired interior deformation with held-out original evidence and full directed continuous deformation checks. Preserve signed original depth and unaffected source patches.
+3. Continue the still-open K01 nonmatching folded or hidden reconstruction, independently reusable complete equipment and full semantic/appearance/rig evidence. Continue K06/E04 general deforming/load-bearing contact and unresolved inward event discovery, moving-solid fluid coupling and dry-side topology, learned temporal windows/nonsmooth closure, identity/appearance and independent export verification. Preserve original 2D and simultaneous Motion clips.
+
+WP09 has not been merged or modified during this takeover; its prior integration head is `1682607deec030a3fd6dbe8dabcad02765bf2fdc`. Do not start the merge before WP04 genuinely closes.
+
 ### Takeover: measured partial membership and bare reconstruction
 
 Verified source commits (remote, not executed):
