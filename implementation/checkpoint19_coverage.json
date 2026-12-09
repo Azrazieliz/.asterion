@@ -20450,6 +20450,68 @@
       "state": "connected-partial-source",
       "runtime_verified": false,
       "tests_executed": false
+    },
+    {
+      "id": "WP04-measured-articulated-cap-fit-and-residency",
+      "commits": [
+        "c12b1e1d7a6ba3558a4e690cff75417d60dedb2c",
+        "d4eed1d7709e5441c5222da6bb1992b97fb81b12"
+      ],
+      "requirements": [
+        "E03.1"
+      ],
+      "paths": [
+        "native/src/owned_surface_cap_fit.rs",
+        "native/src/owned_surface_cap_fit_many.rs",
+        "native/src/owned_skin_cap_measurements.rs"
+      ],
+      "trace": "Actual rig transform columns can fit more than four independently excited, authorized cap influences. Each fit-original landmark is indexed once; fit work and retained provenance are charged without keeping retired numerical scratch. The separate held-out decoded-cap gate remains mandatory.",
+      "remaining": "General nonlinear acquired cap deformation and independently qualified production poses.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "WP04-D10-actual-depth-clipped-projection",
+      "commits": [
+        "8a49aca0dca58955eb7482241e5bdcf77969f7ba",
+        "d7a6dc29a7f629ab76c0ff1b760f00bcdf7cbc6c",
+        "e6ace0d2609b019ce4da82846de16feb46b26b0b"
+      ],
+      "requirements": [
+        "E04.1"
+      ],
+      "paths": [
+        "native/src/owned_spatial_visibility.rs",
+        "native/src/scene_asset.rs"
+      ],
+      "trace": "A signed native material point rebinds its actual posed face and sampled pixels; independently checks continuous visibility across declared windows with the explicit production perspective or orthographic camera. Foreground before the near plane cannot be certified as opaque.",
+      "remaining": "Unresolved material or near-plane cases; full original-evidence D10 and conventional export empirical qualification.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "WP04-original-chart-differentials-and-conflict-sweep",
+      "commits": [
+        "10a20ab06d7b50187cf37f5bd7b6166e3ae3b7a9",
+        "5b0063f32bea39749a6b9dcdc1e8634a27454b0d",
+        "ce065759dafbde61344febf60225499fa71e5b52"
+      ],
+      "requirements": [
+        "K01.1",
+        "K01.2",
+        "K01.3"
+      ],
+      "paths": [
+        "native/src/owned_character_completion_chart.rs",
+        "native/src/owned_character_independent_body.rs"
+      ],
+      "trace": "Complete actual affine cover from independently admitted original charts can retain measured detail across differing target tessellation; divergent physical folds cannot be flattened through this path. Directed metric face boxes exclude only provably separate pairs before the rational conflict observer; reversed exact pairs are not additional conflicts.",
+      "remaining": "General multiway nonmatching reconstruction and evidence-poor occluded anatomy, equipment and appearance.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
     }
   ],
   "owner_clarifications": [
@@ -21429,6 +21491,7 @@
       "E04.1"
     ],
     "recent_verified_source": {
+      "wp04_latest_verified_implementation_parent": "ce065759dafbde61344febf60225499fa71e5b52",
       "continuous_oblique_quaternion_readback": "9f955a1d25887a848b94b938ab7ac94464b7d6be",
       "exact_whole_cell_contact_and_flat_grazes": "d8b61c0e8c3befc210462f90ffc9fa8947b1f8d3",
       "signed_native_exact_harmonic_response": "356aa6bc8dff53eb49c92cb8d4138b52871835a7",
