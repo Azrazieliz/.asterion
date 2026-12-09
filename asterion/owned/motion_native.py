@@ -175,18 +175,19 @@ def mechanical_schema(limits):
     # Same ordinary signed spatial input for direct production and staged
     # continuation. The fleet profile requires recovered pressure, rather
     # than treating a collection of decorative tracer meshes as hydraulics.
-    reciprocal_fields=resident_displaced_solid["properties"]["reciprocalCrossColumn"]["properties"]
-    fleet_resident=object_schema({
-        "schema":{"const":"asterion.native-resident-convex-solid-liquid-displacement/1"},
-        "maximumEquivalentBedErrorMetres":positive,
-        "reciprocalCrossColumn":object_schema(reciprocal_fields),
-    })
-    ordinary_hull=schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"]
-    fleet_hull=object_schema({**ordinary_hull,"residentDisplacedSolid":fleet_resident})
-    schema["properties"]["liquidChannel"]["properties"]["immersedFleet"]=object_schema({
-        "schema":{"const":"asterion.native-reciprocal-immersed-fleet/1"},
-        "hulls":arr(fleet_hull,limits["surface_components"],2),
-    })
+    if limits["surface_components"]>=2:
+        reciprocal_fields=resident_displaced_solid["properties"]["reciprocalCrossColumn"]["properties"]
+        fleet_resident=object_schema({
+            "schema":{"const":"asterion.native-resident-convex-solid-liquid-displacement/1"},
+            "maximumEquivalentBedErrorMetres":positive,
+            "reciprocalCrossColumn":object_schema(reciprocal_fields),
+        })
+        ordinary_hull=schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"]
+        fleet_hull=object_schema({**ordinary_hull,"residentDisplacedSolid":fleet_resident})
+        schema["properties"]["liquidChannel"]["properties"]["immersedFleet"]=object_schema({
+            "schema":{"const":"asterion.native-reciprocal-immersed-fleet/1"},
+            "hulls":arr(fleet_hull,limits["surface_components"],2),
+        })
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
     bottom_cells=arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)
