@@ -108,7 +108,24 @@ def poisson_functions(namespace,plan,entries):
         ("rows",map_(range_(const(p["maximumSources"])),"index",bind([("row",at(get(var("features"),"/views"),var("index")))],
             branch(get(var("row"),"/active"),active,absent)))),
     ],record(values=flat(map_(var("rows"),"row",get(var("row"),"/values"))),mask=flat(map_(var("rows"),"row",get(var("row"),"/mask"))))))
-    return {"solid.depth-sources":read,"solid.encode-depth":encoded}
+    from .geometry_depth_frame_native import metric_frame_functions
+    from ..knowledge_providers import At, Both, C, Call, Entries, Filter, G, L, Len, Map, Merge, Q, R, Require, T, V
+    native=metric_frame_functions()
+    source=V("source")
+    key=G(source,"/sha256")
+    enrolled=Q("in",key,V("registered"))
+    native["solid.register-direct-depth-frames"]={"parameters":["sources","registry"],"body":L([
+        ("registered",Map(Entries(V("registry")),At(V("item"),C(0)))),
+        ("matched",Filter(V("sources"),enrolled,"source")),
+        ("actual",Require(Q("eq",Len({"op":"unique","value":Map(V("matched"),key,"source")}),Len(V("registered"))),
+            C(True),"all-signed-depth-registration-originals-are-present")),
+    ],Map(V("sources"),T(enrolled,L([
+        ("registration",At(V("registry"),key)),
+    ],Merge(source,R(frameRegistration=Call("metric.frame-register",V("registration"),
+        R(frame=G(V("registration"),"/targetFrame"),component=G(V("registration"),"/component"),
+            registeredSubject=G(V("registration"),"/registeredSubject")))))),source),"source"))}
+    native.update({"solid.depth-sources":read,"solid.encode-depth":encoded})
+    return native
 
 
 def depth_slot(maximum_bytes):
@@ -116,7 +133,7 @@ def depth_slot(maximum_bytes):
         "extensions":[".json"],"required":False,"multiple":True,"maxBytes":maximum_bytes,"nativeRoles":["depth"]}
 
 
-def direct_depth_presets(value, policy):
+def direct_depth_presets(value, policy, authorized=()):
     """Own complete measured-depth requests behind a visual choice."""
     if value is None:
         return {}
@@ -133,7 +150,7 @@ def direct_depth_presets(value, policy):
         scope=preset["scope"]
         request=preset["solidReconstruction"]
         if (not isinstance(scope,dict) or not {"schema","frame"}<=scope.keys()
-                or set(scope)-{"schema","frame","diagnosticLinearRgb"}
+                or set(scope)-{"schema","frame","diagnosticLinearRgb","frameRegistrations"}
                 or scope["schema"]!="asterion.direct-original-depth-construction/1" or not label(scope["frame"])):
             raise OwnedFault("invalid_resource_profile","A direct depth preset must name its registered metric frame")
         color=scope.get("diagnosticLinearRgb",[.5,.5,.5])
@@ -169,4 +186,15 @@ def direct_depth_presets(value, policy):
                     raise OwnedFault("invalid_resource_profile","Open depth presets require an enrolled fitting topology and independent depth tolerance")
             elif row.get("mode") is not None or not positive(row.get("targetCellSize")) or row["targetCellSize"]>=domain["size"]:
                 raise OwnedFault("invalid_resource_profile","Closed depth presets require a resolved smaller metric cell size")
+        registrations=scope.get("frameRegistrations")
+        if registrations is not None:
+            from .geometry_depth_frame_native import validate_frame_registration
+            if not isinstance(registrations,dict) or not registrations or len(registrations)>p["maximumSources"]:
+                raise OwnedFault("unscoped_local_depth_frame_registration","Choose bounded enrollment of exact original capture digests")
+            compatible={row["component"] for row in rows if row.get("mode") is None}
+            for digest,registration in registrations.items():
+                validate_frame_registration(registration,digest,scope["frame"],authorized,label)
+                if (not label(registration.get("registeredSubject")) or not label(registration.get("component"))
+                        or registration["component"] not in compatible):
+                    raise OwnedFault("unscoped_local_depth_frame_registration","Choose the actual subject and signed closed reconstruction component")
     return deepcopy(value)

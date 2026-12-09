@@ -108,6 +108,33 @@ def test_direct_depth_choice_is_an_original_bound_typed_scope():
         direct_depth_presets(choice,policy)
 
 
+def test_e03_direct_depth_frame_registration_requires_signed_distinct_world_witnesses():
+    from asterion.owned.geometry_poisson_native import direct_depth_presets
+    profile, source = setup_profile()
+    policy=profile["nativeMetricSurface"]["poissonPolicy"]
+    sha="a"*64
+    def capture(root,digest):
+        return {"namespace":"world-survey","revision":"fixed-survey","object":"world-survey:"+root,
+            "sourceMediaSha256":digest*64,"registeredStateSha256":"e"*64}
+    registration={"schema":"asterion.depth-rigid-original-frame-registration/1",
+        "depthOriginalSha256":sha,"localFrame":"depth-camera","targetFrame":"registered",
+        "component":source["component"],"registeredSubject":"observed-support","maximumCalibrationLandmarks":8,
+        "worldCaptures":{"fit":capture("fit","b"),"independent":capture("independent","c")},
+        "landmarks":[{"pixel":[i%2,i//2],"role":"fit" if i<3 else "heldout",
+            "evidence":"fit" if i<3 else "independent","landmark":str(i)} for i in range(4)]}
+    owned={"calibrated capture":{"scope":{"schema":"asterion.direct-original-depth-construction/1",
+        "frame":"registered","frameRegistrations":{sha:registration}},
+        "solidReconstruction":{"components":[{**{k:source[k] for k in ("component","surfaceRole","domain","targetCellSize",
+            "targetEdgeLength","connectedComponents")},"depthSources":[0,1]}]}}}
+    sealed=direct_depth_presets(owned,policy,{"fit","independent"})
+    assert sealed["calibrated capture"]["scope"]["frameRegistrations"][sha]["localFrame"]=="depth-camera"
+    with pytest.raises(OwnedFault,match="authorized immutable object"):
+        direct_depth_presets(owned,policy,{"fit"})
+    registration["landmarks"][0]["worldPointMetres"]=[0.,0.,1.]
+    with pytest.raises(OwnedFault,match="not caller-supplied"):
+        direct_depth_presets(owned,policy,{"fit","independent"})
+
+
 def test_retained_metric_appearance_invokes_the_registered_observer_not_a_new_hull():
     from asterion.knowledge_character_hull import hull_program
     program=hull_program({"maximumViews":4,"appearance":{},"originalDepth":{}},

@@ -4983,3 +4983,14 @@ are excluded from geometry, normal neighborhoods and free-space data.
 This is calibrated original-world registration, not autonomous
 discovery of unlabelled landmarks or an appearance claim. Authored
 fixtures check an exact known pose and disjoint capture rejection.
+
+The same scoped original-depth rigid registration is now callable from
+the E03 signed visual measured-depth presets. A sealed preset maps
+verified raw source SHA-256 values to separately pinned world metric
+capture objects and requires every enrolled original to be present.
+There is no caller override, fabricated camera, learned inference step,
+or second landmark engine. Separate regional Character and general
+registered metric witnesses share one execution contract. The authored
+source fixture rejects unapproved captures and caller-authored world
+points; the closed measured route remains separate from the open-sheet
+export stage.

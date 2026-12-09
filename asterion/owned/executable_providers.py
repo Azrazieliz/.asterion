@@ -1418,7 +1418,7 @@ class ExecutableNativeConstructor:
                     raise OwnedFault("unavailable_calibration","3D correspondence/camera calibration refers to unavailable authorized evidence")
                 preparation=surface_policy(profile["surface_preparation"])
                 solid=poisson_policy(profile["solid_reconstruction"])
-                direct_depth=direct_depth_presets(profile.get("direct_depth_presets"),solid)
+                direct_depth=direct_depth_presets(profile.get("direct_depth_presets"),solid,actual.keys())
                 if direct_depth:
                     controls.append({"id":"directDepthPreset","label":"Measured-depth reconstruction","type":"choice","default":"auto",
                         "options":[{"value":"auto","label":"From reference or direction"}]+[{"value":key,"label":key} for key in direct_depth]})
