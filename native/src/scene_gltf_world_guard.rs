@@ -137,7 +137,7 @@ pub(crate) fn scoped_world_witness(raw:&[u8],scene:usize,clip:Option<usize>,seco
         let view=NativeView::from_value(&input)?;
         let work=Cell::new(0);
         let asset=if source.asset.rig.is_some(){
-            let posed=dynamic::evaluate_observed_optics(&source.asset,&view,&bounds,c,&work,None,&mut None,&mut []);
+            let posed=dynamic::evaluate_observed_optics(&source.asset,&view,&bounds,c,&work,None,&mut None,&mut [],None);
             b.charge(work.get(),c)?;Arc::new(posed?)
         }else{
             if clip.is_some(){return Err("E_SCOPE: exact guarded pose requests an animation absent from this reopened scene".into());}

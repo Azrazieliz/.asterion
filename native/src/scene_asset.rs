@@ -1944,6 +1944,9 @@ impl NativeAsset{
             "components":instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},"node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "primitives":instances.iter().map(|i|json!({"node":i.node,"mesh":i.mesh,"primitive":i.primitive,"material":i.material,"vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>()});
         if let Some(rig)=&rig{description["animation"]=rig.describe();}
+        if !value["timeline"]["coordinateProofBinding"]["expressionPoseComponents"].is_null(){
+            description["requiresBoundOriginalExpressionPose"]=Value::Bool(true);
+        }
         if let Some(measured)=value.pointer("/extras/asterionMeasuredAbsorption"){
             let id=measured["component"].as_str().ok_or("E_BINDING: actual measured recipient shell identity")?;
             let coefficient=vector3(&measured["inverseMetresLinearRGB"])?;
@@ -2023,6 +2026,13 @@ impl NativeAsset{
         self.render_observed(width,height,view,budget,c,1,&mut work)
     }
     pub(crate) fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
+        self.render_observed_expression(width,height,view,budget,c,fragment_cost,work,None)
+    }
+    fn render_observed_expression(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64,
+        expressions:Option<&expression_surface::Bound<'_>>)->Result<NativeRendered>{
+        if expressions.is_none()&&self.asset.description["requiresBoundOriginalExpressionPose"]==true{
+            return Err("E_BINDING: this pose requires the pinned original source expressions, not fallback rest vertices".into());
+        }
         if self.asset.description["geometryWitnessOnly"]==true{
             return Err("E_SCOPE: an independent geometry witness is not an appearance renderer".into());
         }
@@ -2143,7 +2153,7 @@ impl NativeAsset{
             Ok((node,usize::try_from(row["index"].as_u64().ok_or("E_BINDING: actual authored optical slot")?)?))
         }).transpose()?;
         let evaluated=if self.asset.rig.is_some(){dynamic::evaluate_observed_optics(&self.asset,view,&view_budget,c,&pose_work,
-            camera_identity,&mut posed_camera,&mut posed_lights).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
+            camera_identity,&mut posed_camera,&mut posed_lights,expressions).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
         *work=pose_work.get().checked_add(camera_work).and_then(|v|v.checked_add(lighting_work))
             .ok_or("E_LIMIT: camera, timed lighting and posed scene work")?;let evaluated=evaluated?;
         let ordinary_view;
@@ -2297,6 +2307,7 @@ fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBo
     Ok(())
 }
 #[path="scene_pose_surface_observation.rs"]mod posed_surface_observation;
+#[path="scene_expression_surface.rs"]mod expression_surface;
 #[path="scene_surface_probe.rs"]pub(crate) mod semantic_surface_probe;
 fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<()>{
     let observed=native["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -2411,10 +2422,20 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
             .checked_add((instance.geometry.triangles.len()as u64).checked_mul(192)?)
     }).ok_or("E_LIMIT: rendered topology binding work")?}else{0};
     let fixed=fixed.checked_add(preparation.get()).and_then(|n|n.checked_add(binding_work)).ok_or("E_LIMIT: scene preparation work")?;
+    let mut expression_budget=crate::owned_inference::Budget::new(observer_memory as u64,
+        budget.fragment_work.checked_sub(fixed).ok_or("E_LIMIT: original expression preparation work")?);
+    let expression=match collision{
+        Some((geometry,policy))=>expression_surface::Bound::read(native,geometry,policy,&asset.asset,&mut expression_budget,cancel)?,
+        None=>None,
+    };
+    if expression.is_some(){bind_rendered_topology(native,&asset.asset,collision.ok_or("E_INVARIANT: original pose geometry")?.0,cancel)?;}
+    let fixed=fixed.checked_add(expression_budget.work).ok_or("E_LIMIT: original expression preparation work")?;
+    bounded.decoded_bytes=bounded.decoded_bytes.checked_sub(usize::try_from(expression_budget.live_bytes)?)
+        .ok_or("E_RESOURCE_EXHAUSTED: simultaneous expression pose identities")?;
     bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decode and raster work")?;
     check(cancel)?;*observed=fixed;
     let mut projection=0;
-    let frame=asset.render_observed(width,height,&view,&bounded,cancel,per_fragment,&mut projection);
+    let frame=asset.render_observed_expression(width,height,&view,&bounded,cancel,per_fragment,&mut projection,expression.as_ref());
     let work=fixed.checked_add(projection).ok_or("E_LIMIT: scene total work")?;
     *observed=work;let frame=frame?;
     let mut position_agreement=Value::Null;let mut sampled_shading=Value::Null;let mut sampled_material=Value::Null;

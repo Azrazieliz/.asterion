@@ -354,13 +354,14 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     scene_key_admitted=C(True) if scene_key_limit is None else Q("le",V("knots"),C(scene_key_limit))
     define("archive-scene",["state","captured","taskContext"],L([
         ("knots",Len(G(state,"/animated/timeline/times"))),
-        ("encoded",T(scene_key_admitted,
-            invoke("spatial_glb",R(media=Merge(G(state,"/animated"),
+        ("encoded",T(Q("ne",G(state,"/animated/timeline/coordinateProofBinding/expressionPoseComponents",C(None)),C(None)),
+            R(state=C("unavailable"),status=R(reason=C("portable-glb-does-not-encode-the-verified-original-expression-trajectory")),artifact=C(None)),
+            T(scene_key_admitted,invoke("spatial_glb",R(media=Merge(G(state,"/animated"),
                 R(explicitNativeViewLighting=G(state,"/view/lighting",C(None)),
                     explicitNativeViewCamera=R(camera=G(state,"/view/camera",C(None)),width=C(width),height=C(height),
                         background=G(state,"/view/background",C(None)),
                         dolly=G(state,"/view/cameraDolly",C(None))))))),
-            R(state=C("unavailable"),status=R(reason=C("native-key-count-exceeds-the-owned-long-output-grant")),artifact=C(None)))),
+            R(state=C("unavailable"),status=R(reason=C("native-key-count-exceeds-the-owned-long-output-grant")),artifact=C(None))))),
         ("available",Q("eq",G(V("encoded"),"/state"),C("available"))),
         ("identityScope",R(operation=C(operation),revision=G(V("captured"),"/revision"),input=V("captured"))),
         ("id",Call("identity",C(namespace),G(V("captured"),"/seed"),

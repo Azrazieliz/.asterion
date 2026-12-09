@@ -60,6 +60,13 @@ pub(super) fn observe(native:&Value,evaluated:&Asset,policy:&Value,b:&mut Budget
             driven.insert(row["id"].as_str().ok_or("E_BINDING: actual driven surface identifier")?);
         }
     }
+    if let Some(expression)=native["timeline"]["coordinateProofBinding"]["expressionPoseComponents"].as_array(){
+        b.reserve(u64::try_from(expression.len())?.checked_mul(96).ok_or("E_LIMIT: original expression normal observer roster")?)?;
+        for id in expression{
+            b.charge(16,c)?;
+            driven.insert(id.as_str().ok_or("E_BINDING: original expression normal observation component identity")?);
+        }
+    }
     let limit=if policy["maximumSampledNormalChordError"].is_null(){None}else{
         Some(policy["maximumSampledNormalChordError"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v<=2.)
             .ok_or("E_TYPE: actual sampled geometry normal chord tolerance")?)

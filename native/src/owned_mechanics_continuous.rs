@@ -7,7 +7,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
 
-fn digest(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+pub(super) fn digest(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     let available=b.max_bytes.saturating_sub(b.live_bytes);let(native,encoded)=crate::native_program::canonical_extent(value,available,0)?;
     let scratch=native.checked_mul(2).and_then(|v|v.checked_add(encoded.checked_mul(2)?)).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: mechanical predicate digest scratch")?;
     b.reserve(scratch)?;let result=(||->Result<_>{b.charge(native.checked_add(encoded).ok_or("E_LIMIT: predicate digest work")?,c)?;let source=crate::operative::canonical(value)?;

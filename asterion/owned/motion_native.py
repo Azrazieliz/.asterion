@@ -172,6 +172,8 @@ def mechanical_schema(limits):
     # Owned constitutive parameters and authorized original material
     # attachments; do not require the author to invent per-coordinate roots
     # for cloth or driven hair strips.
+    schema["properties"]["expressionSurfaces"]=arr(object_schema({
+        "component":label,"positions":arr(arr({"oneOf":[number,{"type":"object"}]},3,3),limits["coordinates"],1)}),limits["coordinates"],1)
     schema["properties"]["deformableSurfaces"]=arr(object_schema({
         "schema":{"const":"asterion.native-attached-deformable-surface/1"},
         "component":label,"materialKind":{"enum":["fabric","hair-ribbon"]},
@@ -1513,11 +1515,13 @@ def spatial_motion_program(namespace,plan,operations):
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("loop"),"/repeat"))),
         ("same_render_conventional",encode_additional_spatial_formats(namespace,entries,var("additional_formats"),
             var("pixels"),var("durations"),get(var("loop"),"/repeat"))),
-        ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=merge(var("animated"),
+        ("spatial_alternate",branch(compare("ne",get(var("animated"),"/timeline/coordinateProofBinding/expressionPoseComponents",None),const(None)),
+            const({"state":"unavailable","status":"portable GLB does not yet encode the complete verified original expression surface trajectory"}),
+            get(native_invocation(namespace,entries["spatial_glb"],record(media=merge(var("animated"),
             record(explicitNativeViewLighting=get(var("view"),"/lighting",None),
                 explicitNativeViewCamera=record(camera=get(var("view"),"/camera",None),width=const(width),height=const(height),
                     background=get(var("view"),"/background",None),
-                    dolly=get(var("view"),"/cameraDolly",None)))))),"/result")),
+                    dolly=get(var("view"),"/cameraDolly",None)))))),"/result"))),
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),

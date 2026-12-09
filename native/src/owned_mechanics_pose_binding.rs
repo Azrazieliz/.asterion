@@ -149,6 +149,22 @@ pub(crate) fn verify(
 mod tests{
     use super::*;
     #[test]
+    fn actual_world_expression_materialization_matches_independent_directed_source_sample(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<24);
+        let time=json!({"op":"time"});let q=json!({"op":"coordinate","index":0});
+        let source=vec![json!({"op":"mul","args":[q,{"op":"cos","args":[time]}]}),
+            json!(0.),json!({"op":"mul","args":[q,{"op":"sin","args":[time]}]})];
+        let policy=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8});
+        let actual=sample_authored_position(&source,&[1.5],0.5,&policy,&mut b,&c).unwrap();
+        let q=|_|Ok(Range::exact(1.5));let v=|_|Ok(Range::exact(0.));
+        let state=State{coordinate:&q,velocity:&v,time:Some(Range::exact(0.5))};
+        for i in 0..3{
+            let independent=evaluate(&source[i],&state,&policy,&mut b,&c).unwrap();
+            assert!(discrepancy(independent,f64::from(actual[i]),1e-6,1e-6).is_ok());
+        }
+        assert!(discrepancy(evaluate(&source[2],&state,&policy,&mut b,&c).unwrap(),0.,1e-6,1e-6).is_err());
+    }
+    #[test]
     fn interior_motion_disagrees_with_a_rest_position_that_matches_endpoints(){
         let c=AtomicBool::new(false);
         let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
@@ -209,6 +225,20 @@ fn observe_display_interval(path:&Path<'_>,coordinates:&[usize],b:&mut Budget,c:
     Ok(maximum)
 }
 
+pub(crate) fn expression_pose_pins(track:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<[String;2]>{
+    Ok([super::continuous::digest(track,b,c)?,super::continuous::digest(geometry,b,c)?])
+}
+pub(crate) fn sample_authored_position(terms:&[Value],q:&[f64],time:f64,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f32;3]>{
+    if terms.len()!=3{return Err("E_SHAPE: original expression position extent".into());}
+    let state=super::expression::State{coordinates:q,velocity:&[],time:Some(time)};
+    let mut out=[0.;3];
+    for (value,term) in out.iter_mut().zip(terms){
+        let x=b.with_live_scope(|b|super::expression::scalar(term,state,policy,b,c))?;
+        if x.abs()>f64::from(f32::MAX){return Err("E_RANGE: original expression position exceeds display precision".into());}
+        *value=x as f32;
+    }
+    Ok(out)
+}
 /// Check every exact playback segment against the actual directed solver
 /// witness that traversed the entire interval, not a producer's declared
 /// frame count or an unrelated sample receipt.
@@ -491,8 +521,17 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
     if rotor_segments!=0&&rotor_segments!=intervals.len()||spatial_segments!=0&&spatial_segments!=intervals.len(){
         return Err("E_BINDING: mixed exact immersed path and unsupported coordinate trajectory".into());
     }
+    let expression_components=geometry.get("expressionPoseComponents");
+    let expression_pins=if full&&expression_components.is_some_and(|v|!v.is_null()){
+        if rotor_segments!=0||spatial_segments!=0{
+            return Err("E_SCOPE: original source expression display cannot replace specialized immersed pose laws".into());
+        }
+        Some(expression_pose_pins(track,geometry,b,c)?)
+    }else{None};
+    let expression_components=expression_components.map(|v|super::copy(v,b,c)).transpose()?;
     b.reserve(4096)?;
-    Ok(json!({"complete":true,"segments":intervals.len(),"coordinates":count,
+    Ok(json!({"complete":true,"segments":intervals.len(),"expressionPoseComponents":expression_components,
+        "expressionPosePins":expression_pins,"coordinates":count,
         "verifiedStepInterval":[intervals.start,intervals.end],"coversWholeTrajectory":full,
         "scope":if rotor_segments!=0{"linear-liquid-collision-basis-with-separately-proved-original-mounted-rotor-rigid-trajectory"}
             else if spatial_segments!=0{"original-pair-collision-proof-is-for-chords; separate-spatial-rigid-numerical-replay-and-hydraulic-sphere-clearance"}

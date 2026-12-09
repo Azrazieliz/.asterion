@@ -785,10 +785,10 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
 
 #[cfg(test)]
 pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>)->Result<Asset>{
-    evaluate_observed_optics(asset,view,budget,c,observed,None,&mut None,&mut [])
+    evaluate_observed_optics(asset,view,budget,c,observed,None,&mut None,&mut [],None)
 }
 pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,
-    authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>,authored_lights:&mut[authored_lights::PosedLight])->Result<Asset>{
+    authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>,authored_lights:&mut[authored_lights::PosedLight],expressions:Option<&super::expression_surface::Bound<'_>>)->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
     let admit=|amount:u64|->Result<()>{
         check(c)?;observed.set(observed.get().checked_add(amount).filter(|n|*n<=budget.fragment_work)
@@ -849,7 +849,11 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
         let surface=animation.and_then(|clip|clip.surfaces.iter().find(|track|track.node==instance.node&&track.primitive==instance.primitive).map(|track|(track,animation_time(clip,view))));
         let coordinate_surface=coordinate_track.and_then(|track|track.surface(instance.node,instance.primitive));
         let has_deformation=node.skin.is_some()||!source.deformation.morphs.is_empty();
-        let geometry_work=if surface.is_some()||coordinate_surface.is_some(){
+        let expression=expressions.and_then(|path|path.rows(instance.mesh));
+        if expression.is_some()&&(surface.is_some()||coordinate_surface.is_some()||has_deformation){
+            return Err("E_CONFLICT: exact original expression pose cannot also own a cloth, skin, morph or direct XYZ surface".into());
+        }
+        let geometry_work=if expression.is_some()||surface.is_some()||coordinate_surface.is_some(){
             (source.positions.len()as u64).checked_mul(256)
                 .and_then(|n|n.checked_add((source.triangles.len()as u64).checked_mul(512)?))
         }else if has_deformation{
@@ -859,7 +863,7 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
             (source.positions.len()as u64).checked_mul(per_vertex).and_then(|n|n.checked_add(joints.checked_mul(512)?))
         }else{(source.positions.len()as u64).checked_mul(32)}.ok_or("E_LIMIT: posed component work")?;
         admit(geometry_work.checked_add(512).ok_or("E_LIMIT: posed component work")?)?;
-        if surface.is_some()||coordinate_surface.is_some(){
+        if expression.is_some()||surface.is_some()||coordinate_surface.is_some(){
             // Cloth samples already contain the final world-space solution.
             // Applying the owning joint or component transform again would
             // incorrectly double the file's solved motion.
@@ -868,7 +872,22 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
                 .and_then(|n|n.checked_add(source.deformation.bytes())).ok_or("E_LIMIT: posed final surface bytes")?;
             bytes=bytes.checked_add(extent).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed final surface memory")?;
             let mut geometry=(**source).clone();
-            if let Some(bindings)=coordinate_surface{let values=coordinates.as_deref().ok_or("E_INVARIANT: actual sampled coordinate state")?;
+            if let Some(rows)=expression{
+                let path=expressions.ok_or("E_INVARIANT: exact original expression pose")?;
+                let values=coordinates.as_deref().ok_or("E_BINDING: actual retained mechanical coordinate path")?;
+                let time=animation.map(|clip|animation_time(clip,view)).ok_or("E_CLOCK: actual original expression pose clock")?;
+                if rows.len()!=geometry.positions.len(){return Err("E_BINDING: original expression position extent".into());}
+                let remaining=budget.fragment_work.checked_sub(observed.get()).ok_or("E_LIMIT: original expression renderer work")?;
+                let mut meter=crate::owned_inference::Budget::new(u64::try_from(budget.decoded_bytes-bytes)?,remaining);
+                let result=(||->Result<()>{
+                    for (target,row) in geometry.positions.iter_mut().zip(rows){
+                        *target=crate::owned_mechanics::pose_binding::sample_authored_position(
+                            row["position"].as_array().ok_or("E_BINDING: actual finite original world expression")?,values,time,path.policy,&mut meter,c)?;
+                    }
+                    Ok(())
+                })();
+                admit(meter.work)?;result?;
+            }else if let Some(bindings)=coordinate_surface{let values=coordinates.as_deref().ok_or("E_INVARIANT: actual sampled coordinate state")?;
                 if bindings.len()!=geometry.positions.len(){return Err("E_SHAPE: actual mechanical surface binding extent".into());}
                 for(index,target)in geometry.positions.iter_mut().enumerate(){if index%4096==0{check(c)?;}for axis in 0..3{let value=values[bindings[index][axis]];if value.abs()>f32::MAX as f64{return Err("E_RANGE: actual mechanical surface exceeds display precision range".into());}target[axis]=value as f32;}}
             }else{let(track,time)=surface.ok_or("E_INVARIANT: selected actual surface path")?;

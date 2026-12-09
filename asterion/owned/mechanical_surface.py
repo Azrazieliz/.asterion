@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
+from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,filter_,concat,merge,require,function
 from .production_native import arithmetic,integer,length
 from .construction_native import range_,flat,fold,and_,kind_is
 
@@ -235,6 +235,13 @@ def surface_functions():
     ],map_(range_(const(3)),"axis",bind([("found",optional(var("index"),call("surface.binding-key",requested)))],
         branch(compare("eq",var("found"),const(None)),at(var("world"),var("axis")),
             require(compare("eq",get(var("found"),"/binding"),requested),record(op=const("coordinate"),index=get(var("found"),"/index")),"exact-final-surface-coordinate-after-key-lookup"))))))
+    authored=get(var("motion"),"/expressionSurfaces",[])
+    selected=filter_(authored,"entry",compare("eq",get(var("entry"),"/component"),get(component,"/id")))
+    functions["surface.expression-source"]=function(["motion","component"],bind([
+        ("rows",selected),
+    ],branch(compare("eq",length(var("rows")),const(0)),const(None),
+        require(compare("eq",length(var("rows")),const(1)),get(at(var("rows"),const(0)),"/positions"),
+            "unique-authored-original-expression-surface"))))
     functions["surface.geometry"] = function(["scene","motion"],bind([
         ("units",require(and_(compare("eq",get(var("scene"),"/lengthUnit"),const("m")),
             compare("in",get(var("scene"),"/matrixConvention"),const(["row-major","column-major"])),
@@ -249,9 +256,14 @@ def surface_functions():
         ("assembled",fold(get(var("scene"),"/components"),"component",record(vertices=const([]),triangles=const([])),bind([
             ("offset",length(get(var("acc"),"/vertices"))),
             ("physics",at(get(var("motion"),"/surfacePhysics"),get(component,"/id"))),
+            ("expression",call("surface.expression-source",var("motion"),component)),
+            ("expression_extent",require(branch(compare("eq",var("expression"),const(None)),const(True),
+                compare("eq",length(var("expression")),length(get(component,"/vertices")))),const(True),
+                "complete-original-expression-surface-incidence")),
             ("thickness",require(compare("ge",get(var("physics"),"/thickness"),const(0.)),get(var("physics"),"/thickness"),"actual-owned-surface-thickness")),
             ("vertices",map_(range_(length(get(component,"/vertices"))),"vertex",record(id=record(component=get(component,"/id"),vertex=var("vertex")),
-                source=record(component=get(component,"/id"),vertex=var("vertex")),position=call("surface.vertex",component,var("vertex"),var("index"),var("skin_matrices"))))),
+                source=record(component=get(component,"/id"),vertex=var("vertex")),position=branch(compare("eq",var("expression"),const(None)),call("surface.vertex",component,var("vertex"),
+                    var("index"),var("skin_matrices")),at(var("expression"),var("vertex")))))),
             ("triangles",map_(range_(length(get(component,"/triangles"))),"primitive",merge(record(id=record(component=get(component,"/id"),triangle=var("primitive")),
                 source=record(component=get(component,"/id"),triangle=var("primitive")),thickness=var("thickness"),
                 vertices=map_(at(get(component,"/triangles"),var("primitive")),"vertex",require(compare("lt",var("vertex"),length(get(component,"/vertices"))),
@@ -266,5 +278,7 @@ def surface_functions():
         sourceBindings=get(var("motion"),"/bindings"),surfacePhysics=get(var("motion"),"/surfacePhysics"),
         jointEnvelopes=map_(var("joints"),"joint",call("surface.joint-envelope",var("joint"),var("index"))),
         sourceFrame=get(var("scene"),"/frame"),sourceLengthUnit=get(var("scene"),"/lengthUnit"),
-        sourceSkinConvention=get(var("scene"),"/skinConvention"),worldMapping=const("identity-on-the-declared-native-scene-world-coordinates")),var("assembled"))))
+        sourceSkinConvention=get(var("scene"),"/skinConvention"),worldMapping=const("identity-on-the-declared-native-scene-world-coordinates")),
+        merge(var("assembled"),branch(compare("eq",length(authored),const(0)),const({}),
+            record(expressionPoseComponents=map_(authored,"entry",get(var("entry"),"/component"))))))))
     return functions
