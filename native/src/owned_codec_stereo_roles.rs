@@ -70,17 +70,25 @@ fn finish(mut sha:Sha256,scope:&Value,values:&[Value],b:&mut Budget,c:&AtomicBoo
 
 pub(super) fn stamp(document:&mut Value,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
     if document["extras"][NAME].is_null(){return Ok(());}
-    let (_,part)=primitive(document).ok_or("E_EXPORT: exact active editable stereo geometry for observed face-label binding")?;
-    let (positions,vcount)=bytes(document,binary,&part["attributes"]["POSITION"],5126,"VEC3",12)
-        .ok_or("E_EXPORT: actual Float32 stereo position incidence")?;
-    let (indices,icount)=bytes(document,binary,&part["indices"],5125,"SCALAR",4)
-        .ok_or("E_EXPORT: actual Uint32 stereo oriented index incidence")?;
-    if icount==0||icount%3!=0{return Err("E_EXPORT: exact stereo geometry triangle width".into());}
-    let roles=labels(&document["extras"][NAME],icount/3).ok_or("E_EXPORT: original stereo label resource/extent binding")?;
-    let mut sha=start(vcount,icount);
-    for extent in [positions,indices]{for block in extent.chunks(65536){b.charge(u64::try_from(block.len())?,c)?;sha.update(block);}}
-    let digest=finish(sha,&document["extras"][NAME],roles,b,c)?.ok_or("E_EXPORT: valid exact stereo face label")?;
-    document["extras"][NAME]["geometrySha256"]=json!(digest);
+    let next=(||->Result<Option<String>>{
+        let Some((_,part))=primitive(document)else{return Ok(None);};
+        let Some((positions,vcount))=bytes(document,binary,&part["attributes"]["POSITION"],5126,"VEC3",12)else{return Ok(None);};
+        let Some((indices,icount))=bytes(document,binary,&part["indices"],5125,"SCALAR",4)else{return Ok(None);};
+        if icount==0||icount%3!=0{return Ok(None);}
+        let Some(roles)=labels(&document["extras"][NAME],icount/3)else{return Ok(None);};
+        let mut sha=start(vcount,icount);
+        for extent in [positions,indices]{for block in extent.chunks(65536){b.charge(u64::try_from(block.len())?,c)?;sha.update(block);}}
+        finish(sha,&document["extras"][NAME],roles,b,c)
+    })()?;
+    let old=document["extras"][NAME]["geometrySha256"].as_str();
+    if let Some(digest)=next.filter(|d|old.is_none_or(|x|x==d.as_str())){
+        document["extras"][NAME]["geometrySha256"]=json!(digest);
+    }else{
+        // Composed or re-topologized GLB may still be a valid product.
+        // Leave its native source attachments intact, but do not stamp an
+        // earlier exact planar-face claim onto new conventional triangles.
+        if let Some(extras)=document["extras"].as_object_mut(){extras.remove(NAME);}
+    }
     Ok(())
 }
 
