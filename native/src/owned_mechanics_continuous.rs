@@ -128,7 +128,7 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
         None=>super::collision::verify(program,inputs,&path,start,b,c)?,
     };
     let oblique=if timed.is_some(){
-        geometry.as_ref().map(|value|super::collision::exact_oblique_zero_cells(value,b,c)).transpose()?
+        geometry.as_ref().map(|value|super::collision::exact_uniform_plane_zero_cells(value,b,c)).transpose()?
     }else{None};
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut all_proved=true;let mut any_violating=false;
     for(index,constraint)in source.iter().enumerate(){b.charge(1,c)?;if real(&constraint["compliance"])?!=0.{continue;}

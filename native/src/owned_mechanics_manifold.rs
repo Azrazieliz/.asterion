@@ -556,7 +556,7 @@ impl Problem<'_,'_>{
                 gaps.push(Range::interval(f64::NAN,f64::NAN));continue;
             }
             let geometric_zero=if let Some(support)=&self.finite{
-                support.seat(law.id,u,b,c)?.is_some_and(|seat|seat.kind=="exact-oblique-open-patch-with-uniform-normal-covector")
+                support.seat(law.id,u,b,c)?.is_some_and(|seat|super::super::collision::uniform_patch_exact_zero_kind(seat.kind))
             }else{false};
             let range=if geometric_zero{exact(0.)}else{law.gap(u,&state,program,b,c)?};
             gaps.push(range);
@@ -1127,9 +1127,9 @@ pub(in crate::owned_mechanics) mod tests{
             "forces":[-2.,-5.,-3.]}))
     }
     pub(in crate::owned_mechanics) fn finite_support_fixture(frictional:bool)->(Value,Value){
-        finite_patch_fixture(frictional,false,false,false)
+        finite_patch_fixture(frictional,false,false,false,0)
     }
-    fn finite_patch_fixture(frictional:bool,sliding:bool,rocking:bool,sloping:bool)->(Value,Value){
+    fn finite_patch_fixture(frictional:bool,sliding:bool,rocking:bool,sloping:bool,rotation:u8)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
         let q=|index|json!({"op":"coordinate","index":index});
@@ -1156,6 +1156,27 @@ pub(in crate::owned_mechanics) mod tests{
             // normalized normal remains part of the virtual-work chart.
             z[1][0]=expr("add",vec![constant(2.),q(1)]);
         }
+        let rotation_frame=if rotation!=0{
+            let time=json!({"op":"time"});
+            let angle=expr("mul",vec![constant(0.25),time]);
+            let make_matrix=|angle:Value|{
+                let cosine=expr("cos",vec![angle.clone()]);let sine=expr("sin",vec![angle]);
+                [[cosine.clone(),constant(0.),sine.clone()],[constant(0.),constant(1.),constant(0.)],
+                    [expr("neg",vec![sine]),constant(0.),cosine]]
+            };
+            let matrix=make_matrix(angle.clone());
+            let rocking_matrix=make_matrix(expr("add",vec![angle,q(0)]));
+            for (translated,face) in [(true,&mut a),(false,&mut z)]{for p in face{
+                let face_matrix=if translated&&rotation==2{&rocking_matrix}else{&matrix};
+                let local=[p[0].clone(),p[1].clone(),constant(0.)];
+                *p=std::array::from_fn(|axis|{
+                    let mut terms=(0..3).map(|k|expr("mul",vec![face_matrix[axis][k].clone(),local[k].clone()])).collect::<Vec<_>>();
+                    terms.push(if translated&&axis==2{q(0)}else{constant(0.)});
+                    expr("add",terms)
+                });
+            }}
+            Some(matrix)
+        }else{None};
         let first=json!({"component":"loaded","triangle":0});let second=json!({"component":"support","triangle":0});
         let edge=|i:usize,k:usize|expr("sub",vec![z[i][k].clone(),z[0][k].clone()]);
         let cross=(0..3).map(|k|{
@@ -1170,7 +1191,9 @@ pub(in crate::owned_mechanics) mod tests{
             expr("mul",vec![x[k].clone(),y[k].clone()])).collect());
         let scoped=|id:&str,wa:[f64;3],wz:[f64;3]|{
             let displacement=(0..3).map(|k|expr("sub",vec![anchor(&a,wa,k),anchor(&z,wz,k)])).collect::<Vec<_>>();
-            let tangents=[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant));
+            let tangents=if let Some(matrix)=&rotation_frame{
+                std::array::from_fn(|column|std::array::from_fn(|axis|matrix[axis][column].clone()))
+            }else{[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant))};
             let friction=json!({"coefficient":if frictional{0.75}else{0.},
                 "unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
                 "residualScale":1.,"multiplierScale":1.,
@@ -1203,8 +1226,11 @@ pub(in crate::owned_mechanics) mod tests{
             inputs["inverseMass"]=json!({"diagonal":[1.]});inputs["coordinateUnits"]=json!(["m"]);
             inputs["forceUnits"]=json!(["N"]);inputs["forces"]=json!([-2.]);
         }
-        inputs["constraints"]=json!([scoped("early-contact",[1.,0.,0.],[1.,0.,0.]),
-            scoped("late-contact",[0.,1.,0.],[0.,0.,1.])]);
+        inputs["constraints"]=if rotation!=0{
+            json!([scoped("early-contact",[1.,0.,0.],[0.,1.,0.]),
+                scoped("late-contact",[0.,1.,0.],[0.,1.,0.])])
+        }else{json!([scoped("early-contact",[1.,0.,0.],[1.,0.,0.]),
+            scoped("late-contact",[0.,1.,0.],[0.,0.,1.])])};
         inputs["collisionGeometry"]=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
             "vertices":vertices,"surfacePhysics":{"loaded":{"domain":"surface"},"support":{"domain":"surface"}},
             "triangles":[{"id":"a","source":first,"vertices":[0,1,2],"thickness":0.},
@@ -1262,7 +1288,7 @@ pub(in crate::owned_mechanics) mod tests{
     #[test]
     fn actual_sliding_open_finite_patch_carries_normal_load_without_fixed_anchor_coincidence(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (program,inputs)=finite_patch_fixture(false,true,false,false);
+        let (program,inputs)=finite_patch_fixture(false,true,false,false,0);
         // Every original moving anchor is offset from its named support
         // anchor throughout the clock; the open overlap itself evolves.
         let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
@@ -1285,7 +1311,7 @@ pub(in crate::owned_mechanics) mod tests{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
         let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
         for (frictional,rocking) in [(false,true),(true,false)]{
-            let (program,mut inputs)=finite_patch_fixture(frictional,true,rocking,false);
+            let (program,mut inputs)=finite_patch_fixture(frictional,true,rocking,false,0);
             if frictional{inputs["forces"][1]=json!(1.5);} // balances an otherwise plausible kinetic friction demand
             let result=super::super::super::continuous::verify(&program,&inputs,&from,&velocity,&to,&velocity,&mut b,&c).unwrap();
             assert_ne!(result["state"],"proved");
@@ -1299,7 +1325,7 @@ pub(in crate::owned_mechanics) mod tests{
         let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
         let run=|p:&Value,v:&Value,a:&[f64;3],z:&[f64;3],b:&mut Budget|
             super::super::super::continuous::verify(p,v,a,&velocity,z,&velocity,b,&c).unwrap();
-        let (program,inputs)=finite_patch_fixture(false,true,false,true);
+        let (program,inputs)=finite_patch_fixture(false,true,false,true,0);
         let actual=run(&program,&inputs,&from,&to,&mut b);
         assert_eq!(actual["state"],"proved");
         let cells=actual["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
@@ -1311,7 +1337,7 @@ pub(in crate::owned_mechanics) mod tests{
             assert!(seat["tangentLoadNewtons"].is_null());
         }
         assert_ne!(run(&program,&inputs,&[0.125,0.125,0.],&[0.125,0.25,0.],&mut b)["state"],"proved");
-        let (program,rocking)=finite_patch_fixture(false,true,true,true);
+        let (program,rocking)=finite_patch_fixture(false,true,true,true,0);
         assert_ne!(run(&program,&rocking,&from,&to,&mut b)["state"],"proved");
     }
 
@@ -1385,6 +1411,40 @@ pub(in crate::owned_mechanics) mod tests{
         assert!(witnessed["actualFiniteLoadSupport"].as_array().unwrap().iter().all(|seat|seat["normalLoadNewtons"].is_null()));
         inputs["forces"]=json!([2.]); // neither open support can pull the loaded plate
         assert_ne!(run(&inputs,&mut b)["state"],"proved");
+    }
+
+    #[test]
+    fn actual_prescribed_rotation_recovers_time_varying_normal_demand_without_fixed_anchors(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<33);
+        let prepare=|rotation|{
+            let (mut program,inputs)=finite_patch_fixture(false,false,false,false,rotation);
+            program["continuous"]["maximumIntervals"]=json!(512);
+            program["continuous"]["maximumDepth"]=json!(10);
+            program["continuous"]["minimumParameterWidth"]=json!(0.0005);
+            program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.12);
+            program["frictionSolve"]["basisTolerance"]=json!(0.04);
+            (program,inputs)
+        };
+        let run=|p:&Value,v:&Value,q:&[f64;1],b:&mut Budget|
+            super::super::super::continuous::verify(p,v,q,&[0.],q,&[0.],b,&c).unwrap();
+        let (program,inputs)=prepare(1);
+        let actual=run(&program,&inputs,&[0.],&mut b);
+        assert_eq!(actual["state"],"proved");
+        let cells=actual["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
+        assert!(!cells.is_empty());
+        for row in cells{
+            let seat=&row["actualFiniteLoadSupport"][0];
+            assert_eq!(seat["kind"],"exact-prescribed-rotating-open-patch-with-uniform-normal-covector");
+            let low=2./libm::cos(0.25*row["parameter"][0].as_f64().unwrap());
+            let high=2./libm::cos(0.25*row["parameter"][1].as_f64().unwrap());
+            let load=&seat["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=low&&load[1].as_f64().unwrap()>=high);
+        }
+        assert_ne!(run(&program,&inputs,&[0.125],&mut b)["state"],"proved");
+        let (program,unproved)=prepare(2);
+        // Same posed plane at q=0, but its source orientation now depends
+        // on a generalized coordinate and the pressure point can matter.
+        assert_ne!(run(&program,&unproved,&[0.],&mut b)["state"],"proved");
     }
 
     #[test]
