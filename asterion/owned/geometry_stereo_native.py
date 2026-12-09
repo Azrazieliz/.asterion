@@ -174,6 +174,10 @@ def stereo_program(namespace, plan, operations):
         return Call("stereo.read-original",G(scope,"/"+name),digest,C(mime))
     fitted=V("fit")
     requirement=V("requirements")
+    prepared_asset=V("preparedAsset")
+    prepared_component=At(G(prepared_asset,"/components"),C(0))
+    labels=G(prepared_component,"/faceLabels")
+    regions_observed=Q("ne",G(prepared_component,"/reconstructionEvidence/semanticAttachments",C(None)),C(None))
     observed_holdout=L([
         ("pin",resource("independentDepth",G(scope,"/independentDepthSha256"),["application/json"])),
         ("depth",invoke("depth_decode",bytes=G(V("pin"),"/bytes"))),
@@ -246,8 +250,12 @@ def stereo_program(namespace, plan, operations):
             protectedVertices=C([]),featureEdges=C([]))))),
         ("initial",asset),
         ("prepared",{"op":"geometry.prepare-retained-surface","asset":V("initial"),"policy":preparation}),
-        ("asset",Require(Q("eq",G(V("prepared"),"/state"),C("prepared")),G(V("prepared"),"/asset"),
+        ("preparedAsset",Require(Q("eq",G(V("prepared"),"/state"),C("prepared")),G(V("prepared"),"/asset"),
             "actual editable stereo mesh must survive ordinary surface preparation")),
+        ("asset",T(regions_observed,Merge(prepared_asset,R(extras=Merge(G(prepared_asset,"/extras",C({})),
+            R(asterionStereoObservedRegions=R(schema=C("asterion.stereo-observed-face-labels/1"),
+                component=G(prepared_component,"/id"),faceLabels=labels,sourceSha256=source_hashes,
+                taxonomyAuthority=C(False)))))),prepared_asset)),
         ("requirements",G(V("prepared"),"/requirements")),
         ("encoded",invoke("export",media=V("asset"))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),

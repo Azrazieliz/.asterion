@@ -869,6 +869,18 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
         let source=authored["components"].as_array().filter(|v|v.len()==1)
             .map(|v|&v[0]).ok_or("E_EXPORT: exactly one actual authored stereo surface")?;
         let source_colors=source["colors"].as_array();
+        let scoped_labels=&source["reconstructionEvidence"]["semanticAttachments"];
+        let labels_in_glb=&document["extras"]["asterionStereoObservedRegions"];
+        if !scoped_labels.is_null(){
+            if labels_in_glb["schema"]!="asterion.stereo-observed-face-labels/1"||labels_in_glb["component"]!=source["id"]||
+                labels_in_glb["sourceSha256"]!=scoped_labels["sourceSha256"]||
+                labels_in_glb["faceLabels"]!=source["faceLabels"]||labels_in_glb["taxonomyAuthority"]!=false||
+                parts.len()!=1{
+                return Err("E_EXPORT: conventional editable stereo role extras do not match exact original-bound face labels".into());
+            }
+        }else if !labels_in_glb.is_null(){
+            return Err("E_EXPORT: conventional stereo extras asserted unenrolled semantic face authority".into());
+        }
         let mut seen_colors=0usize;
         let mv=cap(limits,"maximumVertices")?;
         let mf=cap(limits,"maximumTriangles")?;
@@ -907,6 +919,27 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
                 faces.push([vertex(0)?,vertex(1)?,vertex(2)?]);
             }
         }
+        if !scoped_labels.is_null(){
+            let roles=source["faceLabels"].as_array().filter(|x|x.len()==faces.len())
+                .ok_or("E_EXPORT: actual decoded stereo semantic role incidence")?;
+            let oriented=source["triangles"].as_array().filter(|x|x.len()==faces.len())
+                .ok_or("E_EXPORT: exact authored oriented face labels")?;
+            let authored=source["vertices"].as_array().filter(|x|x.len()==vertices.len())
+                .ok_or("E_EXPORT: exact authored semantic vertex order")?;
+            for (p,native) in vertices.iter().zip(authored){
+                b.charge(80,c)?;
+                if p.map(|x|x as f32)!=finite_row::<3>(native)?.map(|x|x as f32){
+                    return Err("E_EXPORT: reopened semantic position accessor order differs from exact native face attachments".into());
+                }
+            }
+            for ((f,original),label) in faces.iter().zip(oriented).zip(roles){
+                b.charge(80,c)?;
+                let k=original.as_array().filter(|v|v.len()==3).ok_or("E_EXPORT: oriented original face indices")?;
+                if label.as_str().is_none_or(str::is_empty)||k.iter().zip(f).any(|(i,f)|i.as_u64()!=Some(*f as u64)){
+                    return Err("E_EXPORT: reopened face labels no longer refer to the same actual oriented triangle".into());
+                }
+            }
+        }
         let mut checked=if inputs["heldout"].is_null(){json!({"state":"missing-independent-original-depth",
             "heldoutUsedForFitting":false,"actualVisibleDepthCount":0,"hitCount":0,"maximumErrorSigma":null})}
             else{observe_independent(&vertices,&faces,&inputs["heldout"],limits,b,c)?};
@@ -918,6 +951,7 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
         checked["displayColorAccessorObserved"]=json!(seen_colors);
         checked["reopenedGlbSha256"]=decoded["sourceSha256"].clone();
         checked["usedActualActiveScene"]=json!(true);
+        checked["originalBoundSemanticFaceLabelsObserved"]=json!(!scoped_labels.is_null());
         Ok(checked)
     })?;
     let extent=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -1150,6 +1184,34 @@ mod future_calibrated_fixture{
         let (_,start,end,span)=coherent_cluster(&mut supported,2,0.05,1.).unwrap();
         assert_eq!(end-start,3);assert!(span<0.02);
         assert!(!supported[start..end].iter().any(|p|p.ordinal==3));
+    }
+
+    #[test]
+    fn original_bound_stereo_labels_attach_to_actual_reopened_export_triangles(){
+        let hashes=["a".repeat(64),"b".repeat(64)];
+        let mut asset=json!({"frame":"metric-source","lengthUnit":"m","joints":[],
+            "materials":[{"id":"diagnostic","base_color":[0.5,0.5,0.5,1.],"metallic":0.0,"roughness":1.0}],
+            "components":[{"id":"observed-patch","vertices":[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]],
+                "triangles":[[0,1,2]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.,1.]],
+                "material":0,"faceLabels":["source-panel"],"reconstructionEvidence":{"semanticAttachments":{"sourceSha256":hashes}}}],
+            "extras":{"asterionStereoObservedRegions":{"schema":"asterion.stereo-observed-face-labels/1",
+                "component":"observed-patch","sourceSha256":hashes,"faceLabels":["source-panel"],"taxonomyAuthority":false}}});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let c=AtomicBool::new(false);
+        let reopen=|source:&Value|{
+            let mut b=Budget::new(1<<24,1<<28);
+            let encoded=crate::owned_codec::encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+            crate::owned_codec::decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap()
+        };
+        let observed=|candidate:Value,source:&Value|observe_export(&json!({"decoded":candidate,"authored":source,"heldout":null}),
+            &settings(),&mut Budget::new(1<<24,1<<28),&c);
+        let decoded=reopen(&asset);
+        assert_eq!(observed(decoded.clone(),&asset).unwrap()["originalBoundSemanticFaceLabelsObserved"],true);
+        asset["extras"]["asterionStereoObservedRegions"]["faceLabels"][0]=json!("substituted-label");
+        assert!(observed(reopen(&asset),&asset).is_err());
+        let mut reordered=decoded;
+        reordered["parts"][0]["indices"]=json!([0,2,1]);
+        assert!(observed(reordered,&asset).is_err());
     }
 
     #[test]
