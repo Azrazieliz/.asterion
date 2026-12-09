@@ -156,6 +156,10 @@ def mechanical_schema(limits):
         "maximumWorkResidualJoules":positive,"maximumCumulativeWorkResidualJoules":positive,
         "bodies":arr(object_schema({"component":label,"massKg":positive,"externalForceNewtons":number,
             "cellFaces":arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)}),limits["surface_components"],1)})
+    schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]["properties"]["suspensionLinks"]=arr(
+        object_schema({"firstComponent":label,"secondComponent":label,"stiffnessNewtonsPerMetre":nonnegative,
+            "dampingNewtonSecondsPerMetre":nonnegative,"restOffsetDifferenceMetres":number}),
+        limits["surface_components"]*(limits["surface_components"]-1)//2)
     sample_weight_sweep={**positive,"maximum":1}
     schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"]["adjacentWetSupport"]={"oneOf":[
         object_schema({"schema":{"const":"asterion.native-two-cell-immersed-drag-support/1"},

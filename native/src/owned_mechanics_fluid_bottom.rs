@@ -7,6 +7,7 @@
 use super::*;
 use std::collections::{BTreeMap,BTreeSet};
 use interval::Range;
+#[path="owned_mechanics_fluid_bottom_links.rs"]mod links;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub(super) struct State{pub offset:f64,pub velocity:f64}
@@ -22,6 +23,7 @@ struct Body{
 pub(super) struct Plan{
     bodies:Vec<Body>,density:f64,step:f64,travel:f64,impulse_limit:f64,work_limit:f64,
     total_work_limit:f64,axis:usize,base:Vec<f64>,area:f64,
+    links:Vec<links::Link>,
 }
 impl Plan{
     pub(super) fn read(input:&Value,axis:usize,bindings:&[Value],q:&[f64],v:&[f64],
@@ -105,7 +107,8 @@ impl Plan{
             if faces.is_empty(){return Err("E_BINDING: original moving bottom needs actual full-cell faces".into());}
             bodies.push(Body{name:name.into(),mass,force,entry,coordinates,faces,vertices});
         }
-        Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.}))
+        let links=links::read(&raw["suspensionLinks"],&bodies,b,c)?;
+        Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.,links}))
     }
     pub(super) fn owns(&self,id:&Value)->bool{self.bodies.iter().any(|p|id==p.name)}
     pub(super) fn locate(&mut self,geometry:&Value,q:&[f64],origin:[f64;2],spacing:[f64;2],columns:usize,
@@ -196,6 +199,7 @@ impl Plan{
         let mut dt=self.step.min(remaining);
         let mut volume=Range::exact(0.);
         for row in water{b.charge(16,c)?;volume=volume.add(Range::exact(row[0]).mul(Range::exact(self.area)));}
+        if !self.links.is_empty(){return links::restrict(self,states,volume,gravity,remaining,b,c);}
         for (p,s) in self.bodies.iter().zip(states){
             b.charge(64,c)?;
             // All the liquid volume is a conservative upper pressure-force
@@ -211,10 +215,34 @@ impl Plan{
     }
     pub(super) fn half(&self,states:&mut[State],water:&[[f64;4]],gravity:f64,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
         if !dt.is_finite()||dt<=0.{return Err("E_NUMERIC: positive moving boundary half-step clock".into());}
+        if states.len()!=self.bodies.len(){return Err("E_BINDING: actual coupled moving-bottom state population".into());}
+        b.with_live_scope(|b|{
+            if self.links.is_empty(){return self.half_scoped(states,water,gravity,dt,ledger,b,c);}
+            b.reserve(bytes(states.len(),std::mem::size_of::<State>())?)?;
+            b.charge(bytes(states.len(),4)?,c)?;
+            let mut candidate=states.to_vec();
+            let mut evidence=*ledger;
+            self.half_scoped(&mut candidate,water,gravity,dt,&mut evidence,b,c)?;
+            b.charge(bytes(states.len(),4)?,c)?;
+            states.copy_from_slice(&candidate);
+            *ledger=evidence;
+            Ok(())
+        })
+    }
+    fn half_scoped(&self,states:&mut[State],water:&[[f64;4]],gravity:f64,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let e=Range::exact;
         let pressure_factor=e(self.density).mul(e(gravity)).mul(e(self.area));
         let dt_range=e(dt);
-        for (p,s) in self.bodies.iter().zip(states){
+        let(mut suspension_impulse,mut suspension_work)=(Vec::new(),Vec::new());
+        let trial=if self.links.is_empty(){None}else{
+            b.reserve(bytes(states.len(),2*std::mem::size_of::<Range>())?)?;
+            suspension_impulse.resize(states.len(),e(0.));
+            suspension_work.resize(states.len(),e(0.));
+            let trial=links::trial(self,states,water,gravity,dt,b,c)?;
+            links::observe(self,states,&trial,dt,&mut ledger.links,&mut suspension_impulse,&mut suspension_work,b,c)?;
+            Some(trial)
+        };
+        for (i,(p,s)) in self.bodies.iter().zip(states).enumerate(){
             let mut depth=0.;let mut independent=Range::exact(0.);
             for &(cell,_) in &p.faces{
                 b.charge(64,c)?;
@@ -224,12 +252,15 @@ impl Plan{
             }
             let pressure=self.density*gravity*self.area*depth;
             let load=p.force-pressure;let a=load/p.mass;
-            let next_v=s.velocity+dt*a;
-            let next_q=s.offset+dt*0.5*(s.velocity+next_v);
+            let(next_q,next_v)=if let Some(row)=&trial{(row[i].offset,row[i].velocity)}else{
+                let speed=s.velocity+dt*a;
+                (s.offset+dt*0.5*(s.velocity+speed),speed)
+            };
             if !next_v.is_finite()||!next_q.is_finite(){return Err("E_NUMERIC: actual moving bottom state".into());}
             let shift=e(next_q).sub(e(s.offset));let independent_pressure=pressure_factor.mul(independent);
             let reaction=independent_pressure.neg().mul(dt_range);
-            let impulse=e(p.mass).mul(e(next_v).sub(e(s.velocity))).sub(e(p.force).mul(dt_range).add(reaction));
+            let impulse=e(p.mass).mul(e(next_v).sub(e(s.velocity))).sub(e(p.force).mul(dt_range).add(reaction)
+                .add(suspension_impulse.get(i).copied().unwrap_or(e(0.))));
             let mut liquid_work=Range::exact(0.);let mut volume=Range::exact(0.);
             for &(cell,_) in &p.faces{
                 b.charge(96,c)?;
@@ -241,7 +272,7 @@ impl Plan{
                 liquid_work=liquid_work.add(pressure_factor.mul(e(water[cell][0])).mul(bed_shift));
             }
             let kinetic=e(0.5).mul(e(p.mass)).mul(e(next_v).square().sub(e(s.velocity).square()));
-            let work=kinetic.add(liquid_work).sub(e(p.force).mul(shift));
+            let work=kinetic.add(liquid_work).sub(e(p.force).mul(shift)).sub(suspension_work.get(i).copied().unwrap_or(e(0.)));
             let max=|r:Range|r.low.abs().max(r.high.abs());
             if !shift.defined||max(shift)>self.travel||!impulse.defined||max(impulse)>self.impulse_limit||
                 !work.defined||max(work)>self.work_limit||!volume.defined||!liquid_work.defined||!reaction.defined{
@@ -261,20 +292,34 @@ impl Plan{
         }
         Ok(())
     }
-    pub(super) fn receipt(&self,l:Ledger)->Value{
+    pub(super) fn receipt(&self,l:Ledger,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let name_bytes=self.links.iter().try_fold(0u64,|sum,link|->Result<u64>{
+            b.charge(6,c)?;
+            let names=link.name_a.len().checked_add(link.name_z.len()).ok_or("E_LIMIT: linked bottom evidence names")?;
+            sum.checked_add(bytes(names,4)?).ok_or_else(||"E_LIMIT: total linked bottom evidence names".into())
+        })?;
+        b.reserve(bytes(self.links.len().checked_add(self.bodies.len()).ok_or("E_LIMIT: bottom evidence population")?,512)?
+            .checked_add(name_bytes).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: bottom evidence extent")?)?;
         let wire=|r:Range|json!([r.low,r.high]);
-        json!({"schema":"asterion.native-moving-bottom-observation/1",
+        let mut receipt=json!({"schema":"asterion.native-moving-bottom-observation/1",
             "components":self.bodies.iter().map(|p|p.name.as_str()).collect::<Vec<_>>(),
             "observedBodyHalfUpdates":l.half_updates,"bodyPressureImpulseNewtonSeconds":wire(l.pressure_impulse),
             "liquidBoundaryWorkJoules":wire(l.liquid_work),"signedDisplacedVolumeCubicMetres":wire(l.displaced),
             "absoluteWorkResidualJoules":wire(l.error),"maximumMomentumResidualNewtonSeconds":l.max_impulse,
             "maximumCumulativeWorkResidualJoules":self.total_work_limit,
-            "model":"hydrostatic finite-volume moving impermeable bottom; no vertical fluid inertial momentum or arbitrary immersed-solid topology claim"})
+            "model":"hydrostatic finite-volume moving impermeable bottom; no vertical fluid inertial momentum or arbitrary immersed-solid topology claim"});
+        if !self.links.is_empty(){
+            let mut observed=l.links.wire();
+            observed["orderedEndpoints"]=json!(self.links.iter().map(|link|[link.name_a.as_str(),link.name_z.as_str()]).collect::<Vec<_>>());
+            receipt["reciprocalSuspension"]=observed;
+        }
+        Ok(receipt)
     }
 }
-pub(super) struct Ledger{pressure_impulse:Range,liquid_work:Range,displaced:Range,error:Range,max_impulse:f64,half_updates:usize}
+#[derive(Clone,Copy)]
+pub(super) struct Ledger{pressure_impulse:Range,liquid_work:Range,displaced:Range,error:Range,max_impulse:f64,half_updates:usize,links:links::Exchange}
 impl Ledger{
-    pub(super) fn new()->Self{Self{pressure_impulse:Range::exact(0.),liquid_work:Range::exact(0.),displaced:Range::exact(0.),error:Range::exact(0.),max_impulse:0.,half_updates:0}}
+    pub(super) fn new()->Self{Self{pressure_impulse:Range::exact(0.),liquid_work:Range::exact(0.),displaced:Range::exact(0.),error:Range::exact(0.),max_impulse:0.,half_updates:0,links:links::Exchange::new()}}
 }
 pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let policy=&config["movingBottomCoupling"];let receipt=&conservation["movingBottomExchange"];
@@ -301,6 +346,7 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
             return Err("E_BINDING: retained actual moving bottom impulse and work enclosure".into());
         }
     }
+    links::bind(&receipt["reciprocalSuspension"],policy,steps,b,c)?;
     let base=array(&conservation["actualCellBedLevelsMetres"])?;
     let check=|states:&Value,levels:&Value,b:&mut Budget|->Result<()>{
         let states=array(states)?;let levels=array(levels)?;
@@ -343,6 +389,10 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
         before[field]=json!([sum.low,sum.high]);
     }
     before["maximumMomentumResidualNewtonSeconds"]=json!(real(&before["maximumMomentumResidualNewtonSeconds"])?.max(real(&after["maximumMomentumResidualNewtonSeconds"])?));
+    if !before["reciprocalSuspension"].is_null()||!after["reciprocalSuspension"].is_null(){
+        let limit=real(&before["maximumCumulativeWorkResidualJoules"])?;
+        links::merge(&mut before["reciprocalSuspension"],&after["reciprocalSuspension"],limit)?;
+    }
     Ok(())
 }
 #[cfg(test)]
@@ -353,16 +403,53 @@ mod fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
         let p=Plan{bodies:vec![Body{name:"floor".into(),mass:2.,force:8.,entry:State{offset:0.,velocity:0.},coordinates:vec![],
             faces:vec![(0,[0,1])],vertices:BTreeMap::new()}],density:1.,step:0.125,travel:0.125,impulse_limit:1e-8,work_limit:1e-8,
-            total_work_limit:1e-6,axis:1,base:vec![0.],area:1.};
+            total_work_limit:1e-6,axis:1,base:vec![0.],area:1.,links:vec![]};
         let water=[[0.5,0.,0.25,0.]];
         let mut state=p.entry();let mut ledger=Ledger::new();
         p.half(&mut state,&water,8.,0.125,&mut ledger,&mut b,&c).unwrap();
         assert_eq!(state[0].velocity,0.25);assert_eq!(state[0].offset,0.015625);
         assert_eq!(p.beds(&state).unwrap(),vec![0.015625]);
-        let evidence=p.receipt(ledger);
+        let evidence=p.receipt(ledger,&mut b,&c).unwrap();
         assert!(evidence["bodyPressureImpulseNewtonSeconds"][1].as_f64().unwrap()<0.);
         assert!(evidence["liquidBoundaryWorkJoules"][0].as_f64().unwrap()>0.);
         assert!(evidence["signedDisplacedVolumeCubicMetres"][0].as_f64().unwrap()>0.);
         assert_eq!(water[0][0],0.5);
+    }
+    #[test]
+    fn reciprocal_suspension_conserves_antisymmetric_midpoint_and_retained_exchange(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let bodies=["a","z"].into_iter().enumerate().map(|(i,name)|Body{name:name.into(),mass:1.,force:8.,
+            entry:State{offset:0.,velocity:if i==0{1.}else{-1.}},coordinates:vec![],faces:vec![(i,[2*i,2*i+1])],vertices:BTreeMap::new()}).collect::<Vec<_>>();
+        let policy=json!({"maximumCumulativeWorkResidualJoules":1e-6,
+            "suspensionLinks":[{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
+                "dampingNewtonSecondsPerMetre":1.,"restOffsetDifferenceMetres":0.}]});
+        let actual_links=links::read(&policy["suspensionLinks"],&bodies,&mut b,&c).unwrap();
+        let p=Plan{bodies,density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,
+            total_work_limit:1e-6,axis:1,base:vec![0.,0.],area:1.,links:actual_links};
+        let water=[[1.,0.,0.25,0.];2];
+        let mut state=p.entry();let mut ledger=Ledger::new();
+        let dt=0.125;
+        assert!(p.substep(&state,&water,8.,dt,&mut b,&c).unwrap()>0.);
+        p.half(&mut state,&water,8.,dt,&mut ledger,&mut b,&c).unwrap();
+        // Hydrostatic and external force cancel for each panel. In the
+        // antisymmetric mode the two-body system reduces to one closed form.
+        let w=1./(1.+dt+2.*dt*dt);
+        assert!((state[0].offset-dt*w).abs()<1e-13);
+        assert!((state[0].velocity-(2.*w-1.)).abs()<1e-13);
+        assert!((state[0].velocity+state[1].velocity).abs()<1e-13);
+        let one=p.receipt(ledger,&mut b,&c).unwrap();
+        let pair=&one["reciprocalSuspension"];
+        assert!(real(&pair["dissipatedEnergyJoules"][0]).unwrap()>0.);
+        assert!(real(&pair["signedElasticEnergyChangeJoules"][0]).unwrap()>0.);
+        let mut pair_joined=pair.clone();
+        links::merge(&mut pair_joined,pair,1e-6).unwrap();
+        links::bind(&pair_joined,&policy,1,&mut b,&c).unwrap();
+        pair_joined["orderedEndpoints"][0][1]=json!("falsified");
+        assert!(links::bind(&pair_joined,&policy,1,&mut b,&c).is_err());
+        let before=state.clone();
+        let denied=AtomicBool::new(true);
+        assert!(p.half(&mut state,&water,8.,dt,&mut ledger,&mut b,&denied).is_err());
+        assert_eq!(state,before);
+        assert_eq!(ledger.links.count,1);
     }
 }

@@ -739,7 +739,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false})).unwrap_or(Value::Null),bottom.map(|p|p.receipt(bottom_ledger)).unwrap_or(Value::Null),hydraulic.receipt()))
+                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false})).unwrap_or(Value::Null),
+                bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt()))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
         run.add(advanced,&energy,&momentum,b,c)?;
