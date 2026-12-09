@@ -135,9 +135,11 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     let l=finite_row::<3>(&chart["frameBasis"]["lateral"])?;
     let n=finite_row::<3>(&chart["frameBasis"]["normal"])?;
     let arms=finite_row::<2>(&chart["armLengthsMetres"])?;
-    let moving_reference=match chart["referenceMode"].as_str(){
-        Some("observed-first-arm")=>true,Some("fixed-calibrated-forward")=>false,
-        None if chart["referenceMode"].is_null()=>false,
+    let (moving_reference,moving_plane)=match chart["referenceMode"].as_str(){
+        Some("observed-first-arm")=>(true,false),
+        Some("observed-first-arm-moving-plane")=>(true,true),
+        Some("fixed-calibrated-forward")=>(false,false),
+        None if chart["referenceMode"].is_null()=>(false,false),
         _=>return Err("E_TYPE: actual measured hinge reference mode".into()),
     };
     let gap=real(&policy["maximumRayGapMetres"])?;
@@ -145,6 +147,10 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     let tolerance=real(&policy["maximumArmErrorMetres"])?;
     let leverage=real(&policy["minimumTriangulationSine"])?;
     let swing=real(&policy["maximumUnaliasedAnglePerKnot"])?;
+    let axis_length=if moving_plane{let span=real(&chart["axisMarkerDistanceMetres"])?;
+        if span<4.*tolerance{return Err("E_UNIDENTIFIED: actual hinged axis marker is too close to distinguish its direction".into());}
+        Some(span)
+    }else{None};
     let sigma=real(&chart["angularMeasurementSigmaRad"])?;
     if (dot(cross(f,l),n)-1.).abs()>1.0e-7||
         [f,l,n].into_iter().any(|v|(dot(v,v)-1.).abs()>1.0e-7)||
@@ -188,7 +194,8 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
         let time=reduced(raw.0.checked_mul(delta.0).ok_or("E_LIMIT: original calibrated stereo time numerator")?,
             raw.1.checked_mul(delta.1).ok_or("E_LIMIT: original calibrated stereo time denominator")?);
         let exact_time=json!({"numerator":i64::try_from(time.0)?,"denominator":i64::try_from(time.1)?});
-        if ["root","hinge","tip"].into_iter().any(|key|x[key].is_null()||y[key].is_null()){
+        if ["root","hinge","tip"].into_iter().any(|key|x[key].is_null()||y[key].is_null())||
+            moving_plane&&(x["axis"].is_null()||y["axis"].is_null()){
             missing+=1;gap_since_last|=previous_visible.is_some();
             output.push(json!({"time":exact_time,"value":[0.0],"visible":[false],"sigma":sigma,
                 "availability":"unobserved-original-marker","placeholderNotAValueOrObservation":true}));
@@ -197,8 +204,15 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
         let point=|key:&str|triangulate(a,z,finite_row::<2>(&x[key])?,finite_row::<2>(&y[key])?,leverage,gap,reprojection);
         let root=point("root")?;let hinge=point("hinge")?;let tip=point("tip")?;
         let (first,second)=(sub(hinge,root),sub(tip,hinge));
+        let axis=if let Some(span)=axis_length{
+            let p=sub(point("axis")?,hinge);let size=length(p);
+            if !size.is_finite()||size<=0.||(size-span).abs()>tolerance{
+                return Err("E_UNACCEPTED: actual original hinge-axis attachment did not retain its calibrated metric distance".into());
+            }
+            scale(p,size.recip())
+        }else{n};
         if [first,second].into_iter().zip(arms).any(|(v,len)|
-            (length(v)-len).abs()>tolerance||dot(n,v).abs()>tolerance)||
+            (length(v)-len).abs()>tolerance||dot(axis,v).abs()>tolerance)||
             !moving_reference&&(dot(f,first)<=0.||dot(l,first).abs()>tolerance){
             return Err("E_UNACCEPTED: triangulated original edge does not match the independently calibrated hinge chart".into());
         }
@@ -207,9 +221,9 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
             // Use independently triangulated directions at this acquired
             // clock; neither world yaw nor the base translation becomes a
             // fictitious motion of the hinge.
-            let (fx,fy)=(dot(f,first),dot(l,first));
-            let (sx,sy)=(dot(f,second),dot(l,second));
-            (fx*sy-fy*sx).atan2(fx*sx+fy*sy)
+            let proximal=sub(first,scale(axis,dot(axis,first)));
+            let distal=sub(second,scale(axis,dot(axis,second)));
+            dot(axis,cross(proximal,distal)).atan2(dot(proximal,distal))
         }else{dot(l,second).atan2(dot(f,second))};
         if let Some((before,last))=previous_visible{
             angle+=( (last-angle)/std::f64::consts::TAU).round()*std::f64::consts::TAU;
@@ -236,7 +250,7 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     Ok(json!({"samples":output,"phaseOrigin":output.first().ok_or("E_EVIDENCE: actual first original hinge frame")?["time"],
         "sourceRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],"sourceSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
         "state":"actual-observed-stereo-hinge","occludedOriginalSamples":missing,
-        "usedActualMovingProximalArmReference":moving_reference,"hiddenTrajectoryObserved":false,
+        "usedActualMovingProximalArmReference":moving_reference,"usedActualMovingAxisMarker":moving_plane,"hiddenTrajectoryObserved":false,
         "forceEvidence":false,"canonicalMutation":false}))
 }
 
@@ -265,6 +279,37 @@ mod future_calibrated_stereo_hinge_source{
         assert_eq!(result["samples"][2]["visible"],json!([false,false,false]));
         assert!((result["samples"][3]["value"][0].as_f64().unwrap()-0.3).abs()<1.0e-9);
         assert_eq!(result["hiddenTrajectoryObserved"],false);
+    }
+
+    #[test]
+    fn original_axis_marker_allows_the_entire_hinge_plane_to_move(){
+        let a=json!([[200.,0.,80.,0.],[0.,200.,60.,0.],[0.,0.,1.,0.]]);
+        let z=json!([[200.,0.,80.,-40.],[0.,200.,60.,0.],[0.,0.,1.,0.]]);
+        let samples=|camera:Camera|(0..5).map(|i|{
+            let angle=0.11+f64::from(i)*0.07;
+            let turn=0.12+f64::from(i)*0.02;
+            let hinge=[0.1,0.,2.];
+            let root=add(hinge,[-0.3,0.,0.]);
+            let distal=add(hinge,[0.3*turn.cos(),0.3*turn.sin()*angle.cos(),0.3*turn.sin()*angle.sin()]);
+            let axis=add(hinge,[0.,-0.2*angle.sin(),0.2*angle.cos()]);
+            json!({"time":[i,10],"root":camera.project(root),"hinge":camera.project(hinge),
+                "tip":camera.project(distal),"axis":camera.project(axis)})
+        }).collect::<Vec<_>>();
+        let mut request=json!({"chart":{"schema":"asterion.native-stereo-hinge-chart/1","frame":"bench-metric","referenceMode":"observed-first-arm-moving-plane",
+            "geometricAuthority":"independently-measured-hinge-frame-and-arms","clockAuthority":"actual-original-camera-clock-calibration",
+            "clockField":"time","secondsPerClockUnit":[1,1],"angularMeasurementSigmaRad":0.002,"armLengthsMetres":[0.3,0.3],"axisMarkerDistanceMetres":0.2,
+            "frameBasis":{"forward":[1.,0.,0.],"lateral":[0.,1.,0.],"normal":[0.,0.,1.]}},
+            "views":[{"sourceRoot":"left-root","sourceSha256":"a".repeat(64),"projection":a,"frames":samples(Camera::new(&a).unwrap())},
+            {"sourceRoot":"right-root","sourceSha256":"b".repeat(64),"projection":z,"frames":samples(Camera::new(&z).unwrap())}]});
+        let policy=json!({"maximumRayGapMetres":0.0001,"maximumReprojectionPixels":0.1,"maximumArmErrorMetres":0.005,
+            "minimumTriangulationSine":0.025,"maximumUnaliasedAnglePerKnot":0.4,"maximumAngularSigmaRad":0.02,
+            "minimumBaselineMetres":0.1,"maximumObservations":24,"minimumTrackSamples":4});
+        let run=|x:&Value|observe(x,&policy,&mut Budget::new(1<<24,1<<28),&AtomicBool::new(false));
+        let out=run(&request).unwrap();
+        assert_eq!(out["usedActualMovingAxisMarker"],true);
+        assert!((out["samples"][3]["value"][0].as_f64().unwrap()-0.18).abs()<1.0e-9);
+        request["chart"]["axisMarkerDistanceMetres"]=json!(0.08);
+        assert!(run(&request).is_err());
     }
 
     #[test]
