@@ -371,7 +371,7 @@ fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&V
     let (observed_id,observed)=found.ok_or("E_BINDING: no exact independently observed source sample for lower layer")?;
     if id!=observed_id{return Err("E_BINDING: exact lower layer authority differs from compositor receipt".into());}
     let opacity=finite(&proof["surfaceOpacity"])?;
-    if !(0. ..=1.).contains(&opacity)||opacity==0.||channels==3&&opacity!=1.{
+    if !(0. ..=1.).contains(&opacity)||opacity==0.||channels==3&&!stacked&&opacity!=1.{
         return Err("E_BINDING: actual effective lower layer opacity in its native channel model".into());
     }
     if interpolate{return Ok((observed.subpixel(point,opacity,b)?,true));}
@@ -486,7 +486,7 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
     }
     nearest.check_inverse(pixel,point(&front["sourceCoordinate"])?,b)?;
     let one=Range::exact(1.);let zero=Range::exact(0.);let mut coverage=zero;let mut colors=[zero;3];
-    let mut seen=BTreeSet::new();let mut proofs=Vec::with_capacity(layers.len());
+    let mut seen=BTreeSet::new();let mut proofs=Vec::with_capacity(layers.len());let mut rgb_closed=false;
     for ((depth,hit),row) in hits.into_iter().zip(layers){
         b.charge(192,0)?;
         if depth!=count(&row["currentLayer"])?||hit.region!=label(&row["region"])?||
@@ -498,11 +498,15 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
         let id=label(&row["backingId"])?;
         let media=observations.get(id).ok_or("E_BINDING: independent lower backing observation")?.media;
         if !seen.insert(media){return Err("E_BINDING: distinct backing ray members need separate protected layer evidence".into());}
-        let a=if channels==4{alpha_unit(rgba[3])}else{one};
+        let a=if channels==4{alpha_unit(rgba[3])}else{Range::exact(hit.opacity)};
+        rgb_closed|=a.low==1.;
         let remain=one.sub(a);
         for ch in 0..3{colors[ch]=a.mul(rgba[ch]).add(remain.mul(colors[ch]));}
         coverage=a.add(remain.mul(coverage));
         proofs.push((a,interpolated));
+    }
+    if channels==3&&!rgb_closed{
+        return Err("E_UNACCEPTED: measured RGB backing stack still transmits past every independent layer".into());
     }
     if !coverage.defined||coverage.low<=0.{return Err("E_UNACCEPTED: no independently observed stacked backing coverage".into());}
     let mut color=Vec::with_capacity(channels);
@@ -1706,6 +1710,50 @@ mod compositor_tests{
         input["sequenceClock"]["frameDelay"]=delay;
         policy["heldOutRayTraces"][0]["independentCalibration"]["mediaSha256"]=json!("b".repeat(64));
         assert!(observe(&policy,&input,&prior,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).is_err());
+    }
+
+    #[test]
+    fn actual_rgb_backings_apply_each_layer_opacity_over_proved_opaque_support(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let tile=|id:&str,region:&str,digest:&str,rgb:[f64;3]|json!({
+            "backingId":id,"frontRegion":"ribbon","region":region,"originalOccluder":"original-front",
+            "artworkSha256":"a".repeat(64),"sourceRect":[0,0,1,1],"channels":3,"samples":rgb,
+            "sampling":{"mode":"bounded-premultiplied-bilinear/1","maximumTapPremultipliedDifference":1.},
+            "independentCalibration":{"evidenceRoot":id,"revision":"protected-separated-observation",
+                "mediaSha256":digest,"partition":"protected-independent"}});
+        let policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/8",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.001,
+            "minimumEffectiveOpacity":0.1,"maximumSourceUncertainty":0.000001,
+            "maximumPigmentLawsPerSample":6,"maximumLinearOutputError":0.00000000001,
+            "maximumLinearSearchNodes":256,"maximumAlphaSearchNodes":512,"maximumNeighbourCandidates":16,
+            "coordinateCharts":[],"maximumIsolatedBackingSamples":6,
+            "maximumBackedLayersPerRay":4,"maximumBackedRayCellsPerWindow":16,
+            "isolatedBackings":[tile("protected-far","far",&"b".repeat(64),[-0.5,0.,0.5]),
+                tile("protected-near","near",&"c".repeat(64),[0.5,0.5,0.])]});
+        let original=json!({"shape":[1,3,1,1],"values":[0.,0.,0.]});
+        let proof=|id:&str,region:&str,layer:usize,opacity:f64|json!({
+            "backingId":id,"region":region,"originalOccluder":"original-front","sourceCoordinate":[0,0],
+            "currentLayer":layer,"originalCoverLayer":4,"surfaceOpacity":opacity,"noInterveningLayers":false,"sampling":"exact-lattice"});
+        let witness=json!({"region":"ribbon","originalOccluder":"original-front","sourceCoordinate":[0.,0.],
+            "pixelIndex":0,"completionWasGenerated":true,"completionSample":[0.5,-0.5,0.25],
+            "currentLayer":3,"surfaceOpacity":0.5,"usesGeneratedBackground":false,"pigmentOperationCount":0,"pigmentLaws":[],
+            "isolatedBackingStack":[proof("protected-far","far",1,1.),proof("protected-near","near",2,0.25)]});
+        let cell=|region:&str,layer:usize,opacity:f64|json!({"region":region,"layer":layer,"surfaceOpacity":opacity,"pigmentCount":0,
+            "points":[[-1.,-1.],[2.,-1.],[-1.,2.]],"original":[[-1.,-1.],[2.,-1.],[-1.,2.]],"flow":[0.,0.]});
+        let mut input=json!({"schema":"asterion.native-artwork-revealed-material-samples/2",
+            "sourceSha256":"a".repeat(64),"frames":[{"frame":0,"sampleCount":1,"samples":[witness],
+                "rayCells":[cell("near",2,0.25),cell("ribbon",3,0.5),cell("far",1,1.)]}]});
+        // Opaque far contributes 3/8, translucent near 1/8, upper 1/2.
+        let actual=json!([0.125,-0.1875,0.3125]);
+        let (_,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[3,1,1,1],[0,0,1],&mut b).unwrap();
+        assert_eq!(receipt["provedContributingBackingMembers"],2);
+        let foreground_ignores_near_opacity=json!([0.5,0.,0.125]);
+        assert!(observe(&policy,&input,&Value::Null,foreground_ignores_near_opacity.as_array().unwrap(),&original,[3,1,1,1],[0,0,1],&mut b).is_err());
+        input["frames"][0]["rayCells"][2]["surfaceOpacity"]=json!(0.75);
+        input["frames"][0]["samples"][0]["isolatedBackingStack"][0]["surfaceOpacity"]=json!(0.75);
+        assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[3,1,1,1],[0,0,1],&mut b).is_err());
     }
 
 }

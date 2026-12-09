@@ -915,7 +915,7 @@ def _raster_functions(functions, define, call, plan, policy):
                     Q("le",At(V("position"),C(0)),V("xFloor")),Q("ge",At(V("position"),C(0)),V("xFloor")),
                     Q("le",At(V("position"),C(1)),V("yFloor")),Q("ge",At(V("position"),C(1)),V("yFloor"))),
                 Q("eq",Len(G(lower,"/cell/pigment")),C(0)),
-                Q("ge",V("lowerOpacity"),C(1.)) if channels==3 else Q("gt",V("lowerOpacity"),C(0.)),
+                Q("ge",V("lowerOpacity"),C(1.)) if channels==3 and not stacked_backings else Q("gt",V("lowerOpacity"),C(0.)),
                 # No unobserved, distinct lower layer beneath the isolated backing.
                 C(True) if stacked_backings else
                 Q("eq",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(lower,"/cell/layer"))),V("point")),C(None))),
@@ -930,7 +930,7 @@ def _raster_functions(functions, define, call, plan, policy):
                 T(_all(V("hitsAtLayer"),Q("eq",G(V("item"),"/cell/region"),G(V("firstAtLayer"),"/cell/region"))),
                     call("isolated-backed-layer",V("front"),V("firstAtLayer"),V("cells"),V("originalCells"),V("source"),V("point")),C(None)))
             lower_layers=Map(V("depths"),at_layer,"depth")
-            coverage=lambda rgba: A("div",A("add",At(rgba,C(3)),C(1.)),C(2.)) if channels==4 else C(1.)
+            coverage=lambda rgba: A("div",A("add",At(rgba,C(3)),C(1.)),C(2.)) if channels==4 else G(V("item"),"/proof/surfaceOpacity")
             apply=L([("rgba",G(V("item"),"/values")),("a",coverage(V("rgba"))),("remain",A("sub",C(1.),V("a")))],R(
                 coverage=A("add",V("a"),A("mul",V("remain"),G(V("acc"),"/coverage"))),
                 premult=Map(C([0,1,2]),A("add",A("mul",V("a"),At(V("rgba"),V("axis"))),
@@ -942,8 +942,13 @@ def _raster_functions(functions, define, call, plan, policy):
                 A("div",At(G(V("mixture"),"/premult"),V("item")),G(V("mixture"),"/coverage")))))
             rgba=Concat(rgb,List(A("sub",A("mul",C(2.),G(V("mixture"),"/coverage")),C(1.)))) if channels==4 else rgb
             distinct_media={"op":"unique","value":Map(V("observedLayers"),G(V("item"),"/separateMedia"))}
+            # Without an encoded alpha channel RGB cannot represent a
+            # stack still transmitting beyond its measured support. A
+            # separately observed opaque member closes that support;
+            # other measured RGB members may still carry dynamic opacity.
+            rgb_closed=Q("gt",Len(Filter(V("observedLayers"),Q("ge",G(V("item"),"/proof/surfaceOpacity"),C(1.)))),C(0)) if channels==3 else C(True)
             complete=L([("observedLayers",lower_layers)],T(Both(_all(V("observedLayers"),Q("ne",V("item"),C(None))),
-                Q("eq",Len(distinct_media),Len(V("observedLayers")))),L([("mixture",fold)],T(Q("gt",G(V("mixture"),"/coverage"),C(0.)),
+                Q("eq",Len(distinct_media),Len(V("observedLayers"))),rgb_closed),L([("mixture",fold)],T(Q("gt",G(V("mixture"),"/coverage"),C(0.)),
                     R(values=rgba,proof=Map(V("observedLayers"),G(V("item"),"/proof"))),C(None))),C(None)))
             define("isolated-backing",["front","cells","originalCells","source","point"],
                 L([("candidateHits",candidates),("depths",layer_indices)],
