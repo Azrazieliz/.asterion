@@ -4301,3 +4301,13 @@ transverse incident faces at the same true edge are one crossing
 when their facing agrees and a tangent otherwise. The volume fixture
 compares an exact triangulation seam with an ordinary interior ray.
 Exact vertices and unsupported coplanar directions still abstain.
+
+### Stationary E04 baffles consume actual native scene expressions
+
+The finite-volume binder now resolves the constant world-coordinate
+expressions actually emitted by E04, not only synthetic bare numbers.
+It independently encloses their physical position under the signed
+clock-free source, caches each original vertex once, and rejects
+coordinate-, velocity- or time-driven geometry on the stationary path.
+Future source compares the actual expression form to literal geometry,
+then rejects a silently changed driven corner.

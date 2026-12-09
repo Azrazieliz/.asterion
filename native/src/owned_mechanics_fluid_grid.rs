@@ -52,7 +52,7 @@ fn totals(water:&[Cell],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval:
     Ok(result.map(|sum|sum.mul(interval::Range::exact(area))))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy,Debug)]
 pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64, pub allows_overflow:bool }
 pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
 
@@ -90,14 +90,42 @@ fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,
     Ok(flux)
 }
 
+fn constant_baffle_point(row:&Value,program:&Value,tolerance:f64,b:&mut Budget,c:&AtomicBool)
+    ->Result<([f64;3],[interval::Range;3])>{
+    let position=row["position"].as_array().filter(|p|p.len()==3).ok_or("E_BINDING: original stationary baffle position")?;
+    let mut point=[0.;3];let mut bounds=[interval::Range::exact(0.);3];
+    let no_state=|_:usize|->Result<interval::Range>{Err("E_SCOPE: a stationary baffle contains an actually driven source coordinate".into())};
+    for (i,expr) in position.iter().enumerate(){
+        b.charge(48,c)?;
+        if expr.is_number(){
+            let y=real(expr)?;point[i]=y;bounds[i]=interval::Range::exact(y);
+        }else{
+            let (value,bound)=b.with_live_scope(|b|->Result<_>{
+                let bound=interval::evaluate(expr,&interval::State{coordinate:&no_state,velocity:&no_state,time:None},
+                    program,b,c)?;
+                let nominal=super::super::expression::scalar(expr,super::super::expression::State{
+                    coordinates:&[],velocity:&[],time:None},program,b,c)?;
+                Ok((nominal,bound))
+            })?;
+            let discrepancy=bound.sub(interval::Range::exact(value));
+            if !discrepancy.defined||bound.low>value||bound.high<value||discrepancy.low< -tolerance||discrepancy.high>tolerance{
+                return Err("E_EVIDENCE: independent stationary baffle expression and renderer coordinate disagree".into());
+            }
+            point[i]=value;bounds[i]=bound;
+        }
+    }
+    Ok((point,bounds))
+}
+
 /// Admit only two real, static original triangles making one complete grid-face
 /// rectangle. The actual world surface is the source; the signed request only
 /// selects original component/triangle identifiers and a metric grid tolerance.
-pub(super) fn bind_barriers(config:&Value,geometry:&Value,world_axes:[usize;2],vertical:usize,origin:[f64;2],
+pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_axes:[usize;2],vertical:usize,origin:[f64;2],
     spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<BarrierMap>{
-    let mut result=BarrierMap::new();
     let domain=&config["grid"];
-    let Some(baffles)=domain.get("stationaryBaffles")else{return Ok(result)};
+    let Some(baffles)=domain.get("stationaryBaffles")else{return Ok(BarrierMap::new())};
+    let result=b.with_live_scope(|b|->Result<BarrierMap>{
+    let mut result=BarrierMap::new();
     let rows=size(&domain["rows"])?;let columns=size(&domain["columns"])?;
     let n=rows.checked_mul(columns).filter(|n|*n<=4096).ok_or("E_LIMIT: signed baffle grid")?;
     let rows_in=baffles.as_array().filter(|v|!v.is_empty()&&v.len()<=n).ok_or("E_LIMIT: signed original baffle faces")?;
@@ -122,6 +150,7 @@ pub(super) fn bind_barriers(config:&Value,geometry:&Value,world_axes:[usize;2],v
         let key=(source,size(&triangle["source"]["triangle"])?);
         if used.contains(&key)&&index.insert(key,triangle).is_some(){return Err("E_BINDING: duplicate original baffle face".into());}
     }
+    let mut source_vertices=std::collections::BTreeMap::<usize,([f64;3],[interval::Range;3])>::new();
     for row in rows_in{
         let axis=size(&row["axis"])?;
         let lower=size(&row["lowerCell"])?;
@@ -131,16 +160,22 @@ pub(super) fn bind_barriers(config:&Value,geometry:&Value,world_axes:[usize;2],v
         let k=world_axes[axis];let t=world_axes[1-axis];
         let source=row["component"].as_str().ok_or("E_BINDING: actual baffle component")?;
         let mut points=[[[0.;3];3];2];
+        let mut point_bounds=[[[interval::Range::exact(0.);3];3];2];
         let pair=row["triangles"].as_array().ok_or("E_BINDING: original baffle pair")?;
         for (i,tri) in pair.iter().enumerate(){
             let face=index.get(&(source,size(tri)?)).ok_or("E_BINDING: original baffle face unavailable")?;
             if real(&face["thickness"])?!=0.{return Err("E_SCOPE: only an original zero-thickness stationary baffle is admitted".into());}
             for (j,vertex) in face["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: original baffle triangle")?.iter().enumerate(){
                 b.charge(128,c)?;
-                let row=vertices.get(size(vertex)?).ok_or("E_BINDING: original baffle vertex")?;
+                let index=size(vertex)?;
+                let row=vertices.get(index).ok_or("E_BINDING: original baffle vertex")?;
                 if row["source"]["component"].as_str()!=Some(source){return Err("E_BINDING: baffle vertex has different original authority".into());}
-                let position=row["position"].as_array().filter(|p|p.len()==3).ok_or("E_BINDING: original static baffle position")?;
-                for h in 0..3{points[i][j][h]=real(&position[h])?;}
+                let (point,bounds)=if let Some(&known)=source_vertices.get(&index){known}
+                    else{
+                        let source=constant_baffle_point(row,program,tolerance,b,c)?;
+                        b.reserve(256)?;source_vertices.insert(index,source);source
+                    };
+                points[i][j]=point;point_bounds[i][j]=bounds;
             }
         }
         let bounds=|h:usize|{
@@ -162,23 +197,27 @@ pub(super) fn bind_barriers(config:&Value,geometry:&Value,world_axes:[usize;2],v
             return Err("E_BINDING: original baffle triangles must partition the complete rectangle along a diagonal".into());
         }
         let location=[(lower%columns)as f64,(lower/columns)as f64];
-        let pin=|actual:f64,dim:usize,cell:f64|->Result<()>{
+        let pin=|actual:interval::Range,dim:usize,cell:f64|->Result<()>{
             let offset=interval::Range::exact(cell).mul(interval::Range::exact(spacing[dim]));
-            let delta=interval::Range::exact(actual).sub(interval::Range::exact(origin[dim])).sub(offset);
+            let delta=actual.sub(interval::Range::exact(origin[dim])).sub(offset);
             if !delta.defined||delta.low< -tolerance||delta.high>tolerance{
                 return Err("E_BINDING: original baffle rectangle does not register to the selected finite-volume face".into());
             }
             Ok(())
         };
-        pin(plane[0],axis,location[axis]+0.5)?;
-        pin(across[0],1-axis,location[1-axis]-0.5)?;
-        pin(across[1],1-axis,location[1-axis]+0.5)?;
+        for (row,bounds) in points.iter().zip(&point_bounds){for (point,bound) in row.iter().zip(bounds){
+            pin(bound[k],axis,location[axis]+0.5)?;
+            pin(bound[t],1-axis,location[1-axis]+if point[t]==across[0]{-0.5}else{0.5})?;
+        }}
         let allows_overflow=row.get("allowOvertopping").map(|v|v.as_bool()
             .ok_or("E_TYPE: explicit original crest overtopping law")).transpose()?.unwrap_or(false);
         if result.insert((axis,lower),Barrier{axis,lower,bottom:height[0],top:height[1],allows_overflow}).is_some(){
             return Err("E_BINDING: multiple baffles for one grid face".into());
         }
     }
+    Ok(result)
+    })?;
+    b.reserve(bytes(result.len(),192)?)?;
     Ok(result)
 }
 
@@ -454,18 +493,29 @@ mod future_grid_channel_fixtures{
             "triangles":[[0,1,2],[2,1,3],[1,4,3],[3,4,5]].iter().enumerate()
                 .map(|(i,face)|json!({"source":{"component":"glass","triangle":i},"thickness":0.,"vertices":face})).collect::<Vec<_>>()
         });
-        let barriers=bind_barriers(&config,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
-        let program=json!({"fluid":{"maximumCells":16,"maximumSubsteps":64}});
+        let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8,
+            "fluid":{"maximumCells":16,"maximumSubsteps":64}});
+        let barriers=bind_barriers(&program,&config,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
+        let mut expressed=geometry.clone();
+        for point in expressed["vertices"].as_array_mut().unwrap(){
+            let source=point["position"].as_array_mut().unwrap();
+            for v in source{*v=json!({"op":"mul","args":[2.,{"op":"constant","value":v.as_f64().unwrap()*0.5}]});}
+        }
+        let written=bind_barriers(&program,&config,&expressed,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
+        assert_eq!(written.len(),barriers.len());
+        for (face,barrier) in &barriers{assert_eq!(written[face].top,barrier.top);}
+        expressed["vertices"][0]["position"][0]=json!({"op":"add","args":[0.5,{"op":"coordinate","index":0}]});
+        assert!(bind_barriers(&program,&config,&expressed,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap_err().to_string().contains("driven source"));
         let (_,frames,receipt)=solve(&program,&config,&clock,&[0.;4],false,&barriers,None,&mut b,&c).unwrap();
         assert_eq!(frames[0]["state"],config["initialState"]);
         assert_eq!(receipt["independentlyRecountedLiquidCompartments"],2);
         assert!(receipt["stationaryBaffleReactionImpulsePerDensity"][0][0].as_f64().unwrap()>0.);
         let mut forged=geometry.clone();forged["triangles"][1]["vertices"]=json!([0,1,3]);
-        assert!(bind_barriers(&config,&forged,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).is_err());
+        assert!(bind_barriers(&program,&config,&forged,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).is_err());
         let mut overflow=config;overflow["initialState"][0][0]=json!(1.25);
         assert!(solve(&program,&overflow,&clock,&[0.;4],false,&barriers,None,&mut b,&c).is_err());
         for row in overflow["grid"]["stationaryBaffles"].as_array_mut().unwrap(){row["allowOvertopping"]=json!(true);}
-        let crests=bind_barriers(&overflow,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
+        let crests=bind_barriers(&program,&overflow,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
         let (_,frames,measured)=solve(&program,&overflow,&clock,&[0.;4],false,&crests,None,&mut b,&c).unwrap();
         assert!(frames[0]["state"][1][0].as_f64().unwrap()>0.125);
         assert!(frames[0]["state"][1][2].as_f64().unwrap()>0.);

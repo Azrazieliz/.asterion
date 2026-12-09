@@ -21368,7 +21368,9 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "7502ae2e3b333a6bd7f26004e051897b0eb4aade",
+      "current_verified_checkpoint_before_source_update": "99e4e87abd241db6a116b7482b48f873c34214cc",
+      "paired_volume_edge_crossing_versus_tangency": "99e4e87abd241db6a116b7482b48f873c34214cc",
+      "native_stationary_baffle_consumes_actual_scene_coordinate_expressions": "Both scalar and directed actual source expression evaluators bind each original metric baffle corner. Dynamic dependencies are rejected from the stationary scope.",
       "actual_native_coupled_harmonic_seed": "d27f2ecf2bf6c2091cc391c51897cc1cfc383bb8",
       "native_homogeneous_closed_volume_path_absorption": "7502ae2e3b333a6bd7f26004e051897b0eb4aade",
       "verified_exact_paired_volume_edge_crossing": "Source observes actual matched native triangle adjacency with signed facing and certified equal metric parameter, distinguishing crossing from tangency. Exact unsupported vertices remain unresolved.",

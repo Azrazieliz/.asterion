@@ -495,7 +495,7 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
                 }
             }
         }
-        grid::bind_barriers(&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],b,c)?
+        grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],b,c)?
     }else{grid::BarrierMap::new()};
     let material_incidence=verify_material_incidence(input,b,c)?;
     let mut water=channel(program,input,&baffles,reference,b,c)?;
