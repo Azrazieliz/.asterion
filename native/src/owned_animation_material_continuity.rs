@@ -10,7 +10,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet}};
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
 struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
-struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>,heldout:bool,cross_occluder:bool}
+struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>,heldout:bool,cross_occluder:bool,mixed_original:bool}
 #[derive(Clone,Copy)]
 struct StackLimits{layers:usize,cells:usize}
 impl Limits{
@@ -26,7 +26,8 @@ impl Limits{
             (Some("asterion.native-revealed-material-continuity-policy/7"),Some(14))|
             (Some("asterion.native-revealed-material-continuity-policy/8"),Some(16))|
             (Some("asterion.native-revealed-material-continuity-policy/9"),Some(17))|
-            (Some("asterion.native-revealed-material-continuity-policy/10"),Some(17))=>{
+            (Some("asterion.native-revealed-material-continuity-policy/10"),Some(17))|
+            (Some("asterion.native-revealed-material-continuity-policy/11"),Some(17))=>{
                 let alpha_nodes=if matches!(fields,Some(10|12|14|16|17)){
                     let nodes=count(&value["maximumAlphaSearchNodes"])?;
                     if !(32..=4096).contains(&nodes){return Err("E_SCOPE: signed independent alpha inverse bounds".into());}
@@ -73,10 +74,13 @@ impl Limits{
             subpixel:matches!(value["schema"].as_str(),Some("asterion.native-revealed-material-continuity-policy/7"|
                 "asterion.native-revealed-material-continuity-policy/8"|
                 "asterion.native-revealed-material-continuity-policy/9"|
-                "asterion.native-revealed-material-continuity-policy/10")),stack,
+                "asterion.native-revealed-material-continuity-policy/10"|
+                "asterion.native-revealed-material-continuity-policy/11")),stack,
             heldout:matches!(value["schema"].as_str(),Some("asterion.native-revealed-material-continuity-policy/9"|
-                "asterion.native-revealed-material-continuity-policy/10")),
-            cross_occluder:value["schema"]=="asterion.native-revealed-material-continuity-policy/10"};
+                "asterion.native-revealed-material-continuity-policy/10"|"asterion.native-revealed-material-continuity-policy/11")),
+            cross_occluder:matches!(value["schema"].as_str(),Some("asterion.native-revealed-material-continuity-policy/10"|
+                "asterion.native-revealed-material-continuity-policy/11")),
+            mixed_original:value["schema"]=="asterion.native-revealed-material-continuity-policy/11"};
         if !(1..=1048576).contains(&out.atlas)||!(1..=1048576).contains(&out.window)||!(0. ..=2.).contains(&out.difference){
             return Err("E_SCOPE: bounded revealed material appearance and actual sample population".into());
         }Ok(out)
@@ -512,9 +516,87 @@ fn complete_ray<'r,'a>(cells:&'r [RayCell<'a>],pixel:[f64;2],count_limit:usize,b
     }
     Ok(hits)
 }
-struct VerifiedStack{color:Vec<Range>,layers:Vec<(Range,bool)>}
+struct OriginalBacking<'r,'a>{cells:&'r [RayCell<'a>],values:&'r [Value],width:usize,height:usize}
+
+impl OriginalBacking<'_>{
+    /// Reopen real author-owned original pixels through the static material
+    /// charts. A visible current layer alone cannot certify that its original
+    /// interpolation footprint isolates the same material.
+    fn sample(&self,hit:&RayCell<'_>,row:&Value,pixel:[f64;2],channels:usize,b:&mut Budget<'_>)->Result<(Vec<Range>,bool)>{
+        if row.as_object().is_none_or(|v|v.len()!=5)||row["sourceKind"]!="visible-original-footprint"{
+            return Err("E_BINDING: exact source-observed moved backing witness".into());
+        }
+        let asserted=point(&row["sourceCoordinate"])?;
+        let mut coordinate=hit.inverse(pixel,b)?;
+        if coordinate.iter().zip(asserted).any(|(&r,v)|!contains(r,v)){
+            return Err("E_BINDING: backing footprint differs from independently solved inverse coordinates".into());
+        }
+        if coordinate.iter().any(|r|r.low!=r.high&&r.low.floor()!=r.high.floor()){
+            // An exact lattice boundary is admissible, even if directed
+            // floating arithmetic straddled it. Otherwise no one bilinear
+            // cell covers all possible source tap addresses.
+            let mut nested=crate::owned_inference::Budget::new(2<<20,b.limits.work.saturating_sub(b.work));
+            let exact=crate::native_geometry::planar_inverse_maps_agree(pixel,[hit.points,hit.points],
+                [hit.original,[asserted;3]],[hit.flow,[0.;2]],&mut nested,b.cancellation());
+            b.record_observed(nested.work,0,false)?;
+            if !exact?{return Err("E_UNACCEPTED: ambiguous independent original bilinear support".into());}
+            coordinate=asserted.map(Range::exact);
+        }
+        let dimensions=[self.width,self.height];
+        if coordinate.iter().zip(dimensions).any(|(r,n)|!r.defined||r.low<0.||r.high>(n-1)as f64){
+            return Err("E_BINDING: actual original footprint escapes the independently observed canvas".into());
+        }
+        let base=coordinate.map(|r|r.low.floor()as usize);
+        let one=Range::exact(1.);let zero=Range::exact(0.);
+        let frac=[0,1].map(|i|{
+            if coordinate[i].low==base[i]as f64&&coordinate[i].high==base[i]as f64{return zero;}
+            let delta=coordinate[i].sub(Range::exact(base[i]as f64));
+            Range::interval(delta.low.max(0.),delta.high.min(1.))
+        });
+        let mut premult=[zero;3];let mut alpha=zero;
+        let plane=product(&dimensions)?;
+        for (dy,dx) in [(0usize,0usize),(0,1),(1,0),(1,1)]{
+            b.charge(96,0)?;
+            let weight=(if dx==0{one.sub(frac[0])}else{frac[0]}).mul(if dy==0{one.sub(frac[1])}else{frac[1]});
+            if !weight.defined{return Err("E_UNACCEPTED: invalid directed original backing weight".into());}
+            if weight.high<=0.{continue;}
+            let [x,y]=[(base[0]+dx).min(self.width-1),(base[1]+dy).min(self.height-1)];
+            let mut ray=complete_ray(self.cells,[x as f64,y as f64],self.cells.len(),b)?;
+            ray.retain(|_,cell|cell.opacity>0.);
+            let source=ray.pop_last().map(|(_,cell)|cell).ok_or("E_BINDING: no independently visible original layer at positive filter tap")?;
+            if !ray.is_empty()||source.region!=hit.region||source.layer!=hit.layer||source.opacity!=1.||
+                source.pigment!=0||source.points!=source.original||source.flow!=[0.;2]{
+                return Err("E_BINDING: original backing tap does not isolate the mapped native material".into());
+            }
+            let index=y*self.width+x;
+            let source_alpha=if channels==4{alpha_unit(Range::exact(signed_unit(&self.values[3*plane+index])?))}else{one};
+            let visible=weight.mul(source_alpha);
+            for (ch,channel) in premult.iter_mut().enumerate(){
+                *channel=channel.add(visible.mul(Range::exact(signed_unit(&self.values[ch*plane+index])?)));
+            }
+            alpha=alpha.add(visible);
+        }
+        if !alpha.defined||alpha.low<=0.{
+            return Err("E_UNACCEPTED: no bounded positive alpha in actual original backing footprint".into());
+        }
+        let interpolated=coordinate.iter().any(|r|r.low.fract()!=0.||r.low!=r.high);
+        let mut rgba=Vec::with_capacity(channels);
+        for value in premult{
+            let value=value.div(alpha);
+            if !value.defined{return Err("E_UNACCEPTED: unresolved material color on actual isolated original footprint".into());}
+            rgba.push(Range::interval(value.low.max(-1.),value.high.min(1.)));
+        }
+        if channels==4{
+            let a=alpha.mul(Range::exact(hit.opacity)).mul(Range::exact(2.)).sub(one);
+            rgba.push(Range::interval(a.low.max(-1.),a.high.min(1.)));
+        }
+        Ok((rgba,interpolated))
+    }
+}
+struct VerifiedStack{color:Vec<Range>,layers:Vec<(Range,bool)>,original_members:usize}
 fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
-    cells:&[RayCell<'_>],pixel:[f64;2],authority:StackLimits,b:&mut Budget<'_>)->Result<VerifiedStack>{
+    cells:&[RayCell<'_>],pixel:[f64;2],authority:StackLimits,original:Option<&OriginalBacking<'_,'_>>,
+    b:&mut Budget<'_>)->Result<VerifiedStack>{
     let layers=proof.as_array().filter(|p|!p.is_empty()&&p.len()<=authority.layers)
         .ok_or("E_LIMIT: exact bounded backing stack population")?;
     // Validate the full geometry, then select actual positive-opacity
@@ -528,7 +610,7 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
     }
     nearest.check_inverse(pixel,point(&front["sourceCoordinate"])?,b)?;
     let one=Range::exact(1.);let zero=Range::exact(0.);let mut coverage=zero;let mut colors=[zero;3];
-    let mut seen=BTreeSet::new();let mut proofs=Vec::with_capacity(layers.len());let mut rgb_closed=false;
+    let mut seen=BTreeSet::new();let mut proofs=Vec::with_capacity(layers.len());let mut rgb_closed=false;let mut original_members=0usize;
     for ((depth,hit),row) in hits.into_iter().zip(layers){
         b.charge(192,0)?;
         if depth!=count(&row["currentLayer"])?||hit.region!=label(&row["region"])?||
@@ -536,10 +618,17 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
             return Err("E_BINDING: ordered backing does not match an actual lower ray hit".into());
         }
         hit.check_inverse(pixel,point(&row["sourceCoordinate"])?,b)?;
-        let (rgba,interpolated)=backing_sample(observations,row,front,source,channels,true,true,b)?;
-        let id=label(&row["backingId"])?;
-        let media=observations.get(id).ok_or("E_BINDING: independent lower backing observation")?.media;
-        if !seen.insert(media){return Err("E_BINDING: distinct backing ray members need separate protected layer evidence".into());}
+        let (rgba,interpolated)=if row["sourceKind"]=="visible-original-footprint"{
+            let source=original.ok_or("E_SCOPE: signed mixed original and measured backing policy")?;
+            let result=source.sample(hit,row,pixel,channels,b)?;
+            original_members+=1;result
+        }else{
+            let result=backing_sample(observations,row,front,source,channels,true,true,b)?;
+            let id=label(&row["backingId"])?;
+            let media=observations.get(id).ok_or("E_BINDING: independent lower backing observation")?.media;
+            if !seen.insert(media){return Err("E_BINDING: distinct backing ray members need separate protected layer evidence".into());}
+            result
+        };
         let a=if channels==4{alpha_unit(rgba[3])}else{Range::exact(hit.opacity)};
         rgb_closed|=a.low==1.;
         let remain=one.sub(a);
@@ -558,7 +647,7 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
         color.push(Range::interval(val.low.max(-1.),val.high.min(1.)));
     }
     if channels==4{color.push(coverage.mul(Range::exact(2.)).sub(one));}
-    Ok(VerifiedStack{color,layers:proofs})
+    Ok(VerifiedStack{color,layers:proofs,original_members})
 }
 
 struct HeldOutLayer<'a>{depth:usize,region:&'a str,coordinate:[f64;2],error:f64,opacity:[f64;2]}
@@ -987,7 +1076,14 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
     let previous=if prior.is_null(){0}else{prior["entries"].as_array().filter(|v|v.len()<=limits.atlas)
         .ok_or("E_BINDING: bounded authentic prior material atlas")?.len()};
     let frames=input["frames"].as_array().ok_or("E_BINDING: complete material sample frame roster")?;
-    let mut samples=0usize;let mut pigment_laws=0usize;let mut ray_count=0usize;let mut stack_rows=0usize;
+    let mut samples=0usize;let mut pigment_laws=0usize;let mut stack_rows=0usize;
+    let mut ray_count=if limits.mixed_original{
+        let bound=limits.stack.ok_or("E_SCOPE: mixed backing original facet budget")?.cells;
+        input["originalRayCells"].as_array().filter(|v|!v.is_empty()&&v.len()<=bound)
+            .ok_or("E_BINDING: bounded complete original artwork geometry for moved backing isolation")?.len()
+    }else if input.get("originalRayCells").is_some(){
+        return Err("E_SCOPE: original backing geometry requires signed mixed layer continuity authority".into());
+    }else{0};
     for row in frames{
         b.charge(32,0)?;
         let roster=row["samples"].as_array().ok_or("E_BINDING: actual revealed sample roster")?;
@@ -1060,7 +1156,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let v4=limits.composite.is_some_and(|v|v.alpha_nodes.is_some());
     let v5=limits.neighbours.is_some();let v6=limits.backing_samples.is_some();
     let sample_schema=if v2{"asterion.native-artwork-revealed-material-samples/2"}else{"asterion.native-artwork-revealed-material-samples/1"};
-    let frontier_schema=if limits.cross_occluder{"asterion.native-committed-material-frontier/10"}
+    let frontier_schema=if limits.mixed_original{"asterion.native-committed-material-frontier/11"}
+        else if limits.cross_occluder{"asterion.native-committed-material-frontier/10"}
         else if limits.heldout{"asterion.native-committed-material-frontier/9"}
         else if limits.stack.is_some(){"asterion.native-committed-material-frontier/8"}
         else if limits.subpixel{"asterion.native-committed-material-frontier/7"}
@@ -1093,6 +1190,16 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         let count=product(&[channels,plane])?;
         Some(original["values"].as_array().filter(|v|v.len()==count)
             .ok_or("E_BINDING: original artwork samples for independent compositor verification")?)
+    }else{None};
+    let original_cells=if limits.mixed_original{
+        let bound=limits.stack.ok_or("E_SCOPE: mixed backing original facet budget")?.cells;
+        let rows=input["originalRayCells"].as_array().filter(|v|!v.is_empty()&&v.len()<=bound)
+            .ok_or("E_BINDING: complete actual original source geometry")?;
+        ray_cells(rows,b)?
+    }else{Vec::new()};
+    let original_backing=if limits.mixed_original{
+        Some(OriginalBacking{cells:&original_cells,values:original.ok_or("E_BINDING: real original raster for mixed backing")?,
+            width,height})
     }else{None};
     let mut atlas=BTreeMap::<Key,Entry>::new();
     if offset==0{
@@ -1129,7 +1236,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     if rows.len()<skip+append||rows.len()>frames{return Err("E_BINDING: actual material sample frame coverage".into());}
     let mut total=0usize;let mut comparable=0usize;let mut repeated=0usize;let mut reappeared=0usize;let mut skipped=0usize;
     let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;let mut separated_layers=0usize;let mut subpixel_backings=0usize;let mut checked_stack_pixels=0usize;
-    let mut independently_visible_layers=0usize;let mut reopened_stack_layers=0usize;let mut ray_count=0usize;
+    let mut independently_visible_layers=0usize;let mut reopened_stack_layers=0usize;let mut ray_count=original_cells.len();
+    let mut original_backing_members=0usize;
     let mut unobserved_layered_backdrops=0usize;
     for (local,row) in rows.iter().enumerate(){
         b.charge(64,0)?;
@@ -1186,7 +1294,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                 let (mut background,interpolated)=if !stack.is_null(){
                     let authority=limits.stack.ok_or("E_SCOPE: independently backed ray requires signed stack authority")?;
                     let observed=backing_stack(&backings,stack,sample,source,channels,&geometry,
-                        [(index%width)as f64,(index/width)as f64],authority,b)?;
+                        [(index%width)as f64,(index/width)as f64],authority,original_backing.as_ref(),b)?;
+                    original_backing_members+=observed.original_members;
                     proofs=observed.layers;
                     (observed.color,proofs.iter().any(|&(_,interpolated)|interpolated))
                 }else if !backing.is_null(){
@@ -1318,6 +1427,10 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
             "independentlyVerifiedRequiredStackRays":heldout_receipt.stack_rays,
             "maximumDirectedMaterialCoordinateError":heldout_receipt.largest,
             "coverage":"exact protected held-out raster rays only; not a claim about unsampled frames or canonical hidden appearance"});
+    }
+    if limits.mixed_original{
+        observation["schema"]=json!("asterion.native-committed-material-continuity-observation/11");
+        observation["reopenedVisibleOriginalBackingMembers"]=json!(original_backing_members);
     }
     if limits.cross_occluder{
         observation["verifiedCrossOccluderMaterialComparisons"]=json!(neighbours.cross_occluder);
@@ -1855,5 +1968,37 @@ mod cross_occluder_material_source_fixtures{
         assert_eq!(not_enrolled.cross_occluder,0);
         let mut duplicate=rows.clone();duplicate[0]["originalOccluder"]=json!(["hair","hair"]);
         assert!(Chart::enrolled(&duplicate,3,2,false,true,&mut b).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mixed_original_backing_source_fixtures{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn directly_visible_moving_backing_reopens_actual_nonlattice_original_footprint(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let original=[[0.,0.],[2.,0.],[0.,2.]];
+        let still=RayCell{region:"ribbon",layer:1,points:original,original,flow:[0.;2],opacity:1.,pigment:0};
+        let moved=RayCell{region:"ribbon",layer:1,points:[[0.,0.],[4.,0.],[0.,4.]],original,flow:[0.;2],opacity:0.5,pigment:0};
+        let rgba=json!([-1.,1.,0.,-1.,1.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,
+            0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,0.25,
+            1.,1.,1.,1.,1.,1.,1.,1.,1.]);
+        let mut proof=json!({"region":"ribbon","currentLayer":1,"surfaceOpacity":0.5,
+            "sourceKind":"visible-original-footprint","sourceCoordinate":[0.5,0.5]});
+        let cells=[still];
+        let context=OriginalBacking{cells:&cells,values:rgba.as_array().unwrap(),width:3,height:3};
+        let (sample,subpixel)=context.sample(&moved,&proof,[1.,1.],4,&mut b).unwrap();
+        assert!(subpixel&&contains(sample[0],0.)&&contains(sample[2],0.25)&&contains(sample[3],0.));
+        let cover=RayCell{region:"front",layer:5,points:original,original,flow:[0.;2],opacity:0.5,pigment:0};
+        let conflicting=[RayCell{region:"ribbon",layer:1,points:original,original,flow:[0.;2],opacity:1.,pigment:0},cover];
+        let context=OriginalBacking{cells:&conflicting,values:rgba.as_array().unwrap(),width:3,height:3};
+        assert!(context.sample(&moved,&proof,[1.,1.],4,&mut b).is_err());
+        proof["sourceCoordinate"]=json!([0.75,0.5]);
+        let context=OriginalBacking{cells:&cells,values:rgba.as_array().unwrap(),width:3,height:3};
+        assert!(context.sample(&moved,&proof,[1.,1.],4,&mut b).is_err());
     }
 }
