@@ -4,7 +4,7 @@
 //! whose neighbouring cell centres happen to be wet. The cellwise constant
 //! elevation law is derived from conserved depth; it is not a subcell front.
 use super::{arr,decode_face,bytes,real,size,Budget,Result};
-use crate::owned_mechanics::interval::Range;
+use crate::{native_geometry::exact_affine_enclosure,owned_mechanics::interval::Range};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 pub(crate) const SCHEMA:&str="asterion.native-wet-cell-footprints/1";
@@ -14,7 +14,7 @@ struct Cell{vertices:[usize;4],heights:[usize;4],planar:[[usize;2];4]}
 struct Face{cell:usize,corners:[usize;3],material:usize}
 struct Layout{
     name:String,rows:usize,columns:usize,axis:usize,spacing:[f64;2],registration:f64,volume_limit:f64,
-    maximum_boundary:usize,x:Vec<f64>,z:Vec<f64>,cells:Vec<Cell>,faces:Vec<Face>,winding:i32,exact:bool,
+    maximum_boundary:usize,x:Vec<f64>,z:Vec<f64>,beds:Vec<f64>,cells:Vec<Cell>,faces:Vec<Face>,winding:i32,exact:bool,
 }
 fn axes(axis:usize)->Result<[usize;2]>{
     match axis{0=>Ok([1,2]),1=>Ok([0,2]),2=>Ok([0,1]),_=>Err("E_BINDING: original liquid vertical axis".into())}
@@ -31,9 +31,9 @@ fn line_values(v:Vec<Option<f64>>,spacing:f64,error:f64,b:&mut Budget,c:&AtomicB
     let mut exact=true;
     for (i,&value) in v.iter().enumerate(){
         b.charge(96,c)?;
-        let delta=Range::exact(value).sub(Range::exact(v[0])).sub(Range::exact(i as f64).mul(Range::exact(spacing)));
-        if !delta.defined||delta.low< -error||delta.high>error{return Err("E_BINDING: original cell footprint does not match the physical grid registration".into());}
-        exact&=delta.low==0.&&delta.high==0.;
+        let delta=exact_affine_enclosure(&[1.,-1.,-(i as f64)],&[value,v[0],spacing],0.,b,c)?;
+        if delta[0]< -error||delta[1]>error{return Err("E_BINDING: original cell footprint does not match the physical grid registration".into());}
+        exact&=delta==[0.,0.];
     }
     Ok((v,exact))
 }
@@ -83,11 +83,11 @@ fn source_faces(input:&Value,name:&str,index:&BTreeMap<usize,[usize;3]>,count:us
 impl Layout{
     #[allow(clippy::too_many_arguments)]
     fn build(name:&str,rows:usize,columns:usize,axis:usize,spacing:[f64;2],registration:f64,volume_limit:f64,maximum_boundary:usize,
-        index:&BTreeMap<usize,[usize;3]>,bindings:&[Value],coordinates:&[Value],targets:&[(usize,usize)],raw_faces:&[([usize;3],usize)],
+        index:&BTreeMap<usize,[usize;3]>,bindings:&[Value],coordinates:&[Value],targets:&[(usize,usize)],beds:&[f64],raw_faces:&[([usize;3],usize)],
         b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let n=rows.checked_mul(columns).ok_or("E_LIMIT: actual finite-volume footprint extent")?;
         let vertices=n.checked_mul(4).ok_or("E_LIMIT: original wet footprint vertex extent")?;
-        if rows<2||columns<2||coordinates.len()!=bindings.len()||index.len()!=vertices||targets.len()!=vertices||raw_faces.len()!=n*2||
+        if rows<2||columns<2||coordinates.len()!=bindings.len()||index.len()!=vertices||targets.len()!=vertices||beds.len()!=n||beds.iter().any(|v|!v.is_finite())||raw_faces.len()!=n*2||
             spacing.iter().any(|v|!v.is_finite()||*v<=0.)||registration<=0.||registration>=0.25*spacing[0].min(spacing[1])||
             volume_limit<=0.||maximum_boundary==0{
             return Err("E_BINDING: complete signed finite-volume footprint domain".into());
@@ -118,7 +118,7 @@ impl Layout{
             let mut cell=Cell{vertices:[usize::MAX;4],heights:[usize::MAX;4],planar:[[usize::MAX;2];4]};
             for (v,coord,p) in group{
                 if (0..2).any(|k|p[k]!=min[k]&&p[k]!=max[k]){return Err("E_TOPOLOGY: original cell vertex is not a rectangle corner".into());}
-                let corner=usize::from(p[0]==max[0])+2*usize::from(p[1]==max[1]);
+                let corner=(p[0]==max[0])as usize+2*((p[1]==max[1])as usize);
                 if cell.vertices[corner]!=usize::MAX{return Err("E_TOPOLOGY: duplicate original cell corner".into());}
                 cell.vertices[corner]=v;cell.heights[corner]=coord[axis];cell.planar[corner]=[coord[planar[0]],coord[planar[1]]];
                 vertex_cells.insert(v,(i,corner));
@@ -143,7 +143,7 @@ impl Layout{
             faces.push(Face{cell,corners,material});
         }
         for [a,z] in tile{b.charge(24,c)?;if (a|z)!=15||!matches!(a&z,6|9){return Err("E_TOPOLOGY: actual cell lacks an exact nonoverlapping two-triangle cover".into());}}
-        Ok(Self{name:name.to_owned(),rows,columns,axis,spacing,registration,volume_limit,maximum_boundary,x,z,cells,faces,winding,exact:ex&&ez})
+        Ok(Self{name:name.to_owned(),rows,columns,axis,spacing,registration,volume_limit,maximum_boundary,x,z,beds:beds.to_vec(),cells,faces,winding,exact:ex&&ez})
     }
     fn read(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let config=&input["channel"];let grid=&config["grid"];let policy=&config["wetTopology"];
@@ -158,18 +158,24 @@ impl Layout{
         let bindings=arr(&input["bindings"])?;let coordinates=arr(&input["initial"]["coordinates"])?;
         let index=bindings_for(name,bindings,b,c)?;
         let raw=arr(&config["coordinateTargets"])?;
-        b.reserve(bytes(raw.len(),64)?)?;
-        let targets=raw.iter().map(|row|Ok((size(&row["cell"])?,size(&row["coordinate"])?))).collect::<Result<Vec<_>>>()?;
+        b.reserve(bytes(raw.len(),64)?.checked_add(bytes(n,32)?).ok_or("E_LIMIT: original cell bed and corner incidence")?)?;
+        let mut beds=vec![None;n];let mut targets=Vec::new();
+        for row in raw{b.charge(32,c)?;let cell=size(&row["cell"])?;let bed=real(&row["bedLevelMetres"])?;
+            let entry=beds.get_mut(cell).ok_or("E_BINDING: original finite-volume bed cell")?;
+            if entry.is_some_and(|v|v!=bed){return Err("E_BINDING: conflicting original bed heights for one cell".into());}
+            *entry=Some(bed);targets.push((cell,size(&row["coordinate"])?));}
+        let beds=beds.into_iter().collect::<Option<Vec<_>>>().ok_or("E_BINDING: missing original cell bed heights")?;
         let faces=source_faces(input,name,&index,n.checked_mul(2).ok_or("E_LIMIT: actual wet faces")?,b,c)?;
         Self::build(name,rows,columns,axis,[real(&config["cellLengthMetres"])?,real(&config["channelWidthMetres"])?/rows as f64],
             real(&grid["maximumPlanarCellBindingErrorMetres"])?,real(&config["maximumVolumeResidualCubicMetres"])?,size(&policy["maximumBoundaryEdgesPerKey"])?,
-            &index,bindings,coordinates,&targets,&faces,b,c)
+            &index,bindings,coordinates,&targets,&beds,&faces,b,c)
     }
     fn metadata(&self)->Value{
         json!({"schema":SCHEMA,"component":self.name,"rows":self.rows,"columns":self.columns,"verticalAxis":self.axis,
             "maximumBoundaryEdgesPerKey":self.maximum_boundary,"sourceCellVertices":self.cells.iter().map(|v|v.vertices).collect::<Vec<_>>(),
             "sourceHeightCoordinates":self.cells.iter().map(|v|v.heights).collect::<Vec<_>>(),
             "sourcePlanarCoordinates":self.cells.iter().map(|v|v.planar).collect::<Vec<_>>(),
+            "sourceCellBedLevelsMetres":self.beds,
             "sourceFaceCells":self.faces.iter().map(|v|v.cell).collect::<Vec<_>>(),
             "sourceFaceCorners":self.faces.iter().map(|v|v.corners).collect::<Vec<_>>(),
             "sourceFaceMaterials":self.faces.iter().map(|v|v.material).collect::<Vec<_>>(),
@@ -190,9 +196,12 @@ impl Layout{
             b.charge(128,c)?;if !show{continue;}
             let x=i%self.columns;let z=i/self.columns;let at=z*stride+x;
             let footprint=Range::exact(self.x[x+1]).sub(Range::exact(self.x[x])).mul(Range::exact(self.z[z+1]).sub(Range::exact(self.z[z])));
-            let depth=Range::exact(real(&state[i][0])?);
-            area=area.add(footprint);volume=volume.add(footprint.mul(depth));
-            let error=footprint.sub(nominal).mul(depth);
+            let depth=real(&state[i][0])?;let bed=self.beds[i];let elevation=bed+depth;
+            if !elevation.is_finite()||elevation<=bed{return Err("E_EVIDENCE: conserved wet depth collapses at actual source elevation".into());}
+            let actual=exact_affine_enclosure(&[1.,-1.],&[elevation,bed],0.,b,c)?;
+            let cell_volume=footprint.mul(Range::interval(actual[0],actual[1]));
+            area=area.add(footprint);volume=volume.add(cell_volume);
+            let error=cell_volume.sub(nominal.mul(Range::exact(depth)));
             if !error.defined{return Err("E_NUMERIC: directed reconstructed cell volume".into());}
             mismatch=mismatch.add(Range::exact(error.low.abs().max(error.high.abs())));
             let corners=[at,at+1,at+stride+1,at+stride];
@@ -251,11 +260,17 @@ fn record_layout(native:&Value,name:&str,faces:&[[u32;3]],materials:&[usize],key
     let index=bindings_for(name,bindings,b,c)?;
     let heights=arr(&record["sourceHeightCoordinates"])?;
     b.reserve(bytes(index.len(),64)?.checked_add(bytes(faces.len(),64)?).ok_or("E_LIMIT: independently rebuilt actual cell layout")?)?;
+    let n=rows.checked_mul(columns).ok_or("E_LIMIT: independently rebuilt cell extent")?;
+    if heights.len()!=n||index.len()!=n.checked_mul(4).ok_or("E_LIMIT: independently rebuilt corners")?{return Err("E_BINDING: retained original cell height extent".into());}
     let mut targets=Vec::new();
-    for (i,row) in heights.iter().enumerate(){for height in arr(row)?{b.charge(16,c)?;targets.push((i,size(height)?));}}
+    for (i,row) in heights.iter().enumerate(){let row=arr(row)?;if row.len()!=4{return Err("E_BINDING: four original height corners per cell".into());}
+        for height in row{b.charge(16,c)?;targets.push((i,size(height)?));}}
+    let beds=arr(&timeline["closure"]["conservation"]["actualCellBedLevelsMetres"])?;
+    if beds.len()!=n{return Err("E_BINDING: independently reopened finite-volume bed extent".into());}
+    b.reserve(bytes(n,8)?)?;let beds=beds.iter().map(real).collect::<Result<Vec<_>>>()?;
     let raw=faces.iter().zip(materials).map(|(f,m)|(f.map(|v|v as usize),*m)).collect::<Vec<_>>();
     let layout=Layout::build(name,rows,columns,axis,pair(&record["physicalCellSpacingMetres"])?,real(&record["planarRegistrationMetres"])?,
-        real(&record["maximumCellVolumeMismatchCubicMetres"])?,size(&record["maximumBoundaryEdgesPerKey"])?,&index,bindings,coordinates,&targets,&raw,b,c)?;
+        real(&record["maximumCellVolumeMismatchCubicMetres"])?,size(&record["maximumBoundaryEdgesPerKey"])?,&index,bindings,coordinates,&targets,&beds,&raw,b,c)?;
     let rebuilt=layout.metadata();
     if rebuilt.as_object().is_none_or(|m|m.iter().any(|(k,v)|record.get(k)!=Some(v))){
         return Err("E_EVIDENCE: independently reopened full-cell incidence differs from original footprint".into());
@@ -284,7 +299,7 @@ pub(super) fn observe(native:&Value,name:&str,faces:&[[u32;3]],materials:&[usize
     }
     let (expected,graph)=layout.snapshot(state,b,c)?;
     let retained=arr(&record["keys"])?.get(key).ok_or("E_BINDING: retained original full-cell graph")?;
-    if expected!=visible||retained["time"]!=timeline["times"][key]||graph.as_object().is_none_or(|m|m.iter().any(|(k,v)|retained.get(k)!=Some(v))){
+    if expected.as_slice()!=visible||retained["time"]!=timeline["times"][key]||graph.as_object().is_none_or(|m|m.iter().any(|(k,v)|retained.get(k)!=Some(v))){
         return Err("E_EVIDENCE: actual whole-cell material masks or independent shoreline graph changed".into());
     }
     Ok(json!({"state":"observed-agreement","sourceKey":retained["time"],"actualDrawableTopology":graph,
@@ -309,7 +324,8 @@ pub(super) fn observe_positions(native:&Value,name:&str,positions:&[[f32;3]],key
         b.charge(96,c)?;let p=positions.get(v).ok_or("E_BINDING: actual sampled footprint vertex")?;
         for k in 0..3{
             let first=real(&a[coord[k]])?;let last=real(&z[coord[k]])?;
-            if plane.contains(&k)&&first!=last{return Err("E_EVIDENCE: actual fixed-grid footprint moved laterally".into());}
+            if plane.contains(&k)&&(first!=last||p[k].to_bits()!=(first as f32).to_bits()){
+                return Err("E_EVIDENCE: actual fixed-grid footprint moved laterally".into());}
             let expected=if first==last||u==0.{first}else if u==1.{last}else{first*(1.-u)+last*u};
             let delta=(f64::from(p[k])-expected).abs();
             let tolerance=expected.abs()*f64::from(f32::EPSILON)*2.+first.abs().max(last.abs())*f64::EPSILON*16.+f64::from(f32::from_bits(1));
@@ -317,13 +333,41 @@ pub(super) fn observe_positions(native:&Value,name:&str,positions:&[[f32;3]],key
             max_error=max_error.max(delta);
         }
     }
-    // A mathematically nondegenerate source cell must not collapse after the
-    // renderer's binary32 conversion. Shared footprint edges stay coincident.
-    let lines=arr(&record["planarGridLinesMetres"])?;
-    for line in lines{let row=arr(line)?;for p in row.windows(2){b.charge(16,c)?;
-        if (real(&p[0])? as f32)>=(real(&p[1])? as f32){return Err("E_EVIDENCE: actual display precision collapses a cell footprint".into());}}}
+    verify_projected_positions(record,positions,b,c)?;
+    let cells=arr(&record["sourceCellVertices"])?;let beds=arr(&record["sourceCellBedLevelsMetres"])?;
+    let wet=arr(&record["keys"][key]["wetCells"])?;
+    b.reserve(bytes(cells.len(),1)?)?;let mut active=vec![false;cells.len()];
+    for item in wet{b.charge(16,c)?;let i=size(item)?;*active.get_mut(i).ok_or("E_BINDING: sampled wet cell ordinal")?=true;}
+    if beds.len()!=cells.len(){return Err("E_BINDING: sampled physical bed extent".into());}
+    for (i,row) in cells.iter().enumerate(){let row=arr(row)?;if row.len()!=4{return Err("E_BINDING: sampled whole-cell corner extent".into());}
+        let h=positions.get(size(&row[0])?).ok_or("E_BINDING: sampled whole-cell height")?[axis];
+        for v in row{b.charge(16,c)?;if positions.get(size(v)?).ok_or("E_BINDING: sampled cell corner")?[axis].to_bits()!=h.to_bits(){return Err("E_EVIDENCE: actual renderer tears a constant-height cell".into());}}
+        if (key==end||u==0.)&&active[i]&&h<=real(&beds[i])? as f32{return Err("E_EVIDENCE: actual display precision collapses a wet cell depth at a source key".into());}
+    }
     Ok(json!({"actualWorldPositionsCompared":positions.len(),"maximumSampledWorldPositionErrorMetres":max_error,
         "wholeSampledFootprintNondegenerate":true,"sourceKeyVisibilityOnly":true,"continuousWetFrontProved":false}))
+}
+/// Independently verify the actual binary32 horizontal geometry, also used by
+/// conventional indexed primitive readback. A common projected edge must
+/// retain the same representable location, and no cell may collapse.
+pub(crate) fn verify_projected_positions(record:&Value,positions:&[[f32;3]],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if record["schema"]!=SCHEMA{return Err("E_BINDING: actual projected finite-volume authority".into());}
+    let rows=size(&record["rows"])?;let columns=size(&record["columns"])?;let plane=axes(size(&record["verticalAxis"] )?)?;
+    let n=rows.checked_mul(columns).ok_or("E_LIMIT: actual projected cell extent")?;
+    let cells=arr(&record["sourceCellVertices"])?;let lines=arr(&record["planarGridLinesMetres"])?;
+    if cells.len()!=n||lines.len()!=2||positions.len()!=n.checked_mul(4).ok_or("E_LIMIT: actual projected corner extent")?{return Err("E_BINDING: complete binary32 cell footprint incidence".into());}
+    let x=arr(&lines[0])?;let z=arr(&lines[1])?;
+    if x.len()!=columns+1||z.len()!=rows+1{return Err("E_BINDING: actual projected lattice extent".into());}
+    for line in [x,z]{for pair in line.windows(2){b.charge(16,c)?;let a=real(&pair[0])? as f32;let z=real(&pair[1])? as f32;
+        if !a.is_finite()||!z.is_finite()||a>=z{return Err("E_EVIDENCE: actual binary32 geometry collapses a cell footprint".into());}}}
+    b.reserve(bytes(positions.len(),1)?)?;let mut seen=vec![false;positions.len()];
+    for (i,row) in cells.iter().enumerate(){let row=arr(row)?;if row.len()!=4{return Err("E_BINDING: four actual projected source corners".into());}
+        for (k,v) in row.iter().enumerate(){b.charge(32,c)?;let v=size(v)?;let p=positions.get(v).ok_or("E_BINDING: actual projected vertex ordinal")?;
+            if std::mem::replace(&mut seen[v],true){return Err("E_BINDING: repeated actual projected vertex".into());}
+            let wanted=[real(&x[i%columns+k%2])? as f32,real(&z[i/columns+k/2])? as f32];
+            if (0..2).any(|j|p[plane[j]].to_bits()!=wanted[j].to_bits()){return Err("E_EVIDENCE: decoded cell footprint differs from original grid lines".into());}
+        }}
+    Ok(())
 }
 /// Verify the static footprint law against *actual evaluated world bounds*
 /// and actual collision triangle indices. A returned cell number authorizes
@@ -380,7 +424,7 @@ pub(in crate::owned_mechanics) fn collision_cells(record:&Value,geometry:&Value,
         let slot=&mut tile[cell];if slot[0]==0{slot[0]=mask;}else if slot[1]==0{slot[1]=mask;}else{return Err("E_TOPOLOGY: actual cell repeats a collision face".into());}
         result[i]=Some(cell);
     }
-    if covered.len()!=cell_faces.len()||tile.iter().any(|[a,z]|(a|z)!=15||!matches!(a&z,6|9)){
+    if covered.len()!=cell_faces.len()||tile.iter().any(|&[a,z]|(a|z)!=15||!matches!(a&z,6|9)){
         return Err("E_TOPOLOGY: actual collision cell sheets do not form the complete independent planar cover".into());
     }
     Ok(result)
@@ -412,8 +456,12 @@ mod fixtures{
         let frames=vec![json!({"state":initial,"targets":solved_targets})];
         let (channels,record)=produce(&input,&initial,&frames,&clock,&mut b,&c).unwrap();
         assert_eq!(record["keys"][0]["activeFaces"],json!([0,1,6,7]));
-        assert_eq!(record["keys"][0]["wetHorizontalAreaSquareMetresEnclosure"],json!([2.,2.]));
-        assert_eq!(record["keys"][0]["reconstructedVolumeCubicMetresEnclosure"],json!([1.5,1.5]));
+        assert_eq!(record["wholePhysicalCellCoverageProved"],true);
+        for (field,expected) in [("wetHorizontalAreaSquareMetresEnclosure",2.),("reconstructedVolumeCubicMetresEnclosure",1.5)]{
+            assert!(real(&record["keys"][0][field][0]).unwrap()<=expected&&real(&record["keys"][0][field][1]).unwrap()>=expected);}
+        let mut collapsed=input.clone();
+        for row in collapsed["channel"]["coordinateTargets"].as_array_mut().unwrap(){row["bedLevelMetres"]=json!(1e20);}
+        assert!(produce(&collapsed,&initial,&frames,&clock,&mut b,&c).is_err());
         assert_eq!(record["keys"][0]["nonManifoldBoundaryGridVertices"],json!([4]));
         assert_eq!(channels["channels"][2]["values"],json!([[0.],[0.]]));
         let native=json!({"timeline":{"times":clock,"coordinatePath":{"interpolation":"linear","bindings":bindings,"states":[{"coordinates":coords},{"coordinates":coords}]},

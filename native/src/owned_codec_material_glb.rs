@@ -368,6 +368,18 @@ fn verify_wet_complex(source:&Value,doc:&Value,raw:&[u8],mesh:usize,curves:&BTre
         if actual[ordinal].replace(face).is_some(){return Err("E_EXPORT: duplicated actual wet triangle".into());}
     }
     let faces=actual.into_iter().collect::<Option<Vec<_>>>().ok_or("E_EXPORT: missing actual wet triangle")?;
+    if wet["schema"]==crate::owned_mechanics::wet_topology::footprints::SCHEMA{
+        b.with_live_scope(|b|->Result<()>{
+            let count=rows(&wet["sourceCellVertices"])?.len().checked_mul(4).ok_or("E_LIMIT: actual portable wet corners")?;
+            let first=&primitives[0]["attributes"]["POSITION"];
+            for primitive in primitives{b.charge(16,c)?;if primitive["attributes"]["POSITION"]!=*first{return Err("E_EXPORT: portable wet primitives lost their shared position domain".into());}}
+            let decoded=samples(doc,raw,first,count,"VEC3",3,0,b,c)?;
+            b.reserve(u64::try_from(count)?.checked_mul(12).ok_or("E_LIMIT: actual portable wet positions")?)?;
+            let mut positions=Vec::new();positions.try_reserve_exact(count)?;
+            for i in 0..count{b.charge(32,c)?;positions.push([f32_at(decoded,3*i),f32_at(decoded,3*i+1),f32_at(decoded,3*i+2)]);}
+            crate::owned_mechanics::wet_topology::footprints::verify_projected_positions(wet,&positions,b,c)
+        })?;
+    }
     for key in 0..keys{
         b.with_live_scope(|b|->Result<()>{
             b.reserve(u64::try_from(n)?.checked_mul(8).ok_or("E_LIMIT: actual portable wet mask key")?)?;

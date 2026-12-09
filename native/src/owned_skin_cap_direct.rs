@@ -244,7 +244,7 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     Ok(json!({"state":if cap.is_some(){"independently-checked-directed-decoded-trs-cap"}
             else{"independently-checked-directed-retained-trs-surface"},"directedGeometryCells":tested,"coveredCapCells":cap.map(|_|leaves),
         "completeSurfaceCells":leaves,
-        "nativeLaw":if corrective.is_some(){"directed-polynomial-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else{"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs"},
+        "nativeLaw":if corrective.is_some_and(|f|f.degree()<=2){"directed-quadratic-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else if corrective.is_some(){"directed-polynomial-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else{"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs"},
         "actualQuadraticCorrectiveFieldBound":corrective.is_some_and(|f|f.degree()<=2),
         "actualPolynomialCorrectiveFieldBound":corrective.is_some(),
         "actualCorrectiveMaximumDegree":corrective.map(|f|f.degree()),

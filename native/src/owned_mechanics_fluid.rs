@@ -713,9 +713,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     let mut settings=json!({"trajectory":{"interpolation":"linear"},"constraints":[],"coordinateUnits":vec!["m";dimension]});
     settings["collisionGeometry"]=shared_geometry;
     if water["wetTopology"]["schema"]==super::wet_topology::footprints::SCHEMA{
-        let mut record=super::copy(&water["wetTopology"],b,c)?;
-        record.as_object_mut().ok_or("E_BINDING: actual finite-volume footprint authority")?.remove("keys");
-        settings["liquidCellFootprints"]=record;
+        let mut record=serde_json::Map::new();
+        for (key,value) in water["wetTopology"].as_object().ok_or("E_BINDING: actual finite-volume footprint authority")?{
+            if key!="keys"{b.reserve(u64::try_from(key.len())?.checked_add(128).ok_or("E_LIMIT: actual footprint header")?)?;record.insert(key.clone(),super::copy(value,b,c)?);}}
+        settings["liquidCellFootprints"]=Value::Object(record);
     }
     let mut frames=Vec::new();
     for (i,frame) in source.iter().enumerate(){

@@ -185,7 +185,7 @@ impl Track{
         for index in 0..self.dimension{if index%4096==0{check(c)?;}let a=self.coordinates[lower][index];let z=self.coordinates[upper][index];let value=if self.cubic{
                 (2.*u3-3.*u2+1.)*a+(u3-2.*u2+u)*self.dt[lower]*start_velocity[index]
                     +(3.*u2-2.*u3)*z+(u3-u2)*self.dt[lower]*self.velocities[upper][index]
-            }else{(1.-u)*a+u*z};if !value.is_finite(){return Err("E_MATERIALIZATION: retained mechanical path overflow".into());}result.push(value);
+            }else if a==z||u==0.{a}else if u==1.{z}else{(1.-u)*a+u*z};if !value.is_finite(){return Err("E_MATERIALIZATION: retained mechanical path overflow".into());}result.push(value);
         }Ok(result)
     }
     pub fn pose(&self,coordinates:&[f64],nodes:&mut[Node])->Result<()>{
