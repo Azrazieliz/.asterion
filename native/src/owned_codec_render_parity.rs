@@ -4,7 +4,7 @@
 use super::{mechanical_glb,number,Budget,Result,Value};
 use crate::{owned_mechanics::interval::Range,scene_asset::{NativeAsset,NativeView,RenderBudget,SceneRaster}};
 use serde_json::json;
-use std::{cell::Cell,sync::atomic::AtomicBool};
+use std::{cell::Cell,collections::BTreeSet,cmp::Ordering,sync::atomic::AtomicBool};
 
 struct Limits{
     width:u32,height:u32,maximum_color:u8,maximum_depth:f64,maximum_mismatch:usize,minimum_foreground:usize,
@@ -43,7 +43,7 @@ fn rational(mut n:u128,mut d:u128)->Result<Value>{
     n/=a;d/=a;
     Ok(json!({"numerator":u64::try_from(n)?,"denominator":u64::try_from(d)?}))
 }
-fn sample_clock(native:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+fn base_sample_clock(native:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     if let Some(explicit)=policy.get("samples"){
         let rows=explicit.as_array().filter(|v|(3..=16).contains(&v.len()))
             .ok_or("E_SCOPE: bounded exact native comparison clock with endpoint and interior samples")?;
@@ -78,6 +78,113 @@ fn sample_clock(native:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
     if output.len()<3{return Err("E_CLOCK: no positive actual comparison interval".into());}
     Ok(output)
 }
+#[derive(Clone,Copy,Eq)]
+struct Clock((u64,u64));
+impl PartialEq for Clock{fn eq(&self,other:&Self)->bool{self.cmp(other)==Ordering::Equal}}
+impl PartialOrd for Clock{fn partial_cmp(&self,other:&Self)->Option<Ordering>{Some(self.cmp(other))}}
+impl Ord for Clock{
+    fn cmp(&self,other:&Self)->Ordering{
+        let ((a,b),(z,d))=(self.0,other.0);
+        (u128::from(a)*u128::from(d)).cmp(&(u128::from(z)*u128::from(b)))
+    }
+}
+
+/// Freeze both sides of every authored step clock, including independently
+/// clocked joints and production cameras/lights. The exact midpoint (or
+/// mediant at the integer-width limit) lies strictly inside the previous
+/// cell and uses no floating-point epsilon. If
+/// original finite jumps exceed their signed sampling grant, no subset
+/// masquerades as complete step coverage.
+fn authored_step_schedule(native:&Value,limit:usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeSet<Clock>>{
+    let timeline=&native["timeline"];
+    let end=Clock(time(&timeline["duration"])?);
+    let global=&timeline["times"];
+    let mut required=BTreeSet::new();
+    let mut admit=|keys:&Value,b:&mut Budget|->Result<()>{
+        let rows=keys.as_array().filter(|v|!v.is_empty()).ok_or("E_CLOCK: nonempty exact authored step track")?;
+        let mut old=time(&rows[0])?;
+        if Clock(old)>end{return Err("E_CLOCK: authored step track starts after the source duration".into());}
+        for key in &rows[1..]{
+            b.charge(192,c)?;
+            let next=time(key)?;
+            if !lt(old,next)||Clock(next)>end{return Err("E_CLOCK: actual step events need ordered keys inside the retained duration".into());}
+            let middle=(u128::from(old.0)*u128::from(next.1))
+                .checked_add(u128::from(next.0)*u128::from(old.1))
+                .zip((u128::from(old.1)*u128::from(next.1)).checked_mul(2));
+            let probe=if let Some((n,d))=middle{rational(n,d).ok()}else{None};
+            let probe=match probe{
+                Some(p)=>p,
+                None=>rational(u128::from(old.0)+u128::from(next.0),u128::from(old.1)+u128::from(next.1))?,
+            };
+            for next in [Clock(time(&probe)?),Clock(next)]{
+                b.charge(64,c)?;
+                if required.contains(&next){continue;}
+                if required.len()>=limit{return Err("E_CAPABILITY: signed raster parity grant cannot cover both sides of every authored step".into());}
+                b.reserve(160)?;required.insert(next);
+            }
+            old=next;
+        }
+        Ok(())
+    };
+    for row in timeline["channels"].as_array().into_iter().flatten(){
+        b.charge(16,c)?;
+        if row["interpolation"]=="STEP"{admit(row.get("times").unwrap_or(global),b)?;}
+    }
+    for row in timeline["cloth"].as_array().into_iter().flatten(){
+        b.charge(16,c)?;
+        if row["interpolation"]=="STEP"{admit(global,b)?;}
+    }
+    let material=&timeline["materialChannels"];
+    if let Some(rows)=material["channels"].as_array(){
+        let mut stepped=false;
+        for row in rows{
+            b.charge(16,c)?;
+            stepped|=row["interpolation"]=="step";
+        }
+        if stepped{admit(&material["times"],b)?;}
+    }
+    let dolly=&native["explicitNativeViewCamera"]["dolly"];
+    if dolly["interpolation"]=="step"{admit(&dolly["times"],b)?;}
+    let directional=&native["explicitNativeViewLighting"]["directional"];
+    for row in directional.as_array().into_iter().flatten(){
+        b.charge(32,c)?;
+        for source in ["radianceTrack","orientationTrack"]{
+            let track=&row[source];
+            if track["interpolation"]=="step"{admit(&track["times"],b)?;}
+        }
+    }
+    drop(admit);
+    Ok(required)
+}
+
+fn sample_clock(native:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let base=base_sample_clock(native,policy,b,c)?;
+    let Some(maximum)=policy.get("maximumStepParitySamples")else{return Ok(base);};
+    let limit=usize::try_from(maximum.as_u64().filter(|x|*x>0)
+        .ok_or("E_SCOPE: positive signed complete-step raster sample grant")?)?;
+    // Never silently fix a bad explicit clock when adding stronger probes.
+    let mut previous=None;
+    for key in &base{
+        b.charge(32,c)?;
+        let current=Clock(time(key)?);
+        if previous.is_some_and(|prior|prior>=current){return Err("E_CLOCK: original parity keys are not ordered".into());}
+        previous=Some(current);
+    }
+    let start=Clock(time(&base[0])?);
+    if start!=Clock((0,1))||previous!=Some(Clock(time(&native["timeline"]["duration"])?)){
+        return Err("E_CLOCK: original signed samples must already cover origin and duration".into());
+    }
+    let covered=authored_step_schedule(native,limit,b,c)?;
+    b.reserve(u64::try_from(base.len())?.checked_mul(160).ok_or("E_LIMIT: existing parity clock set")?)?;
+    let mut ordered=covered;
+    for key in base{
+        b.charge(64,c)?;
+        ordered.insert(Clock(time(&key)?));
+    }
+    b.reserve(u64::try_from(ordered.len())?.checked_mul(512).ok_or("E_LIMIT: exact complete-step raster comparison clocks")?)?;
+    ordered.into_iter().map(|Clock((n,d))|rational(u128::from(n),u128::from(d))).collect()
+}
+
 fn clock_shift(clock:&Value,exact:(u64,u64),projected:f32,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     if !projected.is_finite(){return Ok(None);}
     if mechanical_glb::exact_conventional_clock(clock,projected,b,c)?{return Ok(Some(0.));}
@@ -131,11 +238,25 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             "reason":"needs same-aspect authored camera, shared background and portable-only directional lighting",
             "requiredForAlternate":profile.require_all}));
     }
-    let samples=sample_clock(native,policy,b,c)?;
+    let samples=match b.with_live_scope(|b|sample_clock(native,policy,b,c)){
+        Ok(samples)=>samples,
+        Err(error) if error.to_string().starts_with("E_CAPABILITY:")=>return Ok(json!({
+            "state":"sampled-raster-parity-unavailable-under-current-source-domain",
+            "reason":error.to_string(),"requiredForAlternate":profile.require_all})),
+        Err(error)=>return Err(error),
+    };
+    let sampled_clock_bytes=samples.iter().try_fold(u64::try_from(samples.capacity())?
+        .checked_mul(std::mem::size_of::<Value>()as u64).ok_or("E_LIMIT: retained parity clock slots")?,|total,key|->Result<u64>{
+        b.charge(8,c)?;
+        total.checked_add(crate::native_program::value_bytes(key,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+            .ok_or_else(||"E_LIMIT: retained exact parity clock payload".into())
+    })?;
+    b.reserve(sampled_clock_bytes)?;
     let duration=time(&native["timeline"]["duration"])?;
     let start=time(&samples[0])?;let last=time(&samples[samples.len()-1])?;
     if start!=(0,1)||last!=duration{return Err("E_CLOCK: signed native comparison samples must include exact origin and duration".into());}
     let comparison=b.with_live_scope(|b|->Result<_>{
+        b.reserve(u64::try_from(samples.len())?.checked_mul(1024).ok_or("E_LIMIT: retained parity comparison receipts")?)?;
         let raw=u64::try_from(bytes.len())?;
         b.reserve(raw)?;
         let pool=u64::try_from(profile.budget.decoded_bytes)?.min(b.max_bytes.saturating_sub(b.live_bytes));
@@ -196,6 +317,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
         Ok(json!({"state":if all{"sampled-native-and-reopened-conventional-raster-parity"}else{"observed-conventional-raster-disagreement"},
             "width":profile.width,"height":profile.height,"samples":records,"requiredForAlternate":profile.require_all,
             "actualOriginalCameraAndLightsReopened":true,"sharedInspectionBackground":cameras["background"],
+            "allAuthoredStepBoundariesAndPrecedingCellsSampled":policy.get("maximumStepParitySamples").is_some(),
             "scope":"same owned raster comparison of independently decoded GLB and original native scene at signed source samples with independently bounded presentation clock displacement",
             "crossViewerEquivalence":false,"continuousPixelEquivalence":false,"shadowOrIlluminationEquivalence":false}))
     });
@@ -232,6 +354,24 @@ mod future_raster_parity_source{
     }
 
     #[test]
+    fn complete_step_side_sampling_unions_distinct_authored_clocks_or_reports_insufficient_grant(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<24);
+        let t=|n,d|json!({"numerator":n,"denominator":d});
+        let native=json!({"timeline":{"times":[t(0,1),t(1,1)],"duration":t(1,1),
+            "channels":[{"interpolation":"STEP","times":[t(0,1),t(1,2),t(1,1)]}],
+            "cloth":[{"interpolation":"STEP"}]},
+            "explicitNativeViewCamera":{"dolly":{"interpolation":"step","times":[t(0,1),t(1,4),t(1,1)]}},
+            "explicitNativeViewLighting":{"directional":[{"radianceTrack":{"interpolation":"step",
+                "times":[t(0,1),t(1,2),t(1,1)]}}]}});
+        let policy=json!({"samples":[t(0,1),t(7,8),t(1,1)],"maximumStepParitySamples":6});
+        let selected=sample_clock(&native,&policy,&mut b,&c).unwrap();
+        assert_eq!(selected,vec![t(0,1),t(1,8),t(1,4),t(1,2),t(5,8),t(3,4),t(7,8),t(1,1)]);
+        let mut depleted=policy;
+        depleted["maximumStepParitySamples"]=json!(5);
+        assert!(sample_clock(&native,&depleted,&mut b,&c).unwrap_err().to_string().contains("both sides of every authored step"));
+    }
+
+    #[test]
     fn independently_reopened_render_binds_visible_depth_and_shading_at_source_interior_clock(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
         let a=json!({"numerator":0,"denominator":1});let m=json!({"numerator":1,"denominator":2});let z=json!({"numerator":1,"denominator":1});
@@ -262,6 +402,17 @@ mod future_raster_parity_source{
         assert_eq!(report["state"],"sampled-native-and-reopened-conventional-raster-parity");
         assert_eq!(report["samples"][1]["sourceClock"],m);
         assert_eq!(report["crossViewerEquivalence"],false);
+        let mut stepped=source.clone();
+        stepped["explicitNativeViewCamera"]["dolly"]=json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",
+            "times":[a,z],"positions":[[0.,0.,3.],[0.125,0.,3.]],"interpolation":"step"});
+        let mut step_policy=policy.clone();
+        step_policy["samples"][1]=json!({"numerator":1,"denominator":4});
+        step_policy["maximumStepParitySamples"]=json!(2);
+        let (stepped_bytes,_)=super::super::glb(&stepped,&mut b,&c).unwrap();
+        let stepped_observation=observe(&stepped,&stepped_bytes,&step_policy,&mut b,&c).unwrap();
+        assert_eq!(stepped_observation["allAuthoredStepBoundariesAndPrecedingCellsSampled"],true);
+        assert_eq!(stepped_observation["samples"][2]["sourceClock"],m);
+        assert_eq!(stepped_observation["state"],"sampled-native-and-reopened-conventional-raster-parity");
         let mut mismatched=source;
         mismatched["materials"][0]["base_color"]=json!([1.,0.,0.,1.]);
         let report=observe(&mismatched,&portable,&policy,&mut b,&c).unwrap();

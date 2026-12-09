@@ -4914,3 +4914,13 @@ target interior remains inferred and no canonical identity is mutated.
 The source fixture checks a scale change on an actual retained bulge
 and rejects a contradictory independently observed interior; no
 general unregistered topology or arbitrary deformation is inferred.
+
+Optional signed raster parity now unions actual STEP boundaries from
+independent joint clocks, final-world surfaces, material state, and moving
+lights/cameras. Every authored boundary retains its exact key and a
+separate strictly earlier rational sample from the applicable clock
+cell; a deficient grant cannot quietly drop events. Both views use the
+existing independent original and reopened GLB rasterizer. Exact step
+coverage is not continuous between-key or cross-viewer image equivalence.
+Fixtures cover multiple disjoint clocks and an actual STEP camera output;
+they remain unexecuted.
