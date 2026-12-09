@@ -69,6 +69,41 @@ fn canonical_influence(part:&Value,v:usize,joints:usize,b:&mut Budget,c:&AtomicB
     if map.is_empty()||(total-1.).abs()>1e-8{return Err("E_BINDING: actual normalized skin support".into());}
     Ok(map)
 }
+// If every support has one common linear part L but independent
+// offset T_j(t), the exact posed corner is L p_i + sum_j W_ij T_j.
+// Interpolate the coefficient of each actual T_j, not the result of a
+// sampled pose and not one arbitrarily chosen corner palette.
+fn interpolated_palette(source:&[BTreeMap<u64,f64>;3],w:Point,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
+    b.with_live_scope(|b|{
+        let mut terms=BTreeMap::<u64,[f64;3]>::new();
+        for (corner,palette) in source.iter().enumerate(){for (&id,&weight) in palette{
+            b.charge(32,c)?;
+            if !terms.contains_key(&id){b.reserve(128)?;}
+            terms.entry(id).or_insert([0.;3])[corner]=weight;
+        }}
+        let mut output=BTreeMap::new();
+        for (id,values) in terms{
+            b.charge(32,c)?;b.reserve(96)?;
+            let weight=scalar_point(values,w,b,c)?;
+            if weight<=0.||encoded(weight)?<=0.{
+                return Err("E_UNIDENTIFIED: an original moving skin support disappeared in the exact refinement".into());
+            }
+            output.insert(id,weight);
+        }
+        Ok(output)
+    }).and_then(|output|{b.reserve(u64::try_from(output.len())?.checked_mul(96).ok_or("E_LIMIT: exact moving-interior coefficients")?)?;Ok(output)})
+}
+fn actual_palette(ids:&[usize],weights:&[f64],b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
+    if ids.len()!=weights.len()||ids.is_empty(){return Err("E_EXPORT: exact actual moving-interior skin influence extent".into());}
+    let mut result=BTreeMap::new();
+    for (&id,&weight) in ids.iter().zip(weights){
+        b.charge(32,c)?;b.reserve(96)?;
+        if !(0.<weight&&weight<=1.)||result.insert(u64::try_from(id)?,weight).is_some(){
+            return Err("E_EXPORT: actual positive moving-interior joint coefficients".into());
+        }
+    }
+    Ok(result)
+}
 fn orientation(parent:[Point;3],middle:Point,b:&mut Budget,c:&AtomicBool)->Result<()>{
     for conventional in [false,true]{
         let cast=|p:Point|if conventional{p.map(|x|f64::from(x as f32))}else{p};
@@ -150,18 +185,24 @@ fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n
     if !ids.is_empty()||!values.is_empty(){
         if ids.len()!=n||values.len()!=n{return Err("E_BINDING: complete original skin incidence".into());}
         let joints=source["joints"].as_array().ok_or("E_BINDING: actual original rig catalog")?.len();
-        let palette=canonical_influence(part,indices[0],joints,b,c)?;
-        let mut uniform=true;
-        for v in &indices[1..]{uniform&=canonical_influence(part,*v,joints,b,c)?==palette;}
-        if !uniform{
-            // The common-affine proof observes each support's actual
-            // translation path and inverse bind over the shared ancestors.
-            // Copying one original palette is valid only because every
-            // participating joint produces the very same full affine map.
-            if !diagonal_skin::native(source,part,[indices[0],indices[1],indices[2],indices[0]],b,c)?{
-                return Err("E_UNIDENTIFIED: no common affine law for nonuniform interior skin palettes".into());
+        let palettes=[canonical_influence(part,indices[0],joints,b,c)?,
+            canonical_influence(part,indices[1],joints,b,c)?,canonical_influence(part,indices[2],joints,b,c)?];
+        b.reserve(u64::try_from(palettes[0].len())?.checked_mul(96).ok_or("E_LIMIT: original interior skin coefficients")?)?;
+        let mut palette=palettes[0].clone();
+        if palettes[1]!=palette||palettes[2]!=palette{
+            let support=[indices[0],indices[1],indices[2],indices[0]];
+            match diagonal_skin::native(source,part,support,b,c){
+                Ok(true)=>{
+                    skin_law=Some("certified-common-affine-across-original-influences");
+                }
+                Ok(false)=>return Err("E_INVARIANT: varying original interior supports were treated as uniform".into()),
+                Err(error) if diagonal_skin::interior_relative_translation_possible(&error.to_string())=>{
+                    diagonal_skin::native_interior_relative_translation(source,part,support,b,c)?;
+                    palette=interpolated_palette(&palettes,w,b,c)?;
+                    skin_law=Some("certified-common-linear-with-independent-translations");
+                }
+                Err(error)=>return Err(error),
             }
-            skin_law=Some("certified-common-affine-across-original-influences");
         }
         push(output,"joint_indices",json!(palette.keys().collect::<Vec<_>>()))?;
         push(output,"weights",json!(palette.values().collect::<Vec<_>>()))?;
@@ -376,7 +417,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
             }
         }
     }
-    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;
+    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;
     for row in history{
         b.charge(128,c)?;b.reserve(96)?;
         if row["schema"]!="asterion.surface-interior-subdivision/1"{return Err("E_BINDING: actual interior history schema".into());}
@@ -414,6 +455,23 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                 diagonal_skin::reopen(asset,glb,decoded,corners,b,c)?;
                 common_skin_domains=common_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened interior common-affine domains")?;
             },
+            Some("certified-common-linear-with-independent-translations")=>{
+                let (asset,glb)=scene.ok_or("E_EXPORT: relative translating interior refinement requires the actual reopened scene")?;
+                if joints.is_empty(){return Err("E_EXPORT: independently reopened moving-interior lost original supports".into());}
+                let corners=[ids[0],ids[1],ids[2],m];
+                diagonal_skin::bind_wire_palette(component,decoded,corners,b,c)?;
+                diagonal_skin::reopen_interior_relative_translation(asset,glb,decoded,corners,b,c)?;
+                b.with_live_scope(|b|{
+                    let source=[actual_palette(&joints[ids[0]],&skin[ids[0]],b,c)?,
+                        actual_palette(&joints[ids[1]],&skin[ids[1]],b,c)?,actual_palette(&joints[ids[2]],&skin[ids[2]],b,c)?];
+                    let inserted=actual_palette(&joints[m],&skin[m],b,c)?;
+                    if interpolated_palette(&source,w,b,c)?!=inserted{
+                        return Err("E_EXPORT: the independently decoded moving joint offset field changed inside the original face".into());
+                    }
+                    Ok(())
+                })?;
+                moving_skin_domains=moving_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened translating interior domains")?;
+            },
             None if row["skinLaw"].is_null()=>{
                 if !joints.is_empty()&&ids.iter().any(|&v|joints[v]!=joints[m]||skin[v]!=skin[m]){
                     return Err("E_EXPORT: independently reopened interior skin palette changed the articulated material domain".into());
@@ -425,7 +483,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
     b.reserve(512)?;
     Ok(json!({"schema":"asterion.reopened-interior-subdivision-observation/1","actualSubdivisions":history.len(),
         "decodedUvSets":tex.len(),"decodedColorSets":colors.len(),"decodedMorphTargets":targets.len(),
-        "effectiveSkinCompared":!joints.is_empty(),"actualCommonAffineInteriorDomains":common_skin_domains}))
+        "effectiveSkinCompared":!joints.is_empty(),"actualCommonAffineInteriorDomains":common_skin_domains,
+        "actualCommonLinearIndependentTranslationInteriorDomains":moving_skin_domains}))
 }
 
 #[cfg(test)]
@@ -488,6 +547,26 @@ mod tests{
         glb["animations"][0]["channels"][1]["samples"][1][0]=json!(3.125);
         assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
         source["timeline"]["channels"][1]["samples"][1][0]=json!(3.125);
+        source["timeline"]["channels"][1]["times"]=json!([0.,2.]);
+        let edited=apply(&source,&scope(),&mut b,&c).unwrap();
+        let part=&edited["asset"]["components"][0];
+        assert_eq!(part["joint_indices"][4],json!([1,2]));
+        assert_eq!(part["weights"][4],json!([0.5625,0.4375]));
+        assert_eq!(part["surfaceInteriorSubdivisions"][0]["skinLaw"],"certified-common-linear-with-independent-translations");
+        let mut decoded=part.clone();decoded["texcoords"]["0"]=part["uv"].clone();
+        decoded["jointSets"]=json!({"0":[[1,0,0,0],[2,0,0,0],[1,2,0,0],[0,0,0,0],[1,2,0,0]]});
+        decoded["weightSets"]=json!({"0":[[1.,0.,0.,0.],[1.,0.,0.,0.],[0.25,0.75,0.,0.],[1.,0.,0.,0.],[0.5625,0.4375,0.,0.]]});
+        glb["animations"][0]["channels"][1]["times"]=json!([0.,2.]);
+        let ids=vec![vec![1],vec![2],vec![1,2],vec![0],vec![1,2]];
+        let mut weights=vec![vec![1.],vec![1.],vec![0.25,0.75],vec![1.],vec![0.5625,0.4375]];
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
+        let mut substituted=part.clone();
+        substituted["weights"][4]=json!([0.5,0.5]);
+        decoded["weightSets"]["0"][4]=json!([0.5,0.5,0.,0.]);
+        weights[4]=vec![0.5,0.5];
+        assert!(observe(&substituted,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        source["joints"][2]["scale"]=json!([1.125,1.,1.]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
     }
 

@@ -252,8 +252,19 @@ impl<'a> Rig<'a>{
     }
 }
 fn exact(c0:&[f64],v:&[f64],b:&mut Budget,c:&AtomicBool)->Result<bool>{Ok(exact_affine_enclosure(c0,v,0.,b,c)?==[0.,0.])}
-fn equivalent(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn common_linear(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if a.parent!=z.parent{return Err("E_SCOPE: independently weighted diagonal joints do not travel as siblings".into());}
+    let ai=a.inverse.ok_or("E_INVARIANT: actual first diagonal inverse bind")?;
+    let zi=z.inverse.ok_or("E_INVARIANT: actual comparison diagonal inverse bind")?;
+    for i in 0..3{for j in 0..3{
+        if !exact(&[a.scale[i],-z.scale[i]],&[ai[i][j],zi[i][j]],b,c)?{
+            return Err("E_UNIDENTIFIED: sibling effective linear maps differ over the diagonal".into());
+        }
+    }}
+    Ok(())
+}
+fn equivalent(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    common_linear(a,z,b,c)?;
     let ai=a.inverse.ok_or("E_INVARIANT: actual first diagonal inverse bind")?;
     let zi=z.inverse.ok_or("E_INVARIANT: actual comparison diagonal inverse bind")?;
     let same_translation=|p:Vec3,q:Vec3,b:&mut Budget|->Result<bool>{
@@ -262,11 +273,6 @@ fn equivalent(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>
         }
         Ok(true)
     };
-    for i in 0..3{for j in 0..3{
-        if !exact(&[a.scale[i],-z.scale[i]],&[ai[i][j],zi[i][j]],b,c)?{
-            return Err("E_UNIDENTIFIED: sibling effective linear maps differ over the diagonal".into());
-        }
-    }}
     if !same_translation(a.translation,z.translation,b)?{
         return Err("E_UNIDENTIFIED: sibling rest translations and inverse bind pivots do not cancel".into());
     }
@@ -309,10 +315,22 @@ fn admit_partition(weights:&BTreeMap<usize,f64>,b:&mut Budget,c:&AtomicBool)->Re
     })
 }
 
-fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn certify_support_law(rig:Rig<'_>,palette:&Palette,allow_relative_translation:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let mut support=BTreeSet::new();
     for row in palette{
         admit_partition(row,b,c)?;
+        if allow_relative_translation{
+            // Interpolating different normalized palettes needs the actual
+            // common denominator. Do not mix independently rounded totals.
+            b.with_live_scope(|b|{
+                b.reserve(u64::try_from(row.len())?.checked_mul(24).ok_or("E_LIMIT: exact moving-interior partition")?)?;
+                let values=row.values().copied().collect::<Vec<_>>();
+                if exact_affine_enclosure(&vec![1.;values.len()],&values,-1.,b,c)?!=[0.,0.]{
+                    return Err("E_UNIDENTIFIED: common-linear interior weights need an exact native and wire partition".into());
+                }
+                Ok(())
+            })?;
+        }
         b.reserve(u64::try_from(row.len())?.checked_mul(64).ok_or("E_LIMIT: exact protected skin support set")?)?;
         support.extend(row.keys().copied());
     }
@@ -323,7 +341,11 @@ fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>
     if orientation_3d([[0.;3],a[0],a[1],a[2]],b,c)?==Ordering::Equal{
         return Err("E_UNIDENTIFIED: actual common diagonal inverse linear map is singular".into());
     }
-    for id in support{let joint=rig.joint(id,true,b,c)?;equivalent(&base,&joint,b,c)?;}
+    for id in support{
+        let joint=rig.joint(id,true,b,c)?;
+        if allow_relative_translation{common_linear(&base,&joint,b,c)?;}
+        else{equivalent(&base,&joint,b,c)?;}
+    }
     let mut parent=base.parent;
     while let Some(id)=parent{
         b.charge(64,c)?;
@@ -334,6 +356,25 @@ fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>
         parent=joint.parent;
     }
     Ok(())
+}
+
+fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    certify_support_law(rig,palette,false,b,c)
+}
+pub(crate) fn interior_relative_translation_possible(message:&str)->bool{
+    relative_can_resolve(message)||message.starts_with("E_SCOPE: co-driven diagonal joints need the same actual interpolation clock")
+}
+pub(crate) fn native_interior_relative_translation(asset:&Value,part:&Value,corners:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.with_live_scope(|b|{
+        let palette=native_palette(part,corners,b,c)?;
+        certify_support_law(Rig::Native(asset),&palette,true,b,c)
+    })
+}
+pub(crate) fn reopen_interior_relative_translation(asset:&Value,glb:&Value,part:&Value,corners:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.with_live_scope(|b|{
+        let palette=actual_palette(part,corners,b,c)?;
+        certify_support_law(decoded_rig(asset,glb)?,&palette,true,b,c)
+    })
 }
 
 /// Returns true only for the additional independently checked nonuniform law.
