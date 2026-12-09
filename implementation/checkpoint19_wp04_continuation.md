@@ -4963,3 +4963,11 @@ open faces exclude further overlap. This authorizes no tangential
 impulse or load and does not replace any source material anchor.
 An authored future fixture contrasts a changing contact parameter,
 missing authorization, and a later excursion off the exact plane.
+
+A static lexical symbol audit found real Python authoring-path failures,
+not just missing names in a ledger. The operative K01 metric rig binding,
+the exact E04 correction merge, and the short E04 inverse-load compiler
+now import and use their existing native expression constructors. An
+authored runtime fixture checks the metric rig geometry digest changes
+for changed vertices but not separately edited appearance. No package
+was constructed or executed in this phase.

@@ -1,7 +1,7 @@
 """K01-native measured surfaces from the shared E03 original-depth solver."""
 from copy import deepcopy
 
-from .knowledge_providers import (At, Both, C, Call, Filter, G, I, L, Len, Map, Program, Q, R, Require, V,
+from .knowledge_providers import (At, Both, C, Call, Filter, G, I, L, Len, List, Map, Program, Q, R, Require, T, V,
     fail, finite, ordinary_contract)
 from .owned.geometry_poisson_native import poisson_policy
 from .owned.production_native import native_invocation, resource_functions, scoped_request

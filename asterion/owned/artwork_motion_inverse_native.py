@@ -1,7 +1,7 @@
 """Short E04 bounded inverse load search on one signed original trajectory."""
 from __future__ import annotations
 
-from ..knowledge_providers import At, Both, C, Call, Concat, G, L, Len, List, Map, Merge, Q, R, Require, T, V, Z
+from ..knowledge_providers import At, Both, C, Call, Concat, Filter, G, L, Len, List, Map, Merge, Q, R, Require, T, V, Z
 from .production_native import native_invocation
 
 

@@ -1,7 +1,7 @@
 """Exact frame/region composition against an authorized earlier native E04 result."""
 from __future__ import annotations
 
-from ..knowledge_providers import At, Both, C, Call, Concat, Either, Fold, Filter, G, L, Len, Map, Q, R, Range, Require, T, V, Z
+from ..knowledge_providers import At, Both, C, Call, Concat, Either, Fold, Filter, G, L, Len, Map, Merge, Q, R, Range, Require, T, V, Z
 from .construction_native import and_
 from .production_native import length, scoped_request
 from .resolver_native import at, bind, compare, const, function, get, record, require, var

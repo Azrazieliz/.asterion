@@ -767,6 +767,20 @@ class PortableKnowledgeTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"contradictory-periodic-native-contact"):
             self.invoke(program,request,["schedule","response"])
 
+    def test_metric_character_rig_binding_digest_tracks_geometry_not_unrelated_appearance(self):
+        from asterion.knowledge_character_metric_surface import metric_rig_geometry_digest
+
+        program=Program(R(rig=metric_rig_geometry_digest(I("/scope"),I("/surface"))),{})
+        scope={"frame":"registered-metric-frame","component":"character-body"}
+        surface={"units":"m","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],
+            "triangles":[[0,1,2]],"appearance":None,"rig":None}
+        def current(candidate):
+            return self.invoke(program,{"scope":scope,"surface":candidate},["rig"])["rig"]
+        original=current(surface)
+        assert len(original)==64
+        self.assertEqual(current({**surface,"appearance":{"color":[1.,0.5,0.]}}),original)
+        self.assertNotEqual(current({**surface,"vertices":[[0.,0.,0.],[1.1,0.,0.],[0.,1.,0.]]}),original)
+
     def test_exact_native_harmonic_response_does_not_alias_high_order_load_to_frame_clock(self):
         from asterion.knowledge_motion_harmonic_response import harmonic_response_functions
 
