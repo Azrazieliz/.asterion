@@ -1997,7 +1997,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 else if q["operation"]=="manifestMetadata"{
                     manifest_metadata::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
-                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio"|"conditionVideo")){
+                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
@@ -2006,7 +2006,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
                     let size=info["size"].as_u64().ok_or("E_TYPE: resource size")?;
                     if q["operation"]=="resourceInfo"{json!({"info":info,"revision":snapshot.revision(),"namespace":snapshot.namespace()})}
-                    else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio"|"conditionVideo")){
+                    else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                         // Use the identical read lease, whole-resource
                         // selector, immutable revision and native resource
                         // reader as readResource. No host paths or receiver
@@ -2023,6 +2023,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                             };
                             if q["operation"]=="conditionAudio"{audio_resource::condition(&q,info,b,read)}
                             else if q["operation"]=="conditionVideo"{video_resource::condition(&q,info,b,read)}
+                            else if q["operation"]=="measureImageRegions"{image_resource::measure_regions(&q,info,b,read)}
                             else{image_resource::condition(&q,info,b,read)}
                         })?
                     }else{

@@ -4,6 +4,9 @@
 use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,image_color},operative::Budget,Result};
 use serde_json::{json,Value};
 
+#[path="owned_image_region_measurements.rs"]mod region_measurements;
+pub(super) use region_measurements::measure as measure_regions;
+
 const MAX_BLOCK:usize=1<<20;
 pub(super) struct CachedResource<'a,'b,F>{
     length:usize,block:usize,cache_start:usize,cache:Vec<u8>,
