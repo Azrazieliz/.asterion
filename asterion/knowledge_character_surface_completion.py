@@ -532,6 +532,8 @@ def install_editable_reconstructed_body(assembly, character, authorized):
             ordinary_contract("character","surface-export-editable-reconstruction",["request"],
                 ["state","artifact","verification","source","nativeExactBodyChanged","canonicalMutation","empiricalAcceptance"],
                 nullable=["artifact","verification","source"]))
+        from .knowledge_character_edit_publication import install_portable_export
+        install_portable_export(assembly,grant,spec)
 
 
 def install_surface_completion(assembly, character, authorized):

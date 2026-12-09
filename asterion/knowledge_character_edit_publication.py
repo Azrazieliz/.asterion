@@ -8,6 +8,7 @@ from .owned.knowledge_reconstruction_native import G
 
 STAGE="character.surface.stage-inferred-reconstruction-adjustment"
 READ="character.surface.read-adjusted-reconstruction"
+PORTABLE_EXPORT="character.surface.export-adjusted-reconstruction"
 RECONCILE="character.surface.reconcile-inferred-reconstruction-adjustment"
 SLOT_SCHEMA="asterion.character-retained-inferred-adjustment/1"
 SPATIAL_SCHEMA="asterion.character-adjusted-frozen-spatial-source/1"
@@ -166,3 +167,21 @@ def install_publication(assembly, grant, read_original, original_handle, form, c
             receiverTrainingRequired=C(False),canonicalMutation=C(False)),
         "published-exact-owner-edited-frozen-geometry-not-reobservation"))
     assembly.program(READ,Program(read),contract,dependencies=[slot])
+
+
+def install_portable_export(assembly, grant, view):
+    """Export only the exact local signed adjustment, under the original owner's projection budget."""
+    slot=assembly.data["retainedInferredReconstructionAdjustment"]["record"]
+    published=V("published")
+    value=V("value")
+    expected=I("/request/candidateDigest")
+    export=L([("published",_read_slot(slot)),("value",G(published,"/value"))],
+        Require(Both(_proof(value,grant),Q("eq",expected,G(value,"/digest"))),
+            {"op":"geometry.complete-character-surface",
+                "request":R(schema=C("asterion.character-export-adjusted-reconstruction/1"),publishedAdjustment=value),
+                "policy":R(originalCandidateDigest=C(grant["candidateDigest"]),adjustmentDigest=expected,view=C(view))},
+            "exact-signed-current-K01-adjustment-under-original-owner-portable-view-grant"))
+    assembly.program(PORTABLE_EXPORT,Program(export),
+        ordinary_contract("character","surface-export-adjusted-reconstruction",["request"],
+            ["state","artifact","verification","source","nativeExactBodyChanged","canonicalMutation","empiricalAcceptance"],
+            nullable=["artifact","verification","source"]),dependencies=[slot])

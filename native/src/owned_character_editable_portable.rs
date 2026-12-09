@@ -162,6 +162,43 @@ fn unlit_document(actual:&Value,expected_parts:usize,b:&mut Budget,c:&AtomicBool
 
 pub(super) fn export(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
+    if request["schema"]=="asterion.character-export-adjusted-reconstruction/1"{
+        let signed=&request["publishedAdjustment"];let body=&signed["body"];
+        let original=&body["original"];let edit=&body["adjustment"];let asset=&edit["asset"];
+        let digest=super::super::super::body_rig::digest;
+        if request.as_object().is_none_or(|v|v.len()!=2)||
+            signed["schema"]!="asterion.character-retained-inferred-adjustment/1"||
+            signed["state"]!="retained-owner-adjusted-inferred-body"||
+            signed["digest"]!=policy["adjustmentDigest"]||
+            digest("K01-retained-inferred-character-adjustment/v1",body,b,c)?
+                !=signed["digest"].as_str().ok_or("E_BINDING: exact signed K01 adjustment digest")?||
+            original["candidateDigest"]!=policy["originalCandidateDigest"]||
+            original["candidateDigest"].as_str().is_none_or(str::is_empty)||
+            edit["state"]!="adjusted-inferred-native-body"||body["originalRigUnchanged"]!=true||
+            body["editedShapeIsNotNewObservation"]!=true||edit["canonicalMutation"]!=false||
+            edit["editReceipts"]["originalMeasuredAtomsUnchanged"]!=true||
+            edit["independentGeometryChecks"]["intersection"]!=false||
+            edit["independentGeometryChecks"]["originalFaceOrientationRetained"]!=true||
+            asset["geometryProvenance"]["topologyUnchanged"]!=true||
+            asset["geometryProvenance"]["sameMaterialCoordinates"]!=true||
+            asset["geometryProvenance"]["originalObservationsReverified"]!=false||
+            ["editableDigest","attachmentCorrespondenceDigest","bindingGeometryDigest"].into_iter().any(|key|
+                edit["source"][key]!=original[key]||original[key].as_str().is_none_or(str::is_empty)){
+            return Err("E_BINDING: exact owner-published adjusted body and original per-face appearance provenance".into());
+        }
+        let settings=Settings::read(&policy["view"])?;
+        return b.with_live_scope(|b|{
+            let adjusted=digest("K01-owner-adjusted-frozen-geometry/v1",asset,b,c)?;
+            let attachment=digest("K01-owner-adjusted-no-original-rig-transfer/v1",&json!({"geometry":adjusted,
+                "original":original["attachmentCorrespondenceDigest"],"rigTransferred":false}),b,c)?;
+            project_and_reopen(asset,&original["faceEvidence"],json!({
+                "geometryState":"owner-adjusted-inferred-candidate","bindingGeometryDigest":adjusted,
+                "attachmentCorrespondenceDigest":attachment,"adjustmentDigest":signed["digest"],
+                "editableDigest":original["editableDigest"],"originalCandidateDigest":original["candidateDigest"],
+                "originalObservationsReverified":false,"originalRigUnchanged":true,
+            }),&settings,b,c)
+        });
+    }
     let source=&request["candidate"];
     if request.as_object().is_none_or(|v|v.len()!=2)||source["schema"]!=SOURCE_SCHEMA||
         source["state"]!="editable-original-bound-inferred-native-body"||source["canonicalMutation"]!=false||
@@ -169,11 +206,13 @@ pub(super) fn export(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->
             !=policy["candidateDigest"].as_str().ok_or("E_BINDING: exact original-bound K01 editable view record digest")?{
         return Err("E_BINDING: exact signed editable Character and conventional view authority".into());
     }
-    b.with_live_scope(|b|project_and_reopen(source,&Settings::read(&policy["view"])?,b,c))
+    b.with_live_scope(|b|project_and_reopen(&source["asset"],&source["faceEvidence"],json!({
+        "editableDigest":source["editableDigest"],"bindingGeometryDigest":source["bindingGeometryDigest"],
+        "attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"],
+    }),&Settings::read(&policy["view"])?,b,c))
 }
 
-fn project_and_reopen(source:&Value,p:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let asset=&source["asset"];
+fn project_and_reopen(asset:&Value,face_evidence:&Value,source:Value,p:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if asset["lengthUnit"]!="m"||asset["space"]!="world"||asset["deformation"]!="final"||
         asset["joints"].as_array().is_none_or(|v|!v.is_empty()){
         return Err("E_BINDING: conventional diffuse view requires the actual unrigged registered-world body".into());
@@ -244,12 +283,11 @@ fn project_and_reopen(source:&Value,p:&Settings,b:&mut Budget,c:&AtomicBool)->Re
     if bytes>p.bytes{return Ok(unavailable_view("conventional-view-encoded-byte-grant-exceeded"));}
     let observed=owned_codec::decode(&codec,&artifact,b,c)?;
     if observed["sourceSha256"]!=artifact["sha256"]{return Err("E_INTEGRITY: reopen the original conventional output byte digest".into());}
-    let Some(verification)=observe_projection(source,&materials,&observed,n,p,b,c)?else{
+    let Some(verification)=observe_projection(asset,face_evidence,&materials,&observed,n,p,b,c)?else{
         return Ok(unavailable_view("reopened-conventional-view-exceeds-source-projection-proof"));
     };
     Ok(json!({"state":"conventional-diffuse-view-independently-reopened","artifact":artifact,
-        "verification":verification,"source":{"editableDigest":source["editableDigest"],"bindingGeometryDigest":source["bindingGeometryDigest"],
-            "attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"]},
+        "verification":verification,"source":source,
         "nativeExactBodyChanged":false,"canonicalMutation":false,"empiricalAcceptance":"pending"}))
 }
 fn const_glb_codec()->Value{json!({"schema":"asterion.codec/1","format":"glb","input":"mesh"})}
@@ -258,10 +296,10 @@ fn unavailable_view(reason:&str)->Value{
         "nativeExactBodyChanged":false,"canonicalMutation":false,"empiricalAcceptance":"pending"})
 }
 
-fn observe_projection(source:&Value,models:&[Color],decoded:&Value,n:usize,p:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+fn observe_projection(asset:&Value,face_evidence:&Value,models:&[Color],decoded:&Value,n:usize,p:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     b.with_live_scope(|b|{
-        let parts=source["asset"]["components"].as_array().ok_or("E_BINDING: original editable parts")?;
-        let known=source["faceEvidence"].as_array().filter(|v|v.len()==parts.len()).ok_or("E_BINDING: original face evidence incidence")?;
+        let parts=asset["components"].as_array().ok_or("E_BINDING: original editable parts")?;
+        let known=face_evidence.as_array().filter(|v|v.len()==parts.len()).ok_or("E_BINDING: original face evidence incidence")?;
         let shapes=decoded["parts"].as_array().filter(|v|v.len()==parts.len()).ok_or("E_EXPORT: exactly one reopened colored primitive per original component")?;
         let nodes=decoded["nodes"].as_array().filter(|v|v.len()==parts.len()).ok_or("E_EXPORT: actual complete conventional node roster")?;
         unlit_document(decoded,parts.len(),b,c)?;
@@ -433,10 +471,10 @@ mod future_portable_view_fixtures{
         let bank=body["asset"]["materials"].as_array().unwrap().iter().map(|m|Color::read(m,&mut b,&c))
             .collect::<Result<Vec<_>>>()?;
         read["parts"][0]["colors"]["0"][0][0]=json!(0.99);
-        assert!(observe_projection(body,&bank,&read,n,&p,&mut b,&c)?.is_none());
+        assert!(observe_projection(&body["asset"],&body["faceEvidence"],&bank,&read,n,&p,&mut b,&c)?.is_none());
         let mut read=owned_codec::decode(&codec,&portable["artifact"],&mut b,&c)?;
         read["document"]["scenes"][0]["nodes"]=json!([]);
-        assert!(observe_projection(body,&bank,&read,n,&p,&mut b,&c).is_err());
+        assert!(observe_projection(&body["asset"],&body["faceEvidence"],&bank,&read,n,&p,&mut b,&c).is_err());
         policy["view"]["maximumSubdivisions"]=json!(1);
         let blocked=export(&request,&policy,&mut b,&c)?;
         assert!(blocked["artifact"].is_null());
