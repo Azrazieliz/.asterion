@@ -3792,3 +3792,10 @@ the final geometry before the existing independent held-out, physical
 surface and occluded-view gates. The prior ordered solver remains
 available; this profile does not invent unavailable evidence or infer
 new topology.
+
+The Character source can also explicitly select positive cotangent
+weights derived from the retained original chart incidence. The
+geometry solve checks directed angle and area signs before freezing
+the symmetric operator. The existing separate appearance solve is
+unmodified. A future irregular-chart fixture checks reproduction of
+an affine metric field without using the interior value as an anchor.

@@ -132,6 +132,44 @@ fn sparse_harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary
         Ok((worst<=tolerance).then_some(worst))
     })
 }
+fn positive_cotangent_operator(chart:&[[f64;2]],faces:&[[usize;3]],locked:&[bool],
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<BTreeMap<usize,f64>>>>{
+    use crate::owned_mechanics::interval::Range;
+    let mut weights=BTreeMap::<[usize;2],(Range,usize)>::new();
+    let edge=|a:usize,z:usize|-> [Range;2]{
+        std::array::from_fn(|i|if chart[a][i]==chart[z][i]{Range::exact(0.)}
+            else{Range::exact(chart[z][i]).sub(Range::exact(chart[a][i]))})
+    };
+    for &[a,z,q] in faces{
+        for (x,y,opposite) in [(a,z,q),(z,q,a),(q,a,z)]{
+            b.charge(192,c)?;
+            if locked[x]&&locked[y]{continue;}
+            let u=edge(opposite,x);let v=edge(opposite,y);
+            let det=u[0].mul(v[1]).sub(u[1].mul(v[0]));
+            let area=if det.low>0.{det}else if det.high<0.{det.neg()}else{return Ok(None);};
+            let ratio=u[0].mul(v[0]).add(u[1].mul(v[1])).div(area);
+            if !ratio.defined{return Ok(None);}
+            let mut key=[x,y];key.sort_unstable();
+            if !weights.contains_key(&key){b.reserve(160)?;}
+            let value=weights.entry(key).or_insert((Range::exact(0.),0));
+            value.0=value.0.add(ratio);value.1+=1;
+            if value.1>2{return Ok(None);}
+        }
+    }
+    b.reserve(u64::try_from(chart.len())?.checked_mul(32).ok_or("E_LIMIT: cotangent chart rows")?)?;
+    let mut result=vec![BTreeMap::new();chart.len()];
+    for ([x,y],(value,_)) in weights{
+        b.charge(32,c)?;
+        if !value.defined||value.low<=0.{return Ok(None);}
+        // The signed policy requests this symmetric positive scope. The
+        // midpoint is a numerical coefficient selected from its directed
+        // original-chart enclosure, not from fitted or held-out geometry.
+        let weight=value.low+(value.high-value.low)*0.5;
+        if !weight.is_finite()||weight<=0.{return Ok(None);}
+        b.reserve(192)?;result[x].insert(y,weight);result[y].insert(x,weight);
+    }
+    Ok(Some(result))
+}
 fn diffuse_albedo(v:&Value)->Result<[f64;3]>{
     let value=tuple::<3>(&v["rgb"])?;
     if v["schema"]!="asterion.character-calibrated-diffuse/1"||v["colorSpace"]!="linear-srgb"||
@@ -216,6 +254,11 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         None=>false,
         Some(value) if value=="metric-pcg"=>true,
         Some(_)=>return Err("E_SCOPE: exact enrolled Character geometry linear solver".into()),
+    };
+    let cotangent=match policy.get("geometryChartOperator"){
+        None=>false,
+        Some(value) if value=="positive-cotangent"=>true,
+        Some(_)=>return Err("E_SCOPE: exact enrolled Character metric chart operator".into()),
     };
     let residual_limit=positive(policy,"maximumEquationErrorMetres")?;
     let heldout_limit=positive(policy,"maximumHeldoutErrorMetres")?;
@@ -371,6 +414,16 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             adjacency[x].insert(y,weight);adjacency[y].insert(x,weight);
         }
     }
+    let geometry_operator=if cotangent{
+        let Some(rows)=b.with_live_scope(|b|positive_cotangent_operator(&chart,&incidence,&locked,b,c))?else{
+            return Ok(pending("original-chart-does-not-prove-the-requested-positive-cotangent-operator",Value::Null));
+        };
+        let edges=rows.iter().try_fold(0usize,|n,row|n.checked_add(row.len()).ok_or("E_LIMIT: retained native cotangent incidence"))?;
+        b.reserve(u64::try_from(rows.capacity())?.checked_mul(32).and_then(|v|v.checked_add(u64::try_from(edges).ok()?.checked_mul(96)?))
+            .ok_or("E_LIMIT: retained native cotangent rows")?)?;
+        Some(rows)
+    }else{None};
+    let geometry_operator=geometry_operator.as_deref().unwrap_or(&adjacency);
     let mut saved_boundary=Vec::new();
     if let Some(prior)=&prior{
         b.reserve(u64::try_from(vertices.len())?.checked_mul(64).ok_or("E_LIMIT: actual protected differential anchors")?)?;
@@ -415,8 +468,8 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         // the independently observed check rows never become Dirichlet anchors.
         moving.sort_unstable();
         let residual=if sparse{
-            sparse_harmonic(&mut positions,&moving,&boundary,&adjacency,max_steps,residual_limit,b,c)?
-        }else{harmonic(&mut positions,&moving,&boundary,&adjacency,max_steps,residual_limit,b,c)?};
+            sparse_harmonic(&mut positions,&moving,&boundary,geometry_operator,max_steps,residual_limit,b,c)?
+        }else{harmonic(&mut positions,&moving,&boundary,geometry_operator,max_steps,residual_limit,b,c)?};
         let Some(error)=residual else{
             return Ok(pending("bounded-surface-equation-defect",json!({"start":start})));
         };
@@ -509,6 +562,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let mut out=json!({"state":"inferred-supported-candidate","method":if prior.is_some(){"observed-native-differential-with-bounded-Dirichlet-registration"}else{"positive-metric-chart-Dirichlet-extension"},
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
         "nativeGeometryEquation":{"solver":if sparse{"metric-pcg"}else{"metric-ordered-relaxation"},
+            "operator":if cotangent{"positive-cotangent-from-original-metric-chart"}else{"symmetric-inverse-chart-edge-length"},
             "maximumReevaluatedResidualMetres":geometry_residual,"heldoutUsedForFitting":false},
         "targetOcclusionVerification":trapped,"revealedCounterpartVertices":revealed,
         "inputAuthority":"arithmetic over supplied observations; exact signed record binding is checked by the enrolled K01 operation",
@@ -536,6 +590,19 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn exact_chart_law_reconstructs_an_affine_field_at_an_irregular_held_out_point(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<24);
+        let chart=[[0.,0.],[3.,0.],[3.,2.],[0.,2.],[1.125,0.875]];
+        let faces=[[0,1,4],[1,2,4],[2,3,4],[3,0,4]];
+        let locked=[true,true,true,true,false];
+        let operator=positive_cotangent_operator(&chart,&faces,&locked,&mut b,&c).unwrap().unwrap();
+        let mut values=chart.map(|[x,y]|[2.*x+3.*y+1.]);values[4]=[100.];
+        let result=sparse_harmonic(&mut values,&[4],&BTreeSet::from([0,1,2,3]),&operator,4,1e-8,&mut b,&c).unwrap();
+        assert!(result.is_some());
+        assert!((values[4][0]-5.875).abs()<1e-8);
+    }
+
     #[test]
     fn sparse_metric_extension_recovers_original_boundary_law_in_one_exact_axis_step(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
