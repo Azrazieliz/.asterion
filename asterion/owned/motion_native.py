@@ -190,9 +190,9 @@ def mechanical_schema(limits):
         })
     if limits["coordinates"]>=4:
         pressure=resident_displaced_solid["properties"]["reciprocalCrossColumn"]["properties"]["hydrostaticPressureRecovery"]
-        schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]=object_schema({
+        planar_fields={
             "schema":{"const":"asterion.native-reciprocal-immersed-planar-solid/1"},
-            "component":label,"cells":arr(integer_,limits["coordinates"],4),
+            "component":label,
             "massKg":positive,"liquidDensityKgPerCubicMetre":positive,"dragKgPerSecond":nonnegative,
             "minimumSubmersionMetres":positive,"maximumSpeedMetresPerSecond":positive,
             "maximumPartitionErrorCubicMetres":positive,"maximumUnresolvedPressureWorkJoules":positive,
@@ -200,11 +200,18 @@ def mechanical_schema(limits):
                 "schema":{"const":"asterion.native-resident-convex-solid-liquid-displacement/1"},
                 "maximumEquivalentBedErrorMetres":positive,
             }),"hydrostaticPressureRecovery":pressure,
-        })
-        schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]["properties"]["verticalResponse"]=object_schema({
+        }
+        submerged=object_schema({**planar_fields,"cells":arr(integer_,limits["coordinates"],4)})
+        submerged["properties"]["verticalResponse"]=object_schema({
             "schema":{"const":"asterion.native-fully-submerged-vertical-buoyancy/1"},
             "maximumVerticalWorkResidualJoules":positive,
         })
+        floating=object_schema({**planar_fields,"cells":arr(integer_,1,1),"verticalResponse":object_schema({
+            "schema":{"const":"asterion.native-free-surface-hull-buoyancy/1"},
+            "maximumVerticalWorkResidualJoules":positive,"maximumFreeSurfaceHeadErrorMetres":positive,
+            "maximumFreeSurfaceHeadIterations":{**integer_,"minimum":1},
+        })})
+        schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]={"oneOf":[submerged,floating]}
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
     bottom_cells=arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)

@@ -22,17 +22,19 @@ impl Phase{
     }
 }
 #[derive(Clone,Copy)]
-pub(super) struct Policy{pub work_limit:f64}
+pub(super) struct Policy{pub work_limit:f64,pub floating:Option<floating::Policy>}
 impl Policy{
     pub(super) fn read(value:&Value,program:&Value)->Result<Option<Self>>{
         if value.is_null(){return Ok(None);}
         let work_limit=real(&value["maximumVerticalWorkResidualJoules"])?;
-        if value["schema"]!=AUTHORITY||value.as_object().is_none_or(|v|v.len()!=2)||
-            program["allowPlanarSolidVerticalBuoyancy"]!=true||work_limit<=0.||
+        let floating=if value["schema"]==floating::AUTHORITY{Some(floating::Policy::read(value,program)?)}
+            else if value["schema"]==AUTHORITY&&value.as_object().is_some_and(|v|v.len()==2){None}
+            else{return Err("E_SCOPE: original signed immersed or free-surface vertical buoyancy authority".into());};
+        if program["allowPlanarSolidVerticalBuoyancy"]!=true||work_limit<=0.||
             work_limit>real(&program["maximumPlanarSolidVerticalWorkResidualJoules"])?{
             return Err("E_SCOPE: original signed fully submerged vertical buoyancy authority and work residual".into());
         }
-        Ok(Some(Self{work_limit}))
+        Ok(Some(Self{work_limit,floating}))
     }
 }
 pub(super) struct Step{

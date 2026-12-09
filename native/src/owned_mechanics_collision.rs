@@ -2946,19 +2946,64 @@ pub(super) fn exact_finite_endpoint_nonnegative<'a>(geometry:&'a Value,b:&mut Bu
     }
     Ok(result)
 }
+/// Internal only: a verified liquid solver enrolls a known water surface
+/// and its exact original hull. Authored path inputs cannot declare a
+/// general pair exception or authorize rigid penetration.
+#[derive(Clone,Copy)]
+pub(super) struct FluidInterface<'a>{pub liquid:&'a str,pub hull:&'a str,pub liquid_faces:&'a [usize]}
+impl FluidInterface<'_>{
+    fn pair(self,a:usize,z:usize,a_id:Option<&str>,z_id:Option<&str>)->bool{
+        (a_id==Some(self.liquid)&&z_id==Some(self.hull)&&self.liquid_faces.binary_search(&a).is_ok())||
+            (z_id==Some(self.liquid)&&a_id==Some(self.hull)&&self.liquid_faces.binary_search(&z).is_ok())
+    }
+}
 pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    verify_with_footprints(program,inputs,path,time,None,b,c)
+    verify_with_footprints(program,inputs,path,time,None,None,b,c)
 }
 pub(super) fn verify_fluid(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,footprints:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    verify_with_footprints(program,inputs,path,time,Some(footprints),b,c)
+    verify_with_footprints(program,inputs,path,time,Some(footprints),None,b,c)
 }
-fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,footprints:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if inputs.get("liquidCellFootprints").is_some(){return Err("E_AUTHORITY: caller-supplied fluid footprint cannot authorize internal sheet incidence".into());}
+pub(super) fn verify_floating(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,footprints:Option<&Value>,
+    interface:FluidInterface<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    verify_with_footprints(program,inputs,path,time,footprints,Some(interface),b,c)
+}
+fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,footprints:Option<&Value>,
+    interface:Option<FluidInterface<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if inputs.get("liquidCellFootprints").is_some()||inputs.get("floatingHullInterface").is_some(){
+        return Err("E_AUTHORITY: caller-supplied fluid footprint or floating interface cannot alter collision coverage".into());
+    }
     let Some(policy)=program.get("collision")else{return Ok(None);};let source=&inputs["collisionGeometry"];
     let contact=contact_gap(policy)?;
     if source["schema"]!="asterion.mechanical-collision-geometry/1"||source["positionUnit"]!="m"||source["frame"]!="world"{return Err("E_TYPE: actual metre/world collision geometry binding".into());}
     let vertices_source=source["vertices"].as_array().ok_or("E_TYPE: complete actual collision vertex expressions")?;
     let triangle_source=source["triangles"].as_array().ok_or("E_TYPE: complete actual collision triangle set")?;
+    if let Some(domain)=interface{
+        if domain.liquid==domain.hull||domain.liquid.is_empty()||domain.hull.is_empty()||
+            source["surfacePhysics"][domain.liquid]["domain"]!="surface"||
+            source["surfacePhysics"][domain.hull]["domain"]!="solid"{
+            return Err("E_BINDING: exact nonrigid fluid surface and independently closed rigid hull domain identities required".into());
+        }
+        let mut count=[0usize;2];
+        for triangle in triangle_source{
+            b.charge(42,c)?;
+            if let Some(k)=[domain.liquid,domain.hull].iter().position(|v|triangle["source"]["component"]==*v){
+                if real(&triangle["thickness"])?!=0.{
+                    return Err("E_BINDING: floating interface cannot authorize collision with a thick rigid envelope".into());
+                }
+                count[k]+=1;
+            }
+        }
+        if count.contains(&0)||domain.liquid_faces.is_empty()||
+            domain.liquid_faces.windows(2).any(|p|p[0]>=p[1]){
+            return Err("E_BINDING: actual original water and hull primitive universes are required".into());
+        }
+        for &face in domain.liquid_faces{
+            b.charge(42,c)?;
+            if triangle_source.get(face).is_none_or(|v|v["source"]["component"]!=domain.liquid){
+                return Err("E_BINDING: floating surface authority must bind only actual enrolled resident water triangles".into());
+            }
+        }
+    }
     if vertices_source.len()>size(&policy["maximumVertices"])?||triangle_source.len()>size(&policy["maximumTriangles"])?{return Err("E_BUDGET: actual collision geometry extent".into());}
     let leaf=size(&policy["leafTriangles"])?;let pairs=size(&policy["maximumPairs"])?;if leaf==0||pairs==0{return Err("E_TYPE: actual swept collision traversal policy".into());}
     b.reserve(bytes(triangle_source.len(),std::mem::size_of::<Triangle>())?.checked_add(bytes(vertices_source.len(),std::mem::size_of::<Point>())?).ok_or("E_LIMIT: swept native primitive admission")?)?;
@@ -2986,7 +3031,7 @@ fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,f
     let footprints=footprints.map(|record|super::wet_topology::footprints::collision_cells(record,source,&bounded,b,c)).transpose()?;
     let collars=joined_collar_policy(policy,b,c)?;
     let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;
-    let solid=solid::verify(source,&triangles,&hierarchy,vertices_source,path,time,program,policy,b,c)?;
+    let solid=solid::verify_with_interface(source,&triangles,&hierarchy,vertices_source,path,time,program,policy,interface,b,c)?;
     let normal=normal_motion::observe(source,&triangles,triangle_source,vertices_source,path,time,program,policy,b,c)?;
     let maximum_cells=triangles.len().checked_mul(triangles.len()).ok_or("E_LIMIT: collision pair cell bound")?.min(size(&policy["maximumCoverageCells"])?);
     if maximum_cells==0&&!triangles.is_empty(){return Err("E_TYPE: positive actual collision coverage-cell admission".into());}
@@ -3011,7 +3056,20 @@ fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,f
                 let joined=component.filter(|id|triangle_source[second]["source"]["component"].as_str()==Some(*id))
                     .and_then(|id|collars.get(id).copied());
                 let cell_pair=footprints.as_ref().and_then(|v|v[first].zip(v[second]));
-                let result=if let Some((a,z))=cell_pair.filter(|_|permission.is_empty()&&joined.is_none()){
+                let result=if let Some(boundary)=interface.filter(|v|v.pair(first,second,component,triangle_source[second]["source"]["component"].as_str())){
+                    if !permission.is_empty()||joined.is_some(){
+                        return Err("E_BINDING: exact floating boundary cannot also become a rigid load/contact law".into());
+                    }
+                    // This is an independently solved two-material
+                    // interface, not hidden/unaccounted rigid collision.
+                    // Keep the entire primitive pair roster and authority.
+                    b.charge(96,c)?;b.reserve(3072)?;
+                    json!({"triangles":[first,second],"intervals":[{"parameter":[0.,1.],
+                        "classification":"independently-observed-nonrigid-floating-liquid-hull-interface",
+                        "liquid":boundary.liquid,"hull":boundary.hull,"rigidNonpenetrationClaimed":false,
+                        "source":"same native hydrostatic wet volume and original exterior force solve"}],
+                        "coverageComplete":true,"parameter":[0.,1.],"testedTemporalCells":1,"state":"proved"})
+                }else if let Some((a,z))=cell_pair.filter(|_|permission.is_empty()&&joined.is_none()){
                     // Both actual triangles belong to an independently checked
                     // nonoverlapping projected cell cover over the whole path.
                     // Shared projected borders are internal fluid incidence,
@@ -3041,6 +3099,10 @@ fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,f
         "testedPrimitivePairs":tested,"sweptBoxSeparatedPrimitivePairs":pruned,"totalUnorderedPrimitivePairs":possible_pairs,"excludedPairs":[],
         "sharedTopology":"zero-thickness centre sheets only; proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"});
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual collision certificate")?;output.insert("geometry".into(),original);output.insert("solids".into(),solid);
+    if let Some(v)=interface{output.insert("originalNonrigidFloatingInterface".into(),json!({
+         "liquid":v.liquid,"hull":v.hull,"liquidFaceOrdinals":v.liquid_faces,
+        "exactCrossComponentPairsOnly":true,"rigidPairCoverageOtherwiseUnchanged":true
+    }));}
     if let Some(normal)=normal{output.insert("continuousSmoothWorldNormalMotion".into(),normal);}
     output.insert("coverage".into(),Value::Array(cells));output.insert("pairs".into(),Value::Array(pair_results));output.insert("primitiveValidity".into(),Value::Array(primitive_validity));Ok(Some(result))
 }

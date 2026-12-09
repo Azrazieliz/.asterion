@@ -272,7 +272,7 @@ impl Cross{
         self.check_state(state)?;
         b.with_live_scope(|b|{
             let occupied=self.occupies(source,solid,state,b,c)?;
-            kick_columns(&self.cells,&occupied,solid,state,water,axis,physical,self.area,self.speed,dt,reverse,ledger,b,c)
+            kick_columns(&self.cells,&occupied,solid,state,water,axis,physical,self.area,self.speed,dt,reverse,false,ledger,b,c)
         })
     }
     pub(in super::super) fn impulse_and_dissipation(l:Ledger)->(Range,Range){(l.solid_impulse.add(l.pressure_impulse),l.dissipation)}
@@ -313,7 +313,7 @@ impl Cross{
     }
 }
 pub(in super::super) fn kick_columns(cells:&[usize],occupied:&[Range],solid:Range,state:State,water:&mut [[f64;4]],axis:usize,
-    physical:[f64;5],area:f64,maximum_speed:f64,dt:f64,reverse:bool,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<State>{
+    physical:[f64;5],area:f64,maximum_speed:f64,dt:f64,reverse:bool,allow_zero_lower:bool,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<State>{
     if cells.len()!=occupied.len()||!dt.is_finite()||dt<=0.||![1,3].contains(&axis){
         return Err("E_BINDING: complete actual occupied drag support and finite native clock".into());
     }
@@ -329,9 +329,10 @@ pub(in super::super) fn kick_columns(cells:&[usize],occupied:&[Range],solid:Rang
                 let volume=occupied[k];
                 if volume.high==0.{continue;}
                 let w=volume.div(solid);
-                if !w.defined||w.low<=0.{
+                if !w.defined||w.high<=0.||!allow_zero_lower&&w.low<=0.{
                     return Err("E_EVIDENCE: unresolved positive original hull volume for reciprocal drag".into());
                 }
+                let w=if allow_zero_lower{Range::interval(w.low.max(0.),w.high)}else{w};
                 let cell=cells[k];
                 let row=water.get(cell).ok_or("E_BINDING: original occupied wet column")?;
                 let depth=row[0];

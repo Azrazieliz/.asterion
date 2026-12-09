@@ -116,13 +116,16 @@ fn clip(shell:Shell,axis:usize,level:f64,shift:f64,keep:Ordering,b:&mut Budget,c
     Ok(clipped)
 }
 fn observed_volume(shell:&Shell,b:&mut Budget,c:&AtomicBool)->Result<Range>{
-    if shell.is_empty(){return Ok(Range::exact(0.));}
+    observed_moments(shell,None,b,c).map(|p|p[0])
+}
+fn observed_moments(shell:&Shell,vertical:Option<(usize,f64,f64)>,b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
+    if shell.is_empty(){return Ok([Range::exact(0.);2]);}
     let to_range=|p:&RationalVertex,b:&mut Budget|->Result<[Range;3]>{
         let (_,bracket)=p.presentation(b,c)?;
         Ok(bracket.map(|r|Range::interval(r[0],r[1])))
     };
     let origin=to_range(&shell[0][0],b)?;
-    let mut v=Range::exact(0.);
+    let mut v=Range::exact(0.);let mut moment=Range::exact(0.);
     let project=|p:&RationalVertex,b:&mut Budget|->Result<[Range;3]>{
         let p=to_range(p,b)?;
         Ok(std::array::from_fn(|k|p[k].sub(origin[k])))
@@ -133,16 +136,57 @@ fn observed_volume(shell:&Shell,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         for p in &face[2..]{
             b.charge(174,c)?;
             let q=project(p,b)?;
+            let mut tetra=Range::exact(0.);
             for k in 0..3{
                 let (x,y)=((k+1)%3,(k+2)%3);
-                v=v.add(a[k].mul(z[x].mul(q[y]).sub(z[y].mul(q[x]))));
+                let contribution=a[k].mul(z[x].mul(q[y]).sub(z[y].mul(q[x])));
+                // Preserve original volume accumulation for existing paths.
+                v=v.add(contribution);
+                if vertical.is_some(){tetra=tetra.add(contribution);}
+            }
+            if let Some((axis,shift,datum))=vertical{
+                b.charge(96,c)?;
+                let origin_height=origin[axis].add(Range::exact(shift)).sub(Range::exact(datum));
+                let centroid=origin_height.add(a[axis].add(z[axis]).add(q[axis]).mul(Range::exact(0.25)));
+                moment=moment.add(tetra.mul(centroid));
             }
             z=q;
         }
     }
-    let v=v.div(Range::exact(6.));
-    if !v.defined||v.high<0.{return Err("E_EVIDENCE: clipped actual immersed column volume orientation or directed arithmetic".into());}
-    Ok(Range::interval(v.low.max(0.),v.high))
+    let v=v.div(Range::exact(6.));let moment=moment.div(Range::exact(6.));
+    if !v.defined||v.high<0.||!moment.defined||vertical.is_some()&&moment.high<0.{
+        return Err("E_EVIDENCE: clipped immersed column volume or signed vertical first moment".into());
+    }
+    Ok([Range::interval(v.low.max(0.),v.high),Range::interval(moment.low.max(0.),moment.high)])
+}
+
+/// The resident hull is entirely inside its original horizontal cell. Clip
+/// its closed original solid at the actual free-surface plane and observe
+/// volume and first moment about that cell's stationary physical floor.
+pub(in super::super::super) fn wet_volume_moment(triangles:&[Triangle],vertical:usize,level:f64,shift:f64,floor:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
+    if vertical>=3||[level,shift,floor].iter().any(|v|!v.is_finite())||level<floor||triangles.len()<4{
+        return Err("E_BINDING: original closed resident shell and finite liquid head cut".into());
+    }
+    b.with_live_scope(|b|{
+        let p=RationalPlane::axis_pullback(vertical,level,shift,b,c)?;
+        b.reserve(p.resident_bytes()?.checked_add(bytes(triangles.len(),128)?).ok_or("E_LIMIT: actual free-surface cut scratch")?)?;
+        let mut shell=Vec::new();shell.try_reserve_exact(triangles.len())?;
+        let mut submerged=false;
+        for face in triangles{
+            b.charge(42,c)?;
+            let mut polygon=Vec::new();
+            for point in face{
+                let source=RationalVertex::from_binary64(*point,b,c)?;
+                submerged|=p.side(&source,b,c)?==Ordering::Less;
+                append(&mut polygon,&source,b,c)?;
+            }
+            shell.push(polygon);
+        }
+        if !submerged{return Ok([Range::exact(0.);2]);}
+        let shell=clip(shell,vertical,level,shift,Ordering::Less,b,c)?;
+        observed_moments(&shell,Some((vertical,shift,floor)),b,c)
+    })
 }
 pub(in super::super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     sample_translated(triangles,column,[0.;2],b,c)
@@ -381,6 +425,14 @@ pub(in super::super::super) fn exterior_pressure_wrench(triangles:&[Triangle],co
 }
 pub(in super::super::super) fn exterior_spatial_wrench(triangles:&[Triangle],column:Column,vertical:usize,
     shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    exterior_clipped_wrench(triangles,column,vertical,shift,head_above_datum,datum,minimum_clearance,None,b,c)
+}
+pub(in super::super::super) fn wet_exterior_wrench(triangles:&[Triangle],column:Column,vertical:usize,
+    shift:[f64;3],head:f64,datum:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    exterior_clipped_wrench(triangles,column,vertical,shift,Range::exact(head).sub(Range::exact(datum)),datum,0.,Some(head),b,c)
+}
+fn exterior_clipped_wrench(triangles:&[Triangle],column:Column,vertical:usize,
+    shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,surface:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     column.check()?;
     if vertical>=3||column.axes.contains(&vertical)||!head_above_datum.defined||shift.iter().any(|v|!v.is_finite()){
         return Err("E_BINDING: original independently observed wet exterior projected axes".into());
@@ -393,6 +445,10 @@ pub(in super::super::super) fn exterior_spatial_wrench(triangles:&[Triangle],col
             Ok(plane)
         };
         let planes=[[make(0,0,b)?,make(0,1,b)?],[make(1,0,b)?,make(1,1,b)?]];
+        let wet=if let Some(head)=surface{
+            let plane=RationalPlane::axis_pullback(vertical,head,shift[vertical],b,c)?;
+            b.reserve(plane.resident_bytes()?)?;Some(plane)
+        }else{None};
         let e=Range::exact;
         let mut observed=Wrench::zero();
         for face in triangles{
@@ -414,6 +470,7 @@ pub(in super::super::super) fn exterior_spatial_wrench(triangles:&[Triangle],col
                     clip=clip_open_face(clip,&pair[0],Ordering::Greater,normals[i]==Ordering::Greater,b,c)?;
                     clip=clip_open_face(clip,&pair[1],Ordering::Less,normals[i]==Ordering::Less,b,c)?;
                 }
+                if let Some(surface)=&wet{clip=clip_open_face(clip,surface,Ordering::Less,true,b,c)?;}
                 let project=|p:&RationalVertex,b:&mut Budget|->Result<[Range;3]>{
                     let (_,r)=p.presentation(b,c)?;
                     Ok(r.map(|r|Range::interval(r[0],r[1])))
@@ -430,7 +487,15 @@ pub(in super::super::super) fn exterior_spatial_wrench(triangles:&[Triangle],col
                     let area=cross(delta(z),delta(t)).map(|r|r.mul(e(0.5)));
                     if area.iter().all(|r|r.low==0.&&r.high==0.){z=t;continue;}
                     let positions=[a,z,t];
-                    let head=positions.map(|p|head_above_datum.sub(p[vertical].add(e(shift[vertical])).sub(e(datum))));
+                    let head=positions.map(|p|{
+                        let enforced=head_above_datum.sub(p[vertical].add(e(shift[vertical])).sub(e(datum)));
+                        if wet.is_some()&&enforced.defined&&enforced.high>=0.{
+                            // The exact wet clip proves nonnegative liquid
+                            // pressure; a directed world-height enclosure
+                            // may extend infinitesimally beyond the cut.
+                            Range::interval(enforced.low.max(0.),enforced.high)
+                        }else{enforced}
+                    });
                     if head.iter().any(|r|!r.defined||r.low<minimum_clearance){
                         return Err("E_EVIDENCE: independent original pressure-bearing exterior lacks required submerged clearance".into());
                     }
@@ -658,5 +723,26 @@ mod planar_strip_fixtures{
         assert!(col.low<=cross_section&&col.high>=cross_section);
         let moved=section_strip(&original,0,0.375,0.125,Some((2,[-0.25,0.5],0.25)),&mut b,&c).unwrap();
         assert_eq!([moved.low,moved.high],[row.low,row.high]);
+    }
+}
+
+#[cfg(test)]
+mod free_surface_moment_fixtures{
+    use super::*;
+    #[test]
+    fn exact_tetra_wet_volume_first_moment_and_original_surface_force_agree(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let [volume,moment]=wet_volume_moment(&original,1,0.5,0.,-1.,&mut b,&c).unwrap();
+        let encloses=|r:Range,x:f64|r.low<=x&&r.high>=x;
+        assert!(encloses(volume,7./48.));
+        assert!(encloses(moment,67./384.));
+        let moved=wet_volume_moment(&original,1,0.75,0.25,-1.,&mut b,&c).unwrap();
+        assert!(encloses(moved[0],7./48.)&&encloses(moved[1],67./384.+7./192.));
+        assert_eq!(wet_volume_moment(&original,1,-0.5,0.,-1.,&mut b,&c).unwrap()[0].high,0.);
+        let cell=Column{axes:[0,2],extents:[[-0.5,1.5],[-0.5,1.5]]};
+        let load=wet_exterior_wrench(&original,cell,1,[0.;3],0.5,-1.,&mut b,&c).unwrap();
+        assert!(encloses(load.force[0],0.)&&encloses(load.force[2],0.)&&encloses(load.force[1],7./48.));
     }
 }

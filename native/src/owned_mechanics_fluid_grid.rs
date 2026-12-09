@@ -901,11 +901,13 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 if let (Some(hull),Some(state))=(planar,planar_phase){
                     b.reserve(1536)?;
                     frame["immersedPlanarSolid"]=state.wire();
-                    frame["actualBedLevelsMetres"]=b.with_live_scope(|b|{
-                        let effective=hull.beds(state,&water,bed,b,c)?;
+                    let (effective,wet)=b.with_live_scope(|b|{
+                        let (effective,wet)=hull.render_beds(state,&water,bed,b,c)?;
                         b.reserve(bytes(effective.len(),128)?)?;
-                        Ok::<_,Box<dyn std::error::Error>>(json!(effective))
+                        Ok::<_,Box<dyn std::error::Error>>((json!(effective),wet))
                     })?;
+                    frame["actualBedLevelsMetres"]=effective;
+                    if !wet.is_null(){frame["floatingHullWetState"]=wet;}
                 }
                 if let (Some(plan),Some((states,_)))=(fleet,&fleet_work){
                     frame["immersedFleet"]=plan.layout(states,b,c)?;

@@ -59,5 +59,12 @@ def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
     assert validate({**native,"verticalResponse":vertical},scope)
     assert not validate({**native,"verticalResponse":{**vertical,"maximumVerticalWorkResidualJoules":0}},scope)
     assert not validate({**native,"verticalResponse":{**vertical,"forceNewtons":30.}},scope)
+    floating={"schema":"asterion.native-free-surface-hull-buoyancy/1",
+              "maximumVerticalWorkResidualJoules":1.e-6,
+              "maximumFreeSurfaceHeadErrorMetres":1.e-6,"maximumFreeSurfaceHeadIterations":32}
+    assert validate({**native,"cells":[0],"verticalResponse":floating},scope)
+    assert not validate({**native,"cells":[0],"verticalResponse":vertical},scope)
+    assert not validate({**native,"verticalResponse":floating},scope)
+    assert not validate({**native,"cells":[0],"verticalResponse":{**floating,"maximumFreeSurfaceHeadIterations":0}},scope)
     limits["coordinates"]=3
     assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]

@@ -57,11 +57,22 @@ fn classify(domain:&Domain<'_>,sample:usize,triangles:&[Triangle],start:&[Point]
 }
 
 fn probe(domains:&BTreeMap<&str,Domain<'_>>,triangles:&[Triangle],evaluated:&[Point],hierarchy:&Hierarchy,
-    directions:&[[f64;3]],u:Range,label:&str,determinant:Option<Range>,out:&mut Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<(bool,bool)>{
+    directions:&[[f64;3]],u:Range,label:&str,determinant:Option<Range>,out:&mut Vec<Value>,
+    interface:Option<super::FluidInterface<'_>>,b:&mut Budget,c:&AtomicBool)->Result<(bool,bool)>{
     let mut outside=true;let mut overlap=false;
     for domain in domains.values(){for(shell,faces)in domain.shells.iter().enumerate(){
         let sample=triangles[*faces.first().ok_or("E_INVARIANT: actual connected surface shell")?].vertices[0];
         for target in domains.values().filter(|target|target.solid&&target.name!=domain.name){
+            if let Some(seen)=interface.filter(|v|v.liquid==domain.name&&v.hull==target.name){
+                b.charge(bytes(faces.len(),24)?,c)?;
+                if faces.iter().all(|i|seen.liquid_faces.binary_search(i).is_ok()){
+                    b.reserve(2048)?;
+                out.push(json!({"source":seen.liquid,"target":seen.hull,"sourceShell":shell,"sampleVertex":sample,
+                    "state":"native-floating-interface-no-rigid-containment-claim","temporalProbe":label,
+                    "parameterEnclosure":[u.low,u.high]}));
+                    continue;
+                }
+            }
             let mut result=classify(target,sample,triangles,evaluated,hierarchy,directions,b,c)?;
             overlap|=result["state"]=="inside";outside&=result["state"]=="outside";b.reserve(2304+domain.name.len()as u64*2)?;
             let record=result.as_object_mut().ok_or("E_INVARIANT: actual solid containment result")?;
@@ -78,7 +89,8 @@ fn probe(domains:&BTreeMap<&str,Domain<'_>>,triangles:&[Triangle],evaluated:&[Po
 }
 
 fn affine_probe(domains:&BTreeMap<&str,Domain<'_>>,triangles:&[Triangle],vertices:&[Value],world:&[Point],directions:&[[f64;3]],
-    path:&Path<'_>,time:f64,u:Range,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(bool,bool,Vec<Value>)>>{
+    path:&Path<'_>,time:f64,u:Range,program:&Value,policy:&Value,interface:Option<super::FluidInterface<'_>>,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<(bool,bool,Vec<Value>)>>{
     let baseline=b.live_bytes;
     let result=(||->Result<Option<(bool,bool,Vec<Value>)>>{
         let Some((reference,det))=super::scene_affine_reference(vertices,world,path,time,u,program,b,c)?else{return Ok(None);};
@@ -93,7 +105,7 @@ fn affine_probe(domains:&BTreeMap<&str,Domain<'_>>,triangles:&[Triangle],vertice
         let hierarchy=Hierarchy::build(&local,size(&policy["leafTriangles"])?,b,c)?;
         let mut records=Vec::new();
         let (outside,overlap)=probe(domains,&local,&reference,&hierarchy,directions,u,"full-cell-common-affine-reference",
-            Some(det),&mut records,b,c)?;
+            Some(det),&mut records,interface,b,c)?;
         Ok(Some((outside,overlap,records)))
     })();
     b.live_bytes=baseline;
@@ -172,7 +184,12 @@ fn subset_affine_probe(domains:&BTreeMap<&str,Domain<'_>>,triangles:&[Triangle],
     result
 }
 
+#[cfg(test)]
 pub(super) fn verify(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,vertices:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    verify_with_interface(source,triangles,hierarchy,vertices,path,time,program,policy,None,b,c)
+}
+pub(super) fn verify_with_interface(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,vertices:&[Value],path:&Path<'_>,time:f64,program:&Value,
+    policy:&Value,interface:Option<super::FluidInterface<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let Some(physical)=source["surfacePhysics"].as_object()else{b.reserve(4096)?;return Ok(json!({"schema":"asterion.mechanical-solid-verification/1","state":"unresolved","reason":"actual-surface-or-solid-domain-declarations-absent"}));};
     let triangle_source=source["triangles"].as_array().ok_or("E_TYPE: actual source solid triangles")?;
@@ -234,14 +251,14 @@ pub(super) fn verify(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,ve
             evaluated.clear();
             for vertex in vertices{evaluated.push(point(vertex,path,time,u,program,b,c)?);}
             let world_start=classifications.len();
-            let (outside,inside)=probe(&domains,triangles,&evaluated,hierarchy,&retained_directions,u,label,None,&mut classifications,b,c)?;
+            let (outside,inside)=probe(&domains,triangles,&evaluated,hierarchy,&retained_directions,u,label,None,&mut classifications,interface,b,c)?;
             let world_end=classifications.len();
             overlap|=inside;
             if label=="full-cell"{
                 cell_outside=outside;
                 if !cell_outside&&!overlap{
                     if let Some((outside,inside,reference))=affine_probe(&domains,triangles,vertices,&evaluated,&retained_directions,
-                        path,time,u,program,policy,b,c)?{
+                        path,time,u,program,policy,interface,b,c)?{
                         cell_outside=outside;overlap|=inside;
                         let capacity=bytes(reference.capacity(),std::mem::size_of::<Value>())?;
                         classifications.extend(reference);

@@ -41,8 +41,9 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
     };
     if !before["immersedPlanarSolidExchange"].is_null()||!win["immersedPlanarSolidExchange"].is_null(){
         if before["frames"][step-1]["immersedPlanarSolid"]!=win["initialImmersedPlanarSolid"]||
-            before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
-            return Err("E_BINDING: recovered planar hull and actual shared bed phase changed between windows".into());
+            before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]||
+            before["frames"][step-1]["floatingHullWetState"]!=win["initialFloatingHullWetState"]{
+            return Err("E_BINDING: recovered planar hull and actual shared bed or wetted phase changed between windows".into());
         }
         planar::merge(&mut before["immersedPlanarSolidExchange"],&win["immersedPlanarSolidExchange"])?;
     }
@@ -275,7 +276,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
 
 pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&inputs["source"];
-    if source.get("immersedParticleContinuation").is_some()||source.get("immersedFleetContinuation").is_some()||source.get("immersedPlanarSolidContinuation").is_some(){
+    if source.get("immersedParticleContinuation").is_some()||source.get("immersedFleetContinuation").is_some()||source.get("immersedPlanarSolidContinuation").is_some()||source.get("floatingHullInterface").is_some(){
         return Err("E_PERMISSION: authored source cannot provide a native tracer recovery state".into());
     }
     if source["periodic"]==true{return periodic_stage(program,inputs,b,c);}

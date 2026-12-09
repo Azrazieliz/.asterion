@@ -95,17 +95,23 @@ impl Path<'_>{
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
 #[derive(Clone,Copy)]struct Enclosed{segment:Segment,bound:Range,class:&'static str}
 pub(super) fn verify(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,true,None)
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,true,None,None)
 }
 pub(super) fn verify_basis(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false,None)
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false,None,None)
 }
 // Only the liquid solver may supply its actual conserved footprint authority.
 // Never interpret an identically named request field as an exemption.
 pub(super) fn verify_fluid_basis(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],footprints:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false,Some(footprints))
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false,Some(footprints),None)
 }
-fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool,include_frames:bool,footprints:Option<&Value>)->Result<Value>{
+pub(super) fn verify_floating_basis(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],
+    current:&[f64],current_velocity:&[f64],footprints:Option<&Value>,interface:[&str;2],faces:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let interface=super::collision::FluidInterface{liquid:interface[0],hull:interface[1],liquid_faces:faces};
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false,footprints,Some(interface))
+}
+fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],
+    b:&mut Budget,c:&AtomicBool,include_frames:bool,footprints:Option<&Value>,interface:Option<super::collision::FluidInterface<'_>>)->Result<Value>{
     if inputs.get("liquidCellFootprints").is_some(){return Err("E_AUTHORITY: internal conserved fluid footprint is not an authored mechanical exemption".into());}
     let Some(policy)=program.get("continuous")else{
         if super::optional(program,"collision").is_some(){return Err("E_TYPE: requested swept collision verification requires the actual continuous trajectory policy".into());}
@@ -123,10 +129,12 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let manifold_affine=manifold&&previous.len()<=size(&policy["forceBalance"]["maximumCoordinates"])?
         &&source.len()<=size(&policy["forceBalance"]["maximumConstraints"])?;
     b.reserve(bytes(source.len(),std::mem::size_of::<Value>())?.checked_add(bytes(previous.len(),512)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual continuous proof output")?)?;
-    let geometry=match footprints{
+    let geometry=if let Some(interface)=interface{
+        super::collision::verify_floating(program,inputs,&path,start,footprints,interface,b,c)?
+    }else{match footprints{
         Some(record)=>super::collision::verify_fluid(program,inputs,&path,start,record,b,c)?,
         None=>super::collision::verify(program,inputs,&path,start,b,c)?,
-    };
+    }};
     let oblique=if timed.is_some(){
         geometry.as_ref().map(|value|super::collision::exact_uniform_plane_zero_cells(value,b,c)).transpose()?
     }else{None};

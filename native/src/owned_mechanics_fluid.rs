@@ -494,6 +494,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     };
     b.reserve(bytes(bed.len(),32)?)?;
     let cross_column=particle.filter(|p|p.cross.is_some());
+    let mut float_entry=Value::Null;
     let initial_beds=if let Some(p)=bottom{p.beds_for(&p.entry(),|cell|real(&initial_state[cell][0]))?}
         else if cross_column.is_some()||fleet.is_some()||planar.is_some(){
             let water=b.with_live_scope(|b|{
@@ -516,8 +517,11 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
                         b.reserve(bytes(p.plans.len(),32)?)?;
                         p.bed(&p.entry(),&water,&bed,gravity,b,c)
                     })?
-                }else if let Some(h)=planar{h.beds(h.entry,&water,&bed,b,c)?}
-                else{return Err("E_BINDING: measured occupied fluid geometry is absent".into());};
+                }else if let Some(h)=planar{
+                    let (beds,wet)=h.render_beds(h.entry,&water,&bed,b,c)?;
+                    float_entry=wet;
+                    beds
+                }else{return Err("E_BINDING: measured occupied fluid geometry is absent".into());};
             if fleet.is_some(){b.reserve(bytes(beds.len(),8)?)?;}
             b.release(bytes(water.len(),32)?);
             beds
@@ -570,6 +574,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     if let Some(hull)=planar{
         b.reserve(1536)?;
         result["initialImmersedPlanarSolid"]=hull.entry.wire();
+        if !float_entry.is_null(){result["initialFloatingHullWetState"]=float_entry;}
     }
     planar::bind(config,program,&result,size(&result["verifiedSubsteps"])?,b,c)?;
     fleet::bind(config,program,&result,size(&result["verifiedSubsteps"])?,b,c)?;
@@ -664,7 +669,7 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
 }
 fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,
     tracer_resume:Option<particle::Resume<'_>>,fleet_resume:Option<fleet::Resume<'_>>,planar_resume:Option<planar::Resume<'_>>,bottom_resume:Option<bottom::Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if input.get("immersedParticleContinuation").is_some()||input.get("immersedFleetContinuation").is_some()||input.get("immersedPlanarSolidContinuation").is_some()||input.get("movingBottomContinuation").is_some(){
+    if input.get("immersedParticleContinuation").is_some()||input.get("immersedFleetContinuation").is_some()||input.get("immersedPlanarSolidContinuation").is_some()||input.get("floatingHullInterface").is_some()||input.get("movingBottomContinuation").is_some(){
         return Err("E_PERMISSION: authored source cannot provide a native body recovery state".into());
     }
     if warm_trial.is_some()&&input["periodic"]!=true{return Err("E_SCOPE: actual periodic liquid trial requires original periodic authority".into());}
@@ -830,6 +835,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     let footprints=(water["wetTopology"]["schema"]==super::wet_topology::footprints::SCHEMA)
         .then_some(&water["wetTopology"]);
     let mut frames=Vec::new();
+    let floating_interface=planar.as_ref().filter(|h|h.can_cross_surface()).map(|h|h.wet_interface_faces(input,component,b,c)).transpose()?;
     for (i,frame) in source.iter().enumerate(){
         let (time,dt)=cycle::clock_projection(&times[i],&times[i+1])?;
         let clock=json!({"start":times[i],"end":times[i+1],"units":"s"});
@@ -841,10 +847,13 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             if velocity.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual liquid free-surface rates".into());}
             // The observer borrows the actual shared geometry. No other
             // mechanical state can replace the real path arguments.
-            let continuous=b.with_live_scope(|b|match footprints{
+            let continuous=b.with_live_scope(|b|if let Some(hull)=planar.as_ref().filter(|h|h.can_cross_surface()){
+                super::continuous::verify_floating_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,
+                    footprints,[component,hull.name],floating_interface.as_deref().ok_or("E_BINDING: actual original floating interface raster hull faces")?,b,c)
+            }else{match footprints{
                 Some(record)=>super::continuous::verify_fluid_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,record,b,c),
                 None=>super::continuous::verify_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,b,c),
-            })?;
+            }})?;
             let retained=super::held(&continuous,b,c)?;b.reserve(retained)?;
             if continuous["state"]!="proved"||continuous["geometry"]["coverageComplete"]!=true{
                 return Err("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate".into());
@@ -921,6 +930,9 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             }
             if planar.is_some(){
                 row["integration"]["immersedPlanarSolidSolvedState"]=super::copy(&frame["immersedPlanarSolid"],b,c)?;
+                if !frame["floatingHullWetState"].is_null(){
+                    row["integration"]["floatingHullWetState"]=super::copy(&frame["floatingHullWetState"],b,c)?;
+                }
                 row["integration"]["immersedPlanarSolidVisualPath"]=json!("physical two-axis native pressure substeps checked separately; bound source-key chord in original rigid geometry playback");
             }
             if bottom.is_some(){row["integration"]["movingBottomSolvedStates"]=super::copy(&frame["movingBottomStates"],b,c)?;
@@ -1460,6 +1472,58 @@ mod future_liquid_source_fixtures{
         let mut leaves_water=translating.clone();
         for i in (base-8..base+2).step_by(3){leaves_water["initial"]["velocity"][i]=json!(-8.);}
         assert!(animate(&vertical_program,&leaves_water,&mut budget(),&c).is_err());
+        let mut floater=translating.clone();
+        let body=&mut floater["channel"]["immersedPlanarSolid"];
+        body["cells"]=json!([0]);body["massKg"]=json!(0.5*expected);body["dragKgPerSecond"]=json!(0.25);
+        body["hydrostaticPressureRecovery"]["maximumIterations"]=json!(48);
+        body["verticalResponse"]=json!({"schema":"asterion.native-free-surface-hull-buoyancy/1",
+            "maximumVerticalWorkResidualJoules":1e-6,"maximumFreeSurfaceHeadErrorMetres":1e-11,
+            "maximumFreeSurfaceHeadIterations":32});
+        for i in 0..4{
+            floater["channel"]["initialState"][i][0]=json!(0.24);
+            for j in 0..3{floater["initial"]["coordinates"][9*i+3*j+1]=json!(0.24);}
+        }
+        for i in (base-9..base+1).step_by(3){
+            let x=real(&floater["initial"]["coordinates"][i]).unwrap();
+            let z=real(&floater["initial"]["coordinates"][i+2]).unwrap();
+            floater["initial"]["coordinates"][i]=json!(x-0.484375);
+            floater["initial"]["coordinates"][i+2]=json!(z-0.484375);
+            floater["initial"]["velocity"][i+1]=json!(-1.);
+        }
+        let mut float_program=vertical_program.clone();
+        let p=&mut float_program["fluid"]["immersedParticlePolicy"];
+        p["allowFreeSurfaceHullBuoyancy"]=json!(true);
+        p["maximumFreeSurfaceHullHeadErrorMetres"]=json!(1e-8);
+        p["maximumFreeSurfaceHullHeadIterations"]=json!(48);
+        p["maximumReciprocalCrossColumnPressureIterations"]=json!(48);
+        let floated=animate(&float_program,&floater,&mut budget(),&c).unwrap();
+        let report=&floated["conservation"];
+        let scope=&report["immersedPlanarSolidExchange"];
+        assert_eq!(scope["freeSurfaceCrossingAllowed"],true);
+        assert_eq!(report["initialFloatingHullWetState"]["wetOriginalVolumeCubicMetres"],json!([0.,0.]));
+        let wetted=&report["frames"][1]["floatingHullWetState"]["wetOriginalVolumeCubicMetres"];
+        assert!(real(&wetted[0]).unwrap()>0.&&real(&wetted[1]).unwrap()<expected);
+        assert_eq!(scope["verticalResponse"]["verticalFluidMomentumClosureClaimed"],false);
+        assert!(size(&scope["verticalResponse"]["dryPartialAndFullObservedPhaseCounts"][0]).unwrap()>0);
+        assert!(size(&scope["verticalResponse"]["dryPartialAndFullObservedPhaseCounts"][1]).unwrap()>0);
+        let body=&floated["frames"][1]["state"]["coordinates"];
+        assert!(real(&body[base-8]).unwrap()<real(&body[1]).unwrap());
+        let geometry=&floated["frames"][0]["continuousVerification"]["geometry"];
+        assert_eq!(geometry["originalNonrigidFloatingInterface"]["exactCrossComponentPairsOnly"],true);
+        assert_eq!(geometry["excludedPairs"],json!([]));
+        let one=stage(&float_program,&json!({"source":floater,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&float_program,&json!({"source":floater,"frontier":one["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],floated["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],report["frames"]);
+        let mut bad_water=one["frontier"].clone();
+        bad_water["conservation"]["frames"][0]["floatingHullWetState"]["actualWaterOnlyDepthMetres"]=json!(0.5);
+        assert!(stage(&float_program,&json!({"source":floater,"frontier":bad_water}),&mut budget(),&c).is_err());
+        let mut pretend=floater.clone();
+        pretend["floatingHullInterface"]=json!({"liquid":"water","hull":"tracer"});
+        // An external request field cannot manufacture an internal generic
+        // collision exception for ordinary undifferentiated dynamics.
+        pretend["channel"]["immersedPlanarSolid"]["verticalResponse"]=Value::Null;
+        assert!(animate(&float_program,&pretend,&mut budget(),&c).is_err());
         let moved=animate(&solid_program,&pressure,&mut budget(),&c).unwrap();
         let flow=&moved["conservation"];
         let receipt=&flow["immersedParticleExchange"]["reciprocalCrossColumnExchange"];
