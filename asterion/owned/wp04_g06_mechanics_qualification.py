@@ -219,7 +219,7 @@ def _recipe(binding):
         captures.append({"id":PAIRED_GLB,"pointer":"/result/artifacts/"+str(frames+1),"kind":"g06-task-codec",
             "mediaTypes":["model/gltf-binary"],"maximumBytes":pair["maximumGlbBytes"]})
     task={"id":"ordinary-mechanics","kind":"g06Task","file":"producer","recipe":{"spec":spec,"controllers":binding["controllers"],
-          "adverseSpec":adverse,"exportLimit":frames,"paired":kind=="paired"},"artifacts":captures}
+          "adverseSpec":adverse,"exportLimit":frames,**({"paired":True} if kind=="paired" else {})},"artifacts":captures}
     return {"wp04Qualification":SCHEMA,"wp04G06Mechanics":deepcopy(binding),
             "experiments":{"candidate":{"schema":"asterion.native-experiment/1","immutableReceivers":members,"steps":[*steps,task]}},
             "outputObservations":{"candidate":readers}}
