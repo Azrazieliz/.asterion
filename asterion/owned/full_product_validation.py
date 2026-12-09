@@ -164,6 +164,8 @@ class FullProductValidation:
                 wp04_g13_learned=validate_g13_learned_request(request,frozen,task["truth"])
                 from .wp04_g06_mechanics_qualification import validate_g06_mechanics_request
                 wp04_g06_mechanics=validate_g06_mechanics_request(request,frozen,task["truth"])
+                from .wp04_stereo_semantic_qualification import validate_stereo_semantic_request
+                wp04_stereo_semantic=validate_stereo_semantic_request(request,frozen,task["truth"])
                 from .wp04_k01_measured_reuse import validate_k01_measured_reuse
                 wp04_k01_reuse=validate_k01_measured_reuse(request,frozen,task["truth"])
                 wp04_equipment = validate_equipment_request(request, frozen,
@@ -267,6 +269,21 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(measured)
                                 decoded.records[mechanics_output]=measured
+                            if side=="candidate" and wp04_stereo_semantic is not None:
+                                from .wp04_stereo_semantic_qualification import OUTPUT as stereo_semantic_output,observe_stereo_semantic
+                                if stereo_semantic_output in decoded.records or session.primary!="producer" or set(session.files)!={"producer","original"}:
+                                    fail("invalid_observation","Stereo role matches require independently reopened actual geometry and held-out originals")
+                                owner_file,heldout_file=session.files["producer"],session.files["original"]
+                                if (owner_file.path.resolve()==heldout_file.path.resolve() or heldout_file.allowed_effects or
+                                        heldout_file.operation_capabilities or any(isinstance(d,dict) and
+                                            (d.get("revision")==heldout_file.revision or isinstance(d.get("path"),str) and
+                                             Path(d["path"]).resolve()==heldout_file.path.resolve())
+                                            for d in session.options["producer"].get("dependencies",()))):
+                                    fail("invalid_observation","Ordinary stereo production cannot use the separately withheld semantic originals")
+                                summary=observe_stereo_semantic(result.native_state,decoded.records,wp04_stereo_semantic,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(summary)
+                                decoded.records[stereo_semantic_output]=summary
                             if side=="candidate" and wp04_k01_reuse is not None:
                                 from .wp04_k01_measured_reuse import OUTPUT as measured_reuse_output,observe_k01_measured_reuse
                                 if measured_reuse_output in decoded.records or session.primary!="character":
@@ -310,6 +327,7 @@ class FullProductValidation:
                             from .wp04_g13_learned_qualification import SCHEMA as G13_LEARNED,g13_learned_measurement_input
                             from .wp04_k01_measured_reuse import SCHEMA as K01_REUSE,k01_measured_reuse_measurement_input
                             from .wp04_g06_mechanics_qualification import SCHEMA as G06_MECHANICS,g06_mechanics_measurement_input
+                            from .wp04_stereo_semantic_qualification import SCHEMA as G06_STEREO,stereo_semantic_measurement_input
                             from .wp04_d01_qualification import SCHEMA as D01,d01_measurement_input
                             from .wp04_d05_qualification import SCHEMA as D05,d05_measurement_input
                             from .wp04_d08_qualification import SCHEMA as D08,d08_measurement_input
@@ -320,9 +338,9 @@ class FullProductValidation:
                             from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {G02_BODY,G13_LEARNED,G06_MECHANICS,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {G02_BODY,G13_LEARNED,G06_MECHANICS,G06_STEREO,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={G02_BODY:g02_geometry_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={G02_BODY:g02_geometry_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,G06_STEREO:stereo_semantic_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
