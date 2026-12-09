@@ -3517,3 +3517,11 @@ signed normal impulse remains separately accounted, so the cone
 does not apply that force a second time. Future source distinguishes
 compression, opening and separation. This does not certify general
 changing contact regimes or waive geometric contact admission.
+
+The independent contact certificate now separately encloses relative
+dashpot power and integrated dissipation over every proved cell.
+Unknown/violating cells cannot certify a full dissipation ledger.
+Available original rational clock bounds govern the integration.
+The measured relative loss does not claim the same value as total
+work on a body with an independently moving support. Future source
+checks the analytical two-joule loss in one authored interval.
