@@ -287,10 +287,18 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         triangle_fields(part,quad,planar,b,c)?;
         let track=morph_path::native_track(&source["timeline"],part,b,c)?;
         let posed_authority=morph_pose::authority(requirements,&part["id"],b,c)?;
-        let (common_skin,relative_skin)=match diagonal_skin::native(source,part,quad,b,c){
-            Ok(common)=>(common,None),
-            Err(error)if diagonal_skin::relative_can_resolve(&error.to_string())=>
-                (false,Some(diagonal_skin::native_relative(source,part,quad,track.as_ref(),posed_authority,b,c)?)),
+        let (common_skin,relative_skin,rotating_skin)=match diagonal_skin::native(source,part,quad,b,c){
+            Ok(common)=>(common,None,None),
+            Err(error)if diagonal_skin::relative_can_resolve(&error.to_string())=>{
+                match diagonal_skin::native_relative(source,part,quad,track.as_ref(),posed_authority,b,c){
+                    Ok(spans)=>(false,Some(spans),None),
+                    Err(error)if diagonal_skin::rotation_can_resolve(&error.to_string())=>
+                        (false,None,Some(diagonal_skin::native_rotating(source,part,quad,track.as_ref(),posed_authority,b,c)?)),
+                    Err(error)=>return Err(error),
+                }
+            },
+            Err(error)if diagonal_skin::rotation_can_resolve(&error.to_string())=>
+                (false,None,Some(diagonal_skin::native_rotating(source,part,quad,track.as_ref(),posed_authority,b,c)?)),
             Err(error)=>return Err(error),
         };
         let certified_poses=morph_pose::certify(part,quad,posed_authority,b,c)?;
@@ -310,6 +318,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         if !posed_authority.is_null(){record["finiteMorphAuthority"]=posed_authority.clone();}
         if common_skin{record["commonAffineLinearSkin"]=json!(true);}
         if relative_skin.is_some(){record["relativeAffineLinearSkin"]=json!(true);}
+        if rotating_skin.is_some(){record["dominantRelativeRotationSkin"]=json!(true);}
         let material_triangle=|ids:[usize;3]|->Result<[[f64;3];3]>{
             let mut out=[[0.;3];3];for (i,id) in ids.into_iter().enumerate(){
                 out[i]=geometry[quad.iter().position(|&v|v==id).ok_or("E_INVARIANT: actual diagonal corner")?];
@@ -379,6 +388,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
             "finiteNondegenerateBindSpaceMorphPoses":certified_poses,
             "commonAffineLinearSkinVerified":common_skin,
             "relativeAffineLinearSkinContinuousSpans":relative_skin,
+            "dominantRelativeRotationGroupsVerified":rotating_skin,
             "relativeSkinAndPositionMorphComposed":relative_morph,
             "relativeSkinAndDirectionMorphVerified":relative_shading,
             "continuousBindSpaceMorphSpans":curve_spans,"protectedStepMorphHolds":step_holds,"directedBindSpaceMorphSubdivisionCells":morph_cells,
@@ -518,6 +528,19 @@ mod tests{
         assert_eq!(relative["topologyChanges"][0]["relativeAffineLinearSkinContinuousSpans"],1);
         assert_eq!(relative["asset"]["timeline"],co_travel["timeline"]);
         assert_eq!(relative["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["relativeAffineLinearSkin"],true);
+        let mut rotated=source.clone();
+        rotated["joints"]=json!([joint("left",0.),joint("right",0.),joint("wing",2.)]);
+        rotated["inverse_bind_matrices"]=json!([inverse(0.),inverse(0.),inverse(-2.)]);
+        rotated["timeline"]=json!({"times":[0.,1.],"channels":[{"target":{"kind":"joint","id":"wing"},
+            "path":"rotation","interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]}]});
+        rotated["components"][0]["joint_indices"]=json!([[0,2],[1,2],[0,2],[1,2],[0],[0],[0]]);
+        rotated["components"][0]["weights"]=json!([[0.75,0.25],[0.75,0.25],[0.75,0.25],[0.75,0.25],[1.],[1.],[1.]]);
+        let edited=flip(&rotated,&scope,&requirements,&mut isolated,&c).unwrap();
+        assert_eq!(edited["topologyChanges"][0]["dominantRelativeRotationGroupsVerified"],2);
+        assert_eq!(edited["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["dominantRelativeRotationSkin"],true);
+        assert_eq!(edited["asset"]["timeline"],rotated["timeline"]);
+        rotated["components"][0]["weights"][3]=json!([0.875,0.125]);
+        assert!(flip(&rotated,&scope,&requirements,&mut isolated,&c).is_err());
         let mut ownership=source.clone();
         ownership["components"][0]["faceOwnership"]=json!([["coat"],["body"],["other"]]);
         assert!(flip(&ownership,&scope,&requirements,&mut b,&c).is_err());

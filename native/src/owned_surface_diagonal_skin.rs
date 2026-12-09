@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_diagonal_relative_skin.rs"]mod relative;
 #[path="owned_surface_diagonal_shading.rs"]mod shading;
+#[path="owned_surface_diagonal_rotation.rs"]mod rotating;
 
 type Vec3=[f64;3];
 type Matrix=[[f64;4];4];
@@ -63,39 +64,39 @@ fn actual_palette(part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Resul
 }
 
 enum Rig<'a>{Native(&'a Value),Decoded{native:&'a Value,glb:&'a Value,ids:&'a [Value],inverses:&'a [Value]}}
-struct Joint<'a>{parent:Option<usize>,inverse:Option<Matrix>,translation:Vec3,scale:Vec3,rotation:[f64;4],path:Option<Track<'a>>}
+struct Joint<'a>{parent:Option<usize>,inverse:Option<Matrix>,translation:Vec3,scale:Vec3,rotation:[f64;4],path:Option<Track<'a>>,rotation_path:Option<Track<'a>>}
 
 type Paths<'a>=[Option<Track<'a>>;3];
-fn path_index(path:&Value,support:bool)->Option<(usize,usize)>{
+fn path_index(path:&Value,support:bool,rotating:bool)->Option<(usize,usize)>{
     match path.as_str()?{
         "translation"=>Some((0,3)),
         "scale" if !support=>Some((1,3)),
-        "rotation" if !support=>Some((2,4)),
+        "rotation" if !support||rotating=>Some((2,4)),
         _=>None,
     }
 }
-fn native_paths<'a>(asset:&'a Value,id:&Value,support:bool,b:&mut Budget,c:&AtomicBool)->Result<Paths<'a>>{
+fn native_paths<'a>(asset:&'a Value,id:&Value,support:bool,rotating:bool,b:&mut Budget,c:&AtomicBool)->Result<Paths<'a>>{
     let timeline=&asset["timeline"];
     let mut found=[None,None,None];
     if timeline["channels"].is_null(){return Ok(found);}
     for row in rows(&timeline["channels"])?{
         b.charge(24,c)?;
         if row["target"]["kind"]!="joint"||row["target"]["id"]!=*id{continue;}
-        let (slot,width)=path_index(&row["path"],support)
+        let (slot,width)=path_index(&row["path"],support,rotating)
             .ok_or("E_SCOPE: actual diagonal support joints need translation-only motion")?;
         if found[slot].is_some(){return Err("E_BINDING: duplicate actual diagonal joint property".into());}
         found[slot]=Some(Track::read(row,row.get("times").unwrap_or(&timeline["times"]),true,width,b,c)?);
     }
     Ok(found)
 }
-fn actual_paths<'a>(glb:&'a Value,node:usize,support:bool,b:&mut Budget,c:&AtomicBool)->Result<Paths<'a>>{
+fn actual_paths<'a>(glb:&'a Value,node:usize,support:bool,rotating:bool,b:&mut Budget,c:&AtomicBool)->Result<Paths<'a>>{
     let mut found=[None,None,None];
     if glb["animations"].is_null(){return Ok(found);}
     for animation in rows(&glb["animations"])?{
         for row in rows(&animation["channels"])?{
             b.charge(24,c)?;
             if row["target"]["node"].as_u64()!=Some(u64::try_from(node)?){continue;}
-            let (slot,width)=path_index(&row["target"]["path"],support)
+            let (slot,width)=path_index(&row["target"]["path"],support,rotating)
                 .ok_or("E_EXPORT: actual diagonal joint hierarchy has an unsupported animated property")?;
             if found[slot].is_some(){return Err("E_EXPORT: duplicate actual protected diagonal joint property".into());}
             found[slot]=Some(Track::read(row,&row["times"],false,width,b,c)?);
@@ -174,12 +175,15 @@ fn matrix(value:&Value,flat:bool)->Result<Matrix>{
 impl<'a> Rig<'a>{
     fn native_value(&self)->&'a Value{match self{Self::Native(a)=>*a,Self::Decoded{native,..}=>*native}}
     fn joint(&self,index:usize,bind:bool,b:&mut Budget,c:&AtomicBool)->Result<Joint<'a>>{
+        self.read_joint(index,bind,false,b,c)
+    }
+    fn read_joint(&self,index:usize,bind:bool,rotating:bool,b:&mut Budget,c:&AtomicBool)->Result<Joint<'a>>{
         let asset=self.native_value();
         let original=rows(&asset["joints"])?.get(index).ok_or("E_BINDING: actual diagonal skin joint")?;
         if original["id"].as_str().is_none_or(|id|id.is_empty()){return Err("E_BINDING: actual stable diagonal joint identity".into());}
         let parent=if original["parent"].is_null(){None}else{Some(count(&original["parent"])?)};
         if parent.is_some_and(|p|p>=index){return Err("E_BINDING: actual topologically ordered diagonal skin hierarchy".into());}
-        let original_path=native_paths(asset,&original["id"],bind,b,c)?;
+        let original_path=native_paths(asset,&original["id"],bind,rotating,b,c)?;
         let (row,inverse,paths)=match self{
             Self::Native(_)=>{
                 if !asset["matrixConvention"].is_null()&&asset["matrixConvention"]!="row-major"{
@@ -208,19 +212,19 @@ impl<'a> Rig<'a>{
                 if actual_parent!=parent.map(|i|count(&ids[i])).transpose()?{
                     return Err("E_EXPORT: actual decoded diagonal joint parent changed".into());
                 }
-                let path=actual_paths(glb,node,bind,b,c)?;
+                let path=actual_paths(glb,node,bind,rotating,b,c)?;
                 for (native,reopened) in original_path.iter().zip(&path){compare_reopened(native.as_ref(),reopened.as_ref(),b,c)?;}
                 (row,if bind{Some(matrix(inverses.get(index).ok_or("E_EXPORT: actual diagonal joint inverse bind")?,true)?)}else{None},path)
             }
         };
         let translation=coords(&row["translation"])?;let scale:Vec3=coords(&row["scale"])?;let rotation:[f64;4]=coords(&row["rotation"])?;
         if scale.iter().any(|x|*x<=0.)||rotation.iter().all(|x|*x==0.)||
-            bind&&([rotation[0],rotation[1],rotation[2]]!=[0.,0.,0.]||rotation[3].abs()!=1.){
+            bind&&!rotating&&([rotation[0],rotation[1],rotation[2]]!=[0.,0.,0.]||rotation[3].abs()!=1.){
             return Err("E_SCOPE: exact common-affine support needs identity sibling rotation and positive fixed local scale".into());
         }
         let [path,scale_track,rotation_track]=paths;
         certify_common_ancestor(scale_track.as_ref(),rotation_track.as_ref(),b,c)?;
-        Ok(Joint{parent,inverse,translation,scale,rotation,path})
+        Ok(Joint{parent,inverse,translation,scale,rotation,path,rotation_path:rotation_track})
     }
 }
 fn exact(c0:&[f64],v:&[f64],b:&mut Budget,c:&AtomicBool)->Result<bool>{Ok(exact_affine_enclosure(c0,v,0.,b,c)?==[0.,0.])}
@@ -339,6 +343,22 @@ pub(crate) fn reopen_relative(asset:&Value,glb:&Value,part:&Value,quad:[usize;4]
         let palette=actual_palette(part,quad,b,c)?;
         relative::certify(decoded_rig(asset,glb)?,part,quad,&palette,morph,authority,b,c)
     })
+}
+pub(crate) fn native_rotating(asset:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=native_palette(part,quad,b,c)?;
+        rotating::certify(Rig::Native(asset),part,quad,&palette,morph,authority,b,c)
+    })
+}
+pub(crate) fn reopen_rotating(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=actual_palette(part,quad,b,c)?;
+        rotating::certify(decoded_rig(asset,glb)?,part,quad,&palette,morph,authority,b,c)
+    })
+}
+pub(crate) fn rotation_can_resolve(message:&str)->bool{
+    message.starts_with("E_SCOPE: actual diagonal support joints need translation-only motion")||
+        message.starts_with("E_SCOPE: exact common-affine support needs identity sibling rotation")
 }
 pub(crate) fn relative_can_resolve(message:&str)->bool{
     message.starts_with("E_UNIDENTIFIED: sibling rest translations and inverse bind pivots do not cancel")||

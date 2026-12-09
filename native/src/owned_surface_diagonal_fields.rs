@@ -140,6 +140,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut relative_spans=0usize;
     let mut composed_tracks=0usize;
     let mut verified_direction_morph_domains=0usize;
+    let mut rotating_domains=0usize;
+    let mut rotating_groups=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -191,7 +193,13 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         curve_spans=curve_spans.checked_add(spans).ok_or("E_LIMIT: actual decoded diagonal morph spans")?;
         step_holds=step_holds.checked_add(holds).ok_or("E_LIMIT: actual decoded diagonal morph holds")?;
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
-        if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null(){
+        let rotating=&record["dominantRelativeRotationSkin"];
+        if rotating==true&&record["relativeAffineLinearSkin"].is_null()&&record["commonAffineLinearSkin"].is_null(){
+            let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for rotating diagonal skin proof")?;
+            let groups=diagonal_skin::reopen_rotating(native,glb,decoded,quad,track,authority,b,c)?;
+            rotating_domains=rotating_domains.checked_add(1).ok_or("E_LIMIT: decoded rotating diagonal domains")?;
+            rotating_groups=rotating_groups.checked_add(groups).ok_or("E_LIMIT: decoded rotating diagonal groups")?;
+        }else if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null()&&rotating.is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for relative diagonal skin proof")?;
             let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,track,authority,b,c)?;
             relative_skins=relative_skins.checked_add(1).ok_or("E_LIMIT: decoded relative diagonal skin domains")?;
@@ -204,11 +212,11 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
                 verified_direction_morph_domains=verified_direction_morph_domains.checked_add(1)
                     .ok_or("E_LIMIT: decoded relative diagonal shading domains")?;
             }
-        }else if record["commonAffineLinearSkin"]==true&&record["relativeAffineLinearSkin"].is_null(){
+        }else if record["commonAffineLinearSkin"]==true&&record["relativeAffineLinearSkin"].is_null()&&rotating.is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for common-affine diagonal skin proof")?;
             diagonal_skin::reopen(native,glb,decoded,quad,b,c)?;
             common_skins=common_skins.checked_add(1).ok_or("E_LIMIT: decoded common-affine diagonal skin domains")?;
-        }else if !record["commonAffineLinearSkin"].is_null()||!record["relativeAffineLinearSkin"].is_null(){
+        }else if !record["commonAffineLinearSkin"].is_null()||!record["relativeAffineLinearSkin"].is_null()||!rotating.is_null(){
             return Err("E_BINDING: invalid retained diagonal skin authority record".into());
         }else if !skin_ids.is_empty()||!skin_weights.is_empty(){
             if skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()||
@@ -229,12 +237,55 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedRelativeAffineLinearSkinDomains":relative_skins,"actualDecodedRelativeLinearSkinContinuousSpans":relative_spans,
         "actualDecodedRelativeSkinAndPositionMorphCompositions":composed_tracks,
         "actualDecodedRelativeSkinAndDirectionMorphDomains":verified_direction_morph_domains,
-        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs"}),domains))
+        "actualDecodedDominantRelativeRotationDomains":rotating_domains,"actualDecodedDominantRelativeRotationGroups":rotating_groups,
+        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance"}),domains))
 }
 
 #[cfg(test)]
 mod fixtures{
     use super::*;
+    #[test]
+    fn actual_reopened_relative_rotation_needs_equal_group_weights_and_strict_dominance(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let joint=|name:&str,x:f64|json!({"id":name,"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.],"translation":[x,0.,0.]});
+        let inverse=|x:f64|[[1.,0.,0.,x],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        let flat=|m:[[f64;4];4]|(0..4).flat_map(|j|(0..4).map(move|i|m[i][j])).collect::<Vec<_>>();
+        let mut native=json!({"joints":[joint("A",0.),joint("B",0.),joint("rotor",2.)],
+            "inverse_bind_matrices":[inverse(0.),inverse(0.),inverse(-2.)],
+            "timeline":{"times":[0.,1.],"channels":[{"target":{"kind":"joint","id":"rotor"},"path":"rotation",
+                "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]}]}});
+        let node=|idx:usize,name:&str,x:f64|json!({"index":idx,"name":name,"rotation":[0.,0.,0.,1.],
+            "scale":[1.,1.,1.],"translation":[x,0.,0.],"children":[]});
+        let mut glb=json!({"nodes":[{"index":0,"mesh":0,"children":[]},node(1,"A",0.),node(2,"B",0.),node(3,"rotor",2.)],
+            "document":{"nodes":[{},{},{},{}]},
+            "skins":[{"joints":[1,2,3],"inverseBindMatrices":[flat(inverse(0.)),flat(inverse(0.)),flat(inverse(-2.))]}],
+            "animations":[{"channels":[{"target":{"node":3,"path":"rotation"},"times":[0.,1.],"sampleWidth":4,
+                "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]}]}]});
+        let part=json!({"id":"panel","vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+            "topologyVertices":[10,11,12,13],"sourceVertexWeights":[[[10,1]],[[11,1]],[[12,1]],[[13,1]]],
+            "normals":vec![[0.,0.,1.];4]});
+        let mut decoded=part.clone();decoded["texcoords"]=json!({});decoded["colors"]=json!({});decoded["morphTargets"]=json!([]);
+        decoded["jointSets"]=json!({"0":[[0,2,0,0],[1,2,0,0],[0,2,0,0],[1,2,0,0]]});
+        decoded["weightSets"]=json!({"0":vec![[0.75,0.25,0.,0.];4]});
+        let envelope=json!({"schema":"asterion.diagonal-fields/1","domains":[{"component":"panel",
+            "quadRenderVertices":[0,1,2,3],"originalPointsMetres":part["vertices"],
+            "originalVertexAncestry":part["sourceVertexWeights"],"originalTopologyVertices":part["topologyVertices"],
+            "dominantRelativeRotationSkin":true}]});
+        let requirements=json!({"components":[{"component":"panel"}]});
+        let read=|d:&Value,n:&Value,g:&Value,b:&mut Budget|observe(&envelope,&part,d,&requirements,None,Some((n,g)),&[],&[],b,&c);
+        assert_eq!(read(&decoded,&native,&glb,&mut b).unwrap().0["actualDecodedDominantRelativeRotationGroups"],2);
+        decoded["weightSets"]["0"][3]=json!([0.875,0.125,0.,0.]);
+        assert!(read(&decoded,&native,&glb,&mut b).is_err());
+        // Equal group totals are not enough: two half-weight opposing
+        // rotations collapse the patch at the terminal half-turn.
+        decoded["weightSets"]=json!({"0":vec![[0.5,0.5,0.,0.];4]});
+        assert!(read(&decoded,&native,&glb,&mut b).is_err());
+        decoded["weightSets"]=json!({"0":vec![[0.75,0.25,0.,0.];4]});
+        glb["animations"][0]["channels"][0]["samples"][1]=json!([0.,1.,0.,0.]);
+        assert!(read(&decoded,&native,&glb,&mut b).is_err());
+        native["timeline"]["channels"][0]["samples"][1]=json!([0.,1.,0.,0.]);
+        assert!(read(&decoded,&native,&glb,&mut b).is_ok());
+    }
     #[test]
     fn actual_affine_morph_diagonal_observation_rejects_replaced_and_nonaffine_deltas(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
