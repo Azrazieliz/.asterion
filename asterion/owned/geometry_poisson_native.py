@@ -16,6 +16,43 @@ from .production_native import native_invocation,length,integer,arithmetic
 from .construction_native import range_,flat
 
 
+def directional_gloss_policy(spec, reconstruction):
+    integer_keys = {"maximumRetainedAngularSamples", "maximumFitIntervals",
+        "minimumDepthMatchedPixelsPerView", "minimumFitIlluminationViews"}
+    real_keys = {"maximumRadianceResidualSigma", "maximumCompatibleRoughnessWidth",
+        "fitIntervalResolution", "minimumFitHalfAngleCosineSpan", "minimumInteriorBarycentricWeight",
+        "minimumHeldoutLightDirectionCosineDeficit"}
+    def positive(number):
+        try:
+            return type(number) in (int,float) and math.isfinite(number) and number > 0
+        except OverflowError:
+            return False
+    if (not isinstance(spec,dict) or set(spec)-{"fitDielectricIor"}!={"schema",*integer_keys,*real_keys}
+            or spec["schema"]!="asterion.e03-ordinary-dielectric-gloss-acquisition/1"
+            or reconstruction.get("maximumHeldoutReflectanceResidualSigma") is None
+            or reconstruction.get("maximumClosedHeldoutFirstHitSigma") is None):
+        raise OwnedFault("invalid_resource_profile","Directional material acquisition needs exact original independent depth and independently fitted diffuse")
+    if (any(type(spec[key]) is not int or spec[key]<=0 for key in integer_keys)
+            or any(not positive(spec[key]) for key in real_keys)):
+        raise OwnedFault("invalid_resource_profile","Choose explicit bounded angular capture counts and finite positive optical tolerances")
+    minimum_views=spec["minimumFitIlluminationViews"]
+    if (minimum_views<2 or minimum_views+3>reconstruction["maximumSources"]
+            or spec["maximumFitIntervals"]<2
+            or spec["minimumDepthMatchedPixelsPerView"]*(minimum_views+1)>spec["maximumRetainedAngularSamples"]
+            or spec["maximumRadianceResidualSigma"]>10 or spec["maximumCompatibleRoughnessWidth"]>.5
+            or not 2**-28<=spec["fitIntervalResolution"]<=spec["maximumCompatibleRoughnessWidth"]*.25
+            or spec["minimumFitHalfAngleCosineSpan"]>=1 or spec["minimumInteriorBarycentricWeight"]>=1/3
+            or spec["minimumHeldoutLightDirectionCosineDeficit"]>=1):
+        raise OwnedFault("invalid_resource_profile","Directional material proof needs independent lamp conditions, retained samples and coherent interval precision")
+    if "fitDielectricIor" in spec:
+        ior=spec["fitDielectricIor"]
+        if (not isinstance(ior,dict) or set(ior)!={"minimum","maximum","maximumCompatibleWidth"}
+                or not all(positive(value) for value in ior.values()) or ior["minimum"]<1
+                or ior["maximum"]>3.4028234663852886e38 or not 0<ior["maximumCompatibleWidth"]<ior["maximum"]-ior["minimum"]):
+            raise OwnedFault("invalid_resource_profile","Choose a finite dielectric-index domain with a narrower independently observable interval")
+    return deepcopy(spec)
+
+
 def poisson_policy(value):
     counts=("maximumSources","maximumDepthPixels","maximumSamples","maximumComponents","maximumCells","maximumNodes",
         "maximumTetrahedra","maximumNonzeros","maximumStencil","maximumVertices","maximumFaces","maximumPairChecks",
@@ -26,7 +63,7 @@ def poisson_policy(value):
         "absoluteResidualTolerance","maximumFitPotentialRms","maximumHeldoutPotentialRms","minimumConfidence","minimumFacingCosine",
         "maximumRelativeDepthJump","minimumPositiveDepth","minimumDoubleArea","cameraRankTolerance","barycentricTolerance",
         "freeSpaceSigmaMargin","maximumNormalizedSigma","minimumIsovalueSeparation","minimumComponentVolume")
-    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations","requireExplicitDepthPartition","maximumClosedHeldoutFirstHitSigma","maximumHeldoutReflectanceResidualSigma"}!=set(counts+zero_counts+reals):
+    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations","requireExplicitDepthPartition","maximumClosedHeldoutFirstHitSigma","maximumHeldoutReflectanceResidualSigma","directionalGloss"}!=set(counts+zero_counts+reals):
         raise OwnedFault("invalid_resource_profile","Solid reconstruction requires the complete actual adaptive, solver, evidence and extraction bounds")
     if any(type(value[k]) is not int or value[k]<=0 for k in counts) or any(type(value[k]) is not int or value[k]<0 for k in zero_counts):
         raise OwnedFault("invalid_resource_profile","Actual screened-Poisson counts must be explicit bounded integers")
@@ -48,6 +85,8 @@ def poisson_policy(value):
         if (type(maximum) not in (int,float) or not math.isfinite(maximum) or maximum<=0
                 or value.get("maximumClosedHeldoutFirstHitSigma") is None):
             raise OwnedFault("invalid_resource_profile","Calibrated material fitting requires a signed held-out radiance uncertainty limit and exact original first hits")
+    if "directionalGloss" in value:
+        directional_gloss_policy(value["directionalGloss"],value)
     if "openTextureRegistrations" in value:
         registrations=value["openTextureRegistrations"]
         if not isinstance(registrations,dict) or len(registrations)>value["maximumComponents"]:
