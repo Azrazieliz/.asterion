@@ -54,11 +54,13 @@ _RECIPES = {
         ("plate", "original", _QUERY, ()),
         ("mask", "original", _QUERY, ()),
         ("mark", "original", _QUERY, ()),
+        ("motion-mask", "original", _QUERY, ()),
         ("new-flat", "artwork", _PRODUCE, ()),
+        ("unclipped-flat", "artwork", _PRODUCE, ()),
         ("edit", "artwork", _PRODUCE, ("plate", "mask")),
         ("hair", "hair", _QUERY, ()),
         ("ribbon", "ribbon", _QUERY, ()),
-        ("animate", "animation", _PRODUCE, ("edit", "hair", "ribbon")),
+        ("animate", "animation", _PRODUCE, ("edit", "hair", "ribbon", "motion-mask")),
         ("apng", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
         ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
     ),
@@ -66,9 +68,9 @@ _RECIPES = {
 _PRIMARY = {"D08": "character", "D09": "surface", "D10": "animation", "D24": "animation"}
 _FIXED = {
     "D08": (),
-    "D09": ("original",),
-    "D10": ("breathing", "wind"),
-    "D24": ("original", "hair", "ribbon"),
+    "D09": ("original", "surface"),
+    "D10": ("breathing", "wind", "animation", "art-style"),
+    "D24": ("original", "hair", "ribbon", "character", "theme", "art-style", "artwork", "animation"),
 }
 _PNG = ("image/png",)
 _APNG = ("image/png", "image/apng")
@@ -81,7 +83,8 @@ _OUTPUTS = {
     "D09": {"constructed-glb": ("construct", _GLB), "reconstructed-glb": ("reconstruct", _GLB)},
     "D10": {"apng": ("apng", _APNG), "ugoira": ("ugoira", _UGOIRA), "video": ("video", _VIDEO)},
     "D24": {"original-plate": ("plate", _PNG), "editable-mask": ("mask", _PNG),
-            "semantic-mark-mask": ("mark", _PNG), "new-flat": ("new-flat", _PNG),
+            "semantic-mark-mask": ("mark", _PNG), "motion-mask": ("motion-mask", _PNG),
+            "new-flat": ("new-flat", _PNG), "unclipped-flat": ("unclipped-flat", _PNG),
             "edited-plate": ("edit", _PNG), "apng": ("apng", _APNG), "ugoira": ("ugoira", _UGOIRA)},
 }
 
@@ -90,7 +93,7 @@ def _references(value, available, *, depth=0):
     if depth > 64:
         fail("Worked request reference nesting exceeds the frozen recipe")
     if isinstance(value, dict):
-        if "observedStep" in value or "pointer" in value and set(value) == {"pointer", "observedStep"}:
+        if "observedStep" in value:
             if set(value) != {"observedStep", "pointer"}:
                 fail("An actual-result reference cannot contain a literal replacement")
             source, pointer = value["observedStep"], value["pointer"]
@@ -180,11 +183,6 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if not set(dependencies) <= sources:
             fail("Worked stage lacks actual upstream source/result binding", stage=stage,
                  missing=sorted(set(dependencies)-sources))
-        if stage == "mirror" and fixture == "D08":
-            # The separately owned evaluator decides whether an actual
-            # nonexception result is a refusal. A wrong-side result cannot be
-            # silently omitted just because its output decoded successfully.
-            pass
     if fixture == "D08":
         steps.append({"id": "published-closure", "kind": "closure", "file": "character", "includeReplay": True})
     for identity, (stage, media_types) in outputs.items():
@@ -289,9 +287,16 @@ def observe_worked_scenario(fixture, native_state, records, budget):
             fail("Worked Character staging/mirror changed the canonical closure or publication did not")
         if commit.get("previousRevision") != before.get("revision") or commit.get("publishedRevision") != after.get("revision"):
             fail("Worked Character publication is not bound to the actual reopened revision")
+        old, history = steps["before"]["result"], steps["history"]["result"]
+        # These are actual historical-query records, not values copied from
+        # the proposed patch. The instrument also examines the independent
+        # media/role observations and complete canonical dependency graph.
+        if (old.get("revision") != before["revision"] or history.get("revision") != before["revision"]
+                or old.get("complete") is not True or history.get("complete") is not True
+                or not old.get("records") or old["records"] != history.get("records")):
+            fail("D08 original revision cannot reproduce the actual prior queried content")
         return {"canonicalRevisionBefore": before["revision"], "canonicalRevisionAfter": after["revision"],
-                "originalClosureRetainedBeforePublication": True,
-                "historicalObservation": steps["history"]["result"]}
+                "originalClosureRetainedBeforePublication": True, "actualHistoricalQueryUnchanged": True}
     if fixture == "D09":
         observed = {}
         for name in _OUTPUTS[fixture]:
@@ -310,25 +315,34 @@ def observe_worked_scenario(fixture, native_state, records, budget):
             # rational cadence; Ugoira's milliseconds distribute the
             # 1/30s error while preserving the exact six-second period.
             clock[name] = _clock(frames, 180, Fraction(6), cadence=Fraction(1,30) if name=="video" else None)
+            if name == "apng" and (len(records[name]["decoded"]["envelope"]["frames"]) != 180
+                                    or records[name]["decoded"]["envelope"]["plays"] != 0):
+                fail("D10 actual APNG lacks its independently decoded loop control")
         return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock}
     extent = (1600, 2400)
     originals = {}
-    for name in ("original-plate", "editable-mask", "semantic-mark-mask", "new-flat", "edited-plate"):
+    for name in ("original-plate", "editable-mask", "semantic-mark-mask", "motion-mask", "edited-plate"):
         frames = _frames(records, name)
         if len(frames) != 1 or (frames[0]["width"], frames[0]["height"]) != extent:
             fail("D24 needs the actual flat 1600x2400 plate/mask/output", output=name)
         originals[name] = frames[0]
+    for name in ("new-flat", "unclipped-flat"):
+        frames = _frames(records, name)
+        if len(frames) != 1 or min(frames[0]["width"], frames[0]["height"]) <= 0:
+            fail("D24 creation did not yield an actual nonempty still image", output=name)
     original, edited = originals["original-plate"], originals["edited-plate"]
     pixel_index = 600*extent[0]+400
-    with reserved(budget, extent[0]*extent[1]*3):
+    with reserved(budget, extent[0]*extent[1]*4):
         editable = _mask(originals["editable-mask"], extent, budget)
         mark = _mask(originals["semantic-mark-mask"], extent, budget)
-        if not any(editable) or all(editable) or not any(mark) or all(mark) or editable[pixel_index]:
+        motion = _mask(originals["motion-mask"], extent, budget)
+        budget.charge(work=len(mark)*6)
+        if not any(editable) or all(editable) or not any(motion) or all(motion) or not any(mark) or all(mark) or editable[pixel_index] or motion[pixel_index]:
             fail("D24 actual independent mask does not establish protected/editable/mark domains")
         for index in range(len(mark)):
             if index % 65536 == 0:
                 budget.charge(work=min(65536, len(mark)-index))
-            if mark[index] and (editable[index] or original["rgba"][index*4+3] != 255):
+            if mark[index] and (editable[index] or motion[index] or original["rgba"][index*4+3] != 255):
                 fail("D24 independent mark is not visible in the protected original")
         protected = list(original["rgba"][pixel_index*4:pixel_index*4+4])
         if protected != [28,44,72,255]:
@@ -337,6 +351,8 @@ def observe_worked_scenario(fixture, native_state, records, budget):
         if edit_check["verdict"] != "true" or original["rgba"] == edited["rgba"]:
             fail("D24 edit changed protected pixels or did not make an actual local change")
         apng, ugoira = _frames(records, "apng"), _frames(records, "ugoira")
+        if len(records["apng"]["decoded"]["envelope"]["frames"]) != 120 or records["apng"]["decoded"]["envelope"]["plays"] != 0:
+            fail("D24 actual APNG lacks its independently decoded loop control")
         _clock(apng, 120, Fraction(6), cadence=Fraction(1,20))
         _clock(ugoira, 120, Fraction(6), cadence=Fraction(1,20))
         differing = 0
@@ -346,7 +362,7 @@ def observe_worked_scenario(fixture, native_state, records, budget):
             budget.charge(work=extent[0]*extent[1]*4)
             if a["rgba"] != b["rgba"]:
                 fail("D24 actual APNG and Ugoira playback pixels disagree")
-            if protected_pixels(edited, a, editable, budget)["verdict"] != "true":
+            if protected_pixels(edited, a, motion, budget)["verdict"] != "true":
                 fail("D24 actual animated frame changed protected accepted plate pixels")
             differing += a["rgba"] != edited["rgba"]
         if not differing:
