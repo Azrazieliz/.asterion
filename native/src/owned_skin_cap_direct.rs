@@ -1,7 +1,7 @@
 //! Independent directed reconstruction of the actual decoded hierarchical
 //! TRS law. Bound the original local controls rather than blessing a
 //! rounded sparse polynomial solely because its end poses agree.
-use super::{array,cap_path,count,math,number,vector,Point,Policy};
+use super::{array,cap_path,cap_corrective,count,math,number,vector,Point,Policy};
 use crate::{owned_inference::Budget,owned_mechanics::interval::{atan2_range,sine_cosine,sqrt_range,Range},Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
@@ -109,6 +109,7 @@ struct Path<'a>{
     joints:Vec<Local>,
     skin:Vec<Vec<(usize,f64)>>,
     rest:&'a [Point],
+    corrective:Option<&'a cap_corrective::Field>,
 }
 impl Path<'_>{
     fn project(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Vec<V3>>{
@@ -126,9 +127,18 @@ impl Path<'_>{
             }else{local};
             systems.push(m4(world,joint.inverse));worlds.push(world);
         }
+        let mut correction=Vec::new();
+        if let Some(field)=self.corrective{
+            b.reserve(u64::try_from(field.drivers.len())?*64)?;
+            for driver in &field.drivers{
+                let joint=self.joints.get(driver.joint).ok_or("E_BINDING: actual corrective joint path")?;
+                correction.push(driver.range(joint.t0,joint.t1,u,b,c)?);
+            }
+        }
         let mut points=Vec::new();points.try_reserve_exact(self.rest.len())?;
-        for (row,point) in self.skin.iter().zip(self.rest){
-            let source=[Range::exact(point[0]),Range::exact(point[1]),Range::exact(point[2]),ONE];
+        for (i,(row,point)) in self.skin.iter().zip(self.rest).enumerate(){
+            let point=if let Some(field)=self.corrective{field.point(i,*point,&correction,b,c)?}else{point.map(Range::exact)};
+            let source=[point[0],point[1],point[2],ONE];
             let mut position=[ZERO;3];
             for &(joint,w) in row{
                 b.charge(96,c)?;
@@ -142,16 +152,21 @@ impl Path<'_>{
 }
 pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
     indices:&[Value],weights:&[Value],faces:&[[usize;3]],base:&[[Point;3]],caps:&[usize],limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),limits,p,b,c)
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),None,limits,p,b,c)
+}
+pub(super) fn observe_corrected(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],base:&[[Point;3]],caps:&[usize],field:&cap_corrective::Field,
+    limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),Some(field),limits,p,b,c)
 }
 
 pub(super) fn observe_surface(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
     indices:&[Value],weights:&[Value],faces:&[[usize;3]],limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,None,limits,p,b,c)
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,None,None,limits,p,b,c)
 }
 
 fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
-    indices:&[Value],weights:&[Value],faces:&[[usize;3]],cap:Option<(&[[Point;3]],&[usize])>,limits:&Value,p:&Policy,
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],cap:Option<(&[[Point;3]],&[usize])>,corrective:Option<&cap_corrective::Field>,limits:&Value,p:&Policy,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let joints=array(&rig["joints"])?;
     let inverse=array(&rig["inverse_bind_matrices"])?;
@@ -167,7 +182,7 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     b.reserve(u64::try_from(joints.len())?.checked_mul(768)
         .and_then(|n|n.checked_add(u64::try_from(rest.len()).ok()?.checked_mul(per_vertex)?))
         .ok_or("E_LIMIT: retained independent directed cap rig")?)?;
-    let mut path=Path{joints:Vec::new(),skin:Vec::new(),rest};
+    let mut path=Path{joints:Vec::new(),skin:Vec::new(),rest,corrective};
     path.joints.try_reserve_exact(joints.len())?;path.skin.try_reserve_exact(rest.len())?;
     for i in 0..joints.len(){
         let parent=if joints[i]["parent"].is_null(){None}else{
@@ -227,7 +242,8 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     Ok(json!({"state":if cap.is_some(){"independently-checked-directed-decoded-trs-cap"}
             else{"independently-checked-directed-retained-trs-surface"},"directedGeometryCells":tested,"coveredCapCells":cap.map(|_|leaves),
         "completeSurfaceCells":leaves,
-        "nativeLaw":"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs",
+        "nativeLaw":if corrective.is_some(){"directed-quadratic-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else{"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs"},
+        "actualQuadraticCorrectiveFieldBound":corrective.is_some(),
         "actualSweptShellPairUniverse":pairs,"actualSweptNarrowPhaseCells":maximum_pair_cells-narrow_remaining,
         "broadPhase":"whole-shell-directed-axis-sweep-over-time-cell","pairGrantScope":"remaining-overlap-candidates-per-cell",
         "independentlyBoundDecodedEndpoints":cap.is_some(),"independentlyBoundRetainedEndpoints":true,

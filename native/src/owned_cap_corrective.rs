@@ -1,0 +1,416 @@
+//! Acquired, compact pose-dependent cap deformation. Drivers are signed
+//! local joint translation coordinates; each independent squared signal
+//! multiplies a learned bind-space displacement field before skinning.
+//! Fit captures own the coefficient solve, never the held-out pose bank.
+use crate::{native_geometry::exact_affine_enclosure,owned_inference::Budget,
+    owned_mechanics::interval::{positive_definite_enclosure,Range,sqrt_range},Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+type Point=[f64;3];
+type Matrix=[[f64;4];4];
+const ZERO:Range=Range{low:0.,high:0.,defined:true};
+pub(crate) const FIT_SCHEMA:&str="asterion.native-trim-cap-pose-corrective-fit/1";
+const FIELD_SCHEMA:&str="asterion.native-quadratic-cap-corrective/1";
+fn arr(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual cap corrective array".into())}
+fn number(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite cap corrective scalar".into())}
+fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: cap corrective ordinal")?)?)}
+fn vec3(v:&Value)->Result<Point>{let a=arr(v)?;if a.len()!=3{return Err("E_TYPE: metric cap corrective point".into());}Ok([number(&a[0])?,number(&a[1])?,number(&a[2])?])}
+fn exact32(v:f64)->Result<f64>{
+    if !v.is_finite()||f64::from(v as f32)!=v{return Err("E_UNIDENTIFIED: corrective control has no exact binary32 conventional representation".into());}Ok(v)
+}
+fn centre(v:Range)->f64{v.low*0.5+v.high*0.5}
+fn same(a:&[f64],z:&[f64],b:&mut Budget,c:&AtomicBool)->Result<bool>{Ok(exact_affine_enclosure(a,z,0.,b,c)?==[0.,0.])}
+fn sum<const N:usize>(a:[Range;N],z:[Range;N])->Range{a.into_iter().zip(z).fold(ZERO,|s,(a,z)|s.add(a.mul(z)))}
+
+#[derive(Clone,Copy)]
+pub(crate) struct Driver{pub joint:usize,pub axis:usize,rest:f64,scale:f64,limit:f64}
+pub(crate) fn drivers(config:&Value,joints:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Vec<Driver>>{
+    let rows=arr(&config["quadraticDrivers"])?;
+    if !(1..=8).contains(&rows.len()){return Err("E_LIMIT: admitted cap corrective basis extent".into());}
+    b.reserve(u64::try_from(rows.len())?*128)?;
+    let mut out=Vec::new();let mut used=BTreeSet::new();
+    for row in rows{
+        b.charge(96,c)?;
+        let joint=count(&row["jointIndex"])?;let axis=count(&row["axis"])?;
+        let source=joints.get(joint).ok_or("E_SCOPE: cap corrective driver joint")?;
+        let scale=number(&row["scaleMetres"])?;let limit=number(&row["maximumAbsoluteNormalizedDisplacement"])?;
+        if row.as_object().is_none_or(|v|v.len()!=5)||source["id"]!=row["joint"]||axis>=3||scale<=0.||!(0. ..=16.).contains(&limit)||limit==0.||!used.insert((joint,axis)){
+            return Err("E_SCOPE: distinct signed local metric cap corrective drivers".into());
+        }
+        let rest=exact32(vec3(&source["translation"])?[axis])?;
+        out.push(Driver{joint,axis,rest,scale,limit});
+    }
+    Ok(out)
+}
+impl Driver{
+    fn normalized(&self,translation:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        let v=(translation-self.rest)/self.scale;
+        if !v.is_finite()||v.abs()>self.limit||!same(&[1.,-1.,-self.scale],&[translation,self.rest,v],b,c)?{
+            return Err("E_UNIDENTIFIED: exact signed local corrective driver outside its representable admitted domain".into());
+        }
+        Ok(v)
+    }
+    fn signal(&self,local:&[Value],b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        self.normalized(vec3(&local.get(self.joint).ok_or("E_BINDING: actual corrective pose joint")?["translation"])?[self.axis],b,c)
+    }
+    pub(crate) fn range(&self,a:Point,z:Point,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        let a=self.normalized(a[self.axis],b,c)?;let z=self.normalized(z[self.axis],b,c)?;
+        let x=if a==z{Range::exact(a)}else{Range::exact(a).add(Range::exact(z).sub(Range::exact(a)).mul(u))};
+        Ok(x.square())
+    }
+    fn weight(&self,local:&[Value],b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        let x=self.signal(local,b,c)?;let w=x*x;
+        if !same(&[x,-1.],&[x,w],b,c)?{return Err("E_UNIDENTIFIED: exact squared cap corrective coefficient".into());}Ok(w)
+    }
+}
+
+struct Sample{base:[Range;3],columns:Vec<[Range;3]>,target:Point,radius:f64,limit:f64}
+fn verify(samples:&[Sample],x:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    let mut worst=0f64;
+    for s in samples{
+        b.charge(u64::try_from(x.len())?*192+64,c)?;
+        let residual:[Range;3]=std::array::from_fn(|k|s.columns.iter().zip(x).fold(s.base[k].sub(Range::exact(s.target[k])),
+            |a,(col,w)|a.add(col[k].mul(Range::exact(*w)))));
+        let squared=residual.into_iter().fold(ZERO,|a,v|a.add(v.square()));
+        if !squared.defined{return Ok(None);}
+        let total=sqrt_range(Range::interval(squared.low.max(0.),squared.high),b,c)?.add(Range::exact(s.radius));
+        if !total.defined||total.high>s.limit{return Ok(None);}worst=worst.max(total.high);
+    }
+    Ok(Some(worst))
+}
+fn solve(samples:&[Sample],n:usize,maximum:f64,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Point>,f64)>{
+    if n==0||n>24||samples.len().checked_mul(3).is_none_or(|v|v<n){return Err("E_UNIDENTIFIED: actual corrective capture excitation".into());}
+    let cells=n*n;b.reserve(u64::try_from(cells)?*96+u64::try_from(n)?*512)?;
+    let mut gram=vec![ZERO;cells];let mut rhs=vec![0.;n];
+    for s in samples{for k in 0..3{
+        b.charge(u64::try_from(cells)?*64,c)?;
+        let residual=s.target[k]-centre(s.base[k]);
+        for i in 0..n{rhs[i]+=centre(s.columns[i][k])*residual;for j in 0..=i{
+            let d=if i==j{s.columns[i][k].square()}else{s.columns[i][k].mul(s.columns[j][k])};
+            let v=gram[i*n+j].add(d);gram[i*n+j]=v;gram[j*n+i]=v;
+        }}
+    }}
+    let mut nominal=gram.iter().copied().map(centre).collect::<Vec<_>>();
+    if !positive_definite_enclosure(&mut gram,n,b,c)?{return Err("E_UNIDENTIFIED: measured corrective basis is not independently full rank".into());}
+    for i in 0..n{
+        b.charge(u64::try_from(cells)?*64,c)?;
+        let pivot=(i..n).max_by(|a,z|nominal[*a*n+i].abs().total_cmp(&nominal[*z*n+i].abs())).unwrap_or(i);
+        for k in 0..n{nominal.swap(i*n+k,pivot*n+k);}rhs.swap(i,pivot);
+        let d=nominal[i*n+i];if !d.is_finite()||d==0.{return Err("E_NUMERIC: corrective fit pivot".into());}
+        for k in i..n{nominal[i*n+k]/=d;}rhs[i]/=d;
+        for j in 0..n{if j!=i{
+            let w=nominal[j*n+i];for k in i..n{let term=nominal[i*n+k];nominal[j*n+k]-=w*term;}
+            let target=rhs[i];rhs[j]-=w*target;
+        }}
+    }
+    // Fit the field that will actually be stored, not a higher-precision
+    // candidate followed by an unchecked portable cast.
+    for x in &mut rhs{*x=f64::from(*x as f32);}
+    let extent=rhs.iter().fold(ZERO,|a,x|a.add(Range::exact(x.abs())));
+    if !extent.defined||extent.high>maximum{return Err("E_EVIDENCE: corrective displacement exceeds its signed bind-space L1 bound".into());}
+    let error=verify(samples,&rhs,b,c)?.ok_or("E_UNIDENTIFIED: actual portable corrective field misses a registered fit original")?;
+    Ok((rhs.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect(),error))
+}
+/// The baseline skin law is independently supplied in the signed request,
+/// never inferred from held-out targets. Learn only new interior residuals.
+pub(crate) fn fit(spec:&Value,basis:&[Driver],indices:&[usize],point:Point,poses:&[Value],bank:&[Vec<Matrix>],
+    observations:&[&Value],b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Point>,f64)>{
+    let baseline=arr(&spec["baselineWeights"])?;
+    if baseline.len()!=indices.len()||indices.is_empty(){return Err("E_SCOPE: signed corrective baseline influence extent".into());}
+    b.reserve(u64::try_from(indices.len())?.checked_mul(32).ok_or("E_LIMIT: corrective baseline workspace")?)?;
+    let weights=baseline.iter().map(number).collect::<Result<Vec<_>>>()?;
+    let limit=number(&spec["maximumTotalFitErrorMeters"])?;let maximum=number(&spec["maximumBindCorrectionMeters"])?;
+    if weights.len()!=indices.len()||weights.iter().any(|w|!(0. ..=1.).contains(w)||f64::from(*w as f32)!=*w)||
+        exact_affine_enclosure(&vec![1.;weights.len()],&weights,-1.,b,c)?!=[0.,0.]||
+        limit<=0.||maximum<=0.||poses.len()!=bank.len()||poses.len()!=observations.len(){
+        return Err("E_SCOPE: signed normalized portable baseline and complete fit-original corrective domain".into());
+    }
+    let n=basis.len()*3;
+    b.reserve(u64::try_from(poses.len())?.checked_mul(u64::try_from(n)?*128+512).ok_or("E_LIMIT: measured corrective fit workspace")?)?;
+    let mut samples=Vec::new();samples.try_reserve_exact(poses.len())?;
+    for ((pose,matrices),row) in poses.iter().zip(bank).zip(observations){
+        b.charge(u64::try_from(indices.len())?*256+128,c)?;
+        let target=vec3(&row["measuredPointMeters"])?;let radius=number(&row["registrationRadiusMeters"])?;
+        if radius<0.||radius>=limit||vec3(&row["bindPointMeters"])?!=point{return Err("E_EVIDENCE: original corrective point registration".into());}
+        let mut blend=[[ZERO;4];3];
+        for (&j,&w) in indices.iter().zip(&weights){
+            let m=matrices.get(j).ok_or("E_BINDING: actual baseline joint transform")?;
+            for k in 0..3{for l in 0..4{blend[k][l]=blend[k][l].add(Range::exact(m[k][l]).mul(Range::exact(w)));}}
+        }
+        let p=[point[0],point[1],point[2],1.].map(Range::exact);
+        let base=blend.map(|r|sum(r,p));
+        let local=arr(&pose["joints"])?;
+        let mut columns=Vec::new();columns.try_reserve_exact(n)?;
+        for driver in basis{
+            let value=Range::exact(driver.weight(local,b,c)?);
+            for k in 0..3{columns.push(std::array::from_fn(|i|blend[i][k].mul(value)));}
+        }
+        samples.push(Sample{base,columns,target,radius,limit});
+    }
+    let (correction,error)=solve(&samples,n,maximum,b,c)?;
+    Ok((weights,correction,error))
+}
+
+pub(crate) fn envelope(config:&Value,role:&Value)->Value{
+    json!({"schema":FIELD_SCHEMA,"role":role,"quadraticDrivers":config["quadraticDrivers"],
+        "anchors":config["anchors"],"playbackTimes":config["playbackTimes"]})
+}
+/// Only actual measured new interior vertices may have nonzero deltas.
+/// In particular the entire cap seam and every surviving side vertex are
+/// fixed under every corrective coefficient, not merely at rest.
+pub(crate) struct Field{pub drivers:Vec<Driver>,deltas:Vec<Vec<Point>>}
+impl Field{
+    pub(crate) fn read(component:&Value,joints:&[Value],labels:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let config=&component["capCorrective"];
+        if config.is_null(){return Ok(None);}
+        if config["schema"]!=FIELD_SCHEMA||config["role"].as_str().is_none_or(str::is_empty){return Err("E_BINDING: native acquired corrective field schema".into());}
+        let drivers=drivers(config,joints,b,c)?;let vertices=arr(&component["vertices"])?;let faces=arr(&component["triangles"])?;
+        if labels.len()!=faces.len(){return Err("E_BINDING: actual cap corrective face role extent".into());}
+        let targets=arr(&component["morphTargets"])?;let defaults=arr(&component["morphWeights"])?;
+        if targets.len()!=drivers.len()||defaults.len()!=drivers.len()||defaults.iter().any(|w|w.as_f64()!=Some(0.)){
+            return Err("E_BINDING: cap corrective morph basis and zero bind coefficients".into());
+        }
+        b.reserve(u64::try_from(vertices.len())?.checked_mul(u64::try_from(targets.len())?*32+128).ok_or("E_LIMIT: actual cap corrective fields")?)?;
+        let mut points=BTreeMap::<[u64;3],(usize,usize)>::new();
+        let bits=|p:Point|p.map(|x|if x==0.{0}else{x.to_bits()});
+        for (i,p) in vertices.iter().enumerate(){b.charge(32,c)?;let p=bits(vec3(p)?);points.entry(p).and_modify(|v|v.1+=1).or_insert((i,1));}
+        let mut selected=BTreeSet::new();
+        let anchors=arr(&config["anchors"])?;
+        if anchors.is_empty()||anchors.len()>vertices.len(){return Err("E_BINDING: measured corrective anchors".into());}
+        for anchor in anchors{
+            b.charge(64,c)?;
+            let &(i,multiplicity)=points.get(&bits(vec3(&anchor["bindPointMeters"])?)).ok_or("E_BINDING: measured corrective material vertex absent")?;
+            if multiplicity!=1||!selected.insert(i){return Err("E_BINDING: ambiguous corrective anchor support".into());}
+        }
+        let mut incidence=BTreeMap::<usize,usize>::new();
+        for (f,row) in faces.iter().enumerate(){b.charge(48,c)?;let row=arr(row)?;if row.len()!=3{return Err("E_TOPOLOGY: actual corrective face".into());}
+            for id in row{let id=count(id)?;if id>=vertices.len(){return Err("E_TOPOLOGY: actual corrective vertex index".into());}
+                if selected.contains(&id){if labels[f]!=config["role"]{return Err("E_SCOPE: corrective field crosses the original cap seam".into());}*incidence.entry(id).or_default()+=1;}
+            }
+        }
+        if selected.iter().any(|i|incidence.get(i).copied().unwrap_or(0)<3){return Err("E_TOPOLOGY: corrective anchor is not an actual interior cap fan".into());}
+        let mut deltas=Vec::new();
+        for target in targets{
+            if target.as_object().is_none_or(|v|v.len()!=1){return Err("E_SCOPE: cap corrective basis is a signed position-only field".into());}
+            let rows=arr(&target["positions"])?;
+            if rows.len()!=vertices.len(){return Err("E_BINDING: actual cap corrective target extent".into());}
+            let mut field=Vec::new();field.try_reserve_exact(rows.len())?;
+            for (i,row) in rows.iter().enumerate(){b.charge(24,c)?;let d=vec3(row)?;
+                if d.iter().any(|x|f64::from(*x as f32)!=*x)||!selected.contains(&i)&&d!=[0.;3]{
+                    return Err("E_SCOPE: nonportable corrective coefficient or unaffected source vertex changed".into());
+                }
+                field.push(d);
+            }
+            deltas.push(field);
+        }
+        // Recheck the per-material-point displacement grant after reopening,
+        // not only the solver's nominal vector before storage.
+        for anchor in anchors{
+            let i=points[&bits(vec3(&anchor["bindPointMeters"])? )].0;
+            let total=deltas.iter().flat_map(|d|d[i]).fold(ZERO,|a,v|a.add(Range::exact(v.abs())));
+            if !total.defined||total.high>number(&anchor["maximumBindCorrectionMeters"])?{
+                return Err("E_EVIDENCE: actual corrective field exceeds original signed anchor displacement".into());
+            }
+        }
+        Ok(Some(Self{drivers,deltas}))
+    }
+    pub(crate) fn weights(&self,local:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        self.drivers.iter().map(|driver|driver.weight(local,b,c)).collect()
+    }
+    pub(crate) fn corrected(&self,rest:&[Point],local:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Vec<Point>>{
+        let coefficients=self.weights(local,b,c)?;b.reserve(u64::try_from(rest.len())?*32)?;
+        let mut result=Vec::new();result.try_reserve_exact(rest.len())?;
+        for (i,p) in rest.iter().enumerate(){b.charge(u64::try_from(coefficients.len())?*24+16,c)?;
+            let mut q=*p;
+            for (field,&w) in self.deltas.iter().zip(&coefficients){let d=field.get(i).ok_or("E_BINDING: actual corrective vertex")?;for k in 0..3{q[k]+=d[k]*w;}}
+            if q.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: posed corrective vertex".into());}result.push(q);
+        }Ok(result)
+    }
+    pub(crate) fn point(&self,i:usize,p:Point,weights:&[Range],b:&mut Budget,c:&AtomicBool)->Result<[Range;3]>{
+        if weights.len()!=self.deltas.len(){return Err("E_BINDING: actual corrective interval basis".into());}
+        let mut q=p.map(Range::exact);
+        for (field,&w) in self.deltas.iter().zip(weights){
+            b.charge(48,c)?;
+            let d=field.get(i).ok_or("E_BINDING: actual corrective interval vertex")?;
+            for k in 0..3{q[k]=q[k].add(Range::exact(d[k]).mul(w));}
+        }Ok(q)
+    }
+}
+
+fn clock(config:&Value,extent:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    let rows=arr(&config["playbackTimes"])?;
+    if rows.len()!=extent||extent<2{return Err("E_CLOCK: signed corrective demonstration pose clock".into());}
+    b.reserve(u64::try_from(extent)?*32)?;
+    let mut times=Vec::new();
+    for row in rows{b.charge(32,c)?;
+        let n=row["numerator"].as_u64().filter(|v|*v<=1<<53).ok_or("E_CLOCK: exact nonnegative corrective key numerator")?;
+        let d=row["denominator"].as_u64().filter(|v|v.is_power_of_two()&&*v<=1<<53).ok_or("E_CLOCK: exact dyadic corrective key denominator")?;
+        let t=exact32(n as f64/d as f64)?;
+        if times.last().is_some_and(|p|*p>=t)||times.is_empty()&&t!=0.{return Err("E_CLOCK: exact ascending corrective keys from zero".into());}
+        times.push(t);
+    }Ok(times)
+}
+fn duration(a:f64,z:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let dt=z-a;
+    if dt<=0.||!same(&[1.,-1.,-1.],&[z,a,dt],b,c)?{return Err("E_CLOCK: exact corrective segment duration".into());}Ok(dt)
+}
+fn derivative(x:f64,a:f64,z:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let d=exact32(2.*x*(z-a)/dt)?;
+    if !same(&[dt,-2.*x,2.*x],&[d,z,a],b,c)?{return Err("E_UNIDENTIFIED: exact portable quadratic corrective tangent".into());}
+    Ok(d)
+}
+pub(crate) fn timeline(config:&Value,component:&Value,joints:&[Value],poses:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let basis=drivers(config,joints,b,c)?;let times=clock(config,poses.len(),b,c)?;
+    let width=joints.len().checked_mul(3).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: corrective joint channels")?;
+    b.reserve(u64::try_from(width)?.checked_mul(u64::try_from(poses.len())?*512+1024).ok_or("E_LIMIT: retained corrective timeline")?)?;
+    let mut channels=Vec::new();
+    for (i,joint) in joints.iter().enumerate(){for field in ["translation","rotation","scale"]{
+        let mut samples=Vec::new();
+        for pose in poses{b.charge(64,c)?;let row=arr(&pose["joints"])?.get(i).ok_or("E_BINDING: corrective playback pose")?;
+            let n=if field=="rotation"{4}else{3};
+            if row["id"]!=joint["id"]||arr(&row[field])?.len()!=n{return Err("E_BINDING: complete signed corrective playback joint state".into());}
+            for v in arr(&row[field])?{exact32(number(v)?)?;}
+            samples.push(row[field].clone());
+        }
+        channels.push(json!({"target":{"kind":"joint","id":joint["id"]},"path":field,"interpolation":"LINEAR","samples":samples}));
+    }}
+    let mut signals=Vec::new();
+    for pose in poses{let local=arr(&pose["joints"])?;signals.push(basis.iter().map(|d|d.signal(local,b,c)).collect::<Result<Vec<_>>>()?);}
+    let mut keys=Vec::new();
+    for i in 0..times.len(){
+        let mut slots=[Vec::new(),Vec::new(),Vec::new()];
+        for k in 0..basis.len(){b.charge(64,c)?;let x=signals[i][k];let w=exact32(x*x)?;
+            if !same(&[x,-1.],&[x,w],b,c)?{return Err("E_UNIDENTIFIED: exact portable corrective squared key".into());}
+            let incoming=if i==0{0.}else{derivative(x,signals[i-1][k],x,duration(times[i-1],times[i],b,c)?,b,c)?};
+            let outgoing=if i+1==times.len(){0.}else{derivative(x,x,signals[i+1][k],duration(times[i],times[i+1],b,c)?,b,c)?};
+            slots[0].push(incoming);slots[1].push(w);slots[2].push(outgoing);
+        }keys.push(slots);
+    }
+    channels.push(json!({"target":{"kind":"component","id":component},"path":"weights","interpolation":"CUBICSPLINE","samples":keys}));
+    Ok(json!({"schema":"asterion.native-cap-corrective-playback/1","units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+        "times":config["playbackTimes"],"duration":arr(&config["playbackTimes"])?.last().ok_or("E_CLOCK: actual corrective duration")?,
+        "channels":channels,"sourcePins":poses.iter().map(|p|&p["id"]).collect::<Vec<_>>() }))
+}
+
+/// Bind actual reopened animation accessors directly to the original pose
+/// controls and the exact polynomial. No encoder-side pass flag is used.
+pub(crate) fn observe_timeline(config:&Value,decoded:&Value,component:usize,joints:&[Value],poses:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let times=clock(config,poses.len(),b,c)?;let basis=drivers(config,joints,b,c)?;
+    let animations=arr(&decoded["animations"])?;
+    if animations.len()!=1{return Err("E_EXPORT: exactly one actual acquired corrective playback".into());}
+    let channels=arr(&animations[0]["channels"])?;let skin=arr(&decoded["skins"])?;
+    if skin.len()!=1{return Err("E_EXPORT: actual corrective playback skin".into());}
+    let ids=arr(&skin[0]["joints"])?;if ids.len()!=joints.len(){return Err("E_EXPORT: exact corrective playback joint extent".into());}
+    let nodes=arr(&decoded["nodes"])?;
+    let mut mesh_node=None;
+    for node in nodes{b.charge(12,c)?;if node["mesh"].as_u64()==Some(component as u64){
+        if mesh_node.replace(count(&node["index"])?).is_some(){return Err("E_EXPORT: ambiguous corrective playback mesh node".into());}
+    }}
+    let mesh_node=mesh_node.ok_or("E_EXPORT: actual corrective playback mesh node")?;
+    if !decoded["document"]["nodes"][mesh_node]["weights"].is_null(){return Err("E_EXPORT: unexpected node-level corrective weights override".into());}
+    let expected_channels=joints.len().checked_mul(3).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: actual corrective channel count")?;
+    if channels.len()!=expected_channels{return Err("E_EXPORT: actual corrective channel count".into());}
+    b.reserve(u64::try_from(expected_channels)?.checked_mul(128).and_then(|v|v.checked_add(u64::try_from(times.len()).ok()?.checked_mul(32)?)).ok_or("E_LIMIT: actual playback readback workspace")?)?;
+    let mut seen=BTreeSet::new();let mut morph=None;
+    for channel in channels{
+        b.charge(128,c)?;
+        let target=count(&channel["target"]["node"])?;let path=channel["target"]["path"].as_str().ok_or("E_EXPORT: actual corrective playback path")?;
+        let actual_times=arr(&channel["times"])?;
+        if actual_times.len()!=times.len()||!seen.insert((target,path)){
+            return Err("E_EXPORT: corrective playback clock extent or duplicate channel".into());
+        }
+        let mut clock_matches=true;
+        for (a,z) in actual_times.iter().zip(&times){b.charge(8,c)?;clock_matches &= number(a)?==*z;}
+        if !clock_matches{
+            return Err("E_EXPORT: corrective playback clock or unique channel ownership changed".into());
+        }
+        if target==mesh_node&&path=="weights"{morph=Some(channel);continue;}
+        b.charge(u64::try_from(ids.len())?,c)?;
+        let j=ids.iter().position(|v|v.as_u64()==Some(target as u64)).ok_or("E_EXPORT: foreign corrective playback target")?;
+        let width=match path{"translation"|"scale"=>3,"rotation"=>4,_=>return Err("E_EXPORT: foreign corrective joint property".into())};
+        if channel["interpolation"]!="LINEAR"||count(&channel["sampleWidth"])?!=width||arr(&channel["samples"])?.len()!=poses.len(){return Err("E_EXPORT: corrective joint playback interpolation or extent".into());}
+        for (i,row) in arr(&channel["samples"])?.iter().enumerate(){
+            let original=&poses[i]["joints"][j][path];
+            if arr(row)?.len()!=width||arr(original)?.len()!=width{return Err("E_EXPORT: actual corrective pose vector".into());}
+            for (a,z) in arr(row)?.iter().zip(arr(original)?){b.charge(16,c)?;if number(a)?!=exact32(number(z)?)?{return Err("E_EXPORT: actual corrective pose control changed".into());}}
+        }
+    }
+    if seen.len()!=expected_channels{return Err("E_EXPORT: incomplete actual corrective playback channel set".into());}
+    let morph=morph.ok_or("E_EXPORT: actual corrective morph playback missing")?;
+    let samples=arr(&morph["samples"])?;
+    if morph["interpolation"]!="CUBICSPLINE"||count(&morph["sampleWidth"])?!=basis.len()||samples.len()!=poses.len()*3{
+        return Err("E_EXPORT: actual cubic corrective weight accessor extent".into());
+    }
+    // The independently compared joint controls have exactly the original
+    // binary32 values. For each segment, compare the actual cubic's two
+    // endpoint values and one-sided derivatives to the unique quadratic
+    // defined by those controls; these four equations fix its entire law.
+    for (k,d) in basis.iter().enumerate(){
+        let mut x=Vec::new();
+        for p in poses{x.push(d.signal(arr(&p["joints"])?,b,c)?);}
+        for i in 0..x.len(){
+            let value=|slot:usize|->Result<f64>{let row=arr(&samples[i*3+slot])?;if row.len()!=basis.len(){return Err("E_EXPORT: corrective weight sample width".into());}number(&row[k])};
+            let v=value(1)?;
+            if !same(&[x[i],-1.],&[x[i],v],b,c)?{return Err("E_EXPORT: actual corrective weight value changed".into());}
+            if i>0{
+                let dt=duration(times[i-1],times[i],b,c)?;let d=value(0)?;
+                if !same(&[dt,-2.*x[i],2.*x[i]],&[d,x[i],x[i-1]],b,c)?{return Err("E_EXPORT: actual incoming corrective derivative changed".into());}
+            }else if value(0)?!=0.{return Err("E_EXPORT: introduced first incoming corrective rate".into());}
+            if i+1<x.len(){
+                let dt=duration(times[i],times[i+1],b,c)?;let d=value(2)?;
+                if !same(&[dt,-2.*x[i],2.*x[i]],&[d,x[i+1],x[i]],b,c)?{return Err("E_EXPORT: actual outgoing corrective derivative changed".into());}
+            }else if value(2)?!=0.{return Err("E_EXPORT: introduced last outgoing corrective rate".into());}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn actual_nonlinear_capture_fit_has_independent_rank_and_rejects_flat_driver(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let joints=json!([{"id":"root","translation":[0.,0.,0.]}]);
+        let config=json!({"quadraticDrivers":[{"joint":"root","jointIndex":0,"axis":0,"scaleMetres":1.,"maximumAbsoluteNormalizedDisplacement":1.}]});
+        let basis=drivers(&config,arr(&joints).unwrap(),&mut b,&c).unwrap();
+        let spec=json!({"baselineWeights":[1.],"maximumTotalFitErrorMeters":0.001,"maximumBindCorrectionMeters":0.25});
+        let point=[0.25,0.25,0.];let mut poses=Vec::new();let mut bank=Vec::new();let mut originals=Vec::new();
+        for x in [0.25,0.5,-0.5]{
+            poses.push(json!({"joints":[{"id":"root","translation":[x,0.,0.]}]}));
+            bank.push(vec![[[1.,0.,0.,x],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]]);
+            originals.push(json!({"bindPointMeters":point,"measuredPointMeters":[point[0]+x,point[1],x*x*0.125],"registrationRadiusMeters":0.00001}));
+        }
+        let refs=originals.iter().collect::<Vec<_>>();
+        let (_,deltas,_)=fit(&spec,&basis,&[0],point,&poses,&bank,&refs,&mut b,&c).unwrap();
+        assert!((deltas[0][2]-0.125).abs()<1e-6);
+        for pose in &mut poses{pose["joints"][0]["translation"]=json!([0.,0.,0.]);}
+        assert!(fit(&spec,&basis,&[0],point,&poses,&bank,&refs,&mut b,&c).is_err());
+    }
+    #[test]
+    fn actual_playback_observer_rejects_modified_cubic_and_morph_override(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let joint=|x|json!({"id":"root","translation":[x,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]});
+        let joints=vec![joint(0.)];
+        let poses=vec![json!({"id":"a","joints":[joint(0.25)]}),json!({"id":"z","joints":[joint(0.5)]})];
+        let config=json!({"quadraticDrivers":[{"joint":"root","jointIndex":0,"axis":0,"scaleMetres":1.,"maximumAbsoluteNormalizedDisplacement":1.}],
+            "playbackTimes":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1}]});
+        let native=timeline(&config,&json!("part"),&joints,&poses,&mut b,&c).unwrap();
+        let mut channels=Vec::new();
+        for row in arr(&native["channels"]).unwrap(){
+            let morph=row["path"]=="weights";
+            let samples=if morph{json!(arr(&row["samples"]).unwrap().iter().flat_map(|v|v.as_array().unwrap().iter()).collect::<Vec<_>>())}else{row["samples"].clone()};
+            channels.push(json!({"target":{"node":if morph{0}else{1},"path":row["path"]},"times":[0.,1.],
+                "interpolation":row["interpolation"],"sampleWidth":if morph{1}else if row["path"]=="rotation"{4}else{3},"samples":samples}));
+        }
+        let mut decoded=json!({"animations":[{"channels":channels}],"skins":[{"joints":[1]}],
+            "nodes":[{"index":0,"mesh":0},{"index":1}],"document":{"nodes":[{},{}]}});
+        observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).unwrap();
+        decoded["animations"][0]["channels"][3]["samples"][2][0]=json!(0.0);
+        assert!(observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).is_err());
+        decoded["animations"][0]["channels"][3]["samples"][2][0]=json!(0.125);
+        decoded["document"]["nodes"][0]["weights"]=json!([1.0]);
+        assert!(observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).is_err());
+    }
+
+}

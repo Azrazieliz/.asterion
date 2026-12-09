@@ -139,6 +139,42 @@ fn collapsed(decoded:&Value,expected:&Value,indices:&[Value],skin_indices:Vec<Ve
     let mut faces=Vec::new();for row in indices.chunks_exact(3){let mut face=[0usize;3];for corner in 0..3{face[corner]=*remap.get(count(&row[corner])?).ok_or("E_EXPORT: decoded triangle index")?;}faces.push(face);}
     Ok(json!({"id":expected["id"],"vertices":vertices,"triangles":faces,"uv":coordinates,"weights":weights,"joint_indices":joints,"material":decoded["material"]}))
 }
+// Use actual decoded displacement accessors in the topology-welded pose
+// observer; never copy the native fitted displacements into the readback.
+fn corrective_fields(component:&Value,part:&Value,source:&mut Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let originals=array(&component["morphTargets"])?;
+    let targets=array(&part["morphTargets"])?;
+    let weights=array(&part["morphWeights"])?;
+    let ids=array(&component["topologyVertices"])?;
+    if originals.is_empty()||originals.len()>8||targets.len()!=originals.len()||
+        weights.len()!=targets.len()||weights.iter().any(|w|w.as_f64()!=Some(0.)){
+        return Err("E_EXPORT: exact corrective morph basis/default weights changed".into());
+    }
+    let extent=bytes(ids.len(),128)?.checked_mul(u64::try_from(targets.len())?).ok_or("E_LIMIT: decoded corrective field storage")?;
+    let metadata=crate::native_program::value_bytes(&component["capCorrective"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(extent.checked_add(metadata).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: decoded corrective field and authority")?)?;
+    let mut fields=Vec::new();
+    for (native,actual) in originals.iter().zip(targets){
+        if !actual["normals"].is_null()||!actual["tangents"].is_null(){return Err("E_EXPORT: unexpected corrective shading morph".into());}
+        let a=array(&actual["positions"])?;let z=array(&native["positions"])?;
+        if a.len()!=ids.len()||z.len()!=ids.len(){return Err("E_BINDING: exact corrective vertex incidence".into());}
+        let mut map=BTreeMap::new();let mut unique=Vec::<Value>::new();
+        for (i,id) in ids.iter().enumerate(){
+            b.charge(32,c)?;
+            let id=count(id)?;
+            equal_numbers(&a[i],&z[i],0.,b,c)?;
+            let next=unique.len();
+            if let Some(&j)=map.get(&id){
+                if unique[j]!=a[i]{return Err("E_EXPORT: differing corrective displacement across a material seam".into());}
+            }else{map.insert(id,next);unique.push(a[i].clone());}
+        }
+        if unique.len()!=array(&source["vertices"])?.len(){return Err("E_BINDING: corrective welded topology extent".into());}
+        fields.push(json!({"positions":unique}));
+    }
+    source["capCorrective"]=component["capCorrective"].clone();
+    source["morphTargets"]=json!(fields);source["morphWeights"]=part["morphWeights"].clone();
+    Ok(())
+}
 fn verify_native_solid_correspondence(mesh:&Mesh,expected:&Value,requirements:&Value,decoded_solid:Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if decoded_solid.is_null(){return Ok(Value::Null);}
     let readback=b.with_live_scope(|b|->Result<Value>{
@@ -520,6 +556,24 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
         }
+        let corrective=&expected["extras"]["asterionCapCorrective"];
+        if decoded["document"]["extras"]["asterionCapCorrective"]!=*corrective{
+            return Err("E_BINDING: conventional cap corrective authority changed".into());
+        }
+        let mut corrective_count=0usize;
+        for component in components{
+            if component["capCorrective"].is_null(){continue;}
+            corrective_count+=1;
+            let fit=&trim["cap"]["interiorDeformationFit"];
+            if &component["capCorrective"]!=corrective||component["id"]!=trim["component"]||
+                fit["schema"]!=crate::owned_skin::cap_corrective::FIT_SCHEMA||
+                trim["cap"]["requireHeldOutInteriorMeasurements"]!=true||
+                crate::owned_skin::cap_corrective::envelope(fit,&trim["cap"]["faceLabel"])!=*corrective||
+                decoded_cap["policy"]["continuousCapPoseChecks"]["schema"]!="asterion.native-decoded-cap-directed-trs-path-proof/1"{
+                return Err("E_BINDING: actual corrective field must reopen with the signed original cap, held-out bank and directed path authority".into());
+            }
+        }
+        if corrective_count!=usize::from(!corrective.is_null()){return Err("E_BINDING: unique actual cap corrective component".into());}
         let mut decoded_pose_target=None;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
@@ -559,7 +613,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let exact_split=b.with_live_scope(|b|split_attribute_refinement::observe(component,part,&si,&sw,b,c))?;
             let split_bytes=crate::native_program::value_bytes(&exact_split,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(split_bytes)?;
-            let source=collapsed(part,component,&indices,si,sw,b,c)?;
+            let mut source=collapsed(part,component,&indices,si,sw,b,c)?;
             let matches=array(&requirements["components"])?.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();
             if matches.len()!=1{return Err("E_SCOPE: actual independent component topology target".into());}
             let mut wanted=(*matches[0]).clone();wanted["protectedVertices"]=json!([]);wanted["featureEdges"]=json!([]);wanted["faceLabels"]=component["faceLabels"].clone();wanted["uvMode"]=json!("preserve");
@@ -682,7 +736,8 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if !cap_labels.is_empty()&&component["id"]==trim["component"]&&!array(&decoded_cap["poses"])?.is_empty(){
                 let roles=array(&component["faceLabels"])?;
                 if roles.iter().any(|label|cap_labels.contains(label)){
-                    decoded_pose_target=Some((source,roles.as_slice()));
+                    if !component["capCorrective"].is_null(){corrective_fields(component,part,&mut source,b,c)?;}
+                    decoded_pose_target=Some((source,roles.as_slice(),index));
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
@@ -728,14 +783,22 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                     observed_inverse.push(json!(matrix));
                 }
             }
-            if let Some((part,face_labels))=decoded_pose_target{
+            if let Some((part,face_labels,index))=decoded_pose_target{
                 let decoded_rig=json!({"joints":observed_joints,"inverse_bind_matrices":observed_inverse,"matrixConvention":"row-major"});
-                decoded_poses=crate::owned_skin::observe_decoded_cap_poses(&part,&decoded_rig,array(&decoded_cap["poses"])?,
+                let poses=array(&decoded_cap["poses"])?;
+                if !part["capCorrective"].is_null(){
+                    crate::owned_skin::cap_corrective::observe_timeline(&part["capCorrective"],decoded,index,array(&decoded_rig["joints"])?,poses,b,c)?;
+                }
+                decoded_poses=crate::owned_skin::observe_decoded_cap_poses(&part,&decoded_rig,poses,
                     &decoded_cap["policy"],&cap_labels,face_labels,&required_measured_caps,b,c)?;
+                if !part["capCorrective"].is_null(){decoded_poses["actualConventionalQuadraticPlaybackVerified"]=json!(true);}
             }
         }
         if !decoded_cap["policy"]["continuousCapPoseChecks"].is_null()&&decoded_poses["betweenPoseGuarantee"]!=true{
             return Err("E_EVIDENCE: requested continuous cap path lacks an independently reopened articulated pose bank and verified intervals".into());
+        }
+        if corrective_count!=0&&decoded_poses["actualConventionalQuadraticPlaybackVerified"]!=true{
+            return Err("E_EVIDENCE: nonlinear cap playback did not reach independent actual decoded geometry and motion verification".into());
         }
         if !required_measured_caps.is_empty()&&decoded_poses.is_null(){
             return Err("E_EVIDENCE: requested held-out cap deformation measurements did not bind to a decoded cap and pose bank".into());

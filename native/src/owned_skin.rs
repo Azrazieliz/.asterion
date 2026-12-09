@@ -30,6 +30,7 @@ pub(crate) fn bind_radial_hinges(asset:&Value,requirements:&Value,surface:&Value
 #[path = "owned_skin_cap_arc.rs"] mod cap_arc;
 #[path = "owned_skin_cap_nested.rs"] mod cap_nested;
 #[path = "owned_skin_cap_direct.rs"] mod cap_direct;
+#[path = "owned_cap_corrective.rs"] pub(crate) mod cap_corrective;
 use math::*;
 
 type Point = [f64; 3];
@@ -201,10 +202,12 @@ fn retained_weights(component:&Value,n:usize,joints:usize,p:&Policy)->Result<Vec
         if (out[i].iter().sum::<f64>()-1.).abs()>p.weight_tolerance{return Err("E_RIG: actual retained partition of unity".into());}
     }Ok(out)
 }
-fn pose_component(mesh:&Mesh,weights:&[Vec<f64>],matrices:&[M4],duals:&[Dual],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn pose_component(mesh:&Mesh,weights:&[Vec<f64>],matrices:&[M4],duals:&[Dual],corrected:Option<&[Point]>,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if corrected.is_some_and(|v|v.len()!=mesh.positions.len()){return Err("E_BINDING: actual corrective skin source extent".into());}
     let mut linear=Vec::new();let mut nonlinear=Vec::new();let mut maximum_difference=0f64;
     for(i,point)in mesh.positions.iter().enumerate(){let indices=weights[i].iter().enumerate().filter(|(_,w)|**w>0.).map(|(j,_)|j).collect::<Vec<_>>();let values=indices.iter().map(|j|weights[i][*j]).collect::<Vec<_>>();
-        let(dq,lbs)=blend(&indices,&values,matrices,duals,p,b,c)?;let a=affine(dq,*point);let z=affine(lbs,*point);
+        let point=corrected.map_or(*point,|v|v[i]);
+        let(dq,lbs)=blend(&indices,&values,matrices,duals,p,b,c)?;let a=affine(dq,point);let z=affine(lbs,point);
         if a.iter().chain(z.iter()).any(|v|!v.is_finite()){return Err("E_NUMERIC: actual skin deformation".into());}maximum_difference=maximum_difference.max(norm(sub(a,z)));nonlinear.push(a);linear.push(z);
     }
     if maximum_difference>p.maximum_skin_difference{return Err("E_UNACCEPTED: conventional exported skin differs from the native dual-quaternion pose beyond its contract".into());}
@@ -304,6 +307,10 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
             return Err("E_BINDING: exact decoded cap and seam represented by its actual oriented faces and original skin domains".into());
         }
         let bank=retained_skin_transform_bank(rig,poses,policy,b,c)?;
+        let corrective=cap_corrective::Field::read(component,array(&rig["joints"])?,face_labels,b,c)?;
+        if corrective.is_some()&&policy["continuousCapPoseChecks"]["schema"]!="asterion.native-decoded-cap-directed-trs-path-proof/1"{
+            return Err("E_EVIDENCE: actual corrective cap requires directed continuous reopened path".into());
+        }
         let mut sources=BTreeSet::new();let mut original_owners=BTreeMap::new();let mut unique=BTreeSet::new();let mut reports=Vec::new();
         let mut cap_faces=Vec::new();
         for (i,label) in face_labels.iter().enumerate(){
@@ -349,8 +356,9 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                 b.reserve(u64::try_from(mesh.positions.len())?.checked_mul(192)
                     .and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(128)?))
                     .ok_or("E_LIMIT: actual decoded posed cap geometry")?)?;
+                let corrected=corrective.as_ref().map(|field|field.corrected(&mesh.positions,array(&pose["joints"])?,b,c)).transpose()?;
                 let mut positions=Vec::new();positions.try_reserve_exact(mesh.positions.len())?;
-                for (i,point) in mesh.positions.iter().enumerate(){
+                for (i,point) in corrected.as_deref().unwrap_or(&mesh.positions).iter().enumerate(){
                     let actual=array(&indices[i])?;let blend=array(&weights[i])?;
                     if actual.is_empty()||actual.len()!=blend.len()||actual.len()>p.influences{
                         return Err("E_EXPORT: actual decoded cap vertex has incomplete skin influence incidence".into());
@@ -407,8 +415,13 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                         cap_path::common_rigid_action(rig,local_a,local_z,weights,b,c)?
                     }else{None};
                     path=if config["schema"]=="asterion.native-decoded-cap-directed-trs-path-proof/1"{
-                        cap_direct::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
-                            &source_faces,&cap_faces,config,&p,b,c)?
+                        if let Some(field)=&corrective{
+                            cap_direct::observe_corrected(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
+                                &source_faces,&cap_faces,field,config,&p,b,c)?
+                        }else{
+                            cap_direct::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
+                                &source_faces,&cap_faces,config,&p,b,c)?
+                        }
                     }else if let Some(proved)=common{proved}
                         else if affine{cap_path::observe(first,&positions,&source_faces,&mesh.faces,&cap_faces,config,&p,b,c)?}
                         else if config["schema"]=="asterion.native-decoded-cap-local-arc-path-proof/1"{
@@ -436,7 +449,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
             previous=positions;previous_bytes=retained;reports.push(check);
         }
         Ok(json!({"state":"independently-reopened-conventional-cap-poses","poses":reports,
-            "actualDecodedInverseBindAndWeightsUsed":true,"betweenPoseGuarantee":trajectory.is_some(),
+            "actualDecodedInverseBindAndWeightsUsed":true,"actualDecodedCorrectiveMorphsUsed":corrective.is_some(),"betweenPoseGuarantee":trajectory.is_some(),
             "poseGeometryAcceptance":if trajectory.is_some(){"adjacent-heldout-pairs-on-individually-proved-signed-joint-paths"}else{"recorded-source-poses-only"}}))
     })();
     b.live_bytes=baseline;
@@ -457,14 +470,21 @@ pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Bu
         let bind=worlds(&joints,&joints,&p,b,c)?;let inverses=array(&output["inverse_bind_matrices"])?;if inverses.len()!=joints.len(){return Err("E_RIG: complete actual inverse-bind matrices".into());}
         let inverses=inverses.iter().map(|v|read_matrix(v,&p)).collect::<Result<Vec<_>>>()?;
         for(world,inverse)in bind.iter().zip(&inverses){let composed=m4(*world,*inverse);let identity=identity4();if (0..4).any(|i|(0..4).any(|j|(composed[i][j]-identity[i][j]).abs()>p.matrix_tolerance)){return Err("E_RIG: rest hierarchy and inverse bind disagree".into());}}
-        let rows=array(&requirements["components"])?;let mut reports=Vec::new();let mut meshes=Vec::new();let mut skin=Vec::new();
+        let rows=array(&requirements["components"])?;let mut reports=Vec::new();let mut meshes=Vec::new();let mut skin=Vec::new();let mut correctives=Vec::new();
         let components=output["components"].as_array_mut().ok_or("E_TYPE: actual editable rig components")?;
         if rows.len()!=components.len(){return Err("E_RIG: every component requires an explicit rig applicability declaration".into());}
         for component in components.iter_mut(){let selected=rows.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: unique actual rig component requirement".into());}let requirement=selected[0];
-            if requirement["mode"]=="rigid-independent"{if !array(&component["weights"])?.is_empty()||!array(&component["joint_indices"])?.is_empty(){return Err("E_RIG: independent rigid component contains unexpected body skin".into());}reports.push(json!({"component":component["id"],"state":"rigid-independent"}));meshes.push(None);skin.push(None);continue;}
+            if requirement["mode"]=="rigid-independent"{if !array(&component["weights"])?.is_empty()||!array(&component["joint_indices"])?.is_empty(){return Err("E_RIG: independent rigid component contains unexpected body skin".into());}reports.push(json!({"component":component["id"],"state":"rigid-independent"}));meshes.push(None);skin.push(None);
+                if !component["capCorrective"].is_null(){return Err("E_SCOPE: pose corrective needs actual articulated source".into());}
+                correctives.push(None);continue;}
             if requirement["mode"]!="articulated"{return Err("E_TYPE: explicit articulated or rigid-independent component mode".into());}
             let m=mesh(component,&p,b,c)?;let(w,witness)=if fit{weights(&m,requirement,joints.len(),&p,b,c)?}else{(retained_weights(component,m.positions.len(),joints.len(),&p)?,Value::Null)};
             if fit{let ids=w.iter().map(|row|row.iter().enumerate().filter(|(_,v)|**v>0.).map(|(j,_)|j).collect::<Vec<_>>()).collect::<Vec<_>>();let values=w.iter().map(|row|row.iter().filter(|v|**v>0.).copied().collect::<Vec<_>>()).collect::<Vec<_>>();component["joint_indices"]=json!(ids);component["weights"]=json!(values);}
+            let field=if component["capCorrective"].is_null(){None}else{
+                if fit{return Err("E_SCOPE: retained corrective field cannot silently acquire new baseline skin".into());}
+                cap_corrective::Field::read(component,&joints,array(&component["faceLabels"])?,b,c)?
+            };
+            correctives.push(field);
             reports.push(json!({"component":component["id"],"acquisition":witness}));meshes.push(Some(m));skin.push(Some(w));
         }
         let poses=array(&requirements["poses"])?;if poses.is_empty()||poses.len()>p.poses{return Err("E_EVIDENCE: articulated acquisition requires its bounded independent pose bank".into());}
@@ -473,7 +493,15 @@ pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Bu
             if !pose_ids.insert(id)||pose["partition"]!="heldout"||pose["independent"]!=true||array(&pose["evidence"])?.is_empty(){return Err("E_EVIDENCE: independent heldout pose source and partition required".into());}
             let world=worlds(&joints,array(&pose["joints"])?,&p,b,c)?;let matrices=world.iter().zip(&inverses).map(|(w,i)|m4(*w,*i)).collect::<Vec<_>>();
             let duals=matrices.iter().map(|m|polar_dual(*m,&p,b,c)).collect::<Result<Vec<_>>>()?;let mut checked=Vec::new();
-            for(i,(m,w))in meshes.iter().zip(&skin).enumerate(){if let(Some(m),Some(w))=(m,w){checked.push(json!({"component":components[i]["id"],"observation":pose_component(m,w,&matrices,&duals,&p,b,c)?}));}}
+            for(i,(m,w))in meshes.iter().zip(&skin).enumerate(){if let(Some(m),Some(w))=(m,w){
+                let observed=b.with_live_scope(|b|->Result<Value>{
+                    let corrected=correctives[i].as_ref().map(|field|field.corrected(&m.positions,array(&pose["joints"])?,b,c)).transpose()?;
+                    pose_component(m,w,&matrices,&duals,corrected.as_deref(),&p,b,c)
+                })?;
+                let extent=crate::native_program::value_bytes(&observed,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(extent.checked_add(256).ok_or("E_LIMIT: retained independent corrected rig pose")?)?;
+                checked.push(json!({"component":components[i]["id"],"observation":observed}));
+            }}
             pose_reports.push(json!({"pose":id,"evidence":pose["evidence"],"components":checked,"usedForFitting":false}));
         }
         let witness=json!({"anchors":anchor,"components":reports,"poses":pose_reports,"independentEmpiricalAcceptance":"pending","acquisitionPerformed":fit});

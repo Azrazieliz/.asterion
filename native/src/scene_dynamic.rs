@@ -172,13 +172,36 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
     reserve(bytes,rows.len().checked_mul(192).and_then(|n|n.checked_add(cloth.len().checked_mul(160)?)).ok_or("E_LIMIT: timeline metadata")?,limit)?;
     let mut channels=Vec::with_capacity(rows.len());let mut used=BTreeSet::new();
     for row in rows{
-        check(c)?;admit(128)?;if row["target"]["kind"]!="joint"{return Err("E_CAPABILITY: retained channel target kind".into());}
-        let id=row["target"]["id"].as_str().ok_or("E_IDENTITY: retained channel joint")?;
-        let node=joint_start+*names.get(id).ok_or("E_SCOPE: retained channel owns no such joint")?;
-        if node>=nodes.len(){return Err("E_SCOPE: retained channel joint node".into());}
-        let property=match row["path"].as_str(){Some("rotation")=>Property::Rotation,Some("translation")=>Property::Translation,Some("scale")=>Property::Scale,_=>return Err("E_CAPABILITY: retained channel property".into())};
-        if !used.insert((node,property as u8)){return Err("E_CONFLICT: repeated retained joint property".into());}
-        let interpolation=interpolation(&row["interpolation"])?;let components=if property==Property::Rotation{4}else{3};
+        check(c)?;admit(128)?;
+        let id=row["target"]["id"].as_str().ok_or("E_IDENTITY: retained channel target")?;
+        let (node,property,components)=match row["target"]["kind"].as_str(){
+            Some("joint")=>{
+                let node=joint_start+*names.get(id).ok_or("E_SCOPE: retained channel owns no such joint")?;
+                let property=match row["path"].as_str(){Some("rotation")=>Property::Rotation,Some("translation")=>Property::Translation,Some("scale")=>Property::Scale,_=>return Err("E_CAPABILITY: retained joint property".into())};
+                (node,property,if property==Property::Rotation{4}else{3})
+            },
+            Some("component") if row["path"]=="weights"=>{
+                if parts.len()!=instances.len(){return Err("E_BINDING: native morph component incidence".into());}
+                admit(u64::try_from(parts.len())?.checked_mul(32).ok_or("E_LIMIT: actual morph channel binding work")?)?;
+                let mut selected=None;
+                for (part,instance) in parts.iter().zip(instances){
+                    if part["id"]!=id{continue;}
+                    let n=instance.node;
+                    let width=nodes.get(n).ok_or("E_SCOPE: retained morph node")?.weights.len();
+                    if !(1..=256).contains(&width)||instance.geometry.deformation.morphs.len()!=width{
+                        return Err("E_BINDING: actual native morph target extent".into());
+                    }
+                    if selected.is_some_and(|p|p!=(n,width)){return Err("E_CONFLICT: ambiguous retained morph component".into());}
+                    selected=Some((n,width));
+                }
+                let(n,width)=selected.ok_or("E_SCOPE: retained channel owns no such morph component")?;
+                (n,Property::Weights,width)
+            },
+            _=>return Err("E_CAPABILITY: retained channel target kind/property".into()),
+        };
+        if node>=nodes.len(){return Err("E_SCOPE: retained channel node".into());}
+        if !used.insert((node,property as u8)){return Err("E_CONFLICT: repeated retained animation property".into());}
+        let interpolation=interpolation(&row["interpolation"])?;
         let channel_times=if let Some(own)=row.get("times"){
             if row["clock"]["timeUnit"]!="s"||row["clock"]["encoding"]!="rational"{return Err("E_CLOCK: overriding channel times requires an explicit rational second clock".into());}
             clock(own,bytes,limit,c,admit)?

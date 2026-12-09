@@ -7,7 +7,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 pub(super) struct Pin{
-    pub id:String,pub point:Point,pub joints:BTreeMap<u64,f64>,pub fit_observation:Value,
+    pub id:String,pub point:Point,pub joints:BTreeMap<u64,f64>,pub corrective:Vec<Point>,pub fit_observation:Value,
 }
 fn sha(value:&Value)->Result<&str>{
     value.as_str().filter(|v|v.len()==64&&v.bytes().all(|n|n.is_ascii_digit()||(b'a'..=b'f').contains(&n)))
@@ -173,11 +173,18 @@ fn index_observations<'a>(rows:&'a [Value],b:&mut Budget,c:&AtomicBool)->Result<
 
 fn fit_scoped(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,rig_policy:&Value,attachment:&CapSkin<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<(Vec<Pin>,u64)>{
-    if config["schema"]!="asterion.native-trim-cap-interior-deformation-fit/1"||cap["requireHeldOutInteriorMeasurements"]!=true
+    let nonlinear=config["schema"]==crate::owned_skin::cap_corrective::FIT_SCHEMA;
+    if (!nonlinear&&config["schema"]!="asterion.native-trim-cap-interior-deformation-fit/1")||cap["requireHeldOutInteriorMeasurements"]!=true
         ||!matches!(attachment,CapSkin::Weighted{..}){
         return Err("E_EVIDENCE: fitted cap needs signed articulated palette and a mandatory independent interior hold-out gate".into());
     }
     let specs=rows(config,"anchors")?;
+    let nonlinear_basis=if nonlinear{
+        if rig_policy["continuousCapPoseChecks"]["schema"]!="asterion.native-decoded-cap-directed-trs-path-proof/1"{
+            return Err("E_EVIDENCE: nonlinear cap correction needs independent directed continuous decoded pose verification".into());
+        }
+        Some(crate::owned_skin::cap_corrective::drivers(config,rows(source,"joints")?,b,c)?)
+    }else{None};
     let fit_poses=rows(rig,"capInteriorFitPoses")?;
     if specs.is_empty()||specs.len()>count(&rig_policy["maximumVertices"])?
         ||fit_poses.len()<2||fit_poses.len()>count(&rig_policy["maximumPoses"])?{
@@ -238,7 +245,7 @@ fn fit_scoped(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,r
                 return Err("E_UNIDENTIFIED: unique exact conventionally representable interior fit anchor".into());
             }
             let allowed=rows(spec,"jointIndices")?;
-            if allowed.len()<2||allowed.len()>policy_shares{return Err("E_SCOPE: bounded fit joint influence incidence".into());}
+            if allowed.len()<(if nonlinear{1}else{2})||allowed.len()>policy_shares{return Err("E_SCOPE: bounded fit joint influence incidence".into());}
             let mut indices=Vec::new();
             b.reserve(u64::try_from(allowed.len())?.checked_mul(224).ok_or("E_LIMIT: actual authorized fit palette")?)?;
             indices.try_reserve_exact(allowed.len())?;
@@ -250,6 +257,28 @@ fn fit_scoped(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,r
             }
             let scope=indices.iter().map(|j|(*j as u64,1.)).collect::<BTreeMap<_,_>>();
             if !attachment.admit(&scope){return Err("E_SCOPE: fit cannot introduce an unauthorized cap joint".into());}
+            if let Some(basis)=&nonlinear_basis{
+                b.reserve(u64::try_from(observation_index.len())?*32)?;
+                let mut originals=Vec::new();
+                for index in &observation_index{
+                    b.charge(u64::from(specs.len().ilog2()+1)*128,c)?;
+                    originals.push(*index.get(id).ok_or("E_EVIDENCE: actual corrective fit landmark absent")?);
+                }
+                let (weights,corrective,error)=crate::owned_skin::cap_corrective::fit(
+                    spec,basis,&indices,point,fit_poses,&matrices,&originals,b,c)?;
+                let joints:BTreeMap<u64,f64>=indices.iter().zip(weights).filter(|(_,w)|*w>0.).map(|(i,w)|(*i as u64,w)).collect();
+                let bytes=u64::try_from(used.len())?.checked_mul(256)
+                    .and_then(|v|v.checked_add(u64::try_from(joints.len()).ok()?.checked_mul(128)?))
+                    .and_then(|v|v.checked_add(u64::try_from(corrective.len()).ok()?.checked_mul(128)?))
+                    .and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: retained corrective pin and source authority")?;
+                b.charge(bytes,c)?;b.reserve(bytes)?;
+                let count=corrective.len();
+                return Ok((Pin{id:id.to_owned(),point,joints,corrective,fit_observation:json!({"id":id,
+                    "actualOriginalFitCaptures":used,"maximumFittedCaptureResidualIncludingRegistrationMeters":error,
+                    "heldOutUsedForFitting":false,"actualCorrectiveBasisCount":count,
+                    "directedFullCorrectiveRankObserved":true,"baselineSkinChanged":false,
+                    "scope":"original measured quadratic bind-space field; conventional directed pose verification required"})},bytes));
+            }
             let mut data=Vec::new();
             let mut measured=Vec::new();
             let expanded=indices.len()>4;
@@ -299,7 +328,7 @@ fn fit_scoped(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,r
                 .and_then(|v|v.checked_add(u64::try_from(influence_count).ok()?.checked_mul(128)?))
                 .and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: actual retained cap pin and provenance")?;
             b.charge(bytes,c)?;b.reserve(bytes)?;
-            Ok((Pin{id:id.to_owned(),point,joints,fit_observation:json!({"id":id,
+            Ok((Pin{id:id.to_owned(),point,joints,corrective:Vec::new(),fit_observation:json!({"id":id,
                 "actualOriginalFitCaptures":used,"maximumFittedCaptureResidualIncludingRegistrationMeters":error,
                 "heldOutUsedForFitting":false,"actualInfluenceCount":influence_count,
                 "enrolledInfluenceCount":admitted,"directedFullInfluenceRankObserved":expanded})},bytes))

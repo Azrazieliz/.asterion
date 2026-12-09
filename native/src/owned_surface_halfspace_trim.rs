@@ -569,6 +569,7 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,rig_
     let mut paths=ordered_paths(&actual_cut,b,c)?;
     let mut cap_receipt=Value::Null;
     let mut cap_vertices=0;
+    let mut corrective_fields=BTreeMap::<usize,Vec<Point>>::new();
     let after=if shell_exclusion{
         let (actual,_)=boundary_weld::topology_numbers(&side_edges,final_topology.len(),b,c)?;
         // Both independently enumerated oriented boundaries must be
@@ -643,6 +644,11 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,rig_
                 ("topologyVertices",row["topology"].clone()),("uvVertices",row["uvId"].clone()),("sourceVertexWeights",provenance)]{
                 replacement[key].as_array_mut().ok_or("E_INTEGRITY: editable retained cap array")?.push(value);
             }
+            if let Some(deltas)=row["correctiveBindDeltasMetres"].as_array().filter(|v|!v.is_empty()){
+                b.reserve(u64::try_from(deltas.len())?*64+96)?;
+                let deltas=deltas.iter().map(vector::<3>).collect::<Result<Vec<_>>>()?;
+                corrective_fields.insert(points.len(),deltas);
+            }
             points.push(p);decoded_uv.push(uv);topology_ids.push(topo);native_uv.push(uv_id);keep.push(true);
         }
         for f in cap.faces{
@@ -713,6 +719,33 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,rig_
     replacement["faceLabels"]=Value::Array(output_labels);replacement["sourceFaces"]=Value::Array(output_lineage);replacement["uvCharts"]=Value::Array(output_charts);
     if material.is_some()||cap.is_some(){replacement["faceMaterials"]=Value::Array(output_materials);}
     if ownership.is_some(){replacement["faceOwnership"]=Value::Array(output_owners);}
+    let corrective_fit=&cut["cap"]["interiorDeformationFit"];
+    let mut corrective_timeline=Value::Null;
+    if corrective_fit["schema"]==crate::owned_skin::cap_corrective::FIT_SCHEMA{
+        let basis=crate::owned_skin::cap_corrective::drivers(corrective_fit,rows(source,"joints")?,b,c)?;
+        let anchors=rows(corrective_fit,"anchors")?;
+        if corrective_fields.len()!=anchors.len()||corrective_fields.values().any(|d|d.len()!=basis.len())
+            ||corrective_fields.keys().any(|i|!used.contains(i)){
+            return Err("E_BINDING: all actual fitted corrective material vertices must survive the final cap".into());
+        }
+        b.reserve(u64::try_from(used.len())?.checked_mul(u64::try_from(basis.len())?*256+64)
+            .ok_or("E_LIMIT: retained conventional cap corrective morph fields")?)?;
+        let mut morphs=Vec::new();
+        for k in 0..basis.len(){
+            let mut positions=Vec::new();positions.try_reserve_exact(used.len())?;
+            for i in &used{b.charge(32,c)?;positions.push(corrective_fields.get(i).map_or([0.;3],|v|v[k]));}
+            morphs.push(json!({"positions":positions}));
+        }
+        replacement["morphTargets"]=json!(morphs);replacement["morphWeights"]=json!(vec![0.;basis.len()]);
+        replacement["capCorrective"]=crate::owned_skin::cap_corrective::envelope(corrective_fit,&cut["cap"]["faceLabel"]);
+        b.with_live_scope(|b|->Result<()>{
+            let field=crate::owned_skin::cap_corrective::Field::read(&replacement,rows(source,"joints")?,
+                rows(&replacement,"faceLabels")?,b,c)?;
+            if field.is_none(){return Err("E_INVARIANT: actual native corrective field omitted".into());}Ok(())
+        })?;
+        corrective_timeline=crate::owned_skin::cap_corrective::timeline(&replacement["capCorrective"],&replacement["id"],
+            rows(source,"joints")?,rows(rig,"poses")?,b,c)?;
+    }else if !corrective_fields.is_empty(){return Err("E_SCOPE: actual corrective fields require their signed acquisition profile".into());}
     let mut normal_witness=Value::Null;
     if normal_policy.is_some(){
         let flat=rows(&replacement,"triangles")?.iter().flat_map(|f|f.as_array().into_iter().flatten().cloned()).collect::<Vec<_>>();
@@ -725,6 +758,11 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,rig_
             "component":name,"actualClippedSideTriangles":child_receipts,"sourceBound":observed});
     }
     let mut result=source.clone();result["components"][pi]=replacement;
+    if !corrective_timeline.is_null(){
+        result["timeline"]=corrective_timeline;
+        if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: actual native corrective extras".into());}
+        result["extras"]["asterionCapCorrective"]=result["components"][pi]["capCorrective"].clone();
+    }
     if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: retained audit extras object".into());}
     result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
         rows(&result,"components")?.iter().map(|p|json!({"id":p["id"],"topologyVertices":p["topologyVertices"],"uvVertices":p["uvVertices"],
@@ -1136,6 +1174,32 @@ mod tests{
         let indices=rows(mesh,"triangles").unwrap().iter().flat_map(|v|v.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
         let output=verify_reopened(&request["scope"]["halfspace"],mesh,rows(mesh,"vertices").unwrap(),&indices,&mut b,&c).unwrap();
         assert_eq!(output["capVerification"]["boundaryEdges"],8);
+        // Same immutable input, but learn a genuinely pose-dependent
+        // interior residual instead of silently adjusting the seam weights.
+        request["ownedRigFitPolicy"]["continuousCapPoseChecks"]=json!({"schema":"asterion.native-decoded-cap-directed-trs-path-proof/1",
+            "maximumIntervalCells":4096,"maximumPairIntervalCells":4096,"maximumSubdivisionDepth":16,"maximumSweptPairs":4096});
+        let cap=&mut request["scope"]["halfspace"]["cap"];
+        cap["interiorDeformationFit"]=json!({"schema":crate::owned_skin::cap_corrective::FIT_SCHEMA,
+            "quadraticDrivers":[{"joint":"interior","jointIndex":1,"axis":0,"scaleMetres":1.,"maximumAbsoluteNormalizedDisplacement":1.}],
+            "playbackTimes":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1}],
+            "anchors":[{"id":"inside","bindPointMeters":anchor,"jointIndices":[0,1],"baselineWeights":[0.75,0.25],
+                "maximumTotalFitErrorMeters":0.001,"maximumBindCorrectionMeters":0.25}]});
+        for (i,dx) in [0.25,0.5].into_iter().enumerate(){
+            request["rigRequirements"]["capInteriorFitPoses"][i]["observations"][0]["measuredPointMeters"]=json!([anchor[0]+dx*0.25,anchor[1],anchor[2]+dx*dx*0.125]);
+        }
+        let corrected=super::super::apply(&request,&mut b,&c).unwrap();
+        let asset=&corrected["asset"];let mesh=&asset["components"][0];
+        let field=rows(&mesh["morphTargets"][0],"positions").unwrap();
+        assert_eq!(field.len(),old_count+1);
+        assert!(field[..old_count].iter().all(|v|*v==json!([0.,0.,0.])));
+        let delta=vector::<3>(&field[old_count]).unwrap();
+        assert!(delta[0].abs()<1e-6&&delta[1].abs()<1e-6&&(delta[2]-0.125).abs()<1e-6);
+        assert_eq!(mesh["weights"][old_count],json!([0.75,0.25]));
+        assert_eq!(mesh["morphWeights"],json!([0.]));
+        assert_eq!(asset["timeline"]["channels"][6]["samples"][0][1][0],json!(0.015625));
+        assert_eq!(asset["timeline"]["channels"][6]["samples"][0][2][0],json!(0.03125));
+        assert_eq!(asset["timeline"]["channels"][6]["samples"][1][0][0],json!(0.0625));
+        assert_eq!(asset["timeline"]["channels"][6]["samples"][1][1][0],json!(0.0625));
         request["rigRequirements"]["capInteriorFitPoses"][1]["sourceSha256"]=json!("a".repeat(64));
         assert!(super::super::apply(&request,&mut b,&c).is_err());
     }

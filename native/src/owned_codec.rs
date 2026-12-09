@@ -914,14 +914,33 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     }
     let mut animations=Vec::new();
     if let Some(timeline)=mesh.get("timeline"){
-        let mut samplers=Vec::new();let mut channels=Vec::new();
-        for channel in timeline["channels"].as_array().ok_or("E_TYPE: retained native joint channels")?{
+        let mut samplers=Vec::new();let mut channels=Vec::new();let mut targets=std::collections::BTreeSet::new();
+        for channel in timeline["channels"].as_array().ok_or("E_TYPE: retained native animation channels")?{
             let target=channel["target"]["id"].as_str().ok_or("E_TYPE: actual animation target")?;
-            if channel["target"]["kind"]!="joint"{return Err("E_TYPE: explicit native animation target kind".into());}
-            let joint=mesh["skeleton"].as_array().ok_or("E_TYPE: actual animated rig")?.iter().position(|joint|joint["name"].as_str()==Some(target)).ok_or("E_NOT_FOUND: animated joint")?;
-            let times=glb_times(channel.get("times").unwrap_or(&timeline["times"]))?;
             let path=channel["path"].as_str().ok_or("E_TYPE: animation target path")?;
-            let(columns,kind)=match path{"rotation"=>(4,"VEC4"),"translation"|"scale"=>(3,"VEC3"),_=>return Err("E_TYPE: native animated joint property".into())};
+            let(node,columns,kind)=match channel["target"]["kind"].as_str(){
+                Some("joint")=>{
+                    let joints=mesh["skeleton"].as_array().ok_or("E_TYPE: actual animated rig")?;
+                    b.charge(u64::try_from(joints.len())?,c)?;
+                    let joint=joints.iter().position(|joint|joint["name"].as_str()==Some(target)).ok_or("E_NOT_FOUND: animated joint")?;
+                    let(columns,kind)=match path{"rotation"=>(4,"VEC4"),"translation"|"scale"=>(3,"VEC3"),_=>return Err("E_TYPE: native animated joint property".into())};
+                    (mesh_nodes+joint,columns,kind)
+                },
+                Some("component") if path=="weights"=>{
+                    b.charge(u64::try_from(parts.len())?,c)?;
+                    let mut matches=parts.iter().enumerate().filter(|(_,part)|part["name"].as_str()==Some(target));
+                    let(index,part)=matches.next().ok_or("E_NOT_FOUND: actual animated morph component")?;
+                    if matches.next().is_some()||!part["finalWorldDeformation"].is_null(){return Err("E_CONFLICT: explicit morph track must own one actual non-final component".into());}
+                    let width=part.get("morphTargets").or_else(||part.get("morph_targets")).and_then(Value::as_array).map(Vec::len)
+                        .filter(|n|(1..=256).contains(n)).ok_or("E_SCOPE: explicit morph track needs an actual bounded morph basis")?;
+                    if meshes[index]["weights"].as_array().is_none_or(|v|v.len()!=width){return Err("E_BINDING: encoded morph target width".into());}
+                    (index,width,"SCALAR")
+                },
+                _=>return Err("E_TYPE: explicit native animation target kind/property".into()),
+            };
+            b.reserve(96)?;
+            if !targets.insert((node,path)){return Err("E_CONFLICT: duplicate native animation target".into());}
+            let times=glb_times(channel.get("times").unwrap_or(&timeline["times"]))?;
             let interpolation=channel["interpolation"].as_str().ok_or("E_TYPE: explicit native interpolation")?;
             let factor=match interpolation{"LINEAR"|"STEP"=>1,"CUBICSPLINE"=>3,_=>return Err("E_TYPE: GLB interpolation mode".into())};
             let source=channel["samples"].as_array().ok_or("E_TYPE: actual native animation samples")?;
@@ -933,8 +952,9 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
                 if path=="scale"&&row.iter().any(|x|*x<=0.){return Err("E_TYPE: actual animated positive scale".into());}}
             b.charge(u64::try_from(values.len())?,c)?;
             let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
-            let samples=append(&values.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,kind,times.len()*factor,None,None)?;
-            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":mesh_nodes+joint,"path":path}}));
+            let output_count=if path=="weights"{values.len()}else{times.len()*factor};
+            let samples=append(&values.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,kind,output_count,None,None)?;
+            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":node,"path":path}}));
         }
         for(index,part)in parts.iter().enumerate(){if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let times=glb_times(&timeline["times"])?;if times.len()!=frames.len(){return Err("E_TYPE: cloth exact clock/frame extent".into());}

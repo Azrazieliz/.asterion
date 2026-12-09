@@ -214,7 +214,7 @@ mod tests{
         let mut cap=Constructed{vertices,faces:vec![[0,1,2]],labels:vec![json!("cap")],
             material:json!(0),chart:json!({"firstFace":0}),provenance:vec![json!([5,6])],ownership:None,receipt:json!({})};
         let pin=|id:&str,point:Point|super::super::cap_fit::Pin{id:id.to_owned(),point,
-            joints:BTreeMap::from([(0,0.75),(1,0.25)]),fit_observation:json!({})};
+            joints:BTreeMap::from([(0,0.75),(1,0.25)]),corrective:Vec::new(),fit_observation:json!({})};
         refine(&mut cap,vec![pin("larger",[0.5,0.25,0.]),pin("shared-edge",[0.25,0.125,0.])],
             Plane::Axis{axis:2,bound:0.},Ordering::Less,3,0,&mut b,&c).unwrap();
         assert_eq!(cap.faces.len(),5);
@@ -328,7 +328,7 @@ pub(super) fn refine(cap:&mut Constructed,pins:Vec<super::cap_fit::Pin>,plane:Pl
             let uv=next_uv.checked_add(u64::try_from(i)?).ok_or("E_LIMIT: new cap atlas identity")?;
             cap.vertices.push(json!({"point":pin.point,"normal":normal,"uv":coordinate,"topology":topology,"uvId":uv,
                 "ancestrySources":refs,"ancestryWeights":weights,"fitSkin":{"jointIndices":pin.joints.keys().collect::<Vec<_>>(),
-                "weights":pin.joints.values().collect::<Vec<_>>()}}));
+                "weights":pin.joints.values().collect::<Vec<_>>()},"correctiveBindDeltasMetres":pin.corrective}));
             b.charge(u64::try_from(descendants.len())?.checked_mul(16).ok_or("E_LIMIT: fitted interior point current triangle walk")?,c)?;
             descendants=insert_material_point(&descendants,cap,pin.point,i,axis,sign,b,c)?;
             witnesses.push(json!({"anchor":pin.id,"fitObservation":pin.fit_observation,"newTopologyVertex":topology,
