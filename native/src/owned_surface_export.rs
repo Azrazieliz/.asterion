@@ -103,7 +103,7 @@ fn map_parameters(source:&Value,slot:&str)->Result<(Value,Value)>{
     };
     let scale=source.get("scale");
     if scale.is_some_and(|v|!v.is_number()&&!v.is_array())||
-        slot!="normalTexture"&&scale.is_some_and(Value::is_number){
+        !matches!(slot,"normalTexture"|"clearcoatNormalTexture")&&scale.is_some_and(Value::is_number){
         return Err("E_EXPORT: native map scale does not designate a supported UV pair or normal gain".into());
     }
     let pair=|v:Option<&Value>,fallback:[f64;2]|->Result<Value>{
@@ -119,12 +119,12 @@ fn map_parameters(source:&Value,slot:&str)->Result<(Value,Value)>{
         info["extensions"]=json!({"KHR_texture_transform":{"offset":pair(source.get("offset"),[0.;2])?,
             "scale":pair(scale_pair,[1.;2])?,"rotation":angle}});
     }
-    let strength=source.get("strength").or_else(||if slot=="normalTexture"{scale.filter(|v|v.is_number())}else{None})
+    let strength=source.get("strength").or_else(||if matches!(slot,"normalTexture"|"clearcoatNormalTexture"){scale.filter(|v|v.is_number())}else{None})
         .map(number).transpose()?.unwrap_or(1.);
     if strength.abs()>f64::from(f32::MAX)||slot=="occlusionTexture"&&!(0. ..=1.).contains(&strength){
         return Err("E_EXPORT: actual authored normal gain or occlusion strength".into());
     }
-    if slot=="normalTexture"{info["scale"]=json!(strength);}
+    if matches!(slot,"normalTexture"|"clearcoatNormalTexture"){info["scale"]=json!(strength);}
     if slot=="occlusionTexture"{info["strength"]=json!(strength);}
     Ok((info,json!({"minFilter":min,"magFilter":mag,"wrapS":wrap(&sampler["wrapS"])?,"wrapT":wrap(&sampler["wrapT"])?})))
 }
@@ -136,6 +136,8 @@ fn map_source<'a>(material:&'a Value,slot:&str)->Option<&'a Value>{
             else{material.get("baseTexture").or_else(||material.get("texture_rgba"))},
         "metallicRoughnessTexture"=>imported.map_or_else(||material.get(slot),|original|original["pbrMetallicRoughness"].get(slot)),
         "specularTexture"|"specularColorTexture"=>imported.unwrap_or(material)["extensions"]["KHR_materials_specular"].get(slot),
+        "clearcoatTexture"|"clearcoatRoughnessTexture"|"clearcoatNormalTexture"=>
+            imported.unwrap_or(material)["extensions"]["KHR_materials_clearcoat"].get(slot),
         _=>imported.unwrap_or(material).get(slot),
     };
     value.filter(|map|map["index"].is_null())
@@ -173,8 +175,8 @@ fn optional_material_array(value:&Value)->Result<&[Value]>{
 }
 fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&mut Budget,&AtomicBool)->Result<()>,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    const MAPS:[&str;7]=["normalTexture","occlusionTexture","metallicRoughnessTexture","emissiveTexture",
-        "baseColorTexture","specularTexture","specularColorTexture"];
+    const MAPS:[&str;10]=["normalTexture","occlusionTexture","metallicRoughnessTexture","emissiveTexture",
+        "baseColorTexture","specularTexture","specularColorTexture","clearcoatTexture","clearcoatRoughnessTexture","clearcoatNormalTexture"];
     let materials=array(&expected["materials"])?;let actual=array(&decoded["document"]["materials"])?;
     if materials.len()!=actual.len(){return Err("E_EXPORT: complete native material catalog changed".into());}
     let original_doc=&expected["sourceGltf"]["document"];
@@ -252,6 +254,9 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
                 wanted["alphaMode"]=json!("BLEND");
             }
             if original["unlit"]==true{wanted["extensions"]["KHR_materials_unlit"]=json!({});}
+            if let Some(coat)=original.pointer("/extensions/KHR_materials_clearcoat"){
+                wanted["extensions"]["KHR_materials_clearcoat"]=coat.clone();
+            }
             if let Some(specular)=original.pointer("/extensions/KHR_materials_specular"){
                 wanted["extensions"]["KHR_materials_specular"]=specular.clone();
             }
@@ -281,6 +286,7 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
         for slot in MAPS{
             let pbr=matches!(slot,"baseColorTexture"|"metallicRoughnessTexture");
             let specular=matches!(slot,"specularTexture"|"specularColorTexture");
+            let clearcoat=matches!(slot,"clearcoatTexture"|"clearcoatRoughnessTexture"|"clearcoatNormalTexture");
             let Some(source)=map_source(original,slot)else{
                 if original.get("gltf").is_none(){
                     if let Some(reference)=original.get(slot){if pbr{wanted["pbrMetallicRoughness"][slot]=reference.clone();}
@@ -302,6 +308,7 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
                 "image":next_image,"texture":next_texture,"sampler":next_sampler,"rgbaSha256":digest}));
             if pbr{wanted["pbrMetallicRoughness"][slot]=info;}
             else if specular{wanted["extensions"]["KHR_materials_specular"][slot]=info;}
+            else if clearcoat{wanted["extensions"]["KHR_materials_clearcoat"][slot]=info;}
             else{wanted[slot]=info;}
             next_texture+=1;next_image+=1;next_sampler+=1;
         }

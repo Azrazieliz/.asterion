@@ -6,7 +6,7 @@
 use super::*;
 const EXT:&str="KHR_animation_pointer";
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Base,Metallic,Roughness,Ior,SpecularStrength,SpecularColor,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength,LensYfov,
+enum Property{Base,Metallic,Roughness,Ior,SpecularStrength,SpecularColor,CoatWeight,CoatRoughness,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength,LensYfov,
     LightColor,LightIntensity,LightRange}
 impl Property{
     fn parse(name:&str)->Result<Self>{match name{
@@ -16,6 +16,8 @@ impl Property{
         "extensions/KHR_materials_ior/ior"=>Ok(Self::Ior),
         "extensions/KHR_materials_specular/specularFactor"=>Ok(Self::SpecularStrength),
         "extensions/KHR_materials_specular/specularColorFactor"=>Ok(Self::SpecularColor),
+        "extensions/KHR_materials_clearcoat/clearcoatFactor"=>Ok(Self::CoatWeight),
+        "extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor"=>Ok(Self::CoatRoughness),
         "emissiveFactor"=>Ok(Self::Emission),
         "alphaCutoff"=>Ok(Self::AlphaCutoff),
         "normalTexture/scale"=>Ok(Self::NormalMapScale),
@@ -28,6 +30,8 @@ impl Property{
         Self::Roughness=>"pbrMetallicRoughness/roughnessFactor",Self::Ior=>"extensions/KHR_materials_ior/ior",Self::Emission=>"emissiveFactor",
         Self::SpecularStrength=>"extensions/KHR_materials_specular/specularFactor",
         Self::SpecularColor=>"extensions/KHR_materials_specular/specularColorFactor",
+        Self::CoatWeight=>"extensions/KHR_materials_clearcoat/clearcoatFactor",
+        Self::CoatRoughness=>"extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor",
         Self::AlphaCutoff=>"alphaCutoff",Self::NormalMapScale=>"normalTexture/scale",Self::OcclusionMapStrength=>"occlusionTexture/strength",
         Self::BaseUvOffset=>"pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
         Self::LensYfov=>"perspective/yfov",
@@ -35,6 +39,7 @@ impl Property{
     }}
     fn width(self)->usize{match self{Self::Base=>4,Self::Emission|Self::LightColor|Self::SpecularColor=>3,Self::BaseUvOffset=>2,_=>1}}
     fn is_specular(self)->bool{matches!(self,Self::SpecularStrength|Self::SpecularColor)}
+    fn is_clearcoat(self)->bool{matches!(self,Self::CoatWeight|Self::CoatRoughness)}
     fn is_light(self)->bool{matches!(self,Self::LightColor|Self::LightIntensity|Self::LightRange)}
     fn is_material(self)->bool{self!=Self::LensYfov&&!self.is_light()}
     fn range(self)->[f64;2]{if matches!(self,Self::BaseUvOffset|Self::NormalMapScale){[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if matches!(self,Self::AlphaCutoff|Self::SpecularColor){[0.,f64::from(f32::MAX)]}else if self==Self::Ior{[1.,f64::from(f32::MAX)]}else if self==Self::LensYfov{
@@ -309,6 +314,8 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
                 pointer.property==Property::Ior&&(material.ior().is_none_or(|n|!n.is_finite()||n<1.)||
                     !doc.extensions_used().any(|name|name=="KHR_materials_ior"))||
                 pointer.property.is_specular()&&(material.specular().is_none()||!doc.extensions_used().any(|name|name=="KHR_materials_specular"))||
+                pointer.property.is_clearcoat()&&(material.unlit()||material.extension_value(CLEARCOAT).is_none()||
+                    !doc.extensions_used().any(|name|name==CLEARCOAT))||
                 material.unlit()&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Ior|Property::SpecularStrength|Property::SpecularColor|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
                 return Err("E_BINDING: actual editable GLB pointer has no matching operative material lane".into());
             }
@@ -377,6 +384,10 @@ impl Tracks{
             if pointer.property.is_specular()&&(material.specular.is_none()||original.specular().is_none()||
                 !doc.extensions_used().any(|name|name=="KHR_materials_specular")){
                 return Err("E_BINDING: active conventional specular curve needs its operative material extension".into());
+            }
+            if pointer.property.is_clearcoat()&&(material.unlit||material.clearcoat.is_none()||
+                original.extension_value(CLEARCOAT).is_none()||!doc.extensions_used().any(|name|name==CLEARCOAT)){
+                return Err("E_BINDING: original timed coating needs its actual declared lit clearcoat lane".into());
             }
             if material.unlit&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Ior|Property::SpecularStrength|Property::SpecularColor|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
                 return Err("E_BINDING: actual pointer requires its lit material property".into());
@@ -465,6 +476,8 @@ impl Tracks{
                 Property::Ior=>{material.dielectric_ior=v[0];material.dielectric_f0=super::dielectric_fresnel(v[0])?;},
                 Property::SpecularStrength=>material.specular.as_mut().ok_or("E_BINDING: portable specular weight lost its source material")?.strength=v[0],
                 Property::SpecularColor=>material.specular.as_mut().ok_or("E_BINDING: portable specular color lost its source material")?.color=[v[0],v[1],v[2]],
+                Property::CoatWeight=>material.clearcoat.as_mut().ok_or("E_BINDING: portable clearcoat weight lost its source layer")?.weight=v[0],
+                Property::CoatRoughness=>material.clearcoat.as_mut().ok_or("E_BINDING: portable clearcoat roughness lost its source layer")?.roughness=v[0],
                 Property::Emission=>material.emissive=[v[0],v[1],v[2]],
                 Property::AlphaCutoff=>material.mask=Some(v[0]),
                 Property::NormalMapScale=>material.normal_texture.as_mut().ok_or("E_BINDING: portable normal pointer lost its source map")?.1=v[0],

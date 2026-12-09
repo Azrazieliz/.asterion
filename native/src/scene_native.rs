@@ -176,7 +176,7 @@ impl<'a> Textures<'a>{
         if original.get("extensions").is_some_and(|v|!v.is_object())||original.get("pbrMetallicRoughness").is_some_and(|v|!v.is_object()){return Err("E_TYPE: original material property object".into());}
         if let Some(index)=optional_unsigned(&value["source"],"material")?{if root["sourceGltf"]["document"]["materials"].get(usize::try_from(index)?)!=Some(original){return Err("E_INTEGRITY: retained material differs from its owned original document".into());}}
         for extension in original["extensions"].as_object().into_iter().flat_map(|v|v.keys()){
-            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
+            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|CLEARCOAT){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
             if !original["extensions"][extension].is_object(){return Err("E_TYPE: original material extension object".into());}}
         let pbr=&original["pbrMetallicRoughness"];let mut normalized=json!({
             "baseColor":value.get("base_color").or_else(||pbr.get("baseColorFactor")).cloned().unwrap_or(json!([1,1,1,1])),
@@ -213,7 +213,18 @@ impl<'a> Textures<'a>{
         }else if value["extensions"].get("KHR_materials_specular").is_some(){
             return Err("E_CONFLICT: material with retained original cannot acquire an unpinned optical override".into());
         }
+        if let Some(coat)=original["extensions"].get(CLEARCOAT){
+            if value["extensions"].get(CLEARCOAT).is_some(){return Err("E_CONFLICT: clearcoat keeps the exact original material authority".into());}
+            Self::check_clearcoat_authority(&material)?;
+            material.clearcoat=Some(Clearcoat::read(coat,|v|self.gltf_texture(root,v,geometry_bytes,c))?);
+        }else if value["extensions"].get(CLEARCOAT).is_some(){
+            return Err("E_CONFLICT: clearcoat on a retained original must be a scoped original operation".into());
+        }
         Ok(material)
+    }
+    fn check_clearcoat_authority(material:&Material)->Result<()>{
+        if material.unlit||material.ray_transmission.is_some(){return Err("E_CONFLICT: clearcoat needs an actual compatible lit surface".into());}
+        Self::check_specular_authority(material)
     }
     fn check_specular_authority(material:&Material)->Result<()>{
         if material.diffuse_reflectance.is_some()||material.mirror_reflectance.is_some()||
@@ -338,11 +349,15 @@ impl<'a> Textures<'a>{
         let ior=explicit_ior.map(super::ordinary_ior).transpose()?.unwrap_or(1.5);
         let dielectric_f0=super::dielectric_fresnel(ior)?;
         let mut material=Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_ior:ior,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
-            mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,specular:None,
+            mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,specular:None,clearcoat:None,
             ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption,volume_density:1.};
         if let Some(specular)=value["extensions"].get("KHR_materials_specular"){
             Self::check_specular_authority(&material)?;
             material.specular=Some(Self::resolve_specular(specular,|v|self.texture(v,geometry_bytes,c))?);
+        }
+        if let Some(coat)=value["extensions"].get(CLEARCOAT){
+            Self::check_clearcoat_authority(&material)?;
+            material.clearcoat=Some(Clearcoat::read(coat,|v|self.texture(v,geometry_bytes,c))?);
         }
         Ok(material)
     }

@@ -474,12 +474,17 @@ fn flat_material(value:&Value)->Result<Value>{
     }
     if let Some(extensions)=source.get("extensions"){
         let extensions=extensions.as_object().ok_or("E_TYPE: actual independent material extension catalog")?;
-        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular")||!value.is_object()){
+        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|"KHR_materials_clearcoat")||!value.is_object()){
             return Err("E_CAPABILITY: independent material has an unsupported conventional extension".into());
         }
         if let Some(specular)=extensions.get("KHR_materials_specular"){
             for map in ["specularTexture","specularColorTexture"]{
                 if specular[map]["index"].is_u64(){return Err("E_DEPENDENCY: independent specular map requires locally owned texture pixels".into());}
+            }
+        }
+        if let Some(coat)=extensions.get("KHR_materials_clearcoat"){
+            for map in ["clearcoatTexture","clearcoatRoughnessTexture","clearcoatNormalTexture"]{
+                if coat[map]["index"].is_u64(){return Err("E_DEPENDENCY: independent clearcoat map requires locally owned texture pixels".into());}
             }
         }
         result["extensions"]=json!(extensions);
@@ -637,6 +642,10 @@ fn scene_material(material:&Value)->Result<Value>{
             result["alphaMode"]=json!("BLEND");
         }
         if material["unlit"]==true{result["extensions"]["KHR_materials_unlit"]=json!({});}
+        if let Some(clearcoat)=material.pointer("/extensions/KHR_materials_clearcoat"){
+            if !clearcoat.is_object(){return Err("E_TYPE: authored standard clearcoat material extension".into());}
+            result["extensions"]["KHR_materials_clearcoat"]=clearcoat.clone();
+        }
         if let Some(specular)=material.pointer("/extensions/KHR_materials_specular"){
             if !specular.is_object(){return Err("E_TYPE: authored standard specular material extension".into());}
             result["extensions"]["KHR_materials_specular"]=specular.clone();
@@ -1168,7 +1177,10 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             ("metallicRoughnessTexture","/pbrMetallicRoughness",None),("emissiveTexture","",None),
             ("baseColorTexture","/pbrMetallicRoughness",None),
             ("specularTexture","/extensions/KHR_materials_specular",None),
-            ("specularColorTexture","/extensions/KHR_materials_specular",None)]{
+            ("specularColorTexture","/extensions/KHR_materials_specular",None),
+            ("clearcoatTexture","/extensions/KHR_materials_clearcoat",None),
+            ("clearcoatRoughnessTexture","/extensions/KHR_materials_clearcoat",None),
+            ("clearcoatNormalTexture","/extensions/KHR_materials_clearcoat",Some("scale"))]{
             let Some(target)=material.pointer_mut(parent)else{continue;};
             let Some(texture)=target.get(field).filter(|v|v["index"].is_null())else{continue;};
             if !texture["shape"].is_array()&&!texture["rgba"].is_array()&&!texture.is_array(){
@@ -1178,7 +1190,7 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             authored_texture_transform|=info.get("extensions").is_some();
             if let Some(key)=strength_key{
                 let strength=if let Some(strength)=texture.get("strength"){number(strength)?}
-                    else if field=="normalTexture"&&texture["scale"].is_number(){number(&texture["scale"])?}else{1.};
+                    else if matches!(field,"normalTexture"|"clearcoatNormalTexture")&&texture["scale"].is_number(){number(&texture["scale"])?}else{1.};
                 if strength.abs()>f64::from(f32::MAX)||field=="occlusionTexture"&&!(0.0..=1.0).contains(&strength){
                     return Err("E_TYPE: actual portable signed normal gain or bounded occlusion strength".into());
                 }

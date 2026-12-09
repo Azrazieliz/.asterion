@@ -36,7 +36,7 @@ pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],
         .ok_or("E_LIMIT: editable GLB document readback work")?,c)?;
     let admitted=if pointer_candidate{portable_material::prepare(json_bytes,c)?}else{None};
     let core=admitted.as_ref().map_or(json_bytes,|v|v.core_json.as_slice());
-    let typed=gltf::Gltf::from_slice(core)?.document;
+    let typed=read_material_document(core)?;
     let original:Value=serde_json::from_slice(json_bytes)?;
     if typed.buffers().any(|buffer|!matches!(buffer.source(),gltf::buffer::Source::Bin)){
         return Err("E_UNAVAILABLE: explicit external geometry buffer".into());
@@ -168,16 +168,40 @@ impl Specular{
         Ok(Self{strength,color,strength_map,color_map})
     }
 }
+const CLEARCOAT:&str="KHR_materials_clearcoat";
+#[derive(Clone)]
+struct Clearcoat{weight:f32,roughness:f32,weight_map:Option<Texture>,roughness_map:Option<Texture>,normal:Option<(Texture,f32)>}
+impl Clearcoat{
+    fn read(v:&Value,mut texture:impl FnMut(&Value)->Result<Texture>)->Result<Self>{
+        if !v.is_object(){return Err("E_TYPE: actual standard clearcoat layer".into());}
+        let factor=|key:&str|->Result<f32>{
+            v.get(key).map(|x|x.as_f64().filter(|n|(0. ..=1.).contains(n)).map(|n|n as f32)
+                .ok_or_else(||"E_RANGE: normalized standard clearcoat factor".into())).unwrap_or(Ok(0.))
+        };
+        let weight=factor("clearcoatFactor")?;let roughness=factor("clearcoatRoughnessFactor")?;
+        let weight_map=v.get("clearcoatTexture").map(&mut texture).transpose()?;
+        let roughness_map=v.get("clearcoatRoughnessTexture").map(&mut texture).transpose()?;
+        let normal=v.get("clearcoatNormalTexture").map(|x|->Result<_>{
+            let scale=x.get("strength").or_else(||x.get("scale").filter(|v|x.get("index").is_some()||v.is_number()))
+                .map(|v|v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f64::from(f32::MAX))
+                .ok_or("E_RANGE: actual standard clearcoat normal scale")).transpose()?.unwrap_or(1.)as f32;
+            Ok((texture(x)?,scale))
+        }).transpose()?;
+        Ok(Self{weight,roughness,weight_map,roughness_map,normal})
+    }
+}
 #[derive(Clone)]
 struct Material{base:[f32;4],metallic:f32,roughness:f32,dielectric_ior:f32,dielectric_f0:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
-    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,specular:Option<Specular>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>,volume_density:f32}
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,specular:Option<Specular>,clearcoat:Option<Clearcoat>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>,volume_density:f32}
 impl Material{
     fn active_maps(&self)->impl Iterator<Item=&Texture>{
         [&self.base_texture,&self.metal_texture,&self.emissive_texture].into_iter().flatten()
             .chain(self.normal_texture.as_ref().map(|(texture,_)|texture))
             .chain(self.occlusion_texture.as_ref().map(|(texture,_)|texture))
             .chain(self.specular.iter().flat_map(|spec|[spec.strength_map.as_ref(),spec.color_map.as_ref()].into_iter().flatten()))
+            .chain(self.clearcoat.iter().flat_map(|coat|
+                [coat.weight_map.as_ref(),coat.roughness_map.as_ref(),coat.normal.as_ref().map(|(t,_)|t)].into_iter().flatten()))
     }
 }
 #[derive(Clone)]
@@ -338,8 +362,30 @@ fn dielectric_fresnel(ior:f32)->Result<f32>{
     let ior=f64::from(ior);
     Ok(((ior-1.)/(ior+1.)).powi(2) as f32)
 }
-fn material(m:gltf::Material)->Result<Material>{
-    supported_extensions(m.extensions(),&["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_materials_ior","KHR_materials_specular"])?;
+pub(crate) fn read_material_document(core:&[u8])->Result<gltf::Document>{
+    let mut root:gltf::json::Root=serde_json::from_slice(core)?;
+    if root.extensions_required.iter().any(|name|name==CLEARCOAT)&&!root.extensions_used.iter().any(|name|name==CLEARCOAT){
+        return Err("E_TYPE: exact clearcoat requirement must also be declared used".into());
+    }
+    // gltf 1.4 has no clearcoat validator. Keep the exact original JSON,
+    // and validate this one owned layer explicitly while its core verifies
+    // every remaining required extension and reference.
+    root.extensions_required.retain(|name|name!=CLEARCOAT);
+    Ok(gltf::Document::from_json(root)?)
+}
+fn coat_map(doc:&gltf::Document,info:&Value)->Result<Texture>{
+    if !info.is_object(){return Err("E_TYPE: indexed standard clearcoat texture info".into());}
+    let index=usize::try_from(info["index"].as_u64().ok_or("E_BINDING: standard clearcoat texture index")?)?;
+    let source=doc.textures().nth(index).ok_or("E_BINDING: actual clearcoat texture is absent")?;
+    if info.get("extensions").is_some_and(|v|v.as_object().is_none_or(|v|v.keys().any(|k|k!="KHR_texture_transform"))){
+        return Err("E_CAPABILITY: exact clearcoat texture-transform metadata".into());
+    }
+    let coord=info.get("texCoord").map(|x|->Result<u32>{Ok(u32::try_from(x.as_u64().ok_or("E_TYPE: standard clearcoat texture coordinate set")?)?)})
+        .transpose()?.unwrap_or(0);
+    texture_extension(texture(source,coord)?,info.pointer("/extensions/KHR_texture_transform"))
+}
+fn material(m:gltf::Material,doc:&gltf::Document)->Result<Material>{
+    supported_extensions(m.extensions(),&["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_materials_ior","KHR_materials_specular",CLEARCOAT])?;
     let dielectric_ior=m.ior().unwrap_or(1.5);
     let dielectric_f0=dielectric_fresnel(dielectric_ior)?;
     let p=m.pbr_metallic_roughness();let strength=m.emissive_strength().unwrap_or(1.);let mut emissive=m.emissive_factor();
@@ -350,7 +396,13 @@ fn material(m:gltf::Material)->Result<Material>{
     let mask=if m.alpha_mode()==gltf::material::AlphaMode::Mask{let cutoff=m.alpha_cutoff().unwrap_or(0.5);if !cutoff.is_finite()||cutoff<0.{return Err("E_RANGE: GLB alpha cutoff".into());}Some(cutoff)}else{None};
     let specular=m.specular().map(|s|Specular::checked(s.specular_factor(),s.specular_color_factor(),
         s.specular_texture().map(texture_info).transpose()?,s.specular_color_texture().map(texture_info).transpose()?)).transpose()?;
-    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,specular,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.,
+    let clearcoat=m.extension_value(CLEARCOAT).map(|v|{
+        if m.unlit()||!doc.extensions_used().any(|name|name==CLEARCOAT){
+            return Err("E_SCOPE: exact original clearcoat requires an actually declared lit standard layer".into());
+        }
+        Clearcoat::read(v,|info|coat_map(doc,info))
+    }).transpose()?;
+    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,specular,clearcoat,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.,
         base_texture:p.base_color_texture().map(texture_info).transpose()?,metal_texture:p.metallic_roughness_texture().map(texture_info).transpose()?,
         normal_texture:m.normal_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let scale=t.scale();
             if !scale.is_finite(){return Err("E_RANGE: GLB normal scale".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,scale))}).transpose()?,
@@ -480,8 +532,8 @@ impl Asset{
         check(c)?;observed.set(observed.get().checked_add(inspection_work-inspection.work).ok_or("E_LIMIT: GLB admitted typed parser work")?);
         let pointer=if pointer_candidate{portable_material::prepare(&raw[20..json_end],c)?}else{None};
         let split=gltf::binary::Glb::from_slice(raw)?;
-        let gltf=gltf::Gltf::from_slice(pointer.as_ref().map_or(split.json.as_ref(),|pointer|pointer.core_json.as_slice()))?;
-        let doc=&gltf.document;
+        let document=read_material_document(pointer.as_ref().map_or(split.json.as_ref(),|pointer|pointer.core_json.as_slice()))?;
+        let doc=&document;
         let blob=split.bin.as_deref().unwrap_or(&[]);
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
         let mut unsupported=vec![];
@@ -489,7 +541,7 @@ impl Asset{
             unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
         }else{validate_buffers(doc,blob)?;}
         let punctual=doc.extensions_used().any(|name|name=="KHR_lights_punctual");
-        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|"KHR_lights_punctual"){
+        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|"KHR_lights_punctual"|CLEARCOAT){
             unsupported.push(json!({"kind":"extension","name":extension}));}}
         if !native_dynamic&&doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
         let clip_count=pointer.as_ref().map_or_else(||doc.animations().len(),|v|v.clips.len());
@@ -596,11 +648,11 @@ impl Asset{
         let mut materials=Vec::new();materials.try_reserve_exact(material_count)?;
         for source in doc.materials(){
             check(c)?;observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed original material work")?);
-            materials.push(material(source)?);
+            materials.push(material(source,doc)?);
         }
         observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed default material work")?);
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
-            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,specular:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
+            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,specular:None,clearcoat:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();let mut light_nodes=Vec::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=material_work;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=material_bytes;
@@ -897,7 +949,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
     let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
     if !triangle.front{normal=mul(normal,-1.);}
     let pre_bump=normal;
-    if let Some((texture,scale))=material.normal_texture.as_ref().filter(|_|!disable_normal_map){
+    let mapped_normal=|normal:V3,texture:&Texture,scale:f32|{
         let sampled=tex(texture,false);
         // Pre-scale before the Euclidean norm so a finite authored
         // normal-map gain does not collapse through binary32 overflow.
@@ -920,7 +972,10 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
                 let tangent=norm(sub(t,mul(normal,dot(normal,t))));(tangent,mul(cross(normal,tangent),dot(cross(normal,tangent),b).signum()))
             }else{let tangent=norm(cross(if normal[1].abs()<0.9{[0.,1.,0.]}else{[1.,0.,0.]},normal));(tangent,cross(normal,tangent))}
         };
-        normal=norm(add(add(mul(tangent,n[0]),mul(bitangent,n[1])),mul(normal,n[2])));
+        norm(add(add(mul(tangent,n[0]),mul(bitangent,n[1])),mul(normal,n[2])))
+    };
+    if let Some((texture,scale))=material.normal_texture.as_ref().filter(|_|!disable_normal_map){
+        normal=mapped_normal(normal,texture,*scale);
     }
     let mut rgb=[base[0],base[1],base[2]];
     if !material.unlit{
@@ -929,6 +984,17 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         metallic=metallic.clamp(0.,1.);roughness=roughness.clamp(0.04,1.);
         let world=std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].world[c]*weights[i]).sum());
         let view=orthographic_outgoing.unwrap_or_else(||norm(sub(eye,world)));let ndv=dot(normal,view).max(0.0001);
+        let coat=material.clearcoat.as_ref().and_then(|coat|{
+            let weight=coat.weight*coat.weight_map.as_ref().map_or(1.,|t|tex(t,false)[0]);
+            if weight==0.{return None;}
+            let roughness=(coat.roughness*coat.roughness_map.as_ref().map_or(1.,|t|tex(t,false)[1])).clamp(0.04,1.);
+            let normal=coat.normal.as_ref().map_or(pre_bump,|(map,scale)|mapped_normal(pre_bump,map,*scale));
+            let cosine=dot(normal,view).abs().clamp(0.,1.);
+            let layer_weight=weight*(0.04+0.96*(1.-cosine).powi(5));
+            Some((normal,cosine.max(0.0001),roughness,layer_weight))
+        });
+        let base_weight=1.-coat.map_or(0.,|(_,_,_,weight)|weight);
+        let mut coat_light=[0f64;3];
         // Khronos KHR_materials_specular: separate ordinary dielectric
         // reflection from the metallic lobe. Strength consumes alpha in
         // linear space; RGB tint consumes decoded sRGB texture channels.
@@ -953,9 +1019,20 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         }
         let mut illuminate=|l:V3,radiance:[f64;3],source:LightingSample|->Result<()>{
             let ndl=dot(normal,l).max(0.);
-            if ndl==0.||radiance==[0.;3]{return Ok(());}
+            let coat_ndl=coat.map_or(0.,|(normal,_,_,_)|dot(normal,l).max(0.));
+            if ndl==0.&&coat_ndl==0.||radiance==[0.;3]{return Ok(());}
             let transmission=light_sample(world,source)?;if transmission==[0.;3]{return Ok(());}
-            let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
+            let half=norm(add(view,l));
+            if let Some((n,nv,r,weight))=coat.filter(|_|coat_ndl>0.){
+                let nh=dot(n,half).max(0.);let a2=r.powi(4);
+                let d=a2/(std::f32::consts::PI*(nh*nh*(a2-1.)+1.).powi(2)).max(1e-8);
+                let k=(r+1.).powi(2)/8.;
+                let g=coat_ndl/(coat_ndl*(1.-k)+k)*nv/(nv*(1.-k)+k);
+                let reflection=f64::from(weight*coat_ndl*d*g/(4.*coat_ndl*nv).max(1e-8));
+                for c in 0..3{coat_light[c]+=reflection*radiance[c]*f64::from(transmission[c]);}
+            }
+            if ndl==0.{return Ok(());}
+            let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
             let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
             let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
             let grazing=(1.-vdh).powi(5);
@@ -978,7 +1055,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
             }
         }
         let mut emission=material.emissive;if let Some(texture)=&material.emissive_texture{let t=tex(texture,true);for c in 0..3{emission[c]*=t[c];}}
-        for c in 0..3{let x=((light[c]+f64::from(emission[c]))*f64::from(lighting.exposure)*f64::from(camera_transmission[c])).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
+        for c in 0..3{let x=(((light[c]+f64::from(emission[c]))*f64::from(base_weight)+coat_light[c])*f64::from(lighting.exposure)*f64::from(camera_transmission[c])).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
     }
     if material.unlit{for i in 0..3{rgb[i]*=camera_transmission[i];}}
     Ok(Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
@@ -1625,6 +1702,10 @@ impl NativeRendered{
                 json!({"strength":value.strength,"linearColor":value.color,"strengthTexture":map(value.strength_map.as_ref())?,
                     "colorTexture":map(value.color_map.as_ref())?})
             }else{Value::Null},
+            "standardClearcoat":if let Some(coat)=&material.clearcoat{json!({"weight":coat.weight,"roughness":coat.roughness,
+                "weightMap":map(coat.weight_map.as_ref())?,"roughnessMap":map(coat.roughness_map.as_ref())?,
+                "normalMap":map(coat.normal.as_ref().map(|(texture,_)|texture))?})
+            }else{Value::Null},
             "source":"actual current rendered geometry and posed material; base factors alone do not describe illuminated appearance"}))
     }
     pub fn fragment_work(&self)->u64{self.rendered.work}
@@ -1918,6 +1999,13 @@ impl NativeAsset{
         let pose_work=Cell::new(0);let mut posed_camera=None;
         let light_rows=self.asset.description["authoredPunctualNodes"].as_array()
             .filter(|lights|!lights.is_empty()&&!view.lighting_explicit);
+        if self.asset.materials.iter().any(|m|m.clearcoat.is_some()){
+            let lights=view.lighting.directional.len().checked_add(view.lighting.positional.len())
+                .and_then(|n|n.checked_add(light_rows.map_or(0,Vec::len))).ok_or("E_LIMIT: actual clearcoat incident light catalog")?;
+            let coat_cost=u64::try_from(lights)?.checked_mul(128).and_then(|n|n.checked_add(768))
+                .ok_or("E_LIMIT: authored clearcoat layer texture and microfacet work")?;
+            fragment_cost=fragment_cost.checked_add(coat_cost).ok_or("E_LIMIT: layered material raster admission")?;
+        }
         let mut posed_lights=Vec::new();
         if let Some(rows)=light_rows{
             let count=u64::try_from(rows.len())?;

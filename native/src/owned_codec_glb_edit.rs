@@ -232,6 +232,9 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
         "roughness"=>("/pbrMetallicRoughness/roughnessFactor",json!(1),1,[0.,1.]),
         "dielectric-ior"=>("/extensions/KHR_materials_ior/ior",json!(1.5),1,[1.,f32::MAX]),
         "specular-strength"=>("/extensions/KHR_materials_specular/specularFactor",json!(1),1,[0.,1.]),
+        "clearcoat-strength"=>("/extensions/KHR_materials_clearcoat/clearcoatFactor",json!(0),1,[0.,1.]),
+        "clearcoat-roughness"=>("/extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor",json!(0),1,[0.,1.]),
+        "clearcoat-normal-scale"=>("/extensions/KHR_materials_clearcoat/clearcoatNormalTexture/scale",json!(1),1,[-f32::MAX,f32::MAX]),
         "specular-color"=>("/extensions/KHR_materials_specular/specularColorFactor",json!([1,1,1]),3,[0.,f32::MAX]),
         "emissive-color"=>("/emissiveFactor",json!([0,0,0]),3,[0.,1.]),
         "emissive-strength"=>("/extensions/KHR_materials_emissive_strength/emissiveStrength",json!(1),1,[0.,f32::MAX]),
@@ -243,7 +246,8 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
     let m=&doc["materials"][material];
     if !matches!(name,"base-color"|"alpha-cutoff")&&!m["extensions"]["KHR_materials_unlit"].is_null(){return Err("E_SCOPE: actual material has no lit factor authoring authority".into());}
     if name=="alpha-cutoff"&&m["alphaMode"]!="MASK"||name=="normal-scale"&&m["normalTexture"].is_null()||
-        name=="occlusion-strength"&&m["occlusionTexture"].is_null(){
+        name=="occlusion-strength"&&m["occlusionTexture"].is_null()||
+        name=="clearcoat-normal-scale"&&m["extensions"]["KHR_materials_clearcoat"]["clearcoatNormalTexture"].is_null(){
         return Err("E_SCOPE: selected material does not actually consume this field".into());
     }
     let before=m.pointer(path).cloned().unwrap_or(default);
@@ -263,6 +267,7 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
     replace_material_field(&mut doc["materials"][slot],path,after.clone())?;
     if name=="dielectric-ior"{ensure_extension(doc,"KHR_materials_ior",b,c)?;}
     if matches!(name,"specular-strength"|"specular-color"){ensure_extension(doc,"KHR_materials_specular",b,c)?;}
+    if matches!(name,"clearcoat-strength"|"clearcoat-roughness"|"clearcoat-normal-scale"){ensure_extension(doc,"KHR_materials_clearcoat",b,c)?;}
     if name=="emissive-strength"{ensure_extension(doc,"KHR_materials_emissive_strength",b,c)?;}
     Ok(json!({"action":"set-material-factor","node":node,"primitive":primitive,"sourceMaterial":material,"material":slot,
         "property":name,"path":path,"before":before,"after":after,"otherAnimatedMaterialChannelsRetained":true}))
@@ -274,6 +279,9 @@ fn map_scope(name:&str)->Result<&'static str>{match name{
     "normal"=>Ok("/normalTexture"),"occlusion"=>Ok("/occlusionTexture"),"emissive"=>Ok("/emissiveTexture"),
     "specular-strength"=>Ok("/extensions/KHR_materials_specular/specularTexture"),
     "specular-color"=>Ok("/extensions/KHR_materials_specular/specularColorTexture"),
+    "clearcoat-strength"=>Ok("/extensions/KHR_materials_clearcoat/clearcoatTexture"),
+    "clearcoat-roughness"=>Ok("/extensions/KHR_materials_clearcoat/clearcoatRoughnessTexture"),
+    "clearcoat-normal"=>Ok("/extensions/KHR_materials_clearcoat/clearcoatNormalTexture"),
     _=>Err("E_SCOPE: exact standard texture usage selector".into()),
 }}
 fn bound_map(doc:&Value,part:&Value,map:usize,uv:usize)->Result<()>{
@@ -1061,6 +1069,36 @@ mod tests{
         let reference=render(&original,1);assert!(reference[0]>24&&reference[0]==reference[1]&&reference[1]==reference[2]);
         let changed=render(&edited,1);assert!(changed[0]>24&&changed[1]<4&&changed[2]<4);
         assert_eq!(render(&original,2),render(&edited,2));
+    }
+
+    #[test]
+    fn required_clearcoat_reopens_and_scoped_edit_changes_only_the_actual_coated_lobe(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let baseline=original(&mut b,&c);let core=original_core(&baseline).unwrap();
+        let mut doc:Value=serde_json::from_slice(&core.json).unwrap();
+        doc["extensionsUsed"]=json!(["KHR_materials_clearcoat","KHR_materials_specular"]);
+        doc["extensionsRequired"]=json!(["KHR_materials_clearcoat"]);
+        doc["materials"][0]=json!({"doubleSided":true,
+            "pbrMetallicRoughness":{"roughnessFactor":0.75,"metallicFactor":0,"baseColorFactor":[0,0,0,1]},
+            "extensions":{"KHR_materials_specular":{"specularFactor":0},
+                "KHR_materials_clearcoat":{"clearcoatFactor":1,"clearcoatRoughnessFactor":0.3}}});
+        let sealed=material_glb::serialize(&doc,core.bin.as_deref().unwrap(),&[],&mut b,&c).unwrap();
+        let proof=revise(&json!({"nativeBytes":sealed.clone()}),&json!(format!("{:x}",Sha256::digest(&sealed))),
+            &json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[
+                {"action":"set-material-factor","node":1,"primitive":0,"property":"clearcoat-strength","expected":1,"value":0}]}),&policy(),&mut b,&c).unwrap();
+        let edited=proof["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let budget=crate::scene_asset::RenderBudget::default();
+        let render=|raw:&[u8],node:usize|{
+            let asset=crate::scene_asset::NativeAsset::load(raw,&Value::Null,json!({}),&budget,&c).unwrap();
+            let view=crate::scene_asset::NativeView::from_value(&json!({"authoredCameraNode":4,
+                "isolation":[node],"lighting":{"ambient":[0,0,0],"directional":[{"direction":[0,0,1],"radiance":[1,1,1]}],
+                "exposure":1,"toneMap":"linear"}})).unwrap();
+            let shown=asset.render(48,48,&view,&budget,&c).unwrap();
+            shown.rgba()[4*(24*48+24)]
+        };
+        assert!(render(&sealed,1)>30);
+        assert_eq!(render(&edited,1),0);
+        assert_eq!(render(&edited,2),render(&sealed,2));
     }
 
     #[test]
