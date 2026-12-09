@@ -139,10 +139,12 @@ fn gain(source:&Camera,old:[Key;2],decoded_lens:[Range;2],u:[f64;2],height:u32,b
 
 #[derive(Clone,Copy,Default)]
 struct Cell{mask:u64,pixel:f64,depth:f64}
-fn cell(observer:&Observation,a:&Camera,z:&Camera,old:[Key;2],new:[Key;2],u:[f64;2],carried:u64,rotation:Option<Arc>,decoded_lens:[Range;2],
+fn cell(observer:&Observation,a:&Camera,z:&Camera,old:[Key;2],new:[Key;2],u:[f64;2],carried:u64,rotation:Option<Arc>,decoded_lens:[Range;2],horizontal_scale:Range,
     profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Cell>{
     let gain=gain(a,old,decoded_lens,u,profile.height,b,c)?;
     let rotating_axes=rotation.map(|arc|arc.axes(u,b,c)).transpose()?;
+    let horizontal=Gain{a:gain.a,z:gain.z.mul(horizontal_scale),
+        difference:gain.difference.add(gain.z.mul(Range::exact(1.).sub(horizontal_scale)))};
     let mut result=Cell::default();
     for (i,p) in observer.points.iter().enumerate(){
         if carried&(1u64<<i)==0{continue;}
@@ -156,6 +158,7 @@ fn cell(observer:&Observation,a:&Camera,z:&Camera,old:[Key;2],new:[Key;2],u:[f64
         let mut screen_error=Range::exact(0.);
         let mut inside=true;
         for (j,extent) in [profile.width,profile.height].into_iter().enumerate(){
+            let gain=if j==0{horizontal}else{gain};
             let half=f64::from(extent)*0.5;
             let source=gain.a.mul(x_ax[j]);
             let conventional=gain.z.mul(y_ax[j]);
@@ -226,6 +229,12 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
     if a.perspective!=z.perspective||!a.perspective&&old.has_lens(){
         return Ok(unavailable("original and reopened camera projection families differ"));
     }
+    let raw_aspect=number(&reopened["aspectRatio"])?;
+    if raw_aspect<=0.{return Err("E_BINDING: actual reopened camera aspect must be positive".into());}
+    let actual_viewport=Range::exact(f64::from(profile.width)).div(Range::exact(f64::from(profile.height)));
+    // A standard camera's horizontal optical gain depends on its real
+    // aspect declaration, not just the available viewport dimensions.
+    let horizontal_scale=actual_viewport.div(Range::exact(raw_aspect));
     // Bound the public pose parameters continuously as well. Translation
     // and lens difference are affine on exactly shared knots, so signed
     // endpoint maxima enclose them over the whole domain. Static axes and
@@ -273,7 +282,7 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
                 return Ok(unavailable("signed continuous camera interval check allowance was exhausted"));
             }
             visited+=1;b.charge(128+u64::from(common.count_ones())*160,c)?;
-            let report=cell(observer,&a,&z,[x[0],x[1]],[y[0],y[1]],u,common,arc,encoded_lens,profile,b,c)?;
+            let report=cell(observer,&a,&z,[x[0],x[1]],[y[0],y[1]],u,common,arc,encoded_lens,horizontal_scale,profile,b,c)?;
             if report.mask.count_ones()as usize>=observer.policy.minimum_visible&&volume(&observer.points,report.mask)?{
                 common&=report.mask;certified+=1;
                 pixel=pixel.max(report.pixel);depth=depth.max(report.depth);
@@ -292,7 +301,8 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
         "sameVisibleCalibrationAnchorOrdinalsThroughout":(0..observer.points.len()).filter(|&i|common&(1u64<<i)!=0).collect::<Vec<_>>(),
         "maximumDirectedEyeDisplacementUpperMetres":eye_bound,"maximumDirectedAxisChordUpper":axis_bound,
         "maximumDirectedClipPlaneDisplacementUpperMetres":clip_bound,
-        "maximumDirectedLensDisplacementUpper":lens_bound,"decodedOpticalCoefficients":"actual glTF binary lens keys or static frustum extent","lensDisplacementUnit":if a.perspective{"degrees"}else{"metres"},
+        "maximumDirectedLensDisplacementUpper":lens_bound,"decodedOpticalCoefficients":"actual glTF binary lens keys or static frustum extent and authored aspect",
+        "decodedFrustumAspectRatio":raw_aspect,"lensDisplacementUnit":if a.perspective{"degrees"}else{"metres"},
         "maximumDirectedAnchorPixelErrorUpperBound":pixel,"maximumDirectedCameraDepthErrorUpperMetres":depth,
         "continuousRasterEquivalence":false,
         "scope":"ideal continuous projection of common world anchors with directed enclosures of the actual original and reopened camera curves"}))
