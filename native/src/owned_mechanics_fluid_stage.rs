@@ -38,7 +38,7 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
     }
     if !next_particle.is_null(){
         let first_particle=&mut before["immersedParticleExchange"];
-        for key in ["schema","component","cell","worldAxis","relativeLawIndependentlyObserved","displacedVolumeModel"]{
+        for key in ["schema","component","cell","worldAxis","adjacentWetSupport","relativeLawIndependentlyObserved","displacedVolumeModel"]{
             if first_particle[key]!=next_particle[key]{
                 return Err("E_BINDING: unchanged actual immersed tracer physical authority".into());
             }

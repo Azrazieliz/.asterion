@@ -412,7 +412,12 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     }
                     let remaining=duration-elapsed;
                     let rate=(speed[0]+force_cap[0]*remaining)/dx+(speed[1]+force_cap[1]*remaining)/dz;
-                    let dt=(cfl/rate).min(remaining).min(driven_step);
+                    let particle_step=match (particle,tracer_state){
+                        (Some(plan),Some(previous))=>plan.tracer_substep_bound(previous,
+                            speed[plan.lane]+force_cap[plan.lane]*remaining,remaining),
+                        _=>remaining,
+                    };
+                    let dt=(cfl/rate).min(remaining).min(driven_step).min(particle_step);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
                         let source_end=if dt==remaining{duration}else{elapsed+dt};
@@ -487,10 +492,19 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?;
                     }
                     if let (Some(plan),Some(previous))=(particle,tracer_state){
-                        let old=water.get(plan.cell).ok_or("E_BINDING: original immersed tracer cell")?[0];
-                        let output=updated.get_mut(plan.cell).ok_or("E_BINDING: actual updated immersed tracer cell")?;
-                        let (next,impulse,energy)=plan.exchange(previous,output,old,bed[plan.cell],vertical_axis,area,dt,b,c)?;
-                        primitive(axis(*output,0),gravity,floor)?;primitive(axis(*output,1),gravity,floor)?;
+                        let (next,impulse,energy)=if let Some(cells)=plan.adjacent_cells(){
+                            let result=plan.exchange_pair(previous,&mut updated,&water,bed,vertical_axis,area,dt,b,c)?;
+                            for cell in cells{
+                                primitive(axis(updated[cell],0),gravity,floor)?;primitive(axis(updated[cell],1),gravity,floor)?;
+                            }
+                            result
+                        }else{
+                            let old=water.get(plan.cell).ok_or("E_BINDING: original immersed tracer cell")?[0];
+                            let output=updated.get_mut(plan.cell).ok_or("E_BINDING: actual updated immersed tracer cell")?;
+                            let result=plan.exchange(previous,output,old,bed[plan.cell],vertical_axis,area,dt,b,c)?;
+                            primitive(axis(*output,0),gravity,floor)?;primitive(axis(*output,1),gravity,floor)?;
+                            result
+                        };
                         tracer_state=Some(next);tracer_impulse=tracer_impulse.add(impulse);tracer_energy=tracer_energy.add(energy);
                         if !tracer_impulse.defined||!tracer_energy.defined{return Err("E_NUMERIC: aggregate reciprocal drag observations".into());}
                     }
@@ -548,6 +562,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 momentum.map_or(Value::Null,momentum::Ledger::receipt),maximum_crest_sweep,
                 particle.map(|plan|json!({"schema":"asterion.native-two-way-immersed-tracer-observation/1",
                     "component":plan.name,"cell":plan.cell,"worldAxis":plan.world_axis,
+                    "adjacentWetSupport":plan.adjacent_receipt(),
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],

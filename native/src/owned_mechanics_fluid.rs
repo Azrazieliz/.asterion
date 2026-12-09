@@ -890,6 +890,32 @@ mod future_liquid_source_fixtures{
         let mut altered=first["frontier"].clone();altered["immersedParticle"]["velocityMetresPerSecond"]=json!(0.02);
         assert!(stage(&program,&json!({"source":source,"frontier":altered}),&mut budget(),&c)
             .unwrap_err().to_string().contains("physical tracer state"));
+
+        let mut two=source.clone();
+        let mut admitted=program.clone();
+        admitted["fluid"]["immersedParticlePolicy"]["allowAdjacentWetSupport"]=json!(true);
+        two["channel"]["immersedParticle"]["adjacentWetSupport"]=json!({"schema":"asterion.native-two-cell-immersed-drag-support/1",
+            "neighbourCell":1,"maximumWeightSweepPerSubstep":0.1});
+        let body=two["bindings"].as_array().unwrap().iter().enumerate()
+            .filter_map(|(i,r)|(r["id"]=="tracer"&&r["axis"]==0).then_some(i)).collect::<Vec<_>>();
+        for i in body{
+            let x=real(&two["initial"]["coordinates"][i]).unwrap();
+            two["initial"]["coordinates"][i]=json!(x+0.46875);
+            two["initial"]["velocity"][i]=json!(0.5);
+        }
+        let output=animate(&admitted,&two,&mut budget(),&c).unwrap();
+        let first=&output["conservation"]["frames"][0];
+        let last=&output["conservation"]["frames"][1];
+        let crossing=particle::State::read(&last["immersedParticle"]).unwrap();
+        assert!(0.484375+crossing.displacement>0.5);
+        assert!(real(&first["state"][0][1]).unwrap()>0.&&real(&first["state"][1][1]).unwrap()>0.);
+        let first=stage(&admitted,&json!({"source":two,"frontier":null}),&mut budget(),&c).unwrap();
+        let second=stage(&admitted,&json!({"source":two,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(second["conservation"]["frames"],output["conservation"]["frames"]);
+        assert_eq!(second["conservation"]["immersedParticleExchange"]["adjacentWetSupport"]["cells"],json!([0,1]));
+        two["channel"]["immersedParticle"]["adjacentWetSupport"]["neighbourCell"]=json!(2);
+        assert!(animate(&admitted,&two,&mut budget(),&c).unwrap_err().to_string().contains("neighbour"));
+
     }
 
     #[test]

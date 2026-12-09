@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote parent before the committed feature-tracking batch:
-`1e7d888cdf01663e49adc415bcd3fb71a444446f`.
+WP04 remains source-open. Latest verified remote parent before two-cell wet support:
+`f24237efd44f6fb76e8938bd09500a67cec40023`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5668,3 +5668,20 @@ observers. The authored nine-pair fixture places distinct finite material
 triangles at separate world locations, compares analytic normal/tangent
 speeds, and has not run. Dense nonlocal or genuinely larger connected
 Coulomb systems remain explicitly unresolved, not silently separated.
+
+### Reciprocal tracer exchange across an actual adjacent wet face
+
+The native E04 finite-volume grid can now advance a rigid sub-grid tracer
+across one authorized adjacent wet face along its signed moving axis.
+It linearly samples both actual cell-centre velocities, distributes the
+equal and opposite impulse into both reservoirs by those weights, and
+independently checks the two water impulses, total momentum, passive
+energy, relative velocity and continuous body displacement during each
+bounded frozen-weight substep. The complete trajectory must remain in
+its two-cell geometric clearance, and both reservoirs must support
+submersion. Crossing a signed baffle is rejected. Resumed stages retain
+the same physical support and actual original-coordinate checkpoint.
+The extended future fixture crosses a finite grid face, observes positive
+transfer into both cells and compares resumed versus uninterrupted
+state. It is not executed. This is not a displaced-volume solid,
+arbitrary grid traversal, buoyancy, or horizontal moving-wall solver.

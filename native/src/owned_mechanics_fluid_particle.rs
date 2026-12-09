@@ -1,8 +1,9 @@
 //! Reciprocal sub-grid drag coupling of an immersed rigid tracer with its
-//! resident shallow-liquid cell. No displaced volume, rotating solid,
-//! boundary-crossing particle, buoyancy or arbitrary moving wall is inferred.
+//! resident shallow-liquid cell or locally admitted adjacent cell pair. No
+//! displaced volume, rotating solid, buoyancy or arbitrary moving wall is inferred.
 use super::*;
 use interval::Range;
+#[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
 
 // Integral of the exponential speed relaxation, normalized to the whole
 // interval. The alternating series avoids subtracting two nearly equal
@@ -85,6 +86,7 @@ pub(super) struct Plan<'a>{
     pub name:&'a str,pub cell:usize,pub lane:usize,pub world_axis:usize,pub entry:State,
     pub coordinates:Vec<(usize,f64)>,
     pub lower:[f64;3],pub upper:[f64;3],pub residence:[f64;2],
+    pair:Option<pair::Support>,
     mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,residence_depth:usize,
 }
 impl<'a> Plan<'a>{
@@ -117,6 +119,12 @@ impl<'a> Plan<'a>{
             drag>real(&policy["maximumDragKgPerSecond"])?{
             return Err("E_SCOPE: actual positive bounded mass, density, coupling and independent residual grants".into());
         }
+        let pair=if let Some(spec)=record.get("adjacentWetSupport"){
+            if policy["allowAdjacentWetSupport"]!=true{
+                return Err("E_SCOPE: signed adjacent liquid sampling policy does not grant crossing drag support".into());
+            }
+            Some(pair::Support::read(spec,size(&record["cell"])?)?)
+        }else{None};
         let baseline=resume.as_ref().map(|row|row.original_coordinates);
         if resume.as_ref().is_some_and(|row|row.name!=name||row.original_coordinates.len()!=positions.len()){
             return Err("E_BINDING: exact authenticated immersed tracer source identity and coordinate domain".into());
@@ -156,7 +164,7 @@ impl<'a> Plan<'a>{
             return Err("E_BINDING: complete rigid immersed tracer XYZ surface incidence".into());
         }
         Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
-            residence:[f64::NEG_INFINITY,f64::INFINITY],mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
+            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
             residence_depth:size(&program["continuous"]["maximumDepth"])?}))
     }
 
@@ -164,6 +172,7 @@ impl<'a> Plan<'a>{
         let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
         if columns==0||self.cell/columns>=rows{return Err("E_BINDING: signed original immersed tracer grid cell".into());}
         let count=[self.cell%columns,self.cell/columns];
+        if let Some(pair)=self.pair.as_mut(){pair.locate(grid,origin,spacing,axes,[columns,rows],self.lane,self.lower,self.upper)?;}
         for i in 0..2{
             let world=axes[i];let spacing=Range::exact(spacing[i]);
             let center=Range::exact(origin[i]).add(Range::exact(count[i]as f64).mul(spacing));
@@ -173,7 +182,9 @@ impl<'a> Plan<'a>{
             if !low.defined||!high.defined||low.high>=high.low{
                 return Err("E_EVIDENCE: original immersed tracer cannot fit its actual resident cell".into());
             }
-            if i==self.lane{self.residence=[low.high,high.low];}
+            if i==self.lane{
+                self.residence=if let Some(pair)=&self.pair{pair.residence}else{[low.high,high.low]};
+            }
             else if low.high>=0.||high.low<=0.{
                 return Err("E_EVIDENCE: actual immersed tracer width leaves its resident cell".into());
             }
@@ -192,6 +203,17 @@ impl<'a> Plan<'a>{
             *values.get_mut(ordinal).ok_or("E_BINDING: actual immersed tracer visible coordinate")?=at;
         }
         Ok(())
+    }
+
+    pub(super) fn adjacent_cells(&self)->Option<[usize;2]>{self.pair.as_ref().map(|plan|plan.cells)}
+    pub(super) fn adjacent_receipt(&self)->Option<Value>{self.pair.as_ref().map(|plan|plan.receipt())}
+    pub(super) fn tracer_substep_bound(&self,state:State,liquid_speed:f64,duration:f64)->f64{
+        self.pair.as_ref().map_or(duration,|pair|pair.substep_bound(state.velocity,liquid_speed,duration))
+    }
+    pub(super) fn exchange_pair(&self,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
+        vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(State,Range,Range)>{
+        self.pair.as_ref().ok_or("E_INVARIANT: actual admitted adjacent wet tracer pair")?
+            .exchange(self,before,water,old,bed,vertical,area,dt,b,c)
     }
 
     pub(super) fn exchange(&self,before:State,cell:&mut [f64;4],old_depth:f64,bed:f64,vertical:usize,area:f64,dt:f64,

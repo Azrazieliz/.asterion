@@ -149,6 +149,9 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-two-way-immersed-tracer/1"},"component":label,"cell":integer_,
         "worldAxis":{**integer_,"maximum":2},"massKg":positive,"liquidDensityKgPerCubicMetre":positive,
         "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
+    schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"]["adjacentWetSupport"]=object_schema({
+        "schema":{"const":"asterion.native-two-cell-immersed-drag-support/1"},
+        "neighbourCell":integer_,"maximumWeightSweepPerSubstep":{**positive,"maximum":1}})
     liquid_palette=arr({**nonnegative,"maximum":1},3,3)
     schema["properties"]["liquidChannel"]["properties"]["grid"]=object_schema({
         "schema":{"const":"asterion.native-conserved-shallow-liquid-rectangular-grid/1"},
