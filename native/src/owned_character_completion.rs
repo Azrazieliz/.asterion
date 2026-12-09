@@ -305,7 +305,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let material=request["verifyAttachedBodyMaterial"]==true;
     let material_records=&request["retainedBodyAttachment"]["materialReplay"];
     if material&&(!combined_rig||attachment.is_none_or(|v|v["materialReplay"].is_null())||material_records.is_null())||
-        !material&&!material_records.is_null(){
+        !material&&(!material_records.is_null()||!request["attachedBodyMaterialPreviewSubdivisions"].is_null()){
         return Err("E_SCOPE: composed rest material and actual separately observed pose require the enrolled native rig and source fields".into());
     }
     let sweep=request["verifyAttachedBodyRigSweep"]==true;
