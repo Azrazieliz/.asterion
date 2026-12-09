@@ -283,6 +283,42 @@ fn common_linear(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<
     }}
     Ok(())
 }
+// A rotation acts on the left of the common scale/inverse-bind block.
+// Identical quaternion curves (including one global antipodal encoding)
+// therefore factor out for arbitrary independent sibling translations.
+fn same_rotation_law(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let opposite=|a:[f64;4],z:[f64;4]|a==z.map(|x|-x);
+    if a.rotation!=z.rotation&&!opposite(a.rotation,z.rotation){
+        return Err("E_UNIDENTIFIED: different supporting rest rotations change the interior linear skin map".into());
+    }
+    let (a,z)=match (&a.rotation_path,&z.rotation_path){
+        (None,None)=>return Ok(()),
+        (Some(a),Some(z))=> (a,z),
+        _=>return Err("E_UNIDENTIFIED: a supporting interior joint does not share the actual angular track".into()),
+    };
+    if a.mode!=z.mode||a.clock!=z.clock{
+        return Err("E_UNIDENTIFIED: different supporting angular clocks change the interior linear skin map".into());
+    }
+    let first=a.sample(0,a.value_slot())?;
+    let last=z.sample(0,z.value_slot())?;
+    b.charge(32,c)?;
+    let first=[finite(&first[0])?,finite(&first[1])?,finite(&first[2])?,finite(&first[3])?];
+    let last=[finite(&last[0])?,finite(&last[1])?,finite(&last[2])?,finite(&last[3])?];
+    let sign=if first==last{1.}else if opposite(first,last){-1.}else{
+        return Err("E_UNIDENTIFIED: different supporting angular keys change the interior linear skin map".into());
+    };
+    let slots=if a.mode=="CUBICSPLINE"{3}else{1};
+    for k in 0..a.clock.len(){for slot in 0..slots{
+        let l=a.sample(k,slot)?;let r=z.sample(k,slot)?;
+        b.charge(32,c)?;
+        for (x,y) in l.iter().zip(r){
+            if finite(x)?!=sign*finite(y)?{
+                return Err("E_UNIDENTIFIED: different supporting angular controls change the interior linear skin map".into());
+            }
+        }
+    }}
+    Ok(())
+}
 fn equivalent(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     common_linear(a,z,b,c)?;
     let ai=a.inverse.ok_or("E_INVARIANT: actual first diagonal inverse bind")?;
@@ -355,16 +391,18 @@ fn certify_support_law(rig:Rig<'_>,palette:&Palette,allow_relative_translation:b
         support.extend(row.keys().copied());
     }
     let mut support=support.into_iter();
-    let base=rig.joint(support.next().ok_or("E_BINDING: nonempty actual diagonal joint support")?,true,b,c)?;
+    let base=rig.read_joint(support.next().ok_or("E_BINDING: nonempty actual diagonal joint support")?,true,allow_relative_translation,b,c)?;
     let inverse=base.inverse.ok_or("E_INVARIANT: actual representative inverse bind")?;
     let a=inverse.map(|row|[row[0],row[1],row[2]]);
     if orientation_3d([[0.;3],a[0],a[1],a[2]],b,c)?==Ordering::Equal{
         return Err("E_UNIDENTIFIED: actual common diagonal inverse linear map is singular".into());
     }
     for id in support{
-        let joint=rig.joint(id,true,b,c)?;
-        if allow_relative_translation{common_linear(&base,&joint,b,c)?;}
-        else{equivalent(&base,&joint,b,c)?;}
+        let joint=rig.read_joint(id,true,allow_relative_translation,b,c)?;
+        if allow_relative_translation{
+            common_linear(&base,&joint,b,c)?;
+            same_rotation_law(&base,&joint,b,c)?;
+        }else{equivalent(&base,&joint,b,c)?;}
     }
     let mut parent=base.parent;
     while let Some(id)=parent{
@@ -382,7 +420,7 @@ fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>
     certify_support_law(rig,palette,false,b,c)
 }
 pub(crate) fn interior_relative_translation_possible(message:&str)->bool{
-    relative_can_resolve(message)||message.starts_with("E_SCOPE: co-driven diagonal joints need the same actual interpolation clock")
+    relative_can_resolve(message)||rotation_can_resolve(message)||message.starts_with("E_SCOPE: co-driven diagonal joints need the same actual interpolation clock")
 }
 pub(crate) fn native_interior_relative_translation(asset:&Value,part:&Value,corners:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.with_live_scope(|b|{

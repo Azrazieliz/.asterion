@@ -566,6 +566,24 @@ mod tests{
         decoded["weightSets"]["0"][4]=json!([0.5,0.5,0.,0.]);
         weights[4]=vec![0.5,0.5];
         assert!(observe(&substituted,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        decoded["weightSets"]["0"][4]=json!([0.5625,0.4375,0.,0.]);
+        weights[4]=vec![0.5625,0.4375];
+        let angular=|sign:f64|json!([[0.,0.,0.,sign],[0.,0.,sign,0.]]);
+        for (index,id,sign) in [(1,"a",1.),(2,"z",-1.)]{
+            source["timeline"]["channels"].as_array_mut().unwrap().push(json!({
+                "target":{"kind":"joint","id":id},"path":"rotation","times":[0.,2.],
+                "interpolation":"LINEAR","samples":angular(sign)}));
+            glb["animations"][0]["channels"].as_array_mut().unwrap().push(json!({
+                "target":{"node":index,"path":"rotation"},"times":[0.,2.],"sampleWidth":4,
+                "interpolation":"LINEAR","samples":angular(sign)}));
+        }
+        let rotating=apply(&source,&scope(),&mut b,&c).unwrap();
+        let rotating_part=&rotating["asset"]["components"][0];
+        let read=observe(rotating_part,&decoded,&ids,&weights,Some((&rotating["asset"],&glb)),&mut b,&c).unwrap();
+        assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
+        source["timeline"]["channels"][3]["samples"][1]=json!([-1.,0.,0.,0.]);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err());
+        source["timeline"]["channels"][3]["samples"]=angular(-1.);
         source["joints"][2]["scale"]=json!([1.125,1.,1.]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
     }
