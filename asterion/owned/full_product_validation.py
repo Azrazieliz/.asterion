@@ -17,6 +17,7 @@ import stat
 from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
 from .conventional_observation import observe_outputs
+from .checkpoint19_wp04_scenarios import validate_worked_request, observe_worked_scenario
 from .native_evaluation import observed_fingerprint, save_evaluation_record
 from .native_experiments import NativeExperimentSession
 from .ownership import MemoryOwner
@@ -133,6 +134,7 @@ class FullProductValidation:
                 if observed_fingerprint(task.get("request"), budget) != frozen["requestDigest"] or observed_fingerprint(task.get("truth"), budget) != frozen["truthDigest"]:
                     fail("stale_receipt", "Actual request/truth differs from the pre-feedback frozen bytes")
                 request = task["request"]
+                wp04_scenario = validate_worked_request(request, frozen)
                 experiments = request.get("experiments")
                 if not isinstance(experiments, dict) or "candidate" not in experiments or not set(experiments) <= {"baseline", "candidate"}:
                     fail("invalid_validation", "Actual trial must bind its candidate and optional comparison sequences")
@@ -168,6 +170,16 @@ class FullProductValidation:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                             decoded = lifetime.enter_context(observe_outputs(result, request.get("outputObservations", {}).get(side, {}), budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root))
+                            if side == "candidate" and wp04_scenario is not None:
+                                if session.primary != wp04_scenario["primary"]:
+                                    fail("incompatible_host", "Actual worked native primary differs from the frozen scenario")
+                                observer_key = "wp04-worked-observation"
+                                if observer_key in decoded.records:
+                                    fail("invalid_observation", "An actual artifact cannot impersonate the independent worked observer")
+                                measured = observe_worked_scenario(wp04_scenario["fixture"], result.native_state, decoded.records, budget)
+                                observer_owner = lifetime.enter_context(MemoryOwner(budget))
+                                observer_owner.claim(measured)
+                                decoded.records[observer_key] = measured
                             fingerprint = observed_fingerprint(replay_content(result, decoded), budget)
                             previous = row["actualOutputs"].get(side)
                             if previous is not None and previous != fingerprint:
