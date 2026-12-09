@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "6d80daafa2c067145469345085518a4ae23cb7a4",
+  "sourceAnchor": "cc5f858726896255e2ac2594260927c804a9bb04",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -22,10 +22,10 @@
   "pending": {
     "wp04": {
       "branch": "implementation/wp04-geometry-motion",
-      "observedHead": "4894d70dd15bc62167086a3f278dd6c13d005e2a",
+      "observedHead": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
       "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-      "pathsChanged": 322,
-      "uniquePaths": 303,
+      "pathsChanged": 323,
+      "uniquePaths": 304,
       "identicalPaths": 0,
       "overlapPaths": [
         "asterion/knowledge_motion.py",
@@ -218,6 +218,18 @@
     [
       "6d80daafa2c067145469345085518a4ae23cb7a4",
       "[skip ci] Reobserve retained acceptance measurements and reject incomplete trial scope"
+    ],
+    [
+      "c8c33283be10de140f2af7fd1356ea80cd7823bc",
+      "[skip ci] Reconcile actual WP09 source changes, exact three-way WP04 inputs and current Nexus source boundary"
+    ],
+    [
+      "b51833917d8a85c3fb5e5f8302ecc0897cba1545",
+      "[skip ci] Bind single-track original animation selection and Ugoira MIME admission"
+    ],
+    [
+      "cc5f858726896255e2ac2594260927c804a9bb04",
+      "[skip ci] Independently derive exact original media window validity before acquisition masks"
     ]
   ],
   "sourceAudit": {
@@ -252,13 +264,13 @@
     },
     "parallelCampaign": {
       "initialWP09": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
-      "sourceAnchor": "6d80daafa2c067145469345085518a4ae23cb7a4",
-      "observedWP04": "4894d70dd15bc62167086a3f278dd6c13d005e2a",
+      "sourceAnchor": "cc5f858726896255e2ac2594260927c804a9bb04",
+      "observedWP04": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
       "base": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
       "comparison": "complete untruncated Git tree by path/blob/mode",
       "wp09ChangedPaths": 243,
-      "wp04ChangedPaths": 322,
-      "wp04UniquePaths": 303,
+      "wp04ChangedPaths": 323,
+      "wp04UniquePaths": 304,
       "identicalOverlaps": 0,
       "divergentOverlaps": [
         "asterion/knowledge_motion.py",
@@ -491,7 +503,7 @@
             "mode": "100644"
           },
           "wp09": {
-            "sha": "b24c678e114ee97adae220b27fbf1a1b4bc43de0",
+            "sha": "eb4131bf6c1b67168609430ebb6bff3dc4bddb22",
             "mode": "100644"
           },
           "wp04": {
@@ -716,8 +728,21 @@
         [
           "6d80daafa2c067145469345085518a4ae23cb7a4",
           "[skip ci] Reobserve retained acceptance measurements and reject incomplete trial scope"
+        ],
+        [
+          "c8c33283be10de140f2af7fd1356ea80cd7823bc",
+          "[skip ci] Reconcile actual WP09 source changes, exact three-way WP04 inputs and current Nexus source boundary"
+        ],
+        [
+          "b51833917d8a85c3fb5e5f8302ecc0897cba1545",
+          "[skip ci] Bind single-track original animation selection and Ugoira MIME admission"
+        ],
+        [
+          "cc5f858726896255e2ac2594260927c804a9bb04",
+          "[skip ci] Independently derive exact original media window validity before acquisition masks"
         ]
-      ]
+      ],
+      "sourceFrontier": "Image/audio/video edge validity independently derived before acquisition masks; source coverage and WP04 handoff remain open."
     }
   },
   "defectsStillOpen": [
