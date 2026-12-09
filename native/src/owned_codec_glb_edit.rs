@@ -784,7 +784,7 @@ fn world_sweep_axes(value:&Value)->Result<(usize,crate::operative::contracts::Ra
     Ok((clip,start,end))
 }
 fn guard_swept_world(raw:&[u8],edited:&[u8],scene:usize,receipts:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let mut witnessed=Vec::new();let mut selected=BTreeSet::new();
+    let mut witnessed=Vec::new();let mut selected=BTreeSet::new();let mut selected_keys=BTreeSet::new();
     for receipt in receipts{
         if let Some(sweep)=receipt.get("worldSweep"){
             let (clip,start,end)=world_sweep_axes(sweep)?;let node=index(&receipt["node"])?;
@@ -798,6 +798,23 @@ fn guard_swept_world(raw:&[u8],edited:&[u8],scene:usize,receipts:&[Value],p:&Pol
                 }
                 Ok(json!({"oracle":"independent complete original and edited world-surface bounds on the same signed interval",
                     "boundaryOnly":true,"original":original,"reopenedEdited":actual}))
+            })?;
+            reserve_tree(&proof,b,c)?;witnessed.push(proof);
+        }
+        if receipt["completeWorldKeySweep"]==true{
+            let node=index(&receipt["node"])?;let clip=index(&receipt["clip"])?;
+            let lane=index(&receipt["channel"])?;let key=index(&receipt["key"])?;
+            let path=receipt["target"]["path"].as_str().ok_or("E_SCOPE: actual guarded original geometry channel")?;
+            b.charge(128,c)?;b.reserve(256)?;
+            if !selected_keys.insert((clip,lane,key)){continue;}
+            let proof=b.with_live_scope(|b|{
+                let original=crate::scene_asset::original_world_guard::scoped_world_key_sweep(raw,scene,clip,node,path,key,p.pairs,b,c)?;
+                let reopened=crate::scene_asset::original_world_guard::scoped_world_key_sweep(edited,scene,clip,node,path,key,p.pairs,b,c)?;
+                for field in ["actualTriangles","authoredBinary32PoseEnclosure","affectedActualSurfacePrimitives"]{
+                    if original[field]!=reopened[field]{return Err("E_INTEGRITY: original animation edit changed geometry support or its actual time domain".into());}
+                }
+                Ok(json!({"oracle":"independently reopen the complete active original and edited world over the actual changed key domain",
+                    "boundaryOnly":true,"channel":lane,"original":original,"reopenedEdited":reopened}))
             })?;
             reserve_tree(&proof,b,c)?;witnessed.push(proof);
         }
@@ -894,7 +911,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
                 "set-world-guarded-vertex-position"=>&["node","primitive","vertex","pose"],
                 "set-world-swept-vertex-position"=>&["node","primitive","vertex","sweep"],
                 "set-camera-yfov"=>&["node"],"set-vertex-position"=>&["node","primitive","vertex"],
-                "set-key-value"=>&["clip","channel","key"],
+                "set-key-value"|"set-world-swept-key-value"=>&["clip","channel","key"],
                 _=>return Err("E_SCOPE: unknown scoped independently editable scene action".into()),
             };
             let fields=change.as_object().ok_or("E_TYPE: exact original edit object")?;
@@ -926,6 +943,12 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
                     receipt
                 },
                 Some("set-key-value")=>animation_key(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?,
+                Some("set-world-swept-key-value")=>{
+                    let mut receipt=animation_key(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?;
+                    if receipt["node"].is_null(){return Err("E_SCOPE: optical property change is not a geometric world-motion key".into());}
+                    receipt["completeWorldKeySweep"]=json!(true);
+                    receipt
+                },
                 _=>return Err("E_SCOPE: unknown scoped independently editable scene action".into()),
             };
             reserve_tree(&receipt,b,c)?;receipts.push(receipt);

@@ -236,3 +236,74 @@ pub(in super::super) fn ancestry(rig:&Rig,asset:&Asset,b:&mut Budget,c:&AtomicBo
         }
     }Ok(active)
 }
+
+/// Derive the full closed source time domain influenced by a changed standard
+/// key from the independently reopened clip. In particular, changing the first
+/// or last key also changes its held boundary outside the channel's own keys.
+pub(in super::super) fn affected_key_domain(rig:&Rig,asset:&Asset,clip:usize,node:usize,path:&str,key:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<(Range,usize)>{
+    let anim=rig.animations.get(clip).ok_or("E_BINDING: actual affected authored clip")?;
+    let property=match path{
+        "translation"=>Property::Translation,"rotation"=>Property::Rotation,"scale"=>Property::Scale,"weights"=>Property::Weights,
+        _=>return Err("E_SCOPE: only actual geometric node or skin key roles support a whole-world motion proof".into()),
+    };
+    let mut track=None;
+    for channel in &anim.channels{
+        b.charge(24,c)?;
+        if channel.node==node&&channel.property==property&&track.replace(channel).is_some(){
+            return Err("E_BINDING: duplicate actual edited node animation channel".into());
+        }
+    }
+    let track=track.ok_or("E_BINDING: actual edited node channel absent from reopened geometry")?;
+    let time=*track.times.get(key).ok_or("E_CLOCK: actual edited source animation key absent")?;
+    let start=if key==0{anim.start}else if track.interpolation==Interpolation::Step{time}else{track.times[key-1]};
+    let end=track.times.get(key+1).copied().unwrap_or(anim.end);
+    if !(start.is_finite()&&end.is_finite()&&start<=time&&time<=end){
+        return Err("E_CLOCK: complete exact affected authored animation window".into());
+    }
+    let ancestor=|root:usize,b:&mut Budget|->Result<bool>{
+        let mut seek=Some(root);
+        while let Some(i)=seek{
+            b.charge(16,c)?;
+            if i==node{return Ok(true);}
+            seek=rig.nodes.get(i).ok_or("E_BINDING: actual active geometry parent")?.parent;
+        }
+        Ok(false)
+    };
+    let mut affected=0usize;
+    for instance in &asset.instances{
+        b.charge(64,c)?;
+        let geometry=&instance.geometry;
+        let mut relevant=false;
+        if property==Property::Weights{
+            if instance.node==node{
+                for (position,_,_) in &geometry.deformation.morphs{
+                    if let Some(delta)=position{
+                        b.charge(u64::try_from(delta.len())?.checked_mul(12).ok_or("E_LIMIT: actual morph support scan")?,c)?;
+                        if delta.iter().any(|v|*v!=[0.;3]){relevant=true;break;}
+                    }
+                }
+            }
+        }else if let Some(skin)=rig.nodes[instance.node].skin{
+            let joints=&rig.skins.get(skin).ok_or("E_BINDING: actual active geometry skin")?.joints;
+            relevant=b.with_live_scope(|b|{
+                b.reserve(u64::try_from(joints.len())?.checked_add(64).ok_or("E_LIMIT: direct edited skin ancestry")?)?;
+                let active=joints.iter().map(|&joint|ancestor(joint,b)).collect::<Result<Vec<_>>>()?;
+                for (indices,weights) in &geometry.deformation.influences{
+                    for (ids,p) in indices.iter().zip(weights){
+                        b.charge(64,c)?;
+                        for k in 0..4{
+                            if p[k]>0.&&*active.get(usize::from(ids[k])).ok_or("E_BINDING: live joint support palette index")?{
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+                Ok(false)
+            })?;
+        }else{relevant=ancestor(instance.node,b)?;}
+        if relevant{affected=affected.checked_add(1).ok_or("E_LIMIT: actual edited active component count")?;}
+    }
+    if affected==0{return Err("E_SCOPE: the selected key has no actual active geometric position support".into());}
+    Ok((Range::interval(start,end),affected))
+}

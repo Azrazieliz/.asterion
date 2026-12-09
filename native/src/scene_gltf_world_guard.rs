@@ -11,12 +11,23 @@ use crate::{operative::contracts::Rational,owned_mechanics::interval::{rational_
 
 pub(crate) fn scoped_world_sweep(raw:&[u8],scene:usize,clip:usize,start:Rational,end:Rational,target:usize,maximum:usize,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if start.numerator<0||!start.compare(&end)?.is_lt(){
+        return Err("E_CLOCK: exact nonempty authored world sweep window".into());
+    }
+    let first=rational_clock_key(start);let last=rational_clock_key(end);
+    world_sweep(raw,scene,clip,target,Some((Range::interval(first.low,last.high),start,end)),None,maximum,b,c)
+}
+
+pub(crate) fn scoped_world_key_sweep(raw:&[u8],scene:usize,clip:usize,node:usize,path:&str,key:usize,maximum:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    world_sweep(raw,scene,clip,node,None,Some((path,key)),maximum,b,c)
+}
+
+fn world_sweep(raw:&[u8],scene:usize,clip:usize,target:usize,explicit:Option<(Range,Rational,Rational)>,
+    edited_key:Option<(&str,usize)>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|{
-        if start.numerator<0||!start.compare(&end)?.is_lt()||maximum<2{
-            return Err("E_CLOCK: exact nonempty authored world sweep window".into());
-        }
-        let first=rational_clock_key(start);let last=rational_clock_key(end);
-        let time=Range::interval(first.low,last.high);
+        if maximum<2{return Err("E_LIMIT: signed actual world sweep cell and pair grant".into());}
+
         let mut caps=RenderBudget::default();
         caps.resource_bytes=raw.len();
         caps.decoded_bytes=caps.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
@@ -24,11 +35,22 @@ pub(crate) fn scoped_world_sweep(raw:&[u8],scene:usize,clip:usize,start:Rational
         let observed=Cell::new(0);
         let source=NativeAsset::load_geometry_witness(raw,scene,&caps,c,&observed);
         b.charge(observed.get(),c)?;let source=source?;
-        if source.describe()["renderSupported"]!=true||!source.asset.instances.iter().any(|entry|entry.node==target){
-            return Err("E_BINDING: swept proof requires all active original surface primitives and its particular edited node".into());
+        if source.describe()["renderSupported"]!=true{
+            return Err("E_BINDING: swept proof requires all actual active original surface primitives".into());
         }
         b.reserve(source.resident_bytes()?)?;
         let rig=source.asset.rig.as_ref().ok_or("E_SCOPE: real original conventional animation required by the swept guard")?;
+        let (time,selection)=if let Some((path,key))=edited_key{
+            let (window,affected)=dynamic::world_sweep::affected_key_domain(rig,&source.asset,clip,target,path,key,b,c)?;
+            (window,json!({"property":path,"key":key,"affectedActualSurfacePrimitives":affected,
+                "independentlyDerivedCompleteAffectedWindow":true}))
+        }else{
+            let (time,start,end)=explicit.ok_or("E_INVARIANT: exact original world sweep selected domain")?;
+            if !source.asset.instances.iter().any(|entry|entry.node==target){
+                return Err("E_BINDING: selected edited vertex target is not an actual active surface primitive".into());
+            }
+            (time,json!({"start":start,"end":end}))
+        };
         let active=dynamic::world_sweep::ancestry(rig,&source.asset,b,c)?;
         let (vertices,triangles)=source.asset.instances.iter().try_fold((0usize,0usize),|(vertices,triangles),entry|
             ->Result<(usize,usize)>{
@@ -72,11 +94,16 @@ pub(crate) fn scoped_world_sweep(raw:&[u8],scene:usize,clip:usize,start:Rational
             pending.try_reserve(2)?;
             pending.extend([Range::interval(middle,window.high),Range::interval(window.low,middle)]);
         }
-        Ok(json!({"scene":scene,"clip":clip,"start":start,"end":end,"editedOriginalNode":target,
+        let mut receipt=json!({"scene":scene,"clip":clip,"editedOriginalNode":target,
             "authoredBinary32PoseEnclosure":[time.low,time.high],"closedTimeCellsCertified":proven,"visitedCells":visited,
             "wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence":true,"actualTriangles":triangles,"testedNarrowCells":maximum-remaining,
             "authority":"independently reopened native original placements, standard geometry curves, compatible quaternion handling and actual weighted skin/morph evaluation; no sampled-frame equivalence",
-            "solidContainmentCertified":false}))
+            "solidContainmentCertified":false});
+        let envelope=receipt.as_object_mut().ok_or("E_INVARIANT: actual swept original readback object")?;
+        for (key,value) in selection.as_object().ok_or("E_INVARIANT: actual exact original swept selection")?{
+            envelope.insert(key.to_owned(),value.clone());
+        }
+        Ok(receipt)
     })?;
     let size=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(size)?;Ok(result)
