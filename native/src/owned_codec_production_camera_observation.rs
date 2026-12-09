@@ -3,6 +3,7 @@
 //! exact comparison sample. This observer never drives the raster cameras.
 use super::{number,AtomicBool,Budget,Limits,Result,Value,json};
 type Point=[f64;3];
+#[path="owned_codec_production_camera_interval.rs"]mod continuous;
 
 fn point(value:&Value)->Result<Point>{
     let a=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: camera observation world vector")?;
@@ -73,10 +74,10 @@ impl Camera{
 struct Projection{class:u8,x:f64,y:f64,depth:f64}
 impl Projection{fn screen_distance(self,z:Self)->f64{(self.x-z.x).hypot(self.y-z.y)}}
 struct Bounds{eye:f64,basis:f64,frustum:f64,lens:f64,height:f64,pixel:f64,depth:f64,minimum_visible:usize,minimum_motion:f64}
-pub(super) struct Observation{points:Vec<Point>,origin:Vec<(Projection,Projection)>,policy:Bounds,peak_joint_movement:f64}
+pub(super) struct Observation{points:Vec<Point>,origin:Vec<(Projection,Projection)>,policy:Bounds,peak_joint_movement:f64,maximum_continuous_checks:Option<usize>}
 impl Observation{
     pub(super) fn read(raw:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if raw["schema"]!="asterion.production-camera-projection-observation/1"||raw.as_object().is_none_or(|o|o.len()!=11){
+        if raw["schema"]!="asterion.production-camera-projection-observation/1"||raw.as_object().is_none_or(|o|o.len()!=11+usize::from(o.contains_key("maximumContinuousIntervalChecks"))){
             return Err("E_TYPE: typed independent production lower-level camera projection policy".into());
         }
         let rows=raw["worldCalibrationPointsMetres"].as_array().filter(|v|(4..=64).contains(&v.len()))
@@ -104,7 +105,11 @@ impl Observation{
             }
             points.push(p);
         }
-        Ok(Self{points,origin,policy,peak_joint_movement:0.})
+        let maximum_continuous_checks=raw.get("maximumContinuousIntervalChecks").map(|v|->Result<usize>{
+            Ok(usize::try_from(v.as_u64().filter(|n|(1..=16_384).contains(n))
+                .ok_or("E_SCOPE: signed whole-interval camera work grant")?)?)
+        }).transpose()?;
+        Ok(Self{points,origin,policy,peak_joint_movement:0.,maximum_continuous_checks})
     }
 
     pub(super) fn compare(&mut self,source:&Value,decoded:&Value,profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -158,6 +163,9 @@ impl Observation{
             "orthographicHeightDisplacementMetres":if !a.perspective&&!z.perspective{Some(lens)}else{None},
             "maximumAnchorDisplacementPixels":pixel,"maximumAnchorDepthDisplacementMetres":depth,
             "jointObservedCalibrationPointMotionPixels":moved}))
+    }
+    pub(super) fn continuous(&self,source:&Value,reopened:&Value,profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        b.with_live_scope(|b|continuous::evaluate(self,source,reopened,profile,b,c))
     }
     pub(super) fn motion(&self)->(bool,f64){
         (self.peak_joint_movement>=self.policy.minimum_motion,self.peak_joint_movement)

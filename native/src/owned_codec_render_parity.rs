@@ -415,6 +415,10 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             receipt["sourceClock"]=clock.clone();receipt["reopenedClockSecondsBinary32"]=json!(projected);
             receipt["clockDisplacementUpperSeconds"]=json!(displacement);records.push(receipt);
         }
+        let camera_span=if let Some(camera)=&camera_check{
+            camera.continuous(cameras,&asset.describe()["portableProductionCamera"],&profile,b,c)?
+        }else{Value::Null};
+        if !camera_span.is_null(){all&=camera_span["matched"]==true;}
         let camera_result=camera_check.as_ref().map(camera_observation::Observation::motion);
         if let Some((matched,_))=camera_result{all&=matched;}
         let mut report=json!({"state":if all{"sampled-native-and-reopened-conventional-raster-parity"}else{"observed-conventional-raster-disagreement"},
@@ -428,6 +432,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 "maximumJointCalibrationPointMotionPixels":motion,
                 "scope":"independent metric calibration of the effective production cameras at the signed sample clocks"});
         }
+        if !camera_span.is_null(){report["productionCameraContinuousProjection"]=camera_span;}
         Ok(report)
     });
     let comparison=match comparison{
@@ -581,6 +586,22 @@ mod future_raster_parity_source{
         assert_eq!(moving_checked["productionCameraCalibrationObservation"]["motionMatched"],true);
         assert_eq!(moving_checked["samples"][1]["productionCameraObservation"]["sourceEffectiveCamera"]["verticalFovDegrees"],57.5);
         assert_eq!(moving_checked["samples"][1]["productionCameraObservation"]["jointVisibleCalibrationPoints"],4);
+        let mut affine=moving.clone();
+        let track=affine["explicitNativeViewCamera"]["dolly"].as_object_mut().unwrap();
+        track.remove("orientations");
+        track.insert("schema".into(),json!("asterion.native-fixed-basis-camera-dolly/1"));
+        let mut interval_policy=camera_policy.clone();
+        interval_policy["productionCameraObservation"]["maximumContinuousIntervalChecks"]=json!(32);
+        let (affine_bytes,_)=super::super::glb(&affine,&mut b,&c).unwrap();
+        let interval=observe(&affine,&affine_bytes,&interval_policy,&mut b,&c).unwrap();
+        assert_eq!(interval["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        let span=&interval["productionCameraContinuousProjection"];
+        assert_eq!(span["state"],"certified-continuous-affine-camera-projection");
+        assert_eq!(span["sameVisibleCalibrationAnchorOrdinalsThroughout"],json!([0,1,2,3]));
+        assert_eq!(span["continuousRasterEquivalence"],false);
+        let wrong_family=observe(&moving,&moved_bytes,&interval_policy,&mut b,&c).unwrap();
+        assert_eq!(wrong_family["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(wrong_family["productionCameraContinuousProjection"]["matched"],false);
         let mut another_camera=moving.clone();
         another_camera["explicitNativeViewCamera"]["camera"]["far"]=json!(10.003);
         let (another_bytes,_)=super::super::glb(&another_camera,&mut b,&c).unwrap();
