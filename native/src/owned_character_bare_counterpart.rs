@@ -980,7 +980,7 @@ mod tests{
         assert!(proof["rationalRefinement"]["exactVertices"].as_array().unwrap().iter().any(|v|v["denominator"]=="5"));
         let retained=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":[a],
             "alternateFitCharts":[{"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),"patches":[z]}],
-            "multiViewSupplement":{"partialExactSupportMerges":[{"primary":{"patch":0},
+            "multiViewSupplement":{"partialExactSupportMerges":[{"primary":{"primaryPatch":0,"sourceFitPair":"primary","sourceFitBareSha256":"a".repeat(64)},
                 "extensions":[{"chart":0,"patch":0,"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64)}],"evidence":proof}]}});
         let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
             "maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,

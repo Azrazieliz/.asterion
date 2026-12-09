@@ -281,14 +281,7 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     for (refs,merged) in maps.iter().zip(triangles){
         b.charge(96,c)?;
         let refs=refs.as_array().filter(|r|(1..=stages.len()).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
-                    if let (Some(authority),Some(indices))=(&rational,actual_rational_ids){
-                        let original=[RationalVertex::from_binary64(expected[0],b,c)?,RationalVertex::from_binary64(expected[1],b,c)?,
-                            RationalVertex::from_binary64(expected[2],b,c)?];
-                        if !(0..3).any(|shift|(0..3).all(|k|authority.vertices[indices[k]]==original[(shift+k)%3])){
-                            return Err("E_BINDING: an unchanged rational source facet differs beneath the displayed projection".into());
-                        }
-                    }
-                    if complete_partitions.contains_key(&(side,old))||rational_partitions.contains_key(&(side,old))||!seen.insert((side,old))
+        let actual=triangle(mesh,merged)?;
         let actual_rational_ids=if rational.is_some(){
             let row=merged.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: exact rational overlay facet indices")?;
             Some([count(&row[0])?,count(&row[1])?,count(&row[2])?])
@@ -314,7 +307,14 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
             match row["relation"].as_str(){
                 Some("exact-original-triangle")=>{
                     if side==1&&!reciprocal.is_null(){for point in expected{b.reserve(96)?;alternate_retained.insert(key(point));}}
-                    if complete_partitions.contains_key(&(side,old))||!seen.insert((side,old))
+                    if let (Some(authority),Some(indices))=(&rational,actual_rational_ids){
+                        let original=[RationalVertex::from_binary64(expected[0],b,c)?,RationalVertex::from_binary64(expected[1],b,c)?,
+                            RationalVertex::from_binary64(expected[2],b,c)?];
+                        if !(0..3).any(|shift|(0..3).all(|k|authority.vertices[indices[k]]==original[(shift+k)%3])){
+                            return Err("E_BINDING: an unchanged rational source facet differs beneath the displayed projection".into());
+                        }
+                    }
+                    if complete_partitions.contains_key(&(side,old))||rational_partitions.contains_key(&(side,old))||!seen.insert((side,old))
                         ||!(0..3).any(|i|actual==[expected[i],expected[(i+1)%3],expected[(i+2)%3]]){
                         return Err("E_BINDING: partial body chart face did not carry its exact original oriented verified observations".into());
                     }
