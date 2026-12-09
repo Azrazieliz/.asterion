@@ -136,6 +136,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut step_holds=0usize;
     let mut morph_cells=0usize;
     let mut common_skins=0usize;
+    let mut uniform_skins=0usize;
+    let mut uniform_skin_cells=0usize;
     let mut relative_skins=0usize;
     let mut relative_spans=0usize;
     let mut composed_tracks=0usize;
@@ -243,11 +245,17 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
             common_skins=common_skins.checked_add(1).ok_or("E_LIMIT: decoded common-affine diagonal skin domains")?;
         }else if !record["commonAffineLinearSkin"].is_null()||!record["relativeAffineLinearSkin"].is_null()||!no_rotation{
             return Err("E_BINDING: invalid retained diagonal skin authority record".into());
-        }else if !skin_ids.is_empty()||!skin_weights.is_empty(){
-            if skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()||
-                quad.iter().any(|&v|skin_ids[v]!=skin_ids[quad[0]]||skin_weights[v]!=skin_weights[quad[0]]){
-                return Err("E_EXPORT: decoded diagonal no longer has uniform original skin incidence".into());
+        }else if !skin_ids.is_empty()||!skin_weights.is_empty()||
+            decoded["jointSets"].as_object().is_some_and(|v|!v.is_empty())||
+            decoded["weightSets"].as_object().is_some_and(|v|!v.is_empty()){
+            if (!skin_ids.is_empty()||!skin_weights.is_empty())&&
+                (skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()){
+                return Err("E_EXPORT: incomplete decoded uniform skin incidence".into());
             }
+            let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for uniform skin rank proof")?;
+            let cells=diagonal_skin::reopen_uniform(native,glb,decoded,quad,b,c)?;
+            uniform_skins=uniform_skins.checked_add(1).ok_or("E_LIMIT: decoded uniform skin domains")?;
+            uniform_skin_cells=uniform_skin_cells.checked_add(cells).ok_or("E_LIMIT: decoded uniform skin clock cells")?;
         }
         domains+=1;
     }
@@ -259,6 +267,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedContinuousBindSpaceMorphSpans":curve_spans,"actualDecodedProtectedStepMorphHolds":step_holds,
         "actualDecodedDirectedBindSpaceMorphSubdivisionCells":morph_cells,
         "actualDecodedCommonAffineLinearSkinDomains":common_skins,
+        "actualDecodedUniformSpatialSkinDomains":uniform_skins,"actualDecodedUniformSkinRankCells":uniform_skin_cells,
         "actualDecodedRelativeAffineLinearSkinDomains":relative_skins,"actualDecodedRelativeLinearSkinContinuousSpans":relative_spans,
         "actualDecodedRelativeSkinAndPositionMorphCompositions":composed_tracks,
         "actualDecodedRelativeSkinAndDirectionMorphDomains":verified_direction_morph_domains,
@@ -266,7 +275,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedPrincipalAxisRelativeRotationDomains":cone_domains,"actualDecodedPrincipalAxisRelativeRotationGroups":cone_groups,
         "actualDecodedSharedQuaternionConeRotationDomains":shared_cone_domains,"actualDecodedSharedQuaternionConeRotationGroups":shared_cone_groups,
         "actualDecodedHingeRailRotationDomains":hinge_rail_domains,"actualDecodedHingeRailRotationGroups":hinge_rail_groups,
-        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance or a shared positive-cosine cone, including distinct rotation axes, or actual spatial variation across exact principal-axis hinge rails"}),domains))
+        "scope":"actual bind-space morphs, independently nondegenerate uniform spatial skin maps, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance or a shared positive-cosine cone, including distinct rotation axes, or actual spatial variation across exact principal-axis hinge rails"}),domains))
 }
 
 #[cfg(test)]
