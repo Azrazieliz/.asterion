@@ -19,10 +19,14 @@ fn split(mesh:&mut Mesh,e:Edge,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool
     let uses=&t.edges[&e];if mesh.vertices.len()==p.vertices||mesh.faces.len().checked_add(uses.len()).is_none_or(|n|n>p.faces){return Ok(false);}
     b.charge((p.origins+p.influences+uses.len()*p.face_sources+32)as u64,c)?;
     let a=&mesh.vertices[e[0]];let z=&mesh.vertices[e[1]];
+    // A unit-vector tangent accessor cannot in general encode the
+    // unnormalized affine midpoint of different authored frames. Rechart
+    // untouched geometry, but only subdivide a truly constant basis edge.
+    if a.basis!=z.basis{return Ok(false);}
     let(position,midpoint_error)=crate::native_geometry::midpoint_with_error(a.position,z.position,b,c)?;
     if position==a.position||position==z.position{return Ok(false);}
     let vertex=Vertex{position,uv:std::array::from_fn(|i|a.uv[i]*0.5+z.uv[i]*0.5),weights:merge_weights(&a.weights,&z.weights,p)?,
-        sources:merge_sources(&a.sources,&z.sources,p)?,active:true};let id=mesh.vertices.len();
+        sources:merge_sources(&a.sources,&z.sources,p)?,active:true,basis:a.basis};let id=mesh.vertices.len();
     let mut replacements=Vec::new();for u in uses{let source=&mesh.faces[u.face];let first=Face{vertices:[u.from,id,u.opposite],label:source.label.clone(),material:source.material,sources:source.sources.clone()};
         let second=Face{vertices:[id,u.to,u.opposite],label:source.label.clone(),material:source.material,sources:source.sources.clone()};replacements.push((u.face,first,second));}
     // The midpoint is exact up to a declared finite binary64 construction.

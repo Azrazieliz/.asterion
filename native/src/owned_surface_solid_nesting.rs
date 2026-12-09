@@ -127,7 +127,7 @@ mod future_exact_nested_material_fixtures{
         for (i,(a,z)) in [(0.,4.),(1.,3.),(1.5,2.5)].into_iter().enumerate(){
             let start=vertices.len();
             for point in [[a,a,a],[z,a,a],[z,z,a],[a,z,a],[a,a,z],[z,a,z],[z,z,z],[a,z,z]]{
-                vertices.push(Vertex{position:point,uv:[0.;2],weights:BTreeMap::new(),sources:vec![],active:true});
+                vertices.push(Vertex{position:point,uv:[0.;2],weights:BTreeMap::new(),sources:vec![],active:true,basis:None});
             }
             for ids in [[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],
                 [1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]{

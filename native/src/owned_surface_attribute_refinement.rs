@@ -68,6 +68,21 @@ pub(super) fn observe_color_catalogue(native:&Value,decoded:&Value,extent:usize,
     Ok(lanes.len())
 }
 
+/// No recomputed or sign-inverted tangent frame can impersonate a carried
+/// original. Compare actual GPU-facing binary32 normal/tangent accessors.
+pub(super) fn observe_tangent_basis(native:&Value,decoded:&Value,extent:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let source=&native["tangents"];let actual=&decoded["tangents"];
+    if source.is_null()||source.as_array().is_some_and(Vec::is_empty){
+        if !actual.is_null()&&!actual.as_array().is_some_and(Vec::is_empty){
+            return Err("E_EXPORT: unexpected actual decoded tangent basis".into());
+        }
+        return Ok(false);
+    }
+    exact_encoded_field::<3>(&native["normals"],&decoded["normals"],extent,b,c)?;
+    exact_encoded_field::<4>(source,actual,extent,b,c)?;
+    Ok(true)
+}
+
 pub(super) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],weights:&[Vec<f64>],
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(history)=component.get("surfaceEdgeSubdivisions").filter(|v|!v.is_null())else{return Ok(Value::Null)};

@@ -459,13 +459,19 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
     }else{0};
     let mut side=1usize;while side.checked_mul(side).ok_or("E_LIMIT: atlas grid extent")?<charts.len(){side+=1;}
     let mut positions=Vec::new();let mut faces=Vec::new();let mut coordinates=Vec::new();let mut normals_=Vec::new();let mut weights=Vec::new();let mut joints=Vec::new();
+    let mut tangents=Vec::new();
+    if mesh.vertices.first().is_some_and(|v|v.basis.is_some()){
+        b.reserve(bytes(p.output_vertices,32)?)?;
+    }
     let mut original_primary=Vec::new();
     if retain_bound_primary{b.reserve(bytes(p.output_vertices,16)?)?;}
     let mut topology_vertices=Vec::new();let mut uv_vertices=Vec::new();let mut uv_vertex_ids=BTreeMap::new();let mut origins=Vec::new();let mut ancestry=Vec::new();let mut labels=Vec::new();let mut face_materials=Vec::new();let mut chart_records=Vec::new();
     for(i,chart)in charts.iter().enumerate(){let mut mapped=BTreeMap::new();let mut face_ids=Vec::new();let first_face=faces.len();
         for(&source_face,local_face)in chart.faces.iter().zip(&chart.triangles){let mut face=[0usize;3];
             for corner in 0..3{b.charge((p.origins+p.influences+16)as u64,c)?;let local=local_face[corner];let vertex=chart.vertices[local];
-                let(normal,fan)=super::normals(mesh,t,vertex,source_face,b,c)?;let key=(local,fan);
+                let basis=mesh.vertices[vertex].basis;
+                let(normal,fan)=if let Some(frame)=basis{(frame.normal,0)}else{super::normals(mesh,t,vertex,source_face,b,c)?};
+                let key=(local,fan);
                 let index=if let Some(&index)=mapped.get(&key){index}else{
                     if positions.len()==p.output_vertices{return Err("E_LIMIT: actual UV/normal seam vertex duplication exceeds the output profile".into());}
                     let index=positions.len();let source=&mesh.vertices[vertex];let uv=chart.uv[local];
@@ -473,6 +479,7 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
                         (uv[1]*(1.-2.*p.padding)+p.padding+(i/side)as f64)/side as f64]}else{uv};
                     positions.push(source.position);coordinates.push(packed);normals_.push(normal);topology_vertices.push(vertex);origins.push(source.sources.clone());
                     if retain_bound_primary{original_primary.push(source.uv);}
+                    if let Some(frame)=basis{tangents.push(frame.tangent);}
                     let next=uv_vertex_ids.len();uv_vertices.push(*uv_vertex_ids.entry((i,local)).or_insert(next));
                     if !source.weights.is_empty(){joints.push(source.weights.keys().copied().collect::<Vec<_>>());weights.push(source.weights.values().copied().collect::<Vec<_>>());}
                     mapped.insert(key,index);index
@@ -511,6 +518,13 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
         report["materialsResampled"]=json!(false);
     }
     let mut result=source.clone();
+    if !tangents.is_empty(){
+        if tangents.len()!=positions.len(){return Err("E_BINDING: complete original normal-map tangent lane".into());}
+        result["tangents"]=json!(tangents);
+        report["originalTangentBasisRetained"]=json!(true);
+    }else if source.get("tangents").is_some(){
+        result.as_object_mut().ok_or("E_TYPE: editable surface tangent lane")?.remove("tangents");
+    }
     if let Some(colors)=transferred_colors{
         result["colors"]=colors;
         report["originalColorFieldsTransferred"]=json!(true);
@@ -687,6 +701,40 @@ mod developed_atlas_fixtures{
         assert_eq!(proof["components"][0]["decodedVertexColorSets"],2);
         let mut wrong=asset.clone();
         wrong["components"][0]["colors"]["1"][inserted][3]=json!(0.875);
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":wrong}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
+            .unwrap_err().to_string().contains("differs from its pinned original native field"));
+        Ok(())
+    }
+
+    #[test]
+    fn actual_authored_tangent_basis_survives_rechart_and_only_constant_basis_subdivision()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"joints":[],"frame":"metered","lengthUnit":"m","materials":[{"id":"surface","base_color":[1.,1.,1.,1.]}],
+            "components":[{"id":"directional-panel","material":0,
+                "vertices":[[0.,0.,0.],[2.,0.,0.],[2.,1.,0.],[0.,1.,0.]],"uv":[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],
+                "triangles":[[0,1,2],[0,2,3]],"weights":[],"joint_indices":[],
+                "normals":vec![[0.,0.,1.];4],
+                "tangents":[[1.,0.,0.,1.],[1.,0.,0.,1.],[0.,1.,0.,-1.],[0.,1.,0.,-1.]]}]});
+        let requirements=json!({"components":[{
+            "component":"directional-panel","targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["shell","shell"],"uvMode":"recover"}]});
+        let mut policy=policy();
+        policy["splitRatio"]=json!(1.4);
+        let prepared=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];let surface=&asset["components"][0];
+        let inserted=surface["sourceVertexWeights"].as_array().unwrap().iter().position(|v|*v==json!([[0,0.5],[1,0.5]])).unwrap();
+        assert_eq!(surface["tangents"][inserted],json!([1.,0.,0.,1.]));
+        assert_eq!(surface["uvCharts"][0]["uvSet"],1);
+        assert!(surface["sourceVertexWeights"].as_array().unwrap().iter().all(|v|*v!=json!([[0,0.5],[2,0.5]])));
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        assert_eq!(proof["components"][0]["actualAuthoredNormalTangentBasisDecoded"],true);
+        let mut wrong=asset.clone();
+        wrong["components"][0]["tangents"][inserted][3]=json!(-1.);
         let written=crate::owned_codec::encode(&codec,&json!({"actual":wrong}),&mut b,&cancel)?;
         let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
         assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)

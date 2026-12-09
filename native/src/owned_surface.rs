@@ -78,7 +78,9 @@ impl Policy{
             .and_then(|n|n.checked_add(source_bytes.checked_mul(4)?)).and_then(|n|n.checked_add(65536)).ok_or_else(||"E_LIMIT: total surface workspace".into())
     }
 }
-#[derive(Clone)]struct Vertex{position:Point,uv:[f64;2],weights:BTreeMap<usize,f64>,sources:Vec<(usize,f64)>,active:bool}
+#[derive(Clone,Copy,PartialEq)]struct ShadingBasis{normal:Point,tangent:[f64;4]}
+#[derive(Clone)]struct Vertex{position:Point,uv:[f64;2],weights:BTreeMap<usize,f64>,sources:Vec<(usize,f64)>,active:bool,
+    basis:Option<ShadingBasis>}
 #[derive(Clone)]struct Face{vertices:[usize;3],label:String,material:Option<usize>,sources:Vec<usize>}
 #[derive(Clone)]struct Mesh{vertices:Vec<Vertex>,faces:Vec<Face>,fixed:BTreeSet<usize>,features:BTreeMap<Edge,BTreeSet<String>>,
     target:f64,expected_components:usize,expected_boundaries:Option<usize>,expected_genus:Option<usize>,recover_uv:bool,exact_appearance:bool,history:Vec<Value>,deviation:f64}
@@ -136,7 +138,7 @@ pub(crate) fn inspect_measured_open_topology(vertices:&[Point],triangles:&[[usiz
         mesh.faces.try_reserve_exact(triangles.len())?;
         for &position in vertices{
             b.charge(16,c)?;
-            mesh.vertices.push(Vertex{position,uv:[0.;2],weights:BTreeMap::new(),sources:Vec::new(),active:true});
+            mesh.vertices.push(Vertex{position,uv:[0.;2],weights:BTreeMap::new(),sources:Vec::new(),active:true,basis:None});
         }
         for &vertices in triangles{
             b.charge(16,c)?;
@@ -176,15 +178,35 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
     let weights=array(&component["weights"])?;let indices=array(&component["joint_indices"])?;let labels=array(&requirements["faceLabels"])?;
     if positions.len()>p.vertices||faces.len()>p.faces||positions.len()<3||uv.is_some_and(|v|v.len()!=positions.len())||labels.len()!=faces.len()
         ||(!weights.is_empty()&&(weights.len()!=positions.len()||indices.len()!=positions.len()))||weights.is_empty()!=indices.is_empty(){return Err("E_TYPE: complete actual geometry, UV, labels and skin correspondence".into());}
-    for field in ["tangents","morphTargets","morph_targets","jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
+    for field in ["morphTargets","morph_targets","jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
         return Err(format!("E_UNSUPPORTED: explicit {field} transfer contract is required before topology editing").into());}}
+    let tangent_field=component.get("tangents").filter(|v|!v.is_null()&&v.as_array().is_none_or(|a|!a.is_empty()));
+    let basis_fields=if let Some(tangent)=tangent_field{
+        let tangent=array(tangent)?;let normal=array(&component["normals"])?;
+        if tangent.len()!=positions.len()||normal.len()!=positions.len(){
+            return Err("E_BINDING: complete actual normal and tangent basis per original render vertex".into());
+        }
+        Some((normal,tangent))
+    }else{None};
     let mut vertices=Vec::new();vertices.try_reserve_exact(positions.len())?;
     for(i,position)in positions.iter().enumerate(){b.charge(8,c)?;let mut skin=BTreeMap::new();
         if !weights.is_empty(){let w=array(&weights[i])?;let j=array(&indices[i])?;if w.len()!=j.len()||w.is_empty()||w.len()>p.influences{return Err("E_TYPE: complete retained skin influences".into());}
             let mut sum=0.;for(weight,joint)in w.iter().zip(j){b.charge(2,c)?;let weight=number(weight)?;let joint=count(joint)?;
                 if weight<0.||joint>=joints||skin.insert(joint,weight).is_some(){return Err("E_TYPE: unique actual nonnegative skin support".into());}sum+=weight;}
             if !sum.is_finite()||(sum-1.).abs()>p.solve_tolerance{return Err("E_TYPE: original skin weights must already form a partition of unity".into());}}
-        vertices.push(Vertex{position:vector(position)?,uv:uv.map(|v|vector(&v[i])).transpose()?.unwrap_or([0.;2]),weights:skin,sources:vec![(i,1.)],active:true});
+        let basis=if let Some((normals,tangents))=basis_fields{
+            b.charge(96,c)?;
+            let normal=vector::<3>(&normals[i])?;let tangent=vector::<4>(&tangents[i])?;
+            let direction=[tangent[0],tangent[1],tangent[2]];
+            // Keep the real authored orthonormal basis. Do not silently
+            // replace it with a synthesized normal or tangent frame.
+            if (length(normal)-1.).abs()>1e-5||(length(direction)-1.).abs()>1e-5||
+                dot(normal,direction).abs()>1e-5||(tangent[3]!=-1.&&tangent[3]!=1.){
+                return Err("E_RANGE: original normal maps need a finite unit orthogonal tangent basis and explicit handedness".into());
+            }
+            Some(ShadingBasis{normal,tangent})
+        }else{None};
+        vertices.push(Vertex{position:vector(position)?,uv:uv.map(|v|vector(&v[i])).transpose()?.unwrap_or([0.;2]),weights:skin,sources:vec![(i,1.)],active:true,basis});
     }
     let materials=component.get("faceMaterials").filter(|v|!v.is_null()).map(array).transpose()?;
     if materials.is_some_and(|v|v.len()!=faces.len()){return Err("E_SHAPE: complete prepared native face material incidence".into());}
@@ -195,7 +217,7 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
         expected_components:if derive_topology{0}else{count(&requirements["connectedComponents"])?},
         expected_boundaries:requirements.get("boundaryLoops").filter(|v|!v.is_null()).map(count).transpose()?,
         expected_genus:requirements.get("genusSum").filter(|v|!v.is_null()).map(count).transpose()?,recover_uv:mode=="recover",
-        exact_appearance:uv_fields.is_some_and(|v|v.keys().any(|key|key!="0"))||uv::has_color_fields(component),
+        exact_appearance:uv_fields.is_some_and(|v|v.keys().any(|key|key!="0"))||uv::has_color_fields(component)||basis_fields.is_some(),
         history:vec![],deviation:0.};
     let actual=topology(&mesh,p,b,c)?;
     if derive_topology{
@@ -255,18 +277,20 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
             for face in &mesh.faces{
                 b.charge(1,c)?;if let Some(index)=face.material{used.insert(index);}
             }
-            let mut retain_bound_primary=false;
+            let authored=uv::authored_fields(component)?;
+            let has_primary=component.get("uv").is_some_and(|v|!v.is_null())
+                ||component.get("uvs").is_some_and(|v|!v.is_null())
+                ||authored.is_some_and(|m|m.contains_key("0"));
+            // A signed tangent frame may address the original chart even
+            // absent a native image (e.g. anisotropic procedural shading).
+            let mut retain_bound_primary=mesh.recover_uv&&has_primary&&mesh.vertices.first().is_some_and(|v|v.basis.is_some());
             for index in used{
                 b.charge(48,c)?;
                 let material=array(&asset["materials"])?.get(index).ok_or("E_SCOPE: actual native material index during geometry preparation")?;
                 let texture_fields=b.with_live_scope(|b|texture_field_scope(material,b,c))?;
                 let binding_storage=bytes(texture_fields.len(),64)?;b.reserve(binding_storage)?;
-                let authored=uv::authored_fields(component)?;
                 if texture_fields.contains(&0){
-                    let has_original=component.get("uv").is_some_and(|v|!v.is_null())
-                        ||component.get("uvs").is_some_and(|v|!v.is_null())
-                        ||authored.is_some_and(|m|m.contains_key("0"));
-                    if !has_original{
+                    if !has_primary{
                         return Err("E_BINDING: an actual source material has no authored primary UV lane".into());
                     }
                     retain_bound_primary|=mesh.recover_uv;
