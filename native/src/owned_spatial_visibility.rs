@@ -531,10 +531,15 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
         let ray_start=if orthographic{[projected[0],projected[1],ZERO]}else{[ZERO;3]};
         if !x.defined||!y.defined||x.low<=scope.margin||x.high>=scope.camera.width-scope.margin
             ||y.low<=scope.margin||y.high>=scope.camera.height-scope.margin{return Ok(ResultCell::Unknown);}
-        let mut complete=match masks{
-            Some((m,key))=>m.alpha_at(scope.target,key,scope.chosen.weights,b,c)?==AlphaSupport::Solid,
-            None=>true,
-        };
+        // A ray blocker cannot certify an authored material-point
+        // occlusion if the target point was itself masked away or if
+        // target transparency would make its existence ambiguous.
+        if let Some((m,key))=masks{
+            if m.alpha_at(scope.target,key,scope.chosen.weights,b,c)?!=AlphaSupport::Solid{
+                return Ok(ResultCell::Unknown);
+            }
+        }
+        let mut complete=true;
         for (i,triangle) in scope.triangles.iter().enumerate(){
             let alpha=masks.map_or(AlphaSupport::Solid,|(m,key)|m.alpha(i,key));
             if i==scope.target||alpha==AlphaSupport::Hidden{continue;}
