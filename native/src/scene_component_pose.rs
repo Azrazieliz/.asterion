@@ -92,3 +92,44 @@ pub(crate) fn admit_scale(times:&[f64],values:&[f32],mode:&str,admit:&dyn Fn(u64
     }
     Ok(())
 }
+
+pub(crate) struct Hierarchy{
+    pub parents:Vec<Option<usize>>,
+    pub order:Vec<usize>,
+}
+impl Hierarchy{
+    pub(crate) fn requested(parts:&[&Value])->bool{parts.iter().any(|part|!part["parentComponent"].is_null())}
+    pub(crate) fn read(parts:&[&Value],mut admit:impl FnMut(u64)->Result<()>)->Result<Option<Self>>{
+        use std::collections::{BTreeMap,VecDeque};
+        if !Self::requested(parts){return Ok(None);}
+        let mut ids=BTreeMap::new();
+        for (i,p) in parts.iter().enumerate(){
+            let id=p["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: ordinary hierarchy needs exact component IDs")?;
+            admit(u64::try_from(id.len())?.checked_add(128).ok_or("E_LIMIT: parent component ID work")?)?;
+            if ids.insert(id,i).is_some(){return Err("E_CONFLICT: repeated component identity in an ordinary object hierarchy".into());}
+        }
+        let mut parents=Vec::new();parents.try_reserve_exact(parts.len())?;
+        let mut order=Vec::new();order.try_reserve_exact(parts.len())?;
+        let mut children=Vec::new();children.try_reserve_exact(parts.len())?;
+        children.resize_with(parts.len(),Vec::new);
+        let mut ready=VecDeque::new();ready.try_reserve_exact(parts.len())?;
+        for (i,part) in parts.iter().enumerate(){
+            admit(128)?;
+            let source=&part["parentComponent"];
+            let parent=if source.is_null(){None}else{
+                let name=source.as_str().ok_or("E_BINDING: exact source ordinary parent component ID")?;
+                admit(u64::try_from(name.len())?)?;
+                Some(*ids.get(name).filter(|&&id|id!=i).ok_or("E_BINDING: actual declared ordinary parent must be an existing different component")?)
+            };
+            if let Some(parent)=parent{children[parent].push(i);}else{ready.push_back(i);}
+            parents.push(parent);
+        }
+        while let Some(node)=ready.pop_front(){
+            admit(96)?;
+            order.push(node);
+            for &child in &children[node]{admit(48)?;ready.push_back(child);}
+        }
+        if order.len()!=parts.len(){return Err("E_CONFLICT: actual authored object component hierarchy is cyclic".into());}
+        Ok(Some(Self{parents,order}))
+    }
+}

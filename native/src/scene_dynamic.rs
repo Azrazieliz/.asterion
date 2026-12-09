@@ -393,8 +393,13 @@ impl Rig{
                 }
             }
         }
+        let graph=if super::component_pose::Hierarchy::requested(parts){
+            bytes=bytes.checked_add(parts.len().checked_mul(384).ok_or("E_LIMIT: native rig object hierarchy storage")?)
+                .filter(|n|*n<=limit).ok_or("E_LIMIT: native retained component graph and rig allocation")?;
+            super::component_pose::Hierarchy::read(parts,&admit)?
+        }else{None};
         let mut materialized=BTreeSet::new();
-        for(part,instance)in parts.iter().zip(instances){
+        for (part_index,(part,instance)) in parts.iter().zip(instances).enumerate(){
             let targets=instance.geometry.deformation.morphs.len();
             let influences=(instance.geometry.deformation.influences.len()as u64).checked_mul(instance.geometry.positions.len()as u64)
                 .and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: authored rig joint validation work")?;
@@ -412,11 +417,12 @@ impl Rig{
                 return Err("E_CONFLICT: direct object pose cannot own a skinned or original matrix component".into());
             }
             let trs=rest.unwrap_or_default();
-            let matrix=if rest.is_some()||has_direct{None}else{Some(instance.world)};
-            let node=Node{matrix,translation:trs.translation,rotation:trs.rotation,scale:trs.scale,weights,skin,parent:None};
+            let matrix=if rest.is_some()||has_direct{None}else if graph.is_some(){Some(component_rest_matrix(part)?)}else{Some(instance.world)};
+            let parent=graph.as_ref().and_then(|graph|graph.parents[part_index]).map(|id|instances[id].node);
+            let node=Node{matrix,translation:trs.translation,rotation:trs.rotation,scale:trs.scale,weights,skin,parent};
             if !materialized.insert(instance.node){
                 let previous=&nodes[instance.node];
-                if previous.matrix!=node.matrix||previous.weights!=node.weights||previous.skin!=node.skin||
+                if graph.is_some()||previous.matrix!=node.matrix||previous.weights!=node.weights||previous.skin!=node.skin||
                     previous.translation!=node.translation||previous.rotation!=node.rotation||previous.scale!=node.scale{
                     return Err("E_CONFLICT: component primitives disagree about their node state".into());
                 }
@@ -650,6 +656,16 @@ fn quaternion(q:[f32;4])->Result<[f32;4]>{
 }
 pub(super) fn component_trs_matrix(value:super::component_pose::Trs)->Result<M4>{
     Ok(trs(value.translation,quaternion(value.rotation)?,value.scale))
+}
+pub(super) fn component_rest_matrix(part:&Value)->Result<M4>{
+    if let Some(rest)=super::component_pose::Trs::rest(part)?{return component_trs_matrix(rest);}
+    let matrix=part.get("transform").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<M4>(v.clone())).transpose()?;
+    let matrix=matrix.map(|m|if part["matrixConvention"]=="column-major"{m}
+        else{std::array::from_fn(|i|std::array::from_fn(|j|m[j][i]))}).unwrap_or(IDENTITY);
+    if matrix.iter().flatten().any(|n|!n.is_finite()){
+        return Err("E_TYPE: finite ordinary component rest matrix".into());
+    }
+    Ok(matrix)
 }
 fn trs(t:V3,q:[f32;4],s:V3)->M4{
     let[x,y,z,w]=q;let mut result=IDENTITY;

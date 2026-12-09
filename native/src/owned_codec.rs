@@ -967,7 +967,31 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}
         nodes.push(node);
     }
-    let mesh_nodes=nodes.len();let mut skins=Vec::new();
+    let mesh_nodes=nodes.len();
+    let mut scene=Vec::new();
+    if parts.iter().any(|part|!part["parentComponent"].is_null()){
+        let scratch=u64::try_from(byte_extent(&[mesh_nodes,512])?)?;
+        b.reserve(scratch)?;
+        let refs=parts.iter().collect::<Vec<_>>();
+        let graph=crate::scene_asset::component_pose::Hierarchy::read(&refs,|n|b.charge(n,c))?
+            .ok_or("E_INTERNAL: requested ordinary object hierarchy")?;
+        let mut children=vec![Vec::<usize>::new();mesh_nodes];
+        for (index,parent) in graph.parents.into_iter().enumerate(){
+            b.charge(96,c)?;
+            if let Some(parent)=parent{children[parent].push(index);}else{scene.push(index);}
+        }
+        for (i,descendants) in children.into_iter().enumerate(){
+            if !descendants.is_empty(){nodes[i]["children"]=json!(descendants);}
+        }
+        for (i,part) in parts.iter().enumerate(){
+            if (!part["parentComponent"].is_null()||!nodes[i]["children"].is_null())
+                && (!nodes[i]["skin"].is_null()||!part["finalWorldDeformation"].is_null()){
+                return Err("E_CONFLICT: explicit object hierarchy cannot mix with skin or final-world surface ownership".into());
+            }
+        }
+        b.release(scratch);
+    }else{scene.extend(0..mesh_nodes);}
+    let mut skins=Vec::new();
     if let Some(skeleton)=mesh["skeleton"].as_array().filter(|rows|!rows.is_empty()){
         let mut inverse=Vec::new();for joint in skeleton{let matrix=native_array(&json!([joint["inverse_bind"].clone()]),16)?;inverse.extend(matrix.iter().flat_map(|v|v.to_le_bytes()));}
         let inverse_id=append(&inverse,5126,"MAT4",skeleton.len(),None,None)?;
@@ -1177,7 +1201,7 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             drop(encoded);b.live_bytes=baseline.checked_add(retained).ok_or("E_LIMIT: appended authored map accounting")?;
         }
     }padded(&mut binary,0);
-    let mut scene=(0..mesh_nodes).collect::<Vec<_>>();if let Some(skeleton)=mesh["skeleton"].as_array(){scene.extend(skeleton.iter().enumerate().filter(|(_,joint)|joint["parent"].is_null()).map(|(i,_)|mesh_nodes+i));}
+    if let Some(skeleton)=mesh["skeleton"].as_array(){scene.extend(skeleton.iter().enumerate().filter(|(_,joint)|joint["parent"].is_null()).map(|(i,_)|mesh_nodes+i));}
     let mut document=json!({"asset":{"version":"2.0","generator":"Asterion native owned output"},"scene":0,"scenes":[{"nodes":scene}],
         "nodes":nodes,"meshes":meshes,"skins":skins,"materials":materials,"images":images,"textures":textures,"animations":animations,
         "buffers":[{"byteLength":binary.len()}],"bufferViews":views,"accessors":accessors});
@@ -1815,6 +1839,50 @@ mod wp04_glb_source_tests {
         let mut wrong=source;
         wrong["timeline"]["channels"][2]["samples"][1][1][0]=json!(1.25);
         assert!(glb(&wrong,&mut b,&c).unwrap_err().to_string().contains("singularity"));
+    }
+
+    #[test]
+    fn ordinary_hinged_assembly_reopens_the_rendered_parent_relationship(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let source=json!({"lengthUnit":"m","components":[
+            {"id":"handle","parentComponent":"hinge","nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[0.75,0.,0.]},
+                "vertices":[[-0.125,-0.125,0.],[0.125,-0.125,0.],[0.,0.125,0.]],"triangles":[[0,1,2]],"material":0},
+            {"id":"hinge","vertices":[[-0.25,-0.5,-0.125],[0.25,-0.5,-0.125],[0.,0.,-0.125]],"triangles":[[0,1,2]],"material":0}],
+            "materials":[{"id":"paint","base_color":[0.35,0.65,0.55,1.]}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[{"target":{"kind":"component","id":"hinge"},"path":"translation","interpolation":"LINEAR",
+                    "samples":[[0.,0.,0.],[0.,0.5,0.]]}]}});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let result=encode(&program,&json!({"scene":source}),&mut b,&c).unwrap();
+        let geometry=decode(&program,&json!({"bytes":result["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(geometry["document"]["scenes"][0]["nodes"],json!([1]));
+        assert_eq!(geometry["document"]["nodes"][1]["children"],json!([0]));
+        assert_eq!(geometry["document"]["nodes"][0]["translation"],json!([0.75,0.,0.]));
+        let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let reopened=crate::scene_asset::NativeAsset::load(&bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let frame=|time|json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.}});
+        let observe=|time| {
+            let frame=frame(time);
+            let native=crate::scene_asset::rasterize_native_scene(&source,&frame,64,64,&render_budget,
+                &|_,_,_|Err("E_DEPENDENCY: unexpected object fixture media read".into()),&c).unwrap();
+            let conventional=reopened.render(64,64,&crate::scene_asset::NativeView::from_value(&frame).unwrap(),&render_budget,&c).unwrap();
+            // The child appears first in source order but second in active
+            // scene traversal. Compare measured occupied pixels, not renderer
+            // local face IDs that can legitimately follow traversal order.
+            assert!(native.face_ids.iter().zip(conventional.face_ids()).all(|(a,b)|(*a==u32::MAX)==(*b==u32::MAX)));
+            native.face_ids
+        };
+        assert_ne!(observe(0.0),observe(0.5));
+        let mut independent=source.clone();
+        independent["components"][0].as_object_mut().unwrap().remove("parentComponent");
+        assert!(mechanical_glb::observe_ordinary_scene_bytes(&independent,&bytes,&mut b,&c).is_err());
+        let mut cyclic=source;
+        cyclic["components"][1]["parentComponent"]=json!("handle");
+        assert!(glb(&cyclic,&mut b,&c).unwrap_err().to_string().contains("cyclic"));
     }
 
     #[test]

@@ -1562,9 +1562,13 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
     }
     b.reserve(u64::try_from(byte_extent(&[size,512])?)?)?;
     let mut parts=BTreeMap::new();let mut rig=BTreeMap::new();
-    for component in components{
+    let graph=if ordinary_morphs&&components.iter().any(|part|!part["parentComponent"].is_null()){
+        b.reserve(u64::try_from(byte_extent(&[components.len(),416])?)?)?;
+        crate::scene_asset::component_pose::Hierarchy::read(&components.iter().collect::<Vec<_>>(),|n|b.charge(n,c))?
+    }else{None};
+    for (i,component) in components.iter().enumerate(){
         b.charge(1,c)?;let id=component["id"].as_str().ok_or("E_EXPORT: stable native component name")?;
-        if parts.insert(id,component).is_some(){return Err("E_EXPORT: ambiguous native component name".into());}
+        if parts.insert(id,(i,component)).is_some(){return Err("E_EXPORT: ambiguous native component name".into());}
     }
     for (i,joint) in joints.iter().enumerate(){
         b.charge(1,c)?;if rig.insert(joint["id"].as_str().ok_or("E_EXPORT: stable native joint name")?,(i,joint)).is_some(){
@@ -1595,6 +1599,8 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
             }
         }
     }
+    let mut carries_objects=vec![false;components.len()];
+    if let Some(graph)=&graph{for parent in graph.parents.iter().flatten(){b.charge(1,c)?;carries_objects[*parent]=true;}}
     let scene=document.default_scene().ok_or("E_EXPORT: actual decoded alternate has no active scene")?;
     let mut pending=Vec::new();pending.try_reserve_exact(size)?;
     for node in scene.nodes(){pending.push((node,None));}
@@ -1604,13 +1610,18 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
         if !seen.insert(node.index()){return Err("E_EXPORT: repeated active scene node or cycle".into());}
         let id=node.name().ok_or("E_EXPORT: actual active node identity")?;
         if let Some(mesh)=node.mesh(){
-            let part=parts.remove(id).ok_or("E_EXPORT: unexpected active geometry component")?;
+            let (i,part)=parts.remove(id).ok_or("E_EXPORT: unexpected active geometry component")?;
+            let parent_expected=graph.as_ref().and_then(|graph|graph.parents[i]);
             let rest_matched=if ordinary_morphs{ordinary_node_transform(part,&node,direct.contains(id))?}
                 else{node.transform().matrix()==[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]};
-            if !seen_mesh.insert(mesh.index())||mesh.name()!=Some(id)||parent.is_some()||!rest_matched{
+            if !seen_mesh.insert(mesh.index())||mesh.name()!=Some(id)||parent!=parent_expected||graph.is_some()&&node.index()!=i||!rest_matched{
                 return Err("E_EXPORT: actual animated component was reparented, moved or duplicated".into());
             }
             let skinned=!driven.contains(id)&&part["weights"].as_array().is_some_and(|rows|!rows.is_empty());
+            if (parent_expected.is_some()||carries_objects[i])
+                && (skinned||driven.contains(id)){
+                return Err("E_CONFLICT: decoded parented object overlaps a skin or solved world surface".into());
+            }
             if direct.contains(id)&&(skinned||driven.contains(id)){
                 return Err("E_CONFLICT: direct conventional object motion competes with a separately owned skin or final world surface".into());
             }

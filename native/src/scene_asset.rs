@@ -1418,13 +1418,36 @@ impl NativeAsset{
                 .checked_mul(128).ok_or("E_LIMIT: native influence work")?).ok_or("E_LIMIT: native skin work")?;}}}
             Ok(work)
         };
-        let preparation=parts.iter().try_fold(identity_work,|total,part|->Result<u64>{
+        let has_graph=component_pose::Hierarchy::requested(&parts);
+        let graph_allocation=if has_graph{parts.len().checked_mul(512).ok_or("E_LIMIT: native component graph allocation")?}else{0};
+        if graph_allocation>budget.decoded_bytes{return Err("E_LIMIT: native component graph resident state".into());}
+        let graph_work=if has_graph{parts.iter().try_fold(0u64,|n,part|->Result<u64>{
+            check(c)?;n.checked_add(2304).and_then(|n|n.checked_add(part["id"].as_str().map_or(0,|v|v.len()) as u64))
+                .and_then(|n|n.checked_add(part["parentComponent"].as_str().map_or(0,|v|v.len()) as u64))
+                .ok_or_else(||"E_LIMIT: native component graph workload".into())
+        })?}else{0};
+        let preparation=parts.iter().try_fold(identity_work.checked_add(graph_work).ok_or("E_LIMIT: native component graph preparation")?,|total,part|->Result<u64>{
             check(c)?;total.checked_add(part_work(part)?).ok_or_else(||"E_LIMIT: native geometry work".into())
         })?;
         let mut admitted=budget.clone();admitted.fragment_work=budget.fragment_work.checked_sub(preparation).ok_or("E_RESOURCE_EXHAUSTED: native scene preparation work")?;
         let budget=&admitted;check(c)?;work.set(identity_work);
         let source=crate::operative::digest("native-explicit-mesh",value)?;
-        let mut instances=Vec::new();let mut materials=Vec::new();let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut bytes=0usize;
+        if has_graph{work.set(work.get().checked_add(graph_work).ok_or("E_LIMIT: native component graph consumed work")?);}
+        let graph=component_pose::Hierarchy::read(&parts,&|_|check(c))?;
+        let (worlds,attachments)=if let Some(graph)=&graph{
+            let mut worlds=vec![IDENTITY;parts.len()];let mut attachments=vec![false;parts.len()];
+            for &index in &graph.order{
+                check(c)?;let local=dynamic::component_rest_matrix(parts[index])?;
+                let world=if let Some(parent)=graph.parents[index]{
+                    attachments[index]=true;attachments[parent]=true;matmul(worlds[parent],local)
+                }else{local};
+                if world.iter().flatten().any(|entry|!entry.is_finite()){return Err("E_RANGE: composed native object transform".into());}
+                worlds[index]=world;
+            }
+            (worlds,attachments)
+        }else{(Vec::new(),Vec::new())};
+        let mut instances=Vec::new();let mut materials=Vec::new();let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut bytes=graph_allocation;
+        let mut object_nodes=BTreeSet::new();
         let mut vertices=0usize;let mut triangles=0usize;let mut textures=native::Textures::new(resolve,budget,work);let mut identities=BTreeSet::new();
         for (index,part) in parts.iter().enumerate(){
             check(c)?;
@@ -1498,18 +1521,19 @@ impl NativeAsset{
                 }
                 Some(mapped)
             };
-            let world=if let Some(rest)=component_pose::Trs::rest(part)?{
-                dynamic::component_trs_matrix(rest)?
-            }else{part.get("transform").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<M4>(v.clone())).transpose()?.map(|m|
-                if part["matrixConvention"]=="column-major"{m}else{std::array::from_fn(|column|std::array::from_fn(|row|m[row][column]))}).unwrap_or(IDENTITY)};
-            if world.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: explicit mesh transform".into());}
+            let world=if has_graph{worlds[index]}else{dynamic::component_rest_matrix(part)?};
+            if attachments.get(index)==Some(&true)&&!deformation.influences.is_empty(){
+                return Err("E_CONFLICT: explicit object hierarchy cannot parent or be parented by a skinned part".into());
+            }
             for p in &positions{let p=position(world,*p);for k in 0..3{bounds[0][k]=bounds[0][k].min(p[k]);bounds[1][k]=bounds[1][k].max(p[k]);}}
             let mut attributes=vec!["POSITION".into()];if normals.is_some(){attributes.push("NORMAL".into());}for set in uvs.keys(){attributes.push(format!("TEXCOORD_{set}"));}
             let geometry=Arc::new(Geometry{positions,normals,tangents,uvs,colors,triangles:faces,attributes,deformation});
             let node=part["node"].as_u64().map(usize::try_from).transpose()?.unwrap_or(index);let primitive=part["primitive"].as_u64().map(usize::try_from).transpose()?.unwrap_or(0);
-            if node>=budget.nodes||!identities.insert((node,primitive)){return Err("E_IDENTITY: native component node/primitive".into());}
+            if node>=budget.nodes||!identities.insert((node,primitive))||has_graph&&!object_nodes.insert(node){return Err("E_IDENTITY: native component node/primitive".into());}
             instances.push(Instance{node,node_name:part["name"].as_str().or_else(||part["id"].as_str()).unwrap_or("Surface").into(),mesh:index,primitive,material:mat,face_materials,geometry,world,normal:normal_matrix(world)?});
         }
+        drop(graph);drop(worlds);drop(attachments);drop(object_nodes);
+        bytes-=graph_allocation;
         let mut bindings=value["semanticBindings"].as_array().cloned().unwrap_or_default();
         for binding in &mut bindings{if binding["node"].is_null(){let component=binding["component"].as_str().ok_or("E_TYPE: native semantic component")?;let index=parts.iter().position(|p|p["id"]==component).ok_or("E_SCOPE: semantic component")?;binding["node"]=json!(instances[index].node);binding["primitive"]=json!(instances[index].primitive);}
             let node=usize::try_from(binding["node"].as_u64().ok_or("E_TYPE: explicit semantic node")?)?;
