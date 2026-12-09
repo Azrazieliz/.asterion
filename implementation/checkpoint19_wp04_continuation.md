@@ -4476,3 +4476,11 @@ fixture compares analytical full and clipped intervals, including
 a zero boundary coefficient, and rejects a negative posed medium.
 Scattering, refraction, general heterogeneous media and viewer
 parity are not inferred.
+
+Volume tracing now visits the actual ray BVH once and orders the
+true hits by their exact rational parameters (original face ID breaks
+ties). Live determinant and interval storage is metered from the
+observed crossings, rather than fixed 64-entry arrays. Clear volume
+boundaries do not also consume opaque-surface hit capacity; their
+original surface ordinals are still preserved for mesh binding.
+Future source covers ordering and more than 64 actual crossings.

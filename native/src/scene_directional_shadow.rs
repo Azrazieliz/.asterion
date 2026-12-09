@@ -107,7 +107,9 @@ impl Policy{
         "diffuseReflectionDepthLimit":self.reflection_depth,"reflectionSamplesPerSurface":self.reflection_samples,
         "nativeGeometricMirrorRaysAdmitted":self.ideal_mirror,"nativeMirrorBounceDepthLimit":self.mirror_depth,
         "roughConductorSamplesPerVisibleFragment":self.rough_samples,
-        "homogeneousSecondaryLightAbsorption":self.volume.is_some(),"nativePrimaryCameraSurfaceVolumeAbsorption":self.volume.is_some(),
+        "homogeneousSecondaryLightAbsorption":self.volume.is_some_and(|policy|!policy.includes_affine()),
+        "spatiallyAffineSecondaryLightAbsorptionAdmitted":self.volume.is_some_and(volume_absorption::Policy::includes_affine),
+        "nativePrimaryCameraSurfaceVolumeAbsorption":self.volume.is_some(),
         "unrestrictedGlobalIllumination":false})}
     pub(super) fn has_environment(self)->bool{self.environment.is_some()}
     fn directions(self,direction:V3)->([V3;16],usize){
@@ -213,7 +215,7 @@ impl Observation{
 }
 pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,hits:u64,emitters:u64,reflections:u64,
     local_environment:Vec<[f64;3]>,local_reflection:Vec<[f64;3]>,reflection_lamps:Vec<(V3,V3)>,depth:usize,mirror_depth:usize,
-    volumes:Option<volume_absorption::Volumes>}
+    volumes:Option<volume_absorption::Volumes>,surface_eligible:Option<Vec<bool>>}
 #[derive(Clone,Copy)]
 struct BounceFrame{surface:SurfaceBounce,throughput:[f64;3],next:usize,depth:usize,lit:bool}
 
@@ -304,6 +306,15 @@ impl Shadow{
             Ok(g.triangles[face.triangle].map(|index|position(instance.world,g.positions[index as usize]).map(f64::from)))
         },&mut meter,c)?;
         let volumes=if policy.volume.is_some(){volume_absorption::Volumes::prepare(asset,view,policy.volume,&mut meter,c)?}else{None};
+        let surface_eligible=if volumes.is_some(){
+            meter.reserve(u64::try_from(faces.len())?.checked_add(64).ok_or("E_LIMIT: actual optical and geometric ray eligibility")?)?;
+            let mut eligible=Vec::new();eligible.try_reserve_exact(faces.len())?;
+            for face in &faces{
+                meter.charge(16,c)?;
+                eligible.push(asset.materials[asset.instances[face.instance].face_material(face.triangle)].volume_absorption.is_none());
+            }
+            Some(eligible)
+        }else{None};
         let local_environment=cosine_samples(policy.environment.filter(|env|policy.emissive_area||
             policy.reflection_samples!=0||env.sky!=[0.;3]||env.ground!=[0.;3]).map_or(0,|env|env.samples),&mut meter,c)?;
         let local_reflection=cosine_samples(policy.reflection_samples,&mut meter,c)?;
@@ -313,11 +324,11 @@ impl Shadow{
             meter.reserve(width.checked_mul(64).ok_or("E_LIMIT: actual reflected emitter catalog")?)?;
             view.lighting.directional.clone()
         };
-        Ok((faces,tree,local_environment,local_reflection,reflection_lamps,volumes))
+        Ok((faces,tree,local_environment,local_reflection,reflection_lamps,volumes,surface_eligible))
         })();
         *work=work.checked_add(meter.work).filter(|n|*n<=limit).ok_or("E_LIMIT: consumed directional shadow preparation work")?;
-        let(faces,tree,local_environment,local_reflection,reflection_lamps,volumes)=prepared?;
-        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes})
+        let(faces,tree,local_environment,local_reflection,reflection_lamps,volumes,surface_eligible)=prepared?;
+        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes,surface_eligible})
     }
     pub(super) fn observation(&self)->Observation{
         Observation{triangles:self.faces.len(),rays:self.rays,hits:self.hits,emitters:self.emitters,reflections:self.reflections,depth:self.depth,mirror_depth:self.mirror_depth,
@@ -333,7 +344,6 @@ impl Shadow{
         self.rays=self.rays.checked_add(1).filter(|v|*v<=self.policy.maximum_rays)
             .ok_or("E_RESOURCE_EXHAUSTED: signed actual camera and light ray count")?;
         let value=self.meter.with_live_scope(|meter|{
-            meter.reserve(32768)?;
             let path=volumes.trace(Ray{origin:point.map(f64::from),direction},meter,c)?;
             path.at(Some([parameter;2]),meter,c)
         });
@@ -643,7 +653,6 @@ impl Shadow{
             self.rays=self.rays.checked_add(1).filter(|n|*n<=self.policy.maximum_rays)
                 .ok_or("E_RESOURCE_EXHAUSTED: actual native directional shadow ray count")?;
             let path=if let Some(volumes)=&self.volumes{
-                self.meter.reserve(32768)?;
                 Some(volumes.trace(Ray{origin,direction},&mut self.meter,c)?)
             }else{None};
             let mut excluded=[usize::MAX;65];excluded[0]=receiver;let mut used=1usize;
@@ -651,7 +660,8 @@ impl Shadow{
             let mut emission=[0f64;3];
             let mut bounce=None;
             for _ in 0..self.policy.maximum_hits{
-                let hit=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
+                let hit=self.tree.closest_filtered(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],
+                    self.surface_eligible.as_deref(),&mut self.meter,c)?;
                 let Some(hit)=hit else{
                     let volume=path.as_ref().map(|path|path.at(None,&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
                     return Ok((std::array::from_fn(|k|transmittance[k]*volume[k]),emission,bounce));
@@ -734,7 +744,8 @@ impl Shadow{
             }
             // Inspect the path after the last admitted transparent candidate
             // before declaring it clear. An additional hit remains unknown.
-            let more=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
+            let more=self.tree.closest_filtered(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],
+                    self.surface_eligible.as_deref(),&mut self.meter,c)?;
             if more.is_some(){return Err("E_RESOURCE_EXHAUSTED: actual transparent occluder chain exceeds shadow grant".into());}
             let volume=path.as_ref().map(|path|path.at(None,&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
             Ok((std::array::from_fn(|k|transmittance[k]*volume[k]),emission,bounce))
@@ -786,7 +797,7 @@ mod future_directional_shadow_source{
         let affine_view=NativeView::from_value(&json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
             "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
             "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":8,
-                "maximumIntersectionsPerRay":8,"surfaceBiasMetres":0.,
+                "maximumIntersectionsPerRay":1,"surfaceBiasMetres":0.,
                 "volumeAbsorption":{"schema":"asterion.native-posed-affine-absorption/1","maximumIndependentShellPairs":256,
                     "maximumCrossingsPerRay":8,"maximumPathLengthUncertaintyMetres":1e-8,"maximumOpticalDepthUncertainty":1e-8}}}})).unwrap();
         let mut affine_ray=Shadow::new(&scene_affine.asset,&affine_view,affine_view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();

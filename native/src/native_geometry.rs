@@ -306,6 +306,13 @@ impl Bvh{
     /// Exact distance ordering with original input index as the equal-distance
     /// tie break. Exclusions are sorted original indices, never guessed labels.
     pub fn closest(&self,ray:Ray,interval:Interval,excluded:&[usize],budget:&mut Budget,cancel:&AtomicBool)->Result<Option<Hit>>{
+        self.closest_filtered(ray,interval,excluded,None,budget,cancel)
+    }
+    /// Eligibility does not renumber the original geometry or its exact
+    /// tie breaks. A pure volume boundary is not also a surface hit.
+    pub(crate) fn closest_filtered(&self,ray:Ray,interval:Interval,excluded:&[usize],eligible:Option<&[bool]>,
+        budget:&mut Budget,cancel:&AtomicBool)->Result<Option<Hit>>{
+        if eligible.is_some_and(|v|v.len()!=self.triangles.len()){return Err("E_TYPE: complete exact native ray eligibility domain".into());}
         budget.charge(excluded.len()as u64+1,cancel)?;
         interval.validate()?;if ray.origin.iter().chain(&ray.direction).any(|v|!v.is_finite())||ray.direction.iter().all(|v|*v==0.){return Err("E_TYPE: finite nonzero actual ray direction".into());}
         if excluded.windows(2).any(|w|w[0]>=w[1])||excluded.last().is_some_and(|id|*id>=self.triangles.len()){return Err("E_TYPE: sorted distinct actual triangle exclusions".into());}
@@ -315,7 +322,7 @@ impl Bvh{
             let mut arithmetic=Arithmetic{budget,cancel};
             while length!=0{length-=1;let node=&self.nodes[stack[length]];arithmetic.work(32)?;if !node.bounds.hit(ray,interval,upper){continue;}
                 if let Some(children)=node.children{if length+2>stack.len(){return Err("E_LIMIT: balanced BVH traversal depth".into());}stack[length]=children[1];stack[length+1]=children[0];length+=2;continue;}
-                for position in node.start..node.end{let index=self.order[position];arithmetic.work((usize::BITS-excluded.len().leading_zeros())as u64+1)?;if excluded.binary_search(&index).is_ok(){continue;}
+                for position in node.start..node.end{let index=self.order[position];arithmetic.work((usize::BITS-excluded.len().leading_zeros())as u64+1)?;if eligible.is_some_and(|mask|!mask[index])||excluded.binary_search(&index).is_ok(){continue;}
                     let Some(hit)=exact_hit(index,self.triangles[index].points,ray,interval,&mut arithmetic)?else{continue;};
                     let replace=if let Some(current)=&best{match arithmetic.ratio_compare(&hit.n,&hit.d,&current.n,&current.d)?{Ordering::Less=>true,Ordering::Equal=>hit.index<current.index,Ordering::Greater=>false}}else{true};
                     if replace{upper=arithmetic.display(&hit.n,&hit.d)?.upper;best=Some(hit);}
@@ -323,6 +330,66 @@ impl Bvh{
             }
             best.as_ref().map(|hit|display_hit(hit,self.triangles[hit.index].points,&mut arithmetic)).transpose()
         })();budget.release(EXACT_SCRATCH);result
+    }
+    /// Enumerate actual intersections in exact parameter order with one
+    /// BVH traversal. Charge every retained exact determinant and do not
+    /// round distances to order nearby independent layers.
+    pub(crate) fn ordered_hits(&self,ray:Ray,interval:Interval,limit:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<Vec<Hit>>{
+        interval.validate()?;
+        if limit==0||ray.origin.iter().chain(&ray.direction).any(|v|!v.is_finite())||ray.direction.iter().all(|v|*v==0.){
+            return Err("E_TYPE: positive hit grant and finite nonzero actual ray direction".into());
+        }
+        let Some(root)=self.root else{return Ok(Vec::new());};
+        let output=budget.with_live_scope(|budget|->Result<Vec<Hit>>{
+            budget.reserve(EXACT_SCRATCH)?;
+            let mut arithmetic=Arithmetic{budget,cancel};
+            let mut stack=[0usize;128];stack[0]=root;let mut length=1;let mut hits=Vec::new();
+            while length!=0{
+                length-=1;let node=&self.nodes[stack[length]];arithmetic.work(32)?;
+                if !node.bounds.hit(ray,interval,interval.maximum){continue;}
+                if let Some(children)=node.children{
+                    if length+2>stack.len(){return Err("E_LIMIT: actual ordered ray BVH traversal depth".into());}
+                    stack[length]=children[1];stack[length+1]=children[0];length+=2;continue;
+                }
+                for pos in node.start..node.end{
+                    let index=self.order[pos];arithmetic.work(16)?;
+                    let Some(hit)=exact_hit(index,self.triangles[index].points,ray,interval,&mut arithmetic)?else{continue;};
+                    if hits.len()==limit{return Err("E_RESOURCE_EXHAUSTED: actual exact ordered ray crossing grant".into());}
+                    let bytes=[&hit.n,&hit.d,&hit.u,&hit.v].iter().try_fold(384u64,|sum,value|
+                        sum.checked_add(value.bits().div_ceil(8)*2).ok_or("E_LIMIT: retained exact ordered ray determinants"))?;
+                    arithmetic.budget.reserve(bytes)?;
+                    hits.try_reserve(1)?;hits.push(hit);
+                }
+            }
+            let greater=|a:&ExactHit,z:&ExactHit,arithmetic:&mut Arithmetic<'_>|->Result<bool>{
+                Ok(match arithmetic.ratio_compare(&a.n,&a.d,&z.n,&z.d)?{
+                    Ordering::Greater=>true,Ordering::Equal=>a.index>z.index,Ordering::Less=>false,
+                })
+            };
+            let sift=|rows:&mut[ExactHit],mut at:usize,stop:usize,arithmetic:&mut Arithmetic<'_>|->Result<()>{
+                loop{
+                    arithmetic.work(16)?;
+                    let child=at.checked_mul(2).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: actual ray ordering index")?;
+                    if child>=stop{break;}
+                    let mut candidate=child;
+                    if child+1<stop&&greater(&rows[child+1],&rows[child],arithmetic)?{candidate=child+1;}
+                    if !greater(&rows[candidate],&rows[at],arithmetic)?{break;}
+                    rows.swap(candidate,at);at=candidate;
+                }
+                Ok(())
+            };
+            let length=hits.len();
+            for i in (0..length/2).rev(){sift(&mut hits,i,length,&mut arithmetic)?;}
+            for i in (1..length).rev(){hits.swap(0,i);sift(&mut hits,0,i,&mut arithmetic)?;}
+            arithmetic.budget.reserve(u64::try_from(length)?.checked_mul(u64::try_from(std::mem::size_of::<Hit>())?)
+                .ok_or("E_LIMIT: actual retained displayed ray hits")?)?;
+            let mut display=Vec::new();display.try_reserve_exact(length)?;
+            for hit in &hits{display.push(display_hit(hit,self.triangles[hit.index].points,&mut arithmetic)?);}
+            Ok(display)
+        })?;
+        budget.reserve(u64::try_from(output.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<Hit>())?)
+            .ok_or("E_LIMIT: retained actual ordered ray hit array")?)?;
+        Ok(output)
     }
 }
 
@@ -481,5 +548,30 @@ mod wp04_static_shell_checks{
         assert_eq!(tree.strict_shell_location([0.25,0.25,0.25],&rays,&mut b,&c).unwrap().0,ShellLocation::Inside);
         assert_eq!(tree.strict_shell_location([2.,2.,2.],&rays,&mut b,&c).unwrap().0,ShellLocation::Outside);
         assert_eq!(tree.strict_shell_location([0.25,0.25,0.],&rays,&mut b,&c).unwrap().0,ShellLocation::Unresolved);
+    }
+}
+
+
+#[cfg(test)]
+mod exact_ordered_medium_ray_fixtures{
+    use super::*;
+
+    #[test]
+    fn single_exact_traversal_keeps_more_than_sixty_four_crossings_and_original_ties(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<28);
+        let tree=Bvh::build(72,8,|i|{
+            let z=((71-i)/2+1)as f64/16.;
+            Ok([[0.,0.,z],[1.,0.,z],[0.,1.,z]])
+        },&mut b,&c).unwrap();
+        let ray=Ray{origin:[0.25,0.25,0.],direction:[0.,0.,1.]};
+        let observed=tree.ordered_hits(ray,Interval::open(0.,f64::INFINITY),72,&mut b,&c).unwrap();
+        assert_eq!(observed.len(),72);
+        assert_eq!([observed[0].index,observed[1].index],[70,71]);
+        assert_eq!([observed[70].index,observed[71].index],[0,1]);
+        assert_eq!(observed[0].parameter_bounds,[0.0625;2]);
+        assert!(tree.ordered_hits(ray,Interval::open(0.,f64::INFINITY),71,&mut b,&c).is_err());
+        let mut eligible=[true;72];eligible[70]=false;
+        assert_eq!(tree.closest_filtered(ray,Interval::open(0.,f64::INFINITY),&[],Some(&eligible),&mut b,&c)
+            .unwrap().unwrap().index,71);
     }
 }

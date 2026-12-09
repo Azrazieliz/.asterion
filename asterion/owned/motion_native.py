@@ -101,7 +101,7 @@ def mechanical_schema(limits):
         "volumeAbsorption":{"oneOf":[object_schema({
             "schema":{"const":"asterion.native-posed-"+kind+"-absorption/1"},
             "maximumIndependentShellPairs":{"type":"integer","minimum":1,"maximum":16_777_216},
-            "maximumCrossingsPerRay":{"type":"integer","minimum":2,"maximum":64},
+            "maximumCrossingsPerRay":{"type":"integer","minimum":2,"maximum":16_777_216},
             "maximumPathLengthUncertaintyMetres":positive,
             **({"maximumOpticalDepthUncertainty":positive} if kind=="affine" else {})})
             for kind in ("homogeneous","affine")]},

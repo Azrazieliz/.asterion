@@ -19,12 +19,13 @@ impl Policy{
         };
         let pairs=usize::try_from(v["maximumIndependentShellPairs"].as_u64().filter(|n|(1..=16_777_216).contains(n))
             .ok_or("E_LIMIT: actual native volume shell pair grant")?)?;
-        let crossings=usize::try_from(v["maximumCrossingsPerRay"].as_u64().filter(|n|(2..=64).contains(n))
-            .ok_or("E_LIMIT: actual supported homogeneous volume crossing grant")?)?;
+        let crossings=usize::try_from(v["maximumCrossingsPerRay"].as_u64().filter(|n|(2..=16_777_216).contains(n))
+            .ok_or("E_LIMIT: all actual ordered native volume crossings")?)?;
         let uncertainty=v["maximumPathLengthUncertaintyMetres"].as_f64().filter(|v|v.is_finite()&&*v>0.)
             .ok_or("E_SCOPE: positive independent native volume metric uncertainty bound")?;
         Ok(Self{pairs,crossings,uncertainty,optical})
     }
+    pub(super) fn includes_affine(self)->bool{self.optical.is_some()}
     pub(super) fn value(self)->Value{
         let mut result=json!({"schema":if self.optical.is_some(){"asterion.native-posed-affine-absorption/1"}
                 else{"asterion.native-posed-homogeneous-absorption/1"},
@@ -84,7 +85,7 @@ impl Law{
 pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<Law>,policy:Policy}
 #[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range,face:usize,mate:Option<usize>,front_facing:bool}
 #[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:Law}
-pub(super) struct Path{segments:[Option<Segment>;64],used:usize,metric:Range,uncertainty:f64,optical:Option<f64>,ray:Ray}
+pub(super) struct Path{segments:Vec<Segment>,metric:Range,uncertainty:f64,optical:Option<f64>,ray:Ray}
 
 fn verify_closed(instance:&super::Instance,grant:usize,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
     let g=&instance.geometry;
@@ -180,81 +181,74 @@ impl Volumes{
         Ok(Some(Self{tree,faces,media,policy}))
     }
     pub(super) fn trace(&self,ray:Ray,b:&mut Budget,c:&AtomicBool)->Result<Path>{
-        let mut excluded=[usize::MAX;64];let mut hits=[None;64];let mut count=0usize;
-        let parameter=Interval::open(0.,f64::INFINITY);
-        loop{
-            let hit=self.tree.closest(ray,parameter,&excluded[..count],b,c)?;
-            let Some(hit)=hit else{break;};
-            if count==self.policy.crossings{return Err("E_RESOURCE_EXHAUSTED: actual native absorption crossing grant".into());}
-            b.charge(224,c)?;
-            let surface=self.faces[hit.index];
-            let mut edge=None;
-            for (i,bound) in hit.barycentric_bounds.iter().enumerate(){
-                if bound[0]>0.{continue;}
-                if *bound!=[0.;2]||edge.replace(i).is_some(){
-                    return Err("E_UNIDENTIFIED: actual volume ray touches an unresolved original vertex".into());
-                }
-            }
-            let bound=Range::interval(hit.parameter_bounds[0],hit.parameter_bounds[1]);
-            if !bound.defined||bound.low<0.{return Err("E_NUMERIC: directed native volume ray metric parameter".into());}
-            hits[count]=Some(Crossing{medium:surface.medium,parameter:bound,face:hit.index,
-                mate:edge.map(|i|surface.edge_mates[i]),front_facing:hit.front_facing});
-            let at=excluded[..count].binary_search(&hit.index).err().ok_or("E_INVARIANT: exact volume crossing exclusion")?;
-            excluded.copy_within(at..count,at+1);excluded[at]=hit.index;count+=1;
-        }
-        // Two exact transversal hits on the same original indexed edge
-        // describe one crossing when facing agrees, or a tangent when it
-        // opposes. No closeness epsilon merges nearby independent shells.
-        let mut keep=[true;64];
-        for (index,entry) in hits[..count].iter().enumerate(){
-            let Some(entry)=entry else{continue;};
-            let Some(mate)=entry.mate else{continue;};
-            if !keep[index]{continue;}
-            let mut partner=None;
-            for (i,other) in hits[..count].iter().enumerate(){
-                b.charge(32,c)?;
-                if let Some(other)=other{
-                    if other.face==mate&&other.medium==entry.medium&&other.mate==Some(entry.face){
-                        partner=Some((i,other));break;
+        let path=b.with_live_scope(|b|->Result<Path>{
+            let observed=self.tree.ordered_hits(ray,Interval::open(0.,f64::INFINITY),self.policy.crossings,b,c)?;
+            let count=observed.len();
+            b.reserve(u64::try_from(count)?.checked_mul(640).ok_or("E_LIMIT: retained exact volume ray boundary and path workspace")?)?;
+            let mut hits=Vec::new();hits.try_reserve_exact(count)?;
+            let mut by_face=BTreeMap::new();
+            for hit in observed{
+                b.charge(224,c)?;
+                let surface=self.faces[hit.index];
+                let mut edge=None;
+                for (i,bound) in hit.barycentric_bounds.iter().enumerate(){
+                    if bound[0]>0.{continue;}
+                    if *bound!=[0.;2]||edge.replace(i).is_some(){
+                        return Err("E_UNIDENTIFIED: actual volume ray touches an unresolved original vertex".into());
                     }
                 }
+                let bound=Range::interval(hit.parameter_bounds[0],hit.parameter_bounds[1]);
+                if !bound.defined||bound.low<0.{return Err("E_NUMERIC: directed native volume ray metric parameter".into());}
+                if by_face.insert(hit.index,hits.len()).is_some(){return Err("E_INTEGRITY: duplicated original volume ray hit".into());}
+                hits.push(Crossing{medium:surface.medium,parameter:bound,face:hit.index,
+                    mate:edge.map(|i|surface.edge_mates[i]),front_facing:hit.front_facing});
             }
-            let (i,other)=partner.ok_or("E_UNIDENTIFIED: actual volume ray lacks the second transverse side of its shared edge")?;
-            if i<=index||other.parameter.low!=entry.parameter.low||other.parameter.high!=entry.parameter.high{
-                return Err("E_INTEGRITY: actual exact volume edge hit order and metric parameter disagree".into());
+            // Two exact transversal hits on the same original indexed edge
+            // describe one crossing when facing agrees, or a tangent when it
+            // opposes. No closeness epsilon merges nearby independent shells.
+            let mut keep=vec![true;count];
+            for (index,entry) in hits.iter().enumerate(){
+                b.charge(64,c)?;
+                let Some(mate)=entry.mate else{continue;};
+                if !keep[index]{continue;}
+                let i=*by_face.get(&mate).ok_or("E_UNIDENTIFIED: actual volume ray lacks the second transverse side of its shared edge")?;
+                let other=hits[i];
+                if i<=index||other.medium!=entry.medium||other.mate!=Some(entry.face)||
+                    other.parameter.low!=entry.parameter.low||other.parameter.high!=entry.parameter.high{
+                    return Err("E_INTEGRITY: actual exact volume edge hit order and metric parameter disagree".into());
+                }
+                keep[i]=false;keep[index]=entry.front_facing==other.front_facing;
             }
-            keep[i]=false;keep[index]=entry.front_facing==other.front_facing;
-        }
-        let metric=if count==0{Range::exact(1.)}else{
-            interval::sqrt_range(ray.direction.iter().fold(Range::exact(0.),|sum,v|sum.add(Range::exact(*v).square())),b,c)?
-        };
-        if !metric.defined||metric.low<=0.{return Err("E_NUMERIC: actual native absorption ray metric norm".into());}
-        // A closed bounded shell is outside at infinity, even if the
-        // receiver itself starts inside. Work backwards to obtain the
-        // exact interior segments without camera-side assumptions.
-        let mut open=[None;64];let mut used=0usize;let mut segments=[None;64];let mut retained=0usize;
-        for (index,entry) in hits[..count].iter().enumerate().rev(){
-            if !keep[index]{continue;}
-            let Some(entry)=*entry else{continue;};
-            b.charge(96+u64::try_from(used)?*16,c)?;
-            let paired=open[..used].iter().position(|x:&Option<Crossing>|x.is_some_and(|v|v.medium==entry.medium));
-            if let Some(i)=paired{
-                let other=open[i].take().ok_or("E_INVARIANT: actual paired original volume crossings")?;
-                open[i]=open[used-1].take();used-=1;
-                segments[retained]=Some(Segment{start:entry.parameter,end:other.parameter,coefficient:self.media[entry.medium]});retained+=1;
-            }else{open[used]=Some(entry);used+=1;}
-        }
-        for entry in open[..used].iter().flatten(){
-            b.charge(48,c)?;
-            segments[retained]=Some(Segment{start:Range::exact(0.),end:entry.parameter,coefficient:self.media[entry.medium]});retained+=1;
-        }
-        Ok(Path{segments,used:retained,metric,uncertainty:self.policy.uncertainty,optical:self.policy.optical,ray})
+            let metric=if count==0{Range::exact(1.)}else{
+                interval::sqrt_range(ray.direction.iter().fold(Range::exact(0.),|sum,v|sum.add(Range::exact(*v).square())),b,c)?
+            };
+            if !metric.defined||metric.low<=0.{return Err("E_NUMERIC: actual native absorption ray metric norm".into());}
+            // A closed bounded shell is outside at infinity, even if the
+            // receiver itself starts inside. Work backwards to obtain the
+            // exact interior segments without camera-side assumptions.
+            let mut open=BTreeMap::<usize,Crossing>::new();let mut segments=Vec::new();segments.try_reserve_exact(count)?;
+            for (entry,keep) in hits.into_iter().zip(keep).rev(){
+                b.charge(144,c)?;
+                if !keep{continue;}
+                if let Some(other)=open.remove(&entry.medium){
+                    segments.push(Segment{start:entry.parameter,end:other.parameter,coefficient:self.media[entry.medium]});
+                }else{open.insert(entry.medium,entry);}
+            }
+            for entry in open.into_values(){
+                b.charge(48,c)?;
+                segments.push(Segment{start:Range::exact(0.),end:entry.parameter,coefficient:self.media[entry.medium]});
+            }
+            Ok(Path{segments,metric,uncertainty:self.policy.uncertainty,optical:self.policy.optical,ray})
+        })?;
+        b.reserve(u64::try_from(path.segments.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<Segment>())?)
+            .ok_or("E_LIMIT: live actual posed volume path intervals")?)?;
+        Ok(path)
     }
 }
 impl Path{
     pub(super) fn at(&self,parameter:Option<[f64;2]>,b:&mut Budget,c:&AtomicBool)->Result<V3>{
         let mut depth=[Range::exact(0.);3];
-        for segment in self.segments[..self.used].iter().flatten(){
+        for segment in &self.segments{
             b.charge(240,c)?;
             if parameter.is_some_and(|[_,upper]|upper<=segment.start.low){continue;}
             let clip=|p:Range|match parameter{
