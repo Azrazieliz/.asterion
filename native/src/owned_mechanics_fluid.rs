@@ -16,6 +16,8 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid_planar_hull.rs"]mod planar;
 #[path="owned_mechanics_fluid_bottom.rs"]mod bottom;
 #[path="owned_mechanics_environment_pressure.rs"]mod environment_pressure;
+const CONSERVED_DYE:&str="asterion.conserved-liquid-material-projection/1";
+const CONSERVED_DYE_INTERPOLATION:&str="conserved-volume-linear";
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
     let v=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual fluid depth, discharge and tracer mass")?;
@@ -238,18 +240,62 @@ fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Va
         if !used.insert(material){return Err("E_BINDING: exclusive actual liquid dye authority per material slot".into());}
         b.reserve(96)?;
         let clear=palette(&target["clearLinearRGB"])?;let dye=palette(&target["fullLinearRGB"])?;
-        let color=|state:&Value|->Result<Value>{
+        let amount_and_color=|state:&Value|->Result<([f64;2],[f64;3])>{
             let [h,_,density]=visual_state(state.as_array().and_then(|v|v.get(cell)).ok_or("E_BINDING: actual native liquid tracer cell")?)?;
+            if h<0.||density<0.||density>h{return Err("E_EVIDENCE: actual conserved depth/dye state".into());}
             let fraction=if h==0.&&density==0.{0.}else{density/h};
             if !(0. ..=1.).contains(&fraction){return Err("E_EVIDENCE: actual advected dye fraction".into());}
-            Ok(json!(std::array::from_fn::<_,3,_>(|k|clear[k]*(1.-fraction)+dye[k]*fraction)))
+            Ok(([h,density],std::array::from_fn(|k|(clear[k]*(1.-fraction)+dye[k]*fraction)
+                .clamp(clear[k].min(dye[k]),clear[k].max(dye[k])))))
         };
-        b.reserve(bytes(clock.len(),256)?.checked_add(2048).ok_or("E_LIMIT: native retained liquid tracer appearance keys")?)?;
-        let mut colors=vec![color(initial)?];
-        for frame in frames{b.charge(32,c)?;colors.push(color(&frame["state"])?);}
-        rows.push(json!({"component":component,"material":material,"property":"base-color-linear-rgb","interpolation":"linear","values":colors}));
+        b.reserve(bytes(clock.len(),400)?.checked_add(2048).ok_or("E_LIMIT: native retained liquid tracer appearance and depth keys")?)?;
+        let (first,color)=amount_and_color(initial)?;
+        let mut colors=vec![color];let mut extensive=vec![first];
+        colors.try_reserve_exact(frames.len())?;extensive.try_reserve_exact(frames.len())?;
+        for frame in frames{
+            b.charge(64,c)?;
+            let (row,color)=amount_and_color(&frame["state"])?;
+            extensive.push(row);colors.push(color);
+        }
+        rows.push(json!({"component":component,"material":material,"property":"base-color-linear-rgb",
+            "interpolation":CONSERVED_DYE_INTERPOLATION,"values":colors,
+            "conservedTracer":{"schema":CONSERVED_DYE,"cell":cell,"clearLinearRGB":clear,"fullLinearRGB":dye,"waterAndDyeMetres":extensive}}));
     }
     Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
+}
+fn bind_conserved_dye(config:&Value,conservation:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let Some(targets)=config["dyeMaterialTargets"].as_array().filter(|v|!v.is_empty())else{return Ok(());};
+    let rows=array(&conservation["dyeMaterialChannels"]["channels"])?;
+    let frames=array(&conservation["frames"])?;
+    if frames.len()!=steps||frames.is_empty()||rows.len()<targets.len(){
+        return Err("E_BINDING: exact original material and retained flow endpoint coverage".into());
+    }
+    for (target,row) in targets.iter().zip(rows){
+        b.charge(128,c)?;
+        let evidence=&row["conservedTracer"];let cell=size(&target["cell"])?;
+        if evidence["schema"]!=CONSERVED_DYE||row["interpolation"]!=CONSERVED_DYE_INTERPOLATION||
+            row["component"]!=config["component"]||row["material"]!=target["material"]||evidence["cell"]!=target["cell"]||
+            read(&evidence["clearLinearRGB"])?!=read(&target["clearLinearRGB"])?||
+            read(&evidence["fullLinearRGB"])?!=read(&target["fullLinearRGB"])?{
+            return Err("E_BINDING: exact original liquid material authority and captured palette".into());
+        }
+        let amounts=array(&evidence["waterAndDyeMetres"])?;let displayed=array(&row["values"])?;
+        if amounts.len()!=steps+1||displayed.len()!=amounts.len(){
+            return Err("E_BINDING: exact recovered extensive dye state per material source key".into());
+        }
+        let clear=read(&target["clearLinearRGB"])?;let full=read(&target["fullLinearRGB"])?;
+        for (key,field) in [(0,&conservation["initialState"]),(steps,&frames[steps-1]["state"])]{
+            let water=array(field)?.get(cell).ok_or("E_BINDING: confirmed original dye cell")?;
+            let [h,_,d]=visual_state(water)?;
+            let lane=array(&amounts[key])?;
+            let s=if h==0.{0.}else{d/h};
+            let expected=std::array::from_fn(|i|(clear[i]*(1.-s)+full[i]*s).clamp(clear[i].min(full[i]),clear[i].max(full[i])));
+            if lane.len()!=2||real(&lane[0])?!=h||real(&lane[1])?!=d||!(0. ..=1.).contains(&s)||read(&displayed[key])?!=expected{
+                return Err("E_EVIDENCE: actual liquid cell and retained dye projection disagree at the authenticated frontier".into());
+            }
+        }
+    }
+    Ok(())
 }
 fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(targets)=config.get("wetnessMaterialTargets")else{
@@ -336,6 +382,40 @@ fn observe_periodic_material_seam(track:&Value,clock:&[Value],policy:&Value,b:&m
                 }
                 colors+=1;
             }
+            (Some("base-color-linear-rgb"),Some(CONSERVED_DYE_INTERPOLATION))=>{
+                let native=&row["conservedTracer"];let pairs=array(&native["waterAndDyeMetres"])?;
+                if native["schema"]!=CONSERVED_DYE||pairs.len()!=clock.len(){
+                    return Err("E_BINDING: periodic liquid material requires all actual extensive registers".into());
+                }
+                use interval::Range;
+                let e=Range::exact;
+                let amounts=|i:usize|->Result<[f64;2]>{
+                    let fields=array(&pairs[i])?;
+                    if fields.len()!=2{return Err("E_BINDING: native material seam extensive state".into());}
+                    let (h,d)=(real(&fields[0])?,real(&fields[1])?);
+                    if h<0.||d<0.||d>h{return Err("E_EVIDENCE: physical extensive seam phase".into());}
+                    Ok([h,d])
+                };
+                let derivative=|a:[f64;2],z:[f64;2],at:[f64;2],dt:Range|->Result<Range>{
+                    if at[0]==0.{
+                        if (a[0]==0.||a[1]==0.)&&(z[0]==0.||z[1]==0.){return Ok(e(0.));}
+                        return Err("E_UNIDENTIFIED: periodic dry dye key has a discontinuous adjacent nonclear wet limit".into());
+                    }
+                    let numerator=e(z[1]).mul(e(a[0])).sub(e(a[1]).mul(e(z[0])));
+                    Ok(numerator.div(dt.mul(e(at[0]).square())))
+                };
+                let a=amounts(0)?;let z=amounts(terminal)?;
+                let rate=derivative(a,amounts(1)?,a,opening)?.sub(derivative(amounts(terminal-1)?,z,z,closing)?);
+                let left=read(&values[0])?;let right=read(&values[terminal])?;
+                let clear=read(&native["clearLinearRGB"])?;let full=read(&native["fullLinearRGB"])?;
+                for k in 0..3{
+                    let difference=e(right[k]).sub(e(left[k]));let slope=rate.mul(e(full[k]).sub(e(clear[k])));
+                    if !difference.defined||!slope.defined{return Err("E_EVIDENCE: actual conserved periodic color or derivative enclosure".into());}
+                    max_color=max_color.max(difference.low.abs().max(difference.high.abs()));
+                    max_rate=max_rate.max(slope.low.abs().max(slope.high.abs()));
+                }
+                colors+=1;
+            }
             _=>return Err("E_BINDING: actual independent liquid material seam encountered a foreign channel".into()),
         }
     }
@@ -344,7 +424,7 @@ fn observe_periodic_material_seam(track:&Value,clock:&[Value],policy:&Value,b:&m
         return Err("E_UNIDENTIFIED: actual liquid dye color or its source-clock derivative does not close".into());
     }
     Ok(json!({"checkedVisibilitySlots":masks,"checkedDyeSlots":colors,"maximumColorDifferenceUpper":max_color,
-        "maximumColorRateDifferencePerSecondUpper":max_rate,"scope":"actual liquid MASK and linear dye trajectories across the periodic wrap"}))
+        "maximumColorRateDifferencePerSecondUpper":max_rate,"scope":"actual liquid MASK and owned dye trajectories across the periodic wrap"}))
 }
 
 #[derive(Default)]

@@ -143,7 +143,11 @@ fn sampler_preserved(a:Option<&Texture>,z:Option<&Texture>,animated_offset:bool)
     }
 }
 #[derive(Clone)]
-struct Channel{material:usize,property:Property,smooth:bool,values:Vec<[f64;3]>,harmonic:Option<(harmonic::Law,bool)>}
+struct Channel{material:usize,property:Property,smooth:bool,values:Vec<[f64;3]>,harmonic:Option<(harmonic::Law,bool)>,dye:Option<Dye>}
+#[derive(Clone)]
+struct Dye{clear:[f64;3],full:[f64;3],amounts:Vec<[f64;2]>}
+pub(crate) const CONSERVED_DYE_INTERPOLATION:&str="conserved-volume-linear";
+const CONSERVED_DYE:&str="asterion.conserved-liquid-material-projection/1";
 #[derive(Clone)]
 pub(super) struct Track{times:Vec<f64>,channels:Vec<Channel>}
 fn keys(value:&Value,expected:&[&str])->bool{
@@ -156,13 +160,16 @@ fn rows(value:&Value)->Result<&[Value]>{
     value["channels"].as_array().filter(|v|!v.is_empty()).map(Vec::as_slice).ok_or_else(||"E_TYPE: nonempty native material channels".into())
 }
 fn channel(row:&Value)->Result<(Property,bool,&[Value])>{
-    if !keys(row,&["component","material","property","interpolation","values"]){
+    let extensive=row["interpolation"]==CONSERVED_DYE_INTERPOLATION;
+    if !(if extensive{keys(row,&["component","material","property","interpolation","values","conservedTracer"])}
+        else{keys(row,&["component","material","property","interpolation","values"])}){
         return Err("E_TYPE: exact native material channel fields".into());
     }
     let kind=Property::parse(&row["property"])?;
     let smooth=match (kind,row["interpolation"].as_str()){
         (Property::Visibility,Some("step"))=>false,
         (Property::Visibility,_)=>return Err("E_TYPE: authored visibility uses exact discrete steps".into()),
+        (Property::Color,Some(CONSERVED_DYE_INTERPOLATION))=>false,
         (_,Some("linear"))=>false,(_,Some("smooth-c1"))=>true,_=>return Err("E_UNSUPPORTED: native material interpolation".into()),
     };
     Ok((kind,smooth,row["values"].as_array().map(Vec::as_slice).ok_or("E_TYPE: explicit material keys")?))
@@ -179,6 +186,33 @@ fn parsed(value:&Value,property:Property)->Result<[f64;3]>{
     if property==Property::Visibility&&result[0]!=0.&&result[0]!=1.{return Err("E_TYPE: authored visibility state must be binary".into());}
     Ok(result)
 }
+pub(crate) fn dye_amount(row:&Value)->Result<[f64;2]>{
+    let values=row.as_array().filter(|r|r.len()==2).ok_or("E_BINDING: exact original water depth and tracer depth")?;
+    let a=values[0].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_RANGE: actual nonnegative water depth")?;
+    let z=values[1].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<=a).ok_or("E_RANGE: actual tracer cannot exceed its water depth")?;
+    Ok([a,z])
+}
+pub(crate) fn dye_fields(row:&Value,count:usize)->Result<([f64;3],[f64;3],&[Value])>{
+    let native=&row["conservedTracer"];
+    if !keys(native,&["schema","cell","clearLinearRGB","fullLinearRGB","waterAndDyeMetres"])||native["schema"]!=CONSERVED_DYE||
+        row["property"]!="base-color-linear-rgb"||native["cell"].as_u64().is_none(){
+        return Err("E_BINDING: exact original conserved liquid material projection".into());
+    }
+    let amounts=native["waterAndDyeMetres"].as_array().filter(|v|v.len()==count).ok_or("E_CLOCK: complete conserved liquid material key extent")?;
+    Ok((parsed(&native["clearLinearRGB"],Property::Color)?,parsed(&native["fullLinearRGB"],Property::Color)?,amounts))
+}
+fn dye_rgb(clear:[f64;3],full:[f64;3],fraction:f64)->[f64;3]{
+    std::array::from_fn(|i|(clear[i]*(1.-fraction)+full[i]*fraction).clamp(clear[i].min(full[i]),clear[i].max(full[i])))
+}
+fn dye_sample(a:[f64;2],z:[f64;2],u:f64)->[f64;2]{
+    // Both registers use the same nonnegative affine basis. Normalize
+    // by the local maximum depth before computing the concentration so
+    // near-dry but representable source states do not underflow together.
+    let scale=a[0].max(z[0]);
+    if scale==0.{return [0.;2];}
+    std::array::from_fn(|k|(1.-u)*(a[k]/scale)+u*(z[k]/scale))
+}
+fn concentration(p:[f64;2])->f64{if p[0]==0.{0.}else{(p[1]/p[0]).clamp(0.,1.)}}
 
 fn source_instance<'a>(row:&Value,parts:&[&'a Value],admit:&dyn Fn(u64)->Result<()>)->Result<(usize,&'a Value,usize)>{
     let name=row["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: native material component ID")?;
@@ -247,7 +281,22 @@ impl Track{
             if harmonic.is_none()&&values.len()!=times.len(){return Err("E_CLOCK: material keys must fill the actual shared timeline exactly".into());}
             let mut decoded=Vec::new();decoded.try_reserve_exact(values.len())?;
             for key in values{admit(80)?;decoded.push(parsed(key,property)?);}
-            channels.push(Channel{material,property,smooth,values:decoded,harmonic});
+            let dye=if row["interpolation"]==CONSERVED_DYE_INTERPOLATION{
+                let (clear,full,amounts)=dye_fields(row,times.len())?;
+                let memory=amounts.len().checked_mul(16).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: retained extensive dye lane")?;
+                *bytes=bytes.checked_add(memory).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: retained original water and dye keys")?;
+                let mut collected=Vec::new();collected.try_reserve_exact(amounts.len())?;
+                for (raw,color) in amounts.iter().zip(&decoded){
+                    admit(136)?;
+                    let phase=dye_amount(raw)?;
+                    if dye_rgb(clear,full,concentration(phase)).iter().zip(color).any(|(&expected,&actual)|(actual-expected).abs()>8.*f64::EPSILON){
+                        return Err("E_EVIDENCE: presented dye color key disagrees with its actual extensive registers".into());
+                    }
+                    collected.push(phase);
+                }
+                Some(Dye{clear,full,amounts:collected})
+            }else{None};
+            channels.push(Channel{material,property,smooth,values:decoded,harmonic,dye});
         }
         Ok(Self{times:clock,channels})
     }
@@ -256,6 +305,7 @@ impl Track{
         memory.vec(&self.times)?;memory.vec(&self.channels)?;
         for channel in &self.channels{
             memory.vec(&channel.values)?;
+            if let Some(dye)=&channel.dye{memory.vec(&dye.amounts)?;}
             if let Some((law,_))=&channel.harmonic{law.resident(memory)?;}
         }Ok(())
     }
@@ -273,6 +323,14 @@ impl Track{
                 for (k,value) in actual.into_iter().enumerate().take(ch.property.width()){
                     ch.property.write(slot,k,value as f32)?;
                 }
+                continue;
+            }
+            if let Some(dye)=&ch.dye{
+                admit(96)?;
+                let rgb=if index==later||u==0.{ch.values[index]}else if u==1.{ch.values[later]}else{
+                    dye_rgb(dye.clear,dye.full,concentration(dye_sample(dye.amounts[index],dye.amounts[later],u)))
+                };
+                for (k,v) in rgb.into_iter().enumerate(){ch.property.write(slot,k,v as f32)?;}
                 continue;
             }
             let v=1.-u;
@@ -329,6 +387,7 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
     let mut seam=true;
     for raw in definitions{
         let harmonic=raw["interpolation"]=="harmonic-periodic";
+        let extensive=raw["interpolation"]==CONSERVED_DYE_INTERPOLATION;
         let (property,smooth,values)=if harmonic{(Property::parse(&raw["property"])?,false,&[][..])}
             else{channel(raw)?};
         if !harmonic&&values.len()!=times.len(){return Err("E_CLOCK: independent material key coverage".into());}
@@ -355,6 +414,42 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             })?;
             let estimate=bounds.map(|r|r.low*0.5+r.high*0.5);
             (estimate,estimate,estimate,closed,Some((bounds,magnitude)))
+        }else if extensive{
+            b.charge(360,c)?;
+            let (_clear,_full,records)=dye_fields(raw,times.len())?;
+            let saved=&timeline["closure"]["conservation"];
+            let frames=saved["frames"].as_array().filter(|v|v.len()+1==times.len()).ok_or("E_EVIDENCE: actual solved water field for material playback")?;
+            let lane=usize::try_from(raw["conservedTracer"]["cell"].as_u64().ok_or("E_BINDING: original conserved dye cell")?)?;
+            let read_key=|i:usize|->Result<[f64;2]>{
+                let field=if i==0{&saved["initialState"]}else{
+                    if frames[i-1]["time"]!=times[i]{return Err("E_CLOCK: actual solved water/dye frame clock differs from its rendered material key".into());}
+                    &frames[i-1]["state"]
+                };
+                let original=field.get(lane).ok_or("E_BINDING: original solved material cell in trusted retained state")?;
+                let raw=dye_amount(&records[i])?;
+                if original[0].as_f64()!=Some(raw[0])||original[2].as_f64()!=Some(raw[1]){
+                    return Err("E_EVIDENCE: conserved dye rendering key is not the actual retained water and tracer state".into());
+                }
+                Ok(raw)
+            };
+            let a=parsed(&values[cell],property)?;let z=parsed(&values[end],property)?;
+            let l=read_key(cell)?;let r=read_key(end)?;
+            // Independently mass-weight the two original endpoint
+            // colors, not the production concentration's tracer ratio.
+            let expected=if cell==end||u==0.{a}else if u==1.{z}else{
+                let scale=l[0].max(r[0]);
+                if scale==0.{a}else{
+                    let left=(l[0]/scale)*(1.-u);let right=(r[0]/scale)*u;
+                    let denom=left+right;
+                    if !denom.is_finite()||denom<=0.{return Err("E_NUMERIC: actual wet material sample mass weighting".into());}
+                    std::array::from_fn(|k|(a[k]*left+z[k]*right)/denom)
+                }
+            };
+            let last=times.len()-1;
+            let _=(read_key(0)?,read_key(1)?,read_key(last-1)?,read_key(last)?);
+            let initial=parsed(&values[0],property)?;let terminal=parsed(&values[last],property)?;
+            let closed=initial==terminal&&parsed(&values[1],property)?==initial&&parsed(&values[last-1],property)?==terminal;
+            (a,z,expected,closed,None)
         }else{
             let last=values.len()-1;
             let (a,z)=(parsed(&values[cell],property)?,parsed(&values[end],property)?);
@@ -412,7 +507,8 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         result.push(json!({"component":name,"sourceMaterial":source,"property":raw["property"],"rendererPath":property.renderer_path(),
             "sampledActual":&actual[..property.width()],
             "discreteMaskVisibility":(property==Property::Visibility).then_some(a[0]==1.),
-            "posedFaces":matched,"closedValueAndDerivative":closed,"actualHarmonicSourceLaw":harmonic}));
+            "posedFaces":matched,"closedValueAndDerivative":closed,"actualHarmonicSourceLaw":harmonic,
+            "actualConservedTracerProjection":extensive}));
     }
     for (i,(old,new)) in base.materials.iter().zip(&posed.materials).enumerate(){
         for property in Property::ALL{

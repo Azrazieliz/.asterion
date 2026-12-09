@@ -162,6 +162,20 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
                 if old[key]!=new[key]{return Err("E_BINDING: original liquid material authority changed on resume".into());}
             }
             if old["values"][step]!=new["values"][0]{return Err("E_BINDING: liquid channel has a discontinuous restarted phase".into());}
+            if old["interpolation"]==CONSERVED_DYE_INTERPOLATION{
+                let prior=&mut old["conservedTracer"];let current=&mut new["conservedTracer"];
+                for key in ["schema","cell","clearLinearRGB","fullLinearRGB"]{
+                    if prior[key]!=current[key]{return Err("E_BINDING: exact authored tracer palette or cell changed on resumption".into());}
+                }
+                let values=prior["waterAndDyeMetres"].as_array_mut().filter(|v|v.len()==step+1)
+                    .ok_or("E_EVIDENCE: complete retained water and tracer material registers")?;
+                let resumed=current["waterAndDyeMetres"].as_array_mut().filter(|v|v.len()==2)
+                    .ok_or("E_EVIDENCE: exact joined water and tracer material registers")?;
+                if values.last()!=Some(&resumed[0]){
+                    return Err("E_EVIDENCE: displayed dye cannot change its actual conserved state at a resumed window".into());
+                }
+                values.push(resumed[1].take());
+            }
             let tail=new["values"][1].take();
             old["values"].as_array_mut().filter(|v|v.len()==step+1).ok_or("E_BINDING: exact retained material trajectory extent")?.push(tail);
         }
@@ -338,6 +352,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         }
         grid::bind_lateral_hydraulic(&source["channel"],&prior["conservation"]["hydraulicTopology"],used,b,c)?;
         grid::bind_hull_apertures(&source["channel"],&prior["conservation"]["hydraulicTopology"],used)?;
+        bind_conserved_dye(&source["channel"],&prior["conservation"],step,b,c)?;
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
         particle::bind_partial_support(&source["channel"],&prior["conservation"]["immersedParticleExchange"],used,b,c)?;
@@ -401,6 +416,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     }
     grid::bind_lateral_hydraulic(&source["channel"],&conservation["hydraulicTopology"],total,b,c)?;
     grid::bind_hull_apertures(&source["channel"],&conservation["hydraulicTopology"],total)?;
+    bind_conserved_dye(&source["channel"],&conservation,step+1,b,c)?;
     energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
     bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
     particle::bind_partial_support(&source["channel"],&conservation["immersedParticleExchange"],total,b,c)?;
@@ -750,10 +766,17 @@ mod future_source_window_fixtures{
         let first=run(&json!({"source":source,"frontier":null}),&c).unwrap();
         assert_eq!(first["complete"],false);
         assert!(first["conservation"].is_null());
+        let initial_track=&first["frontier"]["conservation"]["dyeMaterialChannels"]["channels"][0];
+        assert_eq!(initial_track["interpolation"],CONSERVED_DYE_INTERPOLATION);
+        assert_eq!(initial_track["conservedTracer"]["waterAndDyeMetres"][0],json!([0.15625,0.05]));
         c.store(true,std::sync::atomic::Ordering::Relaxed);
         let restart=json!({"source":source,"frontier":first["frontier"]});
         assert!(run(&restart,&c).is_err());
         c.store(false,std::sync::atomic::Ordering::Relaxed);
+        let mut forged_dye=restart.clone();
+        forged_dye["frontier"]["conservation"]["dyeMaterialChannels"]["channels"][0]["conservedTracer"]["waterAndDyeMetres"][1]
+            =json!([0.18,0.05]);
+        assert!(run(&forged_dye,&c).is_err());
         let mut miscounted=restart.clone();
         miscounted["frontier"]["conservation"]["independentMomentum"]["observedSubsteps"]=json!(0);
         assert!(run(&miscounted,&c).unwrap_err().to_string().contains("substep frontier"));

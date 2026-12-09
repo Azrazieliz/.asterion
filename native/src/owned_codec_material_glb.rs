@@ -79,12 +79,71 @@ fn ordinary_ior_source(source:&Value,track:&Value)->Result<()>{
     }
     Ok(())
 }
+use crate::scene_asset::material_timeline::{CONSERVED_DYE_INTERPOLATION,dye_amount,dye_fields};
+fn exact_dyadic_product(x:f64,y:f64)->(u128,i32){
+    let number=|v:f64|{
+        let bits=v.to_bits();let exponent=((bits>>52)&0x7ff) as i32;let fraction=bits&((1u64<<52)-1);
+        if exponent==0{(fraction,-1074)}else{(fraction|(1u64<<52),exponent-1075)}
+    };
+    let (a,p)=number(x);let (z,q)=number(y);
+    let product=u128::from(a)*u128::from(z);
+    if product==0{return (0,0);}
+    let shift=product.trailing_zeros();
+    (product>>shift,p+q+shift as i32)
+}
+fn certify_affine_dye(source:&Value,row:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let timeline=&source["timeline"];
+    let keys=rows(&timeline["times"])?;
+    let solved=&timeline["closure"]["conservation"];
+    let frames=rows(&solved["frames"])?;
+    let (clear,full,amounts)=dye_fields(row,keys.len())?;
+    let rgb=rows(&row["values"])?;
+    let cell=index(&row["conservedTracer"]["cell"])?;
+    if keys.len()<2||frames.len()+1!=keys.len()||rgb.len()!=keys.len(){
+        return Err("E_BINDING: complete original extensive dye and conventional clock".into());
+    }
+    let mut previous:Option<[f64;2]>=None;
+    for (i,raw) in amounts.iter().enumerate(){
+        b.charge(230,c)?;
+        let phase=dye_amount(raw)?;
+        let field=if i==0{&solved["initialState"]}else{
+            if frames[i-1]["time"]!=keys[i]{return Err("E_CLOCK: matching original dye solve and portability clock".into());}
+            &frames[i-1]["state"]
+        };
+        let actual=field.get(cell).ok_or("E_BINDING: actual material transport cell")?;
+        if actual[0].as_f64()!=Some(phase[0])||actual[2].as_f64()!=Some(phase[1]){
+            return Err("E_EVIDENCE: conventional dye does not match original solved extensive registers".into());
+        }
+        let f=if phase[0]==0.{0.}else{phase[1]/phase[0]};
+        let color=rows(&rgb[i])?;
+        if color.len()!=3||color.iter().enumerate().any(|(k,v)|v.as_f64().is_none_or(|x|
+            (x-(clear[k]+f*(full[k]-clear[k]))).abs()>8.*f64::EPSILON)){
+            return Err("E_EVIDENCE: conventional dye key does not match independently projected original color".into());
+        }
+        if let Some(a)=previous{
+            // The ratio of two affine functions is affine only when
+            // the denominator is constant or the ratio is constant.
+            // A colored wet lane adjoining a dry clear key is a jump,
+            // not constant even when the cross-products are zero.
+            let proportional=if a[0]>0.&&phase[0]>0.{
+                exact_dyadic_product(a[1],phase[0])==exact_dyadic_product(phase[1],a[0])
+            }else{a[1]==0.&&phase[1]==0.};
+            if clear!=full&&a[0]!=phase[0]&&!proportional{
+                return Err(unsupported("volume-weighted liquid color is not affine on all original intervals; retain native and same-render playback"));
+            }
+        }
+        previous=Some(phase);
+    }
+    Ok(())
+}
 pub(super) fn check_profile(source:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let tracks=rows(&source["timeline"]["materialChannels"]["channels"])?;
     if tracks.is_empty(){return Err("E_TYPE: actual nonempty material animation".into());}
     for track in tracks{
         b.charge(32,c)?;ordinary_ior_source(source,track)?;
-        if track["interpolation"]=="harmonic-periodic"{harmonic_policy(policy)?;}else{output_shape(track)?;}
+        if track["interpolation"]=="harmonic-periodic"{harmonic_policy(policy)?;}
+        else if track["interpolation"]==CONSERVED_DYE_INTERPOLATION{certify_affine_dye(source,track,b,c)?;}
+        else{output_shape(track)?;}
     }
     Ok(())
 }
@@ -451,16 +510,15 @@ fn verify_wet_complex(source:&Value,doc:&Value,raw:&[u8],mesh:usize,curves:&BTre
 
 #[cfg(test)]
 fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_seeded(source,base,&None,original_bin,finished,b,c)
+    verify_seeded(source,&source["timeline"]["materialChannels"],base,&None,original_bin,finished,b,c)
 }
-fn verify_seeded(source:&Value,base:&Value,seed:&Option<Value>,original_bin:&[u8],finished:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn verify_seeded(source:&Value,source_track:&Value,base:&Value,seed:&Option<Value>,original_bin:&[u8],finished:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let blob=parsed(finished)?;
     let raw=blob.bin.as_deref().ok_or("E_EXPORT: actual animated material buffer")?;
     b.charge(u64::try_from(original_bin.len())?,c)?;
     if !raw.starts_with(original_bin){return Err("E_EXPORT: material extension modified verified base payloads".into());}
     let mut doc:Value=serde_json::from_slice(&blob.json)?;
     if index(&doc["buffers"][0]["byteLength"])?!=raw.len(){return Err("E_EXPORT: actual animated material buffer length".into());}
-    let source_track=&source["timeline"]["materialChannels"];
     let key=rows(&source["timeline"]["times"])?;
     let input=targets(source_track,b,c)?;
     super::primary_glb_clip::check(&doc,base,seed,input.len())?;
@@ -635,9 +693,42 @@ fn verify_seeded(source:&Value,base:&Value,seed:&Option<Value>,original_bin:&[u8
 
 pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let timeline=&source["timeline"];
-    let tracks=rows(&timeline["materialChannels"]["channels"])?;
+    let native=&timeline["materialChannels"];
+    let tracks=rows(&native["channels"])?;
     for track in tracks{b.charge(32,c)?;ordinary_ior_source(source,track)?;}
-    if !tracks.iter().any(|row|row["interpolation"]=="harmonic-periodic"){return extend_linear(source,core,b,c);}
+    let dye_count=tracks.iter().filter(|v|v["interpolation"]==CONSERVED_DYE_INTERPOLATION).count();
+    let projected_dye=|row:&Value,b:&mut Budget|->Result<Value>{
+        certify_affine_dye(source,row,b,c)?;
+        let resident=crate::native_program::value_bytes(&row["values"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(resident.checked_add(1024).ok_or("E_LIMIT: exact portable original extensive dye projection")?)?;
+        Ok(json!({"component":row["component"],"material":row["material"],"property":row["property"],
+            "interpolation":"linear","values":row["values"]}))
+    };
+    if !tracks.iter().any(|row|row["interpolation"]=="harmonic-periodic"){
+        if dye_count==0{return extend_linear(source,native,core,b,c);}
+        let result=b.with_live_scope(|b|->Result<_>{
+            let extent=crate::native_program::value_bytes(&native["times"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent.checked_add(u64::try_from(tracks.len())?.checked_mul(128).ok_or("E_LIMIT: actual converted material scope")?)
+                .ok_or("E_LIMIT: actual converted material timeline extent")?)?;
+            let mut converted=Vec::new();converted.try_reserve_exact(tracks.len())?;
+            for row in tracks{
+                if row["interpolation"]==CONSERVED_DYE_INTERPOLATION{converted.push(projected_dye(row,b)?);}
+                else{
+                    let resident=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(resident)?;b.charge(resident.div_ceil(16)+1,c)?;converted.push(row.clone());
+                }
+            }
+            let projected=json!({"schema":"asterion.native-material-timeline/1","times":native["times"],"channels":converted});
+            let (bytes,mut proof)=extend_linear(source,&projected,core,b,c)?;
+            proof["conservedTracerProjection"]=json!({"actualChannels":dye_count,
+                "nativeCurveProvedAffineOnEveryOriginalInterval":true,"sourceExtensiveStatesVerified":true,
+                "reopenedStandardColorAccessorsVerified":true,"nativeExtensiveTrajectoryPreserved":true});
+            Ok((bytes,proof))
+        })?;
+        let receipt=crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(u64::try_from(result.0.capacity())?.checked_add(receipt).ok_or("E_LIMIT: retained standard Asterion dye output")?)?;
+        return Ok(result);
+    }
     if !timeline["closure"]["conservation"]["wetTopology"].is_null(){
         return Err(unsupported("wet subcomplex requires the actual non-harmonic material source authority"));
     }
@@ -670,6 +761,8 @@ pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&Ato
                 bound=bound.max(error);harmonic+=1;
                 converted.push(json!({"component":row["component"],"material":row["material"],"property":row["property"],
                     "interpolation":"linear","values":samples}));
+            }else if row["interpolation"]==CONSERVED_DYE_INTERPOLATION{
+                converted.push(projected_dye(row,b)?);
             }else{
                 let resident=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?;
                 b.reserve(resident)?;b.charge(resident.div_ceil(16)+1,c)?;
@@ -677,9 +770,8 @@ pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&Ato
             }
         }
         if bound>limit{return Err(unsupported("native harmonic curvature exceeds the signed portable factor error at original frame cadence"));}
-        let projected=json!({"timeline":{"times":timeline["times"],"duration":timeline["duration"],"sourcePins":timeline["sourcePins"],"materialChannels":{
-            "schema":"asterion.native-material-timeline/1","times":timeline["materialChannels"]["times"],"channels":converted}}});
-        let (bytes,mut proof)=extend_linear(&projected,core,b,c)?;
+        let projected=json!({"schema":"asterion.native-material-timeline/1","times":native["times"],"channels":converted});
+        let (bytes,mut proof)=extend_linear(source,&projected,core,b,c)?;
         let encoding=number(&proof["decodedFullIntervalAbsoluteFactorErrorBound"])?;
         let total=Range::exact(bound).add(Range::exact(encoding));
         if !total.defined||total.high>limit{
@@ -690,6 +782,9 @@ pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&Ato
             "wholeIntervalNativeChordErrorBound":bound,"reopenedFullIntervalAbsoluteNativeFactorErrorBound":total.high,
             "signedMaximumAbsoluteNativeFactorError":limit,"reference":"exact-real-authored-harmonic-factor",
             "samplesReopenedIndependently":true,"foreignRendererPixelParity":false});
+        if dye_count>0{proof["conservedTracerProjection"]=json!({"actualChannels":dye_count,
+            "nativeCurveProvedAffineOnEveryOriginalInterval":true,"sourceExtensiveStatesVerified":true,
+            "reopenedStandardColorAccessorsVerified":true,"nativeExtensiveTrajectoryPreserved":true});}
         Ok((bytes,proof))
     })?;
     let retained=crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -725,12 +820,11 @@ fn materialize_default_dielectric_lane(base:&mut Value,tracks:&[Value],b:&mut Bu
     Ok(())
 }
 
-fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+fn extend_linear(source:&Value,native:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let blob=parsed(core)?;
         let bin=blob.bin.as_deref().ok_or("E_EXPORT: verified base GLB binary")?;
-        let native=&source["timeline"]["materialChannels"];
         let key=rows(&source["timeline"]["times"])?;
         let declared=rows(&native["times"])?;
         let tracks=rows(&native["channels"])?;
@@ -817,7 +911,7 @@ fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(
         for field in ["extensionsUsed","extensionsRequired"]{doc[field]=extension_list(&base,native,field)?;}
         doc["buffers"][0]["byteLength"]=json!(bin.len().checked_add(tail.len()).ok_or("E_LIMIT: actual GLB material buffers")?);
         let final_bytes=serialize(&doc,bin,&tail,b,c)?;
-        let observation=verify_seeded(source,&base,&seed,bin,&final_bytes,b,c)?;
+        let observation=verify_seeded(source,native,&base,&seed,bin,&final_bytes,b,c)?;
         Ok((final_bytes,observation))
     })();
     b.live_bytes=baseline;
@@ -832,6 +926,46 @@ fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(
 #[cfg(test)]
 mod fixtures{
     use super::*;
+
+    #[test]
+    fn actual_native_dye_is_weighted_by_water_volume_and_only_affine_cases_lower_to_glb()->Result<()>{
+        use crate::scene_asset::{self,NativeAsset,NativeView,RenderBudget};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mut source=json!({"joints":[],"components":[{"id":"water","material":0,
+            "vertices":[[-1,-1,0],[1,-1,0],[0,1,0]],"triangles":[[0,1,2]]}],
+            "materials":[{"id":"dye","base_color":[0,0,0,1],"doubleSided":true,"roughness":0.5}],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,
+                "closure":{"conservation":{"initialState":[[1.,0.,0.5]],"frames":[{"time":z,"state":[[3.,0.,0.]]}]}},
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
+                    {"component":"water","material":0,"property":"base-color-linear-rgb",
+                        "interpolation":CONSERVED_DYE_INTERPOLATION,"values":[[0.5,0.,0.],[0.,0.,0.]],
+                        "conservedTracer":{"schema":"asterion.conserved-liquid-material-projection/1","cell":0,
+                            "clearLinearRGB":[0.,0.,0.],"fullLinearRGB":[1.,0.,0.],"waterAndDyeMetres":[[1.,0.5],[3.,0.]]}}]}}});
+        let view=json!({"time":0.5,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.1,0.1,0.1],"directional":[],"exposure":1.,"toneMap":"linear"}});
+        let budget=RenderBudget::default();
+        let raster=scene_asset::rasterize_native_scene(&source,&view,32,32,&budget,
+            &|_,_,_|Err("E_EVIDENCE: fixture has no exterior resources".into()),&c)?;
+        let observed=&raster.metadata["sampledMaterialObservation"]["channels"][0];
+        assert_eq!(observed["actualConservedTracerProjection"],true);
+        assert_eq!(observed["sampledActual"][0],0.125);
+        let mut substituted=source.clone();
+        substituted["timeline"]["closure"]["conservation"]["frames"][0]["state"][0][0]=json!(2.);
+        assert!(scene_asset::rasterize_native_scene(&substituted,&view,32,32,&budget,
+            &|_,_,_|Err("E_EVIDENCE: fixture has no exterior resources".into()),&c).is_err());
+        assert!(super::super::glb(&source,&mut b,&c).unwrap_err().is::<mechanical_glb::Unavailable>());
+        source["timeline"]["closure"]["conservation"]["frames"][0]["state"][0][0]=json!(1.);
+        source["timeline"]["materialChannels"]["channels"][0]["conservedTracer"]["waterAndDyeMetres"][1][0]=json!(1.);
+        let (bytes,proof)=super::super::glb(&source,&mut b,&c)?;
+        assert_eq!(proof["materialFactorCurveObservation"]["conservedTracerProjection"]["nativeCurveProvedAffineOnEveryOriginalInterval"],true);
+        let reopened=NativeAsset::load(&bytes,&Value::Null,json!({}),&budget,&c)?;
+        let sampled=reopened.render(32,32,&NativeView::from_value(&view)?,&budget,&c)?.material_at(0,0,0)?;
+        assert_eq!(sampled["baseLinearRgba"][0],0.25);
+        Ok(())
+    }
     #[test]
     fn authored_gloss_and_tint_keep_actual_midpoint_after_conventional_export()->Result<()>{
         use crate::scene_asset::{NativeAsset,NativeView,RenderBudget};
