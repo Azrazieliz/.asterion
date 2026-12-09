@@ -285,6 +285,24 @@ def full_file_program(namespace, plan, operations):
         merge(get(item,"/native"),record(semanticBindings=map_(element_links(item),"measured_element_link",
             record(node=get(item,"/native/node",0),primitive=get(item,"/native/primitive",0),
                 triangle=get(element_link,"/triangle"),target=element_feature_ref(item,element_link))))),get(item,"/native"))
+    def observed_ordinal_map(item):
+        return get(item,"/observedArticulationNative/originalArticulationCorrespondence/originalFaces")
+    def observed_links(item):
+        return filter_(element_links(item),"candidate_link",
+            compare("in",get(var("candidate_link"),"/triangle"),observed_ordinal_map(item)))
+    def observed_ordinal(item,link):
+        matches=filter_(range_(length(observed_ordinal_map(item))),"local_face",
+            compare("eq",at(observed_ordinal_map(item),var("local_face")),get(link,"/triangle")))
+        return at(require(compare("eq",length(matches),const(1)),matches,"unique-original-triangle-in-observed-element"),const(0))
+    def observed_native(item):
+        return merge(get(item,"/observedArticulationNative"),record(semanticBindings=map_(observed_links(item),
+            "observed_link",record(node=const(0),primitive=const(0),triangle=observed_ordinal(item,var("observed_link")),
+                target=element_feature_ref(item,var("observed_link"))))))
+    def observed_edges(item, link):
+        return record(feature=element_feature_ref(item,link),scope=const("independent-equipment-observed-articulation-registration"),
+            representation=metric_element_ref(item,":observed-articulation"),
+            locator=record(kind=const("triangle-barycentric"),triangle=observed_ordinal(item,link),barycentric=get(link,"/barycentric")),
+            evidence=array(get(item,"/evidenceRoot"),get(item,"/illustration/originalEvidenceRoot")))
     def metric_content(role):
         key="character."+role
         retained=get(get(proposal,"/content"),"/"+key,[])
@@ -356,7 +374,7 @@ def full_file_program(namespace, plan, operations):
                         type=const("native:representation"),payload=native_element(var("item")))),
                     map_(var("metric_element_observed_articulation"),"item",record(
                         key=concat(get(var("item"),"/key"),const(":observed-articulation")),type=const("native:representation"),
-                        payload=get(var("item"),"/observedArticulationNative"))),
+                        payload=observed_native(var("item")))),
                     flat(map_(metric_illustrations,"measured_element",map_(element_links(element_item),"measured_element_link",
                         record(key=element_link_key(element_item,element_link),type=const("character:feature"),
                             payload=record(role=const("independent-equipment-feature"),name=get(element_link,"/name"),
@@ -402,7 +420,10 @@ def full_file_program(namespace, plan, operations):
                     data=merge(get(proposal,"/data"),record(character=merge(get(proposal,"/data/character",{}),
                         record(correspondences=concat(get(proposal,"/data/character/correspondences",[]),
                             flat(map_(metric_illustrations,"measured_element",flat(map_(element_links(element_item),
-                                "measured_element_link",element_edges(element_item,element_link)))))),
+                                "measured_element_link",element_edges(element_item,element_link))))),
+                            flat(map_(var("metric_element_observed_articulation"),"observed_element",
+                                map_(observed_links(var("observed_element")),"observed_link",
+                                    observed_edges(var("observed_element"),var("observed_link")))))),
                         measuredMetricAcquisition=record(state=const("retained-native-inferred-candidate"),
                             operation=record(nativeRef=var("metric_fit_role")),independentlyAccepted=const(False),canonical=const(False),
                             independentElements=map_(var("metric_element_keys"),"item",record(

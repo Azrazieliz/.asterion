@@ -1105,23 +1105,33 @@ mod tests{
         sparse_authority.as_object_mut().unwrap().remove("jointSupport");
         sparse_authority["observedRigidRegions"]=json!({"schema":"asterion.character-observed-rigid-element-regions/1",
             "maximumRegionFaces":2,"minimumRestAnchorTwiceAreaSquareMetres":0.02,"maximumObservedFaceRadiusMetres":1.25,
-            "regions":{"coat-panel":{"originalFaces":[0],"candidateJoints":[0,1]}}});
+            "regions":{"coat-panel":{"originalFaces":[1],"candidateJoints":[0,1]}}});
+        let sparse_triangle=[xyz[2],xyz[1],[1.,1.,1.4]];
         let mut sparse_rows=partial_rows.clone();
         for (i,(capture,pose)) in sparse_rows.iter_mut().zip(actual["measuredPoseLibrary"].as_array().unwrap()).enumerate(){
             capture.as_object_mut().unwrap().remove("measurements");
             let shift=tuple::<3>(&pose["joints"][1]["translation"]).unwrap();
             let offset=i as f64*0.015;
             capture["surfaceMeasurements"]=json!({"coat-panel":[[0.6+offset,0.2-offset,0.2],[0.2,0.6+offset,0.2-offset],[0.2,0.2,0.6]].map(|w|{
-                let point:Point=std::array::from_fn(|k| (0..3).map(|v| xyz[v][k]*w[v]).sum::<f64>()+shift[k]);
-                json!({"originalFace":0,"barycentric":w,"state":"observed-registered-metric","position":point,
+                let point:Point=std::array::from_fn(|k| (0..3).map(|v| sparse_triangle[v][k]*w[v]).sum::<f64>()+shift[k]);
+                json!({"originalFace":1,"barycentric":w,"state":"observed-registered-metric","position":point,
                     "maximumPositionErrorMetres":0.00001})
             })});
         }
         let sparse=acquire_element_skin(&partial_source,&actual,&json!(sparse_rows),&sparse_authority,&mut b,&c).unwrap();
         assert_eq!(sparse["native"],partial_source["native"]);
         assert_eq!(sparse["state"],"independently-observed-partial-element-skin");
-        assert_eq!(sparse["observedSurfaceScope"]["originalFaces"],json!([0]));
-        assert_eq!(sparse["observedSurfaceScope"]["unresolvedOriginalFaces"],json!([1]));
+        assert_eq!(sparse["observedSurfaceScope"]["originalFaces"],json!([1]));
+        assert_eq!(sparse["observedSurfaceScope"]["unresolvedOriginalFaces"],json!([0]));
+        assert_eq!(sparse["partialNative"]["isolation"]["sourceFaces"],json!([0]));
+        let map=&sparse["partialNative"]["originalArticulationCorrespondence"];
+        assert_eq!(map["originalFaces"],json!([1]));
+        assert_eq!(map["originalVertices"],json!([1,2,3]));
+        assert_eq!(map["originalRestElementDigest"],json!(partial_id));
+        assert_eq!(map["originalTriangleWindingPreserved"],true);
+        assert_eq!(sparse["partialNative"]["faces"],json!([[1,0,2]]));
+        assert_eq!(sparse["observedSurfaceScope"]["originalCorrespondenceDigest"],
+            json!(digest_fixture("K01-observed-element-original-correspondence/v1",map)));
         assert_eq!(sparse["partialNative"]["joint_indices"],json!([[1],[1],[1]]));
         assert_eq!(sparse["observedSurfaceScope"]["rigidRegionalFit"]["heldoutUsedForJointSelection"],false);
         sparse_rows[2]["surfaceMeasurements"]["coat-panel"][1]["position"][2]=json!(1.9);

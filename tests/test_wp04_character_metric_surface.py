@@ -727,6 +727,11 @@ def test_observed_element_articulation_is_an_explicit_independent_native_region(
     assert "K01-independent-observed-element-articulation/v1" in terms
     assert "exact-signed-independently-observed-partial-element-skin" in terms
     assert "geometry.bind-character-element-rig" not in terms
+    assert "/originalArticulationCorrespondence" in terms
+    assert "/rigAcquisition/observedSurfaceScope/originalCorrespondenceDigest" in terms
     active=list(walk(retained_character_element_functions()["motion.resolve-character-supplement"]))
     assert "/rigAcquisition/observedSurfaceScope/qualifiedArticulationRegionOnly" in active
     assert "/rigAcquisition/bodyGeometryDigest" in active and "/rigAcquisition/bodyRigCatalogDigest" in active
+    assert "/originalArticulationCorrespondence/originalFaces" in active
+    assert "/originalArticulationCorrespondence/originalVertices" in active
+    assert "asterion.character.measured-element/1" in active

@@ -254,10 +254,45 @@ fn partial_surface(source:&Value,rig:&Value,weights:&[Option<Acquired>],captures
     let mut native=isolated.clone();native["space"]=json!("rig-bind-world");native["deformation"]=json!("bind");
     for key in ["joints","inverse_bind_matrices","matrixConvention"]{native[key]=geometry[key].clone();}
     native["joint_indices"]=json!(joint_indices);native["weights"]=json!(skin_weights);
-    let actual=crate::owned_element::isolate(&native,owner,b,c)?;
+    let mut actual=crate::owned_element::isolate(&native,owner,b,c)?;
     for field in ["vertices","faces","faceOwnership","faceMaterials","colors","normals","uv","uvSets","tangents","morphTargets"]{
         if actual[field]!=isolated[field]{return Err("E_EVIDENCE: observed regional skin changed its own original material or shape".into());}
     }
+    // A second isolation validates and prunes the skin catalogue but
+    // rewrites its own extraction witness into submesh-local ordinals.
+    // Independently verify and keep a separate oriented map to the original
+    // full element used for fitting, rather than deriving an offset later.
+    let native_faces=actual["faces"].as_array().ok_or("E_INTEGRITY: retained observed garment face bank")?;
+    let original_vertices=source["vertices"].as_array().ok_or("E_INTEGRITY: original full garment vertex bank")?;
+    let native_vertices=actual["vertices"].as_array().ok_or("E_INTEGRITY: retained observed garment vertex bank")?;
+    if native_faces.len()!=qualified.len()||native_vertices.len()!=vertex_ordinals.len(){
+        return Err("E_INTEGRITY: observed garment remapping lost original incidence".into());
+    }
+    for (vertex,ordinal) in native_vertices.iter().zip(vertex_ordinals){
+        b.charge(48,c)?;
+        if original_vertices.get(count(ordinal)?)!=Some(vertex){
+            return Err("E_INTEGRITY: observed garment copied a different original vertex".into());
+        }
+    }
+    for (face,&ordinal) in native_faces.iter().zip(&qualified){
+        b.charge(96,c)?;
+        let local=face.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: retained observed garment triangle")?;
+        let original=source_faces[ordinal].as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: original garment triangle")?;
+        for (v,m) in local.iter().zip(original){
+            if vertex_ordinals.get(count(v)?)!=Some(m){
+                return Err("E_INTEGRITY: observed garment changed oriented original triangle incidence".into());
+            }
+        }
+    }
+    let map_bytes=u64::try_from(vertex_ordinals.len().checked_add(qualified.len()).ok_or("E_LIMIT: observed garment correspondence extent")?)?
+        .checked_mul(192).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: retained native garment correspondence")?;
+    b.reserve(map_bytes)?;
+    let correspondence=json!({"schema":"asterion.character-observed-element-articulation-correspondence/1",
+        "originalRestElementDigest":rest_digest,"originalFaceCount":source_faces.len(),"originalVertexCount":original_vertices.len(),
+        "originalFaces":qualified,"originalVertices":vertex_ordinals,"originalTriangleWindingPreserved":true});
+    let correspondence_digest=digest("K01-observed-element-original-correspondence/v1",&correspondence,b,c)?;
+    actual["originalArticulationCorrespondence"]=correspondence;
+    result["observedSurfaceScope"]["originalCorrespondenceDigest"]=json!(correspondence_digest);
     result["state"]=json!("independently-observed-partial-element-skin");
     result["partialNative"]=actual;
     result["ordinaryNativeSkinVerification"]=witness["witness"].clone();

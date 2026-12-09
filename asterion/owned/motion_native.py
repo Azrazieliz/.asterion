@@ -1028,6 +1028,7 @@ def character_scene_supplement_function(limits):
         nativeCharacterGeometryUnchanged=const(True),nativeCharacterRigUnchanged=const(True),
         independentAdditionalComponentIds=column(var("appended"),"/id"),
         independentCharacterElementSource=get(supplement,"/source",None),originalIsolation=get(supplement,"/sourceIsolation",None),
+        originalArticulationCorrespondence=get(supplement,"/originalArticulationCorrespondence",None),
         existingMaterialSlotsUnchanged=const(True),canonicalMutation=const(False))
     composed=bind([
         ("localMaterials",get(supplement,"/materials")),
@@ -1049,6 +1050,8 @@ def character_scene_supplement_function(limits):
 
 def retained_character_element_functions():
     """Clip the existing Character-owned isolated-element operation directly."""
+    from .creator_character_elements import element_contract
+
     functions={}
     character,native,selection=var("character"),var("element"),var("selection")
     basis=get(character,"/nativeCharacterSource")
@@ -1091,7 +1094,8 @@ def retained_character_element_functions():
     # skeleton are handled separately, never installed over the body.
     carry=["vertices","normals","tangents","uv","uvSets","texcoords","colors","morphTargets","morph_targets",
            "morphWeights","morph_weights","faceMaterials","faceLabels","faceOwnership","sourceFaces","topologyVertices",
-           "topologyFaces","uvVertices","uvMode","sourceVertexWeights","surfaceFeatureIndexSpace","isolation"]
+           "topologyFaces","uvVertices","uvMode","sourceVertexWeights","surfaceFeatureIndexSpace","isolation",
+           "originalArticulationCorrespondence"]
     inherited={"op":"object","entries":filter_({"op":"entries","value":native},"entry",
         compare("in",at(var("entry"),const(0)),const(carry)))}
     materials=get(native,"/materials",[])
@@ -1111,6 +1115,9 @@ def retained_character_element_functions():
     handle=var("elementHandle")
     actual=var("consumed")
     source=get(actual,"/source")
+    provider_inputs=record(element=get(selection,"/element"),dimension=var("requestedElementRepresentation"))
+    element_contract_request=branch(compare("eq",var("elementOperation"),const("character.element.measured")),
+        record(expectedProfile=const("K01"),expectedRequiredContract=const(element_contract())),record(expectedProfile=const("K01")))
     functions["motion.resolve-character-supplement"]=function(["character","selection"],branch(
         compare("eq",get(selection,"/schema",None),const("asterion.e04-k01-native-element-selection/1")),
         bind([
@@ -1129,8 +1136,8 @@ def retained_character_element_functions():
                 id=get(handle,"/object"),pointer=concat(const("/payload/operations/"),var("elementOperation")))}),
             ("binding",get(at(require(and_(get(var("profile"),"/complete"),compare("eq",length(get(var("profile"),"/records")),const(1))),
                 get(var("profile"),"/records"),"actual-pinned-K01-character-element-operation"),const(0)),"/value")),
-            ("consumed",get({"op":"native.invoke","request":scoped_request(handle,operation=var("binding"),
-                inputs=record(element=get(selection,"/element"),dimension=var("requestedElementRepresentation")))},"/result")),
+            ("consumed",get({"op":"native.invoke","request":merge(scoped_request(handle,operation=var("binding"),
+                inputs=provider_inputs),element_contract_request)},"/result")),
             ("element",get(actual,"/native")),("elementSource",source),
             ("admitted",require(and_(compare("eq",get(source,"/namespace"),get(handle,"/namespace")),
                 compare("eq",get(source,"/revision"),get(handle,"/revision")),
@@ -1140,6 +1147,14 @@ def retained_character_element_functions():
                 compare("eq",get(actual,"/canonicalMutation"),const(False)),
                 branch(compare("eq",var("requestedElementRepresentation"),const("3d-articulated-observed")),and_(
                     compare("eq",var("elementOperation"),const("character.element.measured")),
+                    compare("eq",get(source,"/revision"),get(basis,"/revision")),
+                    compare("eq",get(native,"/originalArticulationCorrespondence/schema"),
+                        const("asterion.character-observed-element-articulation-correspondence/1")),
+                    compare("eq",get(source,"/originalRestElementDigest"),
+                        get(native,"/originalArticulationCorrespondence/originalRestElementDigest")),
+                    compare("eq",get(native,"/originalArticulationCorrespondence/originalTriangleWindingPreserved"),const(True)),
+                    compare("eq",length(get(native,"/originalArticulationCorrespondence/originalFaces")),length(get(native,"/faces"))),
+                    compare("eq",length(get(native,"/originalArticulationCorrespondence/originalVertices")),length(get(native,"/vertices"))),
                     compare("eq",get(actual,"/rigAcquisition/state"),const("independently-observed-partial-element-skin")),
                     compare("eq",get(actual,"/rigAcquisition/observedSurfaceScope/qualifiedArticulationRegionOnly"),const(True)),
                     compare("eq",get(actual,"/rigAcquisition/bodyGeometryDigest"),get(basis,"/bindingGeometryDigest")),
@@ -1156,7 +1171,8 @@ def retained_character_element_functions():
                 bindingGeometryDigest=get(basis,"/bindingGeometryDigest"),rigCatalogDigest=get(basis,"/rigCatalogDigest"),
                 frame=get(native,"/frame"),units=const("m"),space=const("rig-bind-world"),
                 components=array(component),materials=material_catalog,
-                source=source,sourceIsolation=get(native,"/isolation"))),
+                source=source,sourceIsolation=get(native,"/isolation"),
+                originalArticulationCorrespondence=get(native,"/originalArticulationCorrespondence",None))),
         ],call("motion.compose-character-supplement",character,var("supplement"))),
         call("motion.compose-character-supplement",character,selection)))
     return functions
