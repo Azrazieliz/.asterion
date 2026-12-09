@@ -4,7 +4,7 @@
 //! controls, indexed draw or occluder survived a conventional export.
 use super::{AtomicBool,Budget,Clock,Limits,Result,SceneRaster,Value,json,number,time};
 use std::collections::BTreeSet;
-use crate::scene_asset::{NativeRendered,semantic_surface_probe::{ConventionalProbe,observe_reopened_points}};
+use crate::scene_asset::{NativeRendered,semantic_surface_probe::{ConventionalProbe,observe_reopened_points,same_world_orientation}};
 
 const ON:&str="observed-target-raster-fragment";
 const COVER:&str="observed-opaque-foreground-raster-occlusion";
@@ -18,6 +18,10 @@ fn triangle(v:&Value)->Result<[u32;3]>{
     let mut result=[0u32;3];
     for (out,v) in result.iter_mut().zip(array){*out=u32::try_from(v.as_u64().ok_or("E_BINDING: actual oriented surface vertex index")?)?;}
     Ok(result)
+}
+fn world_triangle(v:&Value)->Result<[[f64;3];3]>{
+    let rows=v.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: actual oriented posed surface corners")?;
+    Ok([vector::<3>(&rows[0])?,vector::<3>(&rows[1])?,vector::<3>(&rows[2])?])
 }
 fn same_oriented(a:[u32;3],z:[u32;3])->bool{(0..3).any(|j|(0..3).all(|k|a[k]==z[(j+k)%3]))}
 fn distance<const N:usize>(a:[f64;N],z:[f64;N])->f64{(0..N).fold(0f64,|sum,k|sum.hypot(a[k]-z[k]))}
@@ -53,11 +57,11 @@ fn factors(a:&Value,z:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     Ok(Some(worst))
 }
 pub(super) struct Observation<'a>{
-    points:&'a Value,brackets:Option<&'a [Value]>,min_visible:usize,max_unresolved:usize,world:f64,uv:f64,factor:f64,screen:f64,
+    points:&'a Value,brackets:Option<&'a [Value]>,min_visible:usize,max_unresolved:usize,world:f64,uv:f64,factor:f64,screen:f64,world_binding:Option<f64>,
 }
 impl<'a> Observation<'a>{
     pub(super) fn read(raw:&'a Value,profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if raw["schema"]!="asterion.native-conventional-semantic-surface-parity/1"||raw.as_object().is_none_or(|o|o.len()!=8+usize::from(o.contains_key("visibilityTransitionBrackets")))||
+        if raw["schema"]!="asterion.native-conventional-semantic-surface-parity/1"||raw.as_object().is_none_or(|o|o.len()!=8+usize::from(o.contains_key("visibilityTransitionBrackets"))+usize::from(o.contains_key("maximumCoordinateRebindingErrorMetres")))||
             !profile.require_all||!profile.require_component||profile.maximum_front_opacity.is_none(){
             return Err("E_TYPE: signed bound surface observation needs actual conventional front-fragment and component parity".into());
         }
@@ -110,9 +114,15 @@ impl<'a> Observation<'a>{
             }
             Ok(values)
         }).transpose()?;
-        Ok(Self{points,brackets,min_visible,max_unresolved,world:limit("maximumWorldDisplacementMetres",0.01)?,
+        let world=limit("maximumWorldDisplacementMetres",0.01)?;
+        let world_binding=if raw.get("maximumCoordinateRebindingErrorMetres").is_some(){
+            let tolerance=limit("maximumCoordinateRebindingErrorMetres",world)?;
+            if tolerance<=0.{return Err("E_SCOPE: positive signed oriented-pose rebinding tolerance".into());}
+            Some(tolerance)
+        }else{None};
+        Ok(Self{points,brackets,min_visible,max_unresolved,world,
             uv:limit("maximumTextureCoordinateError",0.01)?,factor:limit("maximumMaterialFactorError",0.01)?,
-            screen:limit("maximumProjectedAnchorErrorPixels",4.)?})
+            screen:limit("maximumProjectedAnchorErrorPixels",4.)?,world_binding})
     }
     pub(super) fn brackets(&self)->usize{self.brackets.map_or(0,<[Value]>::len)}
     pub(super) fn verify_brackets(&self,samples:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -184,6 +194,21 @@ impl<'a> Observation<'a>{
         Ok(json!({"matched":passed,"brackets":records,"exactTransitionTimeProved":false,
             "scope":"adjacent signed posed cover/reveal observations identify the actual corresponding blocker and independently measure the requested drive; not a continuous visibility or causal-isolation certificate"}))
     }
+    pub(super) fn persistent_draws(&self,samples:&[Value],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        let Some(first)=samples.first() else{return Ok(false);};
+        let baseline=first["appearanceSurfaceObservation"]["anchors"].as_array()
+            .filter(|records|records.len()==self.count()).ok_or("E_EVIDENCE: initial actual conventional material draw catalogue")?;
+        for sample in samples.iter().skip(1){
+            let records=sample["appearanceSurfaceObservation"]["anchors"].as_array()
+                .filter(|records|records.len()==baseline.len()).ok_or("E_EVIDENCE: actual later conventional material draw catalogue")?;
+            for (root,record) in baseline.iter().zip(records){
+                b.charge(176,c)?;
+                let a=&root["reopened"]["actualReopenedDraw"];let z=&record["reopened"]["actualReopenedDraw"];
+                if !a.is_object()||!z.is_object()||root["pointId"]!=record["pointId"]||a!=z{return Ok(false);}
+            }
+        }
+        Ok(true)
+    }
     pub(super) fn points(&self)->&Value{self.points}
     pub(super) fn count(&self)->usize{self.points.as_array().map_or(0,Vec::len)}
     pub(super) fn observe(&self,source:&SceneRaster,decoded:&NativeRendered,profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -192,7 +217,8 @@ impl<'a> Observation<'a>{
             .ok_or("E_EVIDENCE: original renderer did not actually bind every selected material point")?;
         let requested=self.points.as_array().ok_or("E_BINDING: exact selected source probes")?;
         let mut probes=Vec::new();probes.try_reserve_exact(references.len())?;
-        b.reserve(u64::try_from(references.len())?.checked_mul(96).ok_or("E_LIMIT: independently bound semantic point batch")?)?;
+        b.reserve(u64::try_from(references.len())?.checked_mul(u64::try_from(std::mem::size_of::<ConventionalProbe<'_>>() )?)
+            .ok_or("E_LIMIT: independently bound semantic point batch")?)?;
         for (reference,request) in references.iter().zip(requested){
             b.charge(160,c)?;
             if ["id","component","role","triangle"].into_iter().any(|key|reference[key]!=request[key]){
@@ -200,9 +226,10 @@ impl<'a> Observation<'a>{
             }
             let component=reference["component"].as_str().ok_or("E_BINDING: actual original anchor component")?;
             probes.push(ConventionalProbe{component,oriented_indices:triangle(&reference["orientedVertexIndices"])?,
+                posed_corners:world_triangle(&reference["orientedPosedWorldCornersMetres"])?,
                 barycentric:vector::<3>(&reference["barycentric"])?,pixel_depth_tolerance:number(&request["maximumPixelDepthErrorMetres"])?});
         }
-        let reopened=observe_reopened_points(decoded,&probes,b,c)?;
+        let reopened=observe_reopened_points(decoded,&probes,self.world_binding,b,c)?;
         let mut records=Vec::new();records.try_reserve_exact(references.len())?;
         let (mut visible,mut occluded,mut unresolved)=(0usize,0usize,0usize);
         let mut matches=true;
@@ -225,8 +252,11 @@ impl<'a> Observation<'a>{
             let mut raster=Value::Null;
             if both_visible||both_covered{
                 let base=&reference["winningFace"];let conventional=&wire["winningFace"];
-                let same_winner=base["component"]==conventional["component"]&&
-                    same_oriented(triangle(&base["orientedVertexIndices"])?,triangle(&conventional["orientedVertexIndices"])?);
+                let same_winner=base["component"]==conventional["component"]&&(if let Some(limit)=self.world_binding{
+                    same_world_orientation(world_triangle(&base["orientedPosedWorldCornersMetres"])?,
+                        world_triangle(&conventional["orientedPosedWorldCornersMetres"])?,limit).is_some()
+                }else{same_oriented(triangle(&base["orientedVertexIndices"])?,triangle(&conventional["orientedVertexIndices"])?)};
+
                 let pixel=distance(vector::<2>(&reference["pixel"])?,vector::<2>(&wire["pixel"])?);
                 let rgba=maximum_delta::<4>(&reference["actualRgba"],&wire["actualRgba"])?;
                 let opacity=depth_error("winningFragmentOpacity8Bit")?;
@@ -249,6 +279,7 @@ impl<'a> Observation<'a>{
         Ok(json!({"matched":matches&&visible>=self.min_visible&&unresolved<=self.max_unresolved,
             "jointObservedAnchorFragments":visible,"jointObservedOpaqueAnchorOcclusions":occluded,"unresolvedAnchors":unresolved,
             "originalRasterSourceDigest":source.metadata["source"],"anchors":records,
+            "coordinateRebindingToleranceMetres":self.world_binding,
             "scope":"original role and independently reopened oriented material point at the actual posed source time; not a claim that GLB contains the source semantic role vocabulary",
             "continuousOcclusionProved":false}))
     }

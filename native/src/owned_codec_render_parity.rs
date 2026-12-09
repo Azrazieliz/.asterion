@@ -463,6 +463,8 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             camera.continuous(cameras,&asset.describe()["portableProductionCamera"],&profile,b,c)?
         }else{Value::Null};
         if !camera_span.is_null(){all&=camera_span["matched"]==true;}
+        let persistent_anchors=anchors.as_ref().map(|observer|observer.persistent_draws(&records,b,c)).transpose()?;
+        if let Some(persisted)=persistent_anchors{all&=persisted;}
         let visibility_brackets=if let Some(observer)=&anchors{observer.verify_brackets(&records,b,c)?}else{Value::Null};
         if !visibility_brackets.is_null(){all&=visibility_brackets["matched"]==true;}
         let camera_result=camera_check.as_ref().map(camera_observation::Observation::motion);
@@ -483,7 +485,10 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             report["actualBackdropCompositingObserved"]=json!(true);
             report["continuousCompositingEquivalence"]=json!(false);
         }
-        if anchors.is_some(){report["actualPosedSurfaceAnchorsObserved"]=json!(true);}
+        if anchors.is_some(){
+            report["actualPosedSurfaceAnchorsObserved"]=json!(true);
+            report["sameReopenedSurfaceDrawsAcrossSamples"]=json!(persistent_anchors);
+        }
         if !visibility_brackets.is_null(){report["surfaceVisibilityTransitions"]=visibility_brackets;}
         if compositing.is_some()||anchors.is_some(){
             report["actualPortableSha256"]=asset.describe()["binary"]["sha256"].clone();
@@ -729,6 +734,26 @@ mod future_raster_parity_source{
         let discrepancy=&wrong["samples"][1]["appearanceSurfaceObservation"]["anchors"][0];
         assert!(!discrepancy["matched"].as_bool().unwrap());
         assert!(discrepancy["transformedSamplerCoordinateError"].as_f64().unwrap()>0.1);
+        // Conventional round-tripping can reindex vertex and primitive
+        // arrays without changing any posed triangle or texture operation.
+        let mut reindexed=anchored.clone();
+        let panel=&mut reindexed["components"][0];
+        for field in ["vertices","normals","uv"]{panel[field].as_array_mut().unwrap().swap(0,1);}
+        panel["triangles"][0]=json!([1,0,2]);
+        for binding in reindexed["timeline"]["coordinatePath"]["bindings"].as_array_mut().unwrap(){
+            let v=binding["vertex"].as_u64().unwrap();
+            if v<2{binding["vertex"]=json!(1-v);}
+        }
+        let(reindexed_bytes,_)=super::super::glb(&reindexed,&mut b,&c).unwrap();
+        let strict=observe(&anchored,&reindexed_bytes,&anchor_policy,&mut b,&c).unwrap_err();
+        assert!(strict.to_string().contains("omitted the exact oriented material point"));
+        let mut geometric=anchor_policy.clone();
+        geometric["appearanceSurfaceObservation"]["maximumCoordinateRebindingErrorMetres"]=json!(0.00001);
+        let rebound=observe(&anchored,&reindexed_bytes,&geometric,&mut b,&c).unwrap();
+        assert_eq!(rebound["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        assert_eq!(rebound["sameReopenedSurfaceDrawsAcrossSamples"],true);
+        assert_eq!(rebound["samples"][1]["appearanceSurfaceObservation"]["anchors"][0]["reopened"]["correspondenceAuthority"],
+            "unique-oriented-posed-world-triangle");
         let mut reveal=anchored.clone();
         let flap=[[-0.375,-0.3125,0.4375],[0.375,-0.3125,0.4375],[0.,0.4375,0.4375]];
         reveal["components"].as_array_mut().unwrap().push(json!({"id":"flap","vertices":flap,"triangles":[[0,1,2]],

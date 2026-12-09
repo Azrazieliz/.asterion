@@ -125,6 +125,7 @@ fn measure(frame:&NativeRendered,camera:&Camera,i:usize,triangle:usize,w:[f64;3]
                 mapped.insert(name.to_string(),json!({"textureCoordinateSet":texture.texcoord,"atEvaluatedSamplerMap":transformed}));
             }
         }
+        receipt["orientedPosedWorldCornersMetres"]=json!(corners);
         receipt["actualUvSets"]=json!(uv);
         receipt["actualEvaluatedSamplerCoordinates"]=json!(mapped);
         receipt["actualEvaluatedMaterialFactors"]=json!({"linearBaseColor":material.base,
@@ -163,8 +164,12 @@ fn measure(frame:&NativeRendered,camera:&Camera,i:usize,triangle:usize,w:[f64;3]
                             parts.get(hit.mesh).and_then(|part|part["id"].as_str())
                                 .ok_or("E_INTEGRITY: actual winner lacks an authored native component")?
                         }else{hit.node_name.as_str()};
-                        receipt["winningFace"]=json!({"component":component,"triangle":face,
-                            "orientedVertexIndices":hit.geometry.triangles[face]});
+                        let indices=hit.geometry.triangles[face];
+                        receipt["winningFace"]=json!({"component":component,"triangle":face,"orientedVertexIndices":indices});
+                        if material_coordinates{
+                            receipt["winningFace"]["orientedPosedWorldCornersMetres"]=json!(
+                                indices.map(|i|position(hit.world,hit.geometry.positions[i as usize])));
+                        }
                         // Report the actual oriented draw rather than
                         // assuming partition-local primitive ordinals
                         // match the authored native face ordinal.
@@ -190,20 +195,15 @@ fn measure(frame:&NativeRendered,camera:&Camera,i:usize,triangle:usize,w:[f64;3]
 pub(crate) struct ConventionalProbe<'a>{
     pub component:&'a str,
     pub oriented_indices:[u32;3],
+    pub posed_corners:[[f64;3];3],
     pub barycentric:[f64;3],
     pub pixel_depth_tolerance:f64,
 }
 fn canonical(face:[u32;3])->[u32;3]{
     face.min([face[1],face[2],face[0]]).min([face[2],face[0],face[1]])
 }
-/// Rebind the signed points in one scan of active material partitions.
-/// Cyclic index changes carry barycentric weights with them. Reversed,
-/// duplicated or missing incidence cannot claim correspondence.
-pub(crate) fn observe_reopened_points(frame:&NativeRendered,requests:&[ConventionalProbe<'_>],
-    b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
-    if frame.view.mode!=NativeMode::Surface||!frame.view.isolation.is_empty()||frame.view.legacy{
-        return Err("E_SCOPE: reopen material points only in the actual whole-scene surface viewport".into());
-    }
+type BoundDraw=(usize,usize,usize);
+fn indexed_draws(frame:&NativeRendered,requests:&[ConventionalProbe<'_>],b:&mut Budget,c:&AtomicBool)->Result<Vec<BoundDraw>>{
     type Hit=Option<(usize,usize,[u32;3])>;
     let mut selected=BTreeMap::<&str,BTreeMap<[u32;3],Hit>>::new();
     b.reserve(u64::try_from(requests.len())?.checked_mul(384).ok_or("E_LIMIT: reopened semantic material point index")?)?;
@@ -226,17 +226,104 @@ pub(crate) fn observe_reopened_points(frame:&NativeRendered,requests:&[Conventio
             }
         }
     }
-    let camera=Camera::configured(frame.evaluated.bounds,frame.rendered.width,frame.rendered.height,&frame.view)?;
     let mut result=Vec::new();result.try_reserve_exact(requests.len())?;
     for request in requests{
-        b.charge(256,c)?;
+        b.charge(160,c)?;
         let (i,triangle,actual)=selected.get(request.component).and_then(|faces|faces.get(&canonical(request.oriented_indices)))
             .and_then(|hit|*hit).ok_or("E_BINDING: actual reopened conventional draw omitted the exact oriented material point")?;
         let first=(0..3).find(|&j|(0..3).all(|k|actual[k]==request.oriented_indices[(j+k)%3]))
             .ok_or("E_INTEGRITY: reopened face index orientation selection")?;
+        result.push((i,triangle,first));
+    }
+    Ok(result)
+}
+
+pub(crate) fn same_world_orientation(original:[[f64;3];3],actual:[[f64;3];3],tolerance:f64)->Option<usize>{
+    let mut matches=None;
+    for start in 0..3{
+        if (0..3).all(|k|(0..3).all(|axis|(actual[k][axis]-original[(start+k)%3][axis]).abs()<=tolerance)){
+            if matches.replace(start).is_some(){return None;}
+        }
+    }
+    matches
+}
+fn bucket(corners:[[f64;3];3],tolerance:f64)->Option<[i64;3]>{
+    let scaled:[f64;3]=std::array::from_fn(|axis|corners.iter().map(|p|p[axis]).sum::<f64>()/(3.*tolerance));
+    // Keep quantization error below a small fraction of a cell so
+    // adjacent-centroid lookup cannot discard a tolerance-bound face.
+    if scaled.iter().any(|v|!v.is_finite()||v.abs()>4_398_046_511_104.){return None;}
+    Some(scaled.map(|v|v.floor()as i64))
+}
+fn world_draws(frame:&NativeRendered,requests:&[ConventionalProbe<'_>],tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<BoundDraw>>{
+    let mut selected=BTreeMap::<&str,BTreeMap<[i64;3],Vec<usize>>>::new();
+    b.reserve(u64::try_from(requests.len())?.checked_mul(640).ok_or("E_LIMIT: source bounded spatial draw candidates")?)?;
+    let mut hits=Vec::new();hits.try_reserve_exact(requests.len())?;
+    for (i,p) in requests.iter().enumerate(){
+        b.charge(384,c)?;
+        if !(0..3).all(|j|(0..3).any(|axis|(p.posed_corners[j][axis]-p.posed_corners[(j+1)%3][axis]).abs()>2.*tolerance)){
+            return Err("E_EVIDENCE: reindexed face corners are not distinguishable at the signed geometric binding tolerance".into());
+        }
+        let cell=bucket(p.posed_corners,tolerance).ok_or("E_SCOPE: source semantic point outside the certified spatial quantization domain")?;
+        selected.entry(p.component).or_default().entry(cell).or_default().push(i);
+        hits.push(None);
+    }
+    for &(_,i) in &frame.rendered.faces{
+        b.charge(48,c)?;
+        let draw=&frame.evaluated.instances[i];
+        let Some(candidate_cells)=selected.get(draw.node_name.as_str())else{continue;};
+        let work=u64::from(usize::BITS-candidate_cells.len().leading_zeros()).checked_mul(48).and_then(|v|v.checked_add(384))
+            .ok_or("E_LIMIT: bounded spatial association lookup work")?;
+        for (face,&vertices) in draw.geometry.triangles.iter().enumerate(){
+            b.charge(work,c)?;
+            let corners=vertices.map(|v|position(draw.world,draw.geometry.positions[v as usize]).map(f64::from));
+            let Some([x,y,z])=bucket(corners,tolerance)else{continue;};
+            // Each coordinate can move by at most one bucket width
+            // under the requested vertex error. The second bucket also
+            // encloses floating rounding at exactly separated boundaries.
+            for (cell,indices) in candidate_cells.range([x-2,i64::MIN,i64::MIN]..=[x+2,i64::MAX,i64::MAX]){
+                b.charge(32,c)?;
+                if cell[1].abs_diff(y)>2||cell[2].abs_diff(z)>2{continue;}
+                for &probe in indices{
+                    b.charge(192,c)?;
+                    if let Some(first)=same_world_orientation(requests[probe].posed_corners,corners,tolerance){
+                        if hits[probe].replace((i,face,first)).is_some(){
+                            return Err("E_BINDING: multiple active conventional faces fit the source geometric footprint".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut result=Vec::new();result.try_reserve_exact(hits.len())?;
+    for hit in hits{
+        b.charge(80,c)?;
+        result.push(hit.ok_or("E_BINDING: no independently posed oriented GLB face matched the requested source geometry")?);
+    }
+    Ok(result)
+}
+
+/// Rebind the signed points in one scan of active material partitions.
+/// Cyclic index changes carry barycentric weights with them. Reversed,
+/// duplicated or missing incidence cannot claim correspondence.
+pub(crate) fn observe_reopened_points(frame:&NativeRendered,requests:&[ConventionalProbe<'_>],world_binding:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    if frame.view.mode!=NativeMode::Surface||!frame.view.isolation.is_empty()||frame.view.legacy{
+        return Err("E_SCOPE: reopen material points only in the actual whole-scene surface viewport".into());
+    }
+    let matches=if let Some(tolerance)=world_binding{world_draws(frame,requests,tolerance,b,c)?}
+        else{indexed_draws(frame,requests,b,c)?};
+    let camera=Camera::configured(frame.evaluated.bounds,frame.rendered.width,frame.rendered.height,&frame.view)?;
+    let mut result=Vec::new();result.try_reserve_exact(requests.len())?;
+    for (request,(i,triangle,first)) in requests.iter().zip(matches){
+        b.charge(256,c)?;
         b.reserve(4096)?;
-        result.push(measure(frame,&camera,i,triangle,std::array::from_fn(|k|request.barycentric[(first+k)%3]),
-            request.pixel_depth_tolerance,true,None,b,c)?);
+        let mut observed=measure(frame,&camera,i,triangle,std::array::from_fn(|k|request.barycentric[(first+k)%3]),
+            request.pixel_depth_tolerance,true,None,b,c)?;
+        observed["correspondenceAuthority"]=json!(if world_binding.is_some(){"unique-oriented-posed-world-triangle"}else{"oriented-indexed-output-triangle"});
+        let draw=&frame.evaluated.instances[i];
+        observed["actualReopenedDraw"]=json!({"node":draw.node,"mesh":draw.mesh,"primitive":draw.primitive,
+            "triangle":triangle,"orientedVertexIndices":observed["orientedVertexIndices"],"barycentricCornerRotation":first});
+        result.push(observed);
     }
     Ok(result)
 }
@@ -245,6 +332,15 @@ pub(crate) fn observe_reopened_points(frame:&NativeRendered,requests:&[Conventio
 mod future_semantic_point_raster_fixtures{
     use super::*;
     use crate::scene_asset::{rasterize_native_scene,RenderBudget};
+
+    #[test]
+    fn geometric_rebinding_rejects_reversed_order_and_ambiguous_near_collision(){
+        let a=[[0.,0.,0.],[1.,0.,0.],[0.2,0.8,0.]];
+        assert_eq!(same_world_orientation(a,[a[2],a[0],a[1]],0.00001),Some(2));
+        assert_eq!(same_world_orientation(a,[a[0],a[2],a[1]],0.00001),None);
+        let b=[[0.,0.,0.],[0.000001,0.,0.],[0.000004,0.000005,0.]];
+        assert_eq!(same_world_orientation(b,b,0.00001),None);
+    }
 
     #[test]
     fn independently_reopens_visible_mark_after_source_triangle_crosses_camera_plane()->Result<()>{
