@@ -5888,3 +5888,13 @@ Independent feature tracking accepts explicitly calibrated nonsingular signed dy
 **Source still open:** This is a calibrated visible-patch correspondence mechanism, not general learned generation, arbitrary nonaffine appearance continuity, reidentification across occlusion, arbitrary-window closure or D24 acceptance.
 
 ASRC-008, ASRC-012 and ASRC-013 remain open in their assigned WP04 portions. The full frozen qualification scenarios and remaining K01, K06, E03 and E04 obligations are not discharged by these bounded advances. Integration is intentionally deferred until actual WP04 source closure. Empirical acceptance remains separate and pending authorization.
+
+### Independent measured named equipment source composition
+
+Substantive source checkpoint: `7452c5dc898de690cd27658f0628c38b9332090a`, tree `722b0e1f57a1998e2e94ff4bede9e9f29b0bd201`; commits `f4c3ccf5baf87348eeb855a0c9115cb33f9d6971`, `7452c5dc898de690cd27658f0628c38b9332090a`.
+
+An independently enrolled named element now has a standalone measured geometry composition route from the actual controlled-pair K01 producer, without requiring body composition. Original same-role whole faces and separately qualified measured children are assembled using exact source vertex keys and integer parent-chart area conservation. The independent rebind checks actual source metric points, positive oriented parent domains, every original qualified whole face and child exactly once, manifold topology and cumulative intersection grants, then reopens actual native geometry through the element-isolation consumer. Optional conventional export independently rereads actual geometry-only GLB with equipment-specific receipts. No body or other element may enter the native candidate; no unobserved caps or canonical mutation. Whole-region and refined-child source fixtures and forged geometry/ownership adverse fixtures are authored, not executed.
+
+**Source still open:** Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open.
+
+WP04 source closure is not established. WP09 remains unchanged. No builds, tests, product execution, CI dispatch, acquisition or physical qualification occurred.

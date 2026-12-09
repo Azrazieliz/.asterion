@@ -3328,7 +3328,11 @@
         "native/src/owned_character_bare_near.rs",
         "native/src/owned_character_independent_body.rs",
         "native/src/owned_character_exact_body_seam.rs",
-        "native/src/owned_character_independent_body_appearance.rs"
+        "native/src/owned_character_independent_body_appearance.rs",
+        "native/src/owned_character_independent_equipment.rs",
+        "native/src/owned_character_hull.rs",
+        "asterion/knowledge_character_membership.py",
+        "asterion/knowledge_character_hull.py"
       ],
       "future_tests": [
         "tests/test_character_native_studies.py",
@@ -3347,13 +3351,14 @@
         "C19-RESUME-39",
         "C19-RESUME-46",
         "WP04-independent-partial-membership-and-bare-reconstruction",
-        "WP04-composed-measured-body-and-equipment-source-regions"
+        "WP04-composed-measured-body-and-equipment-source-regions",
+        "WP04-independent-observed-element-source-composition"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "_character -> actual mesh/2D/native articulation/correspondence -> knowledge_projection.compile_character_project_graph -> native geometry/deformation/view. Articulated fit -> held-out posed/occluded correspondence -> both E08 consumers is connected by C19-RESUME-46.",
-        "conclusion": "Actual articulated perspective/pose fitting and material-aware occlusion are connected with held-out scoring, preserving direct affine/2D. Full independent representation/body-isolation admission and applicable identity/appearance projection breadth remain under reconciliation; no global or runtime quality proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
+        "conclusion": "Actual articulated perspective/pose fitting and material-aware occlusion are connected with held-out scoring, preserving direct affine/2D. Full independent representation/body-isolation admission and applicable identity/appearance projection breadth remain under reconciliation; no global or runtime quality proof. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open. Subsequent bounded source advance: An independently enrolled named element now has a standalone measured geometry composition route from the actual controlled-pair K01 producer, without requiring body composition. Original same-role whole faces and separately qualified measured children are assembled using exact source vertex keys and integer parent-chart area conservation. The independent rebind checks actual source metric points, positive oriented parent domains, every original qualified whole face and child exactly once, manifold topology and cumulative intersection grants, then reopens actual native geometry through the element-isolation consumer. Optional conventional export independently rereads actual geometry-only GLB with equipment-specific receipts. No body or other element may enter the native candidate; no unobserved caps or canonical mutation. Whole-region and refined-child source fixtures and forged geometry/ownership adverse fixtures are authored, not executed. Remaining: Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -3391,18 +3396,23 @@
         "native/src/owned_character_independent_body.rs",
         "native/src/owned_character_membership_attach.rs",
         "native/src/owned_character_exact_body_seam.rs",
-        "native/src/owned_character_independent_body_appearance.rs"
+        "native/src/owned_character_independent_body_appearance.rs",
+        "native/src/owned_character_independent_equipment.rs",
+        "native/src/owned_character_hull.rs",
+        "asterion/knowledge_character_membership.py",
+        "asterion/knowledge_character_hull.py"
       ],
       "future_tests": [],
       "omissions": [
-        "Separate usable artifacts are real, but admission still trusts independentConsumption:true; actual body-exclusion/isolation witnesses remain required."
+        "Separate usable artifacts are real, but admission still trusts independentConsumption:true; actual body-exclusion/isolation witnesses remain required.",
+        "Standalone measured named equipment now has actual source-ancestry and native/GLB isolation witnesses; full canonical admission, independent 2D and appearance/rig/attachment coverage and actual held-out operational acceptance remain open."
       ],
       "key": "K01.3@732",
       "runtime_verified": false,
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "_character independent 2D/3D asset records -> native export/isolated handles and palette placement -> native asset inspection.",
-        "conclusion": "Separate usable artifacts are real, but admission still trusts independentConsumption:true; actual body-exclusion/isolation witnesses remain required. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
+        "conclusion": "Separate usable artifacts are real, but admission still trusts independentConsumption:true; actual body-exclusion/isolation witnesses remain required. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open. Subsequent bounded source advance: An independently enrolled named element now has a standalone measured geometry composition route from the actual controlled-pair K01 producer, without requiring body composition. Original same-role whole faces and separately qualified measured children are assembled using exact source vertex keys and integer parent-chart area conservation. The independent rebind checks actual source metric points, positive oriented parent domains, every original qualified whole face and child exactly once, manifold topology and cumulative intersection grants, then reopens actual native geometry through the element-isolation consumer. Optional conventional export independently rereads actual geometry-only GLB with equipment-specific receipts. No body or other element may enter the native candidate; no unobserved caps or canonical mutation. Whole-region and refined-child source fixtures and forged geometry/ownership adverse fixtures are authored, not executed. Remaining: Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open.",
         "source_complete": false,
         "runtime_verified": false
       },
@@ -3411,7 +3421,8 @@
         "C19-RESUME-39",
         "C19-FINAL-09",
         "WP04-independent-partial-membership-and-bare-reconstruction",
-        "WP04-composed-measured-body-and-equipment-source-regions"
+        "WP04-composed-measured-body-and-equipment-source-regions",
+        "WP04-independent-observed-element-source-composition"
       ]
     },
     {
@@ -3515,7 +3526,11 @@
         "native/src/owned_character_independent_body.rs",
         "native/src/owned_character_exact_body_seam.rs",
         "native/src/owned_character_independent_body_appearance.rs",
-        "native/src/owned_character_equipment_membership.rs"
+        "native/src/owned_character_equipment_membership.rs",
+        "native/src/owned_character_independent_equipment.rs",
+        "native/src/owned_character_hull.rs",
+        "asterion/knowledge_character_membership.py",
+        "asterion/knowledge_character_hull.py"
       ],
       "future_tests": [
         "native/src/native_graph_tests.rs",
@@ -3535,13 +3550,14 @@
         "C19-RESUME-30",
         "C19-RESUME-39",
         "C19-RESUME-46",
-        "WP04-composed-measured-body-and-equipment-source-regions"
+        "WP04-composed-measured-body-and-equipment-source-regions",
+        "WP04-independent-observed-element-source-composition"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "native reconstruction fits -> knowledge_character inverse/shape verification -> native correspondence/independent studies -> knowledge.reconcile -> guarded native edit/publication. Articulated fit -> held-out posed/occluded correspondence -> both E08 consumers is connected by C19-RESUME-46.",
-        "conclusion": "Actual articulated projection/occlusion is connected. Proved historical vocal-closure rebinding and complete cross-representation independence witnesses remain. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open.",
+        "conclusion": "Actual articulated projection/occlusion is connected. Proved historical vocal-closure rebinding and complete cross-representation independence witnesses remain. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open. Subsequent bounded source advance: An independently enrolled named element now has a standalone measured geometry composition route from the actual controlled-pair K01 producer, without requiring body composition. Original same-role whole faces and separately qualified measured children are assembled using exact source vertex keys and integer parent-chart area conservation. The independent rebind checks actual source metric points, positive oriented parent domains, every original qualified whole face and child exactly once, manifold topology and cumulative intersection grants, then reopens actual native geometry through the element-isolation consumer. Optional conventional export independently rereads actual geometry-only GLB with equipment-specific receipts. No body or other element may enter the native candidate; no unobserved caps or canonical mutation. Whole-region and refined-child source fixtures and forged geometry/ownership adverse fixtures are authored, not executed. Remaining: Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -6771,7 +6787,11 @@
         "native/src/owned_character_independent_body.rs",
         "native/src/owned_character_membership_attach.rs",
         "native/src/owned_character_exact_body_seam.rs",
-        "native/src/owned_character_independent_body_appearance.rs"
+        "native/src/owned_character_independent_body_appearance.rs",
+        "native/src/owned_character_independent_equipment.rs",
+        "native/src/owned_character_hull.rs",
+        "asterion/knowledge_character_membership.py",
+        "asterion/knowledge_character_hull.py"
       ],
       "future_tests": [
         "tests/test_character_native_studies.py",
@@ -6791,7 +6811,8 @@
         "C19-RESUME-39",
         "C19-RESUME-44",
         "WP04-independent-partial-membership-and-bare-reconstruction",
-        "WP04-composed-measured-body-and-equipment-source-regions"
+        "WP04-composed-measured-body-and-equipment-source-regions",
+        "WP04-independent-observed-element-source-composition"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -6805,7 +6826,7 @@
         ],
         "source_complete": false,
         "runtime_verified": false,
-        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open."
+        "remaining": "Actual numerical/set observations and complete behavioral obligation receipts are enforced. The entire concrete scenario, protected evidence, every independent domain instrument and applicable device/offline/quality interaction must still be connected; a formula check is not a full worked fixture. Exact independently supported child cells survive incomplete single-role and mixed original parent facets. Contradictions veto the intersecting directed localization cells or the entire parent when localization is unresolved; no contradicted child is admitted and the parent remains unresolved. Actual localized equipment rays on qualified partial children now enter measured bare reconstruction, fit/held-out checks, reciprocal original observations, overlay provenance and independent body composition with distinct measured region keys. Unlocalized partial rays cannot authorize a child. Source fixtures include absent and contradictory membership observations, incomplete equipment support and held-out depth disagreement; none executed. General cross-domain reconciliation of measured body children and equipment, independently admitted topology, semantic correspondence and appearance for nonmatching or evidence-poor occluded domains remain open. No D08 end-to-end or G acceptance. Qualified partial body children now enter independent body composition under the scoped pair grant. Whole source regions are replaced by complete same-role exact assemblies only after the actual source-face provenance is retained, preventing duplication or removal of untouched neighbors. Standalone measured children are included. Cross-domain bare/body conflicts retain alternatives; global source-bound geometry gates and held-out appearance checks remain required. Independently named equipment assemblies are reopened through native element isolation, with actual source ownership retained. Weighted original vertex correspondence survives exact assembly. Positive and adversarial source fixtures are authored, not executed. General semantic correspondence, independently reusable complete equipment, nonmatching or folded reconstruction without sufficient original support, appearance and rig uncertainty, and D08 end-to-end gates remain open. Subsequent bounded source advance: An independently enrolled named element now has a standalone measured geometry composition route from the actual controlled-pair K01 producer, without requiring body composition. Original same-role whole faces and separately qualified measured children are assembled using exact source vertex keys and integer parent-chart area conservation. The independent rebind checks actual source metric points, positive oriented parent domains, every original qualified whole face and child exactly once, manifold topology and cumulative intersection grants, then reopens actual native geometry through the element-isolation consumer. Optional conventional export independently rereads actual geometry-only GLB with equipment-specific receipts. No body or other element may enter the native candidate; no unobserved caps or canonical mutation. Whole-region and refined-child source fixtures and forged geometry/ownership adverse fixtures are authored, not executed. Remaining: Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open."
       }
     },
     {
@@ -9316,7 +9337,11 @@
     "native/src/scene_material_timeline.rs",
     "native/src/owned_codec_material_glb.rs",
     "native/src/owned_animation_feature_track.rs",
-    "asterion/owned/animation_feature_tracking_native.py"
+    "asterion/owned/animation_feature_tracking_native.py",
+    "native/src/owned_character_independent_equipment.rs",
+    "native/src/owned_character_hull.rs",
+    "asterion/knowledge_character_membership.py",
+    "asterion/knowledge_character_hull.py"
   ],
   "source_status": "active incomplete source implementation; phone acceleration, bounded Nexus acquisition, derivative production and retained recognition mechanisms are connected in source; exact remaining defects and external dependencies remain open, with no execution or empirical acceptance",
   "current_resumption": {
@@ -20954,6 +20979,33 @@
       "state": "connected-partial-source",
       "runtime_verified": false,
       "tests_executed": false
+    },
+    {
+      "id": "WP04-independent-observed-element-source-composition",
+      "commits": [
+        "f4c3ccf5baf87348eeb855a0c9115cb33f9d6971",
+        "7452c5dc898de690cd27658f0628c38b9332090a"
+      ],
+      "requirements": [
+        "K01.2",
+        "K01.3",
+        "K01.5",
+        "D08"
+      ],
+      "paths": [
+        "native/src/owned_character_independent_equipment.rs",
+        "native/src/owned_character_equipment_membership.rs",
+        "native/src/owned_character_membership_attach.rs",
+        "native/src/owned_character_independent_body.rs",
+        "native/src/owned_character_hull.rs",
+        "asterion/knowledge_character_membership.py",
+        "asterion/knowledge_character_hull.py"
+      ],
+      "trace": "An independently enrolled named element now has a standalone measured geometry composition route from the actual controlled-pair K01 producer, without requiring body composition. Original same-role whole faces and separately qualified measured children are assembled using exact source vertex keys and integer parent-chart area conservation. The independent rebind checks actual source metric points, positive oriented parent domains, every original qualified whole face and child exactly once, manifold topology and cumulative intersection grants, then reopens actual native geometry through the element-isolation consumer. Optional conventional export independently rereads actual geometry-only GLB with equipment-specific receipts. No body or other element may enter the native candidate; no unobserved caps or canonical mutation. Whole-region and refined-child source fixtures and forged geometry/ownership adverse fixtures are authored, not executed.",
+      "remaining": "Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
     }
   ],
   "owner_clarifications": [
@@ -21177,8 +21229,8 @@
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
   },
   "last_remote_preservation": {
-    "commit": "aac53565f174f4f102321d962c0cfa0cff275aa6",
-    "tree": "1cf152a1ca3129ef6a6c656bdd91975c57427e7b",
+    "commit": "7452c5dc898de690cd27658f0628c38b9332090a",
+    "tree": "722b0e1f57a1998e2e94ff4bede9e9f29b0bd201",
     "local_checkpoint": null,
     "phase": "strictly-code-only",
     "date": "2026-12-09",
@@ -21935,7 +21987,7 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "wp04_latest_verified_implementation_parent": "aac53565f174f4f102321d962c0cfa0cff275aa6",
+      "wp04_latest_verified_implementation_parent": "7452c5dc898de690cd27658f0628c38b9332090a",
       "continuous_oblique_quaternion_readback": "9f955a1d25887a848b94b938ab7ac94464b7d6be",
       "exact_whole_cell_contact_and_flat_grazes": "d8b61c0e8c3befc210462f90ffc9fa8947b1f8d3",
       "signed_native_exact_harmonic_response": "356aa6bc8dff53eb49c92cb8d4138b52871835a7",
@@ -22059,7 +22111,9 @@
       "exact_footprint_registration_and_glb_readback": "30dbe2f634f0044f9220ab450d01a68e63fcecff",
       "whole_cell_direct_and_staged_source_fixture": "fdd6f274645ce6bcb3fd49004268c93470236ec5",
       "calibrated_affine_animation_feature_continuity": "8dd7235241b7a45e6f0e8b1c4549593afc7276e5",
-      "internal_conserved_footprint_authority": "aac53565f174f4f102321d962c0cfa0cff275aa6"
+      "internal_conserved_footprint_authority": "aac53565f174f4f102321d962c0cfa0cff275aa6",
+      "independently_measured_named_equipment": "f4c3ccf5baf87348eeb855a0c9115cb33f9d6971",
+      "independently_verified_element_child_and_whole_refinement": "7452c5dc898de690cd27658f0628c38b9332090a"
     },
     "source_witnesses": [
       "native/src/owned_character_bare_counterpart.rs",
@@ -22130,7 +22184,10 @@
       "native/src/owned_codec_material_glb.rs",
       "asterion/owned/motion_native.py",
       "native/src/owned_animation_feature_track.rs",
-      "asterion/owned/animation_feature_tracking_native.py"
+      "asterion/owned/animation_feature_tracking_native.py",
+      "native/src/owned_character_independent_equipment.rs",
+      "native/src/owned_character_hull.rs",
+      "asterion/knowledge_character_hull.py"
     ],
     "remaining_source": [
       "K01: nonmatching seams without verifiable original correspondence, crossings without an admissible exact or signed rational projection, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
@@ -22141,7 +22198,8 @@
       "E03: extend the now-connected exact bind-geometry point and affine-morph diagonal observers to independently verified posed material/feature/contact witnesses and general protected retessellation. General nonlinear acquired cap deformation beyond the implemented signed cubic translation/scale basis, including rotations, richer constitutive and multi-stage fitting, and broader continuous posed-domain verification remains open.",
       "K06/E04: an exact unresolved inward clock interval is a rejection witness, not a resolved event key. General nonrepresentable event processing, changing finite contact supports with independently recovered loads, and nonsmooth periodic shooting remain open.",
       "K06/E04: extend the connected whole-cell wet surface and displayed shoreline incidence into physically verified continuous wet-front geometry, reciprocal moving/displacing solids, actual displaced volume and dynamic boundary coupling; preserve independent conservation, actual native and portable outputs.",
-      "E04: extend independently pinned affine visible-patch correspondence to general nonaffine temporal generation and long-window identity/appearance continuity, occlusion recovery and nonsmooth phase/loop construction. Complete frozen D08/D09/D10/D24 and G instruments without claiming executed acceptance."
+      "E04: extend independently pinned affine visible-patch correspondence to general nonaffine temporal generation and long-window identity/appearance continuity, occlusion recovery and nonsmooth phase/loop construction. Complete frozen D08/D09/D10/D24 and G instruments without claiming executed acceptance.",
+      "Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open."
     ],
     "deferred_integration": [
       "WP09 combined acceptance fixtures and gates",
