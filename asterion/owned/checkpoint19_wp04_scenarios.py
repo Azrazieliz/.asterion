@@ -1116,6 +1116,10 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                     native_state,hidden,depth["captures"],budget,depth_report=depth_report)
         result = {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
                   "actualAdverseRejection": failure,"actualIndependentDepthReconstruction":depth_report}
+        bracket_adverse=(truth or {}).get("wp04D09BracketAdverse")
+        if bracket_adverse is not None:
+            from .wp04_radial_rejection_observation import observe_d09_radial_rejection
+            result["actualIndependentRadialIntervention"]=observe_d09_radial_rejection(native_state,bracket_adverse,budget)
         topology = (truth or {}).get("wp04SurfaceTopology")
         if topology is not None:
             from .wp04_glb_surface_topology import observe_d09_surfaces

@@ -324,7 +324,7 @@ class NativeExperimentSession:
     def __exit__(self, *_):
         self.close()
 
-    def _invoke(self, role, request, deadline, owner):
+    def _invoke(self, role, request, deadline, owner, *, rejected_dispatch=None):
         if role in self._reopen_required:
             fail("stale_receipt", "An actual publication requires the explicit native reopen step before further use", file=role)
         method = request.get("method")
@@ -381,7 +381,16 @@ class NativeExperimentSession:
                 call["budget"] = granted
                 call["maximumReplyBytes"] = min(reply_limit, granted["output_bytes"])
                 with native_deadline(session, deadline, self.budget.cancelled):
-                    result = session.request(call)
+                    try:
+                        result = session.request(call)
+                    except Exception:
+                        if rejected_dispatch is not None:
+                            # Proof of an actual native call, not a local
+                            # request-resolution or privilege check failure.
+                            rejected_dispatch.update(actualNativeDispatch=True,
+                                requestDigest=digest(request),nativeRequestMethod=method,
+                                sourceNamespace=self.files[role].namespace,sourceRevision=self.revisions[role])
+                        raise
                 if not isinstance(result, dict):
                     fail("invalid_receipt", "Native experiment returned no named result envelope")
                 reply_bytes = len(canonical(result))
@@ -589,12 +598,13 @@ class NativeExperimentSession:
                 kind = step.get("kind", "request")
                 expected_error = step.get("expectedError")
                 result, observation = None, None
+                rejected_dispatch={} if expected_error is not None and kind=="request" else None
                 try:
                     if kind == "request":
                         with MemoryOwner(self.budget) as transient:
                             request = resolve_observed(step["request"], results, self.budget)
                             transient.claim(request)
-                            result, observation = self._invoke(role, request, deadline, owner)
+                            result, observation = self._invoke(role, request, deadline, owner, rejected_dispatch=rejected_dispatch)
                             request = None
                     elif kind == "reopen":
                         if set(step) - {"id", "kind", "file"}:
@@ -661,7 +671,8 @@ class NativeExperimentSession:
                     if expected_error is None or code != expected_error or code in {"cancelled", "E_CANCELLED", "resource_exhausted"}:
                         raise
                     result = {"actualError": code, "message": str(error)}
-                    observation = {"operation": kind, "expectedFailureObserved": True, "actualCode": code}
+                    observation = {"operation": kind, "expectedFailureObserved": True, "actualCode": code,
+                                   **(rejected_dispatch or {})}
                 else:
                     if expected_error is not None:
                         fail("unexpected_success", "An invalid/conflicting trial operation unexpectedly succeeded", step=step["id"])
