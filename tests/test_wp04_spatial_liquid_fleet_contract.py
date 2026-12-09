@@ -1,0 +1,38 @@
+"""Future checks of the ordinary E04 native fleet admission contract."""
+from collections import defaultdict
+from copy import deepcopy
+
+from asterion.owned.motion_native import mechanical_schema
+from asterion.owned.structured import validate
+
+
+def _hull(identity, first):
+    return {"schema":"asterion.native-two-way-immersed-tracer/1","component":identity,
+            "cell":first,"worldAxis":0,"massKg":1.,"liquidDensityKgPerCubicMetre":1000.,
+            "dragKgPerSecond":.03,"minimumSubmersionMetres":.01,
+            "residentDisplacedSolid":{"schema":"asterion.native-resident-convex-solid-liquid-displacement/1",
+                "maximumEquivalentBedErrorMetres":.00001,"reciprocalCrossColumn":{
+                    "schema":"asterion.native-reciprocal-immersed-solid-cross-column/1",
+                    "cells":[first,first+1],"maximumSpeedMetresPerSecond":.2,
+                    "maximumPartitionErrorCubicMetres":1e-8,"maximumUnresolvedPressureWorkJoules":1e-6,
+                    "hydrostaticPressureRecovery":{"schema":"asterion.native-reciprocal-immersed-solid-pressure/1",
+                        "maximumImpulseResidualNewtonSeconds":1e-6,"maximumHalfStepSeconds":.005,
+                        "maximumIterations":32}}}}
+
+
+def test_e04_normal_decoder_accepts_the_same_pressure_bearing_fleet_for_direct_and_staged_production():
+    limits=defaultdict(lambda:16,label_bytes=128,surface_components=3)
+    liquid=mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
+    fleet=liquid["immersedFleet"]
+    input={"schema":"asterion.native-reciprocal-immersed-fleet/1","hulls":[_hull("hull-a",1),_hull("hull-b",6)]}
+    assert validate(input,fleet)
+    assert not validate({**input,"hulls":[input["hulls"][0]]},fleet)
+    bad=deepcopy(input)
+    del bad["hulls"][0]["residentDisplacedSolid"]["reciprocalCrossColumn"]["hydrostaticPressureRecovery"]
+    assert not validate(bad,fleet)
+    # A mere authored pose or forced yaw is not a solved hydraulics fleet.
+    bad=deepcopy(input)
+    bad["hulls"][1]["residentDisplacedSolid"]["prescribedYaw"]={"schema":"asterion.native-resident-prescribed-yaw/1"}
+    assert not validate(bad,fleet)
+    limits["surface_components"]=1
+    assert "immersedFleet" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
