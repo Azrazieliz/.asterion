@@ -711,7 +711,7 @@ impl Triangle<'_>{
 enum LightingSample{Direct(V3),DiffuseEnvironment{shading:V3,geometric:V3},IdealMirror{outgoing:V3,geometric:V3},
     RoughConductor{outgoing:V3,geometric:V3,f0:V3,roughness:f32,axes:Option<RoughAxes>}}
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,orthographic_outgoing:Option<V3>,
-    lighting:&NativeLighting,environment:bool,mirror_surface:bool,camera_transmission:V3,native_diffuse:Option<V3>,
+    lighting:&NativeLighting,environment:bool,mirror_surface:bool,material_preview:bool,camera_transmission:V3,native_diffuse:Option<V3>,
     disable_normal_map:bool,
     mut light_sample:impl FnMut(V3,LightingSample)->Result<V3>)->Result<Option<[u8;4]>>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
@@ -721,6 +721,14 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
     if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
     if material.mask.is_some_and(|cutoff|base[3]<cutoff){return Ok(None);}
     if material.blend&&base[3]<=0.{return Ok(None);}
+    if material_preview{
+        // A separate inspection view visualizes actual material inputs, not
+        // a screenshot of the scene's illumination. Native BRDFs display
+        // their own diffuse chart or authored normal-incidence reflectance.
+        let rgb=native_diffuse.or(material.mirror_reflectance).or(material.rough_conductor).unwrap_or([base[0],base[1],base[2]]);
+        return Ok(Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
+            (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,if material.blend{(base[3].clamp(0.,1.)*255.).round()as u8}else{255}]));
+    }
     let native_reflection=if !mirror_surface{None}else{
         material.mirror_reflectance.map(|value|(Some(value),None)).or(material.rough_conductor.map(|value|(None,Some(value))))
     };
@@ -848,7 +856,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub enum NativeMode{Surface,Topology,Uv,CrossSection}
+pub enum NativeMode{Surface,Material,Topology,Uv,CrossSection}
 #[derive(Clone,Debug)]
 pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>,sampled_right:Option<[f32;3]>,animated_perspective:bool}
 fn vector3(value:&Value)->Result<V3>{let array=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: camera/light vector extent")?;
@@ -994,7 +1002,7 @@ impl NativeView{
         out.yaw=scalar("yaw",out.yaw)?;out.pitch=scalar("pitch",out.pitch)?;out.zoom=scalar("zoom",out.zoom)?;
         if out.pitch.abs()>1.55||!(0.1..=20.).contains(&out.zoom){return Err("E_RANGE: camera pitch or zoom".into());}
         out.mode=match v["mode"].as_str().unwrap_or("surface"){
-            "surface"=>NativeMode::Surface,"topology"=>NativeMode::Topology,"uv"=>NativeMode::Uv,"cross-section"=>NativeMode::CrossSection,
+            "surface"=>NativeMode::Surface,"material"=>NativeMode::Material,"topology"=>NativeMode::Topology,"uv"=>NativeMode::Uv,"cross-section"=>NativeMode::CrossSection,
             _=>return Err("E_UNSUPPORTED: native mesh view".into()),
         };
         out.uv_set=u32::try_from(v["uvSet"].as_u64().unwrap_or(0))?;
@@ -1033,7 +1041,7 @@ impl NativeView{
         let mut lighting=self.lighting.value();
         if let Some(shadow)=self.directional_shadow{lighting["directionalShadow"]=shadow.value();}
         let mut out=json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,
-        "mode":match self.mode{NativeMode::Surface=>"surface",NativeMode::Topology=>"topology",NativeMode::Uv=>"uv",NativeMode::CrossSection=>"cross-section"},
+        "mode":match self.mode{NativeMode::Surface=>"surface",NativeMode::Material=>"material",NativeMode::Topology=>"topology",NativeMode::Uv=>"uv",NativeMode::CrossSection=>"cross-section"},
         "uvSet":self.uv_set,"sectionAxis":["x","y","z"][self.section_axis],"sectionPosition":self.section_position,
         "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
         "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation,
@@ -1292,7 +1300,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                         shadow.camera_transmission(world,direction,parameter,work,budget.fragment_work,c)?
                     }
                 }else{[1.;3]};
-                let native_diffuse=if view.mode==NativeMode::Surface{
+                let native_diffuse=if matches!(view.mode,NativeMode::Surface|NativeMode::Material){
                     if let Some(law)=&asset.materials[material].diffuse_reflectance{
                         *work=work.checked_add(law.sample_work()).filter(|v|*v<=budget.fragment_work)
                             .ok_or("E_LIMIT: actual native visible diffuse chart work")?;
@@ -1302,7 +1310,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                 }else{None};
                 if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,
                     camera.orthographic.then_some(mul(camera.forward,-1.)),&view.lighting,
-                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,camera_transmission,native_diffuse,
+                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,view.mode==NativeMode::Material,camera_transmission,native_diffuse,
                     view.observer_disabled_normal_map==Some(material),|point,kind|{
                     match kind{
                         LightingSample::Direct(direction)=>if let Some(shadow)=&mut shadow{
@@ -1398,6 +1406,35 @@ impl NativeRendered{
     pub(crate) fn rendered_surface_triangle(&self,draw:usize,face:usize)->Option<[u32;3]>{
         let &(_,index)=self.rendered.faces.get(draw)?;
         self.evaluated.instances.get(index)?.geometry.triangles.get(face).copied()
+    }
+    /// Small, live record for the exact posed material governing the
+    /// selected surface. No texels or package metadata are copied.
+    pub(crate) fn material_at(&self,node:usize,primitive:usize,triangle:usize)->Result<Value>{
+        let Some(instance)=self.evaluated.instances.iter().find(|row|row.node==node&&row.primitive==primitive)else{return Ok(Value::Null);};
+        if triangle>=instance.geometry.triangles.len(){return Ok(Value::Null);}
+        let slot=instance.face_material(triangle);
+        let material=self.evaluated.materials.get(slot).ok_or("E_INTEGRITY: active selected actual material slot")?;
+        let map=|texture:Option<&Texture>|->Result<Value>{
+            let Some(texture)=texture else{return Ok(Value::Null);};
+            let level=self.evaluated.images.get(texture.image).and_then(|image|image.linear.first())
+                .ok_or("E_INTEGRITY: inspected material image is not actually bound")?;
+            Ok(json!({"uvSet":texture.texcoord,"width":level.width,"height":level.height}))
+        };
+        let law=if material.volume_absorption.is_some(){"native-absorbing-volume"}else if material.mirror_reflectance.is_some(){"native-ideal-mirror"}
+            else if material.rough_conductor.is_some(){"native-rough-conductor"}else if material.diffuse_reflectance.is_some(){"native-lambertian"}
+            else if material.unlit{"unlit"}else{"ordinary-metallic-roughness"};
+        let ordinary=law=="ordinary-metallic-roughness";
+        Ok(json!({"slot":slot,"activeLaw":law,"baseLinearRgba":material.base,"emissiveLinearRgb":material.emissive,
+            "metalness":ordinary.then_some(material.metallic),"roughness":(ordinary||material.rough_conductor.is_some()).then_some(material.roughness),
+            "dielectricIor":(ordinary&&material.dielectric_ior>=1.).then_some(material.dielectric_ior),
+            "dielectricNormalFresnel":ordinary.then_some(material.dielectric_f0),"legacyConstantFresnel":ordinary&&material.dielectric_ior==0.,
+            "opacityMode":if material.blend{"blend"}else if material.mask.is_some(){"mask"}else{"opaque"},
+            "maskCutoff":material.mask,"doubleSided":material.double_sided,"baseTexture":map(material.base_texture.as_ref())?,
+            "normalTexture":map(material.normal_texture.as_ref().map(|(texture,_)|texture))?,
+            "metallicRoughnessTexture":map(material.metal_texture.as_ref())?,
+            "occlusionTexture":map(material.occlusion_texture.as_ref().map(|(texture,_)|texture))?,
+            "emissiveTexture":map(material.emissive_texture.as_ref())?,
+            "source":"actual current rendered geometry and posed material; base factors alone do not describe illuminated appearance"}))
     }
     pub fn fragment_work(&self)->u64{self.rendered.work}
     pub fn width(&self)->u32{self.rendered.width}
@@ -1563,7 +1600,7 @@ impl NativeAsset{
         let mut rig_budget=budget.clone();rig_budget.fragment_work=rig_budget.fragment_work.checked_sub(textures.work)
             .ok_or("E_RESOURCE_EXHAUSTED: native rig after texture work")?;
         let rig=dynamic::Rig::native(value,&parts,&instances,&materials,&rig_budget,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c,work)?.map(Arc::new);
-        let mut modes=vec!["surface","topology","cross-section"];if instances.iter().any(|i|!i.geometry.uvs.is_empty()){modes.push("uv");}
+        let mut modes=vec!["surface","material","topology","cross-section"];if instances.iter().any(|i|!i.geometry.uvs.is_empty()){modes.push("uv");}
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],"source":source,
             "renderSupported":true,"renderer":"native-explicit-mesh/1","viewerModes":modes,"vertices":vertices,"triangles":triangles,
             "bounds":bounds,"decodedGeometryBytes":bytes,"decodedImageBytes":textures.bytes,"mediaDecodeWork":textures.work,
@@ -1588,12 +1625,12 @@ impl NativeAsset{
         asset.description["preparationWork"]=json!(work.get());
         asset.description["components"]=json!(asset.instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},
             "node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>());
-        asset.description["viewerModes"]=json!(["surface","topology","cross-section"]);
+        asset.description["viewerModes"]=json!(["surface","material","topology","cross-section"]);
         if asset.instances.iter().any(|i|!i.geometry.uvs.is_empty()){
             asset.description["viewerModes"].as_array_mut().ok_or("E_INTERNAL: view modes")?.push(json!("uv"));
         }
         asset.description["inspection"] = json!({"orbit":"yaw and pitch","zoom":true,"isolation":"authored node/primitive",
-            "topology":"actual triangle boundaries","uv":"native UV coordinates","crossSection":"fragment clip at a selected native plane; no source geometry mutation"});
+            "topology":"actual triangle boundaries","material":"unlit inspection of actual base textures, vertex color or native reflectance; not computed illumination","uv":"native UV coordinates","crossSection":"fragment clip at a selected native plane; no source geometry mutation"});
         Ok(Self{asset:Arc::new(asset),source})
     }
     pub fn describe(&self)->&Value{&self.asset.description}
@@ -1720,7 +1757,8 @@ impl NativeAsset{
         let uv=instance.geometry.uvs.iter().map(|(set,uv)|(set.to_string(),json!(std::array::from_fn::<_,2,_>(|k|(0..3).map(|i|uv[indices[i]as usize][k]*weights[i]).sum::<f32>())))).collect::<serde_json::Map<_,_>>();
         result["selection"]=json!({"node":instance.node,"name":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,
             "triangle":triangle,"indices":indices,"positions":positions,"barycentric":weights,"point":point,"uvSets":uv,
-            "material":instance.face_material(triangle),"semanticBindings":bindings,"semanticState":if bindings.is_empty(){"unbound geometry"}else{"authored correspondence"}});
+            "material":instance.face_material(triangle),"materialState":frame.material_at(instance.node,instance.primitive,triangle)?,
+            "semanticBindings":bindings,"semanticState":if bindings.is_empty(){"unbound geometry"}else{"authored correspondence"}});
         if frame.view.mode==NativeMode::Uv{
             // UV islands may overlap. The viewport's visible triangle remains
             // precise; no uniqueness claim is made from the UV projection.
@@ -2181,6 +2219,35 @@ mod tests{
                     {"component":"acted","material":0,"property":"blend-opacity","interpolation":"linear","values":[[1.],[0.5],[1.]]},
                     {"component":"acted","material":0,"property":"emissive-linear-rgb","interpolation":"smooth-c1","values":[[0.,0.,0.],[0.,0.,0.25],[0.,0.,0.]]}]}}})
     }
+    #[test]
+    fn actual_material_mode_displays_mapped_base_and_pick_reads_live_optics() -> Result<()>{
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let data=json!({"materials":[{"id":"actual-paint","base_color":[1.,1.,1.,1.],"ior":2.,"roughness":0.625,"metallic":0.25,
+            "baseTexture":{"shape":[1,1,4],"values":[220,40,60,255],"uvSet":1,
+                "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}}}],
+            "components":[{"id":"test","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uvSets":{"1":[[0.,0.],[1.,0.],[0.5,1.]]},"material":0}]});
+        let asset=NativeAsset::from_mesh(&data,json!({}),&budget,&c)?;
+        let state=|mode:&str,radiance:f64|json!({"mode":mode,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"hemisphere":[0.,0.,0.],"directional":[{"direction":[0.,0.,1.],"radiance":[radiance,radiance,radiance]}],
+                "exposure":1.,"toneMap":"linear"}});
+        let first=asset.render(64,64,&NativeView::from_value(&state("material",1.))?,&budget,&c)?;
+        let second=asset.render(64,64,&NativeView::from_value(&state("material",0.15))?,&budget,&c)?;
+        assert_eq!(first.rgba(),second.rgba());
+        assert_eq!(&first.rgba()[(32*64+32)*4..(32*64+32)*4+4],&[220,40,60,255]);
+        let lit=asset.render(64,64,&NativeView::from_value(&state("surface",0.15))?,&budget,&c)?;
+        assert_ne!(first.rgba(),lit.rgba());
+        let chosen=asset.pick(&first,32,32,&c)?;
+        let sample=&chosen["selection"]["materialState"];
+        assert_eq!(sample["dielectricIor"],2.);
+        assert_eq!(sample["roughness"],0.625);
+        assert_eq!(sample["baseTexture"]["uvSet"],1);
+        assert_eq!(sample["activeLaw"],"ordinary-metallic-roughness");
+        Ok(())
+    }
+
     #[test]
     fn actual_native_material_harmonic_is_not_sampled_key_blending()->Result<()>{
         let mut source=authored_material_fixture();

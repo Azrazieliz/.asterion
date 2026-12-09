@@ -368,7 +368,44 @@ fn draw_mesh_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:
     let ui=Ui{session:s,grant,held,cancel:c};ui.blit(f,rendered.rgba(),w,h,[r[0],r[1],w as f32,h as f32],r)?;
     let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["orbit"]=json!(true);
     if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
-    ui.interaction(f,r,q,Some(("image","Interactive native mesh")))
+    let mut label="Interactive native mesh".to_owned();
+    if q["view"]["mode"]=="material"{
+        let _detail_memory=ui.scopes(f,8192)?;
+        let selected=&s.view_state["selected"];
+        let same_revision=selected["namespace"]==snapshot["namespace"]&&selected["revision"]==snapshot["revision"];
+        let same_object=selected["object"]==id||paired_asset.is_some_and(|pair|selected["object"]==pair&&selected["meshObject"]==id);
+        let mut detail=Value::Null;
+        if same_revision&&same_object{
+            let indices=["node","primitive","triangle"].map(|field|selected[field].as_u64().and_then(|v|usize::try_from(v).ok()));
+            if let [Some(node),Some(primitive),Some(triangle)]=indices{
+                grant.charge(asset.describe()["components"].as_array().map_or(0,Vec::len) as u64*24+192)?;
+                detail=rendered.material_at(node,primitive,triangle)?;
+            }
+        }
+        let title=match detail["activeLaw"].as_str(){
+            Some("ordinary-metallic-roughness")=>"Surface material",Some("native-lambertian")=>"Diffuse reflector",
+            Some("native-absorbing-volume")=>"Absorbing volume",Some("native-ideal-mirror")=>"Mirror",
+            Some("native-rough-conductor")=>"Rough metal",Some("unlit")=>"Unlit color",_=>"Tap a surface to inspect its material",
+        };
+        let factors=match(detail["roughness"].as_f64(),detail["dielectricIor"].as_f64(),detail["metalness"].as_f64()){
+            (Some(roughness),Some(ior),Some(metal))=>format!("Roughness {roughness:.2}  ·  Index {ior:.2}  ·  Metal {metal:.2}"),
+            (Some(roughness),_,_)=>format!("Roughness {roughness:.2}"),
+            _=>String::new(),
+        };
+        let mapping=if let (Some(width),Some(height),Some(set))=(detail["baseTexture"]["width"].as_u64(),
+            detail["baseTexture"]["height"].as_u64(),detail["baseTexture"]["uvSet"].as_u64()){
+            format!("Base texture {width} × {height}, UV set {set}")
+        }else{String::new()};
+        label=format!("{title}. {factors}. {mapping}. Inspection without scene lighting.");
+        if r[2]>=150.&&r[3]>=82.{
+            let bottom=r[1]+r[3];let three_lines=!mapping.is_empty();let h=if three_lines{65.}else if factors.is_empty(){31.}else{48.};
+            ui.fill(f,[r[0],bottom-h,r[2],h],[24,35,41])?;
+            ui.text(f,r[0]+8.,bottom-h+18.,13.,title,INK,r[2]-16.,Face::Sans)?;
+            if !factors.is_empty(){ui.text(f,r[0]+8.,bottom-h+35.,12.,&factors,ACCENT,r[2]-16.,Face::Sans)?;}
+            if three_lines{ui.text(f,r[0]+8.,bottom-h+52.,12.,&mapping,INK,r[2]-16.,Face::Sans)?;}
+        }
+    }
+    ui.interaction(f,r,q,Some(("image",&label)))
 }
 fn swatch_rows(card:&Value)->Option<&Vec<Value>>{
     let value=body(&card["palette"]);
@@ -946,7 +983,7 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
     if is_mesh(snapshot,&card){
         let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
         for mode in asset.describe()["viewerModes"].as_array().into_iter().flatten(){let mut request=action(snapshot,"viewMode");request["mode"]=mode.clone();
-            push(match mode.as_str(){Some("surface")=>"Surface and materials",Some("topology")=>"Triangle topology",Some("uv")=>"Texture coordinates",_=>"Cross-section"},request)?;}
+            push(match mode.as_str(){Some("surface")=>"Lit surface",Some("material")=>"Inspect surface materials",Some("topology")=>"Triangle topology",Some("uv")=>"Texture coordinates",_=>"Cross-section"},request)?;}
         for(factor,label)in [(0.8,"Zoom out"),(1.25,"Zoom in")]{let mut request=action(snapshot,"viewOrbit");request["zoom"]=json!((s.view_state["zoom"].as_f64().unwrap_or(1.)*factor).clamp(0.1,20.));push(label,request)?;}
         if s.view_state["selected"]["node"].is_u64(){let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([{"node":s.view_state["selected"]["node"],"primitive":s.view_state["selected"]["primitive"]}]);push("Isolate selected surface",request)?;}
         if s.view_state["isolation"].as_array().is_some_and(|a|!a.is_empty()){let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([]);push("Show complete object",request)?;}
