@@ -213,3 +213,24 @@ def test_d09_laminar_material_island_observes_adjacent_void_and_exact_reopened_f
     with pytest.raises(OwnedFault):
         _cavity_first_hit(void,(1,0,0),"eyelet",[("eyelet",f) for f in faces],component,shells,charge,
                           role="negative-cavity",parents=parents)
+
+
+def test_d09_original_free_depth_detects_closed_coplanar_overlap_and_filled_origin():
+    from fractions import Fraction
+    from asterion.owned.wp04_depth_observation import (
+        _free_segment_enters_triangle,_original_free_space_origin,_oriented_shells,
+    )
+    triangle=tuple(tuple(map(Fraction,p)) for p in ((0,0,0),(2,0,0),(0,2,0)))
+    camera=tuple(map(Fraction,(-1,.5,0)))
+    heading=(1,0,0)
+    assert not _free_segment_enters_triangle(camera,heading,Fraction(1,2),triangle)
+    assert _free_segment_enters_triangle(camera,heading,Fraction(1),triangle)
+    assert not _free_segment_enters_triangle((-1,3,0),heading,Fraction(4),triangle)
+    points=tuple(tuple(map(Fraction,p)) for p in ((0,0,0),(4,0,0),(0,4,0),(0,0,4)))
+    faces=[tuple(points[i] for i in ids) for ids in ((0,2,1),(0,1,3),(0,3,2),(1,2,3))]
+    budget=Budget(1<<24,800_000,0)
+    _,shells=_oriented_shells(list(enumerate(faces)),budget)
+    inside=tuple(map(Fraction,(1,1,1)))
+    assert not any(_free_segment_enters_triangle(inside,heading,Fraction(1,4),face) for face in faces)
+    assert not _original_free_space_origin(inside,shells,lambda:budget.charge(work=512))
+    assert _original_free_space_origin((-1,-1,-1),shells,lambda:budget.charge(work=512))

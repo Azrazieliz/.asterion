@@ -179,6 +179,47 @@ def _exact_finite_crossing(origin,heading,triangle):
     return (None,False) if z<0 else (z,z==0 or u==0 or v==0 or u+v==1)
 
 
+def _free_segment_enters_triangle(origin,heading,stop,triangle):
+    """Exact closed segment/triangle test; parallel overlap is not ignored."""
+    a,b,c=triangle
+    normal=cross(sub(b,a),sub(c,a))
+    if not any(normal):
+        fail("D09 certified original free space meets degenerate decoded geometry")
+    if dot(normal,heading):
+        hit,_=_exact_finite_crossing(origin,heading,triangle)
+        return hit is not None and hit<=stop
+    if dot(normal,sub(origin,a)):
+        return False
+    drop=max(range(3),key=lambda k:abs(normal[k]))
+    kept=tuple(i for i in range(3) if i!=drop)
+    project=lambda value:tuple(value[k] for k in kept)
+    points=tuple(map(project,triangle))
+    start,trend=project(origin),project(heading)
+    orient=lambda u,v:u[0]*v[1]-u[1]*v[0]
+    sign=1 if orient(sub(points[1],points[0]),sub(points[2],points[0]))>0 else -1
+    lower,upper=Fraction(0),stop
+    for u,v in zip(points,(*points[1:],points[0]),strict=True):
+        edge=sub(v,u)
+        intercept=sign*orient(edge,sub(start,u))
+        slope=sign*orient(edge,trend)
+        if slope==0:
+            if intercept<0:
+                return False
+            continue
+        crossing=-intercept/slope
+        if slope>0:
+            lower=max(lower,crossing)
+        else:
+            upper=min(upper,crossing)
+        if lower>upper:
+            return False
+    return True
+
+
+def _original_free_space_origin(origin,shells,charge):
+    return sum(sign for sign,triangles in shells.values() if _inside_shell(origin,triangles,charge))==0
+
+
 def _inside_shell(origin,triangles,charge):
     # Edge/coplanar rays are not counted as either contained or free. Try a
     # finite roster of independent fixed directions and fail closed.
@@ -432,6 +473,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                             or len(pixels)>bounds["maximumRayTests"]):
                         fail("D09 free-space rays need a separate frozen calibration margin and finite sample grant")
                     visited=set()
+                    free_origins=set()
                     with reserved(budget,len(pixels)*128):
                         for pixel in pixels:
                             budget.charge(work=128)
@@ -445,9 +487,15 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                                 fail("D09 actual independent held-out ray work exceeds the frozen grant")
                             for name,triangle in geometry:
                                 budget.charge(work=512)
-                                hit=intersect(origin,heading,triangle)
-                                if hit is not None and hit<=stop:
+                                if _free_segment_enters_triangle(origin,heading,stop,triangle):
                                     fail("D09 independently reopened geometry occupies certified original free space",component=name,pixel=pixel)
+                            # Once per actual camera/member, exclude a segment
+                            # wholly inside a nominated closed material shell.
+                            for name in sorted(cavity_shell_cache):
+                                if name not in free_origins:
+                                    if not _original_free_space_origin(origin,cavity_shell_cache[name][1],charge_cavity_ray):
+                                        fail("D09 certified original free-space origin is inside actual reopened solid material",component=name)
+                                    free_origins.add(name)
                             minimum_certified_free_depth=(stop if minimum_certified_free_depth is None
                                                           else min(stop,minimum_certified_free_depth))
                             free_rays+=1
