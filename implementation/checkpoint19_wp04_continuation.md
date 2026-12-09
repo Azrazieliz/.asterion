@@ -3555,3 +3555,10 @@ material-facing handedness with an exact check per posed instance.
 Actual reflector normals use wider arithmetic and fail on degenerate
 frames; no default lighting axis substitutes for failed geometry.
 Future source covers very small, very large and degenerate faces.
+
+The native E04 pose raster now carries actual transport counts for
+traced rays, ray/triangle hits, emissive contributions and first
+reflections, with observed ray-kernel work and peak bytes. The receipt
+comes from the completed renderer rather than its configured feature
+flags. Future source checks that the analytic one-bounce scene really
+casts 16 primary and 16 secondary rays.

@@ -959,7 +959,8 @@ pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspect
         width:f64::from(width),height:f64::from(height),vertical_fov_degrees:explicit.vertical_fov_degrees})
 }
 fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
-struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64}
+struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64,
+    light_transport:Option<directional_shadow::Observation>}
 struct Transparent{pixel:usize,depth:f32,color:[u8;4],face:u32}
 fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
     render_native(asset,width,height,&NativeView{yaw,legacy:true,..NativeView::default()},budget,c)
@@ -1123,7 +1124,8 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             ids[fragment.pixel]=fragment.face;depth[fragment.pixel]=fragment.depth;
         }
     }
-    Ok(Rendered{rgba,depth,ids,faces,width,height,work:*work})
+    Ok(Rendered{rgba,depth,ids,faces,width,height,work:*work,
+        light_transport:shadow.as_ref().map(directional_shadow::Shadow::observation)})
 }
 
 /// Same native GLB parser, material renderer and topology used by the legacy
@@ -1643,6 +1645,7 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         }else if view.directional_shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional visibility"}
             else{"direct GGX and explicit ambient; no shadows or global illumination"},
         "directionalShadowObservation":view.directional_shadow.map(directional_shadow::Policy::describe),
+        "nativeLightTransportReceipt":frame.rendered.light_transport.map(directional_shadow::Observation::value),
         "authoredNativeRGBSurfaceTransmission":frame.evaluated.materials.iter().any(|v|v.ray_transmission.is_some()),
         "posedVisibleLightTransportOnly":true,
         "work":work,

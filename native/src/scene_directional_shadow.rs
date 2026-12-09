@@ -106,7 +106,16 @@ struct Face{
 }
 #[derive(Clone,Copy)]
 struct SurfaceBounce{face:u32,point:[f64;3],normal:V3,throughput:V3}
-pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,
+#[derive(Clone,Copy)]
+pub(super) struct Observation{triangles:usize,rays:u64,hits:u64,emitters:u64,reflections:u64,
+    work:u64,peak_bytes:u64}
+impl Observation{
+    pub(super) fn value(self)->Value{json!({"posedTriangles":self.triangles,"tracedRays":self.rays,
+        "actualRayTriangleHits":self.hits,"emissiveHitEvents":self.emitters,"reflectedHitEvents":self.reflections,
+        "observedRayKernelWork":self.work,"rayKernelPeakBytes":self.peak_bytes,
+        "scope":"actual native sampled transport counts, not an artistic or external-viewer verdict"})}
+}
+pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,hits:u64,emitters:u64,reflections:u64,
     local_environment:Vec<[f64;3]>,local_reflection:Vec<[f64;3]>,reflection_lamps:Vec<(V3,V3)>}
 fn wide_surface_normal(e:[f64;3],f:[f64;3],front:bool)->Result<V3>{
     let raw:[f64;3]=std::array::from_fn(|i|{
@@ -183,7 +192,11 @@ impl Shadow{
         })();
         *work=work.checked_add(meter.work).filter(|n|*n<=limit).ok_or("E_LIMIT: consumed directional shadow preparation work")?;
         let(faces,tree,local_environment,local_reflection,reflection_lamps)=prepared?;
-        Ok(Self{faces,tree,meter,policy,rays:0,local_environment,local_reflection,reflection_lamps})
+        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,local_environment,local_reflection,reflection_lamps})
+    }
+    pub(super) fn observation(&self)->Observation{
+        Observation{triangles:self.faces.len(),rays:self.rays,hits:self.hits,emitters:self.emitters,reflections:self.reflections,
+            work:self.meter.work,peak_bytes:self.meter.peak_bytes}
     }
     pub(super) fn visibility(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         let policy=self.policy;
@@ -292,6 +305,7 @@ impl Shadow{
                 let hit=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
                 let Some(hit)=hit else{return Ok((transmittance,emission,bounce));};
                 self.meter.charge(160,c)?;
+                self.hits=self.hits.checked_add(1).ok_or("E_LIMIT: retained actual transport hit count")?;
                 let source=&self.faces[hit.index];let instance=&asset.instances[source.instance];
                 let material=&asset.materials[instance.face_material(source.triangle)];
                 let g=&instance.geometry;
@@ -316,6 +330,9 @@ impl Shadow{
                     self.meter.charge(384,c)?;
                     if material.double_sided||(hit.front_facing^source.mirrored){
                         let modulation=material.emissive_texture.as_ref().map(tex).transpose()?.unwrap_or([1.;4]);
+                        if (0..3).any(|k|transmittance[k]>0.&&material.emissive[k]>0.&&modulation[k]>0.){
+                            self.emitters=self.emitters.checked_add(1).ok_or("E_LIMIT: retained actual emissive hit count")?;
+                        }
                         for k in 0..3{emission[k]+=f64::from(transmittance[k])*f64::from(coverage)*
                             f64::from(material.emissive[k])*f64::from(modulation[k]);}
                     }
@@ -332,8 +349,11 @@ impl Shadow{
                             if hit.position.iter().any(|v|!v.is_finite()){
                                 return Err("E_UNIDENTIFIED: actual diffuse reflection cannot recover a finite posed hit".into());
                             }
-                            bounce=Some(SurfaceBounce{face:u32::try_from(hit.index)?,point:hit.position,normal,
-                                throughput:std::array::from_fn(|k|transmittance[k]*albedo[k])});
+                            let throughput=std::array::from_fn(|k|transmittance[k]*albedo[k]);
+                            if throughput!=[0.;3]{
+                                self.reflections=self.reflections.checked_add(1).ok_or("E_LIMIT: retained actual reflected hit count")?;
+                                bounce=Some(SurfaceBounce{face:u32::try_from(hit.index)?,point:hit.position,normal,throughput});
+                            }
                         }
                     }
                 }
@@ -503,6 +523,10 @@ mod future_directional_shadow_source{
         let mut trace=Shadow::new(&lit.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
         let reflected=trace.diffuse_environment(&lit.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap();
         assert!(reflected.into_iter().all(|value|(value-0.5/std::f32::consts::PI).abs()<1e-6));
+        let receipt=trace.observation().value();
+        assert_eq!(receipt["tracedRays"],32);
+        assert_eq!(receipt["reflectedHitEvents"],16);
+        assert_eq!(receipt["emissiveHitEvents"],0);
         let wrong_side=scene(false);
         let mut trace=Shadow::new(&wrong_side.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
         assert_eq!(trace.diffuse_environment(&wrong_side.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.;3]);
