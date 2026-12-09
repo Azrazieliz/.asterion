@@ -1132,6 +1132,47 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
 mod tests{
     use super::*;
     #[test]
+    fn ordinary_cohort_fusion_keeps_two_separately_observed_regional_charts(){
+        let sheet=|x:f64,z:f64,region:usize,root:&str,sha:&str|json!({
+            "geometry":{"vertices":[[x,0.2,z],[x+0.8,0.2,z],[x+0.8,1.,z],[x,1.,z]],
+                "triangles":[[0,2,1],[0,3,2]],"units":"m","frame":"body","closed":false},
+            "sourceFitPair":root,"sourceFitBareSha256":sha.repeat(64),"priorEquippedRegionSeedFace":region,
+            "actualSourceVertexRays":vec![json!({"worldCoordinateL1UncertaintyMetres":0.00005});4],
+            "actualFaceEvidence":vec![json!({"fitRayComparisons":24,"independentHeldoutPairs":1});2]});
+        let primary=json!([sheet(0.2,1.,0,"fit-a","a"),sheet(1.65,1.,1,"fit-a","a")]);
+        let alternate=[json!({"sourceFitPair":"fit-z","sourceFitBareSha256":"b".repeat(64),
+            "patches":[sheet(0.55,1.0003,0,"fit-z","b"),sheet(2.,1.0003,1,"fit-z","b")]})];
+        let ids=[("fit-a","a"),("fit-z","b"),("check","c")];
+        let records=ids.map(|(root,hash)|json!({"bare":{"nativeDepth":{"sha256":hash.repeat(64),"sourceRoot":root}}}));
+        let pairs=std::array::from_fn::<_,3,_>(|i|Pair{root:ids[i].0,record:&records[i],width:144,height:80,
+            matrix:[[40.,0.,0.,0.],[0.,40.,0.,0.],[0.,0.,1.,0.]],radius:1e-6,heldout:i==2});
+        let clouds=std::array::from_fn::<_,3,_>(|view|{
+            let z=[1.,1.0003,1.00015][view];
+            (0..11520).map(|p|(p,BareRay{source_face:usize::from(p%144>=60),source_subcell:None,
+                bare:[z-0.00001,z+0.00001]})).collect::<BareRays>()
+        });
+        let s=Settings{primary:"fit-a".into(),alternates:vec!["fit-z".into()],near_support:None,exact_partial_support:false,
+            exact_planar_overlay_steps:0,exact_planar_projection_tolerance:0.,supplemental_checks:256,supplemental_triangles:2048,
+            supplemental_gap:0.0001,stride:8,max_rays:11520,max_vertices:2048,max_faces:2048,max_pairs:16384,
+            min_fit_pixels:2,min_check_pixels:2,min_check_pairs:1,max_span:0.02,max_edge:1.,
+            max_vertex_error:0.01,max_disagreement:0.002};
+        let limits=surface_fusion::Limits::read(&json!({"schema":"asterion.character-depth-surface-fusion/1",
+            "gridSpacingMetres":0.1,"maximumOverlapThicknessMetres":0.001,"maximumGridNodes":512})).unwrap().unwrap();
+        let mapping=RegionMap{whole:vec![Some(0),Some(1)],partial:BTreeMap::new(),partial_groups:BTreeMap::new()};
+        let mut b=Budget::new(1<<33,1<<30);let c=AtomicBool::new(false);
+        let unresolved=select_supplement(&primary,&alternate,256,2048,0.0001,None,false,0,0.,&mut b,&c).unwrap();
+        let actual=fuse_competing_charts(&primary,&alternate,&unresolved,&pairs,&clouds,&mapping,&s,&limits,
+            0.001,8,&json!("body"),&mut b,&c).unwrap();
+        assert_eq!(actual.iter().map(|(primary,_)|*primary).collect::<Vec<_>>(),vec![0,1]);
+        for (i,patch) in actual{
+            let proof=&patch["checkedSurfaceFusion"];
+            assert_eq!(proof["originalFitLocators"],json!([{"primaryPatch":i},{"alternateChart":0,"alternatePatch":i}]));
+            assert_eq!(proof["coobservedFitBankConnected"],true);
+            assert_eq!(proof["unobservedFilled"],false);
+        }
+    }
+
+    #[test]
     fn original_foreground_occludes_and_foreign_observed_free_space_can_disprove_a_face(){
         let record=json!({"bare":{"nativeDepth":{"sha256":"c".repeat(64),"sourceRoot":"held"}}});
         let pair=Pair{record:&record,root:"held",width:8,height:8,
