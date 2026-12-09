@@ -1445,16 +1445,43 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
     # original paint wins over every hypothesis; separately validated
     # alternate paint wins over the bounded source-chart and learned fills.
     layer_policy=plan.get("animation_windows",{}).get("learnedLayerCompletion")
+    material_anchor=layer_policy is not None and layer_policy["schema"].endswith("/2")
     if layer_policy is not None:
         row=V("entry")
-        define("learned-material-pixel",["hit","completion","completionIndex","pixel"],L([
+        screen=Map(Range(C(0),C(channels)),At(G(V("tensor"),"/values"),Z("add",Z("mul",
+            Z("add",Z("mul",V("channel"),At(G(V("tensor"),"/shape"),C(2))),V("completionIndex")),C(count)),V("pixel"))),"channel")
+        # A compatible original triangle must cover both ends of a positive
+        # filter tap; no unrelated foreground or disconnected rest chart
+        # can supply pigment merely by being close in raster coordinates.
+        facet=V("facet")
+        t=V("tap")
+        covers=lambda at:Q("ne",{"op":"geometry.planar-ray-weights","points":G(facet,"/points"),"point":at},C(None))
+        original_support=Q("gt",Len(Filter(V("ownerFacets"),Both(covers(V("restPoint")),covers(G(t,"/point"))),"facet")),C(0))
+        normalized=Map(V("retainedTaps"),R(point=G(V("item"),"/point"),
+            weight=A("div",G(V("item"),"/weight"),V("mass"))))
+        retained_color=call("bilinear-visible",R(pixels=V("tensor")),normalized)
+        anchored=L([
+            ("restPoint",source_position),
+            ("inside",Require(Both(Q("ge",At(V("restPoint"),C(0)),C(0.)),Q("le",At(V("restPoint"),C(0)),C(width-1)),
+                Q("ge",At(V("restPoint"),C(1)),C(0.)),Q("le",At(V("restPoint"),C(1)),C(height-1)),
+                Q("eq",G(V("completion"),"/layerBank/schema"),C("asterion.native-planar-learned-layer-bank/2")),
+                Q("eq",G(V("completion"),"/layerBank/anchorFrame"),C(0)),
+                Q("eq",G(V("tensor"),"/shape"),C([1,channels,1,height,width]))),C(True),
+                "signed-first-phase-learned-material-must-lie-in-its-actual-original-chart")),
+            ("ownerFacets",Filter(V("originalCells"),Both(
+                Q("eq",G(V("item"),"/region"),G(V("hit"),"/cell/region")),Q("eq",G(V("item"),"/layer"),G(V("hit"),"/cell/layer")),
+                Q("gt",G(V("item"),"/opacity"),C(0.))))),
+            ("retainedTaps",Filter(call("bilinear-taps",V("restPoint")),original_support,"tap")),
+            ("mass",_sum(Map(V("retainedTaps"),G(V("item"),"/weight")))),
+        ],Require(Q("gt",V("mass"),C(0.)),retained_color,
+            "reference-conditioned-learned-anchor-needs-a-connected-original-pixel-footprint"))
+        define("learned-material-pixel",["hit","completion","completionIndex","pixel","originalCells","point"],L([
             ("matches",Filter(G(V("completion"),"/layerBank/regions"),Both(
                 Q("eq",G(row,"/region"),G(V("hit"),"/cell/region")),
                 Q("eq",G(row,"/layer"),G(V("hit"),"/cell/layer"))),"entry")),
             ("tensor",G(At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),
                 "exact-separately-conditioned-learned-material-for-unresolved-layer"),C(0)),"/media"))],
-            Map(Range(C(0),C(channels)),At(G(V("tensor"),"/values"),Z("add",Z("mul",
-                Z("add",Z("mul",V("channel"),At(G(V("tensor"),"/shape"),C(2))),V("completionIndex")),C(count)),V("pixel"))),"channel")))
+            anchored if material_anchor else screen))
     if layer_policy is not None or inference_tiles or local_native is not None:
         candidate=L([
             ("inferred",call("registered-inferred-material",V("item"),V("originalCells"),V("source"),V("point")) if inference_tiles else C(None)),
@@ -1462,7 +1489,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
                 C(None)) if local_native is not None else C(None)),
             ("raw",T(Q("ne",V("inferred"),C(None)),G(V("inferred"),"/values"),
                 T(Q("ne",V("local"),C(None)),G(V("local"),"/values"),
-                    call("learned-material-pixel",V("item"),V("completion"),V("completionIndex"),V("pixel"))
+                    call("learned-material-pixel",V("item"),V("completion"),V("completionIndex"),V("pixel"),V("originalCells"),V("point"))
                         if layer_policy is not None else C(None))))],
             T(Q("ne",V("raw"),C(None)),L([
                 ("paint",call("pigment",V("raw"),G(V("item"),"/cell/pigment"))),
@@ -1547,7 +1574,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             if local_native is not None else C(None)),
         ("layerGenerated",T(Q("ne",V("registeredPaint"),C(None)),G(V("registeredPaint"),"/values"),
             T(Q("ne",V("nativeChartPaint"),C(None)),G(V("nativeChartPaint"),"/values"),
-                T(V("known"),V("generated"),call("learned-material-pixel",V("hit"),V("completion"),V("completionIndex"),V("pixel")))
+                T(V("known"),V("generated"),call("learned-material-pixel",V("hit"),V("completion"),V("completionIndex"),V("pixel"),V("originalCells"),V("point")))
                     if layer_policy is not None else V("generated")))),
         ("sample", T(V("known"),T(V("stationary"),V("original"),call("bilinear-visible",V("source"),V("taps"))), V("layerGenerated"))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),

@@ -822,7 +822,9 @@ class ExecutableNativeConstructor:
                             "sourceChartMaterialContinuation":{"schema":"asterion.native-planar-source-chart-continuation/1",
                                 "radiusPx":8,"maximumPremultipliedDisagreement":0.035},
                             **({"originalRenderPlanes":plane_sources} if plane_sources else {}),
-                            **({"maximumLearnedMaterialRegions":window_policy["learnedLayerCompletion"]["maximumRegions"]}
+                            **({"maximumLearnedMaterialRegions":window_policy["learnedLayerCompletion"]["maximumRegions"],
+                                **({"learnedLayerCoordinateDomain":"original-rest-canvas"} if
+                                    window_policy["learnedLayerCompletion"]["schema"].endswith("/2") else {})}
                                if "long_animation" in profile and "learnedLayerCompletion" in window_policy else {})},
                             "kernel":"media.render","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_raster"],["source","completion","originalCells","frames","origin","emitMedia"],

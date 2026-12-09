@@ -522,7 +522,8 @@ def pin_learned_layers(policy,actual,authorized):
             or record.get("sha256")!=pin["mediaSha256"] or source.get("revision")!=pin["revision"]
             or check.get("schema")!="asterion.native-planar-layer-completion-calibration/1"
             or check.get("derivative")!="E04" or check.get("partition")!="protected-independent"
-            or check.get("method")!="owned-reference-conditioned-per-region-flow"
+            or check.get("method")!=("owned-reference-conditioned-rest-material-anchor"
+                if layer["schema"].endswith("/2") else "owned-reference-conditioned-per-region-flow")
             or check.get("contract")!={k:v for k,v in layer.items() if k!="independentCalibration"}):
         raise OwnedFault("unacquired_planar_layer_completion","No authorized independent original calibrates the exact enrolled learned layer mode")
 
@@ -674,9 +675,12 @@ def _validated_window_policy(value,extent,factor):
                 "maximumCandidatesPerFrame":min(material["maximumWindowSamples"],extent[1]*extent[2],65536)}
     if "learnedLayerCompletion" in out:
         layer=out["learnedLayerCompletion"]
-        if (not isinstance(layer,dict) or set(layer)!={"schema","maximumRegions","overlapProbePixels",
-                    "maximumLayerOverlapRms","maximumLayerOverlapAbsolute","independentCalibration"}
-                or layer["schema"]!="asterion.native-planar-learned-layer-policy/1"
+        fields={"schema","maximumRegions","overlapProbePixels","maximumLayerOverlapRms","maximumLayerOverlapAbsolute","independentCalibration"}
+        if (not isinstance(layer,dict) or layer.get("schema") not in {"asterion.native-planar-learned-layer-policy/1",
+                    "asterion.native-planar-learned-layer-policy/2"}
+                or (set(layer)!=fields|{"materialCoordinateDomain","retainedAppearance"} or
+                    layer["materialCoordinateDomain"]!="original-rest-canvas" or layer["retainedAppearance"]!="first-reference-conditioned-phase"
+                    if layer["schema"].endswith("/2") else set(layer)!=fields)
                 or type(layer["maximumRegions"]) is not int or not 1<=layer["maximumRegions"]<=64):
             raise OwnedFault("invalid_planar_layer_completion","Layer completion requires an explicit owner-bounded real region population")
         _,height,width=extent
@@ -716,6 +720,9 @@ def window_program(namespace, plan, entries, functions):
     request=Merge(C(plan["request_defaults"]),captured)
     policy=plan["animation_windows"];factor=plan["codec_factor"]
     learned_layer_policy=policy.get("learnedLayerCompletion")
+    material_anchor=learned_layer_policy is not None and learned_layer_policy["schema"].endswith("/2")
+    layer_bank_schema=C("asterion.native-planar-learned-layer-bank/2" if material_anchor else "asterion.native-planar-learned-layer-bank/1")
+    layer_probe_schema=C("asterion.native-planar-learned-layer-probes/2" if material_anchor else "asterion.native-planar-learned-layer-probes/1")
     frames,height,width=plan["extent"]
     channels=plan["artwork_profile"]["channels"]
     area=width*height
@@ -1236,18 +1243,20 @@ def window_program(namespace, plan, entries, functions):
         return R(shape=C([1,channels,1,height,width]),values=Map(Range(C(0),C(channels*area)),
             At(G(tensor,"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area))))))
     exact_planes=Q("ne",G(state,"/originalRecomposition",C(None)),C(None))
+    initial_bank=G(V("frameCompletion"),"/layerBank",C(None))
     first_completion=T(exact_planes,Call("artwork.original-completion-input",C(1)),
-        Merge(first_frame_of(V("frameCompletion")),R(layerBank=T(
-        Q("eq",G(V("frameCompletion"),"/layerBank",C(None)),C(None)),C(None),
-        R(schema=C("asterion.native-planar-learned-layer-bank/1"),
-          regions=Map(G(V("frameCompletion"),"/layerBank/regions"),
+        Merge(first_frame_of(V("frameCompletion")),R(layerBank=initial_bank if material_anchor else T(
+        Q("eq",initial_bank,C(None)),C(None),R(schema=layer_bank_schema,
+          regions=Map(G(initial_bank,"/regions"),
               Merge(V("slot"),R(media=first_frame_of(G(V("slot"),"/media")))),"slot"))))))
     if learned_layer_policy is not None:
         scope=V("layerState")
         region=V("region")
         region_context=R(region=G(region,"/id"),role=G(region,"/role"),layer=G(region,"/layer"),
             originalPlanarBasis=G(region,"/localFrame"),sourceSha256=G(scope,"/sourceSha256"),
-            materialIntent=C("independent-task-local-region-appearance-not-composite"),
+            materialIntent=C("task-local-reference-conditioned-original-rest-material-anchor" if material_anchor else
+                "independent-task-local-region-appearance-not-composite"),
+            **({"materialCoordinateDomain":C("original-rest-canvas"),"anchorFrame":C(0)} if material_anchor else {}),
             frameDelay=G(state,"/delay"),totalFrames=G(state,"/total"))
         layer_calls=L([
             ("regionContext",region_context),
@@ -1260,8 +1269,9 @@ def window_program(namespace, plan, entries, functions):
             ("layerLatent",G(invoke("flow_source",R(state=V("noise"),native=G(V("context"),"/context"),
                 native_mask=G(V("context"),"/mask"),time=C({"shape":[1],"values":[0.]}),source=V("sourceLatent"))),"/outputs/state")),
             ("layerMedia",G(invoke("codec",R(latent=V("layerLatent"))),"/outputs/media")),
-        ],R(region=G(region,"/id"),layer=G(region,"/layer"),conditionDigest=V("fieldSeed"),media=V("layerMedia")))
-        define("complete-layer-window",["state","origin"],L([
+        ],R(region=G(region,"/id"),layer=G(region,"/layer"),conditionDigest=V("fieldSeed"),
+            media=first_frame_of(V("layerMedia")) if material_anchor else V("layerMedia")))
+        first_bank=L([
             ("layerState",G(state,"/learnedLayerCompletion")),
             ("originalRegions",G(G(state,"/motion"),"/artwork/regions")),
             ("regions",Require(Both(Q("gt",Len(V("originalRegions")),C(0)),
@@ -1270,7 +1280,13 @@ def window_program(namespace, plan, entries, functions):
                 Q("eq",G(scope,"/policy"),C(learned_layer_policy))),V("originalRegions"),
                 "exact-authorized-original-layer-population-and-learned-context")),
             ("sourceLatent",G(invoke("source_codec",R(media=G(state,"/artwork/pixels"))),"/outputs/latent")),
-        ],R(schema=C("asterion.native-planar-learned-layer-bank/1"),regions=Map(V("regions"),layer_calls,"region"))))
+        ],R(schema=layer_bank_schema,regions=Map(V("regions"),layer_calls,"region"),
+            **({"materialCoordinateDomain":C("original-rest-canvas"),"anchorFrame":C(0)} if material_anchor else {})))
+        retained_bank=G(state,"/initialCompletion/layerBank",C(None))
+        define("complete-layer-window",["state","origin"],T(Q("eq",G(state,"/offset"),C(0)),
+            first_bank,Require(Both(Q("eq",G(retained_bank,"/schema",C(None)),layer_bank_schema),
+                Q("eq",G(retained_bank,"/anchorFrame",C(None)),C(0))),retained_bank,
+                "actual-first-region-material-anchor-must-survive-every-durable-visibility-transition")) if material_anchor else first_bank)
     if learned_layer_policy is not None:
         probe_pixels=[y*width+x for x,y in learned_layer_policy["overlapProbePixels"]]
         nprobe=len(probe_pixels)
@@ -1279,9 +1295,11 @@ def window_program(namespace, plan, entries, functions):
                  At(C(probe_pixels),Z("rem",element,C(nprobe))))
         per_region=R(region=G(V("member"),"/region"),layer=G(V("member"),"/layer"),
             conditionDigest=G(V("member"),"/conditionDigest"),
-            samples=Map(Range(C(0),C(channels*frames*nprobe)),At(G(V("member"),"/media/values"),offset),"probeElement"))
-        define("sample-layer-probes",["completion","origin"],R(schema=C("asterion.native-planar-learned-layer-probes/1"),
-            firstFrame=V("origin"),regions=Map(G(V("completion"),"/layerBank/regions"),per_region,"member")))
+            samples=Map(Range(C(0),C(channels*(1 if material_anchor else frames)*nprobe)),
+                At(G(V("member"),"/media/values"),offset),"probeElement"))
+        define("sample-layer-probes",["completion","origin"],R(schema=layer_probe_schema,
+            firstFrame=V("origin"),regions=Map(G(V("completion"),"/layerBank/regions"),per_region,"member"),
+            **({"materialCoordinateDomain":C("original-rest-canvas"),"anchorFrame":C(0)} if material_anchor else {})))
     projected=V("projected")
     define("frame-artifact",["projected","captured","scope","construction"],L([
         ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",

@@ -347,9 +347,11 @@ fn complete_planes(planes:&OriginalPlanes<'_>,field:&Field<'_>,b:&mut Budget,c:&
 struct Completion<'a>{
     scene:Option<Media<'a>>,
     layers:BTreeMap<&'a str,(u64,Media<'a>)>,
+    rest_anchor:bool,
 }
 impl<'a> Completion<'a>{
-    fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,complete_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,complete_original:bool,rest_anchor:bool,
+        b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let scene=if value["authority"]=="complete-original-material-no-completion"{
             if !complete_original||value["shape"]!=json!(shape)||!value["values"].is_null()||!value["layerBank"].is_null(){
                 return Err("E_BINDING: absent generated completion needs exact independently observed source-layer coverage".into());
@@ -358,7 +360,12 @@ impl<'a> Completion<'a>{
         }else{Some(Media::read(value,shape,false)?)};
         let mut layers=BTreeMap::new();
         if let Some(bank)=value.get("layerBank").filter(|bank|!bank.is_null()){
-            if bank["schema"]!="asterion.native-planar-learned-layer-bank/1"{return Err("E_TYPE: actual independent learned layer candidate bank".into());}
+            let expected=if rest_anchor{"asterion.native-planar-learned-layer-bank/2"}else{"asterion.native-planar-learned-layer-bank/1"};
+            if bank["schema"]!=expected||rest_anchor&&(bank["materialCoordinateDomain"]!="original-rest-canvas"||bank["anchorFrame"]!=0){
+                return Err("E_TYPE: actual independently enrolled learned layer candidate coordinate domain and anchor".into());
+            }
+            let mut layer_shape=shape;
+            if rest_anchor{layer_shape[2]=1;}
             let rows=array(&bank["regions"])?;
             if rows.is_empty()||rows.len()>bound{return Err("E_LIMIT: admitted learned planar material regions".into());}
             reserve(b,rows.len(),512)?;
@@ -374,24 +381,51 @@ impl<'a> Completion<'a>{
                     b.charge(8,c)?;
                     if cell.region==id&&cell.layer==depth{owns_region=true;break;}
                 }
-                if !owns_region||!invocations.insert(proof)||layers.insert(id,(depth,Media::read(&row["media"],shape,false)?)).is_some(){
+                if !owns_region||!invocations.insert(proof)||layers.insert(id,(depth,Media::read(&row["media"],layer_shape,false)?)).is_some(){
                     return Err("E_BINDING: one separately conditioned candidate per original native layer".into());
                 }
             }
         }
-        Ok(Self{scene,layers})
+        let rest_anchor=rest_anchor&&!layers.is_empty();
+        Ok(Self{scene,layers,rest_anchor})
     }
     fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{
         self.scene.as_ref().ok_or("E_EVIDENCE: original-only planar renderer encountered unobserved material")?.pixel(frame,x,y)
     }
-    fn layer(&self,cell:&Cell<'_>,frame:usize,x:usize,y:usize,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
+    fn layer(&self,cell:&Cell<'_>,original:&Field<'_>,rest:Point,frame:usize,x:usize,y:usize,
+        b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
         b.charge(48,c)?;
         match self.layers.get(cell.region){
-            Some((depth,layer)) if *depth==cell.layer=>Ok((layer.pixel(frame,x,y)?,true)),
+            Some((depth,layer)) if *depth==cell.layer=>{
+                let pixel=if self.rest_anchor{anchored_layer_pixel(layer,original,cell,rest,b,c)?}
+                    else{layer.pixel(frame,x,y)?};
+                Ok((pixel,true))
+            },
             None if self.layers.is_empty()=>Ok((self.pixel(frame,x,y)?,false)),
             _=>Err("E_BINDING: unresolved visible layer has no separately conditioned native completion".into())
         }
     }
+}
+fn anchored_layer_pixel(anchor:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,p:Point,
+    b:&mut Budget,c:&AtomicBool)->Result<Pixel>{
+    if !chart_support(original,Some(chart),p,b,c)?{
+        return Err("E_EVIDENCE: posed learned material does not project inside its own original rest chart".into());
+    }
+    let [x,y]=p.map(|v|v.floor() as usize);
+    let [u,v]=[p[0]-x as f64,p[1]-y as f64];
+    let mut pixel=[0.;4];let mut support=0.;
+    for (dx,dy,w) in [(0,0,(1.-u)*(1.-v)),(1,0,u*(1.-v)),(0,1,(1.-u)*v),(1,1,u*v)]{
+        if w==0.{continue;}
+        let tap=[(x+dx).min(anchor.width-1),(y+dy).min(anchor.height-1)];
+        let point=tap.map(|q|q as f64);
+        if (p!=point&&!chart_step(original,chart,p,point,b,c)?)||chart_owner(original,chart,point,b,c)?.is_none(){continue;}
+        b.charge(32,c)?;
+        let color=premultiplied(anchor.pixel(0,tap[0],tap[1])?,anchor.channels);
+        for k in 0..4{pixel[k]+=w*color[k];}
+        support+=w;
+    }
+    if support<=0.{return Err("E_EVIDENCE: learned rest material has no connected original filter support".into());}
+    Ok(straight_material(pixel.map(|x|x/support)))
 }
 /// A local, reference-conditioned material estimate in the original chart.
 /// No occluder RGB or scene-level prediction enters the fit. Two nonparallel
@@ -943,7 +977,7 @@ fn unresolved_material(source:&Media<'_>,completion:&Completion<'_>,original:&Fi
             }
         }
     }
-    completion.layer(cell,frame,xy[0],xy[1],b,c).map(|(value,learned)|(value,learned,0))
+    completion.layer(cell,original,p,frame,xy[0],xy[1],b,c).map(|(value,learned)|(value,learned,0))
 }
 
 fn unresolved_canvas(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,
@@ -1235,7 +1269,9 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let completion_frames=if !emit&&input["completion"]["shape"].get(2).and_then(Value::as_u64)==Some(u64::try_from(maximum_frames)?){
         maximum_frames
     }else{encoded};
-    let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,original_coverage&&only_observed,b,c)?;
+    let rest_anchor=program["learnedLayerCoordinateDomain"]=="original-rest-canvas";
+    let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,
+        original_coverage&&only_observed,rest_anchor,b,c)?;
     let mut records=Vec::new();
     let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
@@ -1324,7 +1360,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "completeObservedLayerFootprintDomain":complete,
                 "sourceChartMaterialHypothesisPixels":source_chart_pixels,"sourceChartNoncollinearHypothesisPixels":noncollinear_pixels,
                 "sourceChartRepeatedPatternHypothesisPixels":repeated_pattern_pixels,
-                "learnedLayerCandidatesAreTaskLocal":true}))
+                "learnedLayerCandidatesAreTaskLocal":true,"learnedLayerRestMaterialAnchorReused":completion.rest_anchor}))
         })?;
         let n=crate::native_program::value_bytes(&summary,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;
@@ -1815,6 +1851,40 @@ mod future_indexed_artwork_raster_fixtures{
         let mut conflict=input.clone();
         conflict["frames"][0].as_array_mut().unwrap().push(cell("wrong-owner",5,0.,z,a));
         assert!(render(&program,&conflict,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn independently_conditioned_nonuniform_ink_reappears_from_the_same_rest_texel_under_different_deformations()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(32<<20,1<<26);
+        let rest=[[0.,0.],[2.,0.],[0.,2.]];
+        let shifted=[[2.,0.],[4.,0.],[2.,2.]];
+        let stretched=[[3.,0.],[7.,0.],[3.,2.]];
+        let cell=|region,depth,points|json!({"region":region,"layer":depth,"points":points,
+            "original":rest,"opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let rgba=|frames:usize,p:Pixel| (0..4).flat_map(|ch|vec![p[ch];frames*24]).collect::<Vec<_>>();
+        let mut paint=rgba(1,[-1.,-1.,1.,1.]); // Screen-space lookup would read blue at both destinations.
+        paint[0]=1.;paint[48]=-1.; // The same underlying material coordinate is red.
+        let input=json!({"source":{"pixels":{"shape":[1,4,3,8],"values":rgba(1,[-1.,1.,-1.,1.])},
+                "locality":{"editable":vec![true;24]}},
+            "completion":{"shape":[1,4,3,3,8],"values":rgba(3,[0.,0.,0.,1.]),"layerBank":{
+                "schema":"asterion.native-planar-learned-layer-bank/2","materialCoordinateDomain":"original-rest-canvas",
+                "anchorFrame":0,"regions":[{"region":"ink","layer":1,"conditionDigest":"d".repeat(64),
+                "media":{"shape":[1,4,1,3,8],"values":paint}}]}},
+            "originalCells":[cell("ink",1,rest),cell("cover",2,rest)],
+            "frames":[[cell("ink",1,rest),cell("cover",2,rest)],[cell("ink",1,shifted)],[cell("ink",1,stretched)]],
+            "origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":3,"width":8,
+            "maximumFrames":3,"maximumCells":16,"minimumArea":0.01,"maximumLearnedMaterialRegions":1,
+            "learnedLayerCoordinateDomain":"original-rest-canvas"});
+        let out=render(&program,&input,&mut b,&c)?;
+        assert_eq!(out["media"]["values"][0],-1.);
+        for [frame,pixel] in [[1,2],[2,3]]{
+            assert_eq!(out["media"]["values"][frame*24+pixel],1.);
+            assert_eq!(out["media"]["values"][(2*3+frame)*24+pixel],-1.);
+            assert_eq!(out["frameProvenance"][frame]["learnedLayerRestMaterialAnchorReused"],true);
+            assert_eq!(out["frameProvenance"][frame]["completionIsCanonicalObservation"],false);
+        }
+        Ok(())
     }
 
     #[test]
