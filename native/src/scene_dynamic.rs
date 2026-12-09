@@ -646,6 +646,7 @@ impl Rig{
         "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"materialChannels":a.material.as_ref().map_or(0,material_timeline::Track::len)+a.portable_material.as_ref().map_or(0,portable_material::Tracks::len),
             "conventionalMaterialPointer":a.portable_material.as_ref().is_some_and(|track|track.len()>0),
             "conventionalCameraLensChannels":a.portable_material.as_ref().map_or(0,portable_material::Tracks::lens_count),
+            "conventionalPunctualLightChannels":a.portable_material.as_ref().map_or(0,portable_material::Tracks::punctual_count),
             "mechanicalCoordinatePath":a.coordinate.is_some(),"clock":a.clock})).collect::<Vec<_>>(),
         "interpolation":["STEP","LINEAR","CUBICSPLINE"],"rotation":"quaternion spherical interpolation; normalized cubic output",
         "deformation":"authored morph deltas followed by normalized linear blend skinning","canonicalState":"original bind buffers and transforms retained"})}
@@ -741,7 +742,7 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     evaluate_observed_optics(asset,view,budget,c,observed,None,&mut None,&mut [])
 }
 pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,
-    authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>,authored_lights:&mut[(usize,M4)])->Result<Asset>{
+    authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>,authored_lights:&mut[authored_lights::PosedLight])->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
     let admit=|amount:u64|->Result<()>{
         check(c)?;observed.set(observed.get().checked_add(amount).filter(|n|*n<=budget.fragment_work)
@@ -769,9 +770,12 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
     admit(node_work.checked_add(channel_work).and_then(|n|n.checked_add(sample_work))
         .and_then(|n|n.checked_add(metadata.div_ceil(16))).ok_or("E_LIMIT: posed scene initialization work")?)?;
     let(nodes,world)=rig.pose(view,c)?;
-    for (node,state) in authored_lights{
+    for state in authored_lights{
         admit(128)?;
-        *state=*world.get(*node).ok_or("E_BINDING: original active light is absent from evaluated scene hierarchy")?;
+        state.world=*world.get(state.node).ok_or("E_BINDING: original active light is absent from evaluated scene hierarchy")?;
+        if let Some((clip,track))=animation.and_then(|clip|clip.portable_material.as_ref().map(|track|(clip,track))){
+            state.sample=track.punctual(state.slot,animation_time(clip,view),&admit)?;
+        }
     }
     if let Some((node,camera))=authored_camera{
         admit(128)?;

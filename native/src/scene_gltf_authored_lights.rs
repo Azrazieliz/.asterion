@@ -127,16 +127,22 @@ impl Positional{
         Ok(Some((direction.map(|v|v as f32),rgb,distance)))
     }
 }
-pub(super) fn lighting(rows:&[Value],posed:&[(usize,M4)],c:&AtomicBool)->Result<NativeLighting>{
+#[derive(Clone,Copy,Default)]
+pub(super) struct LightSample{pub color:Option<[f32;3]>,pub intensity:Option<f32>,pub range:Option<f32>}
+pub(super) struct PosedLight{pub node:usize,pub slot:usize,pub world:M4,pub sample:LightSample}
+pub(super) fn lighting(rows:&[Value],posed:&[PosedLight],c:&AtomicBool)->Result<NativeLighting>{
     let mut lighting=NativeLighting::dark();
     lighting.directional.try_reserve_exact(rows.len())?;
     lighting.positional.try_reserve_exact(rows.len())?;
     for row in rows{
         check(c)?;
         let id=usize::try_from(row["node"].as_u64().ok_or("E_BINDING: active authored light node")?)?;
-        let world=if posed.is_empty(){serde_json::from_value::<M4>(row["restWorld"].clone())?}
-            else{posed.binary_search_by_key(&id,|(node,_)|*node).ok().map(|i|posed[i].1).ok_or("E_BINDING: original active light is absent from evaluated world hierarchy")?};
-        let spectrum=vector(&row["color"])?;let intensity=scalar(&row["intensity"])?;
+        let (world,observed)=if posed.is_empty(){(serde_json::from_value::<M4>(row["restWorld"].clone())?,LightSample::default())}
+            else{let location=posed.binary_search_by_key(&id,|pose|pose.node).ok()
+                .ok_or("E_BINDING: original active light is absent from evaluated world hierarchy")?;
+                (posed[location].world,posed[location].sample)};
+        let spectrum=if let Some(color)=observed.color{color.map(f64::from)}else{vector(&row["color"])?};
+        let intensity=if let Some(intensity)=observed.intensity{f64::from(intensity)}else{scalar(&row["intensity"])?};
         let rgb=spectrum.map(|n|n*intensity);
         let illumination=row["kind"].as_str().ok_or("E_TYPE: actual original light kind")?;
         let axis=if illumination=="point"{None}else{Some(super::authored_camera::axes(world)?[2])};
@@ -145,7 +151,7 @@ pub(super) fn lighting(rows:&[Value],posed:&[(usize,M4)],c:&AtomicBool)->Result<
             lighting.directional.push((incoming,rgb.map(|v|v as f32)));
         }else{
             let position:[f64;3]=std::array::from_fn(|i|f64::from(world[3][i]));
-            let range=row.get("range").filter(|v|!v.is_null()).map(scalar).transpose()?;
+            let range=if let Some(range)=observed.range{Some(f64::from(range))}else{row.get("range").filter(|v|!v.is_null()).map(scalar).transpose()?};
             let cone=if illumination=="spot"{
                 let angle=row["coneRadians"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: exact authored spot cone")?;
                 Some((axis.ok_or("E_BINDING: actual original spot basis")?.map(f64::from),scalar(&angle[0])?.cos(),scalar(&angle[1])?.cos().max(0.)))
@@ -162,12 +168,12 @@ mod tests{
     use super::*;
     use crate::scene_asset::{NativeAsset,NativeView,RenderBudget};
 
-    fn original()->Vec<u8>{
+    fn original(animated_light:bool)->Vec<u8>{
         let mut bin=Vec::new();
         for value in [-3f32,-3.,0.,3.,-3.,0.,0.,3.,0.,0.,1.,0.,0.,1.,0.,0.,2.]{
             bin.extend_from_slice(&value.to_le_bytes());
         }
-        let mut document=serde_json::to_vec(&json!({"asset":{"version":"2.0"},"scene":0,
+        let mut doc=json!({"asset":{"version":"2.0"},"scene":0,
             "extensionsUsed":["KHR_lights_punctual"],"extensionsRequired":["KHR_lights_punctual"],
             "extensions":{"KHR_lights_punctual":{"lights":[
                 {"type":"point","intensity":0.25,"range":3,"color":[1,0,0]},
@@ -188,7 +194,24 @@ mod tests{
                 {"buffer":0,"byteOffset":36,"byteLength":8},{"buffer":0,"byteOffset":44,"byteLength":24}],
             "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-3,-3,0],"max":[3,3,0]},
                 {"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
-                {"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}]})).unwrap();
+                {"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}]});
+        if animated_light{
+            doc["extensionsUsed"].as_array_mut().unwrap().push(json!("KHR_animation_pointer"));
+            let channels=[("intensity","SCALAR",vec![0.25f32,0.5]),
+                ("color","VEC3",vec![1f32,0.,0.,0.,1.,0.]),("range","SCALAR",vec![3f32,1.5])];
+            for (i,(property,rank,values)) in channels.into_iter().enumerate(){
+                let offset=bin.len();let bytes=values.len()*4;
+                for value in values{bin.extend_from_slice(&value.to_le_bytes());}
+                doc["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":bytes}));
+                doc["accessors"].as_array_mut().unwrap().push(json!({"bufferView":3+i,"componentType":5126,"count":2,"type":rank}));
+                doc["animations"][0]["samplers"].as_array_mut().unwrap().push(json!({"input":1,"output":3+i,"interpolation":"LINEAR"}));
+                doc["animations"][0]["channels"].as_array_mut().unwrap().push(json!({"sampler":1+i,
+                    "target":{"path":"pointer","extensions":{"KHR_animation_pointer":{
+                        "pointer":format!("/extensions/KHR_lights_punctual/lights/0/{property}")}}}}));
+            }
+            doc["buffers"][0]["byteLength"]=json!(bin.len());
+        }
+        let mut document=serde_json::to_vec(&doc).unwrap();
         while document.len()%4!=0{document.push(b' ');}
         let mut out=b"glTF".to_vec();
         for value in [2,(28+document.len()+bin.len())as u32,document.len()as u32,0x4e4f534a]{
@@ -201,7 +224,7 @@ mod tests{
 
     #[test]
     fn normal_original_nested_point_and_spot_change_actual_pixel_irradiance_and_preserve_scene_scope(){
-        let c=AtomicBool::new(false);let raw=original();let b=RenderBudget::default();
+        let c=AtomicBool::new(false);let raw=original(false);let b=RenderBudget::default();
         let source=NativeAsset::load(&raw,&Value::Null,json!({}),&b,&c).unwrap();
         assert_eq!(source.describe()["authoredPunctualNodes"].as_array().unwrap().len(),2);
         let draw=|time|source.render(9,9,&NativeView::from_value(&json!({
@@ -228,5 +251,27 @@ mod tests{
         assert!(validate_light_references(&missing,&|_|Ok(())).unwrap_err().to_string().contains("nonexistent light"));
         let malformed=json!({"extensions":{"KHR_lights_punctual":{"lights":[{"type":"spot"}]}}});
         assert!(validate_light_references(&malformed,&|_|Ok(())).unwrap_err().to_string().contains("cone document"));
+    }
+    #[test]
+    fn ordinary_timed_colour_intensity_and_range_drive_real_raster_and_independent_reopen(){
+        let raw=original(true);let stop=AtomicBool::new(false);let budget=RenderBudget::default();
+        let source=NativeAsset::load(&raw,&Value::Null,json!({}),&budget,&stop).unwrap();
+        assert_eq!(source.describe()["animation"]["clips"][0]["conventionalPunctualLightChannels"],3);
+        let draw=|time|source.render(9,9,&NativeView::from_value(&json!({"authoredCameraNode":1,"animation":0,"time":time,"loopAnimation":false})).unwrap(),
+            &budget,&stop).unwrap();
+        let middle=draw(0.5);let selected=middle.view();
+        assert_eq!(selected["lighting"]["positional"][0]["candela"],json!([0.1875,0.1875,0.0]));
+        assert_eq!(selected["lighting"]["positional"][0]["range"].as_f64(),Some(2.25));
+        let center=(4*9+4)*4;
+        assert!(middle.rgba()[center]>20);
+        assert_eq!(middle.rgba()[center],middle.rgba()[center+1]);
+        assert_eq!(draw(1.).rgba()[center+1],0,"accelerated green point has reached the actual authored distance cutoff");
+        let core=gltf::binary::Glb::from_slice(&raw).unwrap();
+        let mut b=crate::owned_inference::Budget::new(1<<23,1<<25);
+        let (_,_,reopened)=crate::scene_asset::reopen_editable_glb_document(&raw,&core.json,core.bin.as_deref().unwrap(),
+            Some(&json!(0)),&mut b,&stop).unwrap();
+        let light=&reopened["materialPointerClips"][0]["punctualLightTracks"];
+        assert_eq!(light.as_array().unwrap().len(),3);
+        assert_eq!(light[2]["samples"],json!([[3.0],[1.5]]));
     }
 }

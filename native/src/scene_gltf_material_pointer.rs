@@ -6,7 +6,8 @@
 use super::*;
 const EXT:&str="KHR_animation_pointer";
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Base,Metallic,Roughness,Ior,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength,LensYfov}
+enum Property{Base,Metallic,Roughness,Ior,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength,LensYfov,
+    LightColor,LightIntensity,LightRange}
 impl Property{
     fn parse(name:&str)->Result<Self>{match name{
         "pbrMetallicRoughness/baseColorFactor"=>Ok(Self::Base),
@@ -26,11 +27,16 @@ impl Property{
         Self::AlphaCutoff=>"alphaCutoff",Self::NormalMapScale=>"normalTexture/scale",Self::OcclusionMapStrength=>"occlusionTexture/strength",
         Self::BaseUvOffset=>"pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
         Self::LensYfov=>"perspective/yfov",
+        Self::LightColor=>"color",Self::LightIntensity=>"intensity",Self::LightRange=>"range",
     }}
-    fn width(self)->usize{match self{Self::Base=>4,Self::Emission=>3,Self::BaseUvOffset=>2,_=>1}}
+    fn width(self)->usize{match self{Self::Base=>4,Self::Emission|Self::LightColor=>3,Self::BaseUvOffset=>2,_=>1}}
+    fn is_light(self)->bool{matches!(self,Self::LightColor|Self::LightIntensity|Self::LightRange)}
+    fn is_material(self)->bool{self!=Self::LensYfov&&!self.is_light()}
     fn range(self)->[f64;2]{if matches!(self,Self::BaseUvOffset|Self::NormalMapScale){[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if self==Self::AlphaCutoff{[0.,f64::from(f32::MAX)]}else if self==Self::Ior{[1.,f64::from(f32::MAX)]}else if self==Self::LensYfov{
         [f64::from(f32::from_bits(1)),f64::from(f32::from_bits(std::f32::consts::PI.to_bits()-1))]
-    }else{[0.,1.]}}
+    }else if self==Self::LightIntensity{[0.,f64::from(f32::MAX)]}
+    else if self==Self::LightRange{[f64::from(f32::from_bits(1)),f64::from(f32::MAX)]}
+    else{[0.,1.]}}
 }
 #[derive(Clone,Copy)]
 enum Mode{Step,Linear,Cubic}
@@ -53,10 +59,15 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
         if declarations("extensionsRequired"){return Err("E_TYPE: required material pointer extension was not declared used".into());}
         return Ok(None);
     }
-    let mut enrolled_production_slots=BTreeSet::new();
+    let mut enrolled_production_slots=BTreeSet::new();let mut signed_light_slots=BTreeSet::new();
     if let Some(nodes)=document["nodes"].as_array(){
         for n in nodes{
             check(c)?;
+            if n["name"].as_str().is_some_and(|name|name.starts_with("Asterion authored directional light ")){
+                if let Some(slot)=n.pointer("/extensions/KHR_lights_punctual/light").and_then(Value::as_u64){
+                    signed_light_slots.insert(usize::try_from(slot)?);
+                }
+            }
             if n["name"]!=crate::owned_codec::view_camera_glb::DOLLY_ROOT{continue;}
             if let Some(child)=n["children"].as_array().filter(|v|v.len()==1).and_then(|v|v[0].as_u64()).and_then(|n|usize::try_from(n).ok()).and_then(|i|nodes.get(i)){
                 if let Some(slot)=child["camera"].as_u64().filter(|_|child["name"]==crate::owned_codec::view_camera_glb::NAME){
@@ -104,12 +115,23 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
                 }
                 Some(usize::try_from(index)?)
             }else{None};
-            if crate::owned_codec::timed_light_glb::pointer_slot(pointer)?.is_some(){
-                // The raw direct-light adapter verifies active scene-root
-                // incidence and uses the actual dense source accessors.
-                has_direct_light_track=true;used=true;continue;
-            }
-            let (material,property)=if let Some(camera)=camera_target{(camera,Property::LensYfov)}else{
+            let ordinary_light=if let Some((slot,field))=pointer.strip_prefix("/extensions/KHR_lights_punctual/lights/").and_then(|v|v.split_once('/')){
+                let light=slot.parse::<usize>()?;
+                if light.to_string()!=slot{return Err("E_TYPE: canonical original light pointer slot".into());}
+                if signed_light_slots.contains(&light){
+                    // The signed production adapter independently verifies
+                    // its exact calibrated root and companion colour curves.
+                    if crate::owned_codec::timed_light_glb::pointer_slot(pointer)?.is_none(){
+                        return Err("E_SCOPE: actual calibrated light animation was not independently rebound".into());
+                    }
+                    has_direct_light_track=true;used=true;continue;
+                }
+                let property=match field{"color"=>Property::LightColor,"intensity"=>Property::LightIntensity,"range"=>Property::LightRange,
+                    _=>return Err("E_CAPABILITY: ordinary original light pointer needs a supported colour, intensity or distance lane".into())};
+                Some((light,property))
+            }else{None};
+            let (material,property)=if let Some((light,property))=ordinary_light{(light,property)}
+                else if let Some(camera)=camera_target{(camera,Property::LensYfov)}else{
                 let (slot,field)=pointer.strip_prefix("/materials/").and_then(|v|v.split_once('/')).ok_or("E_UNSUPPORTED: native GLB pointer is not an owned material or camera target")?;
                 let material=slot.parse::<usize>()?;
                 if material.to_string()!=slot{return Err("E_TYPE: canonical GLB material pointer index".into());}
@@ -142,7 +164,7 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
 #[derive(Clone)]
 struct Track{slot:usize,property:Property,mode:Mode,times:Vec<f64>,values:Vec<f32>,gain:f64}
 #[derive(Clone)]
-pub(super) struct Tracks{tracks:Vec<Track>}
+pub(super) struct Tracks{tracks:Vec<Track>,lights:Vec<(usize,usize)>}
 fn array<'a>(doc:&gltf::Document,index:usize,width:usize,bin:&'a[u8])->Result<(usize,&'a[u8])>{
     let accessor=doc.accessors().nth(index).ok_or("E_BINDING: actual material pointer accessor is absent")?;
     let dimensions=match width{1=>gltf::accessor::Dimensions::Scalar,2=>gltf::accessor::Dimensions::Vec2,
@@ -170,6 +192,16 @@ fn check_camera(doc:&gltf::Document,slot:usize)->Result<()>{
     let camera=doc.cameras().nth(slot).ok_or("E_BINDING: original animated camera is absent")?;
     if !matches!(camera.projection(),gltf::camera::Projection::Perspective(_)){
         return Err("E_BINDING: ordinary animated lens pointer does not target its actual perspective camera".into());
+    }
+    Ok(())
+}
+fn check_light(doc:&gltf::Document,slot:usize,property:Property)->Result<()>{
+    if !doc.extensions_used().any(|name|name=="KHR_lights_punctual"){
+        return Err("E_BINDING: animated original light must declare the standard punctual extension".into());
+    }
+    let light=doc.lights().and_then(|mut lights|lights.nth(slot)).ok_or("E_BINDING: original animated punctual light is absent")?;
+    if property==Property::LightRange&&(matches!(light.kind(),gltf::khr_lights_punctual::Kind::Directional)||light.range().is_none()){
+        return Err("E_BINDING: timed light range requires its actual finite positional source field".into());
     }
     Ok(())
 }
@@ -223,10 +255,11 @@ fn read_track(pointer:&Pointer,doc:&gltf::Document,blob:&[u8],strength:f64,remai
 pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:usize,
     b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<Value>{
     let node_count=doc.nodes().len();
+    let uses_lights=doc.extensions_used().any(|name|name=="KHR_lights_punctual");
     b.reserve(u64::try_from(node_count)?.checked_mul(192).ok_or("E_LIMIT: active material pointer readback incidence")?)?;
     let scene=doc.scenes().nth(scene).ok_or("E_BINDING: active conventional material evidence scene")?;
     let mut stack=Vec::new();stack.try_reserve_exact(node_count)?;stack.extend(scene.nodes());
-    let mut seen=BTreeSet::new();let mut active=BTreeSet::new();let mut active_cameras=BTreeSet::new();
+    let mut seen=BTreeSet::new();let mut active=BTreeSet::new();let mut active_cameras=BTreeSet::new();let mut active_lights=BTreeSet::new();
     while let Some(node)=stack.pop(){
         b.charge(96,c)?;
         if !seen.insert(node.index())||seen.len()>node_count{return Err("E_BINDING: cyclic or multiply parented active material scene".into());}
@@ -235,6 +268,7 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
             if let Some(material)=primitive.material().index(){active.insert(material);}
         }}
         if let Some(camera)=node.camera(){b.charge(48,c)?;active_cameras.insert(camera.index());}
+        if uses_lights{if let Some(light)=node.light(){b.charge(48,c)?;active_lights.insert(light.index());}}
         for child in node.children(){
             b.charge(32,c)?;
             if stack.len()>=node_count{return Err("E_LIMIT: active conventional node incidence".into());}
@@ -247,12 +281,17 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
             .transpose()?.unwrap_or(0);
         b.reserve(clock_extent.checked_add(u64::try_from(clip.name.len())?).and_then(|n|n.checked_add(1024))
             .ok_or("E_LIMIT: retained ordinary appearance edit clip")?)?;
-        let mut records=Vec::new();records.try_reserve_exact(clip.channels.len())?;let mut camera_records=Vec::new();
+        let mut records=Vec::new();records.try_reserve_exact(clip.channels.len())?;
+        let mut camera_records=Vec::new();let mut light_records=Vec::new();
         for pointer in &clip.channels{
             b.charge(128,c)?;
             let strength=if pointer.property==Property::LensYfov{
                 check_camera(doc,pointer.slot)?;
                 if !active_cameras.contains(&pointer.slot){continue;}
+                1.
+            }else if pointer.property.is_light(){
+                check_light(doc,pointer.slot,pointer.property)?;
+                if !active_lights.contains(&pointer.slot){continue;}
                 1.
             }else{
             if !active.contains(&pointer.slot){return Err("E_BINDING: conventional material edit target outside active scene".into());}
@@ -281,15 +320,18 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
             b.reserve(u64::try_from(live)?.checked_add(held).ok_or("E_LIMIT: concurrent editable pointer samples")?)?;
             let mode=match track.mode{Mode::Step=>"STEP",Mode::Linear=>"LINEAR",Mode::Cubic=>"CUBICSPLINE"};
             let values=track.values.chunks_exact(track.property.width()).map(|slice|json!(slice)).collect::<Vec<_>>();
-            let mut output=json!({"path":format!("/{}/{}/{}",if track.property==Property::LensYfov{"cameras"}else{"materials"},track.slot,track.property.field()),
+            let domain=if track.property==Property::LensYfov{"cameras"}else if track.property.is_light(){"extensions/KHR_lights_punctual/lights"}else{"materials"};
+            let mut output=json!({"path":format!("/{}/{}/{}",domain,track.slot,track.property.field()),
                 "interpolation":mode,"times":track.times,"samples":values,"sampleWidth":track.property.width(),
                 "emissiveGain":if track.property==Property::Emission{Some(track.gain)}else{None},
                 "cubicTripletOrder":if mode=="CUBICSPLINE"{Some(["inTangent","value","outTangent"])}else{None}});
             if track.property==Property::LensYfov{output["camera"]=json!(track.slot);output["unit"]=json!("radians");camera_records.push(output);}
+            else if track.property.is_light(){output["light"]=json!(track.slot);light_records.push(output);}
             else{output["material"]=json!(track.slot);records.push(output);}
             b.release(u64::try_from(live)?);
         }
-        clips.push(json!({"index":index,"coreIndex":clip.core,"name":clip.name,"nativeClock":clip.clock,"materialTracks":records,"cameraTracks":camera_records}));
+        clips.push(json!({"index":index,"coreIndex":clip.core,"name":clip.name,"nativeClock":clip.clock,
+            "materialTracks":records,"cameraTracks":camera_records,"punctualLightTracks":light_records}));
     }
     Ok(json!(clips))
 }
@@ -303,8 +345,8 @@ impl Tracks{
         let mut first=f64::INFINITY;let mut last=0f64;
         for pointer in &clip.channels{
             admit(work,work_limit,c,128)?;
-            if pointer.property==Property::LensYfov{
-                check_camera(doc,pointer.slot)?;
+            if !pointer.property.is_material(){
+                if pointer.property==Property::LensYfov{check_camera(doc,pointer.slot)?;}else{check_light(doc,pointer.slot,pointer.property)?;}
                 let (track,extent)=read_track(pointer,doc,blob,1.,remaining-retained,work,work_limit,c)?;
                 retained=retained.checked_add(extent).ok_or("E_LIMIT: original timed camera lens chart extent")?;
                 first=first.min(track.times[0]);last=last.max(track.times[track.times.len()-1]);tracks.push(track);continue;
@@ -340,12 +382,18 @@ impl Tracks{
             first=first.min(track.times[0]);last=last.max(track.times[track.times.len()-1]);
             tracks.push(track);
         }
-        Ok((Some(Self{tracks}),first,last,retained))
+        let mut lights=Vec::new();lights.try_reserve_exact(tracks.iter().filter(|track|track.property.is_light()).count())?;
+        for (i,track) in tracks.iter().enumerate(){admit(work,work_limit,c,32)?;if track.property.is_light(){lights.push((track.slot,i));}}
+        admit(work,work_limit,c,u64::try_from(lights.len())?.checked_mul(u64::from(usize::BITS-lights.len().leading_zeros())*16)
+            .ok_or("E_LIMIT: original bound punctual track index work")?)?;
+        lights.sort_unstable();
+        Ok((Some(Self{tracks,lights}),first,last,retained))
     }
-    pub(super) fn len(&self)->usize{self.tracks.iter().filter(|track|track.property!=Property::LensYfov).count()}
+    pub(super) fn len(&self)->usize{self.tracks.iter().filter(|track|track.property.is_material()).count()}
     pub(super) fn lens_count(&self)->usize{self.tracks.iter().filter(|track|track.property==Property::LensYfov).count()}
+    pub(super) fn punctual_count(&self)->usize{self.lights.len()}
     pub(super) fn resident(&self,memory:&mut RetainedScene)->Result<()>{
-        memory.vec(&self.tracks)?;
+        memory.vec(&self.tracks)?;memory.vec(&self.lights)?;
         for t in &self.tracks{memory.vec(&t.times)?;memory.vec(&t.values)?;}
         Ok(())
     }
@@ -380,10 +428,24 @@ impl Tracks{
         }
         Ok(None)
     }
+    pub(super) fn punctual(&self,slot:usize,time:f64,admit:&dyn Fn(u64)->Result<()>)->Result<authored_lights::LightSample>{
+        admit(u64::from(usize::BITS-self.lights.len().leading_zeros())*24+32)?;
+        let first=self.lights.partition_point(|(light,_)|*light<slot);
+        let end=self.lights.partition_point(|(light,_)|*light<=slot);
+        let mut result=authored_lights::LightSample::default();
+        for (_,i) in &self.lights[first..end]{
+            let track=&self.tracks[*i];let sample=Self::sample(track,time,admit)?;
+            match track.property{
+                Property::LightColor=>result.color=Some([sample[0],sample[1],sample[2]]),
+                Property::LightIntensity=>result.intensity=Some(sample[0]),Property::LightRange=>result.range=Some(sample[0]),
+                _=>return Err("E_INTERNAL: original punctual light track index is not a calibrated light quantity".into()),
+            }
+        }Ok(result)
+    }
     pub(super) fn apply(&self,time:f64,materials:&mut[Material],admit:&dyn Fn(u64)->Result<()>)->Result<()>{
         for track in &self.tracks{
             admit(16)?;
-            if track.property==Property::LensYfov{continue;}
+            if !track.property.is_material(){continue;}
             let material=materials.get_mut(track.slot).ok_or("E_BINDING: posed conventional animated material")?;
             let v=Self::sample(track,time,admit)?;
             match track.property{
@@ -399,7 +461,7 @@ impl Tracks{
                     let transform=&mut material.base_texture.as_mut().ok_or("E_BINDING: actual posed pointer texture transform")?.transform;
                     transform[0][2]=v[0];transform[1][2]=v[1];
                 }
-                Property::LensYfov=>return Err("E_INTERNAL: original lens cannot mutate a material".into()),
+                _=>return Err("E_INTERNAL: original camera or light cannot mutate a material".into()),
             }
         }
         Ok(())

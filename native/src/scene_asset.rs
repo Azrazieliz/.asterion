@@ -47,7 +47,6 @@ pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],
     }else{typed.default_scene().or_else(||if typed.scenes().len()==1{typed.scenes().next()}else{None})};
     let view=if let Some(active)=scene{
         let scene=active.index();
-        let pointer_tracks=if let Some(admission)=&admitted{portable_material::inspection(admission,&typed,bin,scene,b,c)?}else{Value::Null};
         let camera=if json_bytes.windows(crate::owned_codec::view_camera_glb::NAME.len())
             .any(|v|v==crate::owned_codec::view_camera_glb::NAME.as_bytes()){
             let estimate=if json_bytes.windows(crate::owned_codec::view_camera_glb::DOLLY_ROOT.len())
@@ -68,6 +67,7 @@ pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],
             });
             b.charge(observed.get(),c)?;checked?;
         }
+        let pointer_tracks=if let Some(admission)=&admitted{portable_material::inspection(admission,&typed,bin,scene,b,c)?}else{Value::Null};
         let signed_lights=uses_lights&&(authored_lights::signed_directional(&original,scene)||
             admitted.as_ref().is_some_and(|v|v.has_direct_light_track));
         let light=if signed_lights{
@@ -1848,7 +1848,10 @@ impl NativeAsset{
                 .ok_or("E_LIMIT: raster and actual original light fragment work")?;
             if self.asset.rig.is_some(){
                 posed_lights.try_reserve_exact(rows.len())?;
-                for row in rows{posed_lights.push((usize::try_from(row["node"].as_u64().ok_or("E_BINDING: actual original light ordinal")?)?,IDENTITY));}
+                for row in rows{posed_lights.push(authored_lights::PosedLight{
+                    node:usize::try_from(row["node"].as_u64().ok_or("E_BINDING: actual original light ordinal")?)?,
+                    slot:usize::try_from(row["light"].as_u64().ok_or("E_BINDING: exact original authored light slot")?)?,
+                    world:IDENTITY,sample:authored_lights::LightSample::default()});}
             }
         }
         let camera_identity=view.authored_camera_node.zip(authored_row).map(|(node,row)|->Result<(usize,usize)>{
