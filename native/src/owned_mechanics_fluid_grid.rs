@@ -13,9 +13,11 @@ fn axis(q:Cell,direction:usize)->State{[q[0],q[if direction==0{1}else{3}],q[2]]}
 fn tangent(q:Cell,direction:usize)->f64{q[if direction==0{3}else{1}]}
 fn reflected(mut q:Cell,direction:usize)->Cell{let d=if direction==0{1}else{3};q[d]=-q[d];q}
 fn face(a:Cell,z:Cell,beds:[f64;2],direction:usize,g:f64,floor:f64)->Result<[Cell;2]>{
+    crest_face(a,z,beds,beds[0].max(beds[1]),direction,g,floor)
+}
+fn crest_face(a:Cell,z:Cell,beds:[f64;2],crown:f64,direction:usize,g:f64,floor:f64)->Result<[Cell;2]>{
     let l=axis(a,direction);let r=axis(z,direction);
-    let base=bed_interface(l,r,beds,g,floor)?;
-    let crown=beds[0].max(beds[1]);
+    let base=hydrostatic_interface(l,r,beds,crown,g,floor)?;
     let dl=(l[0]+(beds[0]-crown)).max(0.);let dr=(r[0]+(beds[1]-crown)).max(0.);
     let recover=|cell:Cell,h:f64|->Result<(f64,f64,f64)>{
         let q=axis(cell,direction);
@@ -51,25 +53,41 @@ fn totals(water:&[Cell],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval:
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64 }
+pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64, pub allows_overflow:bool }
 pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
 
 fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,floor:f64,
-    reaction:&mut interval::Range)->Result<[Cell;2]>{
+    reaction:&mut interval::Range,crest_reaction:&mut interval::Range,transport:&mut [interval::Range;2])->Result<[Cell;2]>{
+    let mut strictly_below=true;
     for (q,bed) in [a,z].into_iter().zip(beds){
         let head=interval::Range::exact(bed).add(interval::Range::exact(q[0]));
-        if !head.defined||bed<solid.bottom||head.high>solid.top{
+        if !head.defined||bed<solid.bottom||(!solid.allows_overflow&&head.high>solid.top){
             return Err("E_UNIDENTIFIED: original stationary baffle does not cover the actual liquid column; overtopping is not a wall".into());
         }
+        strictly_below&=head.high<=solid.top;
     }
     let normal=if solid.axis==0{1}else{3};
-    let l=wall(a,beds[0],solid.axis,true,g,floor)?[0];
-    let r=wall(z,beds[1],solid.axis,false,g,floor)?[1];
-    // Equal and opposite of the two fluid momentum fluxes, per unit density.
-    let signed=interval::Range::exact(l[normal]).sub(interval::Range::exact(r[normal]));
-    *reaction=reaction.add(signed.mul(interval::Range::exact(dt)).mul(interval::Range::exact(width)));
-    if !reaction.defined{return Err("E_NUMERIC: bounded hydrodynamic face reaction".into());}
-    Ok([l,r])
+    let flux=if solid.allows_overflow&&!strictly_below{
+        // The real original crest elevates the common hydrostatic face
+        // datum but does not alter cell bathymetry or fabricate water.
+        let crown=beds[0].max(beds[1]).max(solid.top);
+        crest_face(a,z,beds,crown,solid.axis,g,floor)?
+    }else{
+        [wall(a,beds[0],solid.axis,true,g,floor)?[0],wall(z,beds[1],solid.axis,false,g,floor)?[1]]
+    };
+    let [l,r]=flux;
+    if l[0]!=r[0]||l[2]!=r[2]{return Err("E_INVARIANT: liquid crest must have one shared water and tracer flux".into());}
+    let integrate=|value:interval::Range|value.mul(interval::Range::exact(dt)).mul(interval::Range::exact(width));
+    let signed=integrate(interval::Range::exact(l[normal]).sub(interval::Range::exact(r[normal])));
+    if solid.allows_overflow{
+        *crest_reaction=crest_reaction.add(signed);
+        for (slot,k) in [0usize,2].into_iter().enumerate(){
+            if l[k]!=0.{transport[slot]=transport[slot].add(integrate(interval::Range::exact(l[k].abs())));}
+            if !transport[slot].defined{return Err("E_NUMERIC: measured liquid and tracer transfer over crest".into());}
+        }
+    }else{*reaction=reaction.add(signed);}
+    if !reaction.defined||!crest_reaction.defined{return Err("E_NUMERIC: bounded hydrodynamic face reaction".into());}
+    Ok(flux)
 }
 
 /// Admit only two real, static original triangles making one complete grid-face
@@ -155,7 +173,9 @@ pub(super) fn bind_barriers(config:&Value,geometry:&Value,world_axes:[usize;2],v
         pin(plane[0],axis,location[axis]+0.5)?;
         pin(across[0],1-axis,location[1-axis]-0.5)?;
         pin(across[1],1-axis,location[1-axis]+0.5)?;
-        if result.insert((axis,lower),Barrier{axis,lower,bottom:height[0],top:height[1]}).is_some(){
+        let allows_overflow=row.get("allowOvertopping").map(|v|v.as_bool()
+            .ok_or("E_TYPE: explicit original crest overtopping law")).transpose()?.unwrap_or(false);
+        if result.insert((axis,lower),Barrier{axis,lower,bottom:height[0],top:height[1],allows_overflow}).is_some(){
             return Err("E_BINDING: multiple baffles for one grid face".into());
         }
     }
@@ -166,6 +186,7 @@ fn compartments(rows:usize,columns:usize,wrapped:bool,baffles:&BarrierMap,b:&mut
     ->Result<(Vec<usize>,usize)>{
     if baffles.is_empty(){return Ok((Vec::new(),0));}
     let n=rows*columns;
+    let is_open=|key|baffles.get(&key).is_none_or(|barrier|barrier.allows_overflow);
     b.reserve(bytes(n,32)?)?;
     let mut labels=vec![usize::MAX;n];let mut stack=Vec::with_capacity(n);
     let mut groups=0;
@@ -176,10 +197,10 @@ fn compartments(rows:usize,columns:usize,wrapped:bool,baffles:&BarrierMap,b:&mut
         while let Some(at)=stack.pop(){
             let (row,col)=(at/columns,at%columns);
             let neighbours=[
-                if col>0&&!baffles.contains_key(&(0,at-1)){Some(at-1)}else if col==0&&wrapped{Some(at+columns-1)}else{None},
-                if col+1<columns&&!baffles.contains_key(&(0,at)){Some(at+1)}else if col+1==columns&&wrapped{Some(at+1-columns)}else{None},
-                if row>0&&!baffles.contains_key(&(1,at-columns)){Some(at-columns)}else if row==0&&wrapped{Some(at+(rows-1)*columns)}else{None},
-                if row+1<rows&&!baffles.contains_key(&(1,at)){Some(at+columns)}else if row+1==rows&&wrapped{Some(at-(rows-1)*columns)}else{None}
+                if col>0&&is_open((0,at-1)){Some(at-1)}else if col==0&&wrapped{Some(at+columns-1)}else{None},
+                if col+1<columns&&is_open((0,at)){Some(at+1)}else if col+1==columns&&wrapped{Some(at+1-columns)}else{None},
+                if row>0&&is_open((1,at-columns)){Some(at-columns)}else if row==0&&wrapped{Some(at+(rows-1)*columns)}else{None},
+                if row+1<rows&&is_open((1,at)){Some(at+columns)}else if row+1==rows&&wrapped{Some(at-(rows-1)*columns)}else{None}
             ];
             b.charge(160,c)?;
             for other in neighbours.into_iter().flatten(){
@@ -245,6 +266,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     let reference=reference_values.as_deref().unwrap_or(&entry);
     let original=totals(reference,area,b,c)?;
     let (partitions,groups)=compartments(rows,columns,wrapped,baffles,b,c)?;
+    let admitted_crests=baffles.values().filter(|v|v.allows_overflow).count();
     b.reserve(bytes(groups,128)?)?;
     let mut partition_original=vec![[interval::Range::exact(0.);2];groups];
     let mut partition_updated=partition_original.clone();
@@ -256,13 +278,15 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     let mut updated=vec![[0.;4];n];
     let energy_policy=energy::Policy::read(config,bed,gravity,area)?;
     loop{
-        let (final_state,frames,residual,seam,reaction,partition_residual,energy)=b.with_live_scope(|b|->Result<_>{
+        let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
             let mut residual=[0f64;2];
             let mut energy=energy_policy.map(energy::Policy::ledger);
             let mut reaction=[interval::Range::exact(0.);2];
+            let mut crest_reaction=[interval::Range::exact(0.);2];
+            let mut crest_transport=[[interval::Range::exact(0.);2];2];
             let mut partition_residual=[0f64;2];
             for (i,times) in clock.windows(2).enumerate(){
                 let (_,duration)=cycle::clock_projection(&times[0],&times[1])?;
@@ -290,7 +314,8 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                             let a=begin+i-1;let z=a+1;
                             xflux[out+i]=if let Some(&wall)=baffles.get(&(0,a)){
                                 b.charge(224,c)?;
-                                barrier_flux(water[a],water[z],[bed[a],bed[z]],wall,dt,dz,gravity,floor,&mut reaction[0])?
+                                barrier_flux(water[a],water[z],[bed[a],bed[z]],wall,dt,dz,gravity,floor,&mut reaction[0],
+                                    &mut crest_reaction[0],&mut crest_transport[0])?
                             }else{face(water[a],water[z],[bed[a],bed[z]],0,gravity,floor)?};
                         }
                         xflux[out+columns]=if wrapped{xflux[out]}else{wall(water[right],bed[right],0,true,gravity,floor)?};
@@ -305,7 +330,8 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                             let a=at-columns;
                             zflux[at]=if let Some(&wall)=baffles.get(&(1,a)){
                                 b.charge(224,c)?;
-                                barrier_flux(water[a],water[at],[bed[a],bed[at]],wall,dt,dx,gravity,floor,&mut reaction[1])?
+                                barrier_flux(water[a],water[at],[bed[a],bed[at]],wall,dt,dx,gravity,floor,&mut reaction[1],
+                                    &mut crest_reaction[1],&mut crest_transport[1])?
                             }else{face(water[a],water[at],[bed[a],bed[at]],1,gravity,floor)?};
                         }
                         zflux[rows*columns+col]=if wrapped{zflux[col]}else{wall(water[last],bed[last],1,true,gravity,floor)?};
@@ -325,6 +351,8 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                     }}
                     if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
                     for solid in baffles.values(){
+                        b.charge(16,c)?;
+                        if solid.allows_overflow{continue;}
                         let upper=solid.lower+if solid.axis==0{1}else{columns};
                         for i in [solid.lower,upper]{
                             b.charge(56,c)?;
@@ -357,7 +385,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 if !error.defined{return Err("E_NUMERIC: closed rectangular grid liquid seam".into());}
                 seam[k]=seam[k].max(error.low.abs().max(error.high.abs()));
             }}
-            Ok((water,frames,residual,seam,reaction,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt)))
+            Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt)))
         })?;
         if !periodic||(0..4).all(|k|seam[k]<=tolerance[k]){
             for frame in &frames{let size=super::super::held(frame,b,c)?;b.reserve(size)?;}
@@ -366,7 +394,11 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 "mechanicalEnergy":energy,"stationaryOriginalBaffleFaces":baffles.len(),"independentlyRecountedLiquidCompartments":groups,
                 "observedCompartmentVolumeAndTracerResidualCubicMetres":partition_residual,
                 "stationaryBaffleReactionImpulsePerDensity":[[reaction[0].low,reaction[0].high],[reaction[1].low,reaction[1].high]],
-                "baffleReactionScope":"published cycle only; fixed no-through-flow face; no body displacement or overtopping"})));
+                "baffleReactionScope":"published cycle only; fixed no-through-flow faces only",
+                "admittedOvertoppingCrests":(admitted_crests!=0).then_some(admitted_crests),
+                "crestAndBedReactionImpulsePerDensity":(admitted_crests!=0).then(||crest_reaction.map(|x|[x.low,x.high])),
+                "absoluteCrestTransferCubicMetres":(admitted_crests!=0).then(||crest_transport.map(|x|x.map(|v|[v.low.max(0.),v.high]))),
+                "crestTransportScope":(admitted_crests!=0).then_some("fixed original crest and hydrostatic shallow-water reconstruction; no moving body or detached spray")})));
         }
         if cycles==warm{return Err("E_UNIDENTIFIED: actual four-field liquid grid did not close within its original phase and work grant".into());}
         cycles+=1;entry=final_state;
@@ -424,6 +456,28 @@ mod future_grid_channel_fixtures{
         assert!(bind_barriers(&config,&forged,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).is_err());
         let mut overflow=config;overflow["initialState"][0][0]=json!(1.25);
         assert!(solve(&program,&overflow,&clock,&[0.;4],false,&barriers,None,&mut b,&c).is_err());
+        for row in overflow["grid"]["stationaryBaffles"].as_array_mut().unwrap(){row["allowOvertopping"]=json!(true);}
+        let crests=bind_barriers(&overflow,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
+        let (_,frames,measured)=solve(&program,&overflow,&clock,&[0.;4],false,&crests,None,&mut b,&c).unwrap();
+        assert!(frames[0]["state"][1][0].as_f64().unwrap()>0.125);
+        assert!(frames[0]["state"][1][2].as_f64().unwrap()>0.);
+        assert_eq!(frames[0]["state"][3][2],0.);
+        assert_eq!(measured["admittedOvertoppingCrests"],2);
+        assert_eq!(measured["independentlyRecountedLiquidCompartments"],1);
+        assert!(measured["absoluteCrestTransferCubicMetres"][0][0][0].as_f64().unwrap()>0.);
+        assert!(measured["absoluteCrestTransferCubicMetres"][0][1][0].as_f64().unwrap()>0.);
+        assert!(measured["observedVolumeAndTracerResidualCubicMetres"][0].as_f64().unwrap()<1e-8);
+    }
+
+    #[test]
+    fn admitted_crest_remains_a_reflecting_wall_when_both_actual_heads_are_below_it(){
+        let crest=Barrier{axis:0,lower:0,bottom:0.,top:1.,allows_overflow:true};
+        let left=[0.25,0.125,0.125,0.];let right=[0.125,-0.0625,0.,0.];
+        let zero=interval::Range::exact(0.);
+        let mut sealed=zero;let mut led=zero;let mut cross=[zero;2];
+        let actual=barrier_flux(left,right,[0.;2],crest,0.01,1.,8.,0.,&mut sealed,&mut led,&mut cross).unwrap();
+        assert_eq!(actual,[wall(left,0.,0,true,8.,0.).unwrap()[0],wall(right,0.,0,false,8.,0.).unwrap()[1]]);
+        assert!(cross.iter().all(|v|v.low==0.&&v.high==0.));
     }
 
 }

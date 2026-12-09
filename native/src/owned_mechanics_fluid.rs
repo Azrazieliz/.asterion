@@ -35,8 +35,10 @@ fn interface(a:State,z:State,g:f64,floor:f64)->Result<State>{
 /// on each side of a single shared mass/tracer face; equal free-surface
 /// heads with zero motion have no artificial flow down a bed step.
 fn bed_interface(a:State,z:State,beds:[f64;2],g:f64,floor:f64)->Result<[State;2]>{
-    if beds[0]==beds[1]{let flux=interface(a,z,g,floor)?;return Ok([flux;2]);}
-    let crown=beds[0].max(beds[1]);
+    hydrostatic_interface(a,z,beds,beds[0].max(beds[1]),g,floor)
+}
+fn hydrostatic_interface(a:State,z:State,beds:[f64;2],crown:f64,g:f64,floor:f64)->Result<[State;2]>{
+    if beds==[crown;2]{let flux=interface(a,z,g,floor)?;return Ok([flux;2]);}
     let recover=|q:State,bed:f64|->Result<State>{
         primitive(q,g,floor)?;
         if q[0]==0.{return Ok(q);}

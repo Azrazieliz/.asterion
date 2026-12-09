@@ -3385,3 +3385,18 @@ duplicate authority at the median. Native source and subject bindings
 remain immutable, and unsupported or contradictory locators still
 fail closed. Future fixtures cover the second child and false
 near-unit weights.
+
+### Original fixed crests admit opt-in conservative shallow overtopping
+
+An explicitly selected native baffle may now act as a crest using the
+measured top of its actual, independently bound original triangles.
+The finite-volume grid shares one water and tracer flux across the
+interface, with the existing positive hydrostatic reconstruction on
+the portion above the crest. Below crest the original reflective
+wall condition remains. Global and always-sealed compartment
+conservation remain checked, and the transport and crest-plus-bed
+reaction intervals compose across durable source-window recovery.
+Future source covers below-crest reflection, real crossed dye/water,
+and cumulative diagnostics with unchanged topology. This is fixed
+shallow flow, not a moving/free-surface 3D fluid solver; any reported
+raster still needs its unchanged independent geometry checks.

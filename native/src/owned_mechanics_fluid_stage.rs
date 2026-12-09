@@ -5,7 +5,7 @@ use super::*;
 
 fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     for key in ["state","actualGrid","actualCellBedLevelsMetres","stationaryOriginalBaffleFaces",
-        "independentlyRecountedLiquidCompartments","wetOnly","closureRequired"]{
+        "independentlyRecountedLiquidCompartments","admittedOvertoppingCrests","wetOnly","closureRequired"]{
         if before[key]!=win[key]{return Err("E_BINDING: resumed liquid topology or source profile changed".into());}
     }
     energy::merge(&mut before["mechanicalEnergy"],&win["mechanicalEnergy"])?;
@@ -15,18 +15,29 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
             before[key][i]=json!(real(&before[key][i])?.max(real(&win[key][i])?));
         }
     }
-    if !win["stationaryBaffleReactionImpulsePerDensity"].is_null(){
+    let merge_interval=|old:&Value,new:&Value,absolute:bool|->Result<Value>{
         let read=|v:&Value|->Result<interval::Range>{
             let lo=real(&v[0])?;let hi=real(&v[1])?;
-            if lo>hi{return Err("E_BINDING: actual directed liquid reaction interval".into());}
+            if lo>hi||absolute&&lo<0.{return Err("E_BINDING: actual directed liquid diagnostic interval".into());}
             Ok(interval::Range::interval(lo,hi))
         };
+        let range=read(old)?.add(read(new)?);
+        if !range.defined{return Err("E_NUMERIC: aggregate native liquid reaction or crest transfer".into());}
+        Ok(json!([if absolute{range.low.max(0.)}else{range.low},range.high]))
+    };
+    for key in ["stationaryBaffleReactionImpulsePerDensity","crestAndBedReactionImpulsePerDensity"]{
+        if before[key].is_null()&&win[key].is_null(){continue;}
         for i in 0..2{
-            let range=read(&before["stationaryBaffleReactionImpulsePerDensity"][i])?
-                .add(read(&win["stationaryBaffleReactionImpulsePerDensity"][i])?);
-            if !range.defined{return Err("E_NUMERIC: aggregate native liquid reaction".into());}
-            before["stationaryBaffleReactionImpulsePerDensity"][i]=json!([range.low,range.high]);
+            b.charge(48,c)?;
+            before[key][i]=merge_interval(&before[key][i],&win[key][i],false)?;
         }
+    }
+    if !(before["absoluteCrestTransferCubicMetres"].is_null()&&win["absoluteCrestTransferCubicMetres"].is_null()){
+        for i in 0..2{for j in 0..2{
+            b.charge(48,c)?;
+            before["absoluteCrestTransferCubicMetres"][i][j]=merge_interval(
+                &before["absoluteCrestTransferCubicMetres"][i][j],&win["absoluteCrestTransferCubicMetres"][i][j],true)?;
+        }}
     }
     let end=win["exactSourceClock"][1].take();
     let old=before["exactSourceClock"].as_array_mut().filter(|v|v.len()==step+1)
@@ -205,4 +216,28 @@ mod future_source_window_fixtures{
         let mut changed=restart;changed["source"]["channel"]["accelerationMetresPerSecondSquared"][1]=json!(0.4);
         assert!(run(&changed,&c).is_err());
     }
+    #[test]
+    fn durable_source_windows_accumulate_actual_crest_transfer_without_changing_original_topology(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<23);
+        let t=|n|json!({"numerator":n,"denominator":1});
+        let prior=json!({"state":"native-conserved-channel-dynamics","actualGrid":[2,2],
+            "admittedOvertoppingCrests":1,"independentlyRecountedLiquidCompartments":1,
+            "exactSourceClock":[t(0),t(1)],"initialState":[[1.,0.,0.,0.]],
+            "frames":[{"time":t(1),"state":[[1.,0.,0.,0.]]}],
+            "crestAndBedReactionImpulsePerDensity":[[1.,1.],[0.,0.]],
+            "absoluteCrestTransferCubicMetres":[[[0.25,0.25],[0.125,0.125]],[[0.,0.],[0.,0.]]]});
+        let next=json!({"state":"native-conserved-channel-dynamics","actualGrid":[2,2],
+            "admittedOvertoppingCrests":1,"independentlyRecountedLiquidCompartments":1,
+            "exactSourceClock":[t(1),t(2)],"frames":[{"time":t(2),"state":[[1.,0.,0.,0.]]}],
+            "crestAndBedReactionImpulsePerDensity":[[2.,2.],[0.,0.]],
+            "absoluteCrestTransferCubicMetres":[[[0.5,0.5],[0.125,0.125]],[[0.,0.],[0.,0.]]]});
+        let ledger=merge_conservation(prior.clone(),next.clone(),1,&mut b,&c).unwrap();
+        for (row,expected) in [(&ledger["absoluteCrestTransferCubicMetres"][0][0],0.75),
+            (&ledger["absoluteCrestTransferCubicMetres"][0][1],0.25),(&ledger["crestAndBedReactionImpulsePerDensity"][0],3.)]{
+            assert!(row[0].as_f64().unwrap()<=expected&&row[1].as_f64().unwrap()>=expected);
+        }
+        let mut changed=next;changed["admittedOvertoppingCrests"]=json!(2);
+        assert!(merge_conservation(prior,changed,1,&mut b,&c).is_err());
+    }
+
 }
