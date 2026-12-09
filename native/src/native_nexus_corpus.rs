@@ -103,6 +103,31 @@ pub(super) fn resolved_sample(row:&Value,configuration:&Value)->Result<Value>{le
     }Ok(actual)
 }
 
+/// A transport window opens one immutable original per key, even when two
+/// separately granted curriculum occurrences legitimately reference it.
+fn add_original_requirement(result:&mut serde_json::Map<String,Value>,key:&str,
+    requirement:Value,b:&mut Budget<'_>)->Result<()> {
+    b.branch()?;
+    let occurrence=json!({"corpus":requirement["corpus"],"ordinal":requirement["ordinal"]});
+    if let Some(prior)=result.get_mut(key){
+        let size=crate::native_program::value_bytes(&requirement,b.limits.memory_bytes,0)?;
+        b.charge(size.div_ceil(16).saturating_add(1),0)?;
+        for field in ["key","pin","nativeIdentity","purpose","transportPurpose","rightsReceipt"]{
+            if prior[field]!=requirement[field]{
+                return Err("E_CONFLICT: actual Nexus source identity has conflicting native bindings or rights".into());
+            }
+        }
+        let occurrences=prior["occurrences"].as_array_mut().ok_or("E_INTEGRITY: exact original occurrence ledger")?;
+        for entry in occurrences.iter(){b.charge(1,0)?;if *entry==occurrence{return Ok(());}}
+        occurrences.push(occurrence);
+    }else{
+        let mut requirement=requirement;
+        requirement["occurrences"]=json!([occurrence]);
+        result.insert(key.to_owned(),requirement);
+    }
+    Ok(())
+}
+
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
@@ -148,10 +173,16 @@ impl NativeSession{
             Some("fitting"|"assembly")=>{return Ok(state.get("proposalOriginals").cloned().unwrap_or_else(||json!({})));},
             _=>return Ok(json!({})),
         }
-        let mut result=serde_json::Map::new();for(corpus,ordinal)in selected{if configuration["corpora"][&corpus]["kind"]!="nexus-snapshot"{continue;}let row=sample(self,configuration,&corpus,ordinal,b)?;
+        let mut result=serde_json::Map::new();let mut retained=0u64;
+        for(corpus,ordinal)in selected{let declaration=&configuration["corpora"][&corpus];
+            if declaration["kind"]!="nexus-snapshot"{continue;}let row=sample(self,configuration,&corpus,ordinal,b)?;
             for source in row["sample"]["sources"].as_object().ok_or("E_TYPE: exact original requirements")?.values(){let key=operative::field(source,"key")?;
-                let requirement=json!({"key":key,"corpus":corpus,"ordinal":ordinal,"pin":source["pin"],"nativeIdentity":source["nativeIdentity"],"purpose":"train_owned_candidate","transportPurpose":transport_purpose(&configuration["corpora"][&corpus]["source"])?});
-                if result.insert(key.to_owned(),requirement.clone()).is_some_and(|old|old!=requirement){return Err("E_CONFLICT: actual Nexus source identity has conflicting native bindings".into());}
+                let requirement=json!({"key":key,"corpus":corpus,"ordinal":ordinal,"pin":source["pin"],"nativeIdentity":source["nativeIdentity"],
+                    "purpose":"train_owned_candidate","transportPurpose":transport_purpose(&declaration["source"])?,"rightsReceipt":declaration["rightsReceipt"]});
+                let bytes=crate::native_program::value_bytes(&requirement,b.limits.memory_bytes,0)?;
+                retained=retained.checked_add(bytes.checked_add(1024).ok_or("E_LIMIT: original capture occurrence extent")?)
+                    .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact original window and occurrences")?;
+                add_original_requirement(&mut result,key,requirement,b)?;
             }
         }Ok(Value::Object(result))
     }
@@ -217,6 +248,26 @@ mod future_source_and_recovery_cases{
         "count":1,"pageSize":1,"sourceChunkBytes":4096,"rightsReceipt":"independent-fixture-rights","purposes":["train_owned_candidate"],"preparations":[{"source":"original","operation":"owned-fixture-preparation","selection":{},"fields":{"value":"/value"}},{"source":"metadata","operation":"owned-fixture-record","selection":{},"fields":{"metadata":"/native"}}]})}
     fn asset()->Value{json!({"assetId":"actual-fixture-asset","assetRevision":"actual-fixture-media-revision","metadataRevision":"actual-fixture-metadata-revision","originalSha256":"2222222222222222222222222222222222222222222222222222222222222222","originalBytes":17,"mime":"image/png","metadata":{"native_name":"fixture"},
         "canonicalAssociations":[{"canonicalNamespace":"CH","canonicalId":"CH000017"},{"canonicalNamespace":"SE","canonicalId":"SE0017"}],"observations":[{"scope":"image","visible":true}],"ratings":[],"corrections":[],"sourceGroups":["fixture-source-group"]})}
+    #[test]fn repeated_required_original_retains_both_windows_but_rejects_rebinding(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let sample=row(&declared(),&asset(),0).unwrap();
+        let source=&sample["sources"]["original"];
+        let key=source["key"].as_str().unwrap();
+        let a=json!({"key":key,"corpus":"capture-a","ordinal":4,"pin":source["pin"],"nativeIdentity":source["nativeIdentity"],
+            "purpose":"train_owned_candidate","transportPurpose":"original-fixture","rightsReceipt":"fixed-grant"});
+        let mut later=a.clone();later["corpus"]=json!("capture-b");later["ordinal"]=json!(7);
+        let mut window=serde_json::Map::new();add_original_requirement(&mut window,key,a.clone(),&mut b).unwrap();
+        add_original_requirement(&mut window,key,later.clone(),&mut b).unwrap();
+        add_original_requirement(&mut window,key,later.clone(),&mut b).unwrap();
+        assert_eq!(window.len(),1);
+        assert_eq!(window[key]["occurrences"],json!([{"corpus":"capture-a","ordinal":4},{"corpus":"capture-b","ordinal":7}]));
+        for field in ["pin","nativeIdentity","purpose","transportPurpose","rightsReceipt"]{
+            let mut foreign=later.clone();foreign[field]=json!("changed");
+            assert!(add_original_requirement(&mut window,key,foreign,&mut b).is_err());
+        }
+        assert_eq!(window[key]["pin"],a["pin"]);
+    }
     #[test]fn renewable_grant_fields_do_not_change_actual_native_source_identity(){
         let declaration=declared();let pin=asset_receipt(&declaration["source"],&asset()).unwrap();let mut original=pin.clone();original["expiresAtEpochMs"]=json!(1000);original["grant"]=json!("first-grant");original["uri"]=json!("content://fixture/first");
         let mut renewed=original.clone();renewed["expiresAtEpochMs"]=json!(2000);renewed["grant"]=json!("renewed-grant");renewed["uri"]=json!("content://fixture/renewed");
