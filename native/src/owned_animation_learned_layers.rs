@@ -6,13 +6,15 @@ use serde_json::json;
 use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 
-struct Policy{regions:usize,pixels:usize,rms:f64,max:f64,anchored:bool}
+struct Policy{regions:usize,pixels:usize,rms:f64,max:f64,anchored:bool,temporal_rest:bool}
 impl Policy{
     fn read(value:&Value,width:usize,height:usize,b:&mut Budget<'_>)->Result<Self>{
-        let anchored=match value["schema"].as_str(){
-            Some("asterion.native-planar-learned-layer-policy/1")=>false,
+        let (anchored,temporal_rest)=match value["schema"].as_str(){
+            Some("asterion.native-planar-learned-layer-policy/1")=>(false,false),
             Some("asterion.native-planar-learned-layer-policy/2") if value["materialCoordinateDomain"]=="original-rest-canvas"
-                &&value["retainedAppearance"]=="first-reference-conditioned-phase"=>true,
+                &&value["retainedAppearance"]=="first-reference-conditioned-phase"=>(true,false),
+            Some("asterion.native-planar-learned-layer-policy/3") if value["materialCoordinateDomain"]=="original-rest-canvas"
+                &&value["retainedAppearance"]=="signed-temporal-per-region-flow"=>(false,true),
             _=>return Err("E_BINDING: exact learned layer overlap enrollment and coordinate domain".into()),
         };
         let regions=count(&value["maximumRegions"])?;
@@ -32,7 +34,7 @@ impl Policy{
         if !(1..=64).contains(&regions)||!(0. ..=2.).contains(&rms)||!(0. ..=2.).contains(&max){
             return Err("E_SCOPE: independently calibrated signed-unit layer overlap bounds".into());
         }
-        Ok(Self{regions,pixels:rows.len(),rms,max,anchored})
+        Ok(Self{regions,pixels:rows.len(),rms,max,anchored,temporal_rest})
     }
 }
 fn digest(value:&Value)->Result<&str>{
@@ -69,11 +71,14 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
     let end=skip.checked_add(append).ok_or("E_LIMIT: actual learned layer window extent")?;
     let origin=offset.checked_sub(skip).ok_or("E_BINDING: no unsigned learned-layer preroll")?;
     let limits=Policy::read(policy,width,height,b)?;
-    let packet_schema=if limits.anchored{"asterion.native-planar-learned-layer-probes/2"}else{"asterion.native-planar-learned-layer-probes/1"};
-    let tail_schema=if limits.anchored{"asterion.native-planar-learned-layer-probe-tail/2"}else{"asterion.native-planar-learned-layer-probe-tail/1"};
+    let packet_schema=if limits.temporal_rest{"asterion.native-planar-learned-layer-probes/3"}
+        else if limits.anchored{"asterion.native-planar-learned-layer-probes/2"}else{"asterion.native-planar-learned-layer-probes/1"};
+    let tail_schema=if limits.temporal_rest{"asterion.native-planar-learned-layer-probe-tail/3"}
+        else if limits.anchored{"asterion.native-planar-learned-layer-probe-tail/2"}else{"asterion.native-planar-learned-layer-probe-tail/1"};
     if next>total||end>frames||overlap==0||overlap>=frames||offset!=0&&skip!=overlap||
         offset==0&&skip!=0||packet["schema"]!=packet_schema||
-        limits.anchored&&(packet["anchorFrame"]!=0||packet["materialCoordinateDomain"]!="original-rest-canvas")||
+        (limits.anchored||limits.temporal_rest)&&packet["materialCoordinateDomain"]!="original-rest-canvas"||
+        limits.anchored&&packet["anchorFrame"]!=0||limits.temporal_rest&&!packet["anchorFrame"].is_null()||
         count(&packet["firstFrame"])?!=origin{
         return Err("E_BINDING: exact learned layer sample clock".into());
     }
@@ -84,6 +89,7 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
         None
     }else{
         if previous["schema"]!=tail_schema||limits.anchored&&previous["anchorFrame"]!=0||
+            limits.temporal_rest&&previous["materialCoordinateDomain"]!="original-rest-canvas"||
             count(&previous["firstFrame"])?!=origin||count(&previous["committedAt"])?!=offset{
             return Err("E_BINDING: reopen exact authenticated learned layer probe frontier".into());
         }
@@ -97,7 +103,8 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
     let mut ids=BTreeSet::new();let mut conditions=BTreeSet::new();let mut next_rows=Vec::new();
     let mut comparisons=Vec::new();
     let mut digest_state=Sha256::new();
-    digest_state.update(if limits.anchored{b"ASTERION/E04/learned-rest-material-anchor/v1\0" as &[u8]}
+    digest_state.update(if limits.temporal_rest{b"ASTERION/E04/learned-temporal-rest-material/v1\0" as &[u8]}
+        else if limits.anchored{b"ASTERION/E04/learned-rest-material-anchor/v1\0" as &[u8]}
         else{b"ASTERION/E04/learned-layer-committed-probes/v1\0"});
     for length in [channels,limits.pixels,rows.len(),offset,append]{
         digest_state.update(u64::try_from(length)?.to_le_bytes());
@@ -169,6 +176,7 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
         let mut value=json!({"schema":tail_schema,"firstFrame":next.checked_sub(overlap)
             .ok_or("E_LIMIT: actual retained layer frame")?,"committedAt":next,"regions":next_rows});
         if limits.anchored{value["anchorFrame"]=json!(0);}
+        if limits.temporal_rest{value["materialCoordinateDomain"]=json!("original-rest-canvas");}
         value
     };
     Ok((frontier,json!({"schema":"asterion.native-planar-learned-layer-overlap-observation/1",
@@ -176,7 +184,9 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
         "firstComparedFrame":origin,"comparedFrames":skip,
         "committedProbeSha256":format!("{:x}",digest_state.finalize()),
         "restMaterialAnchorReused":limits.anchored,"anchorProbeExactlyCompared":limits.anchored&&shared.is_some(),
-        "scope":if limits.anchored{"same reference-conditioned task-local texture at exact rest material probe addresses; not observed source paint"}
+        "temporalRestMaterial":limits.temporal_rest,
+        "scope":if limits.temporal_rest{"calibrated shared-clock rest-chart probe overlap; independent visible paint checked separately"}
+            else if limits.anchored{"same reference-conditioned task-local texture at exact rest material probe addresses; not observed source paint"}
             else{"calibrated shared-clock candidate consistency at measured probe addresses; not source appearance evidence"}})))
 }
 

@@ -459,7 +459,7 @@ class ExecutableNativeConstructor:
                         phase_long=None
                         if "long_animation" in profile:
                             from .animation_continuation_native import (animation_window_policy, pin_material_charts,
-                                pin_learned_layers, registered_paint_occupancy)
+                                pin_learned_layers, pin_temporal_material_change, registered_paint_occupancy)
                             factor=2**len(spec.codec_widths)
                             evidence=assets.get("animation_continuation_acquisition",{})
                             if not evidence.get("revision") or not evidence.get("evidence") or not set(evidence["evidence"])<=actual.keys():
@@ -483,11 +483,17 @@ class ExecutableNativeConstructor:
                                     maximum_frames=window_policy["maximumFrames"],namespace=assembly.namespace,budget=budget)
                                 if spec.input_channels not in (3,4) and any("resource" in row["original"] for row in window_policy["heldOutTemporalFlow"]):
                                     raise OwnedFault("invalid_planar_temporal_flow","An exact raw-video locator needs compatible signed RGB(A) raster patch observability")
+                            pin_temporal_material_change(window_policy)
                             temporal_flow_controls=[]
                             if "heldOutTemporalFlow" in window_policy:
+                                layer_completion=window_policy.get("learnedLayerCompletion",{})
+                                material_witness=layer_completion.get("independentVisibleChange",{}).get("witness")
+                                comparison_options=[{"value":row["id"],"label":row["label"]}
+                                    for row in window_policy["heldOutTemporalFlow"] if material_witness in (None,row["id"])]
                                 temporal_flow_controls=[{"id":"temporalFlowWitness","label":"Compare actual motion to an original recording",
-                                    "type":"choice","default":"none","options":[{"value":"none","label":"Do not compare to a recording"},
-                                        *({"value":row["id"],"label":row["label"]} for row in window_policy["heldOutTemporalFlow"])]}]
+                                    "type":"choice","default":material_witness or "none",
+                                    "options":([{"value":"none","label":"Do not compare to a recording"}] if material_witness is None else [])+
+                                        comparison_options}]
                             window_operation=prefix+"retain-animation-window"
                             native_entries["retain_animation_window"]=window_operation
                             retention_policy={k:v for k,v in window_policy.items() if k not in ("registeredInferredPaint","sourceChartFallback")}
@@ -564,7 +570,7 @@ class ExecutableNativeConstructor:
                             long_operation="produce/planar-animation-task/"+label
                             long_defaults={**planar_defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
                             if temporal_flow_controls:
-                                long_defaults["temporalFlowWitness"]="none"
+                                long_defaults["temporalFlowWitness"]=material_witness or "none"
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
                                 ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
                             long_plan={**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,
@@ -824,7 +830,9 @@ class ExecutableNativeConstructor:
                             **({"originalRenderPlanes":plane_sources} if plane_sources else {}),
                             **({"maximumLearnedMaterialRegions":window_policy["learnedLayerCompletion"]["maximumRegions"],
                                 **({"learnedLayerCoordinateDomain":"original-rest-canvas"} if
-                                    window_policy["learnedLayerCompletion"]["schema"].endswith("/2") else {})}
+                                    window_policy["learnedLayerCompletion"]["schema"].endswith(("/2","/3")) else {}),
+                                **({"learnedLayerTemporalMaterial":True} if
+                                    window_policy["learnedLayerCompletion"]["schema"].endswith("/3") else {})}
                                if "long_animation" in profile and "learnedLayerCompletion" in window_policy else {})},
                             "kernel":"media.render","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_raster"],["source","completion","originalCells","frames","origin","emitMedia"],

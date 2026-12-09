@@ -124,9 +124,26 @@ pub(super) fn observe(flow:Option<&Value>,request:&Value,proposal:&[Value],shape
         if out[3]!=255||error>p.error{
             return Err("E_UNACCEPTED: the actually rendered inferred pigment disagrees with independently reopened original reappearance".into());
         }
-        verified.push(json!({"id":p.id,"frame":p.visible,"pixelIndex":p.target,"region":p.region,
+        let mut result=json!({"id":p.id,"frame":p.visible,"pixelIndex":p.target,"region":p.region,
             "originalOccluder":p.occluder,"actualRgba":out,"maximumRgbaErrorObserved":error,
-            "unseenMaterialRecovered":false,"canonicalAuthorityCreated":false}));
+            "unseenMaterialRecovered":false,"canonicalAuthorityCreated":false});
+        if hit["temporalRestMaterial"]==true{
+            let rest=hit["sourceCoordinate"].as_array().filter(|a|a.len()==2)
+                .ok_or("E_BINDING: temporal paint must name its actual inverse original chart coordinate")?;
+            let mut center=[0usize;2];
+            for (axis,limit) in [width,height].into_iter().enumerate(){
+                let coordinate=finite(&rest[axis])?;
+                let pixel=coordinate.round();
+                if pixel<0.||pixel>=limit as f64||(coordinate-pixel).abs()>1e-8{
+                    return Err("E_EVIDENCE: opaque temporal witness is not on an independently enrolled original chart pixel".into());
+                }
+                center[axis]=pixel as usize;
+            }
+            result["temporalRestMaterial"]=json!(true);
+            result["independentVisibleRgba"]=json!(source);
+            result["actualRestPixel"]=json!(center);
+        }
+        verified.push(result);
     }
     Ok(json!({"sourceSha256":obs["sourceSha256"],"witnessId":flow["id"],"observedPaintProbes":verified.len(),
         "verified":verified,"grantsUnseenAppearanceAuthority":false}))
@@ -163,6 +180,15 @@ mod tests{
         let actual=observe(Some(&flow),&request,samples,[4,1,1,1],[1,0,1,2],&mut b)?;
         assert_eq!(actual["observedPaintProbes"],1);
         assert_eq!(actual["grantsUnseenAppearanceAuthority"],false);
+        assert!(actual["verified"][0]["independentVisibleRgba"].is_null());
+        request["artworkReappearanceFrames"][0]["reappearanceProbes"][0]["temporalRestMaterial"]=json!(true);
+        request["artworkReappearanceFrames"][0]["reappearanceProbes"][0]["sourceCoordinate"]=json!([0.,0.]);
+        let observed=observe(Some(&flow),&request,samples,[4,1,1,1],[1,0,1,2],&mut b)?;
+        assert_eq!(observed["verified"][0]["independentVisibleRgba"],json!([0,255,0,255]));
+        assert_eq!(observed["verified"][0]["actualRestPixel"],json!([0,0]));
+        request["artworkReappearanceFrames"][0]["reappearanceProbes"][0]["sourceCoordinate"]=json!([0.25,0.]);
+        assert!(observe(Some(&flow),&request,samples,[4,1,1,1],[1,0,1,2],&mut b).is_err());
+        request["artworkReappearanceFrames"][0]["reappearanceProbes"][0]["sourceCoordinate"]=json!([0.,0.]);
         let wrong=json!([1.,-1.,-1.,1.]);
         assert!(observe(Some(&flow),&request,wrong.as_array().unwrap(),[4,1,1,1],[1,0,1,2],&mut b).is_err());
         request["artworkReappearanceFrames"][0]["reappearanceProbes"][0]["originalOccluder"]=json!("wrong layer");

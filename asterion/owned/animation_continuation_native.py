@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Filter, Fold, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z)
+from ..knowledge_providers import (A, At, Both, C, Call, Concat, Either, Filter, Fold, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z)
 from .artwork_motion_native import artwork_plan
 from .artwork_free_actions import PORT as FREE_ACTIONS
 from .contracts import OwnedFault
@@ -523,10 +523,27 @@ def pin_learned_layers(policy,actual,authorized):
             or check.get("schema")!="asterion.native-planar-layer-completion-calibration/1"
             or check.get("derivative")!="E04" or check.get("partition")!="protected-independent"
             or check.get("method")!=("owned-reference-conditioned-rest-material-anchor"
-                if layer["schema"].endswith("/2") else "owned-reference-conditioned-per-region-flow")
+                if layer["schema"].endswith("/2") else "owned-reference-conditioned-temporal-rest-material"
+                if layer["schema"].endswith("/3") else "owned-reference-conditioned-per-region-flow")
             or check.get("contract")!={k:v for k,v in layer.items() if k!="independentCalibration"}):
         raise OwnedFault("unacquired_planar_layer_completion","No authorized independent original calibrates the exact enrolled learned layer mode")
 
+
+
+def pin_temporal_material_change(policy):
+    layer=policy.get("learnedLayerCompletion",{})
+    if not layer.get("schema","").endswith("/3"):
+        return
+    change=layer["independentVisibleChange"]
+    flow=next((v for v in policy.get("heldOutTemporalFlow",()) if v["id"]==change["witness"]),None)
+    rows={} if flow is None else {v["id"]:v for v in flow.get("reappearingPaint",())}
+    early,late=rows.get(change["earlier"]),rows.get(change["later"])
+    if (flow is None or "resource" not in flow["original"] or early is None or late is None
+            or early["frame"]>=late["frame"] or early["region"]!=change["materialRegion"]
+            or late["region"]!=change["materialRegion"]
+            or change["minimumColorChange"]<=sum(v["maximumVisibleRgbaError"] for v in (early,late))):
+        raise OwnedFault("unacquired_planar_layer_completion",
+            "Independent raw visible intervals must establish a color change outside both registered measurement tolerances")
 
 
 def animation_window_policy(value, extent, factor, *, actual=None, authorized=(), budget=None, registrations=None):
@@ -676,14 +693,30 @@ def _validated_window_policy(value,extent,factor):
     if "learnedLayerCompletion" in out:
         layer=out["learnedLayerCompletion"]
         fields={"schema","maximumRegions","overlapProbePixels","maximumLayerOverlapRms","maximumLayerOverlapAbsolute","independentCalibration"}
-        if (not isinstance(layer,dict) or layer.get("schema") not in {"asterion.native-planar-learned-layer-policy/1",
-                    "asterion.native-planar-learned-layer-policy/2"}
-                or (set(layer)!=fields|{"materialCoordinateDomain","retainedAppearance"} or
-                    layer["materialCoordinateDomain"]!="original-rest-canvas" or layer["retainedAppearance"]!="first-reference-conditioned-phase"
-                    if layer["schema"].endswith("/2") else set(layer)!=fields)
+        versions={"asterion.native-planar-learned-layer-policy/1":fields,
+            "asterion.native-planar-learned-layer-policy/2":fields|{"materialCoordinateDomain","retainedAppearance"},
+            "asterion.native-planar-learned-layer-policy/3":fields|{"materialCoordinateDomain","retainedAppearance","independentVisibleChange"}}
+        if (not isinstance(layer,dict) or not isinstance(layer.get("schema"),str) or set(layer)!=versions.get(layer["schema"])
                 or type(layer["maximumRegions"]) is not int or not 1<=layer["maximumRegions"]<=64):
             raise OwnedFault("invalid_planar_layer_completion","Layer completion requires an explicit owner-bounded real region population")
         _,height,width=extent
+        version=layer["schema"][-1]
+        if version in {"2","3"} and (layer["materialCoordinateDomain"]!="original-rest-canvas" or
+                layer["retainedAppearance"]!=("first-reference-conditioned-phase" if version=="2" else "signed-temporal-per-region-flow")):
+            raise OwnedFault("invalid_planar_layer_completion","Learned paint needs its exact original chart and material law")
+        if version=="3":
+            change=layer["independentVisibleChange"]
+            if (not isinstance(change,dict) or set(change)!={"witness","earlier","later","materialRegion","restPixel","minimumColorChange"}
+                    or any(not isinstance(change[k],str) or not 1<=len(change[k].encode("utf-8"))<=256
+                           for k in ("witness","earlier","later","materialRegion"))
+                    or change["earlier"]==change["later"] or type(change["minimumColorChange"]) is not int
+                    or not 1<=change["minimumColorChange"]<=255
+                    or not isinstance(change["restPixel"],list) or len(change["restPixel"])!=2
+                    or any(type(v) is not int for v in change["restPixel"])
+                    or not 0<=change["restPixel"][0]<width or not 0<=change["restPixel"][1]<height
+                    or "revealedMaterialContinuity" in out):
+                raise OwnedFault("invalid_planar_layer_completion",
+                    "Temporal material requires two visible raw observations of the same rest-chart pixel and the native tiled renderer")
         pixels=layer["overlapProbePixels"]
         if (not isinstance(pixels,list) or not 1<=len(pixels)<=1024
                 or any(not isinstance(p,list) or len(p)!=2 or any(type(v) is not int for v in p)
@@ -720,9 +753,14 @@ def window_program(namespace, plan, entries, functions):
     request=Merge(C(plan["request_defaults"]),captured)
     policy=plan["animation_windows"];factor=plan["codec_factor"]
     learned_layer_policy=policy.get("learnedLayerCompletion")
-    material_anchor=learned_layer_policy is not None and learned_layer_policy["schema"].endswith("/2")
-    layer_bank_schema=C("asterion.native-planar-learned-layer-bank/2" if material_anchor else "asterion.native-planar-learned-layer-bank/1")
-    layer_probe_schema=C("asterion.native-planar-learned-layer-probes/2" if material_anchor else "asterion.native-planar-learned-layer-probes/1")
+    layer_version=learned_layer_policy["schema"][-1] if learned_layer_policy is not None else "1"
+    material_anchor=layer_version=="2"
+    temporal_material=layer_version=="3"
+    visible_change=learned_layer_policy["independentVisibleChange"] if temporal_material else None
+    layer_bank_schema=C("asterion.native-planar-learned-layer-bank/"+layer_version)
+    layer_probe_schema=C("asterion.native-planar-learned-layer-probes/"+layer_version)
+    chart_authority=({"materialCoordinateDomain":C("original-rest-canvas"),"anchorFrame":C(0)} if material_anchor else
+        {"materialCoordinateDomain":C("original-rest-canvas")} if temporal_material else {})
     frames,height,width=plan["extent"]
     channels=plan["artwork_profile"]["channels"]
     area=width*height
@@ -758,7 +796,7 @@ def window_program(namespace, plan, entries, functions):
         context=G(ctx,"/context"),pins=G(ctx,"/pins"),dependencies=G(ctx,"/dependencyFingerprints"),
         numericPolicy=G(ctx,"/numericPolicy"),policy=C(policy))}
     defer=V("captured")
-    declared_flow=G(defer,"/temporalFlowWitness",C("none"))
+    declared_flow=G(defer,"/temporalFlowWitness",C(visible_change["witness"] if temporal_material else "none"))
     flow_choice=T(Either(Q("eq",declared_flow,C("none")),Q("eq",declared_flow,C(None))),C(None),declared_flow)
     flow_preflight=C([] if phased else [{**{k:row[k] for k in ("id","conditioningSha256","frameCount","frameDelay","original")},
             "transitionCount":len(row["witnesses"]),
@@ -1077,6 +1115,10 @@ def window_program(namespace, plan, entries, functions):
                 Q("eq",G(V("item"),"/frameCount"),V("total")),Q("eq",G(V("item"),"/frameDelay"),V("time"))))),
         ],At(Require(Q("eq",Len(V("flowEligible")),C(1)),V("flowEligible"),
             "independent-temporal-flow-comparison-requires-the-enrolled-original-and-exact-frame-clock"),C(0))))),
+        ("temporalMaterialAdmission",Require(T(C(temporal_material),Both(
+            Q("eq",flow_choice,C(visible_change["witness"] if temporal_material else None)),
+            Q("ne",flow_resource,C(None)),Q("ne",G(defer,"/playback",C("auto")),C("repeat"))),C(True)),
+            C(True),"temporal-rest-material-needs-exact-protected-original-and-nonrepeating-clock")),
         ("flowReadback",T(Q("eq",flow_enrollment,C(None)),C(None),flow_raw_capture)),
         ("flowWitness",G(flow_enrollment,"/id",C(None))),
         ("edit",G(defer,"/nativeAnimationCorrection",C(None))),
@@ -1095,6 +1137,8 @@ def window_program(namespace, plan, entries, functions):
         ("authoredActions",T(Q("eq",parent,C(None)),V("submittedActions"),G(parent,"/authoredActions"))),
         ("hasMotion",Either(V("liveMotion"),Q("gt",Len(V("authoredActions")),C(0)))),
         ("basisEditable",T(Q("eq",parent,C(None)),G(V("artwork"),"/locality/editable",C(None)),G(parent,"/basisEditable"))),
+        ("temporalMaterialMotionAdmission",Require(T(C(temporal_material),V("hasMotion"),C(True)),
+            C(True),"original-chart-temporal-material-requires-a-moved-native-artwork-region")),
         ("pendingMotion",T(V("hasMotion"),L([
             ("source_state",Require(Q("ne",V("artwork"),C(None)),V("artwork"),"actual-source-artwork-for-long-native-animation")),
             ("original_encoded",V("encoded")),
@@ -1246,7 +1290,7 @@ def window_program(namespace, plan, entries, functions):
     initial_bank=G(V("frameCompletion"),"/layerBank",C(None))
     first_completion=T(exact_planes,Call("artwork.original-completion-input",C(1)),
         Merge(first_frame_of(V("frameCompletion")),R(layerBank=initial_bank if material_anchor else T(
-        Q("eq",initial_bank,C(None)),C(None),R(schema=layer_bank_schema,
+        Q("eq",initial_bank,C(None)),C(None),R(schema=layer_bank_schema,**chart_authority,
           regions=Map(G(initial_bank,"/regions"),
               Merge(V("slot"),R(media=first_frame_of(G(V("slot"),"/media")))),"slot"))))))
     if learned_layer_policy is not None:
@@ -1255,8 +1299,8 @@ def window_program(namespace, plan, entries, functions):
         region_context=R(region=G(region,"/id"),role=G(region,"/role"),layer=G(region,"/layer"),
             originalPlanarBasis=G(region,"/localFrame"),sourceSha256=G(scope,"/sourceSha256"),
             materialIntent=C("task-local-reference-conditioned-original-rest-material-anchor" if material_anchor else
-                "independent-task-local-region-appearance-not-composite"),
-            **({"materialCoordinateDomain":C("original-rest-canvas"),"anchorFrame":C(0)} if material_anchor else {}),
+                "task-local-temporal-original-rest-pigment" if temporal_material else "independent-task-local-region-appearance-not-composite"),
+            **chart_authority,
             frameDelay=G(state,"/delay"),totalFrames=G(state,"/total"))
         layer_calls=L([
             ("regionContext",region_context),
@@ -1281,12 +1325,23 @@ def window_program(namespace, plan, entries, functions):
                 "exact-authorized-original-layer-population-and-learned-context")),
             ("sourceLatent",G(invoke("source_codec",R(media=G(state,"/artwork/pixels"))),"/outputs/latent")),
         ],R(schema=layer_bank_schema,regions=Map(V("regions"),layer_calls,"region"),
-            **({"materialCoordinateDomain":C("original-rest-canvas"),"anchorFrame":C(0)} if material_anchor else {})))
+            **chart_authority))
         retained_bank=G(state,"/initialCompletion/layerBank",C(None))
         define("complete-layer-window",["state","origin"],T(Q("eq",G(state,"/offset"),C(0)),
             first_bank,Require(Both(Q("eq",G(retained_bank,"/schema",C(None)),layer_bank_schema),
                 Q("eq",G(retained_bank,"/anchorFrame",C(None)),C(0))),retained_bank,
                 "actual-first-region-material-anchor-must-survive-every-durable-visibility-transition")) if material_anchor else first_bank)
+    if temporal_material:
+        terminal_index=Z("rem",G(state,"/total"),C(factor))
+        component_offset=Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames)),terminal_index)
+        value_offset=Z("add",Z("mul",component_offset,C(area)),Z("rem",V("item"),C(area)))
+        terminal_values=Map(Range(C(0),C(channels*area)),At(G(V("member"),"/media/values"),value_offset))
+        terminal_member=Merge(V("member"),R(media=R(shape=C([1,channels,1,height,width]),values=terminal_values)))
+        terminal_bank=Merge(V("bank"),R(regions=Map(G(V("bank"),"/regions"),terminal_member,"member")))
+        define("temporal-layer-terminal",["state"],L([
+            ("origin",Z("sub",G(state,"/total"),terminal_index)),
+            ("bank",call("complete-layer-window",state,V("origin"))),
+        ],Merge(G(state,"/initialCompletion"),R(layerBank=terminal_bank))))
     if learned_layer_policy is not None:
         probe_pixels=[y*width+x for x,y in learned_layer_policy["overlapProbePixels"]]
         nprobe=len(probe_pixels)
@@ -1299,7 +1354,7 @@ def window_program(namespace, plan, entries, functions):
                 At(G(V("member"),"/media/values"),offset),"probeElement"))
         define("sample-layer-probes",["completion","origin"],R(schema=layer_probe_schema,
             firstFrame=V("origin"),regions=Map(G(V("completion"),"/layerBank/regions"),per_region,"member"),
-            **({"materialCoordinateDomain":C("original-rest-canvas"),"anchorFrame":C(0)} if material_anchor else {})))
+            **chart_authority))
     projected=V("projected")
     define("frame-artifact",["projected","captured","scope","construction"],L([
         ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",
@@ -1494,6 +1549,7 @@ def window_program(namespace, plan, entries, functions):
         native2D=C(True),complete=C(True),loop=G(V("loop"),"/repeat"),**replay_action),
         construction=R(frameJournal=G(state,"/journal"),nativeWindows=G(state,"/nativeWindows"),overlaps=G(state,"/overlaps"),
             independentOriginalTemporalMotion=V("temporalRelease"),
+            **({"independentOriginalTemporalMaterial":V("temporalMaterialRelease")} if temporal_material else {}),
             **({"phaseRasterReplay":replay_index} if phased else {}),
             **subframe_construction,
             extent=C([width,height]),delay=G(state,"/delay"),
@@ -1579,6 +1635,22 @@ def window_program(namespace, plan, entries, functions):
                 sourceEvidenceKind=T(V("hasRawCapture"),C("raw-pixels-reobserved"),C("legacy-signed-calibration-only")),
                 scope=C("exact signed sparse original local displacement across all retained windows; not empirical qualification")),
             "all-enrolled-original-transitions-covered-by-the-actual-signed-native-windows")))),
+        *([("temporalMaterialRelease",L([
+            ("visibleChecks",G(V("temporalRelease"),"/reappearingPaint/actualVerifiedReappearances")),
+            ("earlier",At(Filter(V("visibleChecks"),Q("eq",G(V("item"),"/id"),C(visible_change["earlier"]))),C(0))),
+            ("later",At(Filter(V("visibleChecks"),Q("eq",G(V("item"),"/id"),C(visible_change["later"]))),C(0))),
+            ("distinctOriginal",Filter(C([0,1,2]),Either(
+                Q("ge",A("sub",At(G(V("later"),"/independentVisibleRgba"),V("item")),
+                               At(G(V("earlier"),"/independentVisibleRgba"),V("item"))),C(visible_change["minimumColorChange"])),
+                Q("ge",A("sub",At(G(V("earlier"),"/independentVisibleRgba"),V("item")),
+                               At(G(V("later"),"/independentVisibleRgba"),V("item"))),C(visible_change["minimumColorChange"]))))),
+        ],Require(Both(Q("gt",Len(V("distinctOriginal")),C(0)),
+            *[Both(G(V(which),"/temporalRestMaterial"),Q("eq",G(V(which),"/region"),C(visible_change["materialRegion"])),
+              Q("eq",G(V(which),"/actualRestPixel"),C(visible_change["restPixel"]))) for which in ("earlier","later")]),
+            R(materialRegion=C(visible_change["materialRegion"]),restPixel=C(visible_change["restPixel"]),
+                earlier=V("earlier"),later=V("later"),independentSourceSha256=G(V("temporalRelease"),"/original/mediaSha256"),
+                acquiresUnseenAppearance=C(False),changesLockedOriginal=C(False)),
+            "two-independently-visible-intervals-must-demonstrate-actual-pigment-change-in-the-same-original-chart")))] if temporal_material else []),
         ("projectionCoverage",T(progressive,Require(Both(Q("eq",pending_projection,C(None)),
             Q("eq",Len(Filter(G(state,"/journal"),Q("eq",G(V("item"),"/projection/verifiedBlocks",C(None)),C(blocks_per_frame)))),
                 G(state,"/total"))),C(True),"exact-verified-projection-for-every-output-frame"),C(True))),
@@ -1590,7 +1662,8 @@ def window_program(namespace, plan, entries, functions):
         ("inspection",T(has_motion,R(start=G(state,"/initialInspection"),
             end=Call("artwork.render-terminal",G(motion,"/artwork"),G(motion,"/sampled"),G(motion,"/solved"),
                 Merge(G(state,"/artwork"),R(locality=Merge(G(state,"/artwork/locality"),R(editable=G(state,"/basisEditable"))))),
-                G(state,"/initialCompletion")),endpointIsPlaybackFrame=C(False)),C(None))),
+                call("temporal-layer-terminal",state) if temporal_material else G(state,"/initialCompletion")),
+            endpointIsPlaybackFrame=C(False)),C(None))),
         ("terminalOriginalAuthority",Require(T(exact_planes,Both(G(V("inspection"),"/end/completeOriginalLayerDomain"),
             Q("eq",G(V("inspection"),"/end/inferredPixels"),C(0))),C(True)),C(True),
             "complete-original-planar-terminal-rerender-without-generated-occlusion")),
@@ -1619,7 +1692,7 @@ def window_program(namespace, plan, entries, functions):
         ("phaseRelease",T(C(phased),Require(Both(Q("ne",G(state,"/phaseSeam"),C(None)),
             G(state,"/phaseSeam/preTerminalComparison/passed"),G(state,"/phaseSeam/postTerminalComparison/passed")),
             C(True),"standalone-phase-candidate-must-pass-its-actual-two-sided-sampled-cut-before-assembly"),C(True))),
-        ("loop",Call("animation.loop",T(C(phased),C("once"),T(single_pass,C("once"),G(defer,"/playback",C("auto")))),V("closing"))),
+        ("loop",Call("animation.loop",T(C(phased or temporal_material),C("once"),T(single_pass,C("once"),G(defer,"/playback",C("auto")))),V("closing"))),
         ("frameManifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/journal"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
         ("encoded",T(mov,invoke("export_animation_windows_mov",V("frameManifest")),
