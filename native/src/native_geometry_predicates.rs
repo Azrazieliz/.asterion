@@ -164,6 +164,36 @@ pub(crate) fn exact_planar_partition(source:Triangle,parts:&[Triangle],b:&mut Bu
     b.release(EXACT_SCRATCH);result
 }
 
+/// Compare the complete exact first-hit parameter interval to the measured
+/// displacement limit, without sqrt/division or rounded uncertainty margins.
+pub(crate) fn exact_measured_ray_enclosure(direction:Point,bounds:[f64;2],sigma:f64,limit:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<(bool,bool)>{
+    if direction.iter().chain(bounds.iter()).chain([&sigma,&limit]).any(|v|!v.is_finite())
+        ||bounds[0]>bounds[1]||sigma<=0.||limit<=0.{return Err("E_EVIDENCE: exact measured ray and tolerance bounds".into());}
+    b.with_live_scope(|b|{
+        b.reserve(EXACT_SCRATCH)?;
+        let power=exponent(direction.into_iter().chain(bounds).chain([1.,sigma,limit]));
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let d=a.vector(direction,power)?;
+        let square=a.dot(&d,&d)?;
+        let centre=a.scaled(1.,power)?;
+        let s=a.scaled(sigma,power)?;
+        let l=a.scaled(limit,power)?;
+        let tolerance=a.mul(&s,&l)?;
+        let threshold=a.mul(&tolerance,&tolerance)?;
+        let mut order=|t:f64|->Result<Ordering>{
+            let scalar=a.scaled(t,power)?;
+            let delta=a.sub(&scalar,&centre)?;
+            let squared=a.mul(&delta,&delta)?;
+            let distance=a.mul(&square,&squared)?;
+            a.compare(&distance,&threshold)
+        };
+        let within=order(bounds[0])?!=Ordering::Greater&&order(bounds[1])?!=Ordering::Greater;
+        let outside=order(1.0_f64.clamp(bounds[0],bounds[1]))?==Ordering::Greater;
+        Ok((within,outside))
+    })
+}
+
 /// Sign of the exact signed volume sum from actual oriented triangles.
 pub(crate) fn shell_orientation(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
     if triangles.is_empty()||triangles.iter().flatten().flatten().any(|v|!v.is_finite()){

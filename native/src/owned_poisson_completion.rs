@@ -119,11 +119,14 @@ fn validate(
     Ok(Some(Geometry{vertices,normals,volume,pairs}))
 }
 
+enum OriginalCheck{Compatible(Value),Contradicted,Unresolved}
+
 fn original_checks(
     h:&Bvh,reference:Option<&Bvh>,retained_faces:Option<&[Option<usize>]>,evidence:&Evidence,
     domain:Domain,limit:f64,b:&mut Budget,c:&AtomicBool,
-)->Result<Option<Value>>{
+)->Result<OriginalCheck>{
     let mut rays=vec![];
+    let mut uncertain=false;
     let mut max_error=0f64;
     let mut fit=0;
     for sample in &evidence.samples{
@@ -136,15 +139,20 @@ fn original_checks(
             // merely a point elsewhere within the same depth tolerance.
             if let Some(base)=reference{
                 if let DepthHit::Exact{hit:prior,..}=checked_depth_hit(base,origin,point,sigma,limit,b,c)?{
-                    if !matches!(checked_depth_hit(h,origin,point,sigma,limit,b,c)?,DepthHit::Exact{hit,..} if retained_faces.map_or(Some(hit.index),|faces|faces.get(hit.index).copied().flatten())==Some(prior.index)){
-                        return Ok(None);
+                    match checked_depth_hit(h,origin,point,sigma,limit,b,c)?{
+                        DepthHit::Exact{hit,..} if retained_faces.map_or(Some(hit.index),|faces|faces.get(hit.index).copied().flatten())==Some(prior.index)=>fit+=1,
+                        DepthHit::Unresolved=>uncertain=true,
+                        _=>return Ok(OriginalCheck::Contradicted),
                     }
-                    fit+=1;
                 }
             }
             continue;
         }
-        let DepthHit::Exact{error,..}=checked_depth_hit(h,origin,point,sigma,limit,b,c)? else{return Ok(None);};
+        let error=match checked_depth_hit(h,origin,point,sigma,limit,b,c)?{
+            DepthHit::Exact{error,..}=>error,
+            DepthHit::Miss|DepthHit::Outside=>return Ok(OriginalCheck::Contradicted),
+            DepthHit::Unresolved=>{uncertain=true;continue;}
+        };
         max_error=max_error.max(error);
         b.reserve(768)?;
         rays.push(json!({"originalSourceIndex":sample.source,"originalPixel":sample.pixel,
@@ -157,11 +165,12 @@ fn original_checks(
         let end=domain.world(ray.end)?;
         let direction=sub(end,origin);
         if direction==[0.;3]{return Err("E_NUMERIC: unresolved original hidden-completion free-space interval".into());}
-        if h.closest(MeshRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){return Ok(None);}
+        if h.closest(MeshRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){return Ok(OriginalCheck::Contradicted);}
         b.reserve(768)?;
         free.push(json!({"originalSourceIndex":ray.source,"originalPixel":ray.pixel,"cameraMetres":origin,"endMetres":end}));
     }
-    Ok(Some(json!({"originalHeldoutRays":rays,"maximumErrorSigma":limit,"observedMaximumErrorSigma":max_error,
+    if uncertain{return Ok(OriginalCheck::Unresolved);}
+    Ok(OriginalCheck::Compatible(json!({"originalHeldoutRays":rays,"maximumErrorSigma":limit,"observedMaximumErrorSigma":max_error,
         "retainedFirstHitFitFaces":fit,"verifiedOriginalFreeSpaceRays":evidence.rays.len(),"originalFreeSpaceRays":free})))
 }
 
@@ -295,7 +304,7 @@ pub(super) fn apply(
         let mut seen_shapes=BTreeSet::new();
         let mut outcomes=Vec::new();
         let mut winner=None;
-        let mut accepted=0usize;
+        let mut accepted=0usize;let mut unresolved_count=0usize;
         for row in variants{
             b.charge(48,c)?;
             let (id,raw_vectors)=match &family{
@@ -319,7 +328,7 @@ pub(super) fn apply(
                     (Association::Family(name),Some(values))
                 }
             };
-            let candidate=b.with_live_scope(|b|->Result<Option<(Geometry,Value,Value)>>{
+            let candidate=b.with_live_scope(|b|->Result<Option<(Geometry,OriginalCheck,OriginalCheck)>>{
                 let mut vectors=Vec::new();
                 if let Some(raw)=raw_vectors{
                     let Family::Vector{maximum,..}=&family else{return Err("E_INVARIANT: vector support candidate".into());};
@@ -377,8 +386,9 @@ pub(super) fn apply(
                 }
                 let Some(mesh)=validate(vertices,&baseline,&faces,domain,p,b,c)?else{return Ok(None);};
                 let h=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|j|mesh.vertices[j])),b,c)?;
-                let Some(common)=original_checks(&h,Some(&reference),None,base_evidence,domain,limit,b,c)? else{return Ok(None);};
-                let followup=original_checks(&h,None,None,selection,domain,limit,b,c)?.unwrap_or(Value::Null);
+                let common=original_checks(&h,Some(&reference),None,base_evidence,domain,limit,b,c)?;
+                if matches!(&common,OriginalCheck::Contradicted){return Ok(None);}
+                let followup=original_checks(&h,None,None,selection,domain,limit,b,c)?;
                 Ok(Some((mesh,common,followup)))
             })?;
             let mut receipt=match &id{Association::Offset(amount)=>json!({"offsetMetres":amount}),
@@ -387,19 +397,28 @@ pub(super) fn apply(
             let Some((mesh,common,followup))=candidate else{
                 receipt["state"]=json!("incompatible-topology-or-base-originals");outcomes.push(receipt);continue;
             };
-            let compatible=!followup.is_null();
-            receipt["state"]=json!(if compatible{"compatible"}else{"incompatible-selection-originals"});
             receipt["checkedPairCount"]=json!(mesh.pairs);
             receipt["worldSignedVolume"]=json!(mesh.volume);
-            outcomes.push(receipt);
-            if compatible{
-                accepted+=1;
-                if let Some((exact,_))=&assumption{
-                    if matches!(&id,Association::Offset(amount) if amount==exact){winner=Some((id,mesh,common,followup));}
-                }else if accepted==1{winner=Some((id,mesh,common,followup));}
-                else{winner=None;}
+            match (common,followup){
+                (_,OriginalCheck::Contradicted)|(OriginalCheck::Contradicted,_)=>{
+                    receipt["state"]=json!("incompatible-selection-originals");
+                }
+                (OriginalCheck::Unresolved,_)|(_,OriginalCheck::Unresolved)=>{
+                    unresolved_count+=1;
+                    receipt["state"]=json!("unresolved-original-comparison");
+                }
+                (OriginalCheck::Compatible(common),OriginalCheck::Compatible(followup))=>{
+                    receipt["state"]=json!("compatible");
+                    accepted+=1;
+                    if let Some((exact,_))=&assumption{
+                        if matches!(&id,Association::Offset(amount) if amount==exact){winner=Some((id,mesh,common,followup));}
+                    }else if accepted==1{winner=Some((id,mesh,common,followup));}
+                    else{winner=None;}
+                }
             }
+            outcomes.push(receipt);
         }
+        if assumption.is_none()&&unresolved_count!=0{winner=None;}
         if assumption.is_some()&&winner.is_none(){
             return Err("E_UNACCEPTED: declared design alternative is outside the actual compatible completion family".into());
         }
@@ -429,8 +448,8 @@ pub(super) fn apply(
             Some(id)
         }else{None};
         let unresolved=unique.is_none();
-        let mut study=json!({"compatibleCount":accepted,"selectionCaptures":selection.reports,"recipe":spec,
-            "selectionAuthority":if unresolved{"unresolved"}else if assumption.is_some(){"explicit-design-assumption"}else if selection.samples.is_empty(){"unique-under-original-base-and-geometry-constraints"}else{"bounded-original-selection-comparison"},
+        let mut study=json!({"compatibleCount":accepted,"unresolvedOriginalComparisons":unresolved_count,"selectionCaptures":selection.reports,"recipe":spec,
+            "selectionAuthority":if unresolved{"unresolved"}else if assumption.is_some(){"explicit-design-assumption"}else if selection.samples.is_empty()&&selection.rays.is_empty(){"unique-under-original-base-and-geometry-constraints"}else{"bounded-original-selection-comparison"},
             "comparisonScope":"explicit candidate family only; compatible does not establish original ground truth",
             "canonicalFact":false});
         if vector_mode{
@@ -506,6 +525,35 @@ mod future_hidden_completion_fixtures{
         assert!(none["selectedOffsetMetres"].is_null());
         assert_eq!(contradicted,original);
         assert!(apply(&mut contradicted,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&AtomicBool::new(true)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn one_compatible_wall_does_not_remove_an_unresolved_observed_alternative()->Result<()>{
+        let mut original=rectilinear_solid();
+        original["component"]["vertices"]=json!([[0.25,0.25,0.25],[0.75,0.25,0.25],[0.75,0.75,0.25],[0.25,0.75,0.25],
+            [0.25,0.25,0.75],[0.75,0.25,0.75],[0.75,0.75,0.75],[0.25,0.75,0.75]]);
+        let spec=json!({"schema":"asterion.hidden-solid-completions/1","centreMetres":[0.5,0.5,0.75],
+            "wallDirection":[0.,0.,1.],"fullOffsetRadiusMetres":0.375,"fixedRimRadiusMetres":0.5,
+            "offsetsMetres":[0.,0.125],"selectionDepthSources":[]});
+        let domain=Domain{origin:[0.;3],size:1.};
+        let base=Evidence{samples:vec![depth(0,false,[0.375,0.5,-0.5],[0.375,0.5,0.25]),
+            depth(1,true,[0.375,0.5,-0.5],[0.375,0.5,0.25])],rays:vec![],reports:vec![]};
+        let mut observed=depth(2,true,[0.375,0.5,1.5],[0.375,0.5,0.9375]);
+        observed.sigma=0.1875;
+        let mut selection=Evidence{samples:vec![observed],rays:vec![],reports:vec![]};
+        let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(1.);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let mut kept=original.clone();
+        let unresolved=apply(&mut kept,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
+        assert_eq!(unresolved["compatibleCount"],1);
+        assert_eq!(unresolved["unresolvedOriginalComparisons"],1);
+        assert_eq!(unresolved["candidateOffsets"][0]["state"],"unresolved-original-comparison");
+        assert_eq!(kept,original);
+        selection.samples[0].sigma=0.18;
+        let selected=apply(&mut kept,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
+        assert_eq!(selected["selectedOffsetMetres"],0.125);
+        assert_eq!(selected["unresolvedOriginalComparisons"],0);
         Ok(())
     }
 

@@ -17,7 +17,7 @@ fn clear_segment(tree:&Tree,grid:&Grid,solution:&Solution,ray:&Ray,p:&Policy,b:&
 }
 
 // Cast against emitted triangles, never against the fitted potential.
-pub(super) enum DepthHit{Miss,Outside,Exact{hit:crate::native_geometry::Hit,error:f64}}
+pub(super) enum DepthHit{Miss,Outside,Unresolved,Exact{hit:crate::native_geometry::Hit,error:f64}}
 
 pub(super) fn checked_depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
     b:&mut Budget,c:&AtomicBool)->Result<DepthHit>{
@@ -26,13 +26,20 @@ pub(super) fn checked_depth_hit(h:&crate::native_geometry::Bvh,origin:Point,poin
     let direction=sub(point,origin);
     let distance=norm(direction);
     if !distance.is_finite()||distance<=0.{return Err("E_CAMERA: unresolved held-out mesh verification ray".into());}
-    let radius=finite(limit*sigma/distance)?;
-    if radius<=0.||radius>=1.{return Ok(DepthHit::Outside);}
-    let inner_radius=f64::from_bits(radius.to_bits()-1);
-    let lo=f64::from_bits((1.-inner_radius).to_bits()+1);
-    let hi=f64::from_bits((1.+inner_radius).to_bits()-1);
+    if !sigma.is_finite()||!limit.is_finite()||sigma<=0.||limit<=0.{
+        return Err("E_EVIDENCE: finite positive original depth uncertainty".into());
+    }
+    let (_,origin_separated)=crate::native_geometry::exact_measured_ray_enclosure(direction,[0.,0.],sigma,limit,b,c)?;
+    if !origin_separated{return Ok(DepthHit::Unresolved);}
     let Some(hit)=h.closest(Ray{origin,direction},Interval::open(0.,f64::INFINITY),&[],b,c)?else{return Ok(DepthHit::Miss);};
-    if !hit.front_facing||hit.parameter_bounds[0]<lo||hit.parameter_bounds[1]>hi{return Ok(DepthHit::Outside);}
+    if hit.parameter_bounds.iter().any(|v|!v.is_finite()){return Ok(DepthHit::Unresolved);}
+    let (within,outside)=crate::native_geometry::exact_measured_ray_enclosure(direction,hit.parameter_bounds,sigma,limit,b,c)?;
+    if outside{return Ok(DepthHit::Outside);}
+    if !within{return Ok(DepthHit::Unresolved);}
+    if !hit.front_facing{
+        // At tied edges, index order cannot settle the observed orientation.
+        return Ok(if hit.barycentric_bounds.iter().all(|v|v[0]>0.){DepthHit::Outside}else{DepthHit::Unresolved});
+    }
     let error=(hit.parameter_bounds[0]-1.).abs().max((hit.parameter_bounds[1]-1.).abs());
     Ok(DepthHit::Exact{hit,error:finite(error*distance/sigma)?})
 }
@@ -42,6 +49,7 @@ fn depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,l
     match checked_depth_hit(h,origin,point,sigma,limit,b,c)?{
         DepthHit::Miss=>Err("E_UNACCEPTED: extracted surface misses an observed held-out depth pixel".into()),
         DepthHit::Outside=>Err("E_UNACCEPTED: actual first-hit depth or orientation disagrees with a held-out original".into()),
+        DepthHit::Unresolved=>Err("E_UNRESOLVED: original first-hit tolerance or orientation not provable".into()),
         DepthHit::Exact{error,..}=>Ok(error),
     }
 }
@@ -67,7 +75,7 @@ fn bind_measured_fit_faces(h:&crate::native_geometry::Bvh,samples:&[Sample],doma
                     "barycentric":hit.barycentric,"barycentricEnclosure":hit.barycentric_bounds,
                     "pointMetres":point,"errorSigma":error}));
             }
-            DepthHit::Exact{..}=>ambiguous+=1,
+            DepthHit::Exact{..}|DepthHit::Unresolved=>ambiguous+=1,
             DepthHit::Miss|DepthHit::Outside=>no_binding+=1,
         }
     }
@@ -243,6 +251,25 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
 #[cfg(test)]
 mod future_independent_first_hit_fixtures{
     use super::*;
+
+    #[test]
+    fn exact_boundary_rounding_is_neither_a_match_nor_a_contradiction()->Result<()>{
+        use crate::native_geometry::{Bvh,exact_measured_ray_enclosure};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<28);
+        let unit=[0.,0.,1.];
+        assert_eq!(exact_measured_ray_enclosure(unit,[1.,1.25],0.25,1.,&mut b,&c)?,(true,false));
+        assert_eq!(exact_measured_ray_enclosure(unit,[1.25,1.5],0.25,1.,&mut b,&c)?,(false,false));
+        assert_eq!(exact_measured_ray_enclosure(unit,[1.5,1.625],0.25,1.,&mut b,&c)?,(false,true));
+        let origin=[0.25,0.25,0.];let observed=[0.25,0.25,0.75];
+        for (z,state) in [(0.875,"match"),(1.,"unresolved"),(1.125,"outside")]{
+            let surface=Bvh::build(1,8,|_|Ok([[0.,0.,z],[0.,1.,z],[1.,0.,z]]),&mut b,&c)?;
+            let hit=checked_depth_hit(&surface,origin,observed,0.25,1.,&mut b,&c)?;
+            let actual=match hit{DepthHit::Exact{..}=>"match",DepthHit::Unresolved=>"unresolved",DepthHit::Outside=>"outside",DepthHit::Miss=>"miss"};
+            assert_eq!(actual,state);
+            b.release(surface.resident_bytes());
+        }
+        Ok(())
+    }
 
     #[test]
     fn measured_surface_depth_rejects_an_earlier_surface_at_the_same_pixel()->Result<()>{

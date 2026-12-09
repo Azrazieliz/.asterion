@@ -481,7 +481,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         let limit=p.closed_heldout_first_hit_sigma.ok_or("E_EVIDENCE: exact original first-hit support")?;
         let mut seen=BTreeSet::new();let mut outcomes=Vec::new();let mut valid_topologies=BTreeSet::new();
         let mut rejected_topologies=BTreeSet::new();
-        let mut accepted=0usize;let mut winner=None;
+        let mut accepted=0usize;let mut unresolved_count=0usize;let mut winner=None;
         for row in variants{
             b.charge(48,c)?;
             if row.as_object().is_none_or(|r|r.len()!=3){return Err("E_SCOPE: exact topology candidate wire shape".into());}
@@ -489,17 +489,23 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
             b.reserve(u64::try_from(id.len())?.checked_mul(4).and_then(|n|n.checked_add(768)).ok_or("E_LIMIT: retained topology outcome")?)?;
             if !seen.insert(id.clone()){return Err("E_SCOPE: duplicate topology candidate identity".into());}
             let prior=b.live_bytes;
-            let candidate=(||->Result<Option<(Mesh,Value,Value,Value,Value)>>{
+            let candidate=(||->Result<Option<(Mesh,OriginalCheck,OriginalCheck,Value,Value)>>{
                 let Some(mesh)=proposed(row,&base_points,&base_faces,&replacement,&permitted,&seam,domain,max_depth,p,b,c)? else{return Ok(None);};
                 let h=Bvh::build(mesh.faces.len(),8,|i|Ok(mesh.faces[i].map(|v|mesh.vertices[v])),b,c)?;
-                let Some(common)=original_checks(&h,Some(&reference),Some(&mesh.face_sources),base,domain,limit,b,c)? else{return Ok(None);};
-                let support=if mesh.shells.len()>1{
-                    let Some(sources)=shell_capture_sources(&h,&mesh,base,domain,limit,b,c)?else{return Ok(None);};
+                let common=original_checks(&h,Some(&reference),Some(&mesh.face_sources),base,domain,limit,b,c)?;
+                if matches!(&common,OriginalCheck::Contradicted){return Ok(None);}
+                let extra=original_checks(&h,None,None,selection,domain,limit,b,c)?;
+                let support=if mesh.shells.len()>1&&matches!(&common,OriginalCheck::Compatible(_)){
+                    let Some(sources)=shell_capture_sources(&h,&mesh,base,domain,limit,b,c)?else{
+                        // A shell lacking its own distinct witnesses is not
+                        // ruled out by the originals. Do not select another
+                        // assembly merely because this one is underobserved.
+                        return Ok(Some((mesh,OriginalCheck::Unresolved,extra,Value::Null,Value::Null)));
+                    };
                     json!(sources.into_iter().map(|(fit,heldout)|json!({"fitOriginalSourceIndices":fit,
                         "heldoutOriginalSourceIndices":heldout})).collect::<Vec<_>>())
                 }else{Value::Null};
-                let extra=original_checks(&h,None,None,selection,domain,limit,b,c)?.unwrap_or(Value::Null);
-                let interior=if mesh.cavities()>0&&!extra.is_null(){
+                let interior=if mesh.cavities()>0&&matches!(&common,OriginalCheck::Compatible(_))&&matches!(&extra,OriginalCheck::Compatible(_)){
                     let actual=nested_capture_sources(&h,&mesh,selection,domain,limit,p,b,c)?.unwrap_or(Value::Null);
                     b.reserve(crate::native_program::value_bytes(&actual,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
                     actual
@@ -510,13 +516,24 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
             let Some((mesh,common,extra,support,interior))=candidate? else{
                 outcomes.push(json!({"id":id,"state":"incompatible-topology-or-base-originals"}));continue;};
             let topology=mesh.signature();
-            valid_topologies.insert(topology.clone());
-            let compatible=!extra.is_null();
-            outcomes.push(json!({"id":id,"state":if !compatible{"incompatible-selection-originals"}else if interior.is_null()&&max_depth>1{"compatible-awaiting-independent-nested-originals"}
-                else if interior.is_null(){"compatible-awaiting-independent-cavity-originals"}else{"compatible"},
+            let base_compatible=matches!(&common,OriginalCheck::Compatible(_));
+            if base_compatible{valid_topologies.insert(topology.clone());}
+            let state=match (&common,&extra){
+                (_,OriginalCheck::Contradicted)=>"incompatible-selection-originals",
+                (OriginalCheck::Contradicted,_)=>"incompatible-base-originals",
+                (OriginalCheck::Unresolved,_)|(_,OriginalCheck::Unresolved)=>{
+                    unresolved_count+=1;"unresolved-original-comparison"
+                }
+                (OriginalCheck::Compatible(_),OriginalCheck::Compatible(_)) if interior.is_null()&&max_depth>1=>
+                    "compatible-awaiting-independent-nested-originals",
+                (OriginalCheck::Compatible(_),OriginalCheck::Compatible(_)) if interior.is_null()=>
+                    "compatible-awaiting-independent-cavity-originals",
+                _=>"compatible"
+            };
+            outcomes.push(json!({"id":id,"state":state,
                 "topology":mesh.topology,"cavityCount":topology.1,"materialIslandCount":mesh.islands(),
                 "laminarTopologyDigest":if mesh.forest_digest.is_empty(){None}else{Some(mesh.forest_digest.as_str())},"checkedPairCount":mesh.pairs,"worldSignedVolume":mesh.volume}));
-            if compatible{
+            if let (OriginalCheck::Compatible(common),OriginalCheck::Compatible(extra))=(common,extra){
                 accepted+=1;
                 if accepted==1&&!interior.is_null(){
                     let n=u64::try_from(mesh.vertices.len())?.checked_mul(64)
@@ -532,9 +549,9 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                     let residency=n.checked_add(original_bytes).ok_or("E_LIMIT: retained topology winner")?;
                     b.reserve(residency)?;winner=Some((id,mesh,common,extra,support,interior,residency));
                 }else if let Some((_,_,_,_,_,_,bytes))=winner.take(){b.release(bytes);}
-            }else{rejected_topologies.insert(topology);}
+            }else if base_compatible&&state=="incompatible-selection-originals"{rejected_topologies.insert(topology);}
         }
-        let distinguish=winner.as_ref().is_some_and(|(_,mesh,_,_,_,_,_)|{
+        let distinguish=unresolved_count==0&&winner.as_ref().is_some_and(|(_,mesh,_,_,_,_,_)|{
             let signature=mesh.signature();
             rejected_topologies.iter().any(|z|z!=&signature)
         });
@@ -565,7 +582,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         }else{None};
         let selected_by_original=selected.is_some();
         Ok(json!({"mode":"local-hidden-topology-patches-with-fixed-measured-faces","selectedCandidate":selected,
-            "compatibleCount":accepted,"comparedDistinctBaseTopologies":valid_topologies.len(),
+            "compatibleCount":accepted,"comparedDistinctBaseTopologies":valid_topologies.len(),"unresolvedOriginalComparisons":unresolved_count,
             "selectionCaptures":selection.reports,"candidateAlternatives":outcomes,"recipe":spec,
             "selectionAuthority":if selected_by_original{"bounded-original-selection-comparison"}else{"unresolved"},
             "comparisonScope":"finite independently compared hidden patch topologies; never a canonical fact","canonicalFact":false}))
