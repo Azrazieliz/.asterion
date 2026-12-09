@@ -25,10 +25,6 @@ pub(super) fn exact_clock_key(key:&Value,time:f32,b:&mut Budget,c:&AtomicBool)->
 }
 fn row(value:&Value)->Result<&[Value]>{value.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: mechanical GLB array".into())}
 
-fn quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],width:f64)->[[f64;4];4]{
-    [a,std::array::from_fn(|i|a[i]+width*outgoing[i]/3.),
-        std::array::from_fn(|i|z[i]-width*incoming[i]/3.),z]
-}
 fn bounded_quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],width:Range)->[[Range;4];4]{
     let exact=Range::exact;
     let scale=width.div(exact(3.));
@@ -90,6 +86,32 @@ fn normalization_floor(controls:&[[Range;4];4],b:&mut Budget,c:&AtomicBool)->Res
         for i in 0..4{direction[i]+=fraction*update[i];}
     }
     Ok((lower>1e-4).then_some(lower))
+}
+
+/// Continuous strict positivity for a scalar scale curve, not a demand
+/// that each unsplit Bézier control be positive. Both the encoder and
+/// the independent readback must prove this on their own retained curves.
+fn positive_scale_curve(controls:[Range;4],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    fn visit(q:[Range;4],depth:u32,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        b.charge(96,c)?;
+        if q.iter().any(|v|!v.defined)||q[0].low<=0.||q[3].low<=0.{return Ok(false);}
+        if q.iter().all(|v|v.low>0.){return Ok(true);}
+        // Depth is the binary64 phase resolution, not a shape or speed
+        // limit. Work/cancellation may stop before reaching this bound.
+        if depth==53{return Ok(false);}
+        let average=|a:Range,z:Range|a.mul(Range::exact(0.5)).add(z.mul(Range::exact(0.5)));
+        let [a,z]=[q[0],q[3]];
+        let [d,e,f]=std::array::from_fn(|i|average(q[i],q[i+1]));
+        let [g,h]=[average(d,e),average(e,f)];
+        let m=average(g,h);
+        if !m.defined||m.low<=0.{return Ok(false);}
+        Ok(visit([a,d,g,m],depth+1,b,c)?&&visit([m,h,f,z],depth+1,b,c)?)
+    }
+    if controls.iter().all(|v|v.defined&&v.low>0.){b.charge(16,c)?;return Ok(true);}
+    b.with_live_scope(|b|{
+        b.reserve(54*512)?;
+        visit(controls,0,b,c)
+    })
 }
 
 fn outward_quaternion_curve_difference(a:&[[Range;4];4],z:&[[Range;4];4])->Option<f64>{
@@ -385,19 +407,20 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         if cubic_output{
             for i in 0..times.len()-1{
                 b.charge(48,c)?;
-                let dt=f64::from(times[i+1])-f64::from(times[i]);
-                let controls=quaternion_controls(values[i].map(f64::from),values[i+1].map(f64::from),
-                    outgoing[i].map(f64::from),incoming[i+1].map(f64::from),dt);
-                if rotation{
+                let width=Range::exact(f64::from(times[i+1])).sub(Range::exact(f64::from(times[i])));
+                if rotation||property=="scale"{
                     let bounded=bounded_quaternion_controls(values[i].map(f64::from),values[i+1].map(f64::from),
-                        outgoing[i].map(f64::from),incoming[i+1].map(f64::from),
-                        Range::exact(f64::from(times[i+1])).sub(Range::exact(f64::from(times[i]))));
-                    if normalization_floor(&bounded,b,c)?.is_none(){
+                        outgoing[i].map(f64::from),incoming[i+1].map(f64::from),width);
+                    if rotation&&normalization_floor(&bounded,b,c)?.is_none(){
                         return Err(unsupported("rotation cannot be bounded away from a normalization pole"));
                     }
-                }
-                if property=="scale"&&controls.iter().any(|row|row[..3].iter().any(|v|*v<=0.)){
-                    return Err(unsupported("strictly positive cubic scale could not be bounded"));
+                    if property=="scale"{
+                        for axis in 0..3{
+                            if !positive_scale_curve(bounded.map(|p|p[axis]),b,c)?{
+                                return Err(unsupported("strictly positive cubic scale could not be bounded"));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -595,6 +618,30 @@ mod tests{
         assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_ok());
         mesh["timeline"]["coordinatePath"]["states"][1]["outgoingVelocity"][0]=json!(-1.);
         assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn source_and_reopened_cubic_scale_can_have_negative_controls_but_not_negative_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<26);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mut model=json!({"joints":[{"id":"wrist","translation":[0.,0.,0.],"scale":[1.,1.,1.]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "componentCoordinates":"bind-world","materials":[],
+            "components":[{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],
+            "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                "states":[{"coordinates":[1.],"velocity":[-3.6]},{"coordinates":[1.],"velocity":[3.6]}],
+                "bindings":[{"kind":"joint","id":"wrist","path":"scale","axis":0,"frame":"local","unit":"unit"}],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]}}});
+        // q(t)=1-3.6*t*(1-t) >= 0.1 although its middle controls are -0.2.
+        let (bytes,_)=super::super::glb(&model,&mut b,&c).unwrap();
+        assert!(verify_binary(&model,&bytes,&mut b,&c).is_ok());
+        // Same keys, but this false curve collapses and changes scale sign.
+        model["timeline"]["coordinatePath"]["states"][0]["velocity"]=json!([-4.5]);
+        model["timeline"]["coordinatePath"]["states"][1]["velocity"]=json!([4.5]);
+        assert!(lower(&model,&mut b,&c).is_err());
+        assert!(verify_binary(&model,&bytes,&mut b,&c).is_err());
     }
 
     #[test]
@@ -1503,11 +1550,27 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                     let a=actual(i,centre,axis);
                     let x=expected(i,axis,"coordinates")?;
                     compare(a,x)?;
+                    if property=="scale"&&(a<=0.||x<=0.){
+                        return Err("E_EXPORT: decoded or retained mechanical scale key is not positive".into());
+                    }
                     if cubic&&!rotation&&i+1<states.len(){
                         let (source,encoded,_)=segment_scale(keys,&times,i)?;
                         let z=actual(i+1,centre,axis);let y=expected(i+1,axis,"coordinates")?;
                         compare(a+encoded*actual(i,2,axis)/3.,x+source*expected(i,axis,outgoing_field(i))?/3.)?;
                         compare(z-encoded*actual(i+1,0,axis)/3.,y-source*expected(i+1,axis,"velocity")?/3.)?;
+                        if property=="scale"{
+                            let scalar_controls=|a:f64,z:f64,out:f64,inc:f64,width:Range|{
+                                let exact=Range::exact;let dt=width.div(exact(3.));
+                                [exact(a),exact(a).add(dt.mul(exact(out))),exact(z).sub(dt.mul(exact(inc))),exact(z)]
+                            };
+                            let actual_dt=Range::exact(f64::from(times[i+1])).sub(Range::exact(f64::from(times[i])));
+                            let decoded=scalar_controls(a,z,actual(i,2,axis),actual(i+1,0,axis),actual_dt);
+                            let retained=scalar_controls(x,y,expected(i,axis,outgoing_field(i))?,
+                                expected(i+1,axis,"velocity")?,Range::exact(source));
+                            if !positive_scale_curve(decoded,b,c)?||!positive_scale_curve(retained,b,c)?{
+                                return Err("E_EXPORT: decoded or retained mechanical scale is not proved positive between keys".into());
+                            }
+                        }
                     }
                 }
             }

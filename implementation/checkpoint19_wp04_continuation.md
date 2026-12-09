@@ -4875,3 +4875,10 @@ native rotations the old axis-only condition incorrectly rejected,
 without admitting poles or rewriting source interpolation. The
 authored actual-GLB fixture checks a sign-crossing oblique path,
 mismatched reopened bytes and oppositely oriented pole controls.
+
+Cubic animation scale is now checked through outward de Casteljau bounds
+on both native original and reopened binary GLB curves. Mixed-sign inner
+controls no longer reject a strictly positive representable trajectory,
+and a retained zero crossing cannot pass as a usable scale. The fixture
+authors the positive analytic `1 - 3.6*t*(1-t)` profile and contrasts a
+same-key collapsing profile. Full material/render parity remains open.

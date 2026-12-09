@@ -4671,6 +4671,7 @@
         "native/src/scene_coordinate.rs"
       ],
       "future_tests": [
+        "native/src/owned_codec_mechanical_glb.rs: independently decoded positive cubic scales with negative inner control points and true sign-change rejection",
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/src/owned_mechanics_collision.rs",
         "native/src/scene_asset.rs",
@@ -21387,6 +21388,9 @@
       "E04.1"
     ],
     "recent_verified_source": {
+      "continuous_oblique_quaternion_readback": "9f955a1d25887a848b94b938ab7ac94464b7d6be",
+      "exact_whole_cell_contact_and_flat_grazes": "d8b61c0e8c3befc210462f90ffc9fa8947b1f8d3",
+      "signed_native_exact_harmonic_response": "356aa6bc8dff53eb49c92cb8d4138b52871835a7",
       "current_verified_checkpoint_before_source_update": "99e4e87abd241db6a116b7482b48f873c34214cc",
       "paired_volume_edge_crossing_versus_tangency": "99e4e87abd241db6a116b7482b48f873c34214cc",
       "native_stationary_baffle_consumes_actual_scene_coordinate_expressions": "Both scalar and directed actual source expression evaluators bind each original metric baffle corner. Dynamic dependencies are rejected from the stationary scope.",
