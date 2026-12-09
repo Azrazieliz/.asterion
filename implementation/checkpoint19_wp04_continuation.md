@@ -5630,3 +5630,12 @@ analytic mix of two separately observed moving regions with a deliberately
 different fallback color. General separation of unknown flattened original
 layers and independently qualified high-complexity composition are not
 established; no build or fixture has run.
+
+The future D24 dual-format fixture now requires a separately pinned
+left-eye mark mask and original contrast observations. It independently
+checks the semantic point remains on the intended foremost native face
+from the exact rest and solved rational frame samples. The original signed
+mark must be visible and outside the permitted edit/transition mask;
+the exhaustive RGBA protection comparison applies to both decoded exports.
+This remains the E04 half, not photographic/creative qualification or a
+complete E01-to-E04 WP09 result. Future case schema: `asterion.e04-d24-native-artwork-readback/2`.

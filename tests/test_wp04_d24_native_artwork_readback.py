@@ -227,31 +227,33 @@ def decoded_inferred_rgba(witness, original):
     return tuple(round(v*255) for v in [*result,denominator])
 
 
+def _foremost_artwork(regions, points, sample):
+    found=[]
+    for region in regions:
+        base=region["pointOffset"]
+        for face in region["faces"]:
+            indices=tuple(base+i for i in face)
+            weights=_point_face_weights(sample,tuple(points[i] for i in indices))
+            if min(weights)>=0:
+                found.append((region["layer"],region,indices,weights))
+    if not found:
+        return None
+    layer=max(x[0] for x in found)
+    visible=[row for row in found if row[0]==layer]
+    assert len({row[1]["id"] for row in visible})==1
+    return visible[0]
+
+
 def independent_revealed_material(motion, frame, receipt, case):
     regions=motion["artwork"]["regions"]
     original_points=[tuple(map(Fraction,row["position"])) for region in regions for row in region["points"]]
     current_points=[tuple(map(Fraction,row)) for row in motion["solved"]["frames"][frame]["points"]]
 
-    def foremost(points, sample):
-        found=[]
-        for region in regions:
-            base=region["pointOffset"]
-            for face in region["faces"]:
-                indices=tuple(base+i for i in face)
-                weights=_point_face_weights(sample,tuple(points[i] for i in indices))
-                if min(weights)>=0:
-                    found.append((region["layer"],region,indices,weights))
-        if not found:
-            return None
-        layer=max(x[0] for x in found)
-        visible=[row for row in found if row[0]==layer]
-        assert len({row[1]["id"] for row in visible})==1
-        return visible[0]
 
     offset=receipt["pixelIndex"]
     x,y=offset%SIZE[0],offset//SIZE[0]
     assert 0<=y<SIZE[1]
-    result=foremost(current_points,(Fraction(x),Fraction(y)))
+    result=_foremost_artwork(regions,current_points,(Fraction(x),Fraction(y)))
     assert result is not None
     layer,region,face,weights=result
     assert region["id"]==receipt["region"] and layer==receipt["currentLayer"]
@@ -264,13 +266,13 @@ def independent_revealed_material(motion, frame, receipt, case):
             assert field["units"]=="px"
             coordinates=tuple(q+Fraction(d) for q,d in zip(coordinates,vector,strict=True))
     compare_vec(coordinates,receipt["sourceCoordinate"],case["anchorTolerancePixels"])
-    prior=foremost(original_points,coordinates)
+    prior=_foremost_artwork(regions,original_points,coordinates)
     assert prior is not None
     observed_layer,occluder,_,_=prior
     assert observed_layer>layer and observed_layer==receipt["sourceCoverLayer"]
     assert occluder["opacity"]==1 and occluder["id"]==receipt["originalOccluder"]
     assert receipt["completionWasGenerated"] is True
-    assert receipt["usesGeneratedBackground"]==(foremost(original_points,(Fraction(x),Fraction(y))) is not None)
+    assert receipt["usesGeneratedBackground"]==(_foremost_artwork(regions,original_points,(Fraction(x),Fraction(y))) is not None)
     return (x,y),region["id"],occluder["id"],receipt
 
 
@@ -328,7 +330,20 @@ def observe_motion(motion, observer, case, original_sha):
         assert math.isclose(quarter-start,displacement,rel_tol=0.,abs_tol=case["analyticTipTolerancePixels"])
 
 
-def qualified_source(library, constructed, target, maximum, input_sha, case):
+def _check_left_eye_role(motion, samples, enrollment):
+    """Match authored points to the foremost native geometry independently."""
+    regions=motion["artwork"]["regions"]
+    assert sum(r["id"]==enrollment["region"] for r in regions)==1
+    rest=[tuple(map(Fraction,row["position"])) for region in regions for row in region["points"]]
+    observations=[rest]+[list(map(lambda row:tuple(map(Fraction,row)),f["points"]))
+                         for f in motion["solved"]["frames"]]
+    for points in observations:
+        for point in samples:
+            chart=_foremost_artwork(regions,points,tuple(map(Fraction,point)))
+            assert chart is not None and chart[1]["id"]==enrollment["region"]
+            assert chart[1]["opacity"]==1.0
+
+def qualified_source(library, constructed, target, maximum, input_sha, case, *, semantic_samples=()):
     with library.open(constructed["package"],**constructed["openOptions"]) as session:
         pinned_bytes_to_file(session,constructed,target,maximum)
         source=_value(session,constructed,"/payload/animationSourceState")
@@ -338,6 +353,8 @@ def qualified_source(library, constructed, target, maximum, input_sha, case):
         motion=_value(session,constructed,"/payload/motionConstruction")
         observer=_value(session,constructed,"/payload/motionVerification")
         observe_motion(motion,observer,case,input_sha)
+        if semantic_samples:
+            _check_left_eye_role(motion,semantic_samples,case["leftEyeMark"])
         provenance=[row for window in source["nativeWindows"] for row in window["artworkFrameProvenance"]]
         assert [item["frame"] for item in provenance]==list(range(PLAYBACK_COUNT))
         assert all(row["schema"]=="asterion.native-artwork-frame-provenance/1" and not row["completionIsCanonicalObservation"]
@@ -362,16 +379,34 @@ def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira
     if not filename:
         raise OwnedFault("unacquired_acceptance_case","Freeze the actual D24 original plate/mask and both signed E04 outputs")
     case=json.loads(Path(filename).read_text("utf-8"))
-    if case.get("schema")!="asterion.e04-d24-native-artwork-readback/1" or case.get("executionAuthorized") is not True:
-        raise OwnedFault("permission_denied","D24 needs independently authorized execution and original inputs")
+    if case.get("schema")!="asterion.e04-d24-native-artwork-readback/2" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied","D24 needs the independently authorized case with its original semantic mark witness")
+    mark=case.get("leftEyeMark")
+    if (not isinstance(mark,dict) or mark.get("role")!="left-eye-mark" or not mark.get("region") or not mark.get("evidenceWork")
+            or not mark.get("originalPosePixelSamples") or not mark.get("maskResource")):
+        raise OwnedFault("unacquired_acceptance_case","Freeze the independent semantic left-eye mark mask and native geometry correspondences")
     library=NativeLibrary(case["nativeLibrary"])
     with tempfile.TemporaryDirectory() as parent:
         root=Path(parent);plate=root/"original.png";mask_file=root/"authority.png";apng=root/"playback.apng";ugo=root/"playback.zip"
         for path,resource in ((plate,case["original"]), (mask_file,case["editableMask"])):
             with library.open(resource["package"],**resource["openOptions"]) as session:
                 pinned_bytes_to_file(session,resource,path,case["maximumSourceBytes"])
-        expected,material_witnesses=qualified_source(library,case["apng"],apng,case["maximumEncodedBytes"],case["original"]["sha256"],case)
-        assert (expected,material_witnesses)==qualified_source(library,case["ugoira"],ugo,case["maximumEncodedBytes"],case["original"]["sha256"],case)
+        mark_mask=root/"independent-left-eye-mark.png"
+        with library.open(mark["maskResource"]["package"],**mark["maskResource"]["openOptions"]) as session:
+            pinned_bytes_to_file(session,mark["maskResource"],mark_mask,case["maximumSourceBytes"])
+        with Image.open(mark_mask) as authored:
+            assert authored.size==SIZE and authored.mode=="L"
+            bins=authored.histogram()
+            assert 0<bins[255]<SIZE[0]*SIZE[1] and bins[0]+bins[255]==SIZE[0]*SIZE[1]
+            semantic_mask=authored.copy()
+        semantic_samples=tuple(tuple(row) for row in mark["originalPosePixelSamples"])
+        assert len(set(semantic_samples))==len(semantic_samples)
+        assert all(len(p)==2 and all(type(v) is int for v in p) and 0<=p[0]<SIZE[0] and 0<=p[1]<SIZE[1]
+                   and semantic_mask.getpixel(p)==255 for p in semantic_samples)
+        expected,material_witnesses=qualified_source(library,case["apng"],apng,case["maximumEncodedBytes"],
+            case["original"]["sha256"],case,semantic_samples=semantic_samples)
+        assert (expected,material_witnesses)==qualified_source(library,case["ugoira"],ugo,case["maximumEncodedBytes"],
+            case["original"]["sha256"],case,semantic_samples=semantic_samples)
         independent_apng_clock(apng)
         with Image.open(plate) as raw,Image.open(mask_file) as mask:
             assert raw.size==mask.size==SIZE and mask.mode=="L"
@@ -379,6 +414,23 @@ def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira
             original=raw.convert("RGBA")
             authorized=mask.copy()
         protect=ImageOps.invert(authorized)
+        assert ImageChops.multiply(authorized,semantic_mask).getbbox() is None
+        # The independent semantic mask must describe actually visible
+        # source paint and mark color, not an arbitrary transparent region.
+        assert ImageChops.multiply(ImageOps.invert(original.getchannel("A")),semantic_mask).getbbox() is None
+        anchor=tuple(mark["anchorPixel"])
+        assert original.getpixel(anchor)==tuple(mark["anchorRgba"])
+        assert semantic_mask.getpixel(anchor)==255
+        neighbors=mark["contrastingNeighborPixels"]
+        floor=mark["minimumLocalContrast"]
+        assert neighbors and type(floor) is int and 0<floor<=255
+        color=original.getpixel(anchor)
+        for row in neighbors:
+            point=tuple(row)
+            assert len(point)==2 and 0<=point[0]<SIZE[0] and 0<=point[1]<SIZE[1]
+            assert semantic_mask.getpixel(point)==0
+            adjacent=original.getpixel(point)
+            assert adjacent[3]==255 and max(abs(a-z) for a,z in zip(color[:3],adjacent[:3],strict=True))>=floor
         assert protect.getpixel((400,600))==255 and original.getpixel((400,600))==(28,44,72,255)
         names=[f"{i:08}.png" for i in range(PLAYBACK_COUNT)];proved_ribbon_material=False
         with zipfile.ZipFile(ugo) as archive,Image.open(apng) as animated:
