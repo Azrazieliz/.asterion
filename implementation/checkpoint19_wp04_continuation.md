@@ -6,6 +6,16 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
+### Takeover: measured partial membership and bare reconstruction
+
+Verified source commits (remote, not executed):
+
+- `f214a44bd6f4fb537f84b57e203ec1b0d6c4abe0`: retain independently supported body/equipment children under incomplete parents; bind negative evidence to all possible localized cells and veto the entire parent when localization is unavailable.
+- `12fdb3cd0ea37edfb45e0d4d673b901f1287144a`: use qualified partial equipment cells in actual bare-body reconstruction with disjoint region identities, original ray incidence, independent held-out and reciprocal original comparison, and native composition correspondence.
+
+The attached controlling original was independently SHA-256 verified against the normative hash below. No new authority or execution grant is inferred. ASRC-012 and ASRC-013 remain open; ASRC-008 remains open unchanged. Next K01 source step: reconcile actual partial body/attachment domains in `owned_character_membership_attach.rs::materialize` and `owned_character_independent_body.rs::compose` without duplicating whole faces or suppressing nonseparated original alternatives. Reopen actual isolated equipment and body outputs through their own signed native observations. Then resume the open E03/K06/E04 paths below. Do not merge WP04 into WP09 yet.
+
+
 WP04 remains source-open. Latest verified remote parent before measured Character conflict sweep:
 `d4eed1d7709e5441c5222da6bb1992b97fb81b12`.
 Controlling Checkpoint 19 SHA-256:
