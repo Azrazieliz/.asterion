@@ -31,7 +31,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
         let admitted=match container{
             "gif"=>matches!(mime,"image/gif"|"video/gif"),
             "apng"=>matches!(mime,"image/png"|"image/apng"|"video/apng"),
-            "ugoira"=>matches!(mime,"application/zip"|"application/x-zip-compressed"|"application/ugoira"|"video/ugoira"),
+            "ugoira"=>matches!(mime,"application/zip"|"application/x-zip-compressed"|"application/x-ugoira"|"application/ugoira"|"video/ugoira"),
             "ivf"=>matches!(mime,"video/ivf"|"video/x-ivf"|"video/vp8"),
             "webm"=>matches!(mime,"video/webm"|"audio/webm"|"video/x-matroska"),
             "matroska"=>matches!(mime,"video/x-matroska"|"video/matroska"|"video/webm"),
@@ -67,6 +67,9 @@ mod tests{
         assert_eq!(tile["native"]["conditioning"]["validExtent"],serde_json::json!([4,1,1,1]));
         assert_eq!(tile["frames"]["values"],serde_json::json!([1.,0.,-1.,0.,-1.,0.,1.,0.]));
         assert_eq!(tile["native"]["frameClockDigest"],desc["native"]["frameClockDigest"]);
+        q["track"]=serde_json::json!(1);
+        assert!(condition(&q,&info,&mut b,read).is_err());
+        q["track"]=serde_json::json!(0);
         let mut wrong=info.clone();wrong["sha256"]=serde_json::json!("0".repeat(64));
         assert!(condition(&q,&wrong,&mut b,read).is_err());Ok(())
     }

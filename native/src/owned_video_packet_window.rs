@@ -226,6 +226,10 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
             let bytes=amount(amount(w,h)?,4)?;drop(image);b.release(bytes as u64);Ok(())
         };
     let signature=exact::<4>(source,0,b,c)?;
+    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||signature==[b'P',b'K',3,4];
+    if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
+        return Err("E_NOT_FOUND: original animation has one actual display track".into());
+    }
     let (clocks,metadata,total,(width,height))=if &signature==b"GIF8"{
         super::animation_window::gif(source,program,b,c,&mut observe)?
     }else if signature==[0x89,b'P',b'N',b'G']{
