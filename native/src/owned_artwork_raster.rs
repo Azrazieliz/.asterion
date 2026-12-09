@@ -136,7 +136,7 @@ impl<'a> Field<'a>{
                 b.charge(48,c)?;
                 let a=&self.cells[pair[0]];let z=&self.cells[pair[1]];
                 if a.layer==z.layer&&(a.region!=z.region||a.opacity!=z.opacity||a.flow!=z.flow||
-                    a.pigment!=z.pigment||a.pigment_count!=z.pigment_count){
+                    a.pigment!=z.pigment||a.pigment_count!=z.pigment_count||a.points!=a.original||z.points!=z.original){
                     possible_conflict=true;break;
                 }
             }
@@ -176,6 +176,12 @@ impl<'a> Field<'a>{
                     if prior.region!=cell.region||prior.opacity!=cell.opacity||prior.flow!=cell.flow
                         ||prior.pigment!=cell.pigment||prior.pigment_count!=cell.pigment_count{
                         return Err("E_EVIDENCE: coincident planar coverage needs coherent owner layer order and material state".into());
+                    }
+                    let trivial=(prior.points==prior.original&&cell.points==cell.original)
+                        ||(prior.points==cell.points&&prior.original==cell.original);
+                    if !trivial&&!crate::native_geometry::planar_inverse_maps_agree(
+                        p,[prior.points,cell.points],[prior.original,cell.original],[prior.flow,cell.flow],b,c)?{
+                        return Err("E_EVIDENCE: one artwork layer has conflicting inverse material coordinates".into());
                     }
                     continue;
                 }
@@ -584,6 +590,29 @@ mod future_indexed_artwork_raster_fixtures{
         let mut changed=input.clone();
         changed["frames"][0][0]["flow"]=json!([0.25,0.]);
         assert!(render(&program,&changed,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn exact_moving_material_seam_admits_shared_address_and_rejects_mislabeled_same_layer_overlap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=[[0.,0.],[3.,0.],[0.,3.]];
+        let z=[[3.,0.],[3.,3.],[0.,3.]];
+        let shifted=|tri:[[f64;2];3]|tri.map(|[x,y]|[x+1.,y+0.125]);
+        let cell=|points,original|json!({"region":"ribbon","layer":2,"points":points,
+            "original":original,"opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let compatible=json!([cell(a,shifted(a)),cell(z,shifted(z))]);
+        let exact=Field::read(&compatible,4,4,8,0.01,&mut b,&c).unwrap();
+        assert!(exact.hit([1.,2.],&mut b,&c).unwrap().is_some());
+        // A shared region, depth and appearance do not authorize two
+        // different actual inverse material coordinates. The discrepancy
+        // is smaller than the absolute coordinate's binary64 ulp.
+        let mut wrong=compatible.clone();
+        wrong[1]["flow"]=json!([f64::from_bits(1),0.]);
+        let mismapped=Field::read(&wrong,4,4,8,0.01,&mut b,&c).unwrap();
+        assert!(mismapped.hit([1.,2.],&mut b,&c).is_err());
+        let overlap=json!([cell(a,shifted(a)),cell(a,a)]);
+        let ambiguous=Field::read(&overlap,4,4,8,0.01,&mut b,&c).unwrap();
+        assert!(ambiguous.hit([1.,1.],&mut b,&c).is_err());
     }
 
     #[test]

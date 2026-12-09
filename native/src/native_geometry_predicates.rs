@@ -28,6 +28,58 @@ pub fn orientation_3d(points:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<Orde
     if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite exact spatial coordinates".into());}
     b.reserve(EXACT_SCRATCH)?;let result=orient3(points,&mut Arithmetic{budget:b,cancel:c}).map(|v|sign_order(v.sign()));b.release(EXACT_SCRATCH);result
 }
+/// Compare two actual inverse affine material addresses at the same planar
+/// ray. The source position is a rational combination of the original
+/// triangle and signed flow, not a rounded barycentric interpolation.
+pub(crate) fn planar_inverse_maps_agree(
+    point:[f64;2], placed:[[[f64;2];3];2], original:[[[f64;2];3];2],
+    flow:[[f64;2];2], b:&mut Budget, c:&AtomicBool,
+)->Result<bool>{
+    if point.into_iter().chain(placed.into_iter().flatten().flatten())
+        .chain(original.into_iter().flatten().flatten()).chain(flow.into_iter().flatten())
+        .any(|v|!v.is_finite()){
+        return Err("E_TYPE: finite planar material chart coordinates".into());
+    }
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<bool>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let posed_exp=exponent(placed.into_iter().flatten().flatten().chain(point));
+        let source_exp=exponent(original.into_iter().flatten().flatten().chain(flow.into_iter().flatten()));
+        let p=a.vector([point[0],point[1],0.],posed_exp)?;
+        let mut addresses=Vec::with_capacity(2);
+        for side in 0..2{
+            let [u,v,w]=placed[side];
+            let u=a.vector([u[0],u[1],0.],posed_exp)?;
+            let v=a.vector([v[0],v[1],0.],posed_exp)?;
+            let w=a.vector([w[0],w[1],0.],posed_exp)?;
+            let pu=a.vector_sub(&u,&p)?;let pv=a.vector_sub(&v,&p)?;let pw=a.vector_sub(&w,&p)?;
+            let [_,_,a0]=a.cross(&pv,&pw)?;
+            let [_,_,a1]=a.cross(&pw,&pu)?;
+            let [_,_,a2]=a.cross(&pu,&pv)?;
+            let first=a.add(&a0,&a1)?;let denominator=a.add(&first,&a2)?;
+            if denominator.sign()==Sign::NoSign{return Err("E_EVIDENCE: inverse material chart collapsed".into());}
+            let weights=[a0,a1,a2];
+            let mut numerator=[BigInt::from(0u8),BigInt::from(0u8)];
+            for axis in 0..2{
+                let [u,v,w]=original[side].map(|p|p[axis]);
+                let coordinates=a.vector([u,v,w],source_exp)?;
+                let sum=a.dot(&weights,&coordinates)?;
+                let displacement=a.scaled(flow[side][axis],source_exp)?;
+                let offset=a.mul(&denominator,&displacement)?;
+                numerator[axis]=a.add(&sum,&offset)?;
+            }
+            addresses.push((numerator,denominator));
+        }
+        let [(na,da),(nz,dz)]=addresses.as_slice()else{return Err("E_INVARIANT: paired material charts".into());};
+        for axis in 0..2{
+            let lhs=a.mul(&na[axis],dz)?;let rhs=a.mul(&nz[axis],da)?;
+            if a.compare(&lhs,&rhs)?!=Ordering::Equal{return Ok(false);}
+        }
+        Ok(true)
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// An exact oriented partition of one retained triangle. The caller
 /// separately proves that these are distinct nonintersecting facets of
 /// the selected arrangement. This check proves containment in every

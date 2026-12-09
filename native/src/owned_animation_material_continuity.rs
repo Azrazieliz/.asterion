@@ -466,6 +466,19 @@ fn complete_ray<'r,'a>(cells:&'r [RayCell<'a>],pixel:[f64;2],count_limit:usize,b
             if first.region!=cell.region||first.opacity!=cell.opacity||first.pigment!=cell.pigment{
                 return Err("E_BINDING: ambiguous independently reobserved actual artwork ray layer".into());
             }
+            let trivial=first.flow==cell.flow&&((first.points==first.original&&cell.points==cell.original)
+                ||(first.points==cell.points&&first.original==cell.original));
+            if !trivial{
+                // The ray-cell workspace already reserves this one serial
+                // exact-geometry scratch bank alongside all retained layers.
+                let mut nested=crate::owned_inference::Budget::new(2<<20,b.limits.work.saturating_sub(b.work));
+                let agreement=crate::native_geometry::planar_inverse_maps_agree(pixel,
+                    [first.points,cell.points],[first.original,cell.original],[first.flow,cell.flow],&mut nested,b.cancellation());
+                b.record_observed(nested.work,0,false)?;
+                if !agreement?{
+                    return Err("E_BINDING: independently reobserved layer has inconsistent inverse material coordinates".into());
+                }
+            }
         }else{
             if hits.len()>=count_limit{return Err("E_UNACCEPTED: actual artwork ray contains excess independent layers".into());}
             hits.insert(cell.layer,cell);
