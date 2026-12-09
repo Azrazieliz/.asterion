@@ -106,7 +106,7 @@ impl RetainedScene{
             for level in levels{self.add(std::mem::size_of::<Vec<u8>>()as u64+64)?;self.vec(&level.rgba)?;}}}
         if let Some(rig)=&value.rig{self.add(64)?;self.add(rig.resident_bytes()?)?;}Ok(())}
     fn view(&mut self,value:&NativeView)->Result<()>{if let Some(selected)=&value.selected{self.text(selected)?;}self.vec(&value.isolation)?;self.vec(&value.lighting.directional)}
-    fn rendered(&mut self,value:&Rendered)->Result<()>{self.vec(&value.rgba)?;self.vec(&value.depth)?;self.vec(&value.ids)?;self.vec(&value.faces)}
+    fn rendered(&mut self,value:&Rendered)->Result<()>{self.vec(&value.rgba)?;self.vec(&value.depth)?;self.vec(&value.ids)?;self.vec(&value.front_opacity)?;self.vec(&value.faces)}
 }
 
 fn checked_end(offset:usize,stride:usize,count:usize,element:usize,length:usize)->Result<()> {
@@ -1048,7 +1048,7 @@ pub(crate) fn event_camera(view:&Value,extent:&Value)->Result<EventCamera>{
         width:f64::from(width),height:f64::from(height),vertical_fov_degrees:explicit.vertical_fov_degrees,orthographic:actual.orthographic})
 }
 fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
-struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64,
+struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,front_opacity:Vec<u8>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64,
     light_transport:Option<directional_shadow::Observation>}
 struct Transparent{pixel:usize,depth:f32,color:[u8;4],face:u32}
 fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
@@ -1104,7 +1104,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
         asset.bindings.as_array().ok_or("E_TYPE: native semantic selection catalog")?.len()
             .checked_mul(768).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: retained indexed semantic marks")?
     }else{0};
-    let fixed=resident.checked_add(count.checked_mul(12).ok_or("E_LIMIT: raster buffers")?).and_then(|n|n.checked_add(transformed))
+    let fixed=resident.checked_add(count.checked_mul(13).ok_or("E_LIMIT: raster buffers and front-fragment opacity")?).and_then(|n|n.checked_add(transformed))
         .and_then(|n|n.checked_add(semantic_bytes)).and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>()))
         .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
     let marks=SemanticMarks::selection(asset,view.selected.as_deref(),work,budget.fragment_work,c)?;
@@ -1119,7 +1119,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
         shadow_bytes,work,budget.fragment_work,c)).transpose()?;
     let mut rgba=vec![0u8;count*4];for y in 0..height{let t=y as f32/height as f32;
         for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&view.background.unwrap_or([(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]));}}
-    let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;
+    let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut front_opacity=vec![0u8;count];let mut faces=vec![];let mut face_id=0u32;
     let mut transparent=Vec::<Transparent>::new();
     let transparent_limit=(budget.decoded_bytes-fixed-shadow_bytes)/std::mem::size_of::<Transparent>();
     if view.mode==NativeMode::Uv&&!asset.instances.iter().any(|i|view.includes(i)&&i.geometry.uvs.contains_key(&view.uv_set)){
@@ -1219,7 +1219,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                         if transparent.len()>=transparent_limit.min(1_000_000){return Err("E_LIMIT: exact transparent fragment memory".into());}
                         if transparent.len()==transparent.capacity(){let next=transparent.capacity().saturating_add(4096).min(transparent_limit.min(1_000_000));transparent.try_reserve_exact(next-transparent.len())?;}
                         transparent.push(Transparent{pixel:at,depth:z,color,face:current});
-                    }else{rgba[at*4..at*4+4].copy_from_slice(&color);depth[at]=z;ids[at]=current;}
+                    }else{rgba[at*4..at*4+4].copy_from_slice(&color);depth[at]=z;ids[at]=current;front_opacity[at]=color[3];}
                 }
             }}
             }
@@ -1254,10 +1254,10 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             rgba[at+3]=(output_alpha.clamp(0.,1.)*255.).round()as u8;
             // Far-to-near order leaves the actually visible nearest surface
             // as the selection target without discarding deeper contributors.
-            ids[fragment.pixel]=fragment.face;depth[fragment.pixel]=fragment.depth;
+            ids[fragment.pixel]=fragment.face;depth[fragment.pixel]=fragment.depth;front_opacity[fragment.pixel]=fragment.color[3];
         }
     }
-    Ok(Rendered{rgba,depth,ids,faces,width,height,work:*work,
+    Ok(Rendered{rgba,depth,ids,front_opacity,faces,width,height,work:*work,
         light_transport:shadow.as_ref().map(directional_shadow::Shadow::observation)})
 }
 
@@ -1273,6 +1273,9 @@ impl NativeRendered{
     /// positive infinity and have face ID u32::MAX; they are never fake depth.
     pub fn depth(&self)->&[f32]{&self.rendered.depth}
     pub fn face_ids(&self)->&[u32]{&self.rendered.ids}
+    /// Alpha of the actual nearest contributing raster fragment before
+    /// compositing. Zero is reserved for pixels with no mesh contributor.
+    pub(crate) fn front_fragment_opacity(&self)->&[u8]{&self.rendered.front_opacity}
     pub(crate) fn rendered_surface_count(&self)->usize{self.rendered.faces.len()}
     pub(crate) fn rendered_surface(&self,i:usize)->Option<(u32,usize,usize,&str)>{
         let &(first,index)=self.rendered.faces.get(i)?;
@@ -1580,7 +1583,7 @@ impl NativeAsset{
 /// A conventional projection of actual native scene state. These buffers carry
 /// no independently invented geometry, identity, animation or material model.
 /// The caller owns the source and retains it for refinement after export.
-pub struct SceneRaster{pub width:u32,pub height:u32,pub rgba:Vec<u8>,pub depth:Vec<f32>,pub face_ids:Vec<u32>,pub metadata:Value,pub work:u64}
+pub struct SceneRaster{pub width:u32,pub height:u32,pub rgba:Vec<u8>,pub depth:Vec<f32>,pub face_ids:Vec<u32>,pub(crate) front_fragment_opacity:Vec<u8>,pub metadata:Value,pub work:u64}
 pub fn rasterize_native_scene(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool)->Result<SceneRaster>{
     let mut work=0;
@@ -1805,8 +1808,8 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         "posedVisibleLightTransportOnly":true,
         "work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
-    check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;
-    Ok(SceneRaster{width,height,rgba,depth,face_ids:ids,metadata,work})
+    check(cancel)?;let Rendered{rgba,depth,ids,front_opacity,..}=frame.rendered;
+    Ok(SceneRaster{width,height,rgba,depth,face_ids:ids,front_fragment_opacity:front_opacity,metadata,work})
 }
 
 /// One decoded model and one raster per session. Clearing a disposable cache

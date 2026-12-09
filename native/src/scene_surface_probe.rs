@@ -89,7 +89,7 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
         let mut receipt=json!({"id":identity,"component":component,"role":role,"triangle":triangle,"barycentric":w,
             "worldPositionMetres":p,"evaluatedLinearBaseColor":material.base,
             "state":"outside-camera","pixel":null,"actualRgba":null,"actualDepthMetres":null,
-            "targetDepthAtPixelCentreMetres":null,"targetDepthAtPixelCentreBoundsMetres":null,"winningFace":null});
+            "targetDepthAtPixelCentreMetres":null,"targetDepthAtPixelCentreBoundsMetres":null,"winningFace":null,"winningFragmentOpacity8Bit":null});
         if let Some(projected)=camera.project(p,[0.;3]){
             if projected.camera_depth>=camera.near&&projected.camera_depth<=camera.far
                 &&projected.xy[0]>=0.&&projected.xy[0]<rendered.width as f32
@@ -117,13 +117,15 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
                             if face>=hit.geometry.triangles.len(){return Err("E_INTEGRITY: actual raster face index".into());}
                             let winner_component=parts.get(hit.mesh).ok_or("E_INTEGRITY: actual winner lacks an authored native component")?;
                             receipt["winningFace"]=json!({"component":winner_component["id"],"triangle":face});
+                            let opacity=rendered.front_opacity[pixel];
+                            receipt["winningFragmentOpacity8Bit"]=json!(opacity);
                             let actual=Range::exact(f64::from(actual));
                             let difference=actual.sub(expected);
                             if i==other&&face==triangle&&difference.defined&&difference.low>=-tolerance&&difference.high<=tolerance{
                                 receipt["state"]=json!("observed-target-raster-fragment");
                             }else if difference.defined&&difference.high< -tolerance{
                                 let cover=&frame.evaluated.materials[hit.face_material(face)];
-                                receipt["state"]=json!(if cover.blend||cover.ray_transmission.is_some(){
+                                receipt["state"]=json!(if opacity<255||cover.ray_transmission.is_some(){
                                     "foreground-transmission-unresolved"
                                 }else{"observed-opaque-foreground-raster-occlusion"});
                             }
@@ -204,6 +206,17 @@ mod future_semantic_point_raster_fixtures{
         assert_eq!(blocked["winningFace"]["component"],"hair");
         assert_eq!(blocked["worldPositionMetres"],p["worldPositionMetres"]);
         assert_eq!(blocked["role"],p["role"]);
+        assert_eq!(blocked["winningFragmentOpacity8Bit"],255);
+        scene["materials"]=json!([{"id":"translucent-hair","base_color":[1.,1.,1.,0.5],"alphaMode":"BLEND"}]);
+        scene["components"][1]["material"]=json!(0);
+        // Keep the original target independently opaque.
+        scene["materials"].as_array_mut().unwrap().push(json!({"id":"opaque-cloth","base_color":[1.,1.,1.,1.]}));
+        scene["components"][0]["material"]=json!(1);
+        let mixed=rasterize_native_scene(&scene,&view,64,64,&budget,&denied,&cancel)?;
+        let mixed=&mixed.metadata["sampledSurfacePointObservation"]["points"][0];
+        assert_eq!(mixed["state"],"foreground-transmission-unresolved");
+        assert_eq!(mixed["winningFragmentOpacity8Bit"],128);
+        assert_eq!(mixed["actualRgba"][3],255);
         view["nativeSurfacePointProbes"][0]["role"]=json!("unbound-role");
         assert!(rasterize_native_scene(&scene,&view,64,64,&budget,&denied,&cancel).is_err());
         Ok(())

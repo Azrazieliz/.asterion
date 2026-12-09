@@ -8,7 +8,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet},cmp::Ordering,sync::atomic
 
 struct Limits{
     width:u32,height:u32,maximum_color:u8,maximum_depth:f64,maximum_mismatch:usize,minimum_foreground:usize,
-    require_all:bool,require_component:bool,maximum_clock_shift:f64,budget:RenderBudget,
+    require_all:bool,require_component:bool,maximum_front_opacity:Option<u8>,maximum_clock_shift:f64,budget:RenderBudget,
 }
 impl Limits{
     fn from(value:&Value)->Result<Self>{
@@ -22,14 +22,17 @@ impl Limits{
         let require_all=value["requireParityForAlternate"].as_bool().ok_or("E_TYPE: explicit policy on a rendered alternate disagreement")?;
         let require_component=value.get("requireForegroundComponentAgreement").map(|v|
             v.as_bool().ok_or("E_TYPE: explicit foreground component agreement policy")).transpose()?.unwrap_or(false);
+        let maximum_front_opacity=value.get("maximumVisibleFragmentOpacityError8Bit").map(|v|->Result<u8>{
+            Ok(u8::try_from(v.as_u64().ok_or("E_TYPE: bound on actual front fragment opacity")?)?)
+        }).transpose()?;
         let maximum_clock_shift=value.get("maximumClockDisplacementSeconds").map(number).transpose()?.unwrap_or(0.);
         let budget=RenderBudget::from_value(value.get("renderBudget"))?;
         if !(8..=1024).contains(&width)||!(8..=1024).contains(&height)||maximum_depth<0.||maximum_depth>0.01||
-            !(0. ..=0.001).contains(&maximum_clock_shift)||maximum_color>16||minimum_foreground==0||minimum_foreground>width as usize*height as usize
+            !(0. ..=0.001).contains(&maximum_clock_shift)||maximum_color>16||maximum_front_opacity.is_some_and(|v|v>16)||minimum_foreground==0||minimum_foreground>width as usize*height as usize
             ||maximum_mismatch>width as usize*height as usize/100{
             return Err("E_SCOPE: independently bounded visible parity resolution and error admission".into());
         }
-        Ok(Self{width,height,maximum_color,maximum_depth,maximum_mismatch,minimum_foreground,require_all,require_component,maximum_clock_shift,budget})
+        Ok(Self{width,height,maximum_color,maximum_depth,maximum_mismatch,minimum_foreground,require_all,require_component,maximum_front_opacity,maximum_clock_shift,budget})
     }
 }
 fn time(value:&Value)->Result<(u64,u64)>{
@@ -243,23 +246,26 @@ impl<'a> SurfaceOwners<'a>{
         Ok(name)
     }
 }
-fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],profile:&Limits,owners:Option<(&SurfaceOwners<'_>,&SurfaceOwners<'_>)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],opacity:&[u8],profile:&Limits,owners:Option<(&SurfaceOwners<'_>,&SurfaceOwners<'_>)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let n=profile.width as usize*profile.height as usize;
     if first.width!=profile.width||first.height!=profile.height||
-        [depth.len(),ids.len(),first.depth.len(),first.face_ids.len()].into_iter().any(|count|count!=n)
+        [depth.len(),ids.len(),opacity.len(),first.depth.len(),first.face_ids.len(),first.front_fragment_opacity.len()].into_iter().any(|count|count!=n)
         ||rgba.len()!=n*4||first.rgba.len()!=n*4{
         return Err("E_INTEGRITY: actual independently reopened raster extent".into());
     }
     let(mut coverage_mismatch,mut jointly_visible,mut color,mut metric)=(0usize,0usize,0u8,0.0f64);
-    let(mut first_disagreement,mut component_mismatch)=(None,0usize);
+    let(mut first_disagreement,mut component_mismatch,mut front_opacity_error)=(None,0usize,0u8);
     for i in 0..n{
         if i%1024==0{b.charge(u64::try_from((n-i).min(1024))?.checked_mul(24).ok_or("E_LIMIT: bounded raster comparison work")?,c)?;}
         let a=first.face_ids[i]!=u32::MAX;let z=ids[i]!=u32::MAX;
-        if first.depth[i].is_finite()!=a||depth[i].is_finite()!=z{
+        if first.depth[i].is_finite()!=a||depth[i].is_finite()!=z||
+            (first.front_fragment_opacity[i]!=0)!=a||(opacity[i]!=0)!=z{
             return Err("E_BINDING: reopened surface coverage and metric depth disagree".into());
         }
         if a!=z{coverage_mismatch+=1;}
         let mut owner_mismatch=false;
+        let delta_opacity=if a&&z{first.front_fragment_opacity[i].abs_diff(opacity[i])}else{0};
+        front_opacity_error=front_opacity_error.max(delta_opacity);
         if a&&z{
             jointly_visible+=1;
             if let Some((original,decoded))=owners{
@@ -272,14 +278,17 @@ fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],profile:&Limits
         let channel=first.rgba[i*4..i*4+4].iter().zip(&rgba[i*4..i*4+4]).map(|(&p,&q)|p.abs_diff(q)).max().unwrap_or(0);
         let displacement=if a&&z{(f64::from(first.depth[i])-f64::from(depth[i])).abs()}else{0.};
         color=color.max(channel);metric=metric.max(displacement);
-        if first_disagreement.is_none()&&(a!=z||owner_mismatch||channel>profile.maximum_color||displacement>profile.maximum_depth){
+        if first_disagreement.is_none()&&(a!=z||owner_mismatch||channel>profile.maximum_color||displacement>profile.maximum_depth||
+            profile.maximum_front_opacity.is_some_and(|limit|delta_opacity>limit)){
             first_disagreement=Some([i%profile.width as usize,i/profile.width as usize]);
         }
     }
     let matched=jointly_visible>=profile.minimum_foreground&&coverage_mismatch<=profile.maximum_mismatch
-        &&component_mismatch==0&&color<=profile.maximum_color&&metric<=profile.maximum_depth;
+        &&component_mismatch==0&&color<=profile.maximum_color&&metric<=profile.maximum_depth
+        &&profile.maximum_front_opacity.is_none_or(|limit|front_opacity_error<=limit);
     Ok(json!({"matched":matched,"jointForegroundPixels":jointly_visible,"coverageMismatchPixels":coverage_mismatch,
-        "foregroundComponentMismatchPixels":owners.map(|_|component_mismatch),"maximumRgbaChannelError8Bit":color,"maximumForegroundDepthDisplacementMetres":metric,"firstDisagreeingPixel":first_disagreement}))
+        "foregroundComponentMismatchPixels":owners.map(|_|component_mismatch),
+        "maximumFrontFragmentOpacityError8Bit":front_opacity_error,"maximumRgbaChannelError8Bit":color,"maximumForegroundDepthDisplacementMetres":metric,"firstDisagreeingPixel":first_disagreement}))
 }
 
 pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -381,7 +390,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                         .ok_or_else(||"E_BINDING: actual reopened raster face range".into()),b,c)?;
                     owners=Some((first,second));
                 }
-                compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),&profile,
+                compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),reopened.front_fragment_opacity(),&profile,
                     owners.as_ref().map(|(a,z)|(a,z)),b,c)
             })?;
             all&=receipt["matched"]==true;
@@ -412,6 +421,27 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
 #[cfg(test)]
 mod future_raster_parity_source{
     use super::*;
+    #[test]
+    fn identical_composited_rgba_cannot_hide_actual_front_opacity_change(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<24);
+        let mut policy=json!({"schema":"asterion.native-conventional-scene-sample-parity/1","width":8,"height":8,
+            "maximumChannelError8Bit":0,"maximumDepthDisplacementMetres":0.,"maximumCoverageMismatchPixels":0,
+            "minimumJointForegroundPixels":1,"requireParityForAlternate":true,"maximumVisibleFragmentOpacityError8Bit":0});
+        let mut rgba=vec![0u8;256];rgba[3]=255;
+        let mut depth=vec![f32::INFINITY;64];depth[0]=1.;
+        let mut ids=vec![u32::MAX;64];ids[0]=0;
+        let mut front=vec![0u8;64];front[0]=255;
+        let raster=SceneRaster{width:8,height:8,rgba:rgba.clone(),depth:depth.clone(),face_ids:ids.clone(),
+            front_fragment_opacity:front.clone(),metadata:Value::Null,work:0};
+        front[0]=128;
+        let mismatch=compare(&raster,&rgba,&depth,&ids,&front,&Limits::from(&policy).unwrap(),None,&mut b,&c).unwrap();
+        assert_eq!(mismatch["maximumRgbaChannelError8Bit"],0);
+        assert_eq!(mismatch["maximumFrontFragmentOpacityError8Bit"],127);
+        assert_eq!(mismatch["matched"],false);
+        policy.as_object_mut().unwrap().remove("maximumVisibleFragmentOpacityError8Bit");
+        assert_eq!(compare(&raster,&rgba,&depth,&ids,&front,&Limits::from(&policy).unwrap(),None,&mut b,&c).unwrap()["matched"],true);
+    }
+
     #[test]
     fn automatic_sample_clock_retains_endpoints_and_quantifies_nonbinary_source_ticks(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<24);
@@ -469,7 +499,7 @@ mod future_raster_parity_source{
             }}});
         let policy=json!({"schema":"asterion.native-conventional-scene-sample-parity/1","width":32,"height":32,
             "maximumChannelError8Bit":3,"maximumDepthDisplacementMetres":0.0001,"maximumCoverageMismatchPixels":0,
-            "minimumJointForegroundPixels":16,"requireParityForAlternate":true,"requireForegroundComponentAgreement":true,"samples":[a,m,z],
+            "minimumJointForegroundPixels":16,"requireParityForAlternate":true,"requireForegroundComponentAgreement":true,"maximumVisibleFragmentOpacityError8Bit":0,"samples":[a,m,z],
             "renderBudget":{"decodedBytes":67108864,"fragmentWork":50000000}});
         let mut failure_grant=Budget::new(1<<29,1<<31);failure_grant.reserve(4096).unwrap();
         let rejected=super::super::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"scene",
