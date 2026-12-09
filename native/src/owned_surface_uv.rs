@@ -853,12 +853,26 @@ mod developed_atlas_fixtures{
         let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
         let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
         assert_eq!(proof["components"][0]["actualDecodedCorrectiveMorphTargets"],1);
+        assert_eq!(proof["components"][0]["defaultCorrectiveBindSurface"]["maximumDecodedBindDisplacementMetres"],json!(0.1875));
+        assert_eq!(proof["components"][0]["defaultCorrectiveBindSurface"]["fullPosedOrArbitraryWeightQualification"],false);
         let mut wrong=asset.clone();
         wrong["components"][0]["morphTargets"][0]["positions"][inserted][2]=json!(0.1875);
         let written=crate::owned_codec::encode(&codec,&json!({"actual":wrong}),&mut b,&cancel)?;
         let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
         assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
             .unwrap_err().to_string().contains("differs from its pinned original native field"));
+        // A producer and the encoder can agree on the same malformed
+        // coefficients. The independently evaluated active shape still
+        // has to retain usable topology when its actual default is applied.
+        let mut collapsed=asset.clone();
+        let geometry=collapsed["components"][0]["vertices"].as_array().unwrap().iter()
+            .map(|row|row.as_array().unwrap().iter().map(|x|-x.as_f64().unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        collapsed["components"][0]["morphTargets"][0]["positions"]=json!(geometry);
+        collapsed["components"][0]["morphWeights"]=json!([1.]);
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":collapsed}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        assert!(super::super::verify_export(&collapsed,&decoded,&requirements,&policy,&mut b,&cancel)
+            .unwrap_err().to_string().contains("inadmissible actual/default corrective bind surface"));
         let mut direction=source;
         direction["components"][0]["normals"]=json!(vec![[0.,0.,1.];4]);
         direction["components"][0]["morph_targets"][0]["normals"]=json!([[0.,0.,0.],[0.,0.25,0.],[0.,0.5,0.],[0.,0.25,0.]]);

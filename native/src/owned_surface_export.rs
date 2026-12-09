@@ -441,6 +441,66 @@ fn verify_native_solid_correspondence(mesh:&Mesh,expected:&Value,requirements:&V
     Ok(json!({"state":"exact-native-and-decoded-material-nesting-agree","original":readback,"reopened":decoded_solid}))
 }
 
+/// Evaluate the *real decoded* default corrective geometry in bind space.
+/// An admissible byte field is not evidence that the actual active surface is
+/// usable. This is intentionally not an articulation or arbitrary-weight gate.
+fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],wanted:&Value,p:&Policy,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let targets=array(&part["morphTargets"])?;
+        if targets.is_empty(){return Ok(Value::Null);}
+        let weights=array(&part["morphWeights"])?;
+        if weights.len()!=targets.len(){return Err("E_EXPORT: exact actual morph control incidence".into());}
+        let mut active=Vec::new();b.reserve(bytes(targets.len(),48)?)?;
+        for (target,weight) in targets.iter().zip(weights){
+            b.charge(16,c)?;
+            let w=number(weight)? as f32;
+            if w!=0.&&!target["positions"].is_null(){active.push((array(&target["positions"])?,w));}
+        }
+        if active.is_empty(){
+            return Ok(json!({"state":"no-active-default-position-correction","completePoseQualification":false}));
+        }
+        let source=array(&part["vertices"])?;
+        if active.iter().any(|(rows,_)|rows.len()!=source.len()){
+            return Err("E_EXPORT: actual decoded corrective target position incidence".into());
+        }
+        b.reserve(bytes(source.len(),768)?.checked_add(bytes(indices.len(),128)?)
+            .ok_or("E_LIMIT: decoded default corrective surface workspace")?)?;
+        let mut corrected=Vec::new();corrected.try_reserve_exact(source.len())?;
+        let mut maximum=0f64;
+        for (i,p) in source.iter().enumerate(){
+            b.charge(32,c)?;
+            let rest=vector::<3>(p)?;
+            let mut xyz=rest.map(|x|x as f32);
+            // Use independently decoded source order, weights and raw
+            // accessor coefficients, with binary32 arithmetic as displayed.
+            for (values,weight) in &active{
+                b.charge(32,c)?;
+                let coefficient=vector::<3>(&values[i])?;
+                for axis in 0..3{xyz[axis]+=*weight*(coefficient[axis] as f32);}
+            }
+            if xyz.iter().any(|v|!v.is_finite()){
+                return Err("E_EXPORT: default decoded corrective positions overflow the actual representation".into());
+            }
+            let point=xyz.map(f64::from);
+            maximum=maximum.max(length(sub(rest,point)));
+            corrected.push(point);
+        }
+        let projected=json!({"vertices":corrected,"uv":part["uv"],"material":part["material"]});
+        let actual=collapsed(&projected,component,indices,vec![],vec![],b,c)?;
+        let mesh=admit(&actual,wanted,0,p,b,c)
+            .map_err(|why|format!("E_EXPORT: inadmissible actual/default corrective bind surface: {why}"))?;
+        let topology=topology(&mesh,p,b,c)?;
+        declared_topology(&mesh,&topology)?;
+        let overlap=intersections(&mesh,p,b,c)?;
+        if overlap["complete"]!=true{return Err("E_EXPORT: actual default corrective bind surface intersects itself".into());}
+        Ok(json!({"state":"observed-actual-decoded-default-corrective-bind-surface",
+            "decodedActivePositionTargets":active.len(),"maximumDecodedBindDisplacementMetres":maximum,
+            "actualTopology":topology_value(&topology),"selfIntersection":overlap,
+            "fullPosedOrArbitraryWeightQualification":false}))
+    })
+}
+
 fn actual_edit(mesh:&Mesh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let ratio=positive(&policy["exportEditRatio"])?;let trials=count(&policy["maximumEditTrials"])?;
     if ratio>0.1||trials==0{return Err("E_TYPE: bounded local edit probe policy".into());}
@@ -999,6 +1059,12 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let mesh=admit(&source,&wanted,joints.len(),&check,b,c)?;let topology=topology(&mesh,&check,b,c)?;
             let baseline=intersections(&mesh,&check,b,c)?;
             if baseline["complete"]!=true{return Err("E_EXPORT: independently decoded component self-intersects before editing".into());}
+            let default_corrective=if morph_lanes==0{Value::Null}
+            else if !expected_indices.is_empty(){
+                json!({"state":"skinned-default-requires-independent-posed-observation",
+                    "substitutedBindSpaceForPosedObservation":false})
+            }else{observe_default_morph_surface(component,part,&indices,&wanted,&check,b,c)?};
+            b.reserve(crate::native_program::value_bytes(&default_corrective,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let decoded_solid_boundary=solid_nesting::observe(&mesh,&topology,&wanted,check.pairs,b,c)?;
             let decoded_solid_boundary=verify_native_solid_correspondence(&mesh,component,&wanted,decoded_solid_boundary,&check,b,c)?;
             if active_instances>1{
@@ -1135,7 +1201,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                 "uvPairChecks":tested,"decodedUvDistortion":uv_distortion, "decodedVertexColorSets":color_lanes, "actualAuthoredNormalTangentBasisDecoded":tangent_basis,"actualDecodedCorrectiveMorphTargets":morph_lanes,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"interiorSubdivisionVerification":interior,"diagonalMaterialPointVerification":diagonal_point_observation,"diagonalFieldVerification":diagonal_field_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                 "uvPairChecks":tested,"decodedUvDistortion":uv_distortion, "decodedVertexColorSets":color_lanes, "actualAuthoredNormalTangentBasisDecoded":tangent_basis, "actualDecodedCorrectiveMorphTargets":morph_lanes,"defaultCorrectiveBindSurface":default_corrective,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"interiorSubdivisionVerification":interior,"diagonalMaterialPointVerification":diagonal_point_observation,"diagonalFieldVerification":diagonal_field_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !diagonal_fields_envelope.is_null()&&observed_diagonal_fields!=array(&diagonal_fields_envelope["domains"])?.len(){
             return Err("E_BINDING: an original diagonal field domain has no actual active decoded component".into());
