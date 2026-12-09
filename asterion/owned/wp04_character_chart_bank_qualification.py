@@ -7,7 +7,7 @@ import struct
 from pathlib import Path
 
 from .character_reconstruction_native import METRIC_FROZEN_OPERATION
-from .conformance import NativeIndependentInstrument
+from .conformance import NativeIndependentInstrument,reserved
 from .contracts import OwnedFault
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
@@ -150,6 +150,14 @@ def validate_host(session,b):
 
 
 def observe_character_bank(outcome,records,b,budget):
+    # The existing outcome holds raw wire/native arrays; charge separately
+    # for independently decoded exact-rational rays, faces and incidence.
+    size=b["glb"]["maximumTriangles"]*6144+b["glb"]["maximumVertices"]*512+65536
+    with reserved(budget,size):
+        return _observe_character_bank(outcome,records,b,budget)
+
+
+def _observe_character_bank(outcome,records,b,budget):
     native=outcome.native_state;before=native["receiversBefore"];steps=native["steps"]
     if (before!=native["receiversAfter"] or any(before[r]["authority"]!="authorized-for-observation" or not before[r]["materialized"]
             or any(before[r][k]!=p[k] for k in PINS) for r,p in b["sources"].items())):
