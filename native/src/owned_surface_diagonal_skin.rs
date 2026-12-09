@@ -64,6 +64,26 @@ fn actual_palette(part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Resul
     Ok(out)
 }
 
+/// The decoded field proof is about the same actual source. A loose export
+/// tolerance for arbitrary assets cannot substitute a different protected
+/// skin law even if the altered law also has nonzero rank.
+pub(crate) fn bind_wire_palette(native:&Value,decoded:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.with_live_scope(|b|{
+        let source=native_palette(native,quad,b,c)?;
+        let observed=actual_palette(decoded,quad,b,c)?;
+        for (original,actual) in source.iter().zip(&observed){
+            if original.len()!=actual.len(){return Err("E_EXPORT: exact protected skin palette incidence changed".into());}
+            for ((id,value),(joint,wire)) in original.iter().zip(actual){
+                b.charge(16,c)?;
+                if id!=joint||f64::from(*value as f32)!=*wire{
+                    return Err("E_EXPORT: actual protected skin coefficient differs from original binary32 projection".into());
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 enum Rig<'a>{Native(&'a Value),Decoded{native:&'a Value,glb:&'a Value,ids:&'a [Value],inverses:&'a [Value]}}
 struct Joint<'a>{parent:Option<usize>,inverse:Option<Matrix>,translation:Vec3,scale:Vec3,rotation:[f64;4],path:Option<Track<'a>>,rotation_path:Option<Track<'a>>,scale_path:Option<Track<'a>>}
 
@@ -436,6 +456,34 @@ mod fixtures{
         asset["timeline"]["channels"][1]["samples"][1][0]=json!(0.);
         assert!(native(&asset,&part,quad,&mut b,&c).is_err());
     }
+    #[test]
+    fn protected_uniform_palette_readback_accepts_exact_wire_roundoff_but_not_substituted_weights(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);let quad=[0,1,2,3];
+        let joint=|name:&str|json!({"id":name,"parent":null,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        let i=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        let flat=(0..4).flat_map(|j|(0..4).map(move|k|i[k][j])).collect::<Vec<_>>();
+        let scene=json!({"joints":[joint("a"),joint("z")],"inverse_bind_matrices":[i,i]});
+        let native=[0.1,0.9];let actual=native.map(|v|f64::from(v as f32));
+        assert_ne!(actual[0]+actual[1],1.);
+        let original=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+            "joint_indices":vec![[0,1];4],"weights":vec![native;4]});
+        let mut decoded=json!({"vertices":original["vertices"],"jointSets":{"0":vec![[0,1,0,0];4]},
+            "weightSets":{"0":vec![[actual[0],actual[1],0.,0.];4]}});
+        let node=|index:usize,id:&str|json!({"index":index,"name":id,"children":[],"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        let glb=json!({"nodes":[node(0,"a"),node(1,"z")],"document":{"nodes":[{},{}]},
+            "skins":[{"joints":[0,1],"inverseBindMatrices":[flat.clone(),flat]}]});
+        let cap=b.live_bytes;
+        bind_wire_palette(&original,&decoded,quad,&mut b,&c).unwrap();
+        assert_eq!(b.live_bytes,cap);
+        assert!(reopen_uniform(&scene,&glb,&decoded,quad,&mut b,&c).is_ok());
+        let next=f32::from_bits((native[0] as f32).to_bits()+1);
+        for n in 0..4{decoded["weightSets"]["0"][n][0]=json!(f64::from(next));}
+        assert!(reopen_uniform(&scene,&glb,&decoded,quad,&mut b,&c).is_ok());
+        assert!(bind_wire_palette(&original,&decoded,quad,&mut b,&c).is_err());
+    }
+
     #[test]
     fn actual_blended_siblings_keep_one_moving_affine_map_across_distinct_bind_pivots(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);let quad=[0,1,2,3];

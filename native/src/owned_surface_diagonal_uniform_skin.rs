@@ -1,7 +1,7 @@
 //! A constant spatial palette defines one affine position map, but the
 //! weighted linear part can still become singular. Observe the actual
 //! asynchronous hierarchy and GLB controls over the entire admitted clock.
-use super::{control,cubic,exact_affine_enclosure,rows,Joint,Palette,Rig,Track};
+use super::{control,cubic,rows,Joint,Palette,Rig,Track};
 use crate::{owned_inference::Budget,owned_mechanics::interval::{sqrt_range,Range},
     owned_skin::RotationArc,Result};
 use serde_json::json;
@@ -115,11 +115,12 @@ fn cell(joints:&BTreeMap<usize,Joint<'_>>,weights:&BTreeMap<usize,f64>,t:Option<
 pub(super) fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     let weights=&palette[0];
     if weights.is_empty()||palette.iter().any(|r|r!=weights){return Err("E_BINDING: actual uniform diagonal skin palette required".into());}
-    let values=weights.values().copied().collect::<Vec<_>>();
-    b.reserve(u64::try_from(values.len())?.checked_mul(24).ok_or("E_LIMIT: uniform skin partition")?)?;
-    if exact_affine_enclosure(&vec![1.;values.len()],&values,-1.,b,c)?!=[0.,0.]{
-        return Err("E_BINDING: exact uniform skin partition".into());
-    }
+    // Scene evaluation divides by the positive total weight. For an
+    // identical spatial palette that denominator is common to all four
+    // corners, so rank is exactly the rank of the unnormalized numerator.
+    // Reopened binary32 weights may not sum to exactly one even when the
+    // authored decimal partition is accepted and all actual slots match.
+    // All stored positive weights were already checked by palette admission.
     let mut joints=BTreeMap::new();let mut needed=BTreeSet::new();
     needed.extend(weights.keys().copied());
     while let Some(id)=needed.pop_last(){

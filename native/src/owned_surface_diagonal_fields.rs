@@ -161,6 +161,11 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         if quad.iter().any(|&v|v>=native.len()||v>=actual.len()){
             return Err("E_BINDING: stale original diagonal vertex identity".into());
         }
+        if !skin_ids.is_empty()||!skin_weights.is_empty()||
+            decoded["jointSets"].as_object().is_some_and(|v|!v.is_empty())||
+            decoded["weightSets"].as_object().is_some_and(|v|!v.is_empty()){
+            diagonal_skin::bind_wire_palette(component,decoded,quad,b,c)?;
+        }
         let mut points=[[0.;3];4];
         let original=array(&record["originalPointsMetres"])?;
         let ancestry=array(&record["originalVertexAncestry"])?;
@@ -261,7 +266,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     }
     if domains==0{return Ok((Value::Null,0));}
     b.reserve(512)?;
-    Ok((json!({"actualDecodedDiagonalDomains":domains,"actualAffineFieldCoefficientsChecked":true,
+    Ok((json!({"actualDecodedDiagonalDomains":domains,"actualAffineFieldCoefficientsChecked":true,"actualProtectedSkinCoefficientsBoundToWire":true,
         "decodedMorphTargetCount":array(&decoded["morphTargets"])?.len(),
         "actualDecodedFiniteNondegenerateBindSpaceMorphPoses":finite_poses,
         "actualDecodedContinuousBindSpaceMorphSpans":curve_spans,"actualDecodedProtectedStepMorphHolds":step_holds,
