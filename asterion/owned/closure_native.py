@@ -259,6 +259,26 @@ def full_file_program(namespace, plan, operations):
     metric_element_ref=lambda item, suffix: record(nativeRef=metric_element_key(item,suffix))
     metric_illustrations=var("metric_illustrations")
     metric_illustration=var("measured_illustration")
+    element_link=var("measured_element_link")
+    element_item=var("measured_element")
+    def element_link_key(item, link):
+        return concat(get(item,"/key"),const(":feature:"),{"op":"digest",
+            "domain":"K01-retained-independent-element-feature/v1","value":get(link,"/name")})
+    def element_feature_ref(item, link):
+        return record(nativeRef=element_link_key(item,link))
+    def element_edges(item, link):
+        base=dict(feature=element_feature_ref(item,link),scope=const("independent-equipment-original-registration"),
+            evidence=array(get(item,"/evidenceRoot"),get(item,"/illustration/originalEvidenceRoot")))
+        return array(record(**base,representation=metric_element_ref(item,""),
+                locator=record(kind=const("triangle-barycentric"),triangle=get(link,"/triangle"),barycentric=get(link,"/barycentric"))),
+            record(**base,representation=metric_element_ref(item,":illustration"),
+                locator=record(kind=const("point"),point=get(link,"/point"),coordinateSpace=const("pixels"),tolerance=const(2),
+                    path=get(link,"/path"),id=get(link,"/pathId"),index=get(link,"/pointIndex"),swatch=get(link,"/swatch"))))
+    element_links=lambda item: get(item,"/illustration/links",[])
+    native_element=lambda item: branch(compare("gt",length(element_links(item)),const(0)),
+        merge(get(item,"/native"),record(semanticBindings=map_(element_links(item),"measured_element_link",
+            record(node=get(item,"/native/node",0),primitive=get(item,"/native/primitive",0),
+                triangle=get(element_link,"/triangle"),target=element_feature_ref(item,element_link))))),get(item,"/native"))
     def metric_content(role):
         key="character."+role
         retained=get(get(proposal,"/content"),"/"+key,[])
@@ -315,7 +335,13 @@ def full_file_program(namespace, plan, operations):
                 merge(proposal,record(objects=concat(get(proposal,"/objects"),branch(var("metric_scene_bound"),
                     array(record(key=var("metric_scene_role"),type=const("native:representation"),payload=var("metric_scene"))),const([])),
                     map_(var("metric_element_keys"),"item",record(key=get(var("item"),"/key"),
-                        type=const("native:representation"),payload=get(var("item"),"/native"))),
+                        type=const("native:representation"),payload=native_element(var("item")))),
+                    flat(map_(metric_illustrations,"measured_element",map_(element_links(element_item),"measured_element_link",
+                        record(key=element_link_key(element_item,element_link),type=const("character:feature"),
+                            payload=record(role=const("independent-equipment-feature"),name=get(element_link,"/name"),
+                                native=record(position=get(element_link,"/worldPosition"),frame=get(element_item,"/native/frame"),
+                                    units=const("m"),registeredLabel=get(element_link,"/name")),
+                                evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot"))))))),
                     map_(metric_illustrations,"measured_illustration",record(
                         key=metric_element_key(metric_illustration,":illustration"),type=const("native:representation"),
                         payload=get(metric_illustration,"/illustration/native"))),
@@ -326,6 +352,13 @@ def full_file_program(namespace, plan, operations):
                             representations=record(**{"2d":metric_element_ref(metric_illustration,":illustration"),
                                 "3d":metric_element_ref(metric_illustration,"")}))))),
                     content=merge(get(proposal,"/content"),*(metric_content(role) for role in ELEMENT_ROLES)),
+                    relations=concat(get(proposal,"/relations"),flat(map_(metric_illustrations,"measured_element",
+                        map_(element_links(element_item),"measured_element_link",record(
+                            key=concat(element_link_key(element_item,element_link),const(":registration")),
+                            type=const("character:independent-equipment-registration"),payload=record(
+                                subject=element_feature_ref(element_item,element_link),
+                                ports=record(mesh=metric_element_ref(element_item,""),plate=metric_element_ref(element_item,":illustration")),
+                                evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot")))))))),
                     mechanisms=concat(get(proposal,"/mechanisms"),array(record(
                     key=var("metric_fit_role"),kernel=const("native.program"),mode=const("deterministic"),
                     program=const({"nativeFitProgram":METRIC_FIT}),contract=const(metric_reconstruction_contract()))),
@@ -335,7 +368,10 @@ def full_file_program(namespace, plan, operations):
                         branch(var("metric_elements_available"),
                             record(**{MEASURED_ELEMENT_OPERATION:record(nativeRef=var("metric_element_role"))}),const({}))),
                     data=merge(get(proposal,"/data"),record(character=merge(get(proposal,"/data/character",{}),
-                        record(measuredMetricAcquisition=record(state=const("retained-native-inferred-candidate"),
+                        record(correspondences=concat(get(proposal,"/data/character/correspondences",[]),
+                            flat(map_(metric_illustrations,"measured_element",flat(map_(element_links(element_item),
+                                "measured_element_link",element_edges(element_item,element_link)))))),
+                        measuredMetricAcquisition=record(state=const("retained-native-inferred-candidate"),
                             operation=record(nativeRef=var("metric_fit_role")),independentlyAccepted=const(False),canonical=const(False),
                             independentElements=map_(var("metric_element_keys"),"item",record(
                                 element=get(var("item"),"/element"),role=get(var("item"),"/role"),source=get(var("item"),"/source"),
@@ -416,6 +452,17 @@ def full_file_program(namespace, plan, operations):
         ("operations", call("closure.bind-value", get(proposal, "/operations"), var("ids"))),
         ("content", call("closure.bind-value", get(proposal, "/content"), var("ids"))),
         ("data", call("closure.bind-value", get(proposal, "/data"), var("ids"))),
+        *([("data",branch(compare("gt",length(var("metric_illustrations")),const(0)),
+            merge(var("data"),record(character=merge(get(var("data"),"/character",{}),record(features=merge(
+                get(var("data"),"/character/features",{}),object_(
+                    flat(map_(metric_illustrations,"measured_element",map_(element_links(element_item),"measured_element_link",
+                        record(key=element_link_key(element_item,element_link),label=get(element_link,"/name"),
+                            position=get(element_link,"/worldPosition"),frame=get(element_item,"/native/frame"),
+                            evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot")))))),
+                    "registered_feature",at(var("ids"),get(var("registered_feature"),"/key")),
+                    record(role=const("independent-equipment-feature"),name=get(var("registered_feature"),"/label"),
+                        native=record(position=get(var("registered_feature"),"/position"),frame=get(var("registered_feature"),"/frame"),units=const("m")),
+                        evidence=get(var("registered_feature"),"/evidence")))))))),var("data")))] if derivative=="K01" else []),
         *([("objects",call("plate.materialize",var("objects"),var("content"),var("data"),
             flat(map_(get(inputs,"/evidence"),"source",concat(array(get(var("source"),"/root")),
                 get(var("source"),"/provenance/sources",[]))))))] if derivative=="K01" else []),

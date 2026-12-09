@@ -330,6 +330,15 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
                     let point=[f64::from(image_bounds[0])+x*f64::from(image_bounds[2])/if normalized{1.}else{f64::from(image.width())},f64::from(image_bounds[1])+y*f64::from(image_bounds[3])/if normalized{1.}else{f64::from(image.height())}];
                     if point.iter().any(|value|!value.is_finite()||value.abs()>f64::from(f32::MAX)){return Err("E_NUMERIC: native image correspondence transform".into());}mapped.push(point.map(|v|v as f32));}
                 if let Some(first)=mapped.first().copied(){mapped.push(first);}f.path(&mapped,ACCENT,false);
+            }else if locator["kind"]=="point"{
+                let [x,y]=real_array::<2>(&locator["point"])?;
+                let [sx,sy]=if locator["coordinateSpace"]=="normalized"{[1.,1.]}else{[f64::from(image.width()),f64::from(image.height())]};
+                let x=image_bounds[0]+(x/sx)as f32*image_bounds[2];let y=image_bounds[1]+(y/sy)as f32*image_bounds[3];
+                if [x,y].into_iter().all(f32::is_finite)&&x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[3]{
+                    grant.charge(64)?;
+                    f.path(&[[x-5.,y],[x+5.,y]],ACCENT,false);
+                    f.path(&[[x,y-5.],[x,y+5.]],ACCENT,false);
+                }
             }
         }
     }Ok(())
@@ -352,7 +361,20 @@ fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)-
                 if hex.len()!=6{return Err("E_TYPE: palette color".into());}let mut rgb=[0u16;3];for(k,pair)in hex.as_bytes().chunks_exact(2).enumerate(){rgb[k]=u16::from_str_radix(std::str::from_utf8(pair)?,16)?;}rgb};
             if rgb.iter().any(|v|*v>255){return Err("E_TYPE: palette channel".into());}ui.fill(f,[x,y,width-8.,16.],rgb.map(|v|v as u8))?;
             let title=label(swatch);ui.text(f,x,y+34.,12.,title,MUTED,width-8.,Face::Sans)?;
-            if let Some(feature)=swatch["feature"].as_str().or_else(||swatch["target"].as_str()){
+            let mut observed_feature=None;
+            if let Some(swatch_id)=swatch["id"].as_str(){
+                for edge in snapshot["data"]["character"]["correspondences"].as_array().into_iter().flatten(){
+                    ui.grant.charge(1)?;
+                    if edge["representation"]==card["id"]&&edge["scope"]=="independent-equipment-original-registration"&&
+                        edge["locator"]["swatch"]==swatch_id{
+                        let feature=edge["feature"].as_str().ok_or("E_TYPE: registered plate swatch association")?;
+                        if observed_feature.replace(feature).is_some(){
+                            return Err("E_AMBIGUOUS: registered plate swatch selects several equipment features".into());
+                        }
+                    }
+                }
+            }
+            if let Some(feature)=swatch["feature"].as_str().or_else(||swatch["target"].as_str()).or(observed_feature){
                 let mut q=select_action(snapshot,card["id"].as_str().ok_or("E_TYPE: card identity")?);q["feature"]=json!(feature);
                 ui.interaction(f,[x,y,width-8.,40.],q,Some(("button",title)))?;
             }x+=width;

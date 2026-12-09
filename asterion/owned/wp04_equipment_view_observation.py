@@ -124,7 +124,7 @@ def _feature_links(feature, mesh, vector, name, reference, selection, budget):
     surface=matched[mesh["id"]][0].get("locator",{})
     planar=matched[vector["id"]][0].get("locator",{})
     if (surface.get("kind")!="triangle-barycentric" or surface.get("triangle")!=reference["triangle"]
-            or planar.get("kind") not in {"path-point","path-segment","bezier-parameter"}
+            or planar.get("kind") not in {"point","path-point","path-segment","bezier-parameter"}
             or planar.get("path")!=reference["vectorPath"] or planar.get("id")!=reference["vectorPathId"]
             or exact_pointer(vector["native"],reference["vectorPath"]).get("id")!=reference["vectorPathId"]):
         _fail("live selected feature incidence does not reach the originally authored path and mesh")
@@ -138,7 +138,8 @@ def _feature_links(feature, mesh, vector, name, reference, selection, budget):
     count=0
     for swatch in swatches:
         budget.charge(work=2)
-        if isinstance(swatch,dict) and (swatch.get("feature")==name or swatch.get("target")==name):
+        if isinstance(swatch,dict) and (swatch.get("feature")==name or swatch.get("target")==name
+                or (isinstance(planar.get("swatch"),str) and swatch.get("id")==planar["swatch"])):
             count+=1
     if count!=1:
         _fail("the palette below this plate must expose the same exact selected feature")

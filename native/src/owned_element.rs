@@ -77,6 +77,89 @@ pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Va
     Ok(native.clone())
 }
 
+/// Check signed equipment feature claims against actual plate path incidence
+/// and exact selected rest-mesh coordinates. No semantics are inferred from
+/// palette colour or geometry alone.
+pub(crate) fn observe_plate_links(mesh:&Value,plate:&Value,request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    fn vector<const N:usize>(value:&Value)->Result<[f64;N]>{
+        let row=rows(value)?;
+        if row.len()!=N{return Err("E_TYPE: equipment registration coordinate arity".into());}
+        let mut result=[0.;N];for (i,v) in row.iter().enumerate(){
+            result[i]=v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: finite equipment registration coordinate")?;
+        }Ok(result)
+    }
+    let links=rows(&request["links"])?;
+    if links.is_empty(){return Ok(json!([]));}
+    if mesh["isolation"]["bodyGeometryIncluded"]!=false||mesh["units"]!="m"||
+        !matches!(mesh["space"].as_str(),Some("world"|"rig-bind-world"))||
+        mesh.get("transform").is_some_and(|t|t!=&json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]))||
+        plate.get("transform").is_some(){
+        return Err("E_EVIDENCE: exact common world's calibrated independent equipment rest geometry".into());
+    }
+    let camera=rows(&request["camera"])?;
+    if camera.len()!=3{return Err("E_TYPE: 3-by-4 independently calibrated equipment plate camera".into());}
+    let [a,d,n]=[vector::<4>(&camera[0])?,vector::<4>(&camera[1])?,vector::<4>(&camera[2])?];
+    let det=|i:usize,j:usize,k:usize|a[i]*(d[j]*n[k]-d[k]*n[j])-a[j]*(d[i]*n[k]-d[k]*n[i])+a[k]*(d[i]*n[j]-d[j]*n[i]);
+    let rank=[det(0,1,2),det(0,1,3),det(0,2,3),det(1,2,3)];
+    if !rank.iter().all(|v|v.is_finite())||!rank.iter().any(|v|*v!=0.){
+        return Err("E_EVIDENCE: degenerate equipment camera calibration".into());
+    }
+    let epsilon=request["maximumPixelError"].as_f64().filter(|v|v.is_finite()&&*v>0.&&*v<=0.5)
+        .ok_or("E_EVIDENCE: point-registration requires its signed subpixel tolerance")?;
+    let paths=rows(&plate["paths"])?;
+    let vertices=rows(&mesh["vertices"])?;let faces=rows(&mesh["faces"])?;
+    let swatches=plate["palette"].as_array().or_else(||plate["palette"]["swatches"].as_array())
+        .or_else(||plate["palette"]["colors"].as_array()).ok_or("E_EVIDENCE: actual landmark colour palette")?;
+    let height=plate["height"].as_u64().or_else(||plate["extent"][1].as_u64()).ok_or("E_TYPE: registered plate height")?;
+    let width=plate["width"].as_u64().or_else(||plate["extent"][0].as_u64()).ok_or("E_TYPE: registered plate width")?;
+    let bytes=u64::try_from(links.len())?.checked_mul(4096).ok_or("E_LIMIT: retained equipment correspondence rows")?;
+    b.reserve(bytes)?;
+    let mut identities=BTreeSet::new();let mut triangles=BTreeSet::new();let mut swatch_ids=BTreeSet::new();
+    let mut observed=Vec::new();observed.try_reserve_exact(links.len())?;
+    for link in links{
+        b.charge(96,c)?;
+        let name=link["name"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=256).ok_or("E_TYPE: independent measured feature name")?;
+        let triangle=index(&link["triangle"],faces.len())?;
+        let path_index=index(&link["pathIndex"],paths.len())?;
+        let palette_index=index(&link["paletteIndex"],swatches.len())?;
+        let swatch=swatches[palette_index]["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: exact source swatch identity")?;
+        if !identities.insert(name)||!triangles.insert(triangle)||!swatch_ids.insert(swatch){
+            return Err("E_AMBIGUOUS: equipment feature lacks distinct exact face and palette observations".into());
+        }
+        let mut count=0;
+        for row in swatches{b.charge(1,c)?;if row["id"]==swatch{count+=1;}}
+        if count!=1{return Err("E_AMBIGUOUS: equipment plate repeats a measured source swatch".into());}
+        let path=&paths[path_index];
+        let path_id=path["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: actual editable element path identity")?;
+        if path["included"]==false||path["visible"]==false||path["opacity"].as_f64()==Some(0.)||
+            path.get("commands").is_some()||path.get("transform").is_some(){
+            return Err("E_EVIDENCE: source link in this chart needs an actual untransformed visible polyline".into());
+        }
+        let points=rows(&path["points"])?;let point_index=index(&link["pointIndex"],points.len())?;
+        let p=vector::<2>(&points[point_index])?;
+        if p[0]<0.||p[1]<0.||p[0]>=width as f64||p[1]>=height as f64{return Err("E_EVIDENCE: measured original element point outside plate".into());}
+        let weights=vector::<3>(&link["barycentric"])?;
+        if weights.iter().any(|v|*v<0.||*v>1.)||((weights[0]+weights[1]+weights[2])-1.).abs()>1e-12{
+            return Err("E_EVIDENCE: finite source triangle barycentric location".into());
+        }
+        let ids=rows(&faces[triangle])?;
+        if ids.len()!=3{return Err("E_TYPE: exact measured source triangle incidence".into());}
+        let mut world=[0.,0.,0.,1.];
+        for i in 0..3{let v=vector::<3>(&vertices[index(&ids[i],vertices.len())?])?;
+            for k in 0..3{world[k]+=weights[i]*v[k];}}
+        let dot=|row:[f64;4]|(0..4).map(|k|row[k]*world[k]).sum::<f64>();
+        let z=dot(n);let q=[dot(a)/z,dot(d)/z];
+        let error=(q[0]-p[0]).hypot(q[1]-p[1]);
+        if !z.is_finite()||z<=0.||!error.is_finite()||error>epsilon{
+            return Err("E_EVIDENCE: actual rest-mesh anchor does not project to the measured editable plate point".into());
+        }
+        observed.push(json!({"name":name,"triangle":triangle,"barycentric":weights,"worldPosition":[world[0],world[1],world[2]],
+            "path":format!("/paths/{path_index}"),"pathId":path_id,"pointIndex":point_index,"point":p,"swatch":swatch,
+            "projectedPixel":q,"errorPixels":error,"maximumErrorPixels":epsilon}));
+    }
+    Ok(Value::Array(observed))
+}
+
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual independent element incidence".into())}
 fn index(v:&Value,n:usize)->Result<usize>{let i=usize::try_from(v.as_u64().ok_or("E_TYPE: exact element index")?)?;if i<n{Ok(i)}else{Err("E_RANGE: actual element incidence".into())}}
 fn owned(v:&Value,owner:&str)->Result<bool>{let row=rows(v)?;let mut unique=BTreeSet::new();for id in row{let id=id.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual semantic element owner")?;
@@ -521,6 +604,30 @@ mod independent_illustration_tests {
         let mut wrong=original;
         wrong["palette"][0]["rgb"]=json!([256,0,0]);
         assert!(verify_plate(&wrong,&mut b,&c).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod independent_equipment_registration_tests {
+    use super::*;
+    #[test]
+    fn actual_rest_face_reprojects_to_a_distinct_editable_path_and_palette_swatch()->Result<()>{
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<20,2_000_000);
+        let mesh=json!({"units":"m","space":"world","isolation":{"bodyGeometryIncluded":false},
+            "vertices":[[0,0,1],[1,0,1],[0,1,1]],"faces":[[0,1,2]]});
+        let plate=json!({"width":24,"height":24,"paths":[{"id":"trim-path","points":[[6,6],[12,6]]}],
+            "palette":[{"id":"trim-cloth","rgb":[100,40,25]}]});
+        let request=json!({"camera":[[24,0,0,0],[0,24,0,0],[0,0,1,0]],"maximumPixelError":0.1,
+            "links":[{"name":"trim","triangle":0,"barycentric":[0.5,0.25,0.25],"pathIndex":0,"pointIndex":0,"paletteIndex":0}]});
+        let observed=observe_plate_links(&mesh,&plate,&request,&mut b,&c)?;
+        assert_eq!(observed[0]["projectedPixel"],json!([6.,6.]));
+        assert_eq!(observed[0]["swatch"],"trim-cloth");
+        let mut wrong=plate.clone();wrong["paths"][0]["points"][0]=json!([7,6]);
+        assert!(observe_plate_links(&mesh,&wrong,&request,&mut b,&c).is_err());
+        let mut wrong=mesh.clone();wrong["vertices"][0][2]=json!(2);
+        assert!(observe_plate_links(&wrong,&plate,&request,&mut b,&c).is_err());
         Ok(())
     }
 }

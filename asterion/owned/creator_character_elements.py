@@ -71,7 +71,7 @@ def _single_element_record(page, code):
         Q("eq",Len(G(page,"/records")),C(1))),G(page,"/records"),code),C(0)),"/value")
 
 
-def _element_plate(grant, owner, scope):
+def _element_plate(grant, owner, scope, mesh, mesh_digest):
     # This first portable source profile is actual self-contained vector data;
     # reject media refs or reconstruction from the chosen mesh. The original
     # palette and legend travel with it, independently of the 3D source.
@@ -86,9 +86,14 @@ def _element_plate(grant, owner, scope):
         Q("eq",G(evidence,"/bodyGeometryIncluded"),C(False)),
         Q("eq",G(evidence,"/canonicalMutation"),C(False)),
         Q("eq",G(grant,"/candidateDigest"),{"op":"digest","domain":"K01-retained-independent-element-illustration/v1","value":evidence}))
+    registration=optional_get(evidence,"/measuredRegistration",None)
+    links=T(Q("eq",registration,C(None)),C([]),Require(
+        Q("eq",G(registration,"/meshCandidateDigest"),mesh_digest),
+        {"op":"geometry.observe-independent-element-links","mesh":mesh,"plate":original,"request":registration},
+        "exact-measured-element-plate-links-authorized-for-same-3D-source"))
     return L([("plate_page",_query_pinned_element(grant)),
         ("plate_record",_single_element_record(V("plate_page"),"one-actual-independently-retained-element-illustration"))],
-        Require(predicate,R(native={"op":"media.verify-independent-element-plate","native":original},
+        Require(predicate,R(native={"op":"media.verify-independent-element-plate","native":original},links=links,
             nativeDigest={"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":original},
             source=R(**{key:G(grant,"/source/"+key) for key in ("namespace","revision","object")}),
             originalEvidenceRoot=G(grant,"/evidenceRoot"),
@@ -139,7 +144,7 @@ def element_acquisition_function():
             Q("eq",G(native,"/isolation/bodyGeometryIncluded"),C(False)),
             Q("eq",G(native,"/isolation/owner"),owner),Q("eq",G(native,"/units"),C("m")),
             Q("eq",G(native,"/frame"),G(scope,"/frame"))),C(True),"element-reopen-excludes-foreign-geometry-and-preserves-original-buffer")),
-        ("plate",T(Q("ne",G(grant,"/illustration"),C(None)),_element_plate(G(grant,"/illustration"),owner,scope),C(None)))],
+        ("plate",T(Q("ne",G(grant,"/illustration"),C(None)),_element_plate(G(grant,"/illustration"),owner,scope,native,G(grant,"/candidateDigest")),C(None)))],
         R(element=owner,role=G(grant,"/role"),native=native,source=handle,evidenceRoot=G(grant,"/evidenceRoot"),
             sourceDigest=G(grant,"/candidateDigest"),canonicalMutation=C(False),
             independent2DAcquired=Q("ne",V("plate"),C(None)), illustration=V("plate"),appliedToCharacterBody=C(False),
