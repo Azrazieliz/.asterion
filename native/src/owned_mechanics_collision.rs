@@ -637,17 +637,37 @@ fn moving_axis(a:[Point;3],z:[Point;3],radius:f64,b:&mut Budget,c:&AtomicBool)->
 // intersection witness. Directed ranges make this valid at every parameter
 // in the cell; grazing, coplanarity and undecidable very small cells remain
 // unresolved rather than being classified from an asserted contact.
+#[path="owned_mechanics_correlated_narrow.rs"]mod correlated_narrow;
 fn edge_crossing(start:Point,end:Point,face:[Point;3])->Option<[Range;4]>{
-    let direction=subtract(end,start);
-    let ab=subtract(face[1],face[0]);let ac=subtract(face[2],face[0]);
+    edge_crossing_from_differences(subtract(end,start),subtract(face[1],face[0]),
+        subtract(face[2],face[0]),subtract(start,face[0]))
+}
+fn edge_crossing_from_differences(direction:Point,ab:Point,ac:Point,offset:Point)->Option<[Range;4]>{
     let h=cross(direction,ac);let determinant=dot(ab,h);
     if !determinant.defined||determinant.low<=0.&&determinant.high>=0.{return None;}
-    let offset=subtract(start,face[0]);let q=cross(offset,ab);
-    let t=dot(ac,q).div(determinant);
-    let u=dot(offset,h).div(determinant);let v=dot(direction,q).div(determinant);
+    let q=cross(offset,ab);
+    let time=dot(ac,q);
+    let u=dot(offset,h);let v=dot(direction,q);
+    // Directed homogeneous complements retain the actual orientation
+    // before division; 1 minus wide quotients can erase genuine inside
+    // support, even though each barycentric complement has a strict sign.
+    let w=determinant.sub(u).sub(v);
+    let rest=determinant.sub(time);
+    let values=[time,u,v,w,rest];
+    let sign=if determinant.low>0.{1.}else{-1.};
+    if values.iter().all(|value|value.defined&&(if sign>0.{value.low}else{-value.high})>0.){
+        let inside=|value:Range|{
+            let v=value.div(determinant);
+            if !v.defined{return v;}
+            Range::interval(v.low.max(0.),v.high.min(1.))
+        };
+        let confirmed=[time,u,v,w].map(inside);
+        if confirmed.iter().all(|v|v.defined){return Some(confirmed);}
+    }
+    let [t,u,v]=[time,u,v].map(|value|value.div(determinant));
     let w=Range::exact(1.).sub(u).sub(v);
-    let values=[t,u,v,w];
-    (t.high<1.&&values.iter().all(|value|value.defined&&value.low>0.)).then_some(values)
+    let confirmed=[t,u,v,w];
+    (t.high<1.&&confirmed.iter().all(|value|value.defined&&value.low>0.)).then_some(confirmed)
 }
 
 fn transverse_crossing(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,usize,[Range;4])>>{
@@ -919,16 +939,40 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
     let area=|positions:[Point;3]|{
         let normal=cross(subtract(positions[1],positions[0]),subtract(positions[2],positions[0]));dot(normal,normal)
     };
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut frame_bound=None;let mut reference_area=None;
+    let mut relative_source=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut frame_bound=None;let mut reference_area=None;let mut source_relative_area=false;
         let bound=if visited<limit{visited+=1;let u=Range::interval(segment.low,segment.high);
             let world=vertices(triangle,sources,path,time,u,program,b,c)?;
-            let bound=area(if all_defined(&world){local.unwrap_or(world)}else{world});
+            let mut bound=area(if all_defined(&world){local.unwrap_or(world)}else{world});
             if (!bound.defined||bound.low<=0.)&&all_defined(&world){
                 if let Some(frame)=&affine{
                     let reference=area(frame.local);
                     if reference.defined&&reference.low>0.{
                         frame_bound=nonsingular(&frame.matrix,path,time,u,program,b,c)?;
                         if frame_bound.is_some(){reference_area=Some([reference.low,reference.high]);}
+                    }
+                }
+                if frame_bound.is_none(){
+                    if relative_source.is_none(){
+                        let [a,z,w]=triangle.vertices;
+                        relative_source=Some(correlated_narrow::Source::read([a,z,w,a,z,w],sources,
+                            size(&program["maximumExpressionDepth"])?,b,c)?);
+                    }
+                    if let Some(Some(model))=&relative_source{
+                        let (tight,used)=b.with_live_scope(|b|{
+                            b.reserve(bytes(2,std::mem::size_of::<correlated_narrow::Cell>())?)?;
+                            let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                            let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+                                time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                            let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok((bound,false));};
+                            let area=cell.first_triangle_area();
+                            let narrowed=if area.defined&&bound.defined{
+                                Range::interval(area.low.max(bound.low),area.high.min(bound.high))
+                            }else{area};
+                            if !narrowed.defined{return Ok((bound,false));}
+                            Ok((narrowed,true))
+                        })?;
+                        bound=tight;source_relative_area=used;
                     }
                 }
             }
@@ -939,6 +983,7 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         valid&=proved;records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,"squaredDoubleAreaBound":if bound.defined{Some([bound.low,bound.high])}else{None},
             "commonAffineDeterminantBound":frame_bound.map(|v|[v.low,v.high]),"referenceSquaredDoubleAreaBound":reference_area,
+            "sourceCorrelatedMovingArea":source_relative_area,
             "classification":if proved{"proved-nondegenerate"}else if bound.defined&&bound.high==0.{"proved-degenerate"}else{"unresolved"}}));
     }
     b.reserve(4096)?;Ok(json!({"triangle":index,"state":if valid{"proved"}else{"unresolved"},"coverageComplete":true,"intervals":records}))
@@ -1488,6 +1533,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut sliding_edge_zero_terms=None;
+    let mut paired_source=None;
     let axial_model=match (law.and_then(|law|law.sliding_normal),edge_anchors){
         (Some(binding),Some(anchors)) if binding.prescribed_axial=>{
             let mut corners=[[&[][..];3];2];
@@ -1507,6 +1553,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let mut affine_local_distance=None;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;let mut prescribed_model=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
+        let mut correlated_clearance=false;
+        let mut correlated_crossing=false;
         let mut cell_coplanar_anchor=false;
         let mut cell_sliding_patch_axis=None;
         let mut cell_fixed_oblique_axis=None;
@@ -1555,9 +1603,35 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                         if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
                     }}
             }
+            let mut relative_cell=None;
             if sliding_edge.is_none()&&axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame{
                 let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
-                if radius.defined{moving=moving_axis(a,z,radius.high,b,c)?;}
+                if radius.defined{
+                    moving=moving_axis(a,z,radius.high,b,c)?;
+                    // Keep the original raw interval witness when already
+                    // sufficient. When not, independently retain the common
+                    // original expression basis and evaluate relative motion
+                    // on this very same clock, not a resampled viewport.
+                    if moving.is_none()&&all_defined(&world_a)&&all_defined(&world_z){
+                        if paired_source.is_none(){
+                            paired_source=Some(correlated_narrow::Source::read([a0,a1,a2,z0,z1,z2],sources,
+                                size(&program["maximumExpressionDepth"])?,b,c)?);
+                            if paired_source.as_ref().is_some_and(Option::is_some){
+                                b.reserve(bytes(2,std::mem::size_of::<correlated_narrow::Cell>())?)?;
+                            }
+                        }
+                        if let Some(Some(model))=&paired_source{
+                            let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                            let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+                                time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                            relative_cell=b.with_live_scope(|b|model.enclose(&state,program,b,c))?;
+                            if let Some(cell)=&relative_cell{
+                                moving=cell.separate(radius.high,b,c)?;
+                                correlated_clearance=moving.is_some();
+                            }
+                        }
+                    }
+                }
             }
             if axis.is_none()&&moving.is_none()&&topological.is_none()&&!zero_thickness{
                 if let Some(fraction)=collar_fraction{
@@ -1569,6 +1643,12 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             }
             if sliding_edge.is_none()&&axis.is_none()&&moving.is_none()&&topological.is_none()&&collar_proof.is_none(){
                 crossing=transverse_crossing(a,z,b,c)?;
+                if crossing.is_none(){
+                    if let Some(cell)=&relative_cell{
+                        crossing=cell.crossing(b,c)?;
+                        correlated_crossing=crossing.is_some();
+                    }
+                }
                 if crossing.is_none(){
                     let common=if common_frame.is_some(){[false;3]}else{match common_plane{
                         Some(value)=>value,
@@ -2150,7 +2230,12 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 else if common_metric_frame{"proved-common-isometric-reference"}else{"world-aligned"},"axis":axis,
             "movingAxis":moving.map(|proof|json!({"actualAxisIndex":proof.index,
                 "worldDirectionEnclosure":proof.direction.map(|v|[v.low,v.high]),"signedGapLower":proof.signed_lower,
-                "physicalThicknessProjectionUpper":proof.thickness_upper,"predicate":"strict actual time-varying face or edge axis in directed world bounds"})),
+                "physicalThicknessProjectionUpper":proof.thickness_upper,
+                "predicate":if correlated_clearance{"strict actual moving axis using source-correlated corner differences and Euclidean thickness"}
+                    else{"strict actual time-varying face or edge axis in directed world bounds"}})),
+            "sourceCorrelatedMovingNarrowPhase":if correlated_clearance{Some("nine-relative-corner-pair-support-bounds")}
+                else if correlated_crossing{Some("strict-oriented-edge-face-incidence-from-original-relative-corners")}
+                else{None},
             "topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
             "exactFixedContact":fixed_contact.map(|predicate|json!({"predicate":predicate,
                 "scope":if common_frame.is_some(){"exact-reference-incidence-throughout-common-invertible-affine-motion"}
