@@ -5,7 +5,9 @@ not infer a camera view, synthesize unseen paint, or transfer an identity.
 """
 from __future__ import annotations
 
+from fractions import Fraction
 from hashlib import sha256
+from math import lcm
 import itertools
 from pathlib import Path
 import struct
@@ -129,6 +131,64 @@ def _affine_capture_sampler(row,observed,target,budget):
     return sample,{"matrix":matrix,"offset":offset,"captureBounds":observed,"maximumResamplingError":0}
 
 
+def _projective_capture_sampler(row,observed,target,budget):
+    """Fit a real, bounded perspective map but admit only measured pixels."""
+    fit,checks=_landmark_pairs(row,observed,target,budget,inverse=True)
+    if len(fit)<4:
+        _fail("Perspective needs four independent fit anchors and a separate check")
+    x0,y0=target[:2]
+    # Normalize denominator to one at the top-left target anchor. That point
+    # must be observed and therefore cannot be a projective pole.
+    equations=[]
+    for (x,y),(u,v) in fit:
+        x-=x0;y-=y0
+        equations.append(list(map(Fraction,(x,y,1,0,0,0,-u*x,-u*y,u))))
+        equations.append(list(map(Fraction,(0,0,0,x,y,1,-v*x,-v*y,v))))
+    budget.charge(work=64*len(equations))
+    for k in range(8):
+        pivot=next((i for i in range(k,len(equations)) if equations[i][k]),None)
+        if pivot is None:
+            _fail("Measured fit landmarks do not identify a unique projective map")
+        equations[k],equations[pivot]=equations[pivot],equations[k]
+        factor=equations[k][k]
+        equations[k]=[q/factor for q in equations[k]]
+        for i,eq in enumerate(equations):
+            budget.charge(work=10)
+            if i!=k and eq[k]:
+                equations[i]=[a-eq[k]*b for a,b in zip(eq,equations[k],strict=True)]
+    if any(eq[-1] for eq in equations[8:]):
+        _fail("Measured fit anchors disagree on the actual source perspective")
+    a,b,u,c,d,v,f,g=(eq[-1] for eq in equations[:8])
+    if not (f or g):
+        _fail("An affine capture should use the existing affine evidence contract")
+    u-=a*x0+b*y0;v-=c*x0+d*y0
+    e=1-f*x0-g*y0
+    coeffs=(a,b,u,c,d,v,f,g,e)
+    common=lcm(*(q.denominator for q in coeffs))
+    out=[int(q*common) for q in coeffs]
+    if any(not -(2**31)<=q<2**31 for q in out):
+        _fail("Exact projective coefficients exceed their bounded playback contract")
+    a,b,u,c,d,v,f,g,e=out
+    if a*(d*e-v*g)-b*(c*e-v*f)+u*(c*g-d*f)==0:
+        _fail("A singular perspective cannot identify distinct observed material positions")
+    def sample(p):
+        x,y=p
+        denominator=f*x+g*y+e
+        if denominator<=0:
+            _fail("A projective pole would cross the measured capture's support")
+        px,rx=divmod(a*x+b*y+u,denominator);py,ry=divmod(c*x+d*y+v,denominator)
+        if rx or ry:
+            _fail("Projective sample needs unmeasured fractional reconstruction")
+        if not _inside((px,py),observed):
+            _fail("Projective sample falls outside the measured original")
+        return px,py
+    budget.charge(work=16*(len(fit)+len(checks)))
+    if any(sample(p)!=q for p,q in fit) or any(sample(p)!=q for p,q in checks):
+        _fail("Measured original or held-out registration landmark contradicts the projective fit")
+    return sample,{"matrix":[[a,b],[c,d]],"offset":[u,v],"denominator":[f,g,e],
+                   "captureBounds":observed,"maximumResamplingError":0}
+
+
 def _rect(value):
     return isinstance(value,list) and len(value)==4 and all(type(v) is int and 0<=v<2**31 for v in value) and min(value[2:])>0
 
@@ -194,17 +254,21 @@ def _read_capture(record,maximum_bytes,maximum_pixels,budget):
 def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, maximum_pixels, maximum_samples, budget):
     native=calibration.get("native",{})
     witness=native.get("isolatedMaterialLatticeCalibration")
-    affine=isinstance(witness,dict) and witness.get("schema")=="asterion.native-isolated-material-lattice-calibration/2"
+    schema=witness.get("schema") if isinstance(witness,dict) else None
+    projective=schema=="asterion.native-isolated-material-lattice-calibration/3"
+    affine=schema=="asterion.native-isolated-material-lattice-calibration/2"
+    inverse=affine or projective
     fields={"schema","derivative","partition","observationKind","captureOriginal",
         "artworkSha256","backingId","region","frontRegion","originalOccluder","captureRect","sourceRect",
         "landmarks","channels","sampling"}
-    if affine:
+    if inverse:
         fields.add("maximumResamplingError")
     if (calibration.get("mime")!="application/asterion-native+json" or not isinstance(witness,dict)
             or set(witness)!=fields
-            or witness["schema"] not in ("asterion.native-isolated-material-lattice-calibration/1",
-                "asterion.native-isolated-material-lattice-calibration/2") or witness["derivative"]!="E04"
-            or affine and (type(witness["maximumResamplingError"]) is not int or witness["maximumResamplingError"]!=0)
+            or schema not in ("asterion.native-isolated-material-lattice-calibration/1",
+                "asterion.native-isolated-material-lattice-calibration/2","asterion.native-isolated-material-lattice-calibration/3")
+            or witness["derivative"]!="E04"
+            or inverse and (type(witness["maximumResamplingError"]) is not int or witness["maximumResamplingError"]!=0)
             or witness["partition"]!="protected-independent" or witness["observationKind"]!="direct-isolated-srgb-layer-original"
             or not _digest(witness["artworkSha256"]) or not _rect(witness["captureRect"]) or not _rect(witness["sourceRect"])
             or witness["channels"] not in (3,4) or type(witness["channels"]) is not int):
@@ -221,10 +285,13 @@ def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, ma
     cx,cy,cw,ch=witness["captureRect"]
     channels=witness["channels"]
     samples=sw*sh*channels
-    if samples>maximum_samples or not affine and cw*ch!=sw*sh:
+    if samples>maximum_samples or not inverse and cw*ch!=sw*sh:
         _fail("Registered capture does not fit the complete measured sample budget")
     provenance=_pin(calibration)
-    if affine:
+    if projective:
+        transform,lattice=_projective_capture_sampler(witness,witness["captureRect"],witness["sourceRect"],budget)
+        provenance["sourceLattice"]=lattice
+    elif affine:
         transform,lattice=_affine_capture_sampler(witness,witness["captureRect"],witness["sourceRect"],budget)
         provenance["sourceLattice"]=lattice
     else:
@@ -238,14 +305,14 @@ def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, ma
         output=samples*40
         values=[None]*samples
         plane=sw*sh
-        x0,y0,w,h=(sx,sy,sw,sh) if affine else (cx,cy,cw,ch)
+        x0,y0,w,h=(sx,sy,sw,sh) if inverse else (cx,cy,cw,ch)
         for y in range(y0,y0+h):
-            budget.charge(work=1)
+            budget.charge(work=1+16*w if projective else 1)
             for x in range(x0,x0+w):
                 first,second=transform((x,y))
                 tx,ty=x,y
                 px,py=first,second
-                if not affine:
+                if not inverse:
                     tx,ty=first,second
                     px,py=x,y
                 index=(ty-sy)*sw+(tx-sx)

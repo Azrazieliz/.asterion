@@ -343,7 +343,8 @@ impl Backing<'_>{
 fn check_registered_source_lattice(value:&Value,rect:[usize;4],b:&mut Budget<'_>)->Result<()>{
     b.charge(192,0)?;
     let fields=value.as_object().ok_or("E_BINDING: exact source lattice registration")?;
-    if fields.len()!=4||value["maximumResamplingError"].as_i64()!=Some(0){
+    let perspective=value.get("denominator");
+    if fields.len()!=4+usize::from(perspective.is_some())||value["maximumResamplingError"].as_i64()!=Some(0){
         return Err("E_BINDING: unmeasured resampling cannot be admitted as a direct original".into());
     }
     let signed=|v:&Value|->Result<i128>{
@@ -356,8 +357,17 @@ fn check_registered_source_lattice(value:&Value,rect:[usize;4],b:&mut Budget<'_>
     };
     let rows=value["matrix"].as_array().filter(|r|r.len()==2).ok_or("E_BINDING: 2D integral affine source map")?;
     let matrix=[pair(&rows[0])?,pair(&rows[1])?];
-    let offset=pair(&value["offset"])?;
-    if matrix[0][0]*matrix[1][1]==matrix[0][1]*matrix[1][0]{
+    let [u,v]=pair(&value["offset"])?;
+    let [f,g,e]=if let Some(row)=perspective{
+        let row=row.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual 2D perspective denominator")?;
+        let coefficients=[signed(&row[0])?,signed(&row[1])?,signed(&row[2])?];
+        if coefficients[0]==0&&coefficients[1]==0{
+            return Err("E_BINDING: constant denominator belongs to the affine source contract".into());
+        }
+        coefficients
+    }else{[0,0,1]};
+    let [[a0,a1],[a2,a3]]=matrix;
+    if a0*(a3*e-v*g)-a1*(a2*e-v*f)+u*(a2*g-a3*f)==0{
         return Err("E_BINDING: singular capture lattice is not an isolated observation".into());
     }
     let crop=value["captureBounds"].as_array().filter(|r|r.len()==4).ok_or("E_BINDING: admitted capture extent")?;
@@ -366,11 +376,28 @@ fn check_registered_source_lattice(value:&Value,rect:[usize;4],b:&mut Budget<'_>
         return Err("E_BINDING: exact affine source crop does not have positive observed area".into());
     }
     let [x,y,w,h]=rect.map(|v|v as i128);
-    for p in [[x,y],[x+w-1,y],[x,y+h-1],[x+w-1,y+h-1]]{
-        for i in 0..2{
-            let original=matrix[i][0]*p[0]+matrix[i][1]*p[1]+offset[i];
-            if original<crop[i]||original>=crop[i]+crop[i+2]{
-                return Err("E_BINDING: affine source correspondence leaves the pinned observed rectangle".into());
+    let at=|[px,py]:[i128;2]|->Result<()>{
+        let divisor=f*px+g*py+e;
+        if divisor<=0{
+            return Err("E_BINDING: registered original contains a projective pole".into());
+        }
+        for (i,numerator) in [a0*px+a1*py+u,a2*px+a3*py+v].into_iter().enumerate(){
+            let original=numerator/divisor;
+            if numerator%divisor!=0||original<crop[i]||original>=crop[i]+crop[i+2]{
+                return Err("E_BINDING: correspondence would use an unsupported or unmeasured original texel".into());
+            }
+        }
+        Ok(())
+    };
+    for p in [[x,y],[x+w-1,y],[x,y+h-1],[x+w-1,y+h-1]]{at(p)?;}
+    if perspective.is_some(){
+        // Corner bounds prove no pole/extrapolation, but not integer source
+        // addresses inside a perspective patch. Check the actual bounded
+        // pixel population independently instead of trusting an assertion.
+        for py in y..y+h{
+            for px in x..x+w{
+                b.charge(16,0)?;
+                at([px,py])?;
             }
         }
     }
@@ -417,12 +444,12 @@ fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpi
             ||rect[1].checked_add(rect[3]).is_none_or(|r|r>height)||!matches!(channels,3|4){
             return Err("E_BINDING: measured original layer rectangle and channels".into());
         }
-        if let Some(lattice)=registration.and_then(|pin|pin.get("sourceLattice")){
-            check_registered_source_lattice(lattice,rect,b)?;
-        }
         let samples=row["samples"].as_array().filter(|v|product(&[rect[2],rect[3],channels]).is_ok_and(|n|n==v.len()))
             .ok_or("E_BINDING: exact native source sample extent for isolated layer")?;
         total=total.checked_add(samples.len()).filter(|n|*n<=limit).ok_or("E_LIMIT: isolated layer sample grant")?;
+        if let Some(lattice)=registration.and_then(|pin|pin.get("sourceLattice")){
+            check_registered_source_lattice(lattice,rect,b)?;
+        }
         for chunk in samples.chunks(256){b.charge(u64::try_from(chunk.len())?*8,0)?;for p in chunk{signed_unit(p)?;}}
         let tap_contrast=if subpixel{
             let sampling=&row["sampling"];
@@ -2151,6 +2178,22 @@ mod mixed_original_backing_source_fixtures{
         lattice["maximumResamplingError"]=json!(0);
         lattice["matrix"]=json!([[1,1],[2,2]]);
         assert!(check_registered_source_lattice(&lattice,[1,1,3,2],&mut b).is_err());
+    }
+
+    #[test]
+    fn exact_perspective_checks_actual_interior_not_just_integral_corners(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let mut lattice=json!({"matrix":[[12,0],[0,12]],"offset":[0,0],"denominator":[1,0,2],
+            "captureBounds":[0,0,7,13],"maximumResamplingError":0});
+        assert!(check_registered_source_lattice(&lattice,[0,0,3,3],&mut b).is_ok());
+        // Every corner still lands exactly. Internal x==1 needs a fraction.
+        lattice["matrix"]=json!([[8,0],[0,8]]);
+        assert!(check_registered_source_lattice(&lattice,[0,0,3,3],&mut b).is_err());
+        lattice["matrix"]=json!([[12,0],[0,12]]);
+        lattice["denominator"]=json!([-1,0,2]);
+        assert!(check_registered_source_lattice(&lattice,[0,0,3,3],&mut b).is_err());
     }
 
     #[test]
