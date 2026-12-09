@@ -42,14 +42,12 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         let coordinate=size(&route["coordinate"])?;
         let bind=bindings.get(coordinate).ok_or("E_BINDING: liquid driver receiver coordinate")?;
         let axis=size(&bind["axis"])?;
-        let lane=if axis==primary{0}else if across&&axis==secondary{1}else{
-            return Err("E_SCOPE: clipped liquid drive must act on an admitted horizontal axis".into());
-        };
+        let lane=if axis==primary{Some(0)}else if across&&axis==secondary{Some(1)}else{None};
         let mass=real(&route["effectiveMassKg"])?;
         let cap=real(&route["maximumAbsoluteForceNewtons"])?;
         if bind["kind"]!="component"||bind["id"]!=config["component"]||
-            bind["frame"]!="world"||bind["unit"]!="m"||mass<=0.||cap<=0.||
-            indexed.insert((ns,revision,object,driver,coordinate),(lane,mass,cap)).is_some(){
+            bind["frame"]!="world"||bind["unit"]!="m"||axis>=3||mass<=0.||cap<=0.||
+            indexed.insert((ns,revision,object,driver,coordinate),(axis,lane,mass,cap)).is_some(){
             return Err("E_BINDING: unique signed native-world liquid force route with positive mass and limit".into());
         }
     }
@@ -78,16 +76,15 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
                 let source=&force["source"];
                 let key=(label(&source["namespace"],b,c)?,label(&source["revision"],b,c)?,
                     label(&source["object"],b,c)?,label(&force["driver"],b,c)?,size(&force["coordinate"])?);
-                let &(lane,mass,cap)=indexed.get(&key).ok_or("E_BINDING: unadmitted pinned K06 force or coordinate in liquid")?;
+                let &(axis,lane,mass,cap)=indexed.get(&key).ok_or("E_BINDING: unadmitted pinned K06 force or coordinate in liquid")?;
                 if force["forceUnit"]!="N"{return Err("E_BINDING: liquid force conversion requires native newtons".into());}
-                let expression=&force["expression"];
-                if expression["op"]!="constant"||expression.as_object().is_none_or(|v|v.len()!=2){
-                    return Err("E_SCOPE: liquid drive must be constant over the entire interval, not sampled from a state/time law".into());
-                }
-                let newtons=real(&expression["value"])?;
+                let (newtons,bound)=constant_force(&force["expression"],program,b,c)?;
                 let acceleration=newtons/mass;
-                if newtons.abs()>cap||!acceleration.is_finite()||
-                    observed.insert(key,(lane,newtons,mass,acceleration)).is_some(){
+                if lane.is_none()&&(bound.low!=0.||bound.high!=0.||newtons!=0.){
+                    return Err("E_SCOPE: nonzero clipped force on an unsupported liquid axis".into());
+                }
+                if bound.low< -cap||bound.high>cap||!acceleration.is_finite()||
+                    observed.insert(key,(axis,lane,newtons,mass,acceleration,bound)).is_some(){
                     return Err("E_RANGE: bounded and unique actual K06 liquid force contribution".into());
                 }
             }
@@ -113,14 +110,17 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             // cannot change the numerical trajectory or reproducibility.
             let mut effective=[real(&along[i])?,transverse.map(|v|real(&v[i])).transpose()?.unwrap_or(0.)];
             let mut receipt=Vec::with_capacity(observed.len());
-            for ((namespace,revision,object,driver,coordinate),(lane,n,m,a)) in observed{
+            for ((namespace,revision,object,driver,coordinate),(axis,lane,n,m,a,bound)) in observed{
                 b.charge(48,c)?;
-                effective[lane]+=a;
-                if !effective[lane].is_finite(){return Err("E_NUMERIC: aggregate K06 liquid acceleration".into());}
+                if let Some(lane)=lane{
+                    effective[lane]+=a;
+                    if !effective[lane].is_finite(){return Err("E_NUMERIC: aggregate K06 liquid acceleration".into());}
+                }
                 for label in [namespace,revision,object,driver]{b.reserve(label.len() as u64)?;}
                 receipt.push(json!({"source":{"namespace":namespace,"revision":revision,"object":object},
                     "driver":driver,"coordinate":coordinate,"forceNewtons":n,"effectiveMassKg":m,
-                    "worldAxis":if lane==0{primary}else{secondary},"accelerationMetresPerSecondSquared":a}));
+                    "worldAxis":axis,"effectiveLane":lane,"sourceForceEnclosureNewtons":[bound.low,bound.high],
+                    "accelerationMetresPerSecondSquared":a}));
             }
             Ok((effective,receipt))
         })?;
@@ -132,6 +132,38 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             "effectiveAlongAcrossAcceleration":effective}));
     }
     Ok(Some((resolved,Value::Array(receipts))))
+}
+
+/// Retargeting can wrap even a constant source in a full rotation/scale
+/// tree. Admit the actual expression with no state or clock available to
+/// either evaluator; do not identify constancy from matching samples.
+fn constant_force(expression:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,interval::Range)>{
+    b.with_live_scope(|b|{
+        fn check(node:&Value,depth:usize,maximum_depth:usize,left:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+            b.charge(16,c)?;
+            *left=left.checked_sub(1).ok_or("E_LIMIT: actual clipped force expression work")?;
+            if depth>maximum_depth{return Err("E_LIMIT: actual clipped force expression depth".into());}
+            if node.is_number(){return Ok(());}
+            let op=node["op"].as_str().ok_or("E_TYPE: actual clipped force opcode")?;
+            if op=="constant"{return Ok(());}
+            if matches!(op,"time"|"coordinate"|"velocity"|"field"|"field-derivative"){
+                return Err("E_SCOPE: liquid drive must be constant over the entire interval, not sampled from a state/time law".into());
+            }
+            for child in array(&node["args"])?{check(child,depth+1,maximum_depth,left,b,c)?;}
+            Ok(())
+        }
+        let mut left=size(&program["maximumExpressionNodes"])?;
+        let depth=size(&program["maximumExpressionDepth"])?;
+        check(expression,0,depth,&mut left,b,c)?;
+        let forbidden=|_|Err("E_SCOPE: no receiving state in a constant liquid force".into());
+        let bound=interval::evaluate(expression,&interval::State{coordinate:&forbidden,velocity:&forbidden,time:None},program,b,c)?;
+        let actual=super::super::expression::scalar(expression,super::super::expression::State{
+            coordinates:&[],velocity:&[],time:None},program,b,c)?;
+        if !bound.defined||actual<bound.low||actual>bound.high{
+            return Err("E_EVIDENCE: clipped native force does not agree with an independent enclosing evaluation".into());
+        }
+        Ok((actual,bound))
+    })
 }
 
 fn label<'a>(value:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<&'a str>{

@@ -5080,3 +5080,13 @@ unexposed internal fluid states. Long rendering reuses prevalidated
 definitions for these sources rather than reinvoking them at every
 interval, and retains shared collision geometry only once in the
 planned definition collection.
+
+K06 retargeting emits change-of-basis expressions even for a constant
+force. The liquid bridge now accepts those genuine constant algebra
+trees under the signed expression limits rather than requiring a
+literal. A state/clock-free traversal and independent real enclosure
+gate the executable numeric force and its signed cap. Full-vector
+retargeting retains an unsupported axis only when independently
+proved exactly zero; nonzero vertical or unsupported lateral loads
+remain outside this finite-volume model. The authored fixture now
+uses nested retarget-shaped algebra, including its zero axis.

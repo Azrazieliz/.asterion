@@ -356,12 +356,15 @@ mod future_source_window_fixtures{
         let pin=json!({"namespace":"urn:K06:water-work","revision":"owner-revision","object":"native-profile"});
         let mut signed=program.clone();
         signed["fluid"]["clippedForcePolicy"]=json!({"schema":"asterion.native-liquid-clipped-constant-force/1",
-            "routes":[{"source":pin,"driver":"pump","coordinate":0,"effectiveMassKg":2.,"maximumAbsoluteForceNewtons":1.}]});
+            "routes":[{"source":pin,"driver":"pump","coordinate":0,"effectiveMassKg":2.,"maximumAbsoluteForceNewtons":1.},
+                {"source":pin,"driver":"pump","coordinate":1,"effectiveMassKg":2.,"maximumAbsoluteForceNewtons":1.}]});
         let mut driven=source.clone();
         driven["clippedForceWindows"]=json!((0..2).map(|i|json!({
             "clock":{"start":times[i],"end":times[i+1],"units":"s"},
             "forces":[{"source":pin,"driver":"pump","coordinate":0,"forceUnit":"N",
-                "expression":{"op":"constant","value":0.5}}],
+                "expression":{"op":"add","args":[{"op":"mul","args":[{"op":"constant","value":2.},{"op":"constant","value":0.25}]},
+                    {"op":"constant","value":0.}]}},{"source":pin,"driver":"pump","coordinate":1,"forceUnit":"N",
+                "expression":{"op":"mul","args":[{"op":"constant","value":0.},{"op":"constant","value":0.25}]}}],
             "observers":[{"fields":[{"source":pin,"id":"pump","nativeDriver":{"period":[1,1]},
                 "observationPlan":{"schema":"asterion.motion-observation-plan/1","coordinateScope":"receiver-native",
                     "source":pin,"driver":"pump","evidence":["signed-height-law"],
@@ -381,7 +384,7 @@ mod future_source_window_fixtures{
         assert_eq!(ledger["status"],"known");
         assert_eq!(ledger["value"]["storedEnd"][0],completed["frame"]["state"]["coordinates"][1]);
         let mut substitute=resume.clone();
-        substitute["source"]["clippedForceWindows"][1]["forces"][0]["expression"]["value"]=json!(0.75);
+        substitute["source"]["clippedForceWindows"][1]["forces"][0]["expression"]=json!({"op":"constant","value":0.75});
         assert!(stage(&signed,&substitute,&mut make_budget(),&c).unwrap_err().to_string().contains("stale"));
         let mut unobserved=driven.clone();
         unobserved["channel"].as_object_mut().unwrap().remove("momentumVerification");
@@ -389,6 +392,9 @@ mod future_source_window_fixtures{
         let mut unrelated=driven.clone();
         unrelated["clippedForceWindows"][0]["forces"][0]["source"]["revision"]=json!("other");
         assert!(animate(&signed,&unrelated,&mut make_budget(),&c).unwrap_err().to_string().contains("unadmitted pinned"));
+        let mut vertical=driven.clone();
+        vertical["clippedForceWindows"][0]["forces"][1]["expression"]=json!({"op":"constant","value":0.125});
+        assert!(animate(&signed,&vertical,&mut make_budget(),&c).unwrap_err().to_string().contains("unsupported liquid axis"));
         let mut changing=driven.clone();
         changing["clippedForceWindows"][0]["forces"][0]["expression"]=json!({"op":"time"});
         assert!(animate(&signed,&changing,&mut make_budget(),&c).unwrap_err().to_string().contains("entire interval"));
