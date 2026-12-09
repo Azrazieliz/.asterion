@@ -58,10 +58,10 @@ pub(super) fn selected<'a>(policy:Option<&'a Value>,tracks:Option<&Value>,input:
 
 #[derive(Default)]
 pub(super) struct Trace<'a>{
-    pending:&'a [Value],len:usize,checked:usize,maximum_error:i64,nonstationary:usize,reacquired:usize
+    pending:&'a [Value],len:usize,checked:usize,maximum_error:i64,nonstationary:usize,reacquired:usize,original_capture:bool
 }
 impl<'a> Trace<'a>{
-    pub(super) fn start(scope:Option<&'a Value>,role:&str,offset:usize,append:usize,b:&mut Budget<'_>)->Result<Self>{
+    pub(super) fn start(scope:Option<&'a Value>,role:&str,offset:usize,append:usize,original_capture:bool,b:&mut Budget<'_>)->Result<Self>{
         let Some(scope)=scope else{return Ok(Self::default());};
         let rows=scope["witnesses"].as_array().ok_or("E_EVIDENCE: actual original flow rows")?;
         let until=offset.checked_add(append).ok_or("E_LIMIT: original temporal comparison window")?;
@@ -75,7 +75,7 @@ impl<'a> Trace<'a>{
         let first=own.partition_point(|row|row["toFrame"].as_u64().unwrap_or(0)<offset as u64);
         let last=own.partition_point(|row|row["toFrame"].as_u64().unwrap_or(0)<until as u64);
         let pending=&own[first..last];
-        Ok(Self{pending,len:pending.len(),..Self::default()})
+        Ok(Self{pending,len:pending.len(),original_capture,..Self::default()})
     }
     pub(super) fn expected(&self)->usize{self.len}
     pub(super) fn has_expected(&self)->bool{self.len!=0}
@@ -88,6 +88,10 @@ impl<'a> Trace<'a>{
         let first=from_frame(row,measured)?;
         if first!=prior_frame{return Err("E_UNACCEPTED: actual visible/reacquired original motion interval differs from signed endpoint times".into());}
         let start=pair(&row["priorLattice"])?;let end=pair(&row["nextLattice"])?;
+        if self.original_capture && (prior.map(|x|i64::try_from(x).ok())!=start.map(Some)
+            ||current.map(|x|i64::try_from(x).ok())!=end.map(Some)){
+            return Err("E_UNACCEPTED: independently reopened original pixels do not place the feature on both signed endpoint coordinates".into());
+        }
         let tolerance=exact(&row["maximumDisplacementErrorTicks"])?;
         if tolerance<=0{return Err("E_EVIDENCE: actual signed positive displacement uncertainty".into());}
         let ref_flow=[end[0]-start[0],end[1]-start[1]];

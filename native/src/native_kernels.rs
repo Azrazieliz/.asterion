@@ -142,6 +142,20 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     numeric.acceleration.configure(program)?;
     numeric.acceleration.bind_qualifications(qualification,trust,json!({"namespace":source.namespace(),"revision":source.revision(),"mechanism":mechanism_id,
         "mechanismDigest":operative::digest("native-acceleration-mechanism",&mechanism)?,"programDigest":operative::digest("native-acceleration-program",acquisition_context.map(|context|&context.program).unwrap_or(program))?}),now,acquisition_authorized)?;
+    if q["kernel"]=="media.decode"&&program["layout"]=="animation-original-temporal-flow"{
+        let input=&q["inputs"];
+        // Preserve decoder accounting including failure/cancellation. Set a
+        // combined cap on the still-live decoded source and feature workspace.
+        let actual=crate::owned_codec::decode(program,input,&mut numeric,cancelled)?;
+        let decoded_bytes=crate::native_program::value_bytes(&actual,compute_memory,0)?;
+        let workspace=compute_memory.checked_sub(decoded_bytes.max(numeric.live_bytes))
+            .ok_or("E_RESOURCE_EXHAUSTED: combined live original raster and feature workspace")?;
+        let limits=budget.limits.clone();budget.limits.memory_bytes=workspace;
+        budget.limits.work=limits.work.saturating_sub(numeric.work);
+        let result=crate::owned_animation_windows::observe_original_temporal_capture(program,&actual,input,budget);
+        budget.limits=limits;
+        return result.map(|value|json!({"observation":value}));
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-window"{
         let task=task.ok_or("E_PERMISSION: retaining animation windows requires the captured authenticated task writer")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;

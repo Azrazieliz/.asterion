@@ -564,6 +564,27 @@ class ExecutableNativeConstructor:
                                 "contract":contract(long_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                     ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])}
                             plans.append(long_plan)
+                            if temporal_flow_controls and spec.input_channels in (3,4):
+                                # Reobserve signed sparse endpoints from actual original video,
+                                # without requiring playback, learning or a model invocation.
+                                flow_roster=window_policy["heldOutTemporalFlow"]
+                                capture_frames=max(row["frameCount"] for row in flow_roster)
+                                capture_pixels=math.prod(extent[1:])
+                                flow_capture=prefix+"reopen-exact-original-planar-flow-capture"
+                                flow_operation="observe/planar-original-flow/"+label
+                                codecs.append({"operation":flow_capture,"program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                    "layout":"animation-original-temporal-flow","maximumFrames":capture_frames,"maximumPixels":capture_frames*capture_pixels,
+                                    "maximumFramePixels":capture_pixels,"maximumEncodedFrameBytes":maximum_input,"maximumMetadataBytes":maximum_input,
+                                    "width":extent[2],"height":extent[1],"heldOutTemporalFlow":flow_roster,
+                                    "committedFeatureTracking":window_policy["committedFeatureTracking"]},
+                                    "kernel":"media.decode","max_input_bytes":maximum_input,
+                                    "contract":contract(flow_capture,["bytes","track","witnessId","mime"],["observation"],nullable=["track"])})
+                                plans.append({**plan,"operation":flow_operation,"kind":"native-planar-original-temporal-flow",
+                                    "entries":{"observe_temporal_capture":flow_capture},"original_flow_maximum_input":maximum_input,
+                                    "original_flow_roster":[{k:row[k] for k in ("id","original")} for row in flow_roster],
+                                    "mode":"deterministic","input_defaults":{"track":None},
+                                    "contract":contract(flow_operation,["source","witnessId","track"],
+                                        ["observation","sourcePin","independentEvidenceRoot","calibrationCreated"],nullable=["track"])})
                             if "animation_phase_acquisition" in assets:
                                 from .animation_phase_native import FEATURE_OUTPUTS, SEAM_OUTPUTS, WINDOW_OUTPUTS, phase_enrollment, phase_lift_enrollment
                                 phase=phase_enrollment(assets["animation_phase_acquisition"],actual)

@@ -670,6 +670,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") in ("native-score-audio","native-long-sound-task"):
         from .sound_native import sound_program
         return sound_program(namespace, plan, operations)
+    if plan.get("kind") == "native-planar-original-temporal-flow":
+        from .animation_temporal_flow import observation_program
+        return observation_program(namespace,plan,operations)
     if plan.get("kind") == "native-planar-loop-observation":
         from .animation_loop_observation_native import acquisition_program
         return acquisition_program(namespace,plan,operations)

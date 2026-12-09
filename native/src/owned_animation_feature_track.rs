@@ -263,6 +263,12 @@ pub(super) fn observe(
 pub(super) fn observe_with_flow(
     policy:&Value,flow:Option<&Value>,samples:&[Value],prior:&Value,shape:[usize;4],clock:[usize;3],b:&mut Budget<'_>,
 )->Result<(Value,Value)>{
+    observe_flow(policy,flow,samples,prior,shape,clock,false,b)
+}
+pub(super) fn observe_flow(
+    policy:&Value,flow:Option<&Value>,samples:&[Value],prior:&Value,shape:[usize;4],clock:[usize;3],
+    original_capture:bool,b:&mut Budget<'_>,
+)->Result<(Value,Value)>{
     let [channels,frames,width,height]=shape;
     let [offset,skip,append]=clock;
     let rows=policy.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: signed nonempty committed feature observation set")?;
@@ -298,7 +304,7 @@ pub(super) fn observe_with_flow(
         }
         if !ids.insert(t.label){return Err("E_EVIDENCE: duplicate calibrated local feature role".into());}
         let anchor=template(row,channels.min(3),&t,b)?;
-        let mut original_flow=super::temporal_flow::Trace::start(flow,t.label,offset,append,b)?;
+        let mut original_flow=super::temporal_flow::Trace::start(flow,t.label,offset,append,original_capture,b)?;
         expected_temporal=expected_temporal.checked_add(original_flow.expected()).ok_or("E_LIMIT: per-window original flow witness coverage")?;
         if let Some(limits)=gap::Limits::read(row)?{
             let (next,receipt)=gap::observe(&raster,&t,&anchor,prior_rows.map(|rows|&rows[index]),
@@ -487,6 +493,47 @@ mod future_local_feature_fixtures{
         assert_eq!(observe(&p,&wrong,&frontier,[1,4,15,9],[3,2,2],&mut b)?.0["features"][0]["lastLattice"],json!([3,4]));
         let rejected=observe_with_flow(&p,Some(&flow),&wrong,&frontier,[1,4,15,9],[3,2,2],&mut b).unwrap_err();
         assert!(rejected.to_string().contains("independent original temporal direction"));
+        Ok(())
+    }
+
+    #[test]
+    fn exact_packet_timed_original_observation_reads_pixels_not_signed_endpoint_claims()->Result<()>{
+        let c=AtomicBool::new(false);
+        let delay=json!({"numerator":1,"denominator":4});
+        let pattern=[204,153,242,140,230,166,179,217,191];
+        let frames=[3_usize,4,5,6].iter().map(|&x|{
+            let mut rgba=vec![0_u8;15*9*4];for pixel in rgba.chunks_exact_mut(4){pixel[3]=255;}
+            for dy in 0..3{for dx in 0..3{
+                let start=((3+dy)*15+x-1+dx)*4;rgba[start..start+3].fill(pattern[dy*3+dx]);
+            }}rgba
+        }).collect::<Vec<_>>();
+        let mut codec=crate::owned_inference::Budget::new(32<<20,30_000_000);
+        let mov=crate::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"mov","layout":"RGBA8","input":"media","plays":1}),
+            &json!({"media":{"width":15,"height":9,"frames":frames},"durations":vec![delay.clone();4]}),&mut codec,&c)?;
+        let mut tracks=policy();
+        tracks[0]["observedOriginalPatch"]=json!({"shape":[3,3,3],
+            "samples":pattern.repeat(3).into_iter().map(|value|f32::from(value)/127.5-1.).collect::<Vec<_>>()});
+        let mut program=json!({"schema":"asterion.codec/1","format":"video","input":"bytes","width":15,"height":9,
+            "maximumFrames":4,"maximumPixels":15*9*4,"maximumFramePixels":15*9,
+            "maximumEncodedFrameBytes":1<<19,"maximumMetadataBytes":1<<19,
+            "committedFeatureTracking":tracks,"heldOutTemporalFlow":[{"schema":"asterion.native-heldout-temporal-flow/1",
+                "id":"separate-capture","original":{"partition":"protected-independent","mediaSha256":mov["sha256"]},
+                "conditioningSha256":"b".repeat(64),"frameCount":4,"frameDelay":delay,"witnesses":[{
+                    "role":"retained-field-mark","fromFrame":1,"toFrame":2,
+                    "priorLattice":[4,4],"nextLattice":[5,4],"maximumDisplacementErrorTicks":1}]}]});
+        let request=json!({"bytes":mov["bytes"],"witnessId":"separate-capture","mime":"video/quicktime","track":null});
+        let mut dec=crate::owned_inference::Budget::new(32<<20,30_000_000);
+        let actual=crate::owned_codec::decode(&program,&request,&mut dec,&c)?;
+        let mut b=Budget::new(crate::operative::Limits{work:50_000_000,memory_bytes:32<<20,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000},&c);
+        let receipt=super::super::observe_original_temporal_capture(&program,&actual,&request,&mut b)?;
+        assert_eq!(receipt["sourceSha256"],mov["sha256"]);
+        assert_eq!(receipt["actualSourceEndpointObservation"]["observedTransitions"],1);
+        // A signed but translated pair would pass a displacement-only check;
+        // it must fail direct observation against the pinned original pixels.
+        let row=&mut program["heldOutTemporalFlow"][0]["witnesses"][0];
+        row["priorLattice"]=json!([5,4]);row["nextLattice"]=json!([6,4]);
+        assert!(super::super::observe_original_temporal_capture(&program,&actual,&request,&mut b)
+            .unwrap_err().to_string().contains("both signed endpoint coordinates"));
         Ok(())
     }
 

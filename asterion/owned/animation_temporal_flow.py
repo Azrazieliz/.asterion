@@ -89,3 +89,41 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
     except BaseException:
         budget.release(estimated)
         raise
+
+
+def observation_program(namespace,plan,operations):
+    """Reopen the exact independently owned capture and read actual endpoints."""
+    from ..knowledge_providers import At, Both, C, Call, Filter, G, I, L, Len, Program, Q, R, Require, V
+    from .production_native import native_invocation, resource_functions
+    raw=I()
+    source=V("source")
+    expected=V("witness")
+    resource=V("resource")
+    pin=G(resource,"/resourcePin")
+    mime=G(resource,"/metadata/mime")
+    sha=G(expected,"/original/mediaSha256")
+    row=V("item")
+    bounded=plan["original_flow_maximum_input"]
+    body=L([
+        ("source",G(raw,"/source")),
+        ("roster",Filter(C(plan["original_flow_roster"]),Q("eq",G(row,"/id"),G(raw,"/witnessId")))),
+        ("witness",At(Require(Q("eq",Len(V("roster")),C(1)),V("roster"),
+            "one-admitted-protected-independent-original-temporal-witness"),C(0))),
+        ("sameAuthority",Require(Both(
+            Q("eq",G(source,"/namespace"),G(expected,"/original/namespace")),
+            Q("eq",G(source,"/revision"),G(expected,"/original/revision")),
+            Q("ne",G(source,"/revision"),C("self"))),source,
+            "exact-independent-temporal-capture-owner-and-immutable-revision")),
+        ("resource",Call("read_bounded_animation_original",V("sameAuthority"),C(bounded))),
+        ("verifiedBytes",Require(Both(Q("eq",G(pin,"/sha256"),sha),
+            Q("eq",{"op":"bytes.sha256","value":G(resource,"/bytes")},sha),
+            Q("in",mime,C(["video/quicktime","video/mp4","video/webm","video/x-ivf"]))),
+            G(resource,"/bytes"),"actual-reopened-original-video-digest-and-packet-timed-mime")),
+        ("observation",G(native_invocation(namespace,operations[plan["entries"]["observe_temporal_capture"]],
+            R(bytes=V("verifiedBytes"),track=G(raw,"/track",C(None)),witnessId=G(raw,"/witnessId"),mime=mime)),"/result/observation")),
+    ],Require(Both(Q("eq",G(V("observation"),"/sourceSha256"),sha),
+        Q("eq",G(V("observation"),"/witnessId"),G(expected,"/id"))),
+        R(observation=V("observation"),sourcePin=pin,
+            independentEvidenceRoot=G(expected,"/original/evidenceRoot"),calibrationCreated=C(False)),
+        "actual-independent-original-motion-readback-kept-separate-from-calibration-authority"))
+    return Program(body,resource_functions())
