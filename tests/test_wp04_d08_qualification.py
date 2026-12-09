@@ -10,7 +10,7 @@ import pytest
 
 from asterion.native_host import NativeLibrary
 from asterion.owned.checkpoint19_wp04_scenarios import observe_worked_scenario, validate_worked_request
-from asterion.owned.conformance import NativeIndependentInstrument
+from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 from asterion.owned.contracts import Budget, NativeHandle, Offer, OwnedFault
 from asterion.owned.full_product_validation import ObservedProduct
 from asterion.owned.native_backend import SessionBackend
@@ -107,11 +107,8 @@ def test_actual_d08_normal_signed_character_edit_and_retained_old_current_author
         handle=NativeHandle(**evaluator["profileHandle"])
         context=backend.context(pins={evaluator["namespace"]:evaluator["revision"]},
                                 handles=(handle,),offers=offers,grants=grants,budget=budget)
-        instruments={}
-        for descriptor in compiled["independent_measurements"]:
-            metric=descriptor["specification"]["metric"]
-            instruments[metric]=NativeIndependentInstrument.from_native_file(context,handle,metric=metric,
-                candidates={(source.namespace,source.revision)})
+        instruments=bind_wp04_instruments(compiled,context,handle,path=evaluator["path"],trust=evaluator["openOptions"],
+            candidates={(source.namespace,source.revision)},budget=budget,read_bytes=evaluator["independentReadBytes"])
         row,task=seal_d08_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
         clone=root/"mutable-character.astk"
         _bounded_clone(source.path,clone,case["maximumPackageBytes"],case["originalByteSha256"],budget)

@@ -11,7 +11,7 @@ import pytest
 
 from asterion.native_host import NativeLibrary
 from asterion.owned.checkpoint19_wp04_scenarios import validate_worked_request, observe_worked_scenario
-from asterion.owned.conformance import NativeIndependentInstrument
+from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 from asterion.owned.contracts import Budget, NativeHandle, Offer, OwnedFault
 from asterion.owned.conventional_observation import observe_outputs
 from asterion.owned.full_product_validation import ObservedProduct
@@ -136,11 +136,8 @@ def test_actual_d01_signed_ordinary_e01_production_and_independent_native_instru
         handle=NativeHandle(**evaluator["profileHandle"])
         context=backend.context(pins={evaluator["namespace"]:evaluator["revision"]},
                                 handles=(handle,),offers=offers,grants=grants,budget=budget)
-        instruments={}
-        for descriptor in compiled["independent_measurements"]:
-            metric=descriptor["specification"]["metric"]
-            instruments[metric]=NativeIndependentInstrument.from_native_file(context,handle,metric=metric,
-                candidates={(source.namespace,source.revision) for source in files.values()})
+        instruments=bind_wp04_instruments(compiled,context,handle,path=evaluator["path"],trust=evaluator["openOptions"],
+            candidates={(file.namespace,file.revision) for file in files.values()},budget=budget,read_bytes=evaluator["independentReadBytes"])
         row,task=seal_d01_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
         assert validate_worked_request(task["request"],row)["fixture"]=="D01"
         with NativeExperimentSession(library,files,primary="artwork",grant=ExperimentGrant(**case["experimentGrant"]),

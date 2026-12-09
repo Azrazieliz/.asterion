@@ -12,7 +12,7 @@ from asterion.owned.native_experiments import exact_pointer
 from asterion.native_host import NativeLibrary
 from asterion.owned.checkpoint19_worked_fixtures import numerical_references
 from asterion.owned.contracts import Budget,NativeHandle,Offer,OwnedFault
-from asterion.owned.conformance import NativeIndependentInstrument
+from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 from asterion.owned.full_product_validation import ObservedProduct
 from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,NativeExperimentSession
@@ -116,10 +116,8 @@ def test_actual_d05_normal_native_workflow_with_independently_signed_instruments
         context=backend.context(pins={evaluator["namespace"]:evaluator["revision"]},
                                 handles=(handle,),offers=offers,grants=grants,budget=budget)
         pins={(file.namespace,file.revision) for file in files.values()}
-        instruments={}
-        for descriptor in compiled["independent_measurements"]:
-            metric=descriptor["specification"]["metric"]
-            instruments[metric]=NativeIndependentInstrument.from_native_file(context,handle,metric=metric,candidates=pins)
+        instruments=bind_wp04_instruments(compiled,context,handle,path=evaluator["path"],trust=evaluator["openOptions"],
+            candidates={(file.namespace,file.revision) for file in files.values()},budget=budget,read_bytes=evaluator["independentReadBytes"])
         row,task=seal_d05_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
         with NativeExperimentSession(library,files,primary="animation",grant=ExperimentGrant(**case["experimentGrant"]),
                                       budget=budget,phase_grants=grants) as runner:

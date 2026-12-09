@@ -280,8 +280,9 @@ def seal_d08_task(compiled,*,identity,evidence,independent_group,stratum,annex_c
         if not isinstance(instance,NativeIndependentInstrument) or instance.metric!=identity:
             _fail("the independently signed native measurement must actually reopen")
         return {"identity":identity,"owner":instance.owner,"revision":instance.revision,"kind":"exact"}
+    from .wp04_instrument_enrollment import seal_verified_wp04_request
     task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile="K01",
-              request=compiled["request"],truth=compiled["truth"])
+              request=seal_verified_wp04_request(compiled,instruments,budget),truth=compiled["truth"])
     row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
     row.update(gate="G02",fixtures=["D08"],observables=list(METRICS),workedObservations={"D08":dict(WORKED)},
                workedEquations=list(EQUATIONS),annexClauses=list(annex_clauses),

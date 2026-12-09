@@ -191,8 +191,9 @@ def seal_equipment_task(compiled,*,identity,evidence,independent_group,stratum,a
         if not isinstance(instance,NativeIndependentInstrument) or instance.metric!=metric:
             _fail("exact signed independent evaluator is absent")
         return {"identity":metric,"owner":instance.owner,"revision":instance.revision,"kind":"exact"}
+    from .wp04_instrument_enrollment import seal_verified_wp04_request
     task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile="K01",
-              request=compiled["request"],truth=compiled["truth"])
+              request=seal_verified_wp04_request(compiled,instruments,budget),truth=compiled["truth"])
     row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
     row.update(gate="G17",fixtures=["D29"],observables=list(measurements),
                instruments={key:binding(metric) for key,metric in (measurements|{EQUATION:EQUATION}).items()},

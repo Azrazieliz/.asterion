@@ -216,8 +216,9 @@ def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,ann
     choices={name:binding("G06/"+fixture+"/"+name) for name in _OBSERVABLES[fixture]}
     equations=sorted(k for k in metrics if k.startswith(fixture+"/"))
     choices.update({k:binding(k) for k in equations})
+    from .wp04_instrument_enrollment import seal_verified_wp04_request
     task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile=_PROFILE[fixture],
-              request=compiled["request"],truth=compiled["truth"])
+              request=seal_verified_wp04_request(compiled,instruments,budget),truth=compiled["truth"])
     row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
     row.update(gate="G06",fixtures=[fixture],observables=list(_OBSERVABLES[fixture]),instruments=choices,
                annexClauses=list(annex_clauses),workedObservations={fixture:dict(_WITNESSES[fixture])},workedEquations=equations,

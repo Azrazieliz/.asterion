@@ -241,8 +241,9 @@ def seal_d05_task(compiled,*,identity,evidence,independent_group,stratum,annex_c
     equations=sorted(metrics-set(_METRICS.values()))
     assignments={key:binding(metric) for key,metric in _METRICS.items()}
     assignments.update({metric:binding(metric) for metric in equations})
+    from .wp04_instrument_enrollment import seal_verified_wp04_request
     task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile="E04",
-              request=compiled["request"],truth=compiled["truth"])
+              request=seal_verified_wp04_request(compiled,instruments,budget),truth=compiled["truth"])
     row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
     row.update(gate="G06",fixtures=["D05"],observables=list(_OBSERVABLES),instruments=assignments,
                annexClauses=list(annex_clauses),workedObservations={"D05":dict(_WORKED)},workedEquations=equations,

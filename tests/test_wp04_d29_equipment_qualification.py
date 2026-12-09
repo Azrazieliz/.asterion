@@ -9,7 +9,7 @@ import tempfile
 import pytest
 
 from asterion.native_host import NativeLibrary
-from asterion.owned.conformance import NativeIndependentInstrument
+from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 from asterion.owned.contracts import Budget, NativeHandle, Offer, OwnedFault
 from asterion.owned.conventional_observation import observe_outputs
 from asterion.owned.full_product_validation import ObservedProduct
@@ -114,11 +114,8 @@ def test_successful_d29_two_exact_signed_cards_on_actual_native_host_with_indepe
         handle=NativeHandle(**evaluator["profileHandle"])
         context=backend.context(pins={evaluator["namespace"]:evaluator["revision"]},
                                 handles=(handle,),offers=offers,grants=grants,budget=budget)
-        instruments={}
-        for descriptor in compiled["independent_measurements"]:
-            metric=descriptor["specification"]["metric"]
-            instruments[metric]=NativeIndependentInstrument.from_native_file(context,handle,metric=metric,
-                candidates={(source.namespace,source.revision)})
+        instruments=bind_wp04_instruments(compiled,context,handle,path=evaluator["path"],trust=evaluator["openOptions"],
+            candidates={(source.namespace,source.revision)},budget=budget,read_bytes=evaluator["independentReadBytes"])
         files={"character":source}
         if compiled["request"].get("wp04EquipmentEdit"):
             edit_options=case.get("privateCharacterEditOptions")

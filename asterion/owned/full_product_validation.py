@@ -136,6 +136,9 @@ class FullProductValidation:
                 if observed_fingerprint(task.get("request"), budget) != frozen["requestDigest"] or observed_fingerprint(task.get("truth"), budget) != frozen["truthDigest"]:
                     fail("stale_receipt", "Actual request/truth differs from the pre-feedback frozen bytes")
                 request = task["request"]
+                if request.get("wp04Qualification") is not None:
+                    from .wp04_instrument_enrollment import verify_wp04_request_enrollment
+                    verify_wp04_request_enrollment(request,frozen,self.instruments)
                 wp04_scenario = validate_worked_request(request, frozen)
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D01":
                     from .wp04_d01_qualification import SCHEMA as D01_SCHEMA
