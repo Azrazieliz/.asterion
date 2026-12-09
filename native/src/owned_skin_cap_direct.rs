@@ -88,6 +88,21 @@ impl RotationArc{
             [term(x.mul(z),y.mul(w).neg()),term(y.mul(z),x.mul(w)),diag(x,y)]
         ])
     }
+    /// Value and first two derivatives on the original normalized slerp
+    /// parameter. For R(u)=R(0) exp(uK), R'=RK and R''=RK²; the signed
+    /// entry intervals derive from the bounded quaternion axis and angle.
+    pub(super) fn coordinate_jet(&self,row:usize,column:usize,u:Range,b:&mut Budget,c:&AtomicBool)->Result<[Range;3]>{
+        let r=self.matrix(u,b,c)?;
+        let value=r.get(row).and_then(|v|v.get(column)).copied().ok_or("E_BINDING: directed rotation entry")?;
+        let Some((axis,half))=self.axis else{return Ok([value,ZERO,ZERO]);};
+        b.charge(192,c)?;
+        let [x,y,z]=axis.map(|v|v.mul(half).mul(Range::exact(2.)));
+        let k=[[ZERO,z.neg(),y],[z,ZERO,x.neg()],[y.neg(),x,ZERO]];
+        let kc=k.map(|v|v[column]);
+        let k2c=k.map(|v|sum(v,kc));
+        Ok([value,sum(r[row],kc),sum(r[row],k2c)])
+    }
+
 }
 struct Local{
     parent:Option<usize>,rotation:RotationArc,
@@ -149,6 +164,35 @@ struct Path<'a>{
     portable:Option<(&'a [cap_corrective::PortableKnot],f64)>,
 }
 impl Path<'_>{
+    fn endpoints(&self,id:usize,scaling:bool)->Result<(Point,Point)>{
+        let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective joint path")?;
+        Ok(if scaling{(joint.s0,joint.s1)}else{(joint.t0,joint.t1)})
+    }
+    fn native_weight(&self,term:&cap_corrective::Term,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        term.range_with_rotation(|id,scaling|self.endpoints(id,scaling),|id,row,column,b,c|{
+            let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective rotation path")?;
+            Ok(joint.rotation.matrix(u,b,c)?[row][column])
+        },u,b,c)
+    }
+    fn portable_difference(&self,term:&cap_corrective::Term,knots:&[cap_corrective::PortableKnot],index:usize,
+        u:Range,coarse:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        if u.low==u.high{return Ok(coarse);}
+        // Whole-shell cells start at the actual reopened accessor knots;
+        // never apply a chord certificate across an interior clock break.
+        let interior=knots.partition_point(|k|k.parameter<=u.low);
+        if knots.get(interior).is_some_and(|k|k.parameter<u.high){return Ok(coarse);}
+        let curvature=term.curvature(|id,scaling|self.endpoints(id,scaling),|id,row,column,b,c|{
+            let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective derivative rotation path")?;
+            joint.rotation.coordinate_jet(row,column,u,b,c)
+        },u,b,c)?;
+        let lo=Range::exact(u.low);let hi=Range::exact(u.high);
+        let correlated=cap_corrective::chord_residual(portable_range(knots,index,lo,b,c)?,portable_range(knots,index,hi,b,c)?,
+            self.native_weight(term,lo,b,c)?,self.native_weight(term,hi,b,c)?,curvature,u);
+        if !correlated.defined{return Ok(coarse);}
+        let intersection=Range::interval(coarse.low.max(correlated.low),coarse.high.min(correlated.high));
+        if !intersection.defined{return Err("E_NUMERIC: inconsistent independent corrective discrepancy enclosures".into());}
+        Ok(intersection)
+    }
     fn project(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<V3>>>{
         let memory=u64::try_from(self.joints.len())?.checked_mul(1024)
             .and_then(|n|n.checked_add(u64::try_from(self.rest.len()).ok()?.checked_mul(96)?))
@@ -169,13 +213,7 @@ impl Path<'_>{
         if let Some(field)=self.corrective{
             b.reserve(u64::try_from(field.drivers.len())?*128)?;
             for driver in &field.drivers{
-                let value=driver.range_with_rotation(|id,scaling|{
-                    let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective joint path")?;
-                    Ok(if scaling{(joint.s0,joint.s1)}else{(joint.t0,joint.t1)})
-                },|id,row,column,b,c|{
-                    let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective rotation path")?;
-                    Ok(joint.rotation.matrix(u,b,c)?[row][column])
-                },u,b,c)?;
+                let value=self.native_weight(driver,u,b,c)?;
                 if !value.defined{return Ok(None);}
                 correction.push(value);
             }
@@ -183,7 +221,10 @@ impl Path<'_>{
                 for (i,native) in correction.iter_mut().enumerate(){
                     let actual=portable_range(knots,i,u,b,c)?;
                     if !actual.defined{return Ok(None);}
-                    discrepancy.push(actual.sub(*native));*native=actual;
+                    let coarse=actual.sub(*native);
+                    if !coarse.defined{return Ok(None);}
+                    discrepancy.push(self.portable_difference(&field.drivers[i],knots,i,u,coarse,b,c)?);
+                    *native=actual;
                 }
             }
         }
@@ -336,6 +377,7 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
         "actualRotationalCorrectiveFieldBound":portable.is_none()&&corrective.is_some_and(|f|f.rotational()),
         "portablePosedDifferenceBoundMeters":portable.map(|(_,limit)|limit),
         "actualPortableMorphSpans":portable.map(|(knots,_)|knots.len()-1),
+        "portableResidualLaw":portable.map(|_|"actual-decoded-affine-span-minus-native-common-time-curvature-enclosure"),
         "actualCorrectiveMaximumDegree":corrective.map(|f|f.degree()),
         "actualSweptShellPairUniverse":pairs,"actualSweptNarrowPhaseCells":maximum_pair_cells-narrow_remaining,
         "broadPhase":"whole-shell-directed-axis-sweep-over-time-cell","pairGrantScope":"remaining-overlap-candidates-per-cell",
@@ -359,6 +401,25 @@ mod qualification_source{
         assert!(span.low<=0.&&span.high>=1.);
         let mid=portable_range(&knots,0,Range::exact(0.625),&mut b,&c).unwrap();
         assert!(mid.low<=0.&&mid.high>=0.&&mid.low>=-1e-12&&mid.high<=1e-12);
+    }
+    #[test]
+    fn rotational_coordinate_jet_encloses_the_actual_shortest_arc_derivatives(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let h=f64::from(std::f32::consts::FRAC_1_SQRT_2);
+        let a=json!({"rotation":[0.,0.,0.,1.]});
+        let z=json!({"rotation":[0.,0.,h,h]});
+        let arc=RotationArc::read(&a,&z,&mut b,&c).unwrap();
+        let [v,d,dd]=arc.coordinate_jet(1,0,Range::exact(0.5),&mut b,&c).unwrap();
+        assert!(v.defined&&d.defined&&dd.defined);
+        let s=std::f64::consts::FRAC_1_SQRT_2;
+        let rate=std::f64::consts::FRAC_PI_2;
+        for (got,want) in [(v,s),(d,s*rate),(dd,-s*rate*rate)]{
+            assert!(got.low<=want+1e-12&&got.high>=want-1e-12&&got.high-got.low<1e-8);
+        }
+        let antipodal=json!({"rotation":[0.,0.,-h,-h]});
+        let reversed=RotationArc::read(&a,&antipodal,&mut b,&c).unwrap()
+            .coordinate_jet(1,0,Range::exact(0.5),&mut b,&c).unwrap();
+        for (a,z) in [v,d,dd].into_iter().zip(reversed){assert_eq!((a.low,a.high),(z.low,z.high));}
     }
     #[test]
     fn directed_decoded_parent_child_arcs_rebind_actual_endpoints_and_sweep_the_shell(){

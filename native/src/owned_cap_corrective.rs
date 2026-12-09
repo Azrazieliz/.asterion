@@ -178,6 +178,29 @@ impl Term{
         }
         Ok(result)
     }
+    pub(super) fn curvature(&self,mut endpoints:impl FnMut(usize,bool)->Result<(Point,Point)>,
+        mut rotation:impl FnMut(usize,usize,usize,&mut Budget,&AtomicBool)->Result<[Range;3]>,u:Range,
+        b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        let mut jet=[Range::exact(1.),ZERO,ZERO];
+        for d in self.factors.iter().flatten(){
+            b.charge(112,c)?;
+            let [value,first,second]=if let Some((column,_,_))=d.rotation{
+                let [value,first,second]=rotation(d.joint,d.axis,column,b,c)?;
+                let scale=Range::exact(d.scale);
+                [d.rotation_range(value),first.div(scale),second.div(scale)]
+            }else{
+                let (a,z)=endpoints(d.joint,d.scaling)?;
+                let rate=Range::exact(d.normalized(z[d.axis],b,c)?)
+                    .sub(Range::exact(d.normalized(a[d.axis],b,c)?));
+                [d.range(a,z,u,b,c)?,rate,ZERO]
+            };
+            let [a,da,dda]=jet;
+            jet=[a.mul(value),da.mul(value).add(a.mul(first)),
+                dda.mul(value).add(da.mul(first).mul(Range::exact(2.))).add(a.mul(second))];
+            if jet.iter().any(|r|!r.defined){return Ok(Range{low:0.,high:0.,defined:false});}
+        }
+        Ok(jet[2])
+    }
     fn degree(&self)->usize{self.factors.iter().flatten().count()}
     // Preserve the original coefficient L1 grant and bound the realized
     // displacement throughout the entire signed driver domain.
@@ -463,18 +486,45 @@ impl<'a> CoefficientArc<'a>{
         Ok(PortableKnot{parameter:u,weights})
     }
     fn covers(&self,a:&PortableKnot,z:&PortableKnot,policy:AdaptivePolicy,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-        // This is a conservative coefficient-domain guide, not acceptance
-        // of a posed surface. Its interval contains every linear value
-        // on this candidate knot span, irrespective of the selected time.
+        let interval=Range::interval(a.parameter,z.parameter);
+        let admitted=|error:Range|error.defined&&error.low>=-policy.coefficient_error&&error.high<=policy.coefficient_error;
         for (i,term) in self.basis.iter().enumerate(){
-            let native=self.range(term,Range::interval(a.parameter,z.parameter),b,c)?;
+            let native=self.range(term,interval,b,c)?;
             let actual=Range::interval(a.weights[i].min(z.weights[i]),a.weights[i].max(z.weights[i]));
-            let error=actual.sub(native);
-            if !error.defined||error.low < -policy.coefficient_error||error.high>policy.coefficient_error{return Ok(false);}
+            if admitted(actual.sub(native)){continue;}
+            if !native.defined{return Ok(false);}
+            let curvature=term.curvature(|i,scaling|{
+                    let field=if scaling{"scale"}else{"translation"};
+                    Ok((vec3(&self.first.get(i).ok_or("E_BINDING: corrective derivative joint")?[field])?,
+                        vec3(&self.last.get(i).ok_or("E_BINDING: corrective derivative joint")?[field])?))
+                },|i,row,column,b,c|self.rotations.get(i).ok_or("E_BINDING: corrective derivative rotation")?
+                    .coordinate_jet(row,column,interval,b,c),interval,b,c)?;
+            let error=chord_residual(Range::exact(a.weights[i]),Range::exact(z.weights[i]),
+                self.range(term,Range::exact(a.parameter),b,c)?,self.range(term,Range::exact(z.parameter),b,c)?,
+                curvature,interval);
+            if !admitted(error){return Ok(false);}
         }
         Ok(true)
     }
 }
+/// Residual of the actual affine clock law against a C² native term.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chord_residual(actual_a:Range,actual_z:Range,native_a:Range,native_z:Range,
+    curvature:Range,domain:Range)->Range{
+    let first=actual_a.sub(native_a);let last=actual_z.sub(native_z);
+    if !first.defined||!last.defined||!domain.defined||!curvature.defined{
+        return Range{low:0.,high:0.,defined:false};
+    }
+    // Linear interpolation preserves the convex hull of endpoint residuals.
+    // The true curved term differs from its chord by at most
+    // sup|f''| (z-a)^2 / 8, including both signs.
+    let magnitude=curvature.low.abs().max(curvature.high.abs());
+    let width=Range::exact(domain.high).sub(Range::exact(domain.low));
+    let offset=width.square().mul(Range::exact(magnitude)).mul(Range::exact(0.125));
+    if !offset.defined{return offset;}
+    Range::interval(first.low.min(last.low),first.high.max(last.high)).add(Range::interval(-offset.high,offset.high))
+}
+
 fn key_time(start:f64,width:f64,u:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
     let time=exact32(start+width*u)?;
     if !same(&[1.,width,-1.],&[start,u,time],b,c)?{return Err("E_UNIDENTIFIED: no exact binary32 conventional knot on source clock".into());}
@@ -502,11 +552,19 @@ fn adaptive_bank(basis:&[Term],poses:&[Value],source:&[f64],policy:AdaptivePolic
     let mut times=vec![source[0]];
     let mut weights=vec![basis.iter().map(|term|Ok(f64::from(term.weight(arr(&poses[0]["joints"])?,b,c)? as f32))).collect::<Result<Vec<_>>>()?];
     for i in 0..source.len()-1{
-        let arc=CoefficientArc::read(arr(&poses[i]["joints"])?,arr(&poses[i+1]["joints"])?,basis,b,c)?;
-        let width=duration(source[i],source[i+1],b,c)?;
-        let a=arc.key(0.,b,c)?;let z=arc.key(1.,b,c)?;
-        if weights.last()!=Some(&a.weights){return Err("E_BINDING: adaptive corrective original pose continuity".into());}
-        adaptive_span(&arc,a,z,source[i],width,policy,0,&mut times,&mut weights,b,c)?;
+        let length=times.len();
+        b.with_live_scope(|b|->Result<()>{
+            let arc=CoefficientArc::read(arr(&poses[i]["joints"])?,arr(&poses[i+1]["joints"])?,basis,b,c)?;
+            let width=duration(source[i],source[i+1],b,c)?;
+            let a=arc.key(0.,b,c)?;let z=arc.key(1.,b,c)?;
+            if weights.last()!=Some(&a.weights){return Err("E_BINDING: adaptive corrective original pose continuity".into());}
+            adaptive_span(&arc,a,z,source[i],width,policy,0,&mut times,&mut weights,b,c)
+        })?;
+        // The rotation bank and recursion frontier have been dropped.
+        // Transfer only the retained conventional keys into the next span.
+        let key_bytes=u64::try_from(basis.len())?.checked_mul(32).and_then(|v|v.checked_add(128))
+            .ok_or("E_LIMIT: retained adaptive key")?;
+        b.reserve(key_bytes.checked_mul(u64::try_from(times.len()-length)?).ok_or("E_LIMIT: retained adaptive clock")?)?;
     }
     Ok((times,weights))
 }
@@ -781,6 +839,48 @@ mod fixtures{
         assert!(observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).is_err());
         config["rotationalPlayback"]["adaptiveKnots"]["maximumKnots"]=json!(2);
         assert!(timeline(&config,&json!("part"),&joints,&poses,&mut b,&c).is_err());
+    }
+    #[test]
+    fn mixed_rotational_bank_keeps_two_keys_when_the_actual_morph_is_affine(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let joint=|x:f64|json!({"id":"root","translation":[x,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]});
+        let joints=vec![joint(0.)];
+        let config=json!({"quadraticDrivers":[
+            {"joint":"root","jointIndex":0,"axis":1,"column":0,"property":"rotationMatrix","scaleRatio":1.,
+                "maximumAbsoluteNormalizedDisplacement":1.5},
+            {"joint":"root","jointIndex":0,"axis":0,"property":"translation","scaleMetres":1.,
+                "maximumAbsoluteNormalizedDisplacement":1.5}],"basisTerms":[[0],[1]],
+            "rotationalPlayback":{"schema":"asterion.native-rotation-corrective-linear-playback/1","maximumPosedDifferenceMeters":0.001,
+                "adaptiveKnots":{"schema":"asterion.native-adaptive-corrective-morph-clock/1","maximumSubdivisionDepth":4,
+                    "maximumKnots":2,"maximumAbsoluteCoefficientDifference":0.00001}},
+            "playbackTimes":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1}]});
+        let poses=vec![json!({"id":"first","joints":[joint(0.)]}),json!({"id":"last","joints":[joint(1.)]})];
+        let native=timeline(&config,&json!("part"),&joints,&poses,&mut b,&c).unwrap();
+        let channels=arr(&native["channels"]).unwrap().iter().map(|row|{
+            let morph=row["path"]=="weights";
+            json!({"target":{"node":if morph{0}else{1},"path":row["path"]},
+                "times":if morph{row["times"].clone()}else{json!([0.,1.])},
+                "interpolation":row["interpolation"],"sampleWidth":if morph{2}else if row["path"]=="rotation"{4}else{3},"samples":row["samples"]})
+        }).collect::<Vec<_>>();
+        let mut decoded=json!({"animations":[{"channels":channels}],"skins":[{"joints":[1]}],
+            "nodes":[{"index":0,"mesh":0},{"index":1}],"document":{"nodes":[{},{}]}});
+        assert_eq!(decoded["animations"][0]["channels"][3]["times"],json!([0.,1.]));
+        let playback=observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).unwrap().unwrap();
+        assert_eq!(playback.spans[0].len(),2);
+        decoded["animations"][0]["channels"][3]["samples"][1][1]=json!(0.99);
+        assert!(observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).is_err());
+    }
+    #[test]
+    fn common_time_chord_bound_does_not_hide_midspan_quadratic_residual(){
+        let u=Range::interval(0.,1.);
+        let honest=chord_residual(ZERO,Range::exact(1.),ZERO,Range::exact(1.),ZERO,u);
+        assert!(honest.defined&&honest.low.abs().max(honest.high.abs())<1e-12);
+        // Same endpoint keys and very different actual interior: linear u
+        // minus native u² reaches exactly one quarter at u=0.5.
+        let curved=chord_residual(ZERO,Range::exact(1.),ZERO,Range::exact(1.),Range::exact(2.),u);
+        assert!(curved.defined&&curved.high>=0.25&&curved.high<0.251);
+        let changed=chord_residual(ZERO,Range::exact(1.125),ZERO,Range::exact(1.),ZERO,u);
+        assert!(changed.low<=0.&&changed.high>=0.125);
     }
     #[test]
     fn actual_nonlinear_capture_fit_has_independent_rank_and_rejects_flat_driver(){
