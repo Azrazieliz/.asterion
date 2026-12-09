@@ -227,21 +227,106 @@ def decoded_inferred_rgba(witness, original):
     return tuple(round(v*255) for v in [*result,denominator])
 
 
-def _foremost_artwork(regions, points, sample):
-    found=[]
+def _ordered_artwork(regions, points, sample):
+    # Independently intersect all geometry, not only the nearest surface.
+    # An ambiguity at a hidden depth is still an invalid ordered ray.
+    found={}
     for region in regions:
         base=region["pointOffset"]
         for face in region["faces"]:
             indices=tuple(base+i for i in face)
             weights=_point_face_weights(sample,tuple(points[i] for i in indices))
             if min(weights)>=0:
-                found.append((region["layer"],region,indices,weights))
-    if not found:
+                layer=region["layer"]
+                previous=found.get(layer)
+                assert previous is None or previous[1]["id"]==region["id"]
+                if previous is None:
+                    found[layer]=(layer,region,indices,weights)
+    return [found[layer] for layer in sorted(found)]
+
+
+def _foremost_artwork(regions, points, sample):
+    ray=_ordered_artwork(regions,points,sample)
+    return ray[-1] if ray else None
+
+
+def independent_source_layer_rgba(motion, frame, pixel, original):
+    """Observe actual separated source footprints and recompute the full ray.
+
+    Work from independently decoded original pixels and the retained native
+    solved mesh/field state, never the producer's composite or inferred flag.
+    Return no result where a transmitting source layer or the uncovered
+    background is not observable. This instrument's independently measured
+    color domain is unpigmented source paint; pigment acceptance uses its
+    separate material-calibration instrument.
+    """
+    regions=motion["artwork"]["regions"]
+    rest=[tuple(map(Fraction,row["position"])) for region in regions for row in region["points"]]
+    posed=[tuple(map(Fraction,row)) for row in motion["solved"]["frames"][frame]["points"]]
+    point=tuple(map(Fraction,pixel))
+    width,height=original.size
+    assert 0<=pixel[0]<width and 0<=pixel[1]<height
+    initial=_ordered_artwork(regions,rest,point)
+    current=_ordered_artwork(regions,posed,point)
+    base=None if initial else tuple(Fraction(v,255) for v in original.getpixel(pixel))
+    # Keep premultiplied unit colors throughout the independent calculation.
+    stack=None if base is None else ([base[i]*base[3] for i in range(3)],base[3],[])
+    for _,region,face,weights in current:
+        opacity=Fraction(region["opacity"])
+        coordinate=[sum(rest[index][axis]*weight for index,weight in zip(face,weights,strict=True))
+                    for axis in (0,1)]
+        for field in motion["sampled"]["fields"]:
+            if field["mapping"]["region"]!=region["id"]:
+                continue
+            if field["effect"]=="flow":
+                assert field["units"]=="px"
+                coordinate=[q+Fraction(d) for q,d in zip(coordinate,field["samples"][frame]["value"],strict=True)]
+            elif field["effect"]=="opacity":
+                (value,)=field["samples"][frame]["value"]
+                opacity*=Fraction(value)
+            elif field["effect"]=="pigment":
+                # Do not silently call a pigment-bearing layer unpigmented.
+                raise OwnedFault("unacquired_acceptance_case","Use the independent pigment-calibration instrument for this ray")
+        assert 0<=opacity<=1
+        if not opacity:
+            continue
+        x,y=coordinate
+        if not (0<=x<=width-1 and 0<=y<=height-1):
+            stack=None
+            continue
+        x0,y0=math.floor(x),math.floor(y)
+        taps=[]
+        for yy,wy in ((y0,1-(y-y0)),(min(y0+1,height-1),y-y0)):
+            for xx,wx in ((x0,1-(x-x0)),(min(x0+1,width-1),x-x0)):
+                weight=wx*wy
+                if weight:
+                    taps.append(((xx,yy),weight))
+        assert sum(weight for _,weight in taps)==1
+        source=[]
+        for tap,weight in taps:
+            source_ray=_ordered_artwork(regions,rest,tuple(map(Fraction,tap)))
+            if len(source_ray)!=1 or source_ray[0][1]["id"]!=region["id"] or Fraction(source_ray[0][1]["opacity"])!=1:
+                source=[]
+                break
+            source.append((tuple(Fraction(v,255) for v in original.getpixel(tap)),weight))
+        if not source:
+            stack=None
+            continue
+        coverage=sum(color[3]*weight for color,weight in source)*opacity
+        premult=[sum(color[k]*color[3]*weight for color,weight in source)*opacity for k in range(3)]
+        if not coverage:
+            continue
+        if coverage==1:
+            stack=(premult,coverage,[region["id"]])
+        elif stack is not None:
+            behind,alpha,members=stack
+            stack=([a+(1-coverage)*z for a,z in zip(premult,behind,strict=True)],
+                   coverage+(1-coverage)*alpha,[*members,region["id"]])
+    if stack is None:
         return None
-    layer=max(x[0] for x in found)
-    visible=[row for row in found if row[0]==layer]
-    assert len({row[1]["id"] for row in visible})==1
-    return visible[0]
+    premult,alpha,members=stack
+    rgb=[v/alpha for v in premult] if alpha else [Fraction(0)]*3
+    return tuple(round(v*255) for v in [*rgb,alpha]),members
 
 
 def independent_revealed_material(motion, frame, receipt, case):
@@ -466,3 +551,92 @@ def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira
                         assert counterpart.getpixel(point)==expected_pixel
                         proved_ribbon_material|=expected_pixel!=original.getpixel(point)
         assert proved_ribbon_material
+
+
+def test_dynamic_source_observed_layers_in_actual_apng_and_ugoira():
+    """Future independent readback of noncoincident source-observed motion.
+
+    The independent case selects actual held-out rays before execution; it
+    does not populate them from producer success flags or expected pixels.
+    """
+    from PIL import Image
+    filename=os.environ.get("ASTERION_WP04_D24_OBSERVED_LAYER_CASE")
+    if not filename:
+        raise OwnedFault("unacquired_acceptance_case","Freeze actual original, native dynamic layer revisions and held-out ray coordinates")
+    case=json.loads(Path(filename).read_text("utf-8"))
+    if case.get("schema")!="asterion.e04-source-observed-layer-readback/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied","Source-observed dynamic layer readback needs authorized independent enrollment")
+    width,height=case["size"]
+    count=case["frameCount"]
+    delay=qtime(case["delay"])
+    assert width>0 and height>0 and count>0 and delay>0
+    witnesses=case["independentRays"]
+    assert witnesses
+    selected={}
+    for witness in witnesses:
+        frame=witness["frame"];point=tuple(witness["pixel"]);members=witness["orderedContributingRegions"]
+        assert type(frame) is int and 0<=frame<count and len(point)==2
+        assert all(type(v) is int and 0<=v<n for v,n in zip(point,(width,height),strict=True))
+        assert len(members)>=2 and len(members)==len(set(members))
+        assert (frame,point) not in selected
+        selected[(frame,point)]=members
+    library=NativeLibrary(case["nativeLibrary"])
+    with tempfile.TemporaryDirectory() as parent:
+        root=Path(parent);plate=root/"original.png";apng=root/"actual.apng";ugo=root/"actual.zip"
+        pin=case["original"]
+        with library.open(pin["package"],**pin["openOptions"]) as session:
+            pinned_bytes_to_file(session,pin,plate,case["maximumSourceBytes"])
+        with Image.open(plate) as raw:
+            assert raw.size==(width,height)
+            original=raw.convert("RGBA")
+        independent={}
+        for name,path in (("apng",apng),("ugoira",ugo)):
+            constructed=case[name]
+            with library.open(constructed["package"],**constructed["openOptions"]) as session:
+                pinned_bytes_to_file(session,constructed,path,case["maximumEncodedBytes"])
+                source=_value(session,constructed,"/payload/animationSourceState")
+                motion=_value(session,constructed,"/payload/motionConstruction")
+                observer=_value(session,constructed,"/payload/motionVerification")
+                assert source["schema"]=="asterion.native-planar-animation-source/1" and source["motionBound"]
+                assert source["sourceSha256"]==pin["sha256"] and source["frameCount"]==count
+                assert tuple(reversed(source["extent"]))==(width,height) and qtime(source["delay"])==delay
+                assert motion["artwork"]["sourceSha256"]==pin["sha256"]
+                assert observer["complete"] and observer["coherent"] and motion["solved"]["converged"]
+                knots=list(map(qtime,motion["sampled"]["times"]))
+                assert knots==[i*delay for i in range(count+1)]
+                assert len(motion["solved"]["frames"])==len(knots)
+                independently_observe_planar_geometry(motion["artwork"],motion["solved"],knots,case)
+                actual={}
+                for (frame,point),members in selected.items():
+                    result=independent_source_layer_rgba(motion,frame,point,original)
+                    assert result is not None
+                    expected,observed_members=result
+                    assert observed_members==members
+                    actual[(frame,point)]=expected
+                independent[name]=actual
+        assert independent["apng"]==independent["ugoira"]
+        independent_apng_clock(apng,size=(width,height),frame_count=count,delay=delay)
+        names=[f"{i:08}.png" for i in range(count)]
+        with Image.open(apng) as animated,zipfile.ZipFile(ugo) as archive:
+            assert animated.size==(width,height) and animated.n_frames==count
+            assert archive.namelist()==[*names,"animation.json"]
+            timing=archive.getinfo("animation.json")
+            assert 0<timing.file_size<=case["maximumEncodedManifestBytes"]
+            manifest=json.loads(archive.read(timing))
+            assert len(manifest["frames"])==count
+            for i,row in enumerate(manifest["frames"]):
+                assert row["file"]==names[i] and Fraction(row["delay"],1000)==delay
+            for i in sorted({frame for frame,_ in selected}):
+                animated.seek(i)
+                actual=animated.convert("RGBA")
+                info=archive.getinfo(names[i])
+                assert 0<info.file_size<=case["maximumEncodedFrameBytes"]
+                with archive.open(info) as entry,Image.open(entry) as image:
+                    assert image.size==(width,height) and image.n_frames==1
+                    counterpart=image.convert("RGBA")
+                for (frame,point),expected in independent["apng"].items():
+                    if frame==i:
+                        # Independent exact source-over arithmetic followed
+                        # by conventional 8-bit encoding; not a producer claim.
+                        assert actual.getpixel(point)==expected
+                        assert counterpart.getpixel(point)==expected
