@@ -1,5 +1,5 @@
 //! Materialize editable image-native paths without a source raster or 3D.
-use crate::{owned_inference::Budget,Result};
+use crate::{owned_artwork_raster::Pigment,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
@@ -52,8 +52,48 @@ impl Influence{
         (u-a*slope,slope)
     }
 }
-struct Motion{layer:usize, opacity:bool, composable:bool, samples:Vec<[f64;2]>,
-    influence:Influence, closed:bool}
+#[derive(Clone,Copy,PartialEq)]
+enum Effect{Displacement,Opacity,Pigment}
+struct PaintTrack<'a>{role:&'a str,entire_layer:bool,units:&'a str,operator:&'a str,boundary:&'a str,composition:&'a str}
+struct Motion<'a>{layer:usize,effect:Effect,composable:bool,samples:Vec<[f64;3]>,
+    appearance:Option<PaintTrack<'a>>,influence:Influence,closed:bool}
+fn painted_feature(part:&Value,role:&str)->bool{part["role"]==role||part["feature"]==role}
+
+fn inks(part:&Value,region:bool)->impl Iterator<Item=&'static str>+'_{
+    let fill=if part.get("fill").is_some(){Some("fill")}else if region{Some("color")}else{None};
+    let stroke=if region{None}else if part.get("strokeColor").is_some(){Some("strokeColor")}else{Some("stroke")};
+    [fill,stroke].into_iter().flatten().filter(move |key|part.get(*key).is_some_and(|paint|!paint.is_null()&&paint.as_str()!=Some("none")))
+}
+fn paint_frame(part:&mut Value,region:bool,drivers:&[&Motion<'_>],frame:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let law=b.with_live_scope(|b|{
+        let mut selected=Vec::new();
+        for motion in drivers{
+            b.charge(2,c)?;
+            if let Some(paint)=motion.appearance.as_ref().filter(|p|p.entire_layer||painted_feature(part,p.role)){
+                b.reserve(1024)?;
+                selected.try_reserve(1)?;
+                selected.push(json!({"operator":paint.operator,"boundary":paint.boundary,"units":paint.units,
+                    "composition":paint.composition,"value":motion.samples[frame]}));
+            }
+        }
+        Pigment::from_value(&Value::Array(selected),b,c)
+    })?;
+    let Some(law)=law.filter(|law|!law.is_identity()) else{return Ok(());};
+    let keys=inks(part,region).collect::<Vec<_>>();
+    for key in keys{
+        b.reserve(256)?;
+        b.charge(768,c)?;
+        let source=crate::neutral_view::illustration_paint_color(&part[key])?;
+        let original=[source.red(),source.green(),source.blue(),source.alpha()].map(|v|f64::from(v)*2.-1.);
+        let modified=law.apply(original)?;
+        // The paint parser interprets [0,1] values as normalized. Preserve
+        // the original alpha, edit the owned fill/stroke only, and leave
+        // geometry, tessellation, widths and compositing untouched.
+        part[key]=json!(modified.map(|v|(v+1.)*0.5));
+    }
+    Ok(())
+}
+
 fn chart_influence(layer:&Value,knots:&Value,b:&mut Budget,c:&AtomicBool)->Result<Influence>{
     if knots.is_null(){return Ok(UNIFORM);}
     let law=knots.as_array().filter(|k|k.len()>=2).ok_or("E_TYPE: actual Motion spatial weight law")?;
@@ -92,11 +132,11 @@ fn chart_influence(layer:&Value,knots:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     }
     Ok(result)
 }
-fn clip_motion(input:&Value,layers:&[Value],frames:usize,max_actions:usize,max_shift:f64,
-    b:&mut Budget,c:&AtomicBool)->Result<Vec<Motion>> {
+fn clip_motion<'a>(input:&'a Value,layers:&[Value],frames:usize,max_actions:usize,max_shift:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<Motion<'a>>> {
     if input.is_null(){return Ok(Vec::new());}
     let rows=input.as_array().filter(|a|a.len()<=max_actions).ok_or("E_LIMIT: native vector Motion track population")?;
-    let tracked=frames.checked_add(1).and_then(|v|v.checked_mul(16)).and_then(|v|v.checked_add(128))
+    let tracked=frames.checked_add(1).and_then(|v|v.checked_mul(24)).and_then(|v|v.checked_add(256))
         .and_then(|v|v.checked_mul(rows.len())).ok_or("E_LIMIT: retained native vector Motion samples")?;
     b.reserve(tracked as u64)?;
     let mut motions=Vec::with_capacity(rows.len());
@@ -108,31 +148,61 @@ fn clip_motion(input:&Value,layers:&[Value],frames:usize,max_actions:usize,max_s
             ||layers[layer]["layers"].as_array().is_some_and(|x|!x.is_empty()){
             return Err("E_SCOPE: K06 vector requires actual directly editable independent paint".into());
         }
-        let opacity=match row["effect"].as_str(){Some("opacity")=>true,Some("displacement")=>false,
-            _=>return Err("E_SCOPE: unsupported direct K06 vector effect".into())};
-        let composable=match (opacity,row["composition"].as_str()){
-            (_,Some("exclusive"))=>false,(true,Some("multiplicative"))|(false,Some("additive"))=>true,
+        let effect=match row["effect"].as_str(){Some("opacity")=>Effect::Opacity,Some("displacement")=>Effect::Displacement,
+            Some("pigment")=>Effect::Pigment,_=>return Err("E_SCOPE: unsupported direct K06 vector effect".into())};
+        let composition=row["composition"].as_str().ok_or("E_SCOPE: declared K06 vector composition")?;
+        let appearance=if effect==Effect::Pigment{
+            let role=row["targetRole"].as_str().filter(|r|!r.is_empty()&&r.len()<=256).ok_or("E_BINDING: exact original vector pigment target")?;
+            let units=row["units"].as_str().filter(|v|matches!(*v,"linear-rgb"|"srgb-unit")).ok_or("E_SCOPE: vector pigment units")?;
+            let operator=row["appearanceOperator"].as_str().filter(|v|matches!(*v,"add"|"multiply")).ok_or("E_SCOPE: vector pigment operator")?;
+            let boundary=row["appearanceBoundary"].as_str().filter(|v|matches!(*v,"clamp"|"reject")).ok_or("E_SCOPE: vector pigment boundary")?;
+            let entire_layer=layers[layer]["id"]==role||layers[layer]["role"]==role;
+            let mut matched=false;
+            for key in ["regions","paths"]{for part in layers[layer][key].as_array().into_iter().flatten(){
+                b.charge(2,c)?; matched|=(entire_layer||painted_feature(part,role))&&inks(part,key=="regions").next().is_some();
+            }}
+            if !matched{return Err("E_REFERENT: signed pigment must bind real original editable paint".into());}
+            Some(PaintTrack{role,entire_layer,units,operator,boundary,composition})
+        }else{None};
+        let composable=match (effect,composition){
+            (_,"exclusive")=>false,(Effect::Opacity,"multiplicative")|(Effect::Displacement,"additive")=>true,
+            (Effect::Pigment,"additive") if appearance.as_ref().is_some_and(|p|p.operator=="add")=>true,
+            (Effect::Pigment,"multiplicative") if appearance.as_ref().is_some_and(|p|p.operator=="multiply")=>true,
             _=>return Err("E_SCOPE: incompatible K06 vector overlap binding".into())};
-        let influence=if opacity{UNIFORM}else{chart_influence(&layers[layer],&row["weightKnots"],b,c)?};
+        let influence=if effect==Effect::Displacement{chart_influence(&layers[layer],&row["weightKnots"],b,c)?}
+            else{if !row["weightKnots"].is_null(){return Err("E_SCOPE: this paint needs a uniform path-level law".into());}UNIFORM};
         let samples=row["samples"].as_array().filter(|a|a.len()==frames+1).ok_or("E_BINDING: actual complete K06 vector clock")?;
         let mut values=Vec::with_capacity(samples.len());
         for item in samples{
             b.charge(1,c)?;
-            let p=if opacity{
-                let width=|key:&str|item[key].as_array().is_some_and(|a|a.len()==1);
-                if !width("value")||!width("derivative"){return Err("E_TYPE: scalar multiplicative opacity".into());}
-                let p=number(&item["value"][0])?;number(&item["derivative"][0])?;
-                if !(0. ..=1.).contains(&p){return Err("E_RANGE: actual vector opacity law".into());}
-                [p,0.]
-            }else{
-                let p=pair(&item["value"])?;pair(&item["derivative"])?;
-                if p[0].hypot(p[1])*influence.extent()>max_shift{return Err("E_SCOPE: actual vector Motion exceeds its displacement envelope".into());}
-                p
+            let p=match effect{
+                Effect::Opacity=>{
+                    let width=|key:&str|item[key].as_array().is_some_and(|a|a.len()==1);
+                    if !width("value")||!width("derivative"){return Err("E_TYPE: scalar multiplicative opacity".into());}
+                    let p=number(&item["value"][0])?;number(&item["derivative"][0])?;
+                    if !(0. ..=1.).contains(&p){return Err("E_RANGE: actual vector opacity law".into());}
+                    [p,0.,0.]
+                },
+                Effect::Displacement=>{
+                    let [x,y]=pair(&item["value"])?;pair(&item["derivative"])?;
+                    if x.hypot(y)*influence.extent()>max_shift{return Err("E_SCOPE: actual vector Motion exceeds its displacement envelope".into());}
+                    [x,y,0.]
+                },
+                Effect::Pigment=>{
+                    let vals=item["value"].as_array().filter(|v|matches!(v.len(),1|3)).ok_or("E_TYPE: K06 pigment channels")?;
+                    let deriv=item["derivative"].as_array().filter(|v|v.len()==vals.len()).ok_or("E_TYPE: K06 pigment derivative channels")?;
+                    if samples[0]["value"].as_array().is_none_or(|v|v.len()!=vals.len()){
+                        return Err("E_BINDING: K06 pigment dimensionality changed across its clock".into());
+                    }
+                    let mut rgb=[0.;3];
+                    for k in 0..3{let i=if vals.len()==1{0}else{k};rgb[k]=number(&vals[i])?;number(&deriv[i])?;}
+                    rgb
+                },
             };values.push(p);
         }
         let last=&samples[frames];let first=&samples[0];
         let closed=row["periodChoice"]["valid"]==true&&first["value"]==last["value"]&&first["derivative"]==last["derivative"];
-        motions.push(Motion{layer,opacity,composable,samples:values,influence,closed});
+        motions.push(Motion{layer,effect,composable,samples:values,appearance,influence,closed});
     }
     Ok(motions)
 }
@@ -148,10 +218,10 @@ impl Affine{
     }
     fn overlay(&mut self,motion:&Motion,frame:usize,coordinate:f64){
         let value=motion.samples[frame];
-        if motion.opacity{self.opacity*=value[0];return;}
+        match motion.effect{Effect::Opacity=>{self.opacity*=value[0];return;},Effect::Pigment=>return,Effect::Displacement=>{}}
         let q=&motion.influence;let (base,slope)=q.at(coordinate);
         let offset=base-slope*(q.origin[0]*q.direction[0]+q.origin[1]*q.direction[1]);
-        for (axis,delta) in value.into_iter().enumerate(){
+        for (axis,delta) in value[..2].iter().copied().enumerate(){
             self.shift[axis]+=delta*offset;
             for d in 0..2{self.matrix[axis][d]+=delta*q.direction[d]*slope;}
         }
@@ -209,14 +279,14 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
         b.charge(drivers.len()as u64+1,c)?;
         let seed=Affine::authored(action,frame);
         let mut displacement_bound=action.map_or(0.,|a|{let p=sample(a,frame);p.x.hypot(p.y)});
-        let knot_count=drivers.iter().filter(|motion|!motion.opacity).try_fold(0usize,|n,m|
+        let knot_count=drivers.iter().filter(|motion|motion.effect==Effect::Displacement).try_fold(0usize,|n,m|
             n.checked_add(m.influence.knots.len()).ok_or("E_LIMIT: overlapping material boundaries"))?;
         b.reserve((knot_count as u64).checked_mul(128).ok_or("E_LIMIT: piecewise chart operators")?)?;
         let mut cuts=Vec::<f64>::new();cuts.try_reserve_exact(knot_count)?;
         let mut chart=None;
         for motion in &drivers{
-            if !motion.opacity{
-                let [x,y]=motion.samples[frame];displacement_bound+=x.hypot(y)*motion.influence.extent();
+            if motion.effect==Effect::Displacement{
+                let [x,y,_]=motion.samples[frame];displacement_bound+=x.hypot(y)*motion.influence.extent();
                 if !motion.influence.knots.is_empty()&&[x,y]!=[0.,0.]{
                     chart=Some(&motion.influence);
                     cuts.extend(motion.influence.knots.iter().skip(1).take(motion.influence.knots.len()-2).map(|row|row[0]));
@@ -242,7 +312,9 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
             let alpha=layer.get("opacity").map(number).transpose()?.unwrap_or(1.);
             layer["opacity"]=json!(alpha*affine.opacity);
         }
-        if cuts.is_empty()&&affine.matrix==[[1.,0.],[0.,1.]]&&affine.shift==[0.,0.]{continue;}
+        let changes_geometry=!cuts.is_empty()||affine.matrix!=[[1.,0.],[0.,1.]]||affine.shift!=[0.,0.];
+        let has_pigment=drivers.iter().any(|m|m.effect==Effect::Pigment);
+        if !changes_geometry&&!has_pigment{continue;}
         let apply=|part:Affine,point:[f64;2]|->Result<[f64;2]>{
             let result=part.point(point);
             if (result[0]-point[0]).hypot(result[1]-point[1])>max_shift*(1.+8.*f64::EPSILON){
@@ -251,6 +323,8 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
         };
         for field in ["regions","paths"]{if let Some(parts)=layer.get_mut(field){
             for part in parts.as_array_mut().ok_or("E_TYPE: animated vector elements")?{
+                if has_pigment{paint_frame(part,field=="regions",&drivers,frame,b,c)?;}
+                if !changes_geometry{continue;}
                 if let Some(chart)=chart.filter(|_|!cuts.is_empty()){
                     split::partition(part,field=="regions",&|point|chart.coordinate(point),&cuts,
                         &|coordinate,point|{
@@ -405,8 +479,11 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         return Err("E_LIMIT: aggregate clipped and authored vector law incidence".into());}
     for field in &motions{
         b.charge(motions.len()as u64+actions.len()as u64,c)?;
-        let overlap=motions.iter().filter(|m|m.layer==field.layer&&m.opacity==field.opacity).count()>1||
-            actions.iter().chain(old.iter()).any(|a|a.layer==field.layer&&if field.opacity{
+        // Material overlap is checked per original feature, not against
+        // unrelated paint in the same layer or against geometry/opacity.
+        if field.effect==Effect::Pigment{continue;}
+        let overlap=motions.iter().filter(|m|m.layer==field.layer&&m.effect==field.effect).count()>1||
+            actions.iter().chain(old.iter()).any(|a|a.layer==field.layer&&if field.effect==Effect::Opacity{
                 a.target.opacity!=1.||a.terminal.opacity!=1.
             }else{(a.target.x,a.target.y,a.target.angle)!=(0.,0.,0.)||(a.terminal.x,a.terminal.y,a.terminal.angle)!=(0.,0.,0.)});
         if overlap&&!field.composable{return Err("E_CONFLICT: an exclusive clipped vector law overlaps another authored or clipped law".into());}
@@ -422,6 +499,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let motion_closed=motions.iter().all(|motion|motion.closed);
     let authored_closed=actions.iter().all(|a|a.terminal==REST);
     let piecewise=motions.iter().filter(|motion|!motion.influence.knots.is_empty()).count();
+    let pigment=motions.iter().filter(|motion|motion.effect==Effect::Pigment).count();
     let settle_prior=|k:usize,hash:&str,image:&image::RgbaImage,b:&mut Budget|->Result<(bool,usize)>{
         if prior.is_none(){return Ok((false,0));}
         b.charge((actions.len() as u64).checked_mul(old.len()as u64+1).ok_or("E_LIMIT: exact unchanged schedule inspection")?,c)?;
@@ -468,7 +546,8 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                 "digestCodec":"raw-straight-rgba8-row-major-sha256","startRasterDigest":start,"terminalRasterDigest":terminal,
                 "closed":closed,"endpointIsObservationOnly":frame==frames,"terminalFrameEmitted":false,
                 "exactAuthoredSeam":authored_closed,"exactClippedValueAndDerivativeSeam":motion_closed,
-                "actualK06ClippedFields":motions.len(),"nativePiecewiseWeightLaws":piecewise,
+                 "actualK06ClippedFields":motions.len(),"nativePiecewiseWeightLaws":piecewise,
+                "nativeVectorPigmentLaws":pigment,
                 "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSampleExactlyRechecked":protected.0,
                 "protectedPixelSamplesExactlyRechecked":protected.1}});
         let mut plane=serde_json::Map::new();plane.insert("nativeBytes".into(),rgba);
@@ -511,7 +590,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending","width":w,"height":h,
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
             "actualK06ClippedFields":motions.len(),"exactClippedValueAndDerivativeSeam":motion_closed,
-            "nativePiecewiseWeightLaws":piecewise,
+            "nativePiecewiseWeightLaws":piecewise,"nativeVectorPigmentLaws":pigment,
             "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
             "protectedPixelSamplesExactlyRechecked":protected_pixels}});
     result["media"]["values"]=media;Ok(result)
@@ -574,6 +653,48 @@ mod future {
         assert_eq!(output["observation"]["actualK06ClippedFields"],1);
         assert_eq!(output["observation"]["closed"],true);
         assert_ne!(output["observation"]["nativeRasterDigests"][0],output["observation"]["nativeRasterDigests"][1]);
+        Ok(())
+    }
+
+    #[test]
+    fn compatible_signed_vector_pigment_and_displacement_reopen_as_actual_editable_source_playback()->Result<()>{
+        use image::ImageEncoder;
+        let (mut source,mut program)=vector_fixture();
+        source["layers"][0]["regions"][0]["feature"]=json!("target-ink");
+        source["layers"][0]["paths"]=json!([{"role":"other-stroke","strokeColor":"#ffffff","width":2.,
+            "commands":[{"op":"move","point":[2,13]},{"op":"line","point":[6,13]}]}]);
+        source["layers"][0]["regions"][0]["fill"]=json!("#800000");
+        program["maximumActions"]=json!(4);
+        let pigment=|role:&str,amount:f64|json!({"layer":"moving-ink","targetRole":role,"effect":"pigment",
+            "composition":"additive","units":"srgb-unit","appearanceOperator":"add","appearanceBoundary":"reject",
+            "weightKnots":null,"periodChoice":{"valid":true},
+            "samples":[{"value":[0.,0.,0.],"derivative":[0.,0.,0.]},
+                {"value":[0.,amount,0.],"derivative":[0.,0.,0.]},{"value":[0.,amount,0.],"derivative":[0.,0.,0.]},
+                {"value":[0.,0.,0.],"derivative":[0.,0.,0.]},{"value":[0.,0.,0.],"derivative":[0.,0.,0.]}]});
+        let displace=json!({"layer":"moving-ink","effect":"displacement","composition":"additive","periodChoice":{"valid":true},
+            "samples":[{"value":[0.,0.],"derivative":[0.,0.]},{"value":[4.,0.],"derivative":[0.,0.]},
+                {"value":[4.,0.],"derivative":[0.,0.]},{"value":[0.,0.],"derivative":[0.,0.]},{"value":[0.,0.],"derivative":[0.,0.]}]});
+        let cancel=AtomicBool::new(false);
+        let input=json!({"source":source,"motion":[pigment("target-ink",0.25),pigment("target-ink",0.25),displace],"actions":[]});
+        let output=run(&program,&input,&mut Budget::new(16<<20,16<<20),&cancel)?;
+        assert_eq!(output["observation"]["nativeVectorPigmentLaws"],2);
+        assert_eq!(output["observation"]["closed"],true);
+        let value=|ch:usize,t:usize,x:usize,y:usize|->u8{
+            let v=output["media"]["values"][(ch*4+t)*24*16+y*24+x].as_f64().unwrap();
+            ((v+1.)*127.5).round() as u8
+        };
+        let mut image=image::RgbaImage::new(24,16);
+        for (x,y,pixel) in image.enumerate_pixels_mut(){*pixel=image::Rgba(std::array::from_fn(|ch|value(ch,1,x as usize,y as usize)));}
+        let mut bytes=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(image.as_raw(),24,16,image::ExtendedColorType::Rgba8)?;
+        let reopened=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba8();
+        assert_eq!(reopened.get_pixel(8,5).0,[128,128,0,255]);
+        assert_eq!(reopened.get_pixel(16,5).0,[0,240,0,255]);
+        assert_eq!(reopened.get_pixel(8,13).0,[255,255,255,255]);
+        assert_eq!(input["source"]["layers"][0]["regions"][0]["fill"],"#800000");
+        let mut conflict=input.clone();
+        conflict["motion"][1]["composition"]=json!("exclusive");
+        assert!(run(&program,&conflict,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
         Ok(())
     }
 

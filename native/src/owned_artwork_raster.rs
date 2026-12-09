@@ -30,9 +30,9 @@ fn triangle(v:&Value)->Result<[Point;3]>{
 #[derive(Clone,Copy,PartialEq)]
 enum PigmentLaw{Add,Multiply}
 #[derive(Clone,Copy,PartialEq)]
-struct Pigment{amount:[f64;3],law:PigmentLaw,linear:bool,clamp:bool}
+pub(crate) struct Pigment{amount:[f64;3],law:PigmentLaw,linear:bool,clamp:bool}
 impl Pigment{
-    fn from_value(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+    pub(crate) fn from_value(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let candidates=array(source)?;
         let Some(first)=candidates.first()else{return Ok(None)};
         let law=match first["operator"].as_str(){Some("add")=>PigmentLaw::Add,Some("multiply")=>PigmentLaw::Multiply,
@@ -55,7 +55,10 @@ impl Pigment{
         }
         Ok(Some(Self{amount,law,linear,clamp}))
     }
-    fn apply(self,mut rgba:Pixel)->Result<Pixel>{
+    pub(crate) fn is_identity(self)->bool{
+        self.amount==[if self.law==PigmentLaw::Add{0.}else{1.};3]
+    }
+    pub(crate) fn apply(self,mut rgba:[f64;4])->Result<[f64;4]>{
         for k in 0..3{
             let x=(rgba[k]+1.)/2.;
             let x=if !self.linear{x}else if x<=0.04045{x/12.92}else{libm::pow((x+0.055)/1.055,2.4)};

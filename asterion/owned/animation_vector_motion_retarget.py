@@ -39,7 +39,10 @@ def vector_retarget_functions():
         Q("ne",At(V("anchors"),C(0)),At(V("anchors"),C(1))))
     compatible=Both(Q("eq",G(V("prototype"),"/role"),role),
         Q("eq",G(V("prototype"),"/frame"),G(field,"/frame")),
-        T(scalar,Q("in",G(field,"/units"),C(["1","unit","opacity"])),vector_scope))
+        T(scalar,T(Q("eq",G(field,"/effect"),C("pigment")),
+            Q("in",G(field,"/units"),C(["linear-rgb","srgb-unit"])),
+            Q("in",G(field,"/units"),C(["1","ratio","unit","unitless","opacity","coverage","normalized","normalized-opacity","opacity-factor"]))),
+            vector_scope))
     evidence=R(source=V("sourcePin"),layer=G(layer,"/id"),commandLocators=locators,
         sourcePrototype=V("prototypeID"),authority=C("signed-vector-curves-and-signed-Motion-prototype"))
     mapped=R(driver=G(field,"/id"),key=digest("E04-direct-vector-Motion-chart/v1",R(layer=G(layer,"/id"),

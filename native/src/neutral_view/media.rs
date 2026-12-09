@@ -203,7 +203,7 @@ fn decode_still_observed(raw:&[u8],c:&AtomicBool,maximum_memory:u64,maximum_work
     let result=decoder.decode()?.into_rgba8();check(c)?;
     if result.width()!=width||result.height()!=height{return Err("E_INTEGRITY: decoded image extent".into());}Ok((result,work))
 }
-fn color(value:&Value)->Result<tiny_skia::Color>{
+pub(crate) fn color(value:&Value)->Result<tiny_skia::Color>{
     if let Some(hex)=value.as_str(){let hex=hex.trim_start_matches('#');if !matches!(hex.len(),6|8){return Err("E_TYPE: native paint hex".into());}
         let mut rgba=[255u8;4];for (i,pair)in hex.as_bytes().chunks_exact(2).enumerate(){rgba[i]=u8::from_str_radix(std::str::from_utf8(pair)?,16)?;}
         return Ok(tiny_skia::Color::from_rgba8(rgba[0],rgba[1],rgba[2],rgba[3]));

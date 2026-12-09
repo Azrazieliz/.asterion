@@ -1,7 +1,7 @@
 """Use the existing K06 sample-times operation on editable image-native layers."""
 from ..knowledge_motion import _rational, period_functions
 from ..knowledge_providers import (
-    At,Both,C,Call,Concat,Either,Filter,Fold,G,Len,List,L,Map,Obj,Q,R,Require,T,V,
+    At,Both,C,Call,Concat,Either,Filter,Fold,G,Len,List,L,Map,Merge,Obj,Q,R,Require,T,V,
     motion_program_functions,
 )
 from .production_native import scoped_request
@@ -36,7 +36,14 @@ def vector_motion_functions(policy):
             Q("gt",Len(Filter(Concat(G(layer,"/regions",C([])),G(layer,"/paths",C([]))),matches(V("item")))),C(0)))),"layer")
     define("layer",["source","field"],At(Require(Q("eq",Len(select),C(1)),select,
         "one-actual-original-vector-layer-for-the-clipped-Motion-role"),C(0)))
+    pigment=Q("eq",mode,C("pigment"))
+    sample_value=G(V("item"),"/value")
     dim=T(Q("eq",mode,C("opacity")),C(1),C(2))
+    opacity_units=["1","ratio","unit","unitless","opacity","coverage","normalized","normalized-opacity","opacity-factor"]
+    temporal_paint=Both(Q("in",G(field,"/units"),C(["linear-rgb","srgb-unit"])),
+        Q("in",G(driver,"/appearanceOperator",C(None)),C(["add","multiply"])),
+        Q("in",G(driver,"/appearanceBoundary",C(None)),C(["clamp","reject"])),
+        Q("eq",G(driver,"/weightKnots",C(None)),C(None)))
     compatible=Both(Q("eq",G(field,"/source"),V("pin")),
         Q("eq",G(field,"/frame"),G(source,"/frame")),
         T(V("retargeted"),Both(Q("eq",G(field,"/transfer/state"),C("native-correspondence-transferred")),
@@ -47,26 +54,30 @@ def vector_motion_functions(policy):
                 "value":G(V("mapping"),"/correspondence")})),Q("eq",G(driver,"/retarget/required",C(False)),C(False))),
         Q("eq",G(driver,"/stateLaw",C(None)),C(None)),Q("eq",G(field,"/observationPlan",C(None)),C(None)),
         Q("eq",Len(G(field,"/constraints",C([]))),C(0)),Q("eq",Len(G(field,"/forceExpressions",C([]))),C(0)),
-        T(Q("eq",mode,C("opacity")),
-            Both(Q("in",G(field,"/units"),C(["1","unit","opacity"])),
+        T(pigment,temporal_paint,T(Q("eq",mode,C("opacity")),
+            Both(Q("in",G(field,"/units"),C(opacity_units)),
                  Q("eq",G(driver,"/retarget/valueKind"),C("scalar")),Q("eq",G(driver,"/weightKnots",C(None)),C(None))),
             Both(Q("eq",mode,C("displacement")),Q("eq",G(field,"/units"),C("px")),
-                 Q("eq",G(driver,"/retarget/valueKind"),C("offset")))),
+                 Q("eq",G(driver,"/retarget/valueKind"),C("offset"))))),
         Q("eq",Len(G(field,"/samples")),Len(samples)),
         Q("eq",Map(G(field,"/samples"),G(V("item"),"/time")),samples),
-        every(G(field,"/samples"),Both(Q("eq",Len(G(V("item"),"/value")),dim),Q("eq",Len(G(V("item"),"/derivative")),dim))))
+        every(G(field,"/samples"),Both(
+            T(pigment,Q("in",Len(sample_value),C([1,3])),Q("eq",Len(sample_value),dim)),
+            Q("eq",Len(G(V("item"),"/derivative")),Len(sample_value)))))
     collect=L([
         ("layer",Call("vector.motion.layer",source,field)),
         ("rows",G(field,"/samples")),
     ],Require(compatible,
-        R(layer=G(layer,"/id"),effect=mode,driver=G(field,"/id"),source=V("pin"),
+        Merge(R(layer=G(layer,"/id"),effect=mode,driver=G(field,"/id"),source=V("pin"),
             targetRole=target,frame=G(field,"/frame"),composition=G(driver,"/composition",C("exclusive")),
             weightKnots=G(driver,"/weightKnots",C(None)),samples=V("rows"),
             nativeLawDigest={"op":"digest","domain":"owned-live-vector-Motion/1","value":driver},
             period=G(driver,"/period"),periodChoice=At(V("choices"),G(field,"/id")),
             correspondenceDigest=T(V("retargeted"),{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
                 "value":G(field,"/transfer")},C(None))),
-        "vector-layer-Motion-must-be-a-same-canvas-displacement-or-uniform-opacity-law"))
+            T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
+                        appearanceBoundary=G(driver,"/appearanceBoundary")),R())),
+        "vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law"))
     initial=V("initial")
     chosen=Obj(Map(fields(initial),L([
         ("choice",Call("motion.period-choice",driver,V("duration"),C(policy["maximumCycles"])))

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/media.rs"]mod media;
+pub(crate) use media::color as illustration_paint_color;
 #[path="neutral_view/knowledge.rs"]mod knowledge;
 #[path="neutral_view/identification.rs"]mod identification;
 #[path="neutral_view/recognition_pages.rs"]mod recognition_pages;
