@@ -132,7 +132,7 @@ def _observe_saved_pair(base_path,styled_path,edit_path,ordinary,styled,truth,bu
     styles, cameras, deformers or acquisition.
     """
     extent=sum(path.stat().st_size for path in (base_path,styled_path))
-    budget.charge(reserve=extent*4)
+    budget.charge(reserve=extent*7)
     index_reserve=0
     try:
         base,other=base_path.read_bytes(),styled_path.read_bytes()
@@ -222,12 +222,32 @@ def _observe_saved_pair(base_path,styled_path,edit_path,ordinary,styled,truth,bu
                 struct.pack_into("<3f",edited,at,*edited_value)
                 local_edits[i]=list(struct.unpack_from("<3f",edited,at))
                 assert local_edits[i]!=target["vertices"][i]
+            # glTF POSITION min/max are part of the portable document
+            # contract. Recompute the actual edited extent and preserve the
+            # existing graph and BIN envelope, rather than stale bounds.
+            bounds=([float("inf")]*3,[-float("inf")]*3)
+            budget.charge(work=accessor["count"]*24)
+            for index in range(accessor["count"]):
+                position=struct.unpack_from("<3f",edited,start+index*stride)
+                for axis,value in enumerate(position):
+                    bounds[0][axis]=min(bounds[0][axis],value)
+                    bounds[1][axis]=max(bounds[1][axis],value)
+            accessor["min"],accessor["max"]=bounds
+            encoded=json.dumps(raw_style.document,separators=(",",":"),allow_nan=False).encode("utf-8")
+            encoded+=b" "*(-len(encoded)%4)
+            assert len(encoded)<=chunks+4096
+            total=20+len(encoded)+len(edited)-chunks
             with edit_path.open("xb") as writer:
-                budget.charge(work=len(edited),output=len(edited))
-                writer.write(edited)
+                budget.charge(work=total,output=total)
+                writer.write(struct.pack("<4sIIII",b"glTF",2,total,len(encoded),0x4E4F534A))
+                writer.write(encoded)
+                writer.write(memoryview(edited)[chunks:])
                 writer.flush()
                 os.fsync(writer.fileno())
+            assert edit_path.stat().st_size==total
             with IndependentGLB(edit_path.read_bytes(),budget,**envelope) as rereader:
+                rewritten=rereader.document["accessors"][attributes["POSITION"]]
+                assert (rewritten["min"],rewritten["max"])==bounds
                 reedited=_geometries(rereader)
                 assert set(reedited)==set(after)
                 for k in after:
@@ -235,7 +255,7 @@ def _observe_saved_pair(base_path,styled_path,edit_path,ordinary,styled,truth,bu
                     expected=[local_edits.get(i,v) if k==key else v for i,v in enumerate(after[k]["vertices"])]
                     assert reedited[k]["vertices"]==expected
     finally:
-        budget.release(extent*4+index_reserve)
+        budget.release(extent*7+index_reserve)
 
 
 def test_future_signed_k04_styles_ordinary_e03_and_saves_independently_editable_geometry():
