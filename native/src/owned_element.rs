@@ -3,24 +3,44 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
-/// Verify the exact independently authored vector plate using the native card
+/// Verify the exact independently authored native plate using the native card
 /// renderer with no authority to read arbitrary resources.
 pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    fn self_contained(node:&Value,b:&mut Budget,c:&AtomicBool,depth:u32)->Result<()>{
+    fn self_contained(node:&Value,b:&mut Budget,c:&AtomicBool,depth:u32,layer:bool)->Result<bool>{
         if depth>64{return Err("E_LIMIT: independent vector plate payload depth".into());}
         b.charge(1,c)?;
+        let mut has_bitmap=false;
         match node{
             Value::Object(entries)=>for (key,child) in entries{
                 if matches!(key.as_str(),"nativeRef"|"ownedAsset"|"nativeResource"|"nativeFit"|"nativeFitResource"|
                     "nativeOwner"|"resource"|"media"|"representation"|"actions"|"feature"|"target"){
                     return Err("E_EVIDENCE: vector plate has an unbound external or closure reference".into());
                 }
-                self_contained(child,b,c,depth+1)?;
+                if key=="registeredBitmap"{
+                    if !layer{return Err("E_EVIDENCE: original plate raster must be a distinct editable layer".into());}
+                    // Verify even a currently hidden original. Visibility is
+                    // tested separately on the actual composited plate.
+                    let mut work=0;
+                    let admitted=b.max_work.saturating_sub(b.work);
+                    b.charge(admitted,c)?;
+                    let bitmap=crate::neutral_view::registered_plate_bitmap(child,b.max_bytes.saturating_sub(b.live_bytes),
+                        &mut work,admitted,c);
+                    b.settle_admitted_work(admitted,work.min(admitted))?;
+                    let(raw,_)=bitmap?;
+                    let bytes=raw.capacity()as u64;b.reserve(bytes)?;drop(raw);b.release(bytes);
+                    has_bitmap=true;
+                }else if key=="layers"&&child.is_array(){
+                    for element in child.as_array().ok_or("E_INVARIANT: actual native layer roster")?{
+                        has_bitmap|=self_contained(element,b,c,depth+1,true)?;
+                    }
+                }else{
+                    has_bitmap|=self_contained(child,b,c,depth+1,false)?;
+                }
             },
-            Value::Array(children)=>for child in children{self_contained(child,b,c,depth+1)?;},
+            Value::Array(children)=>for child in children{has_bitmap|=self_contained(child,b,c,depth+1,false)?;},
             _=>(),
         }
-        Ok(())
+        Ok(has_bitmap)
     }
     if native["kind"]!="native-illustration"||native["independent"]!=true||native["construction"]["method"]=="crop"||
         native.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
@@ -29,7 +49,7 @@ pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Va
         !["paths","layers","regions"].iter().any(|field|native[*field].as_array().is_some_and(|rows|!rows.is_empty())){
         return Err("E_EVIDENCE: exact self-contained native element illustration required".into());
     }
-    self_contained(native,b,c,0)?;
+    let has_bitmap=self_contained(native,b,c,0,false)?;
     let palette=&native["palette"];
     let swatches=palette.as_array().or_else(||palette["swatches"].as_array()).or_else(||palette["colors"].as_array())
         .filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independently authored element palette")?;
@@ -55,23 +75,29 @@ pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Va
         }
     }
     let deny=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_PERMISSION: isolated element vectors cannot read resources".into())};
-    let allowance=b.max_work.saturating_sub(b.work);
-    b.charge(allowance,c)?;
-    let mut work=0;
-    let observed=crate::neutral_view::rasterize_illustration_observed(native,None,&deny,c,
-        b.max_bytes.saturating_sub(b.live_bytes),allowance,&mut work);
-    // The raster helper can report its attempted increment when it hits the
-    // grant. Charge at most what was admitted, even on failure/cancellation.
-    b.settle_admitted_work(allowance,work.min(allowance))?;
-    let (image,peak)=observed?;
-    b.reserve(peak)?;
-    let mut visible=false;
-    for block in image.as_raw().chunks(4096){
-        b.charge(block.len() as u64,c)?;
-        if block.chunks_exact(4).any(|p|p[3]!=0){visible=true;break;}
+    for vector_only in [false,true].into_iter().take(if has_bitmap{2}else{1}){
+        let allowance=b.max_work.saturating_sub(b.work);
+        b.charge(allowance,c)?;
+        let mut work=0;
+        let observed=if vector_only{
+            crate::neutral_view::rasterize_illustration_vectors_only(native,c,
+                b.max_bytes.saturating_sub(b.live_bytes),allowance,&mut work)
+        }else{
+            crate::neutral_view::rasterize_illustration_observed(native,None,&deny,c,
+                b.max_bytes.saturating_sub(b.live_bytes),allowance,&mut work)
+        };
+        // Charge at most what was admitted, even on failure/cancellation.
+        b.settle_admitted_work(allowance,work.min(allowance))?;
+        let (image,peak)=observed?;
+        b.reserve(peak)?;
+        let mut visible=false;
+        for block in image.as_raw().chunks(4096){
+            b.charge(block.len() as u64,c)?;
+            if block.chunks_exact(4).any(|p|p[3]!=0){visible=true;break;}
+        }
+        drop(image);b.release(peak);
+        if !visible{return Err("E_EVIDENCE: independent element illustration has no visible original drawing apart from bitmap backing".into());}
     }
-    drop(image);b.release(peak);
-    if !visible{return Err("E_EVIDENCE: independent element illustration has no visible original drawing".into());}
     let bytes=crate::native_program::value_bytes(native,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.charge(bytes,c)?;b.reserve(bytes)?;
     Ok(native.clone())
@@ -654,6 +680,36 @@ mod independent_skin_extraction_tests{
 #[cfg(test)]
 mod independent_illustration_tests {
     use super::*;
+
+    #[test]
+    fn exact_embedded_original_png_is_distinct_from_the_editable_illustration()->Result<()>{
+        use image::ImageEncoder;
+        use sha2::{Digest,Sha256};
+        let cancel=AtomicBool::new(false);
+        let mut png=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[235,30,40,255,235,30,40,255,235,30,40,255,235,30,40,255],2,2,image::ExtendedColorType::Rgba8)?;
+        let bitmap=json!({"schema":"asterion.registered-original-plate-png/1","mime":"image/png",
+            "bytes":png,"sha256":format!("{:x}",Sha256::digest(&png)),"width":2,"height":2});
+        let plate=json!({"kind":"native-illustration","independent":true,"width":12,"height":12,
+            "palette":[{"label":"ink","rgb":[3,4,5]}],"legend":{"text":"A retained original paired with editable ink."},
+            "layers":[{"id":"frozen-original","registeredBitmap":bitmap},{"id":"line","paths":[
+                {"points":[[5,5],[8,8]],"strokeColor":"#030405","width":2}]}]});
+        let budget=||Budget::new(72<<20,80_000_000);
+        assert_eq!(verify_plate(&plate,&mut budget(),&cancel)?,plate);
+        let no_external=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("unexpected external plate read".into())};
+        let (full,_,_)=crate::neutral_view::rasterize_illustration_bounded(&plate,None,&no_external,&cancel,72<<20,80_000_000)?;
+        assert_eq!(full.get_pixel(0,0).0,[235,30,40,255]);
+        let mut no_vectors=plate.clone();
+        no_vectors["background"]=json!("#ffffff");
+        no_vectors["layers"][1]["included"]=json!(false);
+        assert!(verify_plate(&no_vectors,&mut budget(),&cancel).is_err());
+        let mut changed=plate.clone();changed["layers"][0]["registeredBitmap"]["bytes"][16]=json!(1);
+        assert!(verify_plate(&changed,&mut budget(),&cancel).is_err());
+        changed["layers"][0]["included"]=json!(false);
+        assert!(verify_plate(&changed,&mut budget(),&cancel).is_err());
+        Ok(())
+    }
 
     #[test]
     fn exact_independent_plate_reopens_and_cannot_resolve_foreign_artwork() -> Result<()> {

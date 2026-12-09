@@ -30,6 +30,16 @@ pub(crate) fn rasterize_illustration_observed(native:&Value,extent:Option<[u32;2
     media::rasterize_illustration_observed(native,extent,resolve,cancel,maximum_memory,maximum_work,work)
 }
 
+pub(crate) fn rasterize_illustration_vectors_only(native:&Value,cancel:&AtomicBool,
+    maximum_memory:u64,maximum_work:u64,work:&mut u64)->Result<(image::RgbaImage,u64)>{
+    media::rasterize_illustration_mode(native,None,&|_,_,_|Err("E_PERMISSION: isolated element vectors cannot read resources".into()),
+        cancel,maximum_memory,maximum_work,work,true)
+}
+pub(crate) fn registered_plate_bitmap(value:&Value,maximum:u64,work:&mut u64,maximum_work:u64,cancel:&AtomicBool)
+    ->Result<(Vec<u8>,[u32;2])>{
+    media::registered_bitmap(value,maximum,work,maximum_work,cancel)
+}
+
 #[path="neutral_view/editorial.rs"] pub(crate) mod editorial;
 
 const BG:[u8;3]=[16,25,30];const CARD:[u8;3]=[24,36,42];const LINE:[u8;3]=[47,65,70];

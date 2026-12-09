@@ -373,6 +373,10 @@ pub(super) fn rasterize_illustration_bounded(value:&Value,extent:Option<[u32;2]>
 }
 pub(super) fn rasterize_illustration_observed(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,
     c:&AtomicBool,maximum_memory:u64,maximum_work:u64,work:&mut u64)->Result<(image::RgbaImage,u64)>{
+    rasterize_illustration_mode(value,extent,resolve,c,maximum_memory,maximum_work,work,false)
+}
+pub(super) fn rasterize_illustration_mode(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,
+    c:&AtomicBool,maximum_memory:u64,maximum_work:u64,work:&mut u64,vector_only:bool)->Result<(image::RgbaImage,u64)>{
     check(c)?;
     let width=u32::try_from(value["width"].as_u64().or_else(||value["extent"][0].as_u64()).ok_or("E_TYPE: native image width")?)?;
     let height=u32::try_from(value["height"].as_u64().or_else(||value["extent"][1].as_u64()).ok_or("E_TYPE: native image height")?)?;
@@ -384,12 +388,12 @@ pub(super) fn rasterize_illustration_observed(value:&Value,extent:Option<[u32;2]
     let mut live_bytes=canvas_bytes;let mut peak=live_bytes;
     *work=work.checked_add(canvas_bytes/4).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster initialization work")?;
     let mut canvas=tiny_skia::Pixmap::new(width,height).ok_or("E_LIMIT: native 2D buffer")?;
-    if let Some(background)=value.get("background"){
+    if let Some(background)=value.get("background").filter(|_|!vector_only){
         let background=color(background)?;
         *work=work.checked_add(canvas_bytes).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster background work")?;
         canvas.fill(background);
     }
-    paint_layer(resolve,value,&mut canvas,0,work,&mut live_bytes,&mut peak,maximum_memory,maximum_work,c)?;
+    paint_layer(resolve,value,&mut canvas,0,work,&mut live_bytes,&mut peak,maximum_memory,maximum_work,c,vector_only)?;
     let mut bytes=canvas.take();
     // tiny-skia stores premultiplied channels; media interfaces expose straight
     // alpha so independent encoded exports and the host composite agree.
@@ -406,7 +410,43 @@ pub(super) fn rasterize_illustration_observed(value:&Value,extent:Option<[u32;2]
     check(c)?;*work=work.checked_add(output_pixels.checked_mul(144).ok_or("E_LIMIT: resampling extent")?).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster resampling work")?;
     let result=image::imageops::resize(&result,output[0],output[1],image::imageops::FilterType::Lanczos3);check(c)?;Ok((result,peak))
 }
-fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool)->Result<()>{
+/// Read an immutable embedded original, not an arbitrary resource reference.
+pub(super) fn registered_bitmap(value:&Value,maximum:u64,work:&mut u64,maximum_work:u64,c:&AtomicBool)->Result<(Vec<u8>,[u32;2])>{
+    use sha2::{Digest,Sha256};
+    let fields=value.as_object().ok_or("E_TYPE: registered original plate bitmap")?;
+    if fields.len()!=6||value["schema"]!="asterion.registered-original-plate-png/1"||value["mime"]!="image/png"{
+        return Err("E_TYPE: exact registered original plate PNG record".into());
+    }
+    let width=u32::try_from(value["width"].as_u64().ok_or("E_TYPE: original PNG width")?)?;
+    let height=u32::try_from(value["height"].as_u64().ok_or("E_TYPE: original PNG height")?)?;
+    if width==0||height==0||u64::from(width)*u64::from(height)>67_108_864{
+        return Err("E_LIMIT: admitted registered original plate PNG extent".into());
+    }
+    let expected=value["sha256"].as_str().filter(|s|s.len()==64&&s.as_bytes().iter().all(|b|b.is_ascii_digit()||matches!(*b,b'a'..=b'f')))
+        .ok_or("E_TYPE: registered original PNG lowercase SHA-256")?;
+    let bytes=value["bytes"].as_array().filter(|a|a.len()>=24&&(a.len()as u64)<=maximum.min(64<<20))
+        .ok_or("E_RESOURCE_EXHAUSTED: exact bounded registered original PNG bytes")?;
+    let mut raw=Vec::new();raw.try_reserve_exact(bytes.len())?;
+    if raw.capacity() as u64>maximum{return Err("E_RESOURCE_EXHAUSTED: retained registered original PNG bytes".into());}
+    let mut digest=Sha256::new();
+    for block in bytes.chunks(65536){
+        check(c)?;
+        *work=work.checked_add((block.len()as u64).checked_mul(4).ok_or("E_LIMIT: registered original PNG work")?)
+            .filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: registered original PNG read and digest")?;
+        let start=raw.len();
+        for element in block{
+            raw.push(u8::try_from(element.as_u64().ok_or("E_TYPE: typed original PNG byte")?)?);
+        }
+        digest.update(&raw[start..]);
+    }
+    if &raw[..16]!=b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"||
+        raw[16..20]!=width.to_be_bytes()||raw[20..24]!=height.to_be_bytes()||
+        format!("{:x}",digest.finalize())!=expected{
+        return Err("E_INTEGRITY: registered original PNG signature, extent or bytes changed".into());
+    }
+    Ok((raw,[width,height]))
+}
+fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool,vector_only:bool)->Result<()>{
     use tiny_skia::Transform;
     check(c)?;if depth>32{return Err("E_LIMIT: native layer depth".into());}
     *work=work.checked_add(1).filter(|n|*n<=maximum_work).ok_or("E_LIMIT: native paint work")?;
@@ -426,9 +466,19 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
     *live_bytes=live_bytes.checked_add(group_bytes).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: live native layer buffers")?;*peak=(*peak).max(*live_bytes);
     *work=work.checked_add(group_bytes).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: native layer composite work")?;
     let mut group=tiny_skia::Pixmap::new(canvas.width(),canvas.height()).ok_or("E_LIMIT: native layer buffer")?;
-    if let Ok(resource)=resource_id(value){
+    let external=resource_id(value).ok();
+    let embedded=value.get("registeredBitmap");
+    if embedded.is_some()&&(external.is_some()||depth==0){
+        return Err("E_EVIDENCE: original plate raster must be a distinct embedded layer without external alias".into());
+    }
+    if !vector_only&&(external.is_some()||embedded.is_some()){
         let allowance=maximum_memory.checked_sub(*live_bytes).ok_or("E_LIMIT: native layer scratch")?;
-        let raw=resolve(resource,usize::try_from(allowance.min(64<<20))?,c)?;
+        let(raw,claimed_extent)=if let Some(original)=embedded{
+            let(raw,extent)=registered_bitmap(original,allowance,work,maximum_work,c)?;
+            (raw,Some(extent))
+        }else{
+            (resolve(external.ok_or("E_INVARIANT: actual native layer source")?,usize::try_from(allowance.min(64<<20))?,c)?,None)
+        };
         if raw.capacity()as u64>allowance{return Err("E_LIMIT: native layer resource resolver extent".into());}
         check(c)?;*work=work.checked_add((raw.len()as u64).div_ceil(16)+1).filter(|n|*n<=maximum_work)
             .ok_or("E_RESOURCE_EXHAUSTED: raster source header work")?;
@@ -445,7 +495,9 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
         for p in rgba.chunks_exact_mut(4){let alpha=u16::from(p[3]);for k in 0..3{p[k]=(u16::from(p[k])*alpha/255)as u8;}}
         let width=value["sourceWidth"].as_u64().map(u32::try_from).transpose()?;
         // The image header remains the authority for source extent.
-        if width.is_some_and(|width|width!=w){return Err("E_INTEGRITY: raster layer source extent".into());}
+        if width.is_some_and(|width|width!=w)||claimed_extent.is_some_and(|extent|extent!=[w,h]){
+            return Err("E_INTEGRITY: raster layer source extent".into());
+        }
         let pixmap=tiny_skia::Pixmap::from_vec(rgba,tiny_skia::IntSize::from_wh(w,h).ok_or("E_LIMIT: raster layer")?).ok_or("E_INTEGRITY: raster layer channels")?;
         group.draw_pixmap(0,0,pixmap.as_ref(),&tiny_skia::PixmapPaint::default(),Transform::identity(),None);
         drop(pixmap);drop(raw);*live_bytes=live_bytes.saturating_sub(scratch);
@@ -456,7 +508,7 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
     for stroke in value["paths"].as_array().into_iter().flatten(){
         paint_vector_element(stroke,false,&mut group,work,live_bytes,peak,maximum_memory,maximum_work,c)?;
     }
-    if let Some(layers)=value["layers"].as_array(){if layers.len()>10000{return Err("E_LIMIT: native layer count".into());}for layer in layers{paint_layer(resolve,layer,&mut group,depth+1,work,live_bytes,peak,maximum_memory,maximum_work,c)?;}}
+    if let Some(layers)=value["layers"].as_array(){if layers.len()>10000{return Err("E_LIMIT: native layer count".into());}for layer in layers{paint_layer(resolve,layer,&mut group,depth+1,work,live_bytes,peak,maximum_memory,maximum_work,c,vector_only)?;}}
     let mut paint=tiny_skia::PixmapPaint::default();paint.opacity=alpha as f32;paint.blend_mode=blend;
     canvas.draw_pixmap(0,0,group.as_ref(),&paint,transform,None);*live_bytes=live_bytes.saturating_sub(group_bytes);Ok(())
 }
