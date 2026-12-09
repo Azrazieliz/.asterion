@@ -189,26 +189,31 @@ fn aggregate_support(scope:&Value,action:&Value,geometry:&Value,certified:&[Valu
                     if group["individualAllocation"]!="indeterminate"||group["basis"]!="identical exact affine generalized normal columns"{continue;}
                     let (Some(ids),Some(actual))=(group["constraints"].as_array(),group["actualTriangles"].as_array())else{continue;};
                     if ids.len()!=pairs.len()||actual.len()!=pairs.len(){continue;}
-                    let mut examined=BTreeSet::new();let mut valid=true;
-                    for (id,face) in ids.iter().zip(actual){
-                        b.charge(160,c)?;b.reserve(64)?;
-                        let Some(id)=id.as_str()else{valid=false;break;};
-                        if pairs.get(id).is_none_or(|pair|*face!=json!(pair))||!examined.insert(id){valid=false;break;}
-                        let mut matches=0usize;
-                        for seat in seats{
-                            b.charge(48,c)?;
-                            if seat["constraint"]==id&&seat["actualTriangles"]==*face&&seat["combinedNormalReactionGroup"]==group["group"]
-                                &&seat["normalLoadNewtons"].is_null()&&seat["sourceParameter"][0].as_f64().is_some_and(|v|v.is_finite()&&v<=left)
-                                &&seat["sourceParameter"][1].as_f64().is_some_and(|v|v.is_finite()&&v>=right){matches+=1;}
+                    let valid=b.with_live_scope(|b|->Result<bool>{
+                        let mut examined=BTreeSet::new();
+                        for (id,face) in ids.iter().zip(actual){
+                            b.charge(160,c)?;b.reserve(64)?;
+                            let Some(id)=id.as_str()else{return Ok(false);};
+                            if pairs.get(id).is_none_or(|pair|face.as_array().is_none_or(|ids|ids.len()!=2||
+                                ids[0].as_u64()!=Some(pair[0]as u64)||ids[1].as_u64()!=Some(pair[1]as u64)))||
+                                !examined.insert(id){return Ok(false);}
+                            let mut matches=0usize;
+                            for seat in seats{
+                                b.charge(48,c)?;
+                                if seat["constraint"]==id&&seat["actualTriangles"]==*face&&seat["combinedNormalReactionGroup"]==group["group"]
+                                    &&seat["normalLoadNewtons"].is_null()&&seat["sourceParameter"][0].as_f64().is_some_and(|v|v.is_finite()&&v<=left)
+                                    &&seat["sourceParameter"][1].as_f64().is_some_and(|v|v.is_finite()&&v>=right){matches+=1;}
+                            }
+                            if matches!=1{return Ok(false);}
                         }
-                        if matches!=1{valid=false;break;}
-                    }
+                        Ok(true)
+                    })?;
                     if !valid{continue;}
-                    let (Some(lo),Some(hi))=(group["totalNormalLoadNewtons"][0].as_f64(),group["totalNormalLoadNewtons"][1].as_f64())else{continue;};
-                    if lo.is_finite()&&hi.is_finite()&&hi>=lo&&lo>=minimum&&hit.replace(lo).is_some(){all=false;break;}
+                    let (Some(lo),Some(hi))=(group["totalNormalLoadNewtons"][0].as_f64(),group["totalNormalLoadNewtons"][1].as_f64())else{all=false;break;};
+                    if !lo.is_finite()||!hi.is_finite()||hi<lo||hit.replace(lo).is_some(){all=false;break;}
                 }
                 let Some(lower)=hit else{all=false;break;};
-                if !all{break;}
+                if !all||lower<minimum{all=false;break;}
                 observed=observed.min(lower);checked+=1;
             }
             if cursor!=1.{all=false;}
