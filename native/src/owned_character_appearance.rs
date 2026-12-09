@@ -22,6 +22,9 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,policy:&V
     equipment_membership::attach_hidden_completion(completed,request,policy,b,c)
 }
 
+pub(super) fn fit_creator_metric_appearance(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    equipment_membership::fit_creator_metric_appearance(candidate,request,policy,b,c)
+}
 pub(super) fn combine_metric_body(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     equipment_membership::combine_metric_body(rig,appearance,b,c)
 }

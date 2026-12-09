@@ -1,4 +1,4 @@
-"""Native E09 recording selection and fitted Character identity transfer.
+"""Native E09 metric Character reconstruction and fitted vocal identity transfer.
 
 An actual owned acoustic observation supplies inferred phone alignment and CH
 attribution. The adapter verifies its original sample/resource scope, forms
@@ -9,10 +9,77 @@ from __future__ import annotations
 
 from ..knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj,Program,character_voice_contract
 from ..knowledge_vocal_acquisition import compile_vocal_identity
+from ..knowledge_character_metric_surface import RESULT_SCHEMA
+from ..knowledge_providers import ordinary_contract
 from ..knowledge_vocal_nasal import native_nasal_scope_functions
 from .knowledge_reconstruction_native import G,All,Not,Unique,Flat
 from .production_native import native_invocation
 
+
+METRIC_FIT="character.measuredMetricSurface"
+METRIC_OPERATION="character.surface.read-reconstruction"
+
+
+def metric_reconstruction_contract():
+    return ordinary_contract("character","surface-read-reconstruction",["request"],
+        ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
+         "canonicalMutation","empiricalAcceptance","independentMaterial"],nullable=["independentMaterial"])
+
+
+def metric_fit_program():
+    # The target K01 executes its own retained field/candidate, without a
+    # dependency on the E09 producer or its model.
+    from ..knowledge_character_metric_surface import metric_candidate_digest
+    candidate=V("retainedMetric")
+    return Program(L([("retainedMetric",{"op":"const","value":{"nativeFit":METRIC_FIT}})],
+        Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
+            Q("eq",G(candidate,"/state"),C("supported-inferred-metric-surface")),
+            Q("eq",G(candidate,"/canonicalMutation"),C(False)),
+            Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
+                G(candidate,"/representation"),G(candidate,"/diagnostics"))),
+            Q("eq",G(I("/request"),"/candidateDigest",G(candidate,"/candidateDigest")),G(candidate,"/candidateDigest"))),
+            candidate,"exact-owned-K01-metric-candidate-and-actual-retained-geometry")))
+
+
+def metric_reconstruction_operation(namespace,plan,operations):
+    catalog=plan.get("character_metric",{})
+    selected=G(I("/objective"),"/nativeInputs/characterMetricScope",None)
+    current=V("entry")
+    result=C(None)
+    for identity,scopes in catalog.items():
+        for scope,row in scopes.items():
+            value=G(native_invocation(namespace,operations.get(row["operation"],row["operation"]),
+                R(identity=I("/objective/identity"),request=R(scope=C(scope)),evidence=I("/evidence"))),"/result")
+            result=T(Both(Q("eq",I("/objective/identity"),C(identity)),Q("eq",V("chosen"),C(scope))),value,result)
+    roots=Map(I("/evidence"),G(V("item"),"/root"))
+    disjoint=All(G(current,"/sourceRoots"),Q("in",V("item"),V("roots")))
+    return L([
+        ("roots",roots),
+        ("entries",Flat(Map(Filter(Entries(C(catalog)),Q("eq",At(V("item"),C(0)),I("/objective/identity"))),
+            Entries(At(V("item"),C(1)))))),
+        ("possible",Filter(V("entries"),L([("entry",At(V("item"),C(1)))],disjoint))),
+        ("chosen",T(Q("ne",selected,C(None)),Require(
+            Q("in",selected,Map(V("possible"),At(V("item"),C(0)))),selected,
+            "actual-authorized-metric-scope-and-source-roster"),
+            T(Q("eq",Len(V("possible")),C(1)),At(At(V("possible"),C(0)),C(0)),C(None)))),
+        ("candidate",T(Q("eq",V("chosen"),C(None)),C(None),result)),
+    ],T(Q("eq",V("candidate"),C(None)),R(fits=C({}),uncertainty=List(R(scope=C("Character metric geometry"),status=C("unsupported"),
+        reason=C("No unique authorized metric acquisition scope with originals was selected.")))),
+        L([
+            ("candidate",Require(Both(Q("eq",G(V("candidate"),"/schema"),C(RESULT_SCHEMA)),
+                Q("eq",G(V("candidate"),"/state"),C("supported-inferred-metric-surface")),
+                Q("eq",G(V("candidate"),"/scope/canonicalIdentity"),I("/objective/identity")),
+                Q("eq",G(V("candidate"),"/canonicalMutation"),C(False))),V("candidate"),
+                "actual-source-backed-metric-Character-candidate")),
+            ("enrolled",At(Filter(V("possible"),Q("eq",At(V("item"),C(0)),V("chosen"))),C(0))),
+            ("roots",G(At(V("enrolled"),C(1)),"/sourceRoots")),
+            ("uncertainty",List(R(scope=C("Character reconstruction"),status=C("inferred-unaccepted"),
+                reason=C("Closed original-depth geometry is fitted; unseen identity, rig and unobserved appearance are not acquired.")))),
+        ],R(fits=R(**{METRIC_FIT:R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("K01"),
+            kind=C("measured-metric-reconstruction"),value=V("candidate"),program=C(metric_fit_program()),
+            contract=C(metric_reconstruction_contract()),resources=C([]),sourceScope=R(sourceRoots=V("roots"),
+                extractorRevisions=List(I("/revision"))),uncertainty=V("uncertainty"),independentlyAccepted=C(False))}),
+            uncertainty=V("uncertainty")))))
 
 def compile_character_reconstruction(namespace,plan,operations):
     policy=plan["vocal_policy"]
@@ -88,9 +155,13 @@ def compile_character_reconstruction(namespace,plan,operations):
             state=T(Either(V("hasIdentity"),Q("gt",Len(G(V("actual"),"/samples")),C(0))),C("fitted-unaccepted-native-knowledge"),C("native-evidence-available-with-missing-vocal-knowledge")),
             sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(False)))
     body=L([("roots",Map(I("/evidence"),G(V("item"),"/root"))),("selected",selected),
-        ("recordings",Call("character.partition",Map(Filter(V("selected"),G(V("item"),"/result/accepted")),G(V("item"),"/result/value"))))],
-        Require(Q("le",Len(V("recordings")),C(policy["maximumRecordings"])),T(Q("gt",Len(V("recordings")),C(0)),acquired,
+        ("recordings",Call("character.partition",Map(Filter(V("selected"),G(V("item"),"/result/accepted")),G(V("item"),"/result/value")))),
+        ("voice",Require(Q("le",Len(V("recordings")),C(policy["maximumRecordings"])),T(Q("gt",Len(V("recordings")),C(0)),acquired,
             R(fittedKnowledge=C({}),derivative=C("K01"),evidence=V("roots"),uncertainty=List(missing),
                 state=C("native-evidence-available-with-missing-vocal-knowledge"),sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(False))),
-            "bounded-native-character-recording-frontier"))
+            "bounded-native-character-recording-frontier")),
+        ("metric",metric_reconstruction_operation(namespace,plan,operations)),
+        ("fits",Merge(G(V("voice"),"/fittedKnowledge"),G(V("metric"),"/fits")))],
+        Merge(V("voice"),R(fittedKnowledge=V("fits"),uncertainty=Concat(G(V("voice"),"/uncertainty"),G(V("metric"),"/uncertainty")),
+            state=T(Q("gt",Len(Entries(V("fits"))),C(0)),C("fitted-unaccepted-native-knowledge"),G(V("voice"),"/state")))))
     return Program(body,f)

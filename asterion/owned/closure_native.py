@@ -237,6 +237,7 @@ def full_file_program(namespace, plan, operations):
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"])}
     if derivative == "K01":
+        from .character_reconstruction_native import METRIC_FIT, METRIC_OPERATION, metric_reconstruction_contract
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
         from ..knowledge_character_plate_fit import plate_assembly_functions
@@ -264,6 +265,19 @@ def full_file_program(namespace, plan, operations):
             nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
+        *([("metric_fit_available", compare("in",const(METRIC_FIT),keys(call("closure.fit-catalog")))),
+            ("metric_fit_role",const("creator-measured-K01-source")),
+            ("proposal",branch(var("metric_fit_available"),require(and_(
+                {"op":"not","value":compare("in",const(METRIC_OPERATION),keys(get(proposal,"/operations")))},
+                {"op":"not","value":compare("in",const(METRIC_OPERATION),keys(get(proposal,"/exports")))}),
+                merge(proposal,record(mechanisms=concat(get(proposal,"/mechanisms"),array(record(
+                    key=var("metric_fit_role"),kernel=const("native.program"),mode=const("deterministic"),
+                    program=const({"nativeFitProgram":METRIC_FIT}),contract=const(metric_reconstruction_contract())))),
+                    operations=merge(get(proposal,"/operations"),record(**{METRIC_OPERATION:record(nativeRef=var("metric_fit_role"))})),
+                    data=merge(get(proposal,"/data"),record(character=merge(get(proposal,"/data/character",{}),
+                        record(measuredMetricAcquisition=record(state=const("retained-native-inferred-candidate"),
+                            operation=record(nativeRef=var("metric_fit_role")),independentlyAccepted=const(False),canonical=const(False)))))))),
+                "retain-exact-K01-metric-acquisition-without-replacing-other-exports"),proposal))] if derivative=="K01" else []),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
         ("fit_catalog",call("closure.fit-catalog")),
         ("reconstruction",get(inputs,"/reconstruction",{})),
@@ -354,6 +368,11 @@ def full_file_program(namespace, plan, operations):
                 record(**{"character.voice":record(object=var("vocal_export"),contract=get(at(var("fit_catalog"),const("character.vocalIdentity")),"/contract"),
                     policy=branch(compare("ne",get(var("retained_voice"),"/publicOperation",None),const(None)),get(var("retained_voice"),"/exports/character.voice/policy"),get(inputs,"/objective/export_policy")),
                     closureRoots=array(record(table=const("mechanisms"),id=var("vocal_export"))))}),const({}))))] if derivative == "K01" else []),
+        *([("exports",merge(var("exports"),branch(var("metric_fit_available"),
+            record(**{METRIC_OPERATION:record(object=at(var("ids"),var("metric_fit_role")),
+                contract=const(metric_reconstruction_contract()),policy=get(inputs,"/objective/export_policy"),
+                closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_fit_role")))))}),const({}))))]
+            if derivative=="K01" else []),
         ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),

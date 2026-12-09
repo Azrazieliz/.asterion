@@ -23,6 +23,9 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,policy:&V
     independent_body::attach_hidden_completion(completed,request,policy,b,c)
 }
 
+pub(super) fn fit_creator_metric_appearance(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    independent_body_appearance::fit_creator_metric_appearance(candidate,request,policy,b,c)
+}
 pub(super) fn combine_metric_body(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     matched_body::bind_metric(rig,appearance,b,c)
 }

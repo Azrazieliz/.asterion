@@ -1723,8 +1723,15 @@ class ExecutableNativeConstructor:
                     "entries":vocal_entries,"vocal_policy":vocal,"profile_object":assembly.identity("asterion.profile"),
                     "mode":"deterministic","input_defaults":{},"contract":vocal_contract()})
                 from .knowledge_reconstruction_native import reconstruction_contract, reconstruction_policy
+                from ..knowledge_character_metric_surface import install_creator_metric_surface
+                character_metric=install_creator_metric_surface(assembly,prefix,assets.get("character_metric_acquisition"),
+                    set(item.evidence_roots),codec)
+                if character_metric:
+                    assembly.data.setdefault("characterMetricAcquisitionScopes",{})[label]={
+                        identity:list(scopes) for identity,scopes in character_metric.items()}
                 plans.append({**plan,"operation":"reconstruct/native/K01/"+label,"kind":"native-character-reconstruction",
                     "derivative":"K01","entries":{"vocal":"acquire/vocal-identity/"+label},"vocal_policy":vocal,
+                    "character_metric":character_metric,
                     "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("K01")})
                 for derivative in ("K04","K05","K06"):
                     reconstruction=reconstruction_policy(assets["knowledge_reconstruction"][derivative],derivative)

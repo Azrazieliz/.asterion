@@ -218,15 +218,10 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
                 "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
 
 
-def install_metric_surface(assembly, character, authorized):
-    source=character.get("nativeMetricSurface")
-    if source is None:
-        return
+def prepare_metric_surface(source, identity, form, authorized):
     fault="invalid_character_metric_surface"
     if not isinstance(source,dict) or source.get("schema")!="asterion.character-original-metric-surface/1":
         fail(fault,"Metric surfaces require a signed native original capture enrollment")
-    identity=assembly.item.identity
-    form=character.get("identity",{}).get("canonicalForm")
     p=poisson_policy(source.get("poissonPolicy"))
     if p.get("maximumClosedHeldoutFirstHitSigma") is None:
         fail(fault,"A Character metric solid needs separately observed first-hit depth")
@@ -301,9 +296,10 @@ def install_metric_surface(assembly, character, authorized):
                 "depthSources":list(range(len(entries))),"domain":{"origin":origin,"size":size},
                 "targetCellSize":cell,"targetEdgeLength":edge,"connectedComponents":components,"genusSum":genus}]}}
 
-    decode="character.surface.decode-metric-original"
-    assembly.program(decode,{"schema":"asterion.codec/1","format":"json","maximumBytes":largest},
-        ordinary_contract("character","decode-metric-original",["bytes"],["value","sourceSha256"]),kernel="media.decode")
+    return prepared,p,largest
+
+
+def compile_metric_surface(namespace, decode_operation, prepared, p):
     handle=V("handle")
     functions=resource_functions()
     from .owned.geometry_depth_frame_native import metric_frame_functions
@@ -314,7 +310,7 @@ def install_metric_surface(assembly, character, authorized):
         ("admitted",Require(Both(Q("eq",G(V("metadata"),"/size"),G(handle,"/encodedBytes")),
             Q("eq",G(V("metadata"),"/sha256"),G(handle,"/sha256"))),C(True),"signed-metric-original-size-digest-before-read")),
         ("raw",Call("read_animation_original",handle)),
-        ("decoded",G(native_invocation(assembly.namespace,assembly.operation(decode),R(bytes=G(V("raw"),"/bytes"))),"/result")),
+        ("decoded",G(native_invocation(namespace,decode_operation,R(bytes=G(V("raw"),"/bytes"))),"/result")),
         ("original",G(V("decoded"),"/value")),
         ("bound",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(handle,"/sha256")),
             Q("eq",G(V("raw"),"/resourcePin/sha256"),G(handle,"/sha256")),
@@ -349,7 +345,20 @@ def install_metric_surface(assembly, character, authorized):
         empiricalAcceptance=C("pending"),representation=V("representation"),diagnostics=V("diagnostics"),
         candidateDigest=metric_candidate_digest(V("scope"),V("representation"),V("diagnostics")),
         rigBindingGeometryDigest=metric_rig_geometry_digest(V("scope"),V("representation"))))
-    assembly.program("character.surface.infer-metric-solid",Program(body,functions),
+    return Program(body,functions)
+
+
+def install_metric_surface(assembly, character, authorized):
+    source=character.get("nativeMetricSurface")
+    if source is None:
+        return
+    prepared,p,largest=prepare_metric_surface(source,assembly.item.identity,
+        character.get("identity",{}).get("canonicalForm"),authorized)
+    scopes=source["scopes"]
+    decode="character.surface.decode-metric-original"
+    assembly.program(decode,{"schema":"asterion.codec/1","format":"json","maximumBytes":largest},
+        ordinary_contract("character","decode-metric-original",["bytes"],["value","sourceSha256"]),kernel="media.decode")
+    assembly.program("character.surface.infer-metric-solid",compile_metric_surface(assembly.namespace,assembly.operation(decode),prepared,p),
         ordinary_contract("character","surface-infer-metric-solid",["request"],
             ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
                 "canonicalMutation","empiricalAcceptance"]))
@@ -357,3 +366,81 @@ def install_metric_surface(assembly, character, authorized):
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
     install_matched_metric_body(assembly,source,prepared,authorized)
+
+
+def install_creator_metric_surface(assembly, prefix, enrollment, authorized, make_codec):
+    """Compile the real measured reconstruction before the target K01 exists."""
+    if enrollment is None:
+        return {}
+    if not isinstance(enrollment,dict) or not enrollment:
+        fail("invalid_character_metric_surface","Creator metric acquisition needs explicit authorized target and capture scopes")
+    from .knowledge_character_body_appearance import (prepare_direct_body_appearance,
+        body_appearance_functions)
+    from .knowledge_providers import Merge
+    catalog={}
+    for index,(identity,row) in enumerate(enrollment.items()):
+        if not isinstance(row,dict):
+            fail("invalid_character_metric_surface","Each Creator metric enrollment must pin its Character target")
+        prepared,p,largest=prepare_metric_surface(row,identity,row.get("canonicalForm"),authorized)
+        decode=make_codec(prefix+"K01-metric-original-"+str(index),"json",kernel="media.decode",maximumBytes=largest)
+        for scope_index,(key,entry) in enumerate(prepared.items()):
+            # Registered source scopes are compiler data, not caller-supplied arrays.
+            roots={r["evidenceRoot"]:r["sha256"] for r in entry["originals"]}
+            program=compile_metric_surface(assembly.namespace,assembly.operation(decode),{key:entry},p)
+            bindings=[("metric",program["body"])]
+            result=V("metric")
+            scope=entry["scope"]
+            raw=row["scopes"][key].get("appearance")
+            if raw is not None:
+                config=scope.get("registeredConfigurationSha256")
+                pose=scope["registeredPose"]
+                if (not isinstance(raw,dict) or raw.get("schema")!="asterion.character-direct-measured-bare-body-appearance-policy/1"
+                        or config is None or len(pose)!=64 or any(ch not in "0123456789abcdef" for ch in pose)
+                        or not 0<finite(raw.get("minimumDepth"))):
+                    fail("invalid_character_metric_surface","Direct Creator material needs the exact registered pose and bare configuration")
+                occupied={v for original in entry["originals"] for v in (original["evidenceRoot"],original["sha256"])}
+                membership={"characterForm":scope["canonicalForm"],"component":scope["component"],
+                    "registeredPoseSha256":pose,"bareConfigurationSha256":config}
+                material,captures=prepare_direct_body_appearance(raw,membership,authorized,occupied)
+                inputs=body_appearance_functions(material,captures)
+                if set(inputs)&set(program["functions"]):
+                    fail("invalid_character_metric_surface","Independent Creator metric and original material readers must remain distinct")
+                program["functions"].update(inputs)
+                for root,cap in material["capturePins"].items():
+                    roots[root]=None
+                    for part in ("color","depth"):
+                        roots[cap[part]["sourceRoot"]]=cap[part]["sha256"]
+                bindings.extend([
+                    ("scope",G(V("metric"),"/scope")),
+                    ("materialInputs",Call("hull.body-appearance.all",R(frame=G(V("scope"),"/frame"),component=G(V("scope"),"/component")))),
+                    ("retainedCandidate",R(state=C("retained-supported-metric-surface"),canonicalMutation=C(False),
+                        scope=V("scope"),representation=G(V("metric"),"/representation"),
+                        constructiveEvidence=metric_originals(V("metric"),"fit"),validationEvidence=metric_originals(V("metric"),"heldout"),
+                        rigBindingGeometryDigest=G(V("metric"),"/rigBindingGeometryDigest"),
+                        source=R(candidateDigest=G(V("metric"),"/candidateDigest")))),
+                    ("material",{"op":"geometry.measure-character-metric-appearance",
+                        "candidate":V("retainedCandidate"),
+                        "request":R(frame=G(V("scope"),"/frame"),component=G(V("scope"),"/component"),
+                            bodyAppearanceBinding=V("materialInputs")),
+                        "policy":C({"schema":"asterion.creator-direct-character-metric-material/1",
+                            "maximumSourceVertices":p["maximumVertices"],"maximumSourceFaces":p["maximumFaces"],
+                            "minimumDepth":finite(raw.get("minimumDepth")),
+                            "retainedAppearance":material})})])
+                result=Merge(result,R(independentMaterial=V("material")))
+            else:
+                result=Merge(result,R(independentMaterial=C(None)))
+            name=prefix+f"K01-measured-scope-{index}-{scope_index}"
+            # Every candidate path is bound to the exact admitted construction
+            # identity and to real source records supplied to this Creator run.
+            evidence=I("/evidence")
+            from .owned.knowledge_reconstruction_native import All
+            evidence_check=All(C(list(roots)),Q("eq",Len(Filter(evidence,Both(Q("eq",G(V("original"),"/root"),V("item")),
+                T(Q("eq",At(C(roots),V("item")),C(None)),C(True),
+                    Q("eq",G(V("original"),"/sha256"),At(C(roots),V("item"))))),"original")),C(1)))
+            body=Require(Both(Q("eq",I("/identity"),C(identity)),Q("eq",I("/request/scope"),C(key)),evidence_check),
+                L(bindings,result),"exact-Creator-K01-target-and-original-capture-roster")
+            assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
+                ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
+                    "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial"],nullable=["independentMaterial"]))
+            catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"sourceRoots":list(roots)}
+    return catalog

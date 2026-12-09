@@ -802,6 +802,58 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
     b.reserve(retained)?;Ok(result)
 }
 
+/// Operate on the exact independently checked E09 metric reconstruction
+/// before a separately admitted K01 package or manual enrollment can exist.
+pub(super) fn fit_creator_metric_appearance(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let scope=&candidate["scope"];let representation=&candidate["representation"];
+        let grant=&policy["retainedAppearance"];
+        if candidate["state"]!="retained-supported-metric-surface"||candidate["canonicalMutation"]!=false||
+            representation["units"]!="m"||representation["frame"]!=scope["frame"]||representation["topology"]["boundaryLoops"]!=0||
+            scope["canonicalForm"]!=grant["characterForm"]||scope["registeredPose"]!=grant["registeredStateSha256"]||
+            scope["registeredConfigurationSha256"]!=grant["bareConfigurationSha256"]||
+            scope["component"]!=grant["component"]||request["component"]!=scope["component"]||request["frame"]!=scope["frame"]{
+            return Err("E_SCOPE: Creator material must use the exact metric candidate pose, bare Character, frame and component".into());
+        }
+        let _=digest_pin(&candidate["source"]["candidateDigest"])?;
+        let mut occupied=BTreeSet::new();
+        for label in ["constructiveEvidence","validationEvidence"]{
+            let originals=candidate[label].as_array().filter(|v|!v.is_empty())
+                .ok_or("E_EVIDENCE: complete independent original geometry roster")?;
+            for original in originals{
+                insert(&mut occupied,&original["sourceGroup"],b,c)?;
+                insert(&mut occupied,&original["sha256"],b,c)?;
+                let capture=&original["capture"];
+                insert(&mut occupied,&capture["sourceWork"],b,c)?;
+                for line in capture["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact metric original lineage")?{
+                    insert(&mut occupied,line,b,c)?;
+                }
+            }
+        }
+        let bytes=crate::native_program::value_bytes(representation,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let source_size=crate::native_program::value_bytes(request,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes.checked_add(source_size).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: exact Creator metric and original material inputs")?)?;
+        let body=json!({"frame":scope["frame"],"units":"m","characterForm":scope["canonicalForm"],
+            "registeredPoseSha256":scope["registeredPose"],"bareConfigurationSha256":scope["registeredConfigurationSha256"],
+            "components":[{"id":scope["component"],"vertices":representation["vertices"],"triangles":representation["triangles"]}]});
+        let mut own=request.clone();
+        own["fitIndependentBodyAppearance"]=json!(true);
+        let scope_membership=json!({"characterForm":scope["canonicalForm"],"registeredPoseSha256":scope["registeredPose"],
+            "bareConfigurationSha256":scope["registeredConfigurationSha256"]});
+        let expected=digest_pin(&candidate["rigBindingGeometryDigest"])?;
+        if super::body_rig::body_geometry_digest(&body,b,c)?!=expected{
+            return Err("E_INTEGRITY: Creator appearance does not use unchanged qualified metric geometry".into());
+        }
+        let field=fit_direct(&body,&own,policy,&scope_membership,&occupied,positive(&policy["minimumDepth"])?,b,c)?;
+        let output=json!({"schema":"asterion.creator-character-metric-material/1","scope":scope,
+            "geometrySource":candidate["source"],"bindingGeometryDigest":expected,"material":field,
+            "requiresSeparateAcceptance":true,"canonicalMutation":false});
+        Ok(output)
+    })?;
+    let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(result)
+}
+
 /// Acquire a body-native diffuse field directly from independently admitted
 /// bare-state originals. The measured sculpted geometry is never refitted;
 /// equipment-hidden parts can receive observed material without shell donors.

@@ -369,6 +369,9 @@ pub(crate) fn bind_metric_rig(candidate:&Value,request:&Value,policy:&Value,b:&m
 
 pub(crate) fn observe_metric_appearance(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
+    if policy["schema"]=="asterion.creator-direct-character-metric-material/1"{
+        return appearance::fit_creator_metric_appearance(candidate,request,policy,b,c);
+    }
     let scope=&candidate["scope"];
     let representation=&candidate["representation"];
     let frame=scope["frame"].as_str().filter(|s|!s.is_empty()).ok_or("E_SCOPE: actual retained Character frame")?;
