@@ -116,7 +116,7 @@ def motion_source_functions(namespace,plan,operations):
             "compact Motion measurements must correspond to the same actual requested frame ordinals"))
     define("video-batch",["rows"],L([
         ("first",At(V("rows"),C(0))),("source",call("root",V("first"))),
-        ("valid",Require(All(V("rows"),Both(valid_region,Q("eq",G(V("row"),"/sourceWork"),G(V("first"),"/sourceWork")),"row"),
+        ("valid",Require(All(V("rows"),Both(valid_region,Q("eq",G(V("row"),"/sourceWork"),G(V("first"),"/sourceWork"))),"row"),
             C(True),"actual shared attributed work and selectors for each original Motion observation")),
         ("schedule",call("clock",V("first"),V("source"),G(V("first"),"/originalMotion"))),
         ("bytes",call("original-bytes",V("source"))),
