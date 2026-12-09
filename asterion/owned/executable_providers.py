@@ -946,7 +946,12 @@ class ExecutableNativeConstructor:
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),
                                 **({"gifPolicy":gif} if name=="gif" else {"ugoiraClock":plan.get("ugoira_clock","exact")} if name=="ugoira" else {}))
-                        spatial_defaults={**defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
+                        from .spatial_action_library_native import admit_action_library,event_library_controls
+                        action_presets=admit_action_library(spatial.get("action_presets"),spatial["mechanics"]["maximumExpressionNodes"])
+                        action_defaults,action_controls=event_library_controls(action_presets)
+                        if action_presets:
+                            spatial={**spatial,"action_presets":action_presets}
+                        spatial_defaults={**defaults,**action_defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
                         spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[],"nativeSpatialStyle":None}
@@ -1041,13 +1046,13 @@ class ExecutableNativeConstructor:
                                 "actions":{"produce":spatial_action},"actionLabels":{"produce":"Render recoverable spatial animation"},
                                 "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":long_render["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control()],
+                                    "maximum":long_render["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),*action_controls],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
                             "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
-                            "parameterControls":controls,"inputDefaults":spatial_direct_defaults,"nativeStateRetained":True},role="executable.production")
+                            "parameterControls":[*controls,*action_controls],"inputDefaults":spatial_direct_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema
                         physical=profile["physical"]

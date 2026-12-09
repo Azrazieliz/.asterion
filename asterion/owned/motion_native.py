@@ -1080,6 +1080,10 @@ def spatial_motion_program(namespace,plan,operations):
     functions.update(spatial_correction_functions(namespace,plan["operation"]))
     from .spatial_events_native import event_functions
     functions.update(event_functions(namespace,entries["spatial_events"]))
+    from .spatial_action_library_native import library_functions
+    action_library=profile.get("action_presets",{})
+    if action_library:
+        functions.update(library_functions(action_library))
     functions["motion.read-native-character-scene"]=character_scene_function()
     functions["motion.read-editable-character-scene"]=editable_character_scene_function()
     functions["motion.compose-character-supplement"]=character_scene_supplement_function(profile["surface_limits"])
@@ -1165,7 +1169,10 @@ def spatial_motion_program(namespace,plan,operations):
     values=[
         ("spatial_edit",get(inputs,"/nativeSpatialCorrection",None)),
         ("prior_spatial",branch(compare("eq",var("spatial_edit"),const(None)),const(None),call("spatial.edit.source",var("spatial_edit")))),
-        ("event_requirements",call("spatial.events.requirements",get(inputs,"/nativeSpatialEvents",None),var("prior_spatial"))),
+        ("requested_events",call("spatial.actions.from-controls",get(inputs,"/nativeSpatialActionPreset",None),
+            get(inputs,"/nativeSpatialActionOffsetMillis",0),get(inputs,"/nativeSpatialActionTempoPercent",100),
+            get(inputs,"/nativeSpatialEvents",None)) if action_library else get(inputs,"/nativeSpatialEvents",None)),
+        ("event_requirements",call("spatial.events.requirements",var("requested_events"),var("prior_spatial"))),
         ("encoded",branch(authored_native,const(None),
             get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction",""))),"/result"))),
         ("base_encoded",var("encoded")),
