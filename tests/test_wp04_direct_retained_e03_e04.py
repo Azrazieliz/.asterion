@@ -114,3 +114,12 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
                 return Fraction(value["numerator"],value["denominator"]) if isinstance(value,dict) else Fraction(*value)
             assert sum((rational(frame["duration"]) for frame in frames),Fraction())==rational(retained["mechanicalPlan"]["duration"])
             assert actual.native_state["receiverUnchanged"] is True
+
+
+def test_character_environment_composition_retains_two_simultaneous_source_authorities():
+    from asterion.owned.spatial_retained_scene_native import environment_function
+    terms=list(walk(environment_function()["body"]))
+    assert any(row.get("code")=="direct saved environment must share the Character's named metric bind frame and contain no foreign rig or curves" for row in terms)
+    assert any(row.get("name")=="motion.compose-character-supplement" for row in terms)
+    assert any(row.get("path")=="/nativeCharacterSource/bindingGeometryDigest" for row in terms)
+    assert any(row.get("path")=="/nativeRetainedScene" for row in terms)

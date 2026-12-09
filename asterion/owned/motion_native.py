@@ -1200,8 +1200,9 @@ def spatial_motion_program(namespace,plan,operations):
         record(motion=var("motion"),solved=const(None),converged=const(False),eventAssessment=const(None),admission=var("admission")))))
     from .spatial_style_visibility_native import style_sampling_functions
     functions.update(style_sampling_functions(namespace))
-    from .spatial_retained_scene_native import source_functions
+    from .spatial_retained_scene_native import source_functions,environment_function
     functions.update(source_functions())
+    functions["retained-scene.environment"]=environment_function()
     inputs={"op":"input","path":""}
     decoded_scene=get(native_invocation(namespace,entries["spatial_scene"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result")
     scene=get(call("choose",decoded_scene,get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")
@@ -1246,14 +1247,20 @@ def spatial_motion_program(namespace,plan,operations):
         ("editableCharacterSelection",get(inputs,"/nativeEditableCharacterScene",None)),
         ("editableCharacterRole",require(or_(compare("eq",var("characterSceneSelection"),const(None)),
             compare("eq",var("editableCharacterSelection"),const(None))),const(True),"choose-the-actual-Character-geometry-authority-once")),
-        ("retained_scene",branch(retains_scene,require(and_(
-            compare("eq",var("prior_spatial"),const(None)),compare("eq",var("characterSceneSelection"),const(None)),
-            compare("eq",var("editableCharacterSelection"),const(None)),compare("eq",var("imported_geometry"),const(None)),
-            compare("eq",get(inputs,"/nativeScene",None),const(None)),
+        ("character_selected",or_(compare("ne",var("characterSceneSelection"),const(None)),
+            compare("ne",var("editableCharacterSelection"),const(None)))),
+        ("retained_scene",branch(retains_scene,require(and_(compare("eq",var("prior_spatial"),const(None)),
+            compare("eq",var("imported_geometry"),const(None)),
+            or_(var("character_selected"),compare("eq",get(inputs,"/nativeScene",None),const(None))),
             compare("ne",get(retained_handle,"/namespace"),const(namespace))),
             get(call("retained-scene.read",retained_handle,get(inputs,"/retainedSceneObject",None)),"/scene"),
             "one pinned external E03 native scene, not conflicting replacement geometry"),const(None))),
-        ("scene",branch(retains_scene,var("retained_scene"),branch(compare("ne",var("prior_spatial"),const(None)),
+        ("scene",branch(retains_scene,branch(var("character_selected"),
+            call("retained-scene.environment",
+                call("motion.compose-character-element-set",branch(compare("ne",var("editableCharacterSelection"),const(None)),
+                    call("motion.read-editable-character-scene",var("editableCharacterSelection")),
+                    call("motion.read-native-character-scene",var("characterSceneSelection"))),get(inputs,"/nativeScene",None)),
+                var("retained_scene")),var("retained_scene")),branch(compare("ne",var("prior_spatial"),const(None)),
             require(and_(compare("eq",get(inputs,"/nativeScene",None),const(None)),compare("eq",var("characterSceneSelection"),const(None)),
                 compare("eq",var("editableCharacterSelection"),const(None))),
                 get(var("prior_spatial"),"/spatialRevision/restScene"),"spatial-correction-consumes-its-actual-pinned-rest-scene"),

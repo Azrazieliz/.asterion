@@ -82,3 +82,36 @@ def source_functions():
     return {"retained-scene.find":{"parameters":["handle","cursor","seen","remaining"],"body":find},
         "retained-scene.read":{"parameters":["handle","object"],"body":chosen},
         "retained-scene.renew":{"parameters":["handle","pin"],"body":renew}}
+
+
+def environment_function():
+    """Composition has two authorities; it copies only compatible static E03 physical parts."""
+    from ..knowledge_providers import Either
+    character,source,part=map(V,("character","source","part"))
+    pin=G(source,"/nativeRetainedScene")
+    parts=G(source,"/components")
+    local=V("material")
+    without_empty_skin=lambda value:{"op":"object","entries":Filter({"op":"entries","value":value},
+        {"op":"not","value":Q("in",At(V("entry"),C(0)),C(["joint_indices","weights","joints"]))},"entry")}
+    placed=Map(parts,Merge(without_empty_skin(part),R(retainedE03Part=R(object=G(pin,"/object"),component=G(part,"/id")))),"part")
+    materials=Map(G(source,"/materials"),Merge(local,R(
+        id=Concat(G(pin,"/namespace"),C(":retainedSceneMaterial:"),{"op":"digest","domain":"owned-E04-scoped-environment-material/v1",
+            "value":R(object=G(pin,"/object"),original=G(local,"/id"),ordinal=V("index"))}),
+        originalSceneMaterialId=G(local,"/id"))),"material")
+    depth=V("part")
+    invalid=Filter(parts,Either(
+        *[Q("eq",Q("in",G(depth,"/"+key,C(None)),C([None,[]])),C(False))
+          for key in ("joints","weights","joint_indices","morph_targets","morphTargets")],
+        Q("ne",G(depth,"/skin",C(None)),C(None))),"part")
+    compatible=Both(Q("eq",G(source,"/frame"),G(character,"/frame")),
+        Q("eq",G(source,"/lengthUnit"),C("m")),Q("in",G(source,"/componentCoordinates",C(None)),C([None,"bind-world","final-world"])),
+        Q("in",G(source,"/joints",C(None)),C([None,[]])),Q("in",G(source,"/inverse_bind_matrices",C(None)),C([None,[]])),
+        Q("eq",G(source,"/timeline",C(None)),C(None)),Q("eq",G(source,"/sourceGltf",C(None)),C(None)),Q("eq",Len(invalid),C(0)))
+    return {"parameters":["character","source"],"body":L([
+        ("compatible",Require(compatible,C(True),"direct saved environment must share the Character's named metric bind frame and contain no foreign rig or curves")),
+        ("supplement",R(schema=C("asterion.e04-native-character-scene-supplement/1"),
+            bindingGeometryDigest=G(character,"/nativeCharacterSource/bindingGeometryDigest"),
+            frame=G(character,"/frame"),units=C("m"),space=C("rig-bind-world"),components=placed,materials=materials,
+            source=pin,sourceIsolation=C("independent E03 environment without Character body or redirect"))),
+        ("scene",Call("motion.compose-character-supplement",character,V("supplement"))),
+    ],Merge(V("scene"),R(nativeRetainedScene=pin)))}
