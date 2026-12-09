@@ -231,15 +231,13 @@ impl<'a> Textures<'a>{
         let blend=match mode{None=>base[3]<1.,Some("OPAQUE"|"MASK")=>false,Some("BLEND")=>true,_=>return Err("E_TYPE: native alpha mode".into())};
         let ray_transmission=Self::ray_transmission(value)?;
         let unlit=optional_boolean(value,"unlit",false)?;
-        let diffuse_reflectance=value.get("nativeDiffuseReflectance").map(|law|->Result<V3>{
-            if law["schema"]!="asterion.native-lambertian-reflectance/1"||law.as_object().is_none_or(|v|v.len()!=2){
-                return Err("E_SCOPE: actual signed native Lambertian reflectance law".into());
+        let diffuse_reflectance=value.get("nativeDiffuseReflectance").map(|law|->Result<super::lambertian::Law>{
+            let valid=super::lambertian::Law::read(law)?;
+            if unlit||blend||mask.is_some()||ray_transmission.is_some()||valid.is_chart()&&(base_texture.is_some()
+                ||normal_texture.is_some()||metal_texture.is_some()||occlusion_texture.is_some()){
+                return Err("E_SCOPE: native Lambertian boundary must have a single passive opaque reflectance authority".into());
             }
-            let rgb=super::vector3(&law["linearRGB"])?;
-            if rgb.iter().any(|v|!(0. ..=1.).contains(v))||unlit||blend||mask.is_some()||ray_transmission.is_some(){
-                return Err("E_SCOPE: native Lambertian boundary must be passively opaque".into());
-            }
-            Ok(rgb)
+            Ok(valid)
         }).transpose()?;
         let mirror_reflectance=value.get("nativeMirrorReflectance").map(|law|->Result<V3>{
             if law["schema"]!="asterion.native-ideal-mirror-reflectance/1"||law.as_object().is_none_or(|v|v.len()!=2){

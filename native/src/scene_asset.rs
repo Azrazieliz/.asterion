@@ -9,6 +9,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_native.rs"]mod native;
 #[path="scene_directional_shadow.rs"]mod directional_shadow;
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
+#[path="scene_lambertian.rs"]mod lambertian;
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
     native::Textures::portable_texture_parameters(value)
 }
@@ -78,7 +79,7 @@ struct RoughAxes{world:V3,alpha:[f32;2]}
 #[derive(Clone)]
 struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
-    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<V3>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>}
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>}
 #[derive(Clone)]
 struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value,rig:Option<Arc<dynamic::Rig>>}
 
@@ -99,7 +100,9 @@ impl RetainedScene{
         self.vec(&value.triangles)?;self.vec(&value.attributes)?;for text in &value.attributes{self.text(text)?;}self.add(value.deformation.resident_bytes()?)?;Ok(())}
     fn asset(&mut self,value:&Asset)->Result<()>{self.add(std::mem::size_of::<Asset>()as u64+64)?;self.value(&value.description)?;self.value(&value.bindings)?;
         self.vec(&value.instances)?;for instance in &value.instances{self.text(&instance.node_name)?;if let Some(rows)=&instance.face_materials{self.vec(rows)?;}self.geometry(&instance.geometry)?;}
-        self.vec(&value.materials)?;self.vec(&value.images)?;for image in &value.images{for levels in [&image.linear,&image.srgb]{self.vec(levels)?;
+        self.vec(&value.materials)?;
+        for material in &value.materials{if let Some(law)=&material.diffuse_reflectance{self.add(law.retained_bytes())?;}}
+        self.vec(&value.images)?;for image in &value.images{for levels in [&image.linear,&image.srgb]{self.vec(levels)?;
             for level in levels{self.add(std::mem::size_of::<Vec<u8>>()as u64+64)?;self.vec(&level.rgba)?;}}}
         if let Some(rig)=&value.rig{self.add(64)?;self.add(rig.resident_bytes()?)?;}Ok(())}
     fn view(&mut self,value:&NativeView)->Result<()>{if let Some(selected)=&value.selected{self.text(selected)?;}self.vec(&value.isolation)?;self.vec(&value.lighting.directional)}
@@ -609,7 +612,7 @@ impl Triangle<'_>{
 enum LightingSample{Direct(V3),DiffuseEnvironment{shading:V3,geometric:V3},IdealMirror{outgoing:V3,geometric:V3},
     RoughConductor{outgoing:V3,geometric:V3,f0:V3,roughness:f32,axes:Option<RoughAxes>}}
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,orthographic_outgoing:Option<V3>,
-    lighting:&NativeLighting,environment:bool,mirror_surface:bool,camera_transmission:V3,
+    lighting:&NativeLighting,environment:bool,mirror_surface:bool,camera_transmission:V3,native_diffuse:Option<V3>,
     mut light_sample:impl FnMut(V3,LightingSample)->Result<V3>)->Result<Option<[u8;4]>>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
     let material=&asset.materials[triangle.material];let vertex=triangle.color(original);
@@ -645,7 +648,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         });
         return Ok(Some([channels[0],channels[1],channels[2],255]));
     }
-    if let Some(albedo)=material.diffuse_reflectance.filter(|_|mirror_surface){
+    if let Some(albedo)=native_diffuse{
         // The same actual signed opaque boundary governs camera and bounce
         // paths. Conventional fallback base/metal values are not a second
         // lobe. Use the posed geometric plane, as on independent hit replay.
@@ -1184,9 +1187,17 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                         shadow.camera_transmission(world,direction,parameter,work,budget.fragment_work,c)?
                     }
                 }else{[1.;3]};
+                let native_diffuse=if view.mode==NativeMode::Surface{
+                    if let Some(law)=&asset.materials[material].diffuse_reflectance{
+                        *work=work.checked_add(law.sample_work()).filter(|v|*v<=budget.fragment_work)
+                            .ok_or("E_LIMIT: actual native visible diffuse chart work")?;
+                        let actual=std::array::from_fn(|i|(0..3).map(|k|f64::from(triangle.basis[k][i])*f64::from(weights[k])).sum());
+                        Some(law.sample(actual)?)
+                    }else{None}
+                }else{None};
                 if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,
                     camera.orthographic.then_some(mul(camera.forward,-1.)),&view.lighting,
-                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,camera_transmission,|point,kind|{
+                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),view.mode==NativeMode::Surface,camera_transmission,native_diffuse,|point,kind|{
                     match kind{
                         LightingSample::Direct(direction)=>if let Some(shadow)=&mut shadow{
                             shadow.visibility(asset,current,point,direction,work,budget.fragment_work,c)
@@ -1773,6 +1784,8 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         "authoredNativeRGBSurfaceTransmission":frame.evaluated.materials.iter().any(|v|v.ray_transmission.is_some()),
         "authoredNativeGeometricMirror":frame.evaluated.materials.iter().any(|v|v.mirror_reflectance.is_some()),
         "authoredNativeLambertianBoundary":frame.evaluated.materials.iter().any(|v|v.diffuse_reflectance.is_some()),
+        "authoredNativeTriangularDiffuseField":frame.evaluated.materials.iter()
+            .any(|v|v.diffuse_reflectance.as_ref().is_some_and(lambertian::Law::is_chart)),
         "authoredNativeGgxConductor":frame.evaluated.materials.iter().any(|v|v.rough_conductor.is_some()),
         "authoredNativeAnisotropicConductor":frame.evaluated.materials.iter().any(|v|v.rough_axes.is_some()),
         "authoredNativeVolumeAbsorption":frame.evaluated.materials.iter().any(|v|v.volume_absorption.is_some()),

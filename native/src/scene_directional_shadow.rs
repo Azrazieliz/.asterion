@@ -737,7 +737,12 @@ impl Shadow{
                 }
                 if (reflection||mirror)&&bounce.is_none(){
                     let native_mirror=if mirror{material.mirror_reflectance.map(|value|(value,true))}else{None};
-                    let native_diffuse=if reflection{material.diffuse_reflectance.map(|value|(value,false))}else{None};
+                    let native_diffuse=if reflection{
+                        if let Some(law)=&material.diffuse_reflectance{
+                            self.meter.charge(law.sample_work(),c)?;
+                            Some((law.sample(hit.barycentric)?,false))
+                        }else{None}
+                    }else{None};
                     if let Some((albedo,ideal))=native_mirror.or(native_diffuse).filter(|(v,_)|*v!=[0.;3]){
                         self.meter.charge(384,c)?;
                         let front=hit.front_facing^source.mirrored;

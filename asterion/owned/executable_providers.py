@@ -48,10 +48,12 @@ def spatial_schema(limits):
     material["properties"].update({
         "emissive": array({**number, "minimum": 0},3,3),
         "doubleSided": {"type":"boolean"},
-        "nativeDiffuseReflectance": object_schema({
+        "nativeDiffuseReflectance":{"oneOf":[object_schema({
             "schema":{"const":"asterion.native-lambertian-reflectance/1"},
-            "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)
-        }),
+            "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)}),
+            object_schema({"schema":{"const":"asterion.native-triangular-bernstein-diffuse/1"},
+                "degree":{"type":"integer","minimum":1,"maximum":12},
+                "controlsLinearRGB":array(array({**number,"minimum":0,"maximum":1},3,3),91,3)})]},
         "nativeRoughConductorReflectance": object_schema({
             "schema":{"const":"asterion.native-ggx-conductor-reflectance/1"},
             "linearNormalFresnelRGB":array({**number,"minimum":0,"maximum":1},3,3)

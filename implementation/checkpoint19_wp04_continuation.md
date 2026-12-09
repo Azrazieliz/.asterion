@@ -4547,3 +4547,13 @@ position/velocity seam before entering the renderer. A single
 finite-volume pass remains atomic. Future source includes a
 nonclosed trial, stale and cancelled restoration, and a closed
 trial compared against the ordinary native solver.
+
+### Real posed native Lambertian triangle charts
+
+The native renderer now consumes typed passive RGB triangular
+Bernstein coefficients directly on the original triangle at primary
+and secondary ray hits, including clipped perspective projection.
+Both use the same owned law and charge actual chart evaluation.
+An analytic primary-pixel fixture distinguishes the retained
+continuous color from a constant or incorrectly ordered corner.
+Conventional GLB and full material parity are not inferred.
