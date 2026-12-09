@@ -695,8 +695,74 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
     Ok(())
 }
 pub(super) fn bind_original(source:&Value,conservation:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let config=&source["channel"];
+    let policy=&config["movingBottomCoupling"];
+    if policy.is_null(){return Ok(());}
+    let declared=array(&policy["bodies"])?;
+    let retained=array(&conservation["initialMovingBottomStates"])?;
+    let source_water=array(&config["initialState"])?;
+    let retained_water=array(&conservation["initialState"])?;
+    let datums=array(&conservation["actualCellBedLevelsMetres"])?;
+    let targets=array(&config["coordinateTargets"])?;
+    let bindings=array(&source["bindings"])?;
+    let velocities=array(&source["initial"]["velocity"])?;
+    let axis=size(&config["verticalAxis"])?;
+    if retained.len()!=declared.len()||bindings.len()!=velocities.len()||axis>=3||source_water.len()!=retained_water.len()
+        ||datums.len()!=source_water.len(){
+        return Err("E_BINDING: recovered initial hydraulic and moving body population".into());
+    }
+    b.with_live_scope(|b|{
+        b.reserve(bytes(declared.len(),192)?.checked_add(bytes(datums.len(),4)?).ok_or("E_LIMIT: retained original pressure datum observation")?)?;
+        let mut seen=vec![false;datums.len()];
+        for target in targets{
+            b.charge(26,c)?;
+            let cell=size(&target["cell"])?;
+            let datum=datums.get(cell).ok_or("E_BINDING: original hydraulic datum cell index")?;
+            if real(datum)?!=real(&target["bedLevelMetres"])?{
+                return Err("E_BINDING: recovered pressure baselines do not match independently enrolled source beds".into());
+            }
+            seen[cell]=true;
+        }
+        if seen.iter().any(|v|!*v){return Err("E_BINDING: complete retained hydraulic bed provenance".into());}
+        for (a,z) in source_water.iter().zip(retained_water){
+            b.charge(48,c)?;
+            let (a,z)=(array(a)?,array(z)?);
+            if a.len()!=4||z.len()!=4{return Err("E_BINDING: recovered hydraulic initial state extent".into());}
+            for (known,observed) in a.iter().zip(z){
+                if real(known)?!=real(observed)?{return Err("E_BINDING: source hydraulic initial state was replaced during recovery".into());}
+            }
+        }
+        let mut source_speeds=BTreeMap::new();
+        for (body,state) in declared.iter().zip(retained){
+            b.charge(36,c)?;
+            let name=body["component"].as_str().ok_or("E_BINDING: original moving body identity")?;
+            let s=State::read(state)?;
+            if state["component"]!=name||s.offset!=0.||source_speeds.insert(name,(s.velocity,false)).is_some(){
+                return Err("E_BINDING: recovered originally stationary offset and ordered moving body identities".into());
+            }
+        }
+        for (bind,value) in bindings.iter().zip(velocities){
+            b.charge(19,c)?;
+            let Some(name)=bind["id"].as_str()else{continue;};
+            let Some((speed,observed))=source_speeds.get_mut(name)else{continue;};
+            let direction=size(&bind["axis"])?;
+            if direction>=3||bind["kind"]!="component"||bind["frame"]!="world"||bind["unit"]!="m"{
+                return Err("E_BINDING: actual original moving floor velocity coordinates".into());
+            }
+            let v=real(value)?;
+            if direction==axis{
+                if v!=*speed{return Err("E_BINDING: original rigid moving-floor velocity was replaced during recovery".into());}
+                *observed=true;
+            }else if v!=0.{return Err("E_BINDING: original moving floor has nonvertical velocity".into());}
+        }
+        if source_speeds.values().any(|(_,observed)|!*observed){
+            return Err("E_BINDING: missing enrolled body-specific initial velocity".into());
+        }
+        Ok(())
+    })?;
     links::bind_original(source,&conservation["movingBottomExchange"]["reciprocalSuspension"],b,c)
 }
+
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
     for field in ["schema","components","maximumCumulativeWorkResidualJoules","model","verifiedMeshFootprints","verifiedMixedPressureIncidence"]{

@@ -548,6 +548,12 @@ mod future_source_window_fixtures{
         let initial=stage(&program,&json!({"source":mixed,"frontier":null}),&mut budget(),&c).unwrap();
         let reopened=stage(&program,&json!({"source":mixed,"frontier":initial["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(reopened["conservation"]["frames"],measured["frames"]);
+        let mut forged_origin=initial["frontier"].clone();
+        forged_origin["conservation"]["initialMovingBottomStates"][0]["velocityMetresPerSecond"]=json!(0.01);
+        assert!(stage(&program,&json!({"source":mixed,"frontier":forged_origin}),&mut budget(),&c).is_err());
+        let mut forged_origin=initial["frontier"].clone();
+        forged_origin["conservation"]["initialState"][0][1]=json!(0.1);
+        assert!(stage(&program,&json!({"source":mixed,"frontier":forged_origin}),&mut budget(),&c).is_err());
         let mut forged=initial["frontier"].clone();
         forged["conservation"]["movingBottomExchange"]["verifiedMixedPressureIncidence"][0]["wholeCells"]=json!([0]);
         assert!(stage(&program,&json!({"source":mixed,"frontier":forged}),&mut budget(),&c).is_err());
