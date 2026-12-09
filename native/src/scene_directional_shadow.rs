@@ -771,6 +771,8 @@ mod future_directional_shadow_source{
         assert!((light[0]-libm::exp(-1.) as f32).abs()<1e-6);
         assert!((light[1]-libm::exp(-2.) as f32).abs()<1e-6);
         assert_eq!(light[2],1.);
+        let seam=shadow.visibility(&scene.asset,0,[0.,0.,0.],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
+        assert!(seam.into_iter().zip(light).all(|(a,z)|(a-z).abs()<1e-6));
         let cam=shadow.camera_transmission([0.25,0.125,0.],[0.,0.,2.],1.,&mut work,1<<29,&c).unwrap();
         assert!((cam[0]-libm::exp(-0.5) as f32).abs()<1e-6);
         let inside=shadow.camera_transmission([0.25,0.125,2.],[0.,0.,1.],4.,&mut work,1<<29,&c).unwrap();

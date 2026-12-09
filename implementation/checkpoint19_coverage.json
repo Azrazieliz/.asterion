@@ -21368,7 +21368,10 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "e6dd17191a2b378ebedc079a1de9f513aea24f15",
+      "current_verified_checkpoint_before_source_update": "7502ae2e3b333a6bd7f26004e051897b0eb4aade",
+      "actual_native_coupled_harmonic_seed": "d27f2ecf2bf6c2091cc391c51897cc1cfc383bb8",
+      "native_homogeneous_closed_volume_path_absorption": "7502ae2e3b333a6bd7f26004e051897b0eb4aade",
+      "verified_exact_paired_volume_edge_crossing": "Source observes actual matched native triangle adjacency with signed facing and certified equal metric parameter, distinguishing crossing from tangency. Exact unsupported vertices remain unresolved.",
       "rank_limited_native_character_skin_binding": "12229350f0c1863e521bca2de43b4a59eb3e55a0",
       "pinned_component_joint_universe_induction": "4cbb0c6d670f9df58f2f6e3a2008689b011d49df",
       "actual_native_liquid_material_source_incidence": "8b1dcf30bbdcf6cd3cb4c46e55961853dfbade3d",
@@ -21478,6 +21481,7 @@
       "native/src/owned_character_independent_body_appearance.rs",
       "asterion/knowledge_character_membership.py",
       "native/src/scene_asset.rs",
+      "native/src/scene_volume_absorption.rs",
       "native/src/owned_surface_plane_boolean.rs",
       "native/src/owned_surface_attribute_refinement.rs",
       "native/src/owned_animation_windows.rs",
@@ -21519,7 +21523,7 @@
     "remaining_source": [
       "K01: nonmatching seams without verifiable original correspondence, crossings without an admissible exact or signed rational projection, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
       "E03: arbitrary protected retessellation, general nonlinear cap interiors, multi-stage fit and continuous agreement beyond admitted decoded hierarchical TRS and verified source skin",
-      "E04: nonlinear gaps beyond the admitted exact polynomial profiles through degree six, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, spectral/volumetric transmission and general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
+      "E04: nonlinear gaps beyond the admitted exact polynomial profiles through degree six, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, nonhomogeneous or scattering and refracting volume optics, spectral transport, general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."
     ],
     "deferred_integration": [

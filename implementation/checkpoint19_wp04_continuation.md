@@ -4294,3 +4294,10 @@ and secondary emission/reflection all consume actual bounded geometry.
 The authored fixture distinguishes absorption over two metres from
 one metre and rejects an open shell. This does not claim scattering,
 refraction, background compositing, or conventional viewer parity.
+
+Closed native volume rays now handle an exactly proven paired edge
+without double-counting triangles or merging nearby materials. Two
+transverse incident faces at the same true edge are one crossing
+when their facing agrees and a tangent otherwise. The volume fixture
+compares an exact triangulation seam with an ordinary interior ray.
+Exact vertices and unsupported coplanar directions still abstain.

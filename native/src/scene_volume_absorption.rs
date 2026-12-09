@@ -25,33 +25,36 @@ impl Policy{
         "maximumIndependentShellPairs":self.pairs,"maximumCrossingsPerRay":self.crossings,"maximumPathLengthUncertaintyMetres":self.uncertainty})}
 }
 
-#[derive(Clone,Copy)]struct Surface{instance:usize,triangle:usize,medium:usize}
+#[derive(Clone,Copy)]struct Surface{instance:usize,triangle:usize,medium:usize,edge_mates:[usize;3]}
 pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<V3>,policy:Policy}
-#[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range}
+#[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range,face:usize,mate:Option<usize>,front_facing:bool}
 #[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:V3}
 pub(super) struct Path{segments:[Option<Segment>;64],used:usize,metric:Range,uncertainty:f64}
 
-fn verify_closed(instance:&super::Instance,grant:usize,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn verify_closed(instance:&super::Instance,grant:usize,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
     let g=&instance.geometry;
-    b.with_live_scope(|b|{
+    let mates=b.with_live_scope(|b|{
         b.reserve(u64::try_from(g.positions.len())?.checked_mul(160)
             .and_then(|v|v.checked_add(u64::try_from(g.triangles.len()).ok()?.checked_mul(512)?))
             .ok_or("E_LIMIT: actual posed volume topology and metric proof workspace")?)?;
-        let mut edges=BTreeMap::<[u32;2],([u32;2],bool)>::new();
+        let mut edges=BTreeMap::<[u32;2],([u32;2],usize,usize)>::new();
+        let mut mates=vec![[usize::MAX;3];g.triangles.len()];
         let mut source=Vec::new();source.try_reserve_exact(g.triangles.len())?;
-        for &face in &g.triangles{
+        for (face_index,&face) in g.triangles.iter().enumerate(){
             for i in 0..3{
                 b.charge(160,c)?;
-                let a=face[i];let z=face[(i+1)%3];let key=[a.min(z),a.max(z)];
+                let a=face[(i+1)%3];let z=face[(i+2)%3];let key=[a.min(z),a.max(z)];
                 if a==z{return Err("E_EVIDENCE: native volume boundary repeats a vertex in one edge".into());}
-                if let Some((direction,paired))=edges.get_mut(&key){
-                    if *paired||*direction!=[z,a]{return Err("E_EVIDENCE: native volume needs a consistently oriented two-sided shell".into());}
-                    *paired=true;
-                }else{edges.insert(key,([a,z],false));}
+                if let Some(&(direction,earlier,opposite))=edges.get(&key){
+                    if mates[earlier][opposite]!=usize::MAX||direction!=[z,a]{
+                        return Err("E_EVIDENCE: native volume needs a consistently oriented two-sided shell".into());
+                    }
+                    mates[earlier][opposite]=face_index;mates[face_index][i]=earlier;
+                }else{edges.insert(key,([a,z],face_index,i));}
             }
             source.push(face.map(|i|i as usize));
         }
-        if source.is_empty()||edges.values().any(|(_,closed)|!*closed){
+        if source.is_empty()||mates.iter().any(|row|row.contains(&usize::MAX)){
             return Err("E_EVIDENCE: actual native absorbing boundary is not closed".into());
         }
         let vertex=|i:usize|position(instance.world,g.positions[i]).map(f64::from);
@@ -69,8 +72,10 @@ fn verify_closed(instance:&super::Instance,grant:usize,remaining:&mut usize,b:&m
         let (actual,conflicts)=tree.surface_intersections(&source,grant.min(*remaining),1,b,c)?;
         *remaining=remaining.checked_sub(actual).ok_or("E_LIMIT: cumulative independent volume pairs")?;
         if !conflicts.is_empty(){return Err("E_EVIDENCE: actual native absorbing shell self-intersects".into());}
-        Ok(())
-    })
+        Ok(mates)
+    })?;
+    b.reserve(u64::try_from(mates.capacity())?.checked_mul(24).ok_or("E_LIMIT: retained exact volume adjacency")?)?;
+    Ok(mates)
 }
 impl Volumes{
     pub(super) fn prepare(asset:&Asset,view:&NativeView,policy:Option<Policy>,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
@@ -96,17 +101,19 @@ impl Volumes{
         }
         if active.is_empty(){return Ok(None);}
         let policy=policy.ok_or("E_SCOPE: explicit native volume profile")?;
-        b.reserve(u64::try_from(triangles)?.checked_mul(48).ok_or("E_LIMIT: retained native absorbing triangle bindings")?)?;
+        b.reserve(u64::try_from(triangles)?.checked_mul(80).ok_or("E_LIMIT: retained native absorbing triangle bindings")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(triangles)?;
         let mut media=Vec::new();media.try_reserve_exact(active.len())?;
         let mut remaining=policy.pairs;
         for (index,law) in active{
             let instance=&asset.instances[index];
-            verify_closed(instance,policy.pairs,&mut remaining,b,c)?;
-            let medium=media.len();media.push(law);
-            for triangle in 0..instance.geometry.triangles.len(){
-                b.charge(24,c)?;faces.push(Surface{instance:index,triangle,medium});
+            let mates=verify_closed(instance,policy.pairs,&mut remaining,b,c)?;
+            let retained=u64::try_from(mates.capacity())?.checked_mul(24).ok_or("E_LIMIT: actual checked volume adjacency bytes")?;
+            let medium=media.len();media.push(law);let first=faces.len();
+            for (triangle,edge_mates) in mates.into_iter().enumerate(){
+                b.charge(56,c)?;faces.push(Surface{instance:index,triangle,medium,edge_mates:edge_mates.map(|v|first+v)});
             }
+            b.release(retained);
         }
         b.release(scratch);
         let tree=Bvh::build(faces.len(),8,|i|{
@@ -123,16 +130,43 @@ impl Volumes{
             let Some(hit)=hit else{break;};
             if count==self.policy.crossings{return Err("E_RESOURCE_EXHAUSTED: actual native absorption crossing grant".into());}
             b.charge(224,c)?;
-            // A tangent or multiple-incident boundary point is not silently
-            // treated as a crossing; this profile only certifies interiors.
-            if hit.barycentric_bounds.iter().any(|v|v[0]<=0.){
-                return Err("E_UNIDENTIFIED: actual volume ray touches an unresolved triangle boundary".into());
+            let surface=self.faces[hit.index];
+            let mut edge=None;
+            for (i,bound) in hit.barycentric_bounds.iter().enumerate(){
+                if bound[0]>0.{continue;}
+                if *bound!=[0.;2]||edge.replace(i).is_some(){
+                    return Err("E_UNIDENTIFIED: actual volume ray touches an unresolved original vertex".into());
+                }
             }
             let bound=Range::interval(hit.parameter_bounds[0],hit.parameter_bounds[1]);
             if !bound.defined||bound.low<0.{return Err("E_NUMERIC: directed native volume ray metric parameter".into());}
-            hits[count]=Some(Crossing{medium:self.faces[hit.index].medium,parameter:bound});
+            hits[count]=Some(Crossing{medium:surface.medium,parameter:bound,face:hit.index,
+                mate:edge.map(|i|surface.edge_mates[i]),front_facing:hit.front_facing});
             let at=excluded[..count].binary_search(&hit.index).err().ok_or("E_INVARIANT: exact volume crossing exclusion")?;
             excluded.copy_within(at..count,at+1);excluded[at]=hit.index;count+=1;
+        }
+        // Two exact transversal hits on the same original indexed edge
+        // describe one crossing when facing agrees, or a tangent when it
+        // opposes. No closeness epsilon merges nearby independent shells.
+        let mut keep=[true;64];
+        for (index,entry) in hits[..count].iter().enumerate(){
+            let Some(entry)=entry else{continue;};
+            let Some(mate)=entry.mate else{continue;};
+            if !keep[index]{continue;}
+            let mut partner=None;
+            for (i,other) in hits[..count].iter().enumerate(){
+                b.charge(32,c)?;
+                if let Some(other)=other{
+                    if other.face==mate&&other.medium==entry.medium&&other.mate==Some(entry.face){
+                        partner=Some((i,other));break;
+                    }
+                }
+            }
+            let (i,other)=partner.ok_or("E_UNIDENTIFIED: actual volume ray lacks the second transverse side of its shared edge")?;
+            if i<=index||other.parameter.low!=entry.parameter.low||other.parameter.high!=entry.parameter.high{
+                return Err("E_INTEGRITY: actual exact volume edge hit order and metric parameter disagree".into());
+            }
+            keep[i]=false;keep[index]=entry.front_facing==other.front_facing;
         }
         let metric=if count==0{Range::exact(1.)}else{
             interval::sqrt_range(ray.direction.iter().fold(Range::exact(0.),|sum,v|sum.add(Range::exact(*v).square())),b,c)?
@@ -142,7 +176,9 @@ impl Volumes{
         // receiver itself starts inside. Work backwards to obtain the
         // exact interior segments without camera-side assumptions.
         let mut open=[None;64];let mut used=0usize;let mut segments=[None;64];let mut retained=0usize;
-        for entry in hits[..count].iter().rev().flatten().copied(){
+        for (index,entry) in hits[..count].iter().enumerate().rev(){
+            if !keep[index]{continue;}
+            let Some(entry)=*entry else{continue;};
             b.charge(96+u64::try_from(used)?*16,c)?;
             let paired=open[..used].iter().position(|x:&Option<Crossing>|x.is_some_and(|v|v.medium==entry.medium));
             if let Some(i)=paired{
