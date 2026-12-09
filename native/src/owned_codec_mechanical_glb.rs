@@ -151,16 +151,70 @@ fn seconds(key:&Value)->Result<f64>{
     Ok(n as f64/d as f64)
 }
 pub(super) fn clock_observation(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let keys=row(&source["timeline"]["times"])?;
-    let mut maximum=0f64;
-    for key in keys{
-        b.charge(16,c)?;let exact=seconds(key)?;
-        maximum=maximum.max((f64::from(exact as f32)-exact).abs());
+    // Preserve rational authority even when a mechanically lowered channel
+    // uses a reported piecewise-affine conventional projection. Ordinary
+    // authored tracks have also already been verified from actual accessors.
+    let timeline=&source["timeline"];
+    let main=row(&timeline["times"])?;
+    fn measure(keys:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(f64,bool)>{
+        if keys.is_empty(){return Err("E_CLOCK: retained conventional clock needs at least one key".into());}
+        let mut maximum=0f64;
+        let mut all_exact=true;
+        let mut previous=None;
+        for key in keys{
+            b.charge(16,c)?;
+            let seconds=seconds(key)?;
+            let projected=seconds as f32;
+            if !projected.is_finite()||previous.is_some_and(|last|last>=projected){
+                return Err("E_CLOCK: conventional clock has a collapsed or reversed native key".into());
+            }
+            maximum=maximum.max((f64::from(projected)-seconds).abs());
+            all_exact&=exact_clock_key(key,projected,b,c)?;
+            previous=Some(projected);
+        }
+        Ok((maximum,all_exact))
     }
-    b.reserve(4096)?;
-    Ok(json!({"mapping":"piecewise-affine key correspondence",
+    fn clone_keys(keys:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let extent=crate::native_program::value_bytes(keys,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(extent.div_ceil(16)+1,c)?;
+        b.reserve(extent)?;
+        Ok(keys.clone())
+    }
+    let(mut maximum,mut all_exact)=measure(main,b,c)?;
+    let inherited=(maximum,all_exact);
+    let channels=if timeline["channels"].is_null(){&[][..]}else{row(&timeline["channels"])?};
+    b.reserve(u64::try_from(byte_extent(&[channels.len(),512])?)?.checked_add(4096)
+        .ok_or("E_LIMIT: retained conventional clock observation")?)?;
+    let mut observations=Vec::new();observations.try_reserve_exact(channels.len())?;
+    for channel in channels{
+        b.charge(64,c)?;
+        let explicit=channel.get("times");
+        let (displacement,exact)=if let Some(keys)=explicit{
+            if channel["clock"]["timeUnit"]!="s"||channel["clock"]["encoding"]!="rational"{
+                return Err("E_CLOCK: independent native channel clock requires exact rational seconds".into());
+            }
+            measure(row(keys)?,b,c)?
+        }else{inherited};
+        maximum=maximum.max(displacement);
+        all_exact&=exact;
+        let mut observation=json!({
+            "clockSource":if explicit.is_some(){"channel"}else{"nativeMainClock"},
+            "maximumKeyDisplacementSecondsFromNativeNumericClock":displacement,
+            "conventionalFloatKeysExactlyRepresentNativeRationals":exact,
+        });
+        observation["target"]=clone_keys(&channel["target"],b,c)?;
+        observation["path"]=clone_keys(&channel["path"],b,c)?;
+        if let Some(keys)=explicit{observation["nativeKeys"]=clone_keys(keys,b,c)?;}
+        observations.push(observation);
+    }
+    let mut observation=json!({"mapping":"piecewise-affine key correspondence",
         "maximumKeyDisplacementSecondsFromNativeNumericClock":maximum,
-        "duration":source["timeline"]["duration"],"nativeExactRationalScheduleRetained":true}))
+        "nativeExactRationalScheduleRetained":true,
+        "conventionalFloatKeysExactlyRepresentNativeRationals":all_exact});
+    observation["duration"]=clone_keys(&timeline["duration"],b,c)?;
+    observation["nativeMainClock"]=clone_keys(&timeline["times"],b,c)?;
+    observation["channelClocks"]=Value::Array(observations);
+    Ok(observation)
 }
 fn segment_scale(keys:&[Value],times:&[f32],index:usize)->Result<(f64,f64,f32)>{
     let source=crate::owned_mechanics::clock_projection(&keys[index],&keys[index+1])?.1;
@@ -1318,6 +1372,48 @@ fn native_f32<const N:usize>(source:&Value)->Result<[f32;N]>{
     }
     Ok(result)
 }
+fn native_inverse_bind_columns(matrix:&Value,convention:&Value)->Result<[[f32;4];4]>{
+    let m=row(matrix)?;
+    if m.len()!=4{return Err("E_EXPORT: retained native inverse bind needs four vectors".into());}
+    let mut values=[[0.;4];4];
+    for (i,column_or_row) in m.iter().enumerate(){values[i]=native_f32::<4>(column_or_row)?;}
+    if convention=="column-major"{Ok(values)}
+    else if convention.is_null()||convention=="row-major"{
+        Ok(std::array::from_fn(|column|std::array::from_fn(|i|values[i][column])))
+    }else{Err("E_EXPORT: unknown native inverse-bind matrix convention".into())}
+}
+
+fn joint_rest_rotation_matches(joint:&Value,decoded:[f32;4])->Result<bool>{
+    if let Some(rotation)=joint.get("rotation").filter(|v|!v.is_null()){
+        return Ok(decoded==native_f32::<4>(rotation)?);
+    }
+    let Some(angle)=joint.get("angle").filter(|v|!v.is_null()) else{
+        return Ok(decoded==[0.,0.,0.,1.]);
+    };
+    let angle=number(angle)?;
+    let axis=native_f32::<3>(&joint["axis"])?;
+    let axis_len=(axis.iter().map(|value|value*value).sum::<f32>()).sqrt();
+    if !(angle as f32).is_finite()||!axis_len.is_finite()||axis_len<1e-12{
+        return Err("E_EXPORT: invalid retained native axis-angle rest orientation".into());
+    }
+    if let Some(limits)=joint["limits"].as_array(){
+        if limits.len()!=2||angle<number(&limits[0])?||angle>number(&limits[1])?{
+            return Err("E_EXPORT: native axis-angle rest state violates its retained envelope".into());
+        }
+    }
+    // Compute the authored rotation independently at the renderer's native
+    // f32 angle/axis precision. Accept only arithmetic roundoff, not a
+    // different rest pose or a materially non-unit decoded quaternion.
+    let half=f64::from(angle as f32)*0.5;
+    let norm=axis.iter().map(|v|f64::from(*v).powi(2)).sum::<f64>().sqrt();
+    let expected=[f64::from(axis[0])*half.sin()/norm,f64::from(axis[1])*half.sin()/norm,
+        f64::from(axis[2])*half.sin()/norm,half.cos()];
+    if decoded.iter().any(|v|!v.is_finite()){return Ok(false);}
+    let error=|sign:f64|decoded.iter().zip(expected).map(|(x,y)|(f64::from(*x)-sign*y).powi(2))
+        .sum::<f64>().sqrt();
+    Ok(error(1.).min(error(-1.))<=8.*f64::from(f32::EPSILON))
+}
+
 fn verify_bound_skin(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
     let joints=if source["joints"].is_null(){&[][..]}else{row(&source["joints"])?};
     let first_joint=row(&source["components"])?.len();
@@ -1339,13 +1435,7 @@ fn verify_bound_skin(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut 
         if decoded.index()!=first_joint.checked_add(i).ok_or("E_LIMIT: decoded skin node index")?{
             return Err("E_EXPORT: decoded joint palette order changed".into());
         }
-        let m=row(matrix)?;
-        if m.len()!=4{return Err("E_EXPORT: retained native inverse bind needs four rows".into());}
-        let mut columns=[[0.;4];4];
-        for (r,values) in m.iter().enumerate(){
-            let values=native_f32::<4>(values)?;
-            for k in 0..4{columns[k][r]=values[k];}
-        }
+        let columns=native_inverse_bind_columns(matrix,&source["matrixConvention"])?;
         if inverses.next()!=Some(columns){return Err("E_EXPORT: actual decoded inverse-bind data changed".into());}
     }
     if nodes.next().is_some()||inverses.next().is_some(){return Err("E_EXPORT: extra decoded joint influence domain".into());}
@@ -1564,7 +1654,7 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
         return Err("E_EXPORT: active alternate changes component or joint node universe".into());
     }
     b.reserve(u64::try_from(byte_extent(&[size,512])?)?)?;
-    let mut parts=BTreeMap::new();let mut rig=BTreeMap::new();
+    let mut parts=BTreeMap::new();let mut rig=BTreeMap::new();let mut joint_ordinals=BTreeMap::new();
     let graph=if ordinary_morphs&&components.iter().any(|part|!part["parentComponent"].is_null()){
         b.reserve(u64::try_from(byte_extent(&[components.len(),416])?)?)?;
         crate::scene_asset::component_pose::Hierarchy::read(&components.iter().collect::<Vec<_>>(),|n|b.charge(n,c))?
@@ -1574,7 +1664,9 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
         if parts.insert(id,(i,component)).is_some(){return Err("E_EXPORT: ambiguous native component name".into());}
     }
     for (i,joint) in joints.iter().enumerate(){
-        b.charge(1,c)?;if rig.insert(joint["id"].as_str().ok_or("E_EXPORT: stable native joint name")?,(i,joint)).is_some(){
+        b.charge(64,c)?;
+        let id=joint["id"].as_str().filter(|id|!id.is_empty()).ok_or("E_EXPORT: stable native joint name")?;
+        if joint_ordinals.insert(id,i).is_some()||rig.insert(id,(i,joint)).is_some(){
             return Err("E_EXPORT: ambiguous native joint name".into());
         }
     }
@@ -1654,14 +1746,19 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
                 return Err("E_EXPORT: unexpected skin-bearing or relocated joint node".into());
             }
             let expected_parent=if joint["parent"].is_null(){None}else{
-                Some(first.checked_add(index(&joint["parent"])?).ok_or("E_LIMIT: decoded native parent index")?)
+                let ordinal=if let Some(name)=joint["parent"].as_str(){
+                    *joint_ordinals.get(name).ok_or("E_EXPORT: unresolved stable native parent identity")?
+                }else{index(&joint["parent"])?};
+                if ordinal>=joints.len()||ordinal==i{return Err("E_EXPORT: invalid native joint parent incidence".into());}
+                Some(first.checked_add(ordinal).ok_or("E_LIMIT: decoded native parent index")?)
             };
             if parent!=expected_parent{return Err("E_EXPORT: actual animated joint parent hierarchy changed".into());}
-            let (translation,rotation,scale)=node.transform().decomposed();
-            let default_rotation=json!([0.,0.,0.,1.]);let default_scale=json!([1.,1.,1.]);
-            let authored_rotation=if joint["rotation"].is_null(){&default_rotation}else{&joint["rotation"]};
-            let authored_scale=if joint["scale"].is_null(){&default_scale}else{&joint["scale"]};
-            if translation!=native_f32::<3>(&joint["translation"])?||rotation!=native_f32::<4>(authored_rotation)?||scale!=native_f32::<3>(authored_scale)?{
+            let gltf::scene::Transform::Decomposed{translation,rotation,scale}=node.transform() else{
+                return Err("E_EXPORT: actual joint must preserve editable local TRS without an extra matrix".into());
+            };
+            let authored_translation=if joint["translation"].is_null(){[0.;3]}else{native_f32::<3>(&joint["translation"])?};
+            let authored_scale=if joint["scale"].is_null(){[1.;3]}else{native_f32::<3>(&joint["scale"])?};
+            if translation!=authored_translation||scale!=authored_scale||!joint_rest_rotation_matches(joint,rotation)?{
                 return Err("E_EXPORT: actual decoded rest joint transforms changed".into());
             }
         }
@@ -2363,6 +2460,62 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
 #[cfg(test)]
 mod independent_normal_tests{
     use super::*;
+    #[test]
+    fn ordinary_reopened_skin_preserves_named_edges_axis_angle_bind_layout_and_each_actual_key(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<25);
+        let zero=json!({"numerator":0,"denominator":1});let quarter=json!({"numerator":1,"denominator":4});
+        let half=json!({"numerator":1,"denominator":2});let end=json!({"numerator":1,"denominator":1});
+        let identity=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+        let row_bind=json!([[1,0,0,-0.25],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+        let col_bind=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[-0.25,0,0,1]]);
+        let angle=0.25f64;
+        let mut encoded_source=json!({"components":[{
+            "id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],
+            "weights":[[1],[1],[1]],"joint_indices":[[1],[1],[1]]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "joints":[{"id":"carrier","translation":[0.25,0,0],"rotation":[0,0,0,1]},
+                {"id":"hinge","parent":0,"translation":[0,0,0],
+                 "rotation":[0.,(angle/2.).sin(),0.,(angle/2.).cos()]}],
+            "inverse_bind_matrices":[row_bind,row_bind],"materials":[],
+            "timeline":{"channels":[
+                {"target":{"kind":"joint","id":"carrier"},"path":"translation","interpolation":"LINEAR",
+                 "times":[zero,quarter,end],"clock":{"timeUnit":"s","encoding":"rational"},
+                 "samples":[[0.25,0,0],[0.25,0.125,0],[0.25,0.25,0]]},
+                {"target":{"kind":"joint","id":"hinge"},"path":"rotation","interpolation":"LINEAR",
+                 "times":[zero,half,end],"clock":{"timeUnit":"s","encoding":"rational"},
+                 "samples":[[0,0,0,1],[0.6,0,0,0.8],[0.8,0,0,0.6]]}],
+                "cloth":[],"times":[zero,end],"duration":end}});
+        let (bytes,_)=super::super::glb(&encoded_source,&mut b,&c).unwrap();
+        let authored=&mut encoded_source;
+        authored["matrixConvention"]=json!("column-major");
+        authored["inverse_bind_matrices"]=json!([col_bind,col_bind]);
+        authored["joints"][1]=json!({"id":"hinge","parent":"carrier","axis":[0,3,0],"angle":angle,"limits":[0,1]});
+        let observed=observe_ordinary_scene_bytes(authored,&bytes,&mut b,&c).unwrap();
+        assert_eq!(observed["observedIndependentJointChannels"],2);
+        let clock=clock_observation(authored,&mut b,&c).unwrap();
+        assert_eq!(clock["nativeMainClock"],json!([zero,end]));
+        assert_eq!(clock["channelClocks"][0]["nativeKeys"],json!([zero,quarter,end]));
+        assert_eq!(clock["channelClocks"][1]["nativeKeys"],json!([zero,half,end]));
+        assert_eq!(clock["conventionalFloatKeysExactlyRepresentNativeRationals"],true);
+        let mut fractional=authored.clone();
+        let third=json!({"numerator":1,"denominator":3});
+        fractional["timeline"]["channels"][1]["times"][1]=third.clone();
+        let fraction_proof=clock_observation(&fractional,&mut b,&c).unwrap();
+        assert_eq!(fraction_proof["channelClocks"][1]["nativeKeys"][1],third);
+        assert_eq!(fraction_proof["conventionalFloatKeysExactlyRepresentNativeRationals"],false);
+        assert!(fraction_proof["maximumKeyDisplacementSecondsFromNativeNumericClock"].as_f64().unwrap()>0.);
+        assert!(observe_ordinary_scene_bytes(&fractional,&bytes,&mut b,&c).is_err());
+
+        let mut different=authored.clone();different["joints"][1]["angle"]=json!(0.30);
+        assert!(observe_ordinary_scene_bytes(&different,&bytes,&mut b,&c).is_err());
+        let mut different=authored.clone();different["joints"][1]["parent"]=Value::Null;
+        assert!(observe_ordinary_scene_bytes(&different,&bytes,&mut b,&c).is_err());
+        let mut different=authored.clone();different["inverse_bind_matrices"][1]=identity;
+        assert!(observe_ordinary_scene_bytes(&different,&bytes,&mut b,&c).is_err());
+        let mut different=authored.clone();different["timeline"]["channels"][1]["times"][1]=quarter;
+        assert!(observe_ordinary_scene_bytes(&different,&bytes,&mut b,&c).is_err());
+    }
+
     #[test]
     fn actual_world_morph_spans_exact_material_partitions_without_duplicate_geometry(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
