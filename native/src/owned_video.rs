@@ -1035,6 +1035,47 @@ fn phase_pixel_window(program:&Value,inputs:&Value)->Result<Option<std::ops::Ran
     let end=begin.checked_add(frames).ok_or("E_LIMIT: actual selected phase frame extent")?;
     Ok(Some(begin..end))
 }
+// VP8 interframes depend on the preceding keyframe and intervening
+// reference packets, including invisible ones (RFC 6386 §§4–5, 9). The independently bound
+// packet table still supplies exact timing outside that decode window.
+fn vp8_tag(raw:&[u8],extent:(u32,u32))->Result<(bool,bool)>{
+    if raw.len()<3{return Err("E_TRUNCATED: actual VP8 frame tag".into());}
+    let tag=u32::from_le_bytes([raw[0],raw[1],raw[2],0]);
+    let key=tag&1==0;
+    let shown=tag&0x10!=0;
+    let header=if key{
+        if raw.len()<10||raw[3..6]!=[0x9d,1,0x2a]{return Err("E_MEDIA: actual VP8 keyframe header".into());}
+        let width=u16::from_le_bytes(raw[6..8].try_into()?);let height=u16::from_le_bytes(raw[8..10].try_into()?);
+        if width>>14!=0||height>>14!=0{return Err("E_CAPABILITY: authored VP8 display scale needs its actual transform".into());}
+        if (u32::from(width),u32::from(height))!=extent{return Err("E_INTEGRITY: actual VP8 keyframe differs from its container picture extent".into());}
+        10usize
+    }else{3};
+    if header.checked_add(usize::try_from(tag>>5)?).is_none_or(|n|n>raw.len()){
+        return Err("E_TRUNCATED: actual tagged VP8 first partition".into());
+    }
+    Ok((key,shown))
+}
+fn vp8_phase_dependencies(packets:&[Packet],bytes:&[u8],selection:&std::ops::Range<usize>,extent:(u32,u32),
+    maximum_encoded:usize,b:&mut Budget,c:&AtomicBool)->Result<std::ops::Range<usize>>{
+    let mut displayed=0usize;let mut last_key=None;let mut first=None;let mut last=None;
+    for (index,packet) in packets.iter().enumerate(){
+        b.charge(128,c)?;
+        if packet.size==0||packet.size>maximum_encoded{return Err("E_BUDGET: actual VP8 dependency packet extent".into());}
+        let (key,shown)=vp8_tag(span(bytes,packet.start,packet.size)?,extent)?;
+        if key{last_key=Some(index);}
+        if last_key.is_none(){return Err("E_MEDIA: actual VP8 dependency history needs an initial keyframe".into());}
+        if shown{
+            if displayed==selection.start{first=last_key;}
+            displayed=displayed.checked_add(1).ok_or("E_LIMIT: actual displayed VP8 packet count")?;
+            if displayed==selection.end{last=Some(index+1);}
+        }
+    }
+    if let (Some(first),Some(last))=(first,last){
+        return Ok(first..last);
+    }
+    Err("E_CLOCK: actual VP8 dependency chain does not contain the full selected displayed window".into())
+}
+
 fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>,metadata:Value,total:usize,bytes:&[u8],
     selection:std::ops::Range<usize>,channels:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let actual=all_clocks.get(selection.clone()).filter(|v|!v.is_empty()&&v.len()==images.len())
@@ -1094,6 +1135,15 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     let declared_pixels=usize::try_from(u64::from(declared_width)*u64::from(declared_height))?;
     if declared_pixels>maximum_frame{return Err("E_BUDGET: actual declared container pixels".into());}
     let vp8=metadata["codec"]=="vp8";
+    let dependencies=if vp8{
+        selection.as_ref().map(|span|vp8_phase_dependencies(&packets,bytes,span,(declared_width,declared_height),encoded_limit,b,c)).transpose()?
+    }else{None};
+    let mut metadata=metadata;
+    if let Some(span)=&dependencies{
+        b.reserve(1024)?;
+        metadata["phaseDependencyPacketWindow"]=json!({"startPacket":span.start,"endPacketExclusive":span.end,
+            "completeOriginalPacketCount":packets.len()});
+    }
     b.reserve(8192)?;
     let mut decoder=vp8_decoder::Decoder::new();
     decoder.set_max_pixels(maximum_frame.try_into()?);
@@ -1102,10 +1152,15 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     let mut images=vector::<RgbaImage>(retained_extent,b)?;
     let mut clocks=vector(packets.len(),b)?;
     let(mut total,mut decoded_work_pixels,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0usize,0u64);
-    for packet in &packets{
+    for (packet_index,packet) in packets.iter().enumerate(){
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
         let raw=span(bytes,packet.start,packet.size)?;
         let keep=selection.as_ref().is_none_or(|span|span.contains(&clocks.len()));
+        if dependencies.as_ref().is_some_and(|span|!span.contains(&packet_index)){
+            b.charge(32,c)?;
+            if raw[0]&0x10!=0{clocks.push((packet.time,packet.duration));}
+            continue;
+        }
         if !vp8&&!keep{
             // PNG movie packets are independent. Check their span and
             // retained header kind, but don't decode unrequested pixels.
@@ -1115,17 +1170,10 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
         }
         b.charge(raw.len()as u64,c)?;
         let image=if vp8{
-            if raw.len()<3{return Err("E_TRUNCATED: actual VP8 frame tag".into());}
-            let shown=raw[0]&0x10!=0;
+            let (key,shown)=vp8_tag(raw,(declared_width,declared_height))?;
             let mut replacing_storage=None;
-            if raw[0]&1==0{
-                if raw.len()<10||raw[3..6]!=[0x9d,1,0x2a]{return Err("E_MEDIA: actual VP8 keyframe header".into());}
-                let width=u16::from_le_bytes(raw[6..8].try_into()?);let height=u16::from_le_bytes(raw[8..10].try_into()?);
-                if width>>14!=0||height>>14!=0{return Err("E_CAPABILITY: authored VP8 display scale needs its actual transform".into());}
-                if (u32::from(width),u32::from(height))!=(declared_width,declared_height){
-                    return Err("E_INTEGRITY: actual VP8 keyframe differs from its container picture extent".into());
-                }
-                decoder_pixels=usize::from(width).checked_mul(usize::from(height)).filter(|n|*n>0&&*n<=maximum_frame).ok_or("E_BUDGET: VP8 keyframe extent")?;
+            if key{
+                decoder_pixels=declared_pixels;
                 let required=(decoder_pixels as u64).checked_mul(32).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: VP8 reference buffers")?;
                 if required>decoder_storage{b.reserve(required)?;replacing_storage=Some(decoder_storage);decoder_storage=required;}
             }
@@ -1223,6 +1271,25 @@ mod tests{
         let width=(1..=8).find(|width|length<(1u64<<(7*width))-1).unwrap();
         let encoded=length|(1u64<<(7*width));
         let mut bytes=id.to_vec();bytes.extend_from_slice(&encoded.to_be_bytes()[8-width..]);bytes.extend_from_slice(body);bytes
+    }
+    #[test]
+    fn vp8_phase_dependency_index_preserves_hidden_references_and_begins_at_actual_keyframes(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        // Index-only fixture tags. These are not presented as decoded VP8 pictures.
+        let rows=[vec![0x10,0,0,0x9d,1,0x2a,2,0,2,0],vec![0x11,0,0],
+            vec![0x00,0,0,0x9d,1,0x2a,2,0,2,0],vec![0x01,0,0],vec![0x11,0,0],
+            vec![0x11,0,0],vec![0x11,0,0]];
+        let mut raw=Vec::new();
+        let mut packets=Vec::new();
+        for row in rows{
+            packets.push(Packet{start:raw.len(),size:row.len(),time:Time::new(packets.len()as i128,1).unwrap(),duration:Some(Time::new(1,1).unwrap())});
+            raw.extend(row);
+        }
+        assert_eq!(vp8_phase_dependencies(&packets,&raw,&(2..4),(2,2),64,&mut b,&c).unwrap(),2..6);
+        assert_eq!(vp8_phase_dependencies(&packets,&raw,&(0..1),(2,2),64,&mut b,&c).unwrap(),0..1);
+        assert!(vp8_phase_dependencies(&packets,&raw,&(4..6),(2,2),64,&mut b,&c).is_err());
+        raw[packets[2].start+3]=0;
+        assert!(vp8_phase_dependencies(&packets,&raw,&(2..4),(2,2),64,&mut b,&c).is_err());
     }
     fn fields(rows:&[(&[u8],Vec<u8>)])->Vec<u8>{rows.iter().flat_map(|(id,body)|ebml(id,body)).collect()}
     fn uint_bytes(value:u64)->Vec<u8>{value.to_be_bytes().to_vec()}

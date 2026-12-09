@@ -3525,3 +3525,13 @@ Available original rational clock bounds govern the integration.
 The measured relative loss does not claim the same value as total
 work on a body with an independently moving support. Future source
 checks the analytical two-joule loss in one authored interval.
+
+For packet-timed native VP8 phase acquisition, the actual uncompressed
+frame tags now locate the preceding keyframe for the first requested
+picture and delimit the last requested packet. Intervening hidden
+reference packets remain in the decoded dependency chain. Outside that
+chain only the authenticated source packet timing and tag are examined,
+not the pixels. The dependency rule is documented in [RFC 6386](https://www.rfc-editor.org/rfc/rfc6386).
+Future source checks actual packet layout, unseen reference inclusion
+and correct rejection of invalid starting/dependency boundaries.
+This does not claim VP8 decoder or handset qualification.

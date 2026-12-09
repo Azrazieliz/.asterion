@@ -127,6 +127,7 @@ pub(crate) fn project_window(decoded:&mut Value,alignment:&Value,p:&Value,b:&mut
             "startFrame":begin,"endFrameInclusive":last,"phaseZeroFrame":zero,"terminalFrame":terminal,
             "startTime":source_positions[begin],"endTime":source_positions[last],"cadence":alignment["cadence"],
             "track":decoded["native"]["source"]["track"],"container":container,
+            "vp8DependencyPacketWindow":decoded["native"]["source"]["phaseDependencyPacketWindow"],
             "actualPacketClock":true,"materializedSourcePixelFrames":retained_count,"transferredRetainedPixelStorage":transferred,"temporalPixelsVary":varies,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
     result["media"]["values"]=if transferred{decoded["frames"]["values"].take()}else{Value::Array(retained)};
     Ok(result)
