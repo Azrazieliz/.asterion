@@ -353,13 +353,17 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             return Err("E_EVIDENCE: signed moving production camera check needs the actual authored camera track".into());
         }
         let compositing=policy.get("appearanceCompositingObservation").map(|raw|appearance::Observation::read(raw,&profile)).transpose()?;
-        let anchors=policy.get("appearanceSurfaceObservation").map(|raw|anchors::Observation::read(raw,&profile,b,c)).transpose()?;
+        let anchors=policy.get("appearanceSurfaceObservation")
+            .map(|raw|b.with_live_scope(|b|anchors::Observation::read(raw,&profile,b,c))).transpose()?;
         let anchor_bytes=anchors.as_ref().map_or(0,anchors::Observation::count).checked_mul(24*1024)
             .ok_or("E_LIMIT: retained source and reopened surface anchor receipts per pose")?;
         let ordinary_receipt_bytes=match (camera_check.is_some(),compositing.is_some()){(true,true)=>12288,(true,false)=>8192,(false,true)=>6144,(false,false)=>1024};
         let receipt_bytes=u64::try_from(anchor_bytes)?.checked_add(ordinary_receipt_bytes)
             .ok_or("E_LIMIT: retained complete signed appearance receipt")?;
-        b.reserve(u64::try_from(samples.len())?.checked_mul(receipt_bytes).ok_or("E_LIMIT: retained parity comparison receipts")?)?;
+        let bracket_bytes=u64::try_from(anchors.as_ref().map_or(0,anchors::Observation::brackets))?
+            .checked_mul(4096).ok_or("E_LIMIT: retained cover/reveal bracket receipts")?;
+        b.reserve(u64::try_from(samples.len())?.checked_mul(receipt_bytes).and_then(|n|n.checked_add(bracket_bytes))
+            .ok_or("E_LIMIT: retained parity comparison receipts")?)?;
         let raw=u64::try_from(bytes.len())?;
         b.reserve(raw)?;
         let pool=u64::try_from(profile.budget.decoded_bytes)?.min(b.max_bytes.saturating_sub(b.live_bytes));
@@ -459,6 +463,8 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             camera.continuous(cameras,&asset.describe()["portableProductionCamera"],&profile,b,c)?
         }else{Value::Null};
         if !camera_span.is_null(){all&=camera_span["matched"]==true;}
+        let visibility_brackets=if let Some(observer)=&anchors{observer.verify_brackets(&records,b,c)?}else{Value::Null};
+        if !visibility_brackets.is_null(){all&=visibility_brackets["matched"]==true;}
         let camera_result=camera_check.as_ref().map(camera_observation::Observation::motion);
         if let Some((matched,_))=camera_result{all&=matched;}
         let mut report=json!({"state":if all{"sampled-native-and-reopened-conventional-raster-parity"}else{"observed-conventional-raster-disagreement"},
@@ -478,6 +484,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             report["continuousCompositingEquivalence"]=json!(false);
         }
         if anchors.is_some(){report["actualPosedSurfaceAnchorsObserved"]=json!(true);}
+        if !visibility_brackets.is_null(){report["surfaceVisibilityTransitions"]=visibility_brackets;}
         if compositing.is_some()||anchors.is_some(){
             report["actualPortableSha256"]=asset.describe()["binary"]["sha256"].clone();
         }
@@ -722,6 +729,39 @@ mod future_raster_parity_source{
         let discrepancy=&wrong["samples"][1]["appearanceSurfaceObservation"]["anchors"][0];
         assert!(!discrepancy["matched"].as_bool().unwrap());
         assert!(discrepancy["transformedSamplerCoordinateError"].as_f64().unwrap()>0.1);
+        let mut reveal=anchored.clone();
+        let flap=[[-0.375,-0.3125,0.4375],[0.375,-0.3125,0.4375],[0.,0.4375,0.4375]];
+        reveal["components"].as_array_mut().unwrap().push(json!({"id":"flap","vertices":flap,"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":1,"faceLabels":["flap-panel"]}));
+        reveal["materials"].as_array_mut().unwrap().push(json!({"id":"flap-matte","base_color":[0.3,0.4,0.7,1.],
+            "metallic":0.,"roughness":0.8}));
+        let coordinates=&mut reveal["timeline"]["coordinatePath"];
+        let selected=coordinates["bindings"].as_array_mut().unwrap();
+        selected.extend((0..3).flat_map(|vertex|(0..3).map(move|axis|
+            json!({"kind":"component","id":"flap","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))));
+        for (frame,state) in coordinates["states"].as_array_mut().unwrap().iter_mut().enumerate(){
+            state["coordinates"].as_array_mut().unwrap().extend(flap.into_iter().flat_map(|[x,y,z]|
+                [x+frame as f64*0.875,y,z].map(|v|json!(v))));
+            state["velocity"].as_array_mut().unwrap().extend((0..9).map(|_|json!(0.)));
+        }
+        let mut transition_policy=anchor_policy.clone();
+        transition_policy["appearanceSurfaceObservation"]["points"].as_array_mut().unwrap().push(json!({
+            "schema":"asterion.native-semantic-surface-raster-probe/1","id":"flap-link",
+            "component":"flap","role":"flap-panel","triangle":0,"barycentric":[0.3,0.3,0.4],"maximumPixelDepthErrorMetres":0.0001}));
+        transition_policy["appearanceSurfaceObservation"]["visibilityTransitionBrackets"]=json!([{
+            "targetPointId":"panel-interior-coating","blockerPointId":"flap-link","before":a,"after":m,
+            "transition":"reveal","driver":"blocker-world-motion","minimumOperativeChange":0.3}]);
+        let(reveal_bytes,_)=super::super::glb(&reveal,&mut b,&c).unwrap();
+        let revealed=observe(&reveal,&reveal_bytes,&transition_policy,&mut b,&c).unwrap();
+        assert_eq!(revealed["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        assert_eq!(revealed["surfaceVisibilityTransitions"]["matched"],true);
+        assert_eq!(revealed["surfaceVisibilityTransitions"]["exactTransitionTimeProved"],false);
+        assert_eq!(revealed["samples"][0]["appearanceSurfaceObservation"]["jointObservedOpaqueAnchorOcclusions"],1);
+        transition_policy["appearanceSurfaceObservation"]["visibilityTransitionBrackets"][0]["minimumOperativeChange"]=json!(0.8);
+        let overstated=observe(&reveal,&reveal_bytes,&transition_policy,&mut b,&c).unwrap();
+        assert_eq!(overstated["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(overstated["surfaceVisibilityTransitions"]["matched"],false);
+        assert!(overstated["samples"].as_array().unwrap().iter().all(|sample|sample["matched"]==true));
         let mut translucent=moving.clone();
         let mut rear=translucent["components"][0].clone();
         rear["id"]=json!("rear-pane");rear["material"]=json!(1);

@@ -2,7 +2,8 @@
 //! original and conventional posed views. Ordinary same-pixel parity
 //! cannot show that a selected feature's actual posed UV, material
 //! controls, indexed draw or occluder survived a conventional export.
-use super::{AtomicBool,Budget,Limits,Result,SceneRaster,Value,json,number};
+use super::{AtomicBool,Budget,Clock,Limits,Result,SceneRaster,Value,json,number,time};
+use std::collections::BTreeSet;
 use crate::scene_asset::{NativeRendered,semantic_surface_probe::{ConventionalProbe,observe_reopened_points}};
 
 const ON:&str="observed-target-raster-fragment";
@@ -52,11 +53,11 @@ fn factors(a:&Value,z:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     Ok(Some(worst))
 }
 pub(super) struct Observation<'a>{
-    points:&'a Value,min_visible:usize,max_unresolved:usize,world:f64,uv:f64,factor:f64,screen:f64,
+    points:&'a Value,brackets:Option<&'a [Value]>,min_visible:usize,max_unresolved:usize,world:f64,uv:f64,factor:f64,screen:f64,
 }
 impl<'a> Observation<'a>{
     pub(super) fn read(raw:&'a Value,profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if raw["schema"]!="asterion.native-conventional-semantic-surface-parity/1"||raw.as_object().is_none_or(|o|o.len()!=8)||
+        if raw["schema"]!="asterion.native-conventional-semantic-surface-parity/1"||raw.as_object().is_none_or(|o|o.len()!=8+usize::from(o.contains_key("visibilityTransitionBrackets")))||
             !profile.require_all||!profile.require_component||profile.maximum_front_opacity.is_none(){
             return Err("E_TYPE: signed bound surface observation needs actual conventional front-fragment and component parity".into());
         }
@@ -71,6 +72,8 @@ impl<'a> Observation<'a>{
         if !(1..=rows.len()).contains(&min_visible)||max_unresolved>rows.len()-min_visible{
             return Err("E_SCOPE: explicit meaningful jointly visible observation floor".into());
         }
+        b.reserve(u64::try_from(rows.len())?.checked_mul(192).ok_or("E_LIMIT: signed source anchor ID index")?)?;
+        let mut ids=BTreeSet::new();
         for p in rows{
             b.charge(144,c)?;
             if p["schema"]!="asterion.native-semantic-surface-raster-probe/1"||
@@ -78,10 +81,108 @@ impl<'a> Observation<'a>{
                 !(0. ..=0.01).contains(&number(&p["maximumPixelDepthErrorMetres"])?){
                 return Err("E_SCOPE: exact source-authorized semantic anchor, role and pixel ray budget".into());
             }
+            if !ids.insert(p["id"].as_str().ok_or("E_SCOPE: exact signed semantic anchor ID")?){
+                return Err("E_SCOPE: distinct signed semantic anchor IDs".into());
+            }
         }
-        Ok(Self{points,min_visible,max_unresolved,world:limit("maximumWorldDisplacementMetres",0.01)?,
+        let brackets=raw.get("visibilityTransitionBrackets").map(|raw|->Result<&[Value]>{
+            let values=raw.as_array().filter(|v|(1..=64).contains(&v.len()))
+                .ok_or("E_LIMIT: bounded signed semantic visibility transitions")?;
+            b.reserve(u64::try_from(values.len())?.checked_mul(256).ok_or("E_LIMIT: signed visibility transition index")?)?;
+            let mut keys=BTreeSet::new();
+            for row in values{
+                b.charge(256,c)?;
+                let target=row["targetPointId"].as_str().filter(|id|ids.contains(id)).ok_or("E_BINDING: exact selected signed target anchor")?;
+                let blocker=row["blockerPointId"].as_str().filter(|id|ids.contains(id)&&*id!=target)
+                    .ok_or("E_BINDING: distinct selected actual blocker anchor")?;
+                let from=Clock(time(&row["before"])?);let to=Clock(time(&row["after"])?);
+                let motion=number(&row["minimumOperativeChange"])?;
+                let kind=row["driver"].as_str();
+                let maximum=match kind{
+                    Some("target-world-motion"|"blocker-world-motion")=>1e6,
+                    Some("blocker-opacity-or-mask")=>2.,
+                    _=>return Err("E_TYPE: qualified visibility transition driver".into()),
+                };
+                if row.as_object().is_none_or(|value|value.len()!=7)||from>=to||motion<=0.||motion>maximum||
+                    !matches!(row["transition"].as_str(),Some("reveal"|"cover"))||!keys.insert((target,blocker,from,to)){
+                    return Err("E_SCOPE: distinct ordered typed cover or reveal bracket, with a positive operative change floor".into());
+                }
+            }
+            Ok(values)
+        }).transpose()?;
+        Ok(Self{points,brackets,min_visible,max_unresolved,world:limit("maximumWorldDisplacementMetres",0.01)?,
             uv:limit("maximumTextureCoordinateError",0.01)?,factor:limit("maximumMaterialFactorError",0.01)?,
             screen:limit("maximumProjectedAnchorErrorPixels",4.)?})
+    }
+    pub(super) fn brackets(&self)->usize{self.brackets.map_or(0,<[Value]>::len)}
+    pub(super) fn verify_brackets(&self,samples:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let Some(brackets)=self.brackets else{return Ok(Value::Null);};
+        let mut records=Vec::new();records.try_reserve_exact(brackets.len())?;
+        let mut passed=true;
+        for row in brackets{
+            b.charge(512,c)?;
+            let wanted=[Clock(time(&row["before"])?),Clock(time(&row["after"])?)];
+            let mut pair=[None,None];
+            for (i,sample) in samples.iter().enumerate(){
+                b.charge(96,c)?;
+                let at=Clock(time(&sample["sourceClock"])?);
+                for (j,key) in wanted.into_iter().enumerate(){
+                    if at==key{pair[j]=Some(i);}
+                }
+            }
+            let [Some(a),Some(z)]=pair else{return Err("E_CLOCK: signed semantic transition endpoint not actually observed".into());};
+            if a.checked_add(1)!=Some(z){return Err("E_CLOCK: signed semantic transition must bracket adjacent actual raster observations".into());}
+            let point=|sample:&Value,id:&Value,b:&mut Budget|->Result<usize>{
+                for (i,p) in sample["appearanceSurfaceObservation"]["anchors"].as_array()
+                    .ok_or("E_EVIDENCE: actual focused semantic surface observation missing at transition")?.iter().enumerate(){
+                    b.charge(64,c)?;
+                    if p["pointId"]==*id{return Ok(i);}
+                }
+                Err("E_BINDING: required exact transition anchor was not independently observed".into())
+            };
+            let at=[&samples[a],&samples[z]];
+            let mut data=[[0usize;2];2];
+            for (i,sample) in at.into_iter().enumerate(){
+                data[i]=[point(sample,&row["targetPointId"],b)?,point(sample,&row["blockerPointId"],b)?];
+            }
+            let hidden=usize::from(row["transition"]=="cover");let exposed=1-hidden;
+            let anchor=|tick:usize,role:usize|&at[tick]["appearanceSurfaceObservation"]["anchors"][data[tick][role]];
+            let mut both=true;
+            let mut lanes=Vec::new();lanes.try_reserve_exact(2)?;
+            for lane in ["original","reopened"]{
+                b.charge(368,c)?;
+                let cover=&anchor(hidden,0)[lane];let visible=&anchor(exposed,0)[lane];
+                let blocker=&anchor(hidden,1)[lane];let blocker_component=&anchor(hidden,1)["component"];
+                let winner=&cover["winningFace"];
+                let proper_occluder=cover["state"]==COVER&&winner["component"]==*blocker_component&&
+                    same_oriented(triangle(&winner["orientedVertexIndices"])?,triangle(&blocker["orientedVertexIndices"])?);
+                let revealed=visible["state"]==ON;
+                let motion=|role:usize|->Result<f64>{Ok(distance(vector::<3>(&anchor(0,role)[lane]["worldPositionMetres"])?,
+                    vector::<3>(&anchor(1,role)[lane]["worldPositionMetres"])?))};
+                let (difference,units)=match row["driver"].as_str(){
+                    Some("target-world-motion")=>(motion(0)?,"metres"),
+                    Some("blocker-world-motion")=>(motion(1)?,"metres"),
+                    Some("blocker-opacity-or-mask")=>{
+                        let a=&anchor(0,1)[lane]["actualEvaluatedMaterialFactors"];
+                        let z=&anchor(1,1)[lane]["actualEvaluatedMaterialFactors"];
+                        let delta=(vector::<4>(&a["linearBaseColor"])?[3]-vector::<4>(&z["linearBaseColor"])?[3]).abs();
+                        let cut=if a["opaqueOrMaskCutoff"].is_null()&&z["opaqueOrMaskCutoff"].is_null(){0.}
+                            else{(number(&a["opaqueOrMaskCutoff"])?-number(&z["opaqueOrMaskCutoff"])?).abs()};
+                        (delta.max(cut),"unitless")
+                    },
+                    _=>return Err("E_TYPE: actual visibility transition driver".into()),
+                };
+                let matched=proper_occluder&&revealed&&difference>=number(&row["minimumOperativeChange"])?;
+                both&=matched;
+                lanes.push(json!({"lane":lane,"matched":matched,"targetAtCoveredObservation":cover["state"],
+                    "targetAtExposedObservation":visible["state"],"actualOrientedBlockerMatched":proper_occluder,
+                    "measuredOperativeChange":difference,"units":units}));
+            }
+            passed&=both;
+            records.push(json!({"matched":both,"requested":row,"independentLanes":lanes}));
+        }
+        Ok(json!({"matched":passed,"brackets":records,"exactTransitionTimeProved":false,
+            "scope":"adjacent signed posed cover/reveal observations identify the actual corresponding blocker and independently measure the requested drive; not a continuous visibility or causal-isolation certificate"}))
     }
     pub(super) fn points(&self)->&Value{self.points}
     pub(super) fn count(&self)->usize{self.points.as_array().map_or(0,Vec::len)}
