@@ -276,6 +276,7 @@ fn fit_scoped(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,r
                 return Ok((Pin{id:id.to_owned(),point,joints,corrective,fit_observation:json!({"id":id,
                     "actualOriginalFitCaptures":used,"maximumFittedCaptureResidualIncludingRegistrationMeters":error,
                     "heldOutUsedForFitting":false,"actualCorrectiveBasisCount":count,
+                    "rotationDependentBasis":basis.iter().any(crate::owned_skin::cap_corrective::Term::rotational),
                     "directedFullCorrectiveRankObserved":true,"baselineSkinChanged":false,
                     "scope":"original measured polynomial bind-space field; conventional directed pose verification required"})},bytes));
             }

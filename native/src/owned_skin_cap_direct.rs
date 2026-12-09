@@ -31,16 +31,11 @@ fn m4(a:M,z:M)->M{
 fn lerp(a:f64,z:f64,u:Range)->Range{
     Range::exact(a).add(Range::exact(z).sub(Range::exact(a)).mul(u))
 }
-struct Local{
-    parent:Option<usize>,
-    q0:Q, q1:Q, axis:Option<(V3,Range)>,
-    t0:Point,t1:Point,s0:Point,s1:Point,
-    inverse:M,
-}
-impl Local{
-    fn read(first:&Value,last:&Value,parent:Option<usize>,inverse:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+/// Directed rotation law shared by the independent path and acquired drivers.
+pub(super) struct RotationArc{q0:Q,q1:Q,axis:Option<(V3,Range)>}
+impl RotationArc{
+    pub(super) fn read(first:&Value,last:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         b.charge(1024,c)?;
-        math::trs(first,p)?;math::trs(last,p)?;
         let raw0=vector::<4>(&first["rotation"])?;
         let mut raw1=vector::<4>(&last["rotation"])?;
         let sign=crate::native_geometry::exact_affine_enclosure(&raw0,&raw1,0.,b,c)?;
@@ -75,10 +70,9 @@ impl Local{
             }
             Some((imaginary.map(|value|value.div(length)),angle))
         };
-        Ok(Self{parent,q0,q1,axis,t0:vector(&first["translation"])?,t1:vector(&last["translation"])?,
-            s0:vector(&first["scale"])?,s1:vector(&last["scale"])?,inverse:math::read_matrix(inverse,p)?.map(|r|r.map(Range::exact))})
+        Ok(Self{q0,q1,axis})
     }
-    fn at(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<M>{
+    pub(super) fn matrix(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<[[Range;3];3]>{
         b.charge(192,c)?;
         let [x,y,z,w]=if u.high==0.{self.q0}else if u.low==1.{self.q1}else if let Some((axis,phase))=self.axis{
             let half=phase.mul(u);
@@ -88,11 +82,26 @@ impl Local{
         let twice=Range::exact(2.);
         let diag=|a:Range,z:Range|ONE.sub(twice.mul(a.square().add(z.square())));
         let term=|a:Range,z:Range|twice.mul(a.add(z));
-        let rotation=[
+        Ok([
             [diag(y,z),term(x.mul(y),z.mul(w).neg()),term(x.mul(z),y.mul(w))],
             [term(x.mul(y),z.mul(w)),diag(x,z),term(y.mul(z),x.mul(w).neg())],
             [term(x.mul(z),y.mul(w).neg()),term(y.mul(z),x.mul(w)),diag(x,y)]
-        ];
+        ])
+    }
+}
+struct Local{
+    parent:Option<usize>,rotation:RotationArc,
+    t0:Point,t1:Point,s0:Point,s1:Point,inverse:M,
+}
+impl Local{
+    fn read(first:&Value,last:&Value,parent:Option<usize>,inverse:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        math::trs(first,p)?;math::trs(last,p)?;
+        Ok(Self{parent,rotation:RotationArc::read(first,last,b,c)?,
+            t0:vector(&first["translation"])?,t1:vector(&last["translation"])?,
+            s0:vector(&first["scale"])?,s1:vector(&last["scale"])?,inverse:math::read_matrix(inverse,p)?.map(|r|r.map(Range::exact))})
+    }
+    fn at(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<M>{
+        let rotation=self.rotation.matrix(u,b,c)?;
         let scale=std::array::from_fn::<_,3,_>(|k|lerp(self.s0[k],self.s1[k],u));
         Ok(std::array::from_fn(|i|std::array::from_fn(|j|if i==3{
             if j==3{ONE}else{ZERO}
@@ -110,9 +119,10 @@ struct Path<'a>{
     skin:Vec<Vec<(usize,f64)>>,
     rest:&'a [Point],
     corrective:Option<&'a cap_corrective::Field>,
+    portable:Option<(&'a [f64],&'a [f64],f64)>,
 }
 impl Path<'_>{
-    fn project(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Vec<V3>>{
+    fn project(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<V3>>>{
         let memory=u64::try_from(self.joints.len())?.checked_mul(1024)
             .and_then(|n|n.checked_add(u64::try_from(self.rest.len()).ok()?.checked_mul(96)?))
             .ok_or("E_LIMIT: actual directed rig cell workspace")?;
@@ -128,47 +138,82 @@ impl Path<'_>{
             systems.push(m4(world,joint.inverse));worlds.push(world);
         }
         let mut correction=Vec::new();
+        let mut discrepancy=Vec::new();
         if let Some(field)=self.corrective{
-            b.reserve(u64::try_from(field.drivers.len())?*64)?;
+            b.reserve(u64::try_from(field.drivers.len())?*128)?;
             for driver in &field.drivers{
-                correction.push(driver.range(|id,scaling|{
+                let value=driver.range_with_rotation(|id,scaling|{
                     let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective joint path")?;
                     Ok(if scaling{(joint.s0,joint.s1)}else{(joint.t0,joint.t1)})
-                },u,b,c)?);
+                },|id,row,column,b,c|{
+                    let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective rotation path")?;
+                    Ok(joint.rotation.matrix(u,b,c)?[row][column])
+                },u,b,c)?;
+                if !value.defined{return Ok(None);}
+                correction.push(value);
+            }
+            if let Some((a,z,_))=self.portable{
+                if a.len()!=correction.len()||z.len()!=correction.len(){return Err("E_BINDING: actual portable corrective interval width".into());}
+                for (i,native) in correction.iter_mut().enumerate(){
+                    let actual=lerp(a[i],z[i],u);
+                    discrepancy.push(actual.sub(*native));*native=actual;
+                }
             }
         }
         let mut points=Vec::new();points.try_reserve_exact(self.rest.len())?;
         for (i,(row,point)) in self.skin.iter().zip(self.rest).enumerate(){
             let point=if let Some(field)=self.corrective{field.point(i,*point,&correction,b,c)?}else{point.map(Range::exact)};
             let source=[point[0],point[1],point[2],ONE];
+            let difference=if let (Some(field),Some(_))=(self.corrective,self.portable){
+                Some(field.point(i,[0.;3],&discrepancy,b,c)?)
+            }else{None};
+            let mut posed_difference=[ZERO;3];
             let mut position=[ZERO;3];
             for &(joint,w) in row{
                 b.charge(96,c)?;
                 let matrix=systems[joint];
-                for k in 0..3{position[k]=position[k].add(sum(matrix[k],source).mul(Range::exact(w)));}
+                for k in 0..3{
+                    position[k]=position[k].add(sum(matrix[k],source).mul(Range::exact(w)));
+                    if let Some(d)=difference{
+                        posed_difference[k]=posed_difference[k].add(sum(matrix[k],[d[0],d[1],d[2],ZERO]).mul(Range::exact(w)));
+                    }
+                }
+            }
+            if let Some((_,_,limit))=self.portable{
+                let squared=posed_difference.into_iter().fold(ZERO,|a,z|a.add(z.square()));
+                if !squared.defined{return Ok(None);}
+                let bound=sqrt_range(Range::interval(squared.low.max(0.),squared.high),b,c)?;
+                if !bound.defined||bound.high>limit{return Ok(None);}
             }
             points.push(position);
         }
-        Ok(points)
+        Ok(Some(points))
     }
 }
 pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
     indices:&[Value],weights:&[Value],faces:&[[usize;3]],base:&[[Point;3]],caps:&[usize],limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),None,limits,p,b,c)
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),None,None,limits,p,b,c)
 }
 pub(super) fn observe_corrected(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
     indices:&[Value],weights:&[Value],faces:&[[usize;3]],base:&[[Point;3]],caps:&[usize],field:&cap_corrective::Field,
     limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),Some(field),limits,p,b,c)
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),Some(field),None,limits,p,b,c)
 }
 
+/// Reopened conventional weights are the actual accessor values, not the
+/// proposed native values. Independently bound their complete posed error.
+pub(super) fn observe_portable_corrected(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],base:&[[Point;3]],caps:&[usize],field:&cap_corrective::Field,
+    portable:(&[f64],&[f64],f64),limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),Some(field),Some(portable),limits,p,b,c)
+}
 pub(super) fn observe_surface(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
     indices:&[Value],weights:&[Value],faces:&[[usize;3]],limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,None,None,limits,p,b,c)
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,None,None,None,limits,p,b,c)
 }
 
 fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
-    indices:&[Value],weights:&[Value],faces:&[[usize;3]],cap:Option<(&[[Point;3]],&[usize])>,corrective:Option<&cap_corrective::Field>,limits:&Value,p:&Policy,
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],cap:Option<(&[[Point;3]],&[usize])>,corrective:Option<&cap_corrective::Field>,portable:Option<(&[f64],&[f64],f64)>,limits:&Value,p:&Policy,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let joints=array(&rig["joints"])?;
     let inverse=array(&rig["inverse_bind_matrices"])?;
@@ -184,7 +229,7 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     b.reserve(u64::try_from(joints.len())?.checked_mul(768)
         .and_then(|n|n.checked_add(u64::try_from(rest.len()).ok()?.checked_mul(per_vertex)?))
         .ok_or("E_LIMIT: retained independent directed cap rig")?)?;
-    let mut path=Path{joints:Vec::new(),skin:Vec::new(),rest,corrective};
+    let mut path=Path{joints:Vec::new(),skin:Vec::new(),rest,corrective,portable};
     path.joints.try_reserve_exact(joints.len())?;path.skin.try_reserve_exact(rest.len())?;
     for i in 0..joints.len(){
         let parent=if joints[i]["parent"].is_null(){None}else{
@@ -212,7 +257,7 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     }
     for (u,expected) in [(0.,first),(1.,last)]{
         b.with_live_scope(|b|->Result<()>{
-            let actual=path.project(Range::exact(u),b,c)?;
+            let actual=path.project(Range::exact(u),b,c)?.ok_or("E_EVIDENCE: corrective endpoint outside certified driver or portable error domain")?;
             for (row,&target) in actual.iter().zip(expected){
                 b.charge(64,c)?;
                 let scale=1.+target.iter().map(|v|v.abs()).fold(0f64,f64::max);
@@ -229,7 +274,7 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
         b.charge(128,c)?;tested+=1;
         if tested>maximum_cells{return Err("E_UNIDENTIFIED: directed retained rig surface exceeds its certified cell grant".into());}
         let enclosed=b.with_live_scope(|b|->Result<bool>{
-            let points=path.project(Range::interval(lo,hi),b,c)?;
+            let Some(points)=path.project(Range::interval(lo,hi),b,c)? else{return Ok(false);};
             if let Some((base,caps))=cap{
                 if !cap_path::cap_cell_bounds(&points,base,faces,caps,p,b,c)?{return Ok(false);}
             }
@@ -244,9 +289,11 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     Ok(json!({"state":if cap.is_some(){"independently-checked-directed-decoded-trs-cap"}
             else{"independently-checked-directed-retained-trs-surface"},"directedGeometryCells":tested,"coveredCapCells":cap.map(|_|leaves),
         "completeSurfaceCells":leaves,
-        "nativeLaw":if corrective.is_some_and(|f|f.degree()<=2){"directed-quadratic-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else if corrective.is_some(){"directed-polynomial-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else{"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs"},
-        "actualQuadraticCorrectiveFieldBound":corrective.is_some_and(|f|f.degree()<=2),
-        "actualPolynomialCorrectiveFieldBound":corrective.is_some(),
+        "nativeLaw":if portable.is_some(){"decoded-linear-morph-weights-before-shortest-arc-hierarchical-linear-skinning"}else if corrective.is_some_and(|f|f.rotational()){"directed-rotation-matrix-polynomial-bind-correction-before-hierarchical-linear-skinning"}else if corrective.is_some_and(|f|f.degree()<=2){"directed-quadratic-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else if corrective.is_some(){"directed-polynomial-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else{"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs"},
+        "actualQuadraticCorrectiveFieldBound":portable.is_none()&&corrective.is_some_and(|f|f.degree()<=2&&!f.rotational()),
+        "actualPolynomialCorrectiveFieldBound":portable.is_none()&&corrective.is_some_and(|f|!f.rotational()),
+        "actualRotationalCorrectiveFieldBound":portable.is_none()&&corrective.is_some_and(|f|f.rotational()),
+        "portablePosedDifferenceBoundMeters":portable.map(|(_,_,limit)|limit),
         "actualCorrectiveMaximumDegree":corrective.map(|f|f.degree()),
         "actualSweptShellPairUniverse":pairs,"actualSweptNarrowPhaseCells":maximum_pair_cells-narrow_remaining,
         "broadPhase":"whole-shell-directed-axis-sweep-over-time-cell","pairGrantScope":"remaining-overlap-candidates-per-cell",
@@ -296,7 +343,7 @@ mod qualification_source{
         proportional["rotation"][3]=json!(1.+f64::EPSILON);
         proportional["translation"][0]=json!(1.);
         let same=Local::read(&first[0],&proportional,None,&rig["inverse_bind_matrices"][0],&p,&mut b,&c).unwrap();
-        assert!(same.axis.is_none());
+        assert!(same.rotation.axis.is_none());
         let m=same.at(half,&mut b,&c).unwrap();
         assert!(encloses(&[m[0][0],m[1][0],m[0][3]],[1.,0.,0.5],1e-8));
     }

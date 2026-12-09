@@ -786,15 +786,25 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if let Some((part,face_labels,index))=decoded_pose_target{
                 let decoded_rig=json!({"joints":observed_joints,"inverse_bind_matrices":observed_inverse,"matrixConvention":"row-major"});
                 let poses=array(&decoded_cap["poses"])?;
-                if !part["capCorrective"].is_null(){
-                    crate::owned_skin::cap_corrective::observe_timeline(&part["capCorrective"],decoded,index,array(&decoded_rig["joints"])?,poses,b,c)?;
-                }
+                let playback=if !part["capCorrective"].is_null(){
+                    crate::owned_skin::cap_corrective::observe_timeline(&part["capCorrective"],decoded,index,array(&decoded_rig["joints"])?,poses,b,c)?
+                }else{None};
                 decoded_poses=crate::owned_skin::observe_decoded_cap_poses(&part,&decoded_rig,poses,
                     &decoded_cap["policy"],&cap_labels,face_labels,&required_measured_caps,b,c)?;
+                if let Some(playback)=&playback{
+                    // Check both complete surfaces and the same independent measurements.
+                    // The decoded morph channel is not the native rotation law.
+                    let actual=crate::owned_skin::observe_decoded_cap_poses_with_playback(&part,&decoded_rig,poses,
+                        &decoded_cap["policy"],&cap_labels,face_labels,&required_measured_caps,Some(playback),b,c)?;
+                    let native=std::mem::replace(&mut decoded_poses,actual);
+                    decoded_poses["nativeRotationCorrectivePath"]=native;
+                    decoded_poses["actualConventionalRotationalPlaybackVerified"]=json!(true);
+                    decoded_poses["maximumCertifiedNativePortablePosedDifferenceMeters"]=json!(playback.maximum_posed_difference);
+                }
                 if !part["capCorrective"].is_null(){
                     let degree=part["capCorrective"]["basisTerms"].as_array().and_then(|terms|terms.iter().filter_map(|v|v.as_array().map(Vec::len)).max()).unwrap_or(2);
-                    decoded_poses["actualConventionalPolynomialPlaybackVerified"]=json!(true);
-                    decoded_poses["actualConventionalQuadraticPlaybackVerified"]=json!(degree<=2);
+                    decoded_poses["actualConventionalPolynomialPlaybackVerified"]=json!(playback.is_none());
+                    decoded_poses["actualConventionalQuadraticPlaybackVerified"]=json!(playback.is_none()&&degree<=2);
                     decoded_poses["actualConventionalCorrectiveMaximumDegree"]=json!(degree);
                 }
             }
@@ -802,7 +812,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         if !decoded_cap["policy"]["continuousCapPoseChecks"].is_null()&&decoded_poses["betweenPoseGuarantee"]!=true{
             return Err("E_EVIDENCE: requested continuous cap path lacks an independently reopened articulated pose bank and verified intervals".into());
         }
-        if corrective_count!=0&&decoded_poses["actualConventionalPolynomialPlaybackVerified"]!=true{
+        if corrective_count!=0&&decoded_poses["actualConventionalPolynomialPlaybackVerified"]!=true&&decoded_poses["actualConventionalRotationalPlaybackVerified"]!=true{
             return Err("E_EVIDENCE: nonlinear cap playback did not reach independent actual decoded geometry and motion verification".into());
         }
         if !required_measured_caps.is_empty()&&decoded_poses.is_null(){

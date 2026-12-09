@@ -292,6 +292,11 @@ pub(crate) fn observe_retained_body_trs(rig:&Value,first:&Value,last:&Value,rest
 /// the unsampled intervals between them.
 pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Value],policy:&Value,
     cap_labels:&[Value],face_labels:&[Value],required_measured_caps:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    observe_decoded_cap_poses_with_playback(component,rig,poses,policy,cap_labels,face_labels,required_measured_caps,None,b,c)
+}
+pub(crate) fn observe_decoded_cap_poses_with_playback(component:&Value,rig:&Value,poses:&[Value],policy:&Value,
+    cap_labels:&[Value],face_labels:&[Value],required_measured_caps:&[Value],playback:Option<&cap_corrective::Playback>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let p=Policy::read(policy)?;
@@ -310,6 +315,10 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         let corrective=cap_corrective::Field::read(component,array(&rig["joints"])?,face_labels,b,c)?;
         if corrective.is_some()&&policy["continuousCapPoseChecks"]["schema"]!="asterion.native-decoded-cap-directed-trs-path-proof/1"{
             return Err("E_EVIDENCE: actual corrective cap requires directed continuous reopened path".into());
+        }
+        if playback.is_some_and(|p|p.key_weights.len()!=poses.len()||!p.maximum_posed_difference.is_finite()||p.maximum_posed_difference<=0.)
+            ||playback.is_some()&&!corrective.as_ref().is_some_and(|f|f.rotational()){
+            return Err("E_BINDING: complete decoded rotation corrective key bank and signed error domain".into());
         }
         let mut sources=BTreeSet::new();let mut original_owners=BTreeMap::new();let mut unique=BTreeSet::new();let mut reports=Vec::new();
         let mut cap_faces=Vec::new();
@@ -356,7 +365,10 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                 b.reserve(u64::try_from(mesh.positions.len())?.checked_mul(192)
                     .and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(128)?))
                     .ok_or("E_LIMIT: actual decoded posed cap geometry")?)?;
-                let corrected=corrective.as_ref().map(|field|field.corrected(&mesh.positions,array(&pose["joints"])?,b,c)).transpose()?;
+                let corrected=corrective.as_ref().map(|field|{
+                    if let Some(playback)=playback{field.corrected_with_weights(&mesh.positions,&playback.key_weights[ordinal],b,c)}
+                    else{field.corrected(&mesh.positions,array(&pose["joints"])?,b,c)}
+                }).transpose()?;
                 let mut positions=Vec::new();positions.try_reserve_exact(mesh.positions.len())?;
                 for (i,point) in corrected.as_deref().unwrap_or(&mesh.positions).iter().enumerate(){
                     let actual=array(&indices[i])?;let blend=array(&weights[i])?;
@@ -416,8 +428,13 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                     }else{None};
                     path=if config["schema"]=="asterion.native-decoded-cap-directed-trs-path-proof/1"{
                         if let Some(field)=&corrective{
-                            cap_direct::observe_corrected(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
-                                &source_faces,&cap_faces,field,config,&p,b,c)?
+                            if let Some(playback)=playback{
+                                cap_direct::observe_portable_corrected(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
+                                    &source_faces,&cap_faces,field,(&playback.key_weights[ordinal-1],&playback.key_weights[ordinal],playback.maximum_posed_difference),config,&p,b,c)?
+                            }else{
+                                cap_direct::observe_corrected(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
+                                    &source_faces,&cap_faces,field,config,&p,b,c)?
+                            }
                         }else{
                             cap_direct::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
                                 &source_faces,&cap_faces,config,&p,b,c)?
@@ -450,6 +467,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         }
         Ok(json!({"state":"independently-reopened-conventional-cap-poses","poses":reports,
             "actualDecodedInverseBindAndWeightsUsed":true,"actualDecodedCorrectiveMorphsUsed":corrective.is_some(),"betweenPoseGuarantee":trajectory.is_some(),
+            "actualDecodedLinearCorrectiveWeightAccessorsUsed":playback.is_some(),
             "poseGeometryAcceptance":if trajectory.is_some(){"adjacent-heldout-pairs-on-individually-proved-signed-joint-paths"}else{"recorded-source-poses-only"}}))
     })();
     b.live_bytes=baseline;
