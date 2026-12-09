@@ -38,9 +38,8 @@ METRIC_SCENE_DOMAIN="K01-retained-metric-rig-diffuse/v1"
 def metric_scene_contract():
     # Exact existing E03/E04 cooperation requirements, not another derivative
     # or a call into the constructing E09.
-    return ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
-        ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-         "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])
+    from .character_scene_cooperation import character_scene_contract
+    return character_scene_contract()
 
 
 def portable_metric_scene_program():

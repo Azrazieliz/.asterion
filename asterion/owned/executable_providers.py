@@ -1042,17 +1042,8 @@ class ExecutableNativeConstructor:
                             "contract":contract(spatial_operation,["seed","revision",*spatial_direct_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_direct_defaults)})
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                             "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
-                        spatial_cooperation=[retained_3d_slot(),{"id":"nativeCharacterScene","label":"Measured native Character body",
-                            "semanticRole":"asterion:character/spatialSceneSource","requiresQuery":True,"multiple":False,"required":False,
-                            "requiredContract":ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
-                                ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-                                    "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])},
-                            {"id":"nativeEditableCharacterScene","label":"Reconstructed Character in its registered pose",
-                            "semanticRole":"asterion:character/spatialSceneSource","requiresQuery":True,"multiple":False,"required":False,
-                            "requiredContract":ordinary_contract("character","surface-read-editable-reconstruction",["request"],
-                                ["state","asset","bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence",
-                                 "inferredEditRegions","appearanceCoverage","reconstructionIdentity","spatialSceneSource","source",
-                                 "receiverTrainingRequired","canonicalMutation"])},
+                        from .geometry_character_native import character_geometry_slots
+                        spatial_cooperation=[retained_3d_slot(),*character_geometry_slots(),
                             {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
                             "multiple":True,"required":False,"requiredContract":ordinary_contract("motion","mechanical-fields",
                             ["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],

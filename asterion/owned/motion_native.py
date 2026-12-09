@@ -783,7 +783,7 @@ def character_scene_function():
     metric=var("nativeMetricCharacterScene")
     composed=var("nativeComposedCharacterScene")
     reconstructed=var("nativeReconstructedRigScene")
-    return function(["selection"],bind([
+    legacy=bind([
         ("selection",get(selection,"/spatialSceneSource",selection)),
         ("nativeCharacterHandle",get(selection,"/handle")),
         ("nativeMetricCharacterScene",compare("eq",get(selection,"/schema"),const("asterion.character-metric-matched-spatial-source/1"))),
@@ -847,7 +847,9 @@ def character_scene_function():
                 unresolvedFaces=get(actual,"/unresolvedNativeFaces"),
                 unresolvedFacesUseDiagnosticAppearanceOnly=compare("gt",get(actual,"/unresolvedNativeFaces"),const(0)),
                 wholeCharacterAppearanceCertified=const(False)),
-            receiverTrainingRequired=const(False))))))
+            receiverTrainingRequired=const(False)))))
+    return function(["selection"],branch(kind_is(get(selection,"/operation",None),"string"),
+        call("motion.invoke-native-character-scene",selection),legacy))
 
 
 
@@ -874,7 +876,7 @@ def editable_character_scene_function():
         bindingGeometryDigest=revised_geometry,attachmentCorrespondenceDigest=revised_attachment,appearanceCoverage=get(base,"/appearanceCoverage"),
         reconstructionIdentity=record(**{key:get(base,"/"+key) for key in
             ("characterForm","frame","registeredPoseSha256","bareConfigurationSha256")}))
-    return function(["selection"],bind([
+    legacy=bind([
         ("editableCharacterSelection",get(selection,"/spatialSceneSource",selection)),
         ("pinnedEditableCharacter",get(selected,"/handle")),
         ("selectedOwnerAdjusted",compare("eq",get(selected,"/schema"),const(SPATIAL_SCHEMA))),
@@ -924,7 +926,9 @@ def editable_character_scene_function():
         bindingGeometryDigest=get(candidate,"/bindingGeometryDigest"),
         attachmentCorrespondenceDigest=get(candidate,"/attachmentCorrespondenceDigest"),rigCatalogDigest=const(None),
         appearanceCoverage=get(candidate,"/appearanceCoverage"),reconstructionIdentity=get(candidate,"/reconstructionIdentity"),
-        ownerAdjustedFrozenGeometry=adjusted,affectsPose=const(False),measuredWholeBodyClaim=const(False),receiverTrainingRequired=const(False))))))
+        ownerAdjustedFrozenGeometry=adjusted,affectsPose=const(False),measuredWholeBodyClaim=const(False),receiverTrainingRequired=const(False)))))
+    return function(["selection"],branch(kind_is(get(selection,"/operation",None),"string"),
+        call("motion.invoke-editable-character-scene",selection),legacy))
 
 def character_scene_supplement_function(limits):
     """Assemble native authored cloth/environment without replacing K01 geometry."""
@@ -1154,6 +1158,9 @@ def spatial_motion_program(namespace,plan,operations):
     action_library=profile.get("action_presets",{})
     if action_library:
         functions.update(library_functions(action_library))
+    from .character_scene_cooperation import invoke_character_cooperation
+    functions["motion.invoke-native-character-scene"]=invoke_character_cooperation()
+    functions["motion.invoke-editable-character-scene"]=invoke_character_cooperation(frozen=True)
     functions["motion.read-native-character-scene"]=character_scene_function()
     functions["motion.read-editable-character-scene"]=editable_character_scene_function()
     functions["motion.compose-character-supplement"]=character_scene_supplement_function(profile["surface_limits"])

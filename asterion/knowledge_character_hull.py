@@ -6,6 +6,7 @@ from .knowledge_character_body_rig import body_rig_functions
 from .knowledge_character_membership import membership_program_functions, prepare_membership
 from .knowledge_character_study_binding import prepare_study_binding, study_binding_functions
 from .owned.construction_native import flat
+from .owned.character_scene_cooperation import character_scene_contract
 from .owned.production_native import native_invocation, resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
@@ -595,9 +596,7 @@ def install_retained_matched_body(assembly, grant, membership, authorized):
         source=R(namespace=C(pin["namespace"]),revision=C(pin["revision"]),object=C(pin["object"]),
             evidenceRoot=C(root),candidateDigest=C(witness)),receiverTrainingRequired=C(False),canonicalMutation=C(False))))
     assembly.program("character.surface.read-matched-rig-appearance",program,
-        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
-            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-                "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+        character_scene_contract())
 
 
 def install_silhouette_hull(assembly, character, authorized):

@@ -4,6 +4,7 @@ from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, Li
 from .knowledge_character_hidden_texture import hidden_texture_functions, prepare_hidden_texture
 from .knowledge_character_body_appearance import (prepare_attached_body_appearance, attached_body_appearance_functions,
     prepare_direct_body_appearance, editable_rest_appearance_functions)
+from .owned.character_scene_cooperation import character_scene_contract
 from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
@@ -395,9 +396,7 @@ def install_retained_composed_body(assembly, character, authorized):
         source=R(namespace=C(handle["namespace"]),revision=C(handle["revision"]),object=C(handle["object"]),evidenceRoot=C(root),
             candidateDigest=C(grant["candidateDigest"])),receiverTrainingRequired=C(False),canonicalMutation=C(False))))
     assembly.program("character.surface.read-composed-rig-appearance",program,
-        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
-            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-             "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+        character_scene_contract())
 
 
 RECONSTRUCTED_RIG_POINTER = "/payload/diagnostics/independentBodyCompletionCandidate/reconstructedRiggedScene"
@@ -450,9 +449,7 @@ def install_retained_reconstructed_rig(assembly,character,authorized):
         source=R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
     assembly.program("character.surface.read-reconstructed-rig",program,
-        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
-            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-             "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+        character_scene_contract())
 
 
 EDITABLE_BODY_POINTER = "/payload/diagnostics/independentBodyCompletionCandidate/editableBody"
@@ -504,9 +501,7 @@ def install_editable_reconstructed_body(assembly, character, authorized):
             registeredPoseSha256=C(grant["registeredPoseSha256"]),bareConfigurationSha256=C(grant["bareConfigurationSha256"])),
         source=R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
-    editable_contract=ordinary_contract("character","surface-read-editable-reconstruction",["request"],["state","asset",
-        "bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence","inferredEditRegions",
-        "appearanceCoverage","reconstructionIdentity","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])
+    editable_contract=character_scene_contract(frozen=True)
     assembly.program("character.surface.read-editable-reconstruction",program,editable_contract)
     from .knowledge_character_edit_publication import install_publication
     install_publication(assembly,grant,read,handle,form,editable_contract)

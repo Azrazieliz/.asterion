@@ -10,19 +10,8 @@ from .production_native import native_invocation,native_result,uuid_functions
 
 def character_geometry_slots():
     """Compatible inputs share the exact K01 provider contracts with E04."""
-    return [
-        {"id":"nativeCharacterScene","label":"Measured Character body and rig",
-         "semanticRole":"asterion:character/spatialSceneSource","requiresQuery":True,"multiple":False,"required":False,
-         "requiredContract":ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
-             ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-              "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])},
-        {"id":"nativeEditableCharacterScene","label":"Reconstructed Character in its registered pose",
-         "semanticRole":"asterion:character/spatialSceneSource","requiresQuery":True,"multiple":False,"required":False,
-         "requiredContract":ordinary_contract("character","surface-read-editable-reconstruction",["request"],
-             ["state","asset","bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence",
-              "inferredEditRegions","appearanceCoverage","reconstructionIdentity","spatialSceneSource",
-              "source","receiverTrainingRequired","canonicalMutation"])},
-    ]
+    from .character_scene_cooperation import character_slot
+    return [character_slot(),character_slot(frozen=True)]
 
 
 def inherited_character_geometry_program(namespace,plan,operations):
@@ -30,6 +19,9 @@ def inherited_character_geometry_program(namespace,plan,operations):
     limits=plan["surface_limits"]
     f=uuid_functions()
     # Pure portable terms shared with E04, with no E04 file/runtime dependency.
+    from .character_scene_cooperation import invoke_character_cooperation
+    f["motion.invoke-native-character-scene"]=invoke_character_cooperation()
+    f["motion.invoke-editable-character-scene"]=invoke_character_cooperation(frozen=True)
     f["motion.read-native-character-scene"]=character_scene_function()
     f["motion.read-editable-character-scene"]=editable_character_scene_function()
     f["motion.compose-character-supplement"]=character_scene_supplement_function(limits)

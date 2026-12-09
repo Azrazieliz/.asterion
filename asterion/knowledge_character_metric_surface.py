@@ -235,8 +235,9 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
     if not retained:
         return
     candidate=V("candidate")
-    reopen=L([
-        ("enrolled",At(C(retained),I("/request/scope"))),
+    def reopen(selected_scope):
+        return L([
+        ("enrolled",At(C(retained),selected_scope)),
         ("handle",G(V("enrolled"),"/handle")),
         ("candidate",Call("metric.match.read.scene",V("enrolled"),G(V("enrolled"),"/scope"))),
         ("body",Require(Both(Q("eq",G(candidate,"/schema"),C("asterion.character-measured-metric-rig-and-diffuse/1")),
@@ -252,10 +253,17 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
         source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
             evidenceRoot=G(V("enrolled"),"/evidenceRoot"),candidateDigest=G(V("enrolled"),"/digest")),
         receiverTrainingRequired=C(False),canonicalMutation=C(False)))
-    assembly.program("character.surface.read-metric-rig-appearance",Program(reopen,functions),
-        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
-            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-                "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+    from .owned.character_scene_cooperation import character_scene_contract
+    legacy=ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
+        ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
+         "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])
+    assembly.program("character.surface.read-metric-rig-appearance",Program(reopen(I("/request/scope")),functions),legacy)
+    # A visual clip selects a signed metric source variant. Every cohort gets
+    # a distinct operation with an exact owner-side scope; no arbitrary first
+    # match or caller-provided geometry can choose it.
+    for index,key in enumerate(sorted(retained),1):
+        variant="character.surface.measured-rig-variant-"+str(index)
+        assembly.program(variant,Program(reopen(C(key)),functions),character_scene_contract())
 
 
 def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_label_bytes):

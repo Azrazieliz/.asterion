@@ -211,6 +211,21 @@ impl NativeSession{
                 fingerprint.as_ref().is_none_or(|required|offer["binding"]["requirement"]==*required)&&
                 (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query")))){
                 let mut offer=primary.clone();let mut complete=true;
+                if role=="asterion:character/spatialSceneSource"{
+                    let operation=operative::field(primary,"operation")?;
+                    let subtitle=if let Some(variant)=operation.strip_prefix("character.surface.measured-rig-variant-"){
+                        format!("Measured rig {}",variant)
+                    }else{match operation{
+                        "character.surface.read-adjusted-reconstruction"=>"Adjusted anatomy",
+                        "character.surface.read-editable-reconstruction"=>"Reconstructed anatomy",
+                        "character.surface.read-reconstructed-rig"=>"Reconstructed rig",
+                        "character.surface.read-composed-rig-appearance"=>"Composed rig and appearance",
+                        _=>"Measured rig and appearance",
+                    }.to_owned()};
+                    let label=primary["title"].as_str().filter(|title|!title.is_empty()).unwrap_or("Character");
+                    b.charge((label.len()+subtitle.len())as u64+1,0)?;
+                    offer["title"]=json!(format!("{label} · {subtitle}"));
+                }
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
                     if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
