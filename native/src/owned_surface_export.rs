@@ -777,7 +777,14 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
     let source_bytes=crate::native_program::value_bytes(decoded,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.charge(source_bytes.checked_add(1).ok_or("E_LIMIT: actual decoded surface scan")?,c)?;
     let baseline=b.live_bytes;let mut export_workspace=p.clone();export_workspace.vertices=p.output_vertices;b.reserve(export_workspace.workspace(source_bytes)?)?;
-    let result=(||->Result<Value>{let components=array(&expected["components"])?;let parts=array(&decoded["parts"])?;
+    let result=(||->Result<Value>{
+        use crate::owned_codec::character_diffuse;
+        let projection=character_diffuse::project(expected,b,c)?;
+        let expected=projection.as_ref().unwrap_or(expected);
+        if projection.is_some()&&decoded["document"]["extras"][character_diffuse::OUTPUT]!=expected["extras"][character_diffuse::OUTPUT]{
+            return Err("E_EXPORT: frozen native diffuse projection declaration differs on actual conventional readback".into());
+        }
+        let components=array(&expected["components"])?;let parts=array(&decoded["parts"])?;
         if components.len()>p.components||parts.len()<components.len()||array(&decoded["document"]["meshes"])?.len()!=components.len(){
             return Err("E_EXPORT: every actual component must survive as exactly one conventional mesh".into());}
         b.reserve(bytes(parts.len(),std::mem::size_of::<&Value>())?.checked_add(bytes(components.len(),128)?)
@@ -918,6 +925,9 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             equal_numbers(&part["vertices"],&component["vertices"],coordinate_error,b,c)?;
             equal_numbers(&part["normals"],&component["normals"],if retained_appearance{0.}else{normal_error},b,c)?;
             equal_numbers(&part["uv"],&component["uv"],if retained_appearance{0.}else{uv_error},b,c)?;
+            if projection.is_some()&&!component["colors"].is_null(){
+                equal_numbers(&part["colors"]["0"],&component["colors"]["0"],0.,b,c)?;
+            }
             if let Some(fields)=uv::authored_fields(component)?{
                 let actual=part["texcoords"].as_object().ok_or("E_EXPORT: independent alternate UV sets")?;
                 let expected_count=fields.len().checked_add(usize::from(!fields.contains_key("0")))

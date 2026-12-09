@@ -323,6 +323,9 @@ pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&Atomi
         }
         if output["extras"].is_null(){output["extras"]=json!({});}
         if !output["extras"].is_object(){return Err("E_TYPE: retainable native asset extras".into());}
+        if eligible&&array(&output["materials"])?.iter().any(|value|!value["nativeDiffuseReflectance"].is_null()){
+            output["extras"][crate::owned_codec::character_diffuse::REQUEST]=json!("exact-constant-or-affine-native-triangle-diffuse");
+        }
         output["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1",
             "components":array(&output["components"])?.iter().map(|part|json!({"id":part["id"],"topologyVertices":part["topologyVertices"],
                 "uvVertices":part["uvVertices"],"sourceVertexWeights":part["sourceVertexWeights"],"sourceFaces":part["sourceFaces"],

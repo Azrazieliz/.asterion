@@ -8,6 +8,7 @@ use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
 #[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
 #[path="owned_codec_material_glb.rs"]mod material_glb;
+#[path="owned_codec_character_diffuse.rs"]pub(crate) mod character_diffuse;
 #[path="owned_codec_primary_glb_clip.rs"]mod primary_glb_clip;
 #[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;
 
@@ -702,6 +703,8 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         if result.is_ok(){b.release(scratch);}else{b.live_bytes=baseline;}
         return result;
     }
+    let character_diffuse=character_diffuse::project(mesh,b,c)?;
+    let mesh=character_diffuse.as_ref().unwrap_or(mesh);
     let original=mesh;
     let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
     let mechanical=mechanical_channels.is_some();
