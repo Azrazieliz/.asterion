@@ -96,12 +96,14 @@ def stereo_enrollment(value, max_source_bytes, surface):
             raise OwnedFault("invalid_stereo_enrollment","Original relative pose needs independent metric scale and bounded disjoint correspondence fit")
         if "automaticOriginalFeatures" in opt:
             f=opt["automaticOriginalFeatures"]
-            integral={"tilePixels":(5,128),"patchSampleStride":(1,4),"maximumFeaturesPerImage":(12,1024)}
-            floats={"minimumPatchCorrelation","minimumDistinctMatchMargin"}
+            integral={"tilePixels":(5,128),"patchSampleStride":(1,4),"maximumFeaturesPerImage":(12,1024),
+                      "maximumConsensusTrials":(1,64)}
+            floats={"minimumPatchCorrelation","minimumDistinctMatchMargin","minimumConsensusFraction"}
             if (not isinstance(f,dict) or set(f)!=set(integral)|floats
                     or any(type(f[k]) is not int or not a<=f[k]<=z for k,(a,z) in integral.items())
                     or any(type(f[k]) not in (int,float) or not math.isfinite(f[k]) for k in floats)
-                    or not .7<=f["minimumPatchCorrelation"]<=1 or not 0<f["minimumDistinctMatchMargin"]<1):
+                    or not .7<=f["minimumPatchCorrelation"]<=1 or not 0<f["minimumDistinctMatchMargin"]<1
+                    or not .6<=f["minimumConsensusFraction"]<=1):
                 raise OwnedFault("invalid_stereo_enrollment","Automatic stereo matching needs bounded original pixel feature grants")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)

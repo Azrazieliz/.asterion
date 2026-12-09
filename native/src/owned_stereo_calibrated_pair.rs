@@ -285,6 +285,12 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
     }else{evidence["fitting"].as_array().ok_or("E_EVIDENCE: fitting original correspondence partition")?.as_slice()};
     let held=evidence["heldout"].as_array().ok_or("E_EVIDENCE: held-out original correspondence partition")?;
     let maximum=cap(params,"maximumAnchorCount")?;
+    if auto{
+        let opts=&params["automaticOriginalFeatures"];
+        if cap(opts,"maximumConsensusTrials")?>64||!(0.6 ..=1.).contains(&real(&opts["minimumConsensusFraction"])?){
+            return Err("E_TYPE: bounded original pose consensus policy".into());
+        }
+    }
     let count=fit.len().checked_add(held.len()).filter(|n|*n<=maximum)
         .ok_or("E_LIMIT: admitted original epipolar correspondence extent")?;
     if (!auto&&fit.len()<8)||maximum.saturating_sub(held.len())<8||held.len()<4{return Err("E_EVIDENCE: disjoint fitting and withheld relative-pose correspondences".into());}
@@ -311,7 +317,6 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
                 &rows[1],maximum-held.len(),b,c)?;
             if rows[0].len()<8{return Err("E_UNACCEPTED: insufficient unique mutual original fitting correspondences".into());}
         }
-        let candidates=relative(&rows[0],sweeps,tol,rank,defect,b,c)?;
         let measure=|row:&Row,r:M3,t:V3|->Option<(f64,V3)>{
             let point=closest(row.p,row.q,r,t,min_sine,gap)?;
             if !(ranges[0][0]..=ranges[0][1]).contains(&point[2]){return None;}
@@ -319,19 +324,74 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
             let residual=(px[0]-row.left[0]).hypot(px[1]-row.left[1]).max((q[0]-row.right[0]).hypot(q[1]-row.right[1]));
             (residual<=max_pixel).then_some((residual,point))
         };
-        let mut selected=None;
-        for (rot,direction) in candidates{
-            let t=scale(direction,baseline);
-            let mut worst:f64=0.;let mut accepted=true;
-            for row in &rows[0]{
-                b.charge(256,c)?;
-                let Some((error,_))=measure(row,rot,t)else{accepted=false;break;};
-                worst=worst.max(error);
+        let choose=|fit:&[Row],b:&mut Budget|->Result<Option<(M3,V3,f64)>>{
+            let candidates=relative(fit,sweeps,tol,rank,defect,b,c)?;
+            let mut selected=None;
+            for (rot,direction) in candidates{
+                let t=scale(direction,baseline);
+                let mut worst:f64=0.;let mut accepted=true;
+                for row in fit{
+                    b.charge(256,c)?;
+                    let Some((error,_))=measure(row,rot,t)else{accepted=false;break;};
+                    worst=worst.max(error);
+                }
+                if accepted&&selected.replace((rot,t,worst)).is_some(){
+                    return Err("E_UNACCEPTED: multiple source-fit proper poses satisfy the independent metric gauge".into());
+                }
             }
-            if accepted&&selected.replace((rot,t,worst)).is_some(){
-                return Err("E_UNACCEPTED: multiple source-fit proper poses satisfy the independent metric gauge".into());
-            }
-        }
+            Ok(selected)
+        };
+        let soft=|err:&dyn std::error::Error|->bool{err.to_string().starts_with("E_UNACCEPTED:")};
+        let selected=match choose(&rows[0],b){
+            Ok(Some(s))=>Some(s),
+            other if auto=>{
+                if let Err(e)=other{
+                    if !soft(e.as_ref()){return Err(e);}
+                }
+                let opts=&params["automaticOriginalFeatures"];
+                let rounds=cap(opts,"maximumConsensusTrials")?;
+                let coverage=real(&opts["minimumConsensusFraction"])?;
+                if rounds>64||!(0.6 ..=1.).contains(&coverage){
+                    return Err("E_TYPE: bounded original pose consensus policy".into());
+                }
+                let n=rows[0].len();
+                b.reserve(u64::try_from(n)?.checked_mul(384).ok_or("E_LIMIT: simultaneously live original pose consensus sets")?)?;
+                let need=((n as f64*coverage).ceil()as usize).max(8);
+                // Fixed seed and distinct sample indices. Every trial meters
+                // the same real sampled solve; cancelled/budget errors propagate.
+                let mut state=0x9e3779b97f4a7c15u64;
+                let mut best:Option<(usize,f64,Vec<Row>)>=None;
+                for _ in 0..rounds{
+                    b.charge(384,c)?;
+                    let mut indices=[usize::MAX;8];
+                    for j in 0..8{
+                        state=state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        let mut i=((state>>32)as usize)%n;
+                        while indices[..j].contains(&i){i=(i+1)%n;}
+                        indices[j]=i;
+                    }
+                    let trial=indices.map(|i|rows[0][i]);
+                    let (r,t,_)=match choose(&trial,b){
+                        Ok(Some(s))=>s,Ok(None)=>continue,Err(e) if soft(e.as_ref())=>continue,Err(e)=>return Err(e)};
+                    let mut inliers=Vec::with_capacity(n);
+                    let mut residual:f64=0.;
+                    for row in &rows[0]{
+                        b.charge(256,c)?;
+                        if let Some((error,_))=measure(row,r,t){inliers.push(*row);residual+=error*error;}
+                    }
+                    if inliers.len()<need{continue;}
+                    if best.as_ref().is_none_or(|(m,score,_)|inliers.len()>*m||inliers.len()==*m&&residual<*score){
+                        best=Some((inliers.len(),residual,inliers));
+                    }
+                }
+                if let Some((_,_,inliers))=best{
+                    let selected=choose(&inliers,b)?;
+                    rows[0]=inliers;
+                    selected
+                }else{None}
+            },
+            other=>other?,
+        };
         let (rot,t,fit_error)=selected.ok_or("E_UNACCEPTED: no proper source-fit pose passes cheirality and triangulation")?;
         let world=matrix(rot,primary);
         let translation=sub(t,apply(world,seed.camera.origin));
