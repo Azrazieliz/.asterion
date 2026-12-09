@@ -47,6 +47,20 @@ fn proper_bounds(matrix:&DirectedMatrix,tolerance:f64)->bool{
     });
     safe(det,1.)
 }
+// The column Gram matrix is constant along a fixed-scale similarity
+// chain. Its Frobenius error also bounds every entry of the row Gram
+// matrix after any proper rotation; an endpoint entry-wise tolerance
+// alone is not invariant under a change of axes.
+fn rotation_invariant_proper(matrix:&DirectedMatrix,tolerance:f64)->bool{
+    if !proper_bounds(matrix,tolerance){return false;}
+    let mut error=Range::exact(0.);
+    for i in 0..3{for j in 0..3{
+        let dot=(0..3).fold(Range::exact(0.),|dot,k|dot.add(matrix[k][i].mul(matrix[k][j])));
+        error=error.add(dot.sub(Range::exact(if i==j{1.}else{0.})).square());
+    }}
+    let limit=Range::exact(tolerance).square();
+    error.defined&&limit.defined&&error.high<=limit.low
+}
 fn transform(matrix:Matrix,p:Box3)->Box3{
     std::array::from_fn(|i|(0..3).fold(Range::exact(matrix[i][3]),|a,k|
         a.add(Range::exact(matrix[i][k]).mul(p[k]))))
@@ -284,6 +298,7 @@ fn verify_equipment_sweep(sweep:&Sweep<'_>,timed:&Value,points:&[Vec<Box3>;2],fa
                     let bank=body.path.bank(Range::exact(u),b,c)?;
                     let matrix=bank.get(joint).ok_or("E_BINDING: actual mounted joint transform")?;
                     if !proper_bounds(matrix,tolerance){return Ok(false);}
+                    if u==0.{invariant_rigidity&=rotation_invariant_proper(matrix,tolerance);}
                     for (bind,target) in bind_points.iter().zip(&expected[body_offset..]){
                         b.charge(192,c)?;
                         if !endpoint_agreement(directed_transform(matrix,*bind),*target,maximum,&mut endpoint_error){return Ok(false);}
