@@ -804,6 +804,114 @@ fn sweep_directed_face_boxes(bounds:&[DirectedFaceBox],b:&mut Budget,c:&AtomicBo
     })
 }
 
+fn retain_disputed_originals(pieces:&[Piece],invalid:&BTreeSet<(usize,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut originals=Vec::new();
+    for &(domain,face) in invalid{
+        b.charge(192,c)?;b.reserve(3072)?;
+        let piece=&pieces[domain];
+        let coordinates=rational_face_points(piece,face);
+        let outer=DirectedFaceBox::read(coordinates)?;
+        originals.push(json!({"comparisonPiece":domain,"comparisonTriangle":face,
+            "source":source_receipt(pieces,Ref{domain,face}),
+            "actualOriginalTriangleCoordinateEnclosuresMetres":coordinates.map(|corner|corner.map(|r|[r.low,r.high])),
+            "outerBoxMetres":{"minimum":outer.lo,"maximum":outer.hi}}));
+    }
+    Ok(json!({"schema":"asterion.character-excluded-original-body-dispute-neighborhoods/1",
+        "originals":originals,"enumerationComplete":true,"originalAlternativesRemainUnresolved":true,"canonicalMutation":false}))
+}
+
+fn verify_isolated_completion(candidate:&Value,pieces:&[Piece],grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let policy=&grant["disjointDisputeIsolation"];
+    let maximum=size(&policy["maximumDirectedFaceBoxes"])?;
+    let separation=positive(&policy["minimumOriginalDisputeSeparationMetres"])?;
+    if policy["schema"]!="asterion.character-disjoint-measured-dispute-isolation/1"||maximum>131072||separation>1.{
+        return Err("E_SCOPE: signed disjoint measured-original dispute isolation".into());
+    }
+    let report=&candidate["unresolvedMeasuredFaceNeighborhoods"];
+    let Some(footprints)=report["originals"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=maximum)
+        else{return Ok(None);};
+    if report["schema"]!="asterion.character-excluded-original-body-dispute-neighborhoods/1"||
+        report["enumerationComplete"]!=true||report["originalAlternativesRemainUnresolved"]!=true||
+        report["canonicalMutation"]!=false||count(&candidate["facesExcludedForExactCrossDomainFindings"])?!=footprints.len(){
+        return Ok(None);
+    }
+    let edit=grant["editableBody"].get("maximumEditDisplacementMetres").map(positive).transpose()?.unwrap_or(0.);
+    let margin=Range::exact(separation).add(Range::exact(edit));
+    if !margin.defined{return Err("E_LIMIT: actual calibrated original dispute and editable displacement clearance".into());}
+    b.reserve(u64::try_from(footprints.len())?.checked_mul(192).ok_or("E_LIMIT: exact retained original disagreement regions")?)?;
+    let pairs=candidate["conflicts"].as_array().filter(|v|!v.is_empty()&&v.len()<=maximum)
+        .ok_or("E_INTEGRITY: actual original dispute pair bank")?;
+    b.reserve(u64::try_from(pairs.len())?.checked_mul(384).ok_or("E_LIMIT: retained original dispute endpoint index")?)?;
+    let mut endpoint=BTreeMap::new();
+    for pair in pairs{
+        if pair["state"]!="unresolved-exact-cross-domain-body-surface-contact-or-overlap"||pair["sourceAlternativesRetained"]!=true{
+            return Ok(None);
+        }
+        for side in ["first","second"]{
+            b.charge(64,c)?;
+            let origin=&pair[side];
+            let key=(count(&origin["comparisonPiece"])?,count(&origin["comparisonTriangle"])?);
+            let source=&origin["originalSource"];
+            if !source.is_object()||endpoint.insert(key,source).is_some_and(|old|old!=source){
+                return Err("E_INTEGRITY: exact original dispute endpoint address is ambiguous".into());
+            }
+        }
+    }
+    if endpoint.len()!=footprints.len(){return Ok(None);}
+    let mut occupied=BTreeSet::new();let mut boxes=Vec::new();
+    for original in footprints{
+        b.charge(256,c)?;
+        let key=(count(&original["comparisonPiece"])?,count(&original["comparisonTriangle"])?);
+        if !occupied.insert(key)||endpoint.get(&key).copied()!=Some(&original["source"]){
+            return Err("E_INTEGRITY: original disputed triangle locator is absent, mismatched or duplicated".into());
+        }
+        let vertices=original["actualOriginalTriangleCoordinateEnclosuresMetres"].as_array().filter(|x|x.len()==3)
+            .ok_or("E_INTEGRITY: actual original disputed triangle enclosure")?;
+        let mut triangle=[[Range::exact(0.);3];3];
+        for (i,row) in vertices.iter().enumerate(){
+            let axes=row.as_array().filter(|a|a.len()==3).ok_or("E_INTEGRITY: actual disputed coordinate domain")?;
+            for (k,axis) in axes.iter().enumerate(){let [lo,hi]=tuple::<2>(axis)?;triangle[i][k]=Range::interval(lo,hi);}
+        }
+        let old=DirectedFaceBox::read(triangle)?;
+        let widest=&original["outerBoxMetres"];
+        if tuple::<3>(&widest["minimum"])?!=old.lo||tuple::<3>(&widest["maximum"])?!=old.hi{
+            return Err("E_INTEGRITY: retained dispute box differs from directed original triangle coordinates".into());
+        }
+        let padded=DirectedFaceBox{lo:std::array::from_fn(|i|Range::exact(old.lo[i]).sub(margin).low),
+            hi:std::array::from_fn(|i|Range::exact(old.hi[i]).add(margin).high)};
+        if padded.lo.iter().chain(&padded.hi).any(|x|!x.is_finite()){return Ok(None);}
+        boxes.push(padded);
+    }
+    let start=boxes.len();
+    for part in pieces.iter().filter(|p|p.family=="inferred-hidden-patch"||p.family==registration_collar::FAMILY){
+        let n=part.faces.len();
+        if boxes.len().checked_add(n).is_none_or(|n|n>maximum){return Ok(None);}
+        b.reserve(u64::try_from(n)?.checked_mul(80).ok_or("E_LIMIT: bounded attachment versus original dispute surface")?)?;
+        for face in 0..n{
+            b.charge(96,c)?;
+            boxes.push(DirectedFaceBox::read(rational_face_points(part,face))?);
+        }
+    }
+    if boxes.len()==start{return Ok(None);}
+    let mut unknown_overlap=false;
+    sweep_directed_face_boxes(&boxes,b,c,|a,z,_|{
+        // A global interval sweep proves separation against every original
+        // conflicting alternative; no nominal vertex or sampled proximity
+        // can exclude a continuous face from being near the new attachment.
+        if a<start&&z>=start{unknown_overlap=true;Ok(false)}else{Ok(true)}
+    })?;
+    if unknown_overlap{return Ok(None);}
+    let bytes=crate::native_program::value_bytes(report,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes.checked_add(4096).ok_or("E_LIMIT: retain isolated original geometry uncertainty")?)?;
+    Ok(Some(json!({"schema":"asterion.character-partial-body-dispute-isolation/1",
+        "state":"new-inferred-and-collar-faces-separate-from-every-unresolved-original-dispute",
+        "originalDisputeNeighborhoods":report,"candidateDigest":grant["candidateDigest"],
+        "excludedOriginalFaces":start,"newAttachmentAndCollarFaces":boxes.len()-start,
+        "minimumOriginalDisputeSeparationMetres":separation,"additionalImmutableSourceEditAllowanceMetres":edit,
+        "allDirectedBoxesComparedForOverlap":true,"originalAlternativesRetainedButUnresolved":true,
+        "wholeBodyCoverageCertified":false,"canonicalMutation":false})))
+}
+
 struct Conflict{tested:usize,pairs:Vec<[usize;2]>,refs:Vec<Ref>}
 fn conflicts(pieces:&[Piece],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Conflict>{
     let total=pieces.iter().try_fold(0usize,|sum,p|sum.checked_add(p.faces.len())).ok_or("E_LIMIT: combined actual body triangle domain")?;
@@ -1409,11 +1517,11 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
                 candidate["newBoundaryCaps"]!=false){
             return Err("E_BINDING: only original measured body geometry may authorize inferred attachment".into());
         }
-        if !stitched&&(candidate["facesExcludedForExactCrossDomainFindings"]!=0||
-            candidate["conflicts"].as_array().is_none_or(|v|!v.is_empty())){
-            return Ok(json!({"state":"unresolved-retained-measured-body-conflicts","nativeBody":null,
-                "originalCandidateRetained":true,"canonicalMutation":false}));
-        }
+        let with_disputes=!stitched&&(candidate["facesExcludedForExactCrossDomainFindings"]!=0||
+            candidate["conflicts"].as_array().is_none_or(|v|!v.is_empty()));
+        let unresolved_disputes=||json!({"state":"unresolved-retained-measured-body-conflicts","nativeBody":null,
+            "originalCandidateRetained":true,"canonicalMutation":false});
+        if with_disputes&&grant["disjointDisputeIsolation"].is_null(){return Ok(unresolved_disputes());}
         let limits=&grant["geometry"];
         let max_parts=size(&limits["maximumSourceParts"])?;let mut remaining_vertices=size(&limits["maximumSourceVertices"])?;
         let mut remaining_faces=size(&limits["maximumSourceFaces"])?;let max_outputs=size(&limits["maximumOutputParts"])?;
@@ -1515,6 +1623,12 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
                 "retainedOriginal":if ordinal==0{Value::Null}else{prior_grant[ordinal-1].clone()}}));
             pieces.push(hidden);
         }
+        let isolated=if with_disputes{
+            let proof=b.with_live_scope(|b|verify_isolated_completion(candidate,&pieces,grant,b,c))?;
+            let Some(proof)=proof else{return Ok(unresolved_disputes());};
+            b.reserve(crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            Some(proof)
+        }else{None};
         let mut assembled=exact_seam::assemble(&pieces,&request["frame"],mesh,limits,max_outputs,b,c)?;
         if assembled["nativeBody"].is_null(){
             return Ok(json!({"state":"unresolved-exact-measured-inferred-body-attachment","nativeBody":null,
@@ -1528,6 +1642,9 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
         assembled["retainedMeasuredBodySource"]=json!({"evidenceRoot":grant["evidenceRoot"],"candidateDigest":grant["candidateDigest"],
             "bodySurface":grant["bodySurface"],"sourceComponents":pins,"sourceFaceAndVertexIndicesAddressOriginalCandidate":true});
         if let Some(collar)=collar{assembled["registeredMeasuredCollar"]=collar;}
+        if let Some(proof)=isolated{
+            assembled["unresolvedOriginalGeometry"]=proof;
+        }
         // Preserve the single-chart legacy receipt and its original digest
         // domain; multiple originals add a separately bound complete roster.
         let mut first=completion_sources.first().ok_or("E_INVARIANT: primary inferred source")?.clone();
@@ -1656,7 +1773,12 @@ pub(super) fn compose_with_subregions(regions:&Value,bare:&Value,partial:&Value,
             b.charge(32,c)?;b.reserve(2048)?;
             let a=dispute.refs[indices[0]];let z=dispute.refs[indices[1]];
             invalid.insert((a.domain,a.face));invalid.insert((z.domain,z.face));
-            pairs.push(json!({"first":source_receipt(&pieces,a),"second":source_receipt(&pieces,z),
+            let side=|r:Ref|{
+                let source=source_receipt(&pieces,r);let mut all=source.clone();
+                all["comparisonPiece"]=json!(r.domain);all["comparisonTriangle"]=json!(r.face);
+                all["originalSource"]=source;all
+            };
+            pairs.push(json!({"first":side(a),"second":side(z),
                 "state":"unresolved-exact-cross-domain-body-surface-contact-or-overlap","sourceAlternativesRetained":true}));
         }
         if dispute.pairs.len()>s.conflicts{
@@ -1718,6 +1840,9 @@ pub(super) fn compose_with_subregions(regions:&Value,bare:&Value,partial:&Value,
             "actualIndependentBodyGeometryPairsConsumed":assembly_pairs+dispute.tested,
             "actualMeasuredSourceRegionAssemblies":assemblies,"facesExcludedForExactCrossDomainFindings":invalid.len(),
             "partSourceEvidence":receipts,"conflicts":pairs,"glbVerification":glb_status,"exactSeamJoinedBody":stitched});
+        if !invalid.is_empty(){
+            output["unresolvedMeasuredFaceNeighborhoods"]=retain_disputed_originals(&pieces,&invalid,b,c)?;
+        }
         if has_rational&&!native.is_null(){
             let digest=super::body_rig::body_geometry_digest(&native,b,c)?;
             b.reserve(512)?;
@@ -2187,6 +2312,54 @@ mod tests{
         compose(visible,bare,request,&json!({"characterForm":"fixture","registeredPoseSha256":"a".repeat(64),"bareConfigurationSha256":"b".repeat(64)}),
             &policy(),&mut Budget::new(1<<28,1<<28),&AtomicBool::new(false))
     }
+    #[test]
+    fn a_far_original_dispute_retains_both_alternatives_without_blocking_an_independent_editable_body_patch(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let stable=json!({"hypothesis":"body","regionSeedSourceFace":12,"native":{"frame":"world","units":"m",
+            "vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],"triangles":[[0,2,1],[0,1,3],[0,3,2]]},
+            "sourceVertexIndices":[30,31,32,33],"sourceFaceIndices":[12,13,14]});
+        let patch=json!({"state":"inferred-supported-candidate","canonicalMutation":false,
+            "targetOcclusionVerification":{"state":"independently-observed-target-foreground-over-supported-patch-interior"},
+            "representation":{"frame":"world","units":"m","vertices":[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+                "faces":[[0,1,2]],"observedBoundary":[true,true,true],"directlyMeasuredOrAnchored":[true,true,true]}});
+        let observe=|tri:[[f64;3];3]|apply(&json!([stable,visible(25,tri)]),&bare(26,tri),&json!({"frame":"world"})).unwrap();
+        let execute=|candidate:&Value,allow:bool,b:&mut Budget|{
+            let pose="a".repeat(64);let config="b".repeat(64);
+            let digest=super::super::body_rig::digest("K01-retained-measured-body-composition/v1",candidate,b,&c).unwrap();
+            let mut grant=json!({"schema":"asterion.character-hidden-body-attachment-policy/1","bodySurface":"unstitched-independently-observed",
+                "component":"body","characterForm":"fixture","registeredPoseSha256":pose,"bareConfigurationSha256":config,
+                "registeredTargetStateSha256":"c".repeat(64),"candidateDigest":digest,"evidenceRoot":"verified-original-rest",
+                "geometry":{"maximumSourceParts":8,"maximumSourceVertices":64,"maximumSourceFaces":64,"maximumOutputParts":8,
+                    "maximumSeamEdges":128,"maximumVerificationPairs":4096,"maximumBoundaryRefinementPairs":4096},
+                "editableBody":{"schema":"asterion.character-editable-inferred-body-policy/1",
+                    "maximumChartProjectionChannelError":0.00001,"targetEdgeLengthMetres":0.05,
+                    "maximumEditDisplacementMetres":0.1,"maximumEditPairChecks":4096}});
+            if allow{
+                grant["disjointDisputeIsolation"]=json!({"schema":"asterion.character-disjoint-measured-dispute-isolation/1",
+                    "minimumOriginalDisputeSeparationMetres":0.01,"maximumDirectedFaceBoxes":16});
+            }
+            let req=json!({"frame":"world","component":"body","prepareEditableAttachedBody":true,
+                "retainedBodyAttachment":{"component":"body","evidenceRoot":"verified-original-rest","candidate":candidate}});
+            attach_hidden_completion(&patch,&req,&grant,b,&c)
+        };
+        let far=observe([[3.,0.,0.],[4.,0.,0.],[3.,1.,0.]]);
+        assert_eq!(far["facesExcludedForExactCrossDomainFindings"],2);
+        assert_eq!(far["unresolvedMeasuredFaceNeighborhoods"]["originals"].as_array().unwrap().len(),2);
+        assert!(execute(&far,false,&mut b).unwrap()["nativeBody"].is_null());
+        let allowed=execute(&far,true,&mut b).unwrap();
+        assert_eq!(allowed["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),4);
+        assert_eq!(allowed["wholeBodyCoverageCertified"],false);
+        let isolated=&allowed["unresolvedOriginalGeometry"];
+        assert_eq!(isolated["originalDisputeNeighborhoods"],far["unresolvedMeasuredFaceNeighborhoods"]);
+        assert_eq!(allowed["editableBody"]["asset"]["unresolvedOriginalGeometry"],*isolated);
+        assert_eq!(isolated["additionalImmutableSourceEditAllowanceMetres"],0.1);
+        let near=observe([[0.2,0.3,0.5],[0.3,0.2,0.5],[0.3,0.3,0.4]]);
+        assert!(execute(&near,true,&mut b).unwrap()["nativeBody"].is_null());
+        let mut tampered=far;
+        tampered["unresolvedMeasuredFaceNeighborhoods"]["originals"][0]["outerBoxMetres"]["minimum"][0]=json!(1.);
+        assert!(execute(&tampered,true,&mut b).is_err());
+    }
+
     #[test]
     fn conventional_stitched_rational_body_publishes_only_with_a_directed_binary32_surface_proof(){
         let c=AtomicBool::new(false);let mut budget=Budget::new(1<<28,1<<28);

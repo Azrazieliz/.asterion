@@ -179,6 +179,18 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
         let resident=crate::native_program::value_bytes(native,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(resident.checked_add(8192).ok_or("E_LIMIT: native reconstructed body materialization")?)?;
         let mut asset=native.clone();
+        if let Some(dispute)=assembled.get("unresolvedOriginalGeometry"){
+            if dispute["schema"]!="asterion.character-partial-body-dispute-isolation/1"||
+                dispute["additionalImmutableSourceEditAllowanceMetres"]!=json!(displacement)||
+                dispute["state"]!="new-inferred-and-collar-faces-separate-from-every-unresolved-original-dispute"||
+                dispute["wholeBodyCoverageCertified"]!=false||dispute["canonicalMutation"]!=false{
+                return Err("E_BINDING: editable source does not preserve bounded original geometry disputes".into());
+            }
+            let extent=crate::native_program::value_bytes(dispute,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent.checked_add(512).ok_or("E_LIMIT: retained contested source geometry alongside editable body")?)?;
+            b.charge(extent.div_ceil(16)+1,c)?;
+            asset["unresolvedOriginalGeometry"]=dispute.clone();
+        }
         let mut materials=vec![json!({"nativeDiffuseReflectance":{"schema":"asterion.native-lambertian-reflectance/1",
             "linearRGB":[0.5,0.5,0.5]}})];
         let mut requirements=Vec::new();let mut regions=Vec::new();let mut all=Vec::new();
@@ -447,6 +459,12 @@ pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Re
     let radius=positive(&request["fadeDistanceMetres"])?;
     let grant=&source["editGrant"];
     let max=positive(&grant["maximumEditDisplacementMetres"])?;
+    if let Some(disputed)=source["asset"].get("unresolvedOriginalGeometry"){
+        if disputed["additionalImmutableSourceEditAllowanceMetres"]!=json!(max)||
+            disputed["allDirectedBoxesComparedForOverlap"]!=true||disputed["originalAlternativesRetainedButUnresolved"]!=true{
+            return Err("E_SCOPE: contextual shape edit lacks the exact retained dispute isolation allowance".into());
+        }
+    }
     let pairs=size(&grant["maximumEditPairChecks"])?;
     if pairs>16_777_216||exact_point_radius_order(delta,[0.;3],max,b,c)?==Ordering::Greater{
         return Err("E_SCOPE: requested original-bound anatomical edit exceeds the signed metric or work grant".into());

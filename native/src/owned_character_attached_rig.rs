@@ -70,6 +70,12 @@ pub(super) fn original_attachment_digest(assembled:&Value,b:&mut Budget,c:&Atomi
             }
             source["inferredPatchSources"]=assembled["inferredPatchSources"].clone();
         }
+        if let Some(uncertainty)=assembled.get("unresolvedOriginalGeometry"){
+            let extent=crate::native_program::value_bytes(uncertainty,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent.checked_add(256).ok_or("E_LIMIT: retained disputed original coverage in attachment identity")?)?;
+            b.charge(extent.div_ceil(16)+1,c)?;
+            source["unresolvedOriginalGeometry"]=uncertainty.clone();
+        }
         super::super::body_rig::digest("K01-measured-inferred-attached-body-source-correspondence/v1",&source,b,c)
     })
 }

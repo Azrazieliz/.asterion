@@ -713,6 +713,15 @@ def install_surface_completion(assembly, character, authorized):
         body_handle={k:handle[k] for k in required+optional if handle.get(k) is not None}
         policy["bodyAttachment"]={k:attachment[k] for k in ("schema","evidenceRoot","characterForm","component","bodySurface",*pins)}
         policy["bodyAttachment"]["geometry"]=bounded
+        dispute=attachment.get("disjointDisputeIsolation")
+        if dispute is not None:
+            fields={"schema","minimumOriginalDisputeSeparationMetres","maximumDirectedFaceBoxes"}
+            if (attachment["bodySurface"]!="unstitched-independently-observed" or not isinstance(dispute,dict)
+                    or set(dispute)!=fields or dispute["schema"]!="asterion.character-disjoint-measured-dispute-isolation/1"
+                    or type(dispute["maximumDirectedFaceBoxes"]) is not int or not 1<=dispute["maximumDirectedFaceBoxes"]<=131072
+                    or not 0<finite(dispute["minimumOriginalDisputeSeparationMetres"])<=1):
+                fail("invalid_character_hidden_body_attachment","A local attachment in a disputed body requires exact signed original uncertainty and metric clearance")
+            policy["bodyAttachment"]["disjointDisputeIsolation"]=dict(dispute)
         editable=attachment.get("editableBody")
         if editable is not None:
             if not isinstance(editable,dict) or set(editable)-{"restAppearance"}!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres","maximumEditDisplacementMetres"} or (
