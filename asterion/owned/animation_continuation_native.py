@@ -575,7 +575,19 @@ def _validated_window_policy(value,extent,factor):
     out=dict(value)
     if "sourceChartFallback" in out:
         chart=out["sourceChartFallback"]
-        if (not isinstance(chart,dict) or set(chart)!={"schema","radiusPx","maximumPremultipliedDisagreement","maximumCandidatesPerFrame"}
+        chart_fields={"schema","radiusPx","maximumPremultipliedDisagreement","maximumCandidatesPerFrame"}
+        if isinstance(chart,dict) and "pattern" in chart:
+            chart_fields.add("pattern")
+            pattern=chart["pattern"]
+            if (not isinstance(pattern,dict) or set(pattern)!={"schema","patchRadiusPx","maximumDonorSearchSites",
+                    "minimumPremultipliedTextureContrast","maximumPremultipliedPatchResidual"}
+                    or pattern["schema"]!="asterion.native-registered-source-pattern-policy/1"
+                    or type(pattern["patchRadiusPx"]) is not int or not 1<=pattern["patchRadiusPx"]<=4
+                    or type(pattern["maximumDonorSearchSites"]) is not int or not 16<=pattern["maximumDonorSearchSites"]<=1089
+                    or any(type(pattern[k]) not in (int,float) or not 0<pattern[k]<=0.25 for k in (
+                        "minimumPremultipliedTextureContrast","maximumPremultipliedPatchResidual"))):
+                raise OwnedFault("invalid_planar_layer_completion","Patterned paint needs measured same-chart donor and independent residual limits")
+        if (not isinstance(chart,dict) or set(chart)!=chart_fields
                 or chart["schema"]!="asterion.native-planar-source-chart-candidate-policy/1"
                 or type(chart["radiusPx"]) is not int or not 1<=chart["radiusPx"]<=16
                 or type(chart["maximumPremultipliedDisagreement"]) not in (int,float)

@@ -1232,7 +1232,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             Q("eq",G(V("item"),"/region"),G(V("hit"),"/cell/region")),
             Q("eq",G(V("item"),"/layer"),G(V("hit"),"/cell/layer")),
             same_position(G(V("item"),"/sourceCoordinate"),V("position")),
-            Q("in",G(V("item"),"/method"),C(["noncollinear-source-chart","opposing-source-chart-chords"])),
+            Q("in",G(V("item"),"/method"),C(["noncollinear-source-chart","opposing-source-chart-chords","repeated-observed-source-pattern"])),
             Q("eq",G(V("item"),"/isOriginalObservation"),C(False))))
         define("native-source-chart-material",["hit","source","point","pixel"],L([
             ("position",source_position),("matching",conditioned)],
@@ -1481,6 +1481,8 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
                 Q("gt",Len(G(V("item"),"/nativeChartMethods",C([]))),C(0)))),
             "sourceChartNoncollinearHypothesisPixels":Len(Filter(G(V("frame"),"/pixels"),
                 Q("in",C("noncollinear-source-chart"),G(V("item"),"/nativeChartMethods",C([]))))),
+            "sourceChartRepeatedPatternHypothesisPixels":Len(Filter(G(V("frame"),"/pixels"),
+                Q("in",C("repeated-observed-source-pattern"),G(V("item"),"/nativeChartMethods",C([]))))),
             "nativeChartCandidateBudgetSaturated":G(V("frame"),"/nativeChartCandidateBudgetSaturated")}
             if local_native is not None else {}))))
     if local_native is not None:

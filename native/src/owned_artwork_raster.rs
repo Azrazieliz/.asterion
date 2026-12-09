@@ -271,7 +271,21 @@ impl<'a> Completion<'a>{
 /// two-sided chords must independently predict the same premultiplied value.
 /// This is an appearance hypothesis, not a reconstruction certificate.
 #[derive(Clone, Copy)]
-struct LocalMaterial { radius: usize, disagreement: f64 }
+struct LocalMaterial { radius: usize, disagreement: f64, pattern:Option<LocalPattern> }
+#[derive(Clone,Copy)]
+struct LocalPattern{radius:isize,search:usize,contrast:f64,residual:f64}
+impl LocalPattern{
+    fn read(value:&Value)->Result<Self>{
+        let r=qty(&value["patchRadiusPx"])?;let search=qty(&value["maximumDonorSearchSites"])?;
+        let contrast=real(&value["minimumPremultipliedTextureContrast"])?;
+        let residual=real(&value["maximumPremultipliedPatchResidual"])?;
+        if value["schema"]!="asterion.native-registered-source-pattern-policy/1"||!(1..=4).contains(&r)
+            ||!(16..=1089).contains(&search)||contrast<=0.||contrast>0.25||residual<=0.||residual>0.25{
+            return Err("E_SCOPE: observed texture recurrence needs signed donor and residual bounds".into());
+        }
+        Ok(Self{radius:isize::try_from(r)?,search,contrast,residual})
+    }
+}
 
 fn premultiplied(value:Pixel,channels:usize)->Pixel{
     let a=signed_alpha(value,channels);
@@ -384,6 +398,7 @@ fn material_anchor(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy
 }
 const MATERIAL_CHORD:u8=1;
 const MATERIAL_NONCOLLINEAR:u8=2;
+const MATERIAL_PATTERN:u8=4;
 
 #[derive(Clone,Copy)]
 struct MaterialWitness{offset:[i32;2],sample:Pixel}
@@ -482,6 +497,86 @@ fn local_material_stencil(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<
         stencil_agreement(&witnesses[..count],chord,model.disagreement,b,c)
     })
 }
+fn relative_lattice(xy:[usize;2],dx:isize,dy:isize,source:&Media<'_>)->Option<[usize;2]>{
+    let x=xy[0].checked_add_signed(dx)?;let y=xy[1].checked_add_signed(dy)?;
+    (x<source.width&&y<source.height).then_some([x,y])
+}
+fn connected_lattice(field:&Field<'_>,chart:&Cell<'_>,mut a:[usize;2],target:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    while a!=target{
+        b.charge(16,c)?;
+        let axis=|k:usize| match a[k].cmp(&target[k]){
+            std::cmp::Ordering::Less=>a[k]+1,
+            std::cmp::Ordering::Greater=>a[k]-1,
+            std::cmp::Ordering::Equal=>a[k],
+        };
+        let next=[axis(0),axis(1)];
+        if !chart_step(field,chart,a.map(|v|v as f64),next.map(|v|v as f64),b,c)?{return Ok(false);}
+        a=next;
+    }
+    Ok(true)
+}
+fn repeated_material_patch(field:&Field<'_>,source:&Media<'_>,chart:&Cell<'_>,xy:[usize;2],model:LocalMaterial,
+    policy:LocalPattern,b:&mut Budget,c:&AtomicBool)->Result<Option<Pixel>>{
+    b.with_live_scope(|b|->Result<Option<Pixel>>{
+        b.reserve(16_384)?;
+        // Patch evidence is actual visible same-chart material around the
+        // missing sample. Donors are qualified on both fixed disjoint sets.
+        let mut anchors=Vec::new();let mut fit=0;let mut check=0;
+        let mut low=[f64::INFINITY;3];let mut high=[f64::NEG_INFINITY;3];
+        for dy in -policy.radius..=policy.radius{for dx in -policy.radius..=policy.radius{
+            b.charge(16,c)?;
+            if dx==0&&dy==0{continue;}
+            let Some(point)=relative_lattice(xy,dx,dy,source)else{continue;};
+            let Some(pixel)=isolated_lattice(field,source,Some(chart),point,b,c)?else{continue;};
+            if !connected_lattice(field,chart,xy,point,b,c)?{continue;}
+            let reserved=(3*dx+2*dy).rem_euclid(5)==0;
+            if reserved{check+=1;}else{fit+=1;}
+            for k in 0..3{low[k]=low[k].min(pixel[k]);high[k]=high[k].max(pixel[k]);}
+            anchors.push((dx,dy,pixel,reserved));
+        }}
+        if fit<4||check<2||!(0..3).any(|k|high[k]-low[k]>=policy.contrast){return Ok(None);}
+        let mut lo=[f64::INFINITY;4];let mut hi=[f64::NEG_INFINITY;4];
+        let mut sum=[0.;4];let mut accepted=0usize;
+        let mut first=None;let mut disjoint=false;let mut inspected=0usize;
+        let radius=isize::try_from(model.radius)?;
+        'donors:for ring in 2..=radius{for dy in -ring..=ring{for dx in -ring..=ring{
+            if dx.abs().max(dy.abs())!=ring{continue;}
+            if inspected==policy.search{break 'donors;}
+            inspected+=1;
+            b.charge(28,c)?;
+            let Some(donor)=relative_lattice(xy,dx,dy,source)else{continue;};
+            let Some(chosen)=isolated_lattice(field,source,Some(chart),donor,b,c)?else{continue;};
+            if !connected_lattice(field,chart,xy,donor,b,c)?{continue;}
+            let agrees=|reserved:bool,b:&mut Budget|->Result<bool>{
+                for &(u,v,expected,check_only) in &anchors{
+                    if check_only!=reserved{continue;}
+                    b.charge(16,c)?;
+                    let Some(sample)=relative_lattice(donor,u,v,source)else{return Ok(false);};
+                    let Some(observed)=isolated_lattice(field,source,Some(chart),sample,b,c)?else{return Ok(false);};
+                    if (0..4).any(|k|(observed[k]-expected[k]).abs()>policy.residual)
+                        ||!connected_lattice(field,chart,donor,sample,b,c)?{
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            };
+            if !agrees(false,b)?{continue;}
+            // The held-out neighbours can falsify an admitted fit, but
+            // cannot be used to hunt for a better-looking donor.
+            if !agrees(true,b)?{return Ok(None);}
+            if let Some((u,v))=first{disjoint|=(dx-u).abs().max((dy-v).abs())>2*policy.radius;}
+            else{first=Some((dx,dy));}
+            for k in 0..4{
+                lo[k]=lo[k].min(chosen[k]);hi[k]=hi[k].max(chosen[k]);
+                if hi[k]-lo[k]>model.disagreement{return Ok(None);}
+                sum[k]+=chosen[k];
+            }
+            accepted+=1;
+        }}}
+        Ok((accepted>=2&&disjoint).then(||sum.map(|v|v/accepted as f64)))
+    })
+}
+
 fn local_material_tap(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy:[usize;2],
     model:LocalMaterial,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,u8)>>{
     if let Some(observed)=isolated_lattice(field,source,chart,xy,b,c)?{return Ok(Some((observed,0)));}
@@ -498,13 +593,25 @@ fn local_material_tap(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>
         for k in 0..4{
             let value=(z as f64*p[k]+a as f64*q[k])/span;
             min[k]=min[k].min(value);max[k]=max[k].max(value);
-            if max[k]-min[k]>model.disagreement{return Ok(None);}
+            if max[k]-min[k]>model.disagreement{
+                return match (chart,model.pattern){
+                    (Some(chart),Some(pattern))=>repeated_material_patch(field,source,chart,xy,model,pattern,b,c)
+                        .map(|v|v.map(|p|(p,MATERIAL_PATTERN))),
+                    _=>Ok(None),
+                };
+            }
             estimate[k]+=weight*value;
         }
     }
     if chords>=2{return Ok(Some((estimate.map(|v|v/weights),MATERIAL_CHORD)));}
-    local_material_stencil(field,source,chart,xy,model,(chords==1).then(||estimate.map(|v|v/weights)),b,c)
-        .map(|value|value.map(|sample|(sample,MATERIAL_NONCOLLINEAR)))
+    if let Some(sample)=local_material_stencil(field,source,chart,xy,model,(chords==1).then(||estimate.map(|v|v/weights)),b,c)?{
+        return Ok(Some((sample,MATERIAL_NONCOLLINEAR)));
+    }
+    match (chart,model.pattern){
+        (Some(chart),Some(pattern))=>repeated_material_patch(field,source,chart,xy,model,pattern,b,c)
+            .map(|v|v.map(|p|(p,MATERIAL_PATTERN))),
+        _=>Ok(None),
+    }
 }
 fn local_material_source(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,p:Point,
     model:LocalMaterial,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,u8)>>{
@@ -569,7 +676,8 @@ impl Revealed<'_>{
             "usesGeneratedBackground":self.generated_background,"compositeBackgroundSample":self.background,
             "separatelyConditionedLayerCandidate":self.learned_per_layer,
             "sourceChartMaterialHypothesis":self.local_material!=0,
-            "sourceChartNoncollinearHypothesis":(self.local_material&MATERIAL_NONCOLLINEAR)!=0})
+            "sourceChartNoncollinearHypothesis":(self.local_material&MATERIAL_NONCOLLINEAR)!=0,
+            "sourceChartRepeatedPatternHypothesis":(self.local_material&MATERIAL_PATTERN)!=0})
     }
 }
 fn inverse_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point)->Point{
@@ -804,7 +912,7 @@ pub(crate) fn prepare_chart_candidates(program:&Value,input:&Value,b:&mut Budget
         return Err("E_BINDING: exact source locality before preparing optional inferred paint".into());
     }
     let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
-    let model=LocalMaterial{radius,disagreement};
+    let model=LocalMaterial{radius,disagreement,pattern:cfg.get("pattern").map(LocalPattern::read).transpose()?};
     reserve(b,frames.len(),256)?;
     let mut output=Vec::with_capacity(frames.len());
     let memo_cap=limit.min(4096);
@@ -870,7 +978,8 @@ pub(crate) fn prepare_chart_candidates(program:&Value,input:&Value,b:&mut Budget
                             .ok_or("E_LIMIT: actual source-style candidate proof")?)?;
                         rows.push(json!({"pixelIndex":pixel,"layer":cell.layer,"region":cell.region,
                             "sourceCoordinate":material,"values":&value[..channels],
-                            "method":if mode&MATERIAL_NONCOLLINEAR!=0{"noncollinear-source-chart"}else{"opposing-source-chart-chords"},
+                             "method":if mode&MATERIAL_PATTERN!=0{"repeated-observed-source-pattern"}
+                                else if mode&MATERIAL_NONCOLLINEAR!=0{"noncollinear-source-chart"}else{"opposing-source-chart-chords"},
                             "isOriginalObservation":false}));
                     }
                 }
@@ -911,7 +1020,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 ||!(0. ..=2.).contains(&disagreement){
                 return Err("E_SCOPE: bounded original-chart material hypothesis".into());
             }
-            Some(LocalMaterial{radius,disagreement})
+            Some(LocalMaterial{radius,disagreement,pattern:p.get("pattern").map(LocalPattern::read).transpose()?})
         }
     };
     let source=Media::read(&input["source"]["pixels"],[1,channels,1,height,width],true)?;
@@ -949,6 +1058,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
             for v in [width,height,channels]{pixel_hash.update(u64::try_from(v)?.to_le_bytes());}
             let mut inferred=0usize;let mut unveiled=0usize;let mut first=None;let mut first_unveiled=None;
             let mut revealed_count=0usize;let mut source_chart_pixels=0usize;let mut noncollinear_pixels=0usize;
+            let mut repeated_pattern_pixels=0usize;
             let mut distinguish=BTreeMap::new();
             for y in 0..height{for x in 0..width{
                 let i=y*width+x;
@@ -963,7 +1073,8 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                     }
                     before
                 };
-                if allowed&&local!=0{source_chart_pixels+=1;if local&MATERIAL_NONCOLLINEAR!=0{noncollinear_pixels+=1;}}
+                if allowed&&local!=0{source_chart_pixels+=1;if local&MATERIAL_NONCOLLINEAR!=0{noncollinear_pixels+=1;}
+                    if local&MATERIAL_PATTERN!=0{repeated_pattern_pixels+=1;}}
                 if allowed&&!reason.is_empty(){
                     inferred+=1;
                     if first.is_none(){first=Some((i,reason));}
@@ -998,6 +1109,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1",
                 "separatelyConditionedLayerCandidates":completion.layers.len(),
                 "sourceChartMaterialHypothesisPixels":source_chart_pixels,"sourceChartNoncollinearHypothesisPixels":noncollinear_pixels,
+                "sourceChartRepeatedPatternHypothesisPixels":repeated_pattern_pixels,
                 "learnedLayerCandidatesAreTaskLocal":true}))
         })?;
         let n=crate::native_program::value_bytes(&summary,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -1110,6 +1222,41 @@ mod future_indexed_artwork_raster_fixtures{
     }
 
     #[test]
+    fn repeated_original_fabric_pattern_recovers_a_hidden_texel_without_cross_chart_or_conflicting_paint(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let width=15usize;
+        let cell=|region,layer,points|json!({"region":region,"layer":layer,"points":points,"original":points,
+            "opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let fields=json!([
+            cell("woven fabric",1,[[0.,0.],[14.,0.],[0.,14.]]),cell("woven fabric",1,[[14.,0.],[14.,14.],[0.,14.]]),
+            cell("opaque foreground",2,[[6.8,6.8],[7.25,6.8],[6.8,7.25]])]);
+        let original=Field::read(&fields,width,width,8,0.01,&mut b,&c).unwrap();
+        let texture=|x:usize,y:usize|[[0.,0.75,-0.2,-0.8][x%4],[0.6,-0.6,0.1,0.4][y%4],
+            0.15*(x%4)as f64-0.1*(y%4)as f64,1.];
+        let mut pixels=(0..width*width).map(|p|texture(p%width,p/width)).collect::<Vec<_>>();
+        let hidden=7*width+7;
+        pixels[hidden]=[1.,-1.,1.,1.];
+        let native=|pixels:&[Pixel]|json!({"shape":[1,4,width,width],"values":(0..4)
+            .flat_map(|k|pixels.iter().map(move |p|p[k])).collect::<Vec<_>>()});
+        let raster=native(&pixels);
+        let evidence=Media::read(&raster,[1,4,1,width,width],true).unwrap();
+        let colour=LocalMaterial{radius:5,disagreement:0.01,pattern:None};
+        let chart=&original.cells[0];
+        let point=[7.,7.];
+        assert!(local_material_source(&original,&evidence,Some(chart),point,colour,&mut b,&c).unwrap().is_none());
+        let recurrent=LocalMaterial{pattern:Some(LocalPattern{radius:2,search:128,contrast:0.05,residual:0.01}),..colour};
+        let (actual,kind)=local_material_source(&original,&evidence,Some(chart),point,recurrent,&mut b,&c).unwrap().unwrap();
+        assert_eq!(kind,MATERIAL_PATTERN);
+        for (u,v) in actual.into_iter().zip(texture(7,7)){assert!((u-v).abs()<1e-14);}
+        // This distinct donor matches the visible target ring but proposes an
+        // incompatible center. No choosing a convenient minority or mode.
+        pixels[7*width+3][0]=0.5;
+        let contradictory=native(&pixels);
+        let contrary=Media::read(&contradictory,[1,4,1,width,width],true).unwrap();
+        assert!(local_material_source(&original,&contrary,Some(chart),point,recurrent,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
     fn hidden_source_chord_cannot_cross_disconnected_subpixel_material(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let cell=|points|json!({"region":"same-id","layer":2,"points":points,"original":points,
@@ -1143,7 +1290,7 @@ mod future_indexed_artwork_raster_fixtures{
         let point=[1.25,2.];
         assert!(chart_support(&original,Some(chart),point,&mut b,&c).unwrap());
         assert_eq!(shaped_source(&original,&media,point,chart,&mut b,&c).unwrap().0,None);
-        assert_eq!(local_material_source(&original,&media,Some(chart),point,LocalMaterial{radius:2,disagreement:0.01},&mut b,&c).unwrap(),None);
+        assert_eq!(local_material_source(&original,&media,Some(chart),point,LocalMaterial{radius:2,disagreement:0.01,pattern:None},&mut b,&c).unwrap(),None);
     }
 
     #[test]
