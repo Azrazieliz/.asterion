@@ -231,3 +231,135 @@ def observe_spatial_separation(geometry, clock, states, bindings, policy, budget
                 "projectedGapLower":[min_projection.numerator,min_projection.denominator],
                 "directionNormSquared":[norm.numerator,norm.denominator]})
     return {"scope":"actual-affine-facets-over-every-retained-cubic-interval","pairs":observed,"visitedCells":cells}
+
+
+def observe_spatial_contact(geometry, clock, states, bindings, policy, budget):
+    """Independently verify two enrolled material points share one contact path.
+
+    Roster entries identify real source triangles, not solver point positions.
+    Displacement is reconstructed on their actual Hermite paths. This proves
+    an attached point-pair displacement bound, not a frictional force claim or
+    collision freedom of other faces.
+    """
+    required={"pairs","maximumTriangles","maximumExpressions","maximumCells","maximumDepth"}
+    if not isinstance(policy,dict) or set(policy)!=required:
+        fail("Independent continuous contact requires actual enrolled target material anchors")
+    limits={key:policy[key] for key in required-{"pairs"}}
+    if any(type(n) is not int or not 0<n<=2**31 for n in limits.values()) or limits["maximumDepth"]>32:
+        fail("Independent native contact lacks bounded geometry interval limits")
+    if not isinstance(geometry,dict) or geometry.get("sourceBindings")!=bindings:
+        fail("Independent material contact is not bound to the actual retained coordinate catalog")
+    triangles,vertices=geometry.get("triangles"),geometry.get("vertices")
+    if (not isinstance(triangles,list) or not 0<len(triangles)<=limits["maximumTriangles"]
+            or not isinstance(vertices,list) or not vertices
+            or not isinstance(clock,list) or len(clock)!=len(states) or len(clock)<2):
+        fail("Independent material contact requires actual triangle incidence and continuous native keys")
+    for value,state in zip(clock,states,strict=True):
+        budget.charge(work=64+len(bindings))
+        if not isinstance(value,Fraction) or value.numerator.bit_length()>128 or value.denominator.bit_length()>128:
+            fail("Actual retained contact clock exceeds its exact scope")
+        for field in ("coordinates","velocity","outgoingVelocity"):
+            if field not in state and field=="outgoingVelocity":
+                continue
+            row=state.get(field)
+            if not isinstance(row,list) or len(row)!=len(bindings):
+                fail("Actual retained material contact contains a changed state dimension")
+            for number in row:
+                _number(number)
+    roster=policy["pairs"]
+    if not isinstance(roster,list) or not 0<len(roster)<=len(triangles):
+        fail("Independent retained contact needs its frozen nonempty fitted point-pair roster")
+    remaining=[limits["maximumExpressions"]]
+    cells=0
+    reports=[]
+    memory=len(triangles)*512+len(bindings)*49152+limits["maximumDepth"]*49152+len(roster)*1024
+    with reserved(budget,memory):
+        faces={}
+        for triangle in triangles:
+            budget.charge(work=32)
+            source=triangle.get("source") if isinstance(triangle,dict) else None
+            if not isinstance(source,dict):
+                fail("Actual original contact triangles lack stable face identities")
+            component,ordinal=source.get("component"),source.get("triangle")
+            if not isinstance(component,str) or not component or type(ordinal) is not int or ordinal<0 or (component,ordinal) in faces:
+                fail("Ambiguous actual native material contact triangle")
+            faces[(component,ordinal)]=triangle
+        def anchor(value):
+            if not isinstance(value,dict) or set(value)!={"component","triangle","weights","denominator"}:
+                fail("Independent material anchor needs exact original triangle and ordered weights")
+            part,ordinal=value["component"],value["triangle"]
+            if not isinstance(part,str) or type(ordinal) is not int or (part,ordinal) not in faces:
+                fail("Independent material anchor refers to no actual original moving triangle")
+            denom,weights=value["denominator"],value["weights"]
+            if (type(denom) is not int or not 0<denom<=2**32 or not isinstance(weights,list) or len(weights)!=3
+                    or any(type(w) is not int or not 0<=w<=denom for w in weights) or sum(weights)!=denom):
+                fail("Frozen material contact anchor needs exact barycentric correspondence")
+            triangle=faces[(part,ordinal)]
+            indices=triangle.get("vertices")
+            if (not isinstance(indices,list) or len(indices)!=3 or any(type(v) is not int or not 0<=v<len(vertices) for v in indices)
+                    or len(set(indices))!=3):
+                fail("Original contact triangle has no actual oriented incidence")
+            points=[]
+            for axis in range(3):
+                root=Fraction(0)
+                dimensions={}
+                for vertex,weight in zip(indices,weights,strict=True):
+                    if not weight:
+                        continue
+                    v=vertices[vertex]
+                    xyz=v.get("position") if isinstance(v,dict) else None
+                    if not isinstance(xyz,list) or len(xyz)!=3:
+                        fail("Original contact anchor cannot be evaluated on the actual native geometry")
+                    mass=Fraction(weight,denom)
+                    c,terms=_affine(xyz[axis],len(bindings),remaining,budget)
+                    root=_checked(root+c*mass)
+                    for i,x in terms.items():
+                        dimensions[i]=_checked(dimensions.get(i,Fraction(0))+x*mass)
+                points.append((root,dimensions))
+            return points
+        seen=set()
+        for row in roster:
+            budget.charge(work=128)
+            if (not isinstance(row,dict) or set(row)!={"identity","one","two","offset","maximumPositionError"}
+                    or not isinstance(row["identity"],str) or not row["identity"] or row["identity"] in seen):
+                fail("Frozen material contact roster has duplicate or undeclared pairs")
+            seen.add(row["identity"])
+            a,b=anchor(row["one"]),anchor(row["two"])
+            if row["one"]["component"]==row["two"]["component"]:
+                fail("This independent contact instrument requires distinct actual material carriers")
+            offset=row["offset"]
+            tolerance=_number(row["maximumPositionError"])
+            if not isinstance(offset,list) or len(offset)!=3 or tolerance<=0:
+                fail("Independent attached contact needs a measured world offset and positive error bound")
+            terms=[]
+            for (p0,t0),(p1,t1),x in zip(a,b,offset,strict=True):
+                all_keys=t0.keys()|t1.keys()
+                delta={key:_checked(t1.get(key,0)-t0.get(key,0)) for key in all_keys}
+                terms.append((_checked(p1-p0-_number(x)),{key:value for key,value in delta.items() if value}))
+            start_cells=cells
+            worst=Fraction(0)
+            limit=tolerance*tolerance
+            def examine(axes,depth):
+                nonlocal cells,worst
+                cells+=1;budget.charge(work=192)
+                if cells>limits["maximumCells"]:
+                    fail("Independent material contact exhausted its exact retained-cell grant")
+                controls=[sum(v*v for v in position) for position in zip(*axes,strict=True)]
+                if max(controls)<=limit:
+                    worst=max(worst,max(controls))
+                    return
+                if max(controls[0],controls[-1])>limit:
+                    fail("Actual material contact anchors separate between or at retained keys", contact=row["identity"])
+                if depth>=limits["maximumDepth"]:
+                    fail("Actual material contact path cannot be independently enclosed", contact=row["identity"])
+                left,right=zip(*map(_split,axes),strict=True)
+                examine(left,depth+1)
+                examine(right,depth+1)
+            for k,(begin,end) in enumerate(zip(clock[:-1],clock[1:],strict=True)):
+                if begin>=end:
+                    fail("Actual retained continuous contact clock does not strictly advance")
+                examine([_cubic(q,states[k],states[k+1],end-begin,budget) for q in terms],0)
+            reports.append({"contact":row["identity"],"verifiedCells":cells-start_cells,
+                            "maximumSquaredWorldResidual":[worst.numerator,worst.denominator],
+                            "actualSourceFaces":[row["one"]["triangle"],row["two"]["triangle"]]})
+    return {"scope":"frozen-material-point-contact-over-actual-native-cubic-intervals","observations":reports}

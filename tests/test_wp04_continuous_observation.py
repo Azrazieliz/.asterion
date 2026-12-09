@@ -56,3 +56,22 @@ def test_native_geometry_admission_rejects_source_or_resource_substitution(chang
         policy["maximumExpressions"]=1
     with pytest.raises(OwnedFault):
         observe_spatial_separation(geometry,clock,states,bindings,policy,Budget(1<<24,100_000,0))
+
+
+def test_actual_retained_material_anchors_remain_attached_under_common_native_motion():
+    from asterion.owned.wp04_continuous_observation import observe_spatial_contact
+    geometry,clock,states,bindings,_=case(shared_motion=True)
+    policy={"pairs":[{"identity":"sewn-material-pair",
+                      "one":{"component":"body","triangle":0,"weights":[1,2,1],"denominator":4},
+                      "two":{"component":"hair","triangle":0,"weights":[1,2,1],"denominator":4},
+                      "offset":[1,0,0],"maximumPositionError":.001}],
+            "maximumTriangles":2,"maximumExpressions":32,"maximumCells":16,"maximumDepth":6}
+    result=observe_spatial_contact(geometry,clock,states,bindings,policy,Budget(1<<24,100_000,0))
+    assert result["observations"][0]["maximumSquaredWorldResidual"] == [0,1]
+    detached=deepcopy(geometry)
+    # The world endpoints still coincide, but the original material anchor
+    # follows different control velocity in the interior of the actual span.
+    for index in (3,4,5):
+        detached["vertices"][index]["position"][0]=1
+    with pytest.raises(OwnedFault,match="anchors separate"):
+        observe_spatial_contact(detached,clock,states,bindings,policy,Budget(1<<24,100_000,0))

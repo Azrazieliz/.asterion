@@ -1074,6 +1074,16 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             clocks,states,bindings = _d10_timeline(timeline,budget,(6,))
             dynamics["actualContinuousClearance"] = observe_spatial_separation(
                 exact_pointer(actual,clearance["geometry"]),clocks,states,bindings,clearance["policy"],budget)
+        contact = (truth or {}).get("wp04ContinuousMaterialContact")
+        if contact is not None:
+            if not isinstance(contact,dict) or set(contact)!={"timeline","geometry","policy"}:
+                fail("D10 independent material contact must select actual retained geometry and timeline")
+            from .wp04_continuous_observation import observe_spatial_contact
+            actual = native_state["steps"]["solve"]["result"]
+            timeline = exact_pointer(actual,contact["timeline"])
+            clocks,states,bindings = _d10_timeline(timeline,budget,(6,))
+            dynamics["actualContinuousMaterialContact"] = observe_spatial_contact(
+                exact_pointer(actual,contact["geometry"]),clocks,states,bindings,contact["policy"],budget)
         return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
                 "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics}
     extent = (1600, 2400)
