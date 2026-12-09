@@ -243,6 +243,7 @@ impl<'a> Hull<'a>{
         Ok(())
     }
     pub(super) fn cells(&self)->&[usize]{&self.cells}
+    pub(super) fn has_fixed_bearing(&self)->bool{self.bearing.is_some()}
     pub(super) fn can_cross_surface(&self)->bool{self.spec.vertical.is_some_and(|p|p.floating.is_some())}
     pub(super) fn free_surface_wave_factor(&self,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         if self.can_cross_surface(){floating::wave_factor(self,b,c)}else{Ok(1.)}

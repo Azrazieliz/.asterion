@@ -928,12 +928,14 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                 row["integration"]["immersedFleetSolvedStates"]=super::copy(&frame["immersedFleet"],b,c)?;
                 row["integration"]["immersedFleetVisualPath"]=json!("native measured hull endpoint projection; source-key chord separately swept; physical pressure trajectory verified inside each disjoint lane");
             }
-            if planar.is_some(){
+            if let Some(hull)=&planar{
                 row["integration"]["immersedPlanarSolidSolvedState"]=super::copy(&frame["immersedPlanarSolid"],b,c)?;
                 if !frame["floatingHullWetState"].is_null(){
                     row["integration"]["floatingHullWetState"]=super::copy(&frame["floatingHullWetState"],b,c)?;
                 }
-                row["integration"]["immersedPlanarSolidVisualPath"]=json!("physical two-axis native pressure substeps checked separately; bound source-key chord in original rigid geometry playback");
+                row["integration"]["immersedPlanarSolidVisualPath"]=if hull.has_fixed_bearing(){
+                    json!("original pressure torque drives exact rigid source keys; full bearing sweep bounded independently; display between source keys is a chord, not exact rigid replay")
+                }else{json!("physical two-axis native pressure substeps checked separately; bound source-key chord in original rigid geometry playback")};
             }
             if bottom.is_some(){row["integration"]["movingBottomSolvedStates"]=super::copy(&frame["movingBottomStates"],b,c)?;
                 row["integration"]["movingBottomVisualPath"]=json!("source-key chord independently swept; separate hydrostatic pressure substep trajectory");}
