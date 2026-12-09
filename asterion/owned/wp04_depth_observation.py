@@ -1,0 +1,232 @@
+"""Independent original calibrated depth-to-conventional-geometry readback."""
+from fractions import Fraction
+from hashlib import sha256
+import math
+from .contracts import OwnedFault
+from .conformance import strict_json, reserved
+from .native_experiments import exact_pointer
+
+
+def fail(message, **details):
+    raise OwnedFault("incomplete_worked_fixture", message, **details)
+
+
+def number(value):
+    if (type(value) not in (int,float) or (type(value) is int and value.bit_length()>128)
+            or not math.isfinite(value)):
+        fail("D09 calibrated depth contains a nonfinite or oversized numeric value")
+    return Fraction(value)
+
+
+def sub(a,b):
+    return tuple(x-y for x,y in zip(a,b,strict=True))
+
+
+def dot(a,b):
+    return sum(x*y for x,y in zip(a,b,strict=True))
+
+
+def cross(a,b):
+    return a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]
+
+
+def vec(value,n):
+    if not isinstance(value,list) or len(value)!=n:
+        fail("D09 calibrated native vector has the wrong dimensionality")
+    return tuple(map(number,value))
+
+
+def projection(value):
+    if not isinstance(value,list) or len(value)!=3:
+        fail("D09 independent depth requires actual calibrated projective matrix rows")
+    full=tuple(vec(row,4) for row in value)
+    a,b,c=(row[:3] for row in full)
+    columns=(cross(b,c),cross(c,a),cross(a,b))
+    denominator=dot(a,columns[0])
+    if not denominator:
+        fail("D09 real original depth projection is rank deficient")
+    def inverse(rhs):
+        return tuple(sum(column[k]*v for column,v in zip(columns,rhs,strict=True))/denominator for k in range(3))
+    return inverse(tuple(-row[-1] for row in full)),inverse,c
+
+
+def intersect(origin,direction,corners):
+    a,b,c=corners
+    e1,e2=sub(b,a),sub(c,a)
+    plane=cross(e1,e2)
+    if not any(plane):
+        fail("D09 reconstructed actual GLB contains a collapsed metric triangle")
+    p=cross(direction,e2)
+    den=dot(e1,p)
+    t=sub(origin,a)
+    if not den:
+        # A ray in the plane may overlap an edge or region. This instrument
+        # refuses to silently count it as evidence of a different first hit.
+        if not dot(t,plane):
+            fail("D09 original independent depth ray is coplanar with actual reconstructed geometry")
+        return None
+    u=dot(t,p)/den
+    if not 0<=u<=1:
+        return None
+    q=cross(t,e1)
+    v=dot(direction,q)/den
+    if v<0 or u+v>1:
+        return None
+    z=dot(e2,q)/den
+    return z if z>0 else None
+
+
+def _pixel(row,pixel,maximum_pixels):
+    width,height=row.get("width"),row.get("height")
+    if (type(width) is not int or type(height) is not int or not 0<width*height<=maximum_pixels or min(width,height)<=0
+            or not isinstance(pixel,list) or len(pixel)!=2 or any(type(v) is not int for v in pixel)
+            or not 0<=pixel[0]<width or not 0<=pixel[1]<height):
+        fail("D09 selected original camera ray is outside the actual bounded capture")
+    index=pixel[1]*width+pixel[0]
+    for key in ("depth","valid","sigma"):
+        if not isinstance(row.get(key),list) or len(row[key])!=width*height:
+            fail("D09 actual original raster lacks complete per-pixel depth and uncertainty", field=key)
+    if row["valid"][index] is not True:
+        fail("D09 selected original depth sample is explicitly unavailable")
+    depth,sigma=number(row["depth"][index]),number(row["sigma"][index])
+    if depth<=0 or sigma<=0:
+        fail("D09 calibrated observed depth and uncertainty must be positive")
+    return depth,sigma
+
+
+def observe_depth_reconstruction(native,decoded,reference,budget):
+    """Reuse independently hashed originals and nearest-hit actual GLB geometry."""
+    keys={"frame","captures","maximumBytes","maximumPixels","maximumTriangles","maximumRayTests","sigmaLimit"}
+    if not isinstance(reference,dict) or set(reference)!=keys or not isinstance(reference["frame"],str) or not reference["frame"]:
+        fail("D09 needs separately frozen original depth and calibrated held-out first-hit authority")
+    bounds={key:reference[key] for key in keys if key.startswith("maximum")}
+    if any(type(n) is not int or not 0<n<=2**31 for n in bounds.values()):
+        fail("D09 independent conventional depth replay lacks finite byte and work bounds")
+    multiplier=number(reference["sigmaLimit"])
+    if multiplier<=0:
+        fail("D09 calibrated held-out depth needs an independent positive acceptance scale")
+    captures=reference["captures"]
+    if not isinstance(captures,list) or len(captures)<2 or len(captures)>bounds["maximumRayTests"]:
+        fail("D09 requires at least one original fit and one independent held-out depth view")
+    fit_axes=[]
+    heldout_axes=[]
+    seen=set()
+    identities={}
+    fit_case=None
+    heldout_rays=fit_rays=tested=0
+    worst=Fraction(0)
+    worst_fit=Fraction(0)
+    pose=decoded["poses"][0]
+    primitives=pose["primitives"]
+    nodes=decoded["document"]["nodes"]
+    face_count=sum(len(row["actualIndices"])//3 for row in primitives)
+    if not 0<face_count<=bounds["maximumTriangles"]:
+        fail("D09 actual reopened triangle roster exceeds the independent observation grant")
+    with reserved(budget,face_count*2048+len(captures)*1024):
+        geometry=[]
+        for row in primitives:
+            indices,points=row["actualIndices"],row["actualPositions"]
+            if row.get("mode")!=4 or len(indices)%3:
+                fail("D09 actual opened solid contains nontriangle active primitive geometry")
+            if type(row.get("node")) is not int or not 0<=row["node"]<len(nodes):
+                fail("D09 actual reopened triangle lacks its native owning instance")
+            name=nodes[row["node"]].get("name")
+            for i in range(0,len(indices),3):
+                budget.charge(work=64)
+                corners=tuple(vec(points[j],3) for j in indices[i:i+3])
+                geometry.append((name,corners))
+        for item in captures:
+            budget.charge(work=64)
+            if (not isinstance(item,dict) or set(item)!={"step","pointer","sha256","role","rays"}
+                    or not isinstance(item["step"],str) or not (item["step"]=="depth" or item["step"].startswith("depth:"))
+                    or not isinstance(item["sha256"],str) or len(item["sha256"])!=64 or item["sha256"] in seen
+                    or item["role"] not in ("fit","heldout") or not isinstance(item["rays"],list) or not item["rays"]):
+                fail("D09 independently admitted original depth capture identity or role is invalid")
+            seen.add(item["sha256"])
+            request=native["steps"].get(item["step"])
+            if not isinstance(request,dict) or request.get("observation",{}).get("operation")!="nativeResourceRead":
+                fail("D09 independent fixture needs actual original native resource bytes")
+            octets=exact_pointer(request["result"],item["pointer"])
+            if not isinstance(octets,list) or not 0<len(octets)<=bounds["maximumBytes"]:
+                fail("D09 actual original depth bytes exceed the independent grant")
+            with reserved(budget,64*len(octets)+4096):
+                budget.charge(work=len(octets)*2)
+                if any(type(b) is not int or not 0<=b<=255 for b in octets):
+                    fail("D09 original resource read did not return typed byte values")
+                raw=bytes(octets)
+                if sha256(raw).hexdigest()!=item["sha256"]:
+                    fail("D09 original calibrated depth bytes changed")
+                row=strict_json(raw,budget)
+                if (not isinstance(row,dict) or row.get("schema")!="asterion.depth-observations/1"
+                        or row.get("imageOrigin")!="top-left-pixel-centers" or row.get("depthConvention")!="projective-denominator"
+                        or row.get("lengthUnit")!="m" or row.get("frame")!=reference["frame"]
+                        or row.get("measurementState")!="source-asserted-measured" or not row.get("calibration")):
+                    fail("D09 original view does not carry its actual calibrated metric observation")
+                partition=row.get("independentPartition")
+                lineage=partition.get("captureLineage") if isinstance(partition,dict) else None
+                if (not isinstance(lineage,list) or not lineage or partition.get("role")!=item["role"]):
+                    fail("D09 actual view cannot change its independent original fit or held-out role")
+                for identity in (row.get("sourceGroup"),partition.get("sourceWork"),*lineage):
+                    budget.charge(work=1)
+                    if not isinstance(identity,str) or not identity:
+                        fail("D09 actual original depth has no disjoint source-work identity")
+                    # Different aliases within one view can coincide, but no
+                    # original source-work/capture lineage can cross views.
+                    if identity in identities and identities[identity]!=item["role"]:
+                        fail("D09 independently selected fit and held-out depth views share original source-work lineage")
+                    identities[identity]=item["role"]
+                origin,inverse,forward=projection(row.get("projection"))
+                if item["role"]=="fit":
+                    fit_axes.append(forward)
+                else:
+                    heldout_axes.append(forward)
+                for sample in item["rays"]:
+                    budget.charge(work=128)
+                    if not isinstance(sample,dict) or set(sample)!={"pixel","component"}:
+                        fail("D09 frozen independent depth ray lacks original pixel and target part")
+                    pixel=sample["pixel"]
+                    target=sample["component"]
+                    depth,sigma=_pixel(row,pixel,bounds["maximumPixels"])
+                    heading=inverse((*pixel,1))
+                    if item["role"]=="fit":
+                        if pixel==[372,240]:
+                            point=tuple(o+depth*d for o,d in zip(origin,heading,strict=True))
+                            if (abs(depth-Fraction(4,5))>sigma*multiplier or any(abs(actual-want)>Fraction(1,10**8)
+                                    for actual,want in zip(point,(Fraction(13,125),Fraction(0),Fraction(4,5)),strict=True))):
+                                fail("D09 original calibrated worked pixel does not produce the actual metric back-projection")
+                            fit_case=list(map(float,point))
+                    if not isinstance(target,str) or not target:
+                        fail("D09 original observer ray must address an independently identified reconstructed component")
+                    if item["role"]=="fit":
+                        fit_rays+=1
+                    else:
+                        heldout_rays+=1
+                    tested+=len(geometry)
+                    if tested>bounds["maximumRayTests"]:
+                        fail("D09 actual independent held-out ray work exceeds the frozen grant")
+                    nearest=None
+                    names=set()
+                    for name,triangle in geometry:
+                        budget.charge(work=512)
+                        z=intersect(origin,heading,triangle)
+                        if z is None:
+                            continue
+                        if nearest is None or z<nearest:
+                            nearest=z
+                            names={name}
+                        elif z==nearest:
+                            names.add(name)
+                    if nearest is None or names!={target}:
+                        fail("D09 independently replayed original ray does not first hit the actual required reconstructed part", component=target)
+                    residual=abs(nearest-depth)/sigma
+                    if residual>multiplier:
+                        fail("D09 actual reconstructed GLB first hit disagrees with measured original depth", component=target)
+                    if item["role"]=="fit":
+                        worst_fit=max(worst_fit,residual)
+                    else:
+                        worst=max(worst,residual)
+    if fit_case is None or not heldout_rays or not any(dot(a,b)<0 for a in fit_axes for b in heldout_axes):
+        fail("D09 reconstruction lacks both the worked original pixel and opposite-direction held-out ray evidence")
+    return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
+            "maximumHeldoutResidualSigma":float(worst),"maximumFitResidualSigma":float(worst_fit),
+            "originalDepthCaptureCount":len(seen)}

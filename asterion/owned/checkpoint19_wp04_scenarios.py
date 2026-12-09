@@ -40,7 +40,7 @@ _RECIPES = {
         ("history", "character", _QUERY, ("before",)),
     ),
     "D09": (
-        ("depth", "original", _QUERY, ()),
+        ("depth", "original", _QUERY + ("nativeResourceRead",), ()),
         ("construct", "surface", _PRODUCE, ()),
         ("adverse", "surface", _PRODUCE, ()),
         ("reconstruct", "surface", _PRODUCE, ("depth",)),
@@ -1040,8 +1040,13 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             fail("D09 original radial clearance needs the independently reopened unedited asset")
         clearance=_radial_clearance(constructed,constructed["poses"][0],reference["clearance"],budget)
         hinge=_hinge_edit(reconstructed,reconstructed["poses"][0],reconstructed["poses"][1],reference["hinge"],budget)
+        depth = (truth or {}).get("wp04DepthReconstruction")
+        depth_report = None
+        if depth is not None:
+            from .wp04_depth_observation import observe_depth_reconstruction
+            depth_report = observe_depth_reconstruction(native_state,reconstructed,depth,budget)
         return {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
-                "actualAdverseRejection": failure}
+                "actualAdverseRejection": failure,"actualIndependentDepthReconstruction":depth_report}
     if fixture == "D10":
         clock = {}
         for name in ("apng", "ugoira", "video"):
