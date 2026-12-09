@@ -1,7 +1,7 @@
 //! Face-interior refinement of an actual pinned surface. Original corners,
 //! their chart and semantic identity remain authoritative. New fields derive
 //! from the same material coordinates, not from a new unobserved fit.
-use super::{id,push,rows,vertex,semantic_refinement::{self,Children},topology_edit::{diagonal_skin,exact_scalar}};
+use super::{id,push,rows,vertex,semantic_refinement::{self,Children},topology_edit::{diagonal_skin,exact_scalar,morph_path}};
 use crate::{native_geometry::{Point,RationalVertex,exact_barycentric_point,orientation_2d},
     owned_inference::Budget,Result};
 use serde_json::{json,Value};
@@ -388,6 +388,35 @@ fn verify_field<const N:usize>(actual:&Value,ids:[usize;3],m:usize,n:usize,w:Poi
     }
     Ok(())
 }
+/// Bind exact active playback, in addition to the static morph accessors
+/// checked by observe. The owned E03 mesh instance has no translation/scale/
+/// rotation channels; arbitrary independent motion belongs to its real rig.
+pub(crate) fn verify_active_component_program(asset:&Value,glb:&Value,component:&Value,mesh:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let Some(_)=component.get("surfaceInteriorSubdivisions").filter(|v|!v.is_null())else{return Ok(());};
+    b.with_live_scope(|b|{
+        let mut found=None;
+        for node in rows(glb,"nodes")?{
+            b.charge(16,c)?;
+            if node["mesh"].as_u64()==Some(u64::try_from(mesh)?)&&found.replace(exact_id(&node["index"])?).is_some(){
+                return Err("E_EXPORT: independent protected interior mesh is multiply instanced".into());
+            }
+        }
+        let node=found.ok_or("E_EXPORT: actual protected interior instance cannot be located")?;
+        for clip in glb["animations"].as_array().into_iter().flatten(){
+            for channel in rows(clip,"channels")?{
+                b.charge(16,c)?;
+                if channel["target"]["node"].as_u64()==Some(node)&&channel["target"]["path"]!="weights"{
+                    return Err("E_EXPORT: independently reopened protected surface moved outside its authorized rig or morph".into());
+                }
+            }
+        }
+        let authored=morph_path::native_track(&asset["timeline"],component,b,c)?;
+        let _=morph_path::reopened_track(glb,mesh,component,authored.as_ref(),b,c)?;
+        Ok(())
+    })
+}
+
 pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:&[Vec<f64>],scene:Option<(&Value,&Value)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(history)=component.get("surfaceInteriorSubdivisions").filter(|v|!v.is_null())else{return Ok(Value::Null);};
     let history=history.as_array().ok_or("E_BINDING: actual retained interior subdivision history")?;
@@ -625,6 +654,27 @@ mod tests{
         assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
         source["timeline"]["channels"][5]["samples"][1][0]=json!(2.625);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn protected_interior_checks_actual_active_morph_clock_and_component_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let mut source=fixture();
+        source["timeline"]["channels"]=json!([{"target":{"kind":"component","id":"surface"},"path":"weights",
+            "times":[0.,1.],"samples":[[0.],[0.5]],"interpolation":"LINEAR"}]);
+        let edited=apply(&source,&scope(),&mut b,&c).unwrap();
+        let asset=&edited["asset"];let part=&asset["components"][0];
+        let mut reopened=json!({"nodes":[{"index":0,"mesh":0}],"animations":[{"channels":[
+            {"target":{"node":0,"path":"weights"},"times":[0.,1.],"samples":[[0.],[0.5]],"sampleWidth":1,"interpolation":"LINEAR"}
+        ]}]});
+        verify_active_component_program(asset,&reopened,part,0,&mut b,&c).unwrap();
+        reopened["animations"][0]["channels"][0]["samples"][1][0]=json!(0.75);
+        assert!(verify_active_component_program(asset,&reopened,part,0,&mut b,&c).is_err());
+        reopened["animations"][0]["channels"][0]["samples"][1][0]=json!(0.5);
+        reopened["animations"][0]["channels"].as_array_mut().unwrap().push(json!({
+            "target":{"node":0,"path":"translation"},"times":[0.,1.],
+            "samples":[[0.,0.,0.],[0.5,0.,0.]],"sampleWidth":3,"interpolation":"LINEAR"}));
+        assert!(verify_active_component_program(asset,&reopened,part,0,&mut b,&c).is_err());
     }
 
     #[test]
