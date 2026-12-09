@@ -972,7 +972,7 @@ fn selected_law(law:&Value,active:&[&Value],single:bool,b:&mut Budget,c:&AtomicB
     if single{return copy(law,b,c);}
     b.reserve(bytes(active.len(),2048)?)?;
     if active.len()==1{
-        let schema=if law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1"{"asterion.native-initial-coulomb-contact-impact/1"}
+        let schema=if super::initial_impact::contact_uses_coulomb(law,active[0])?{"asterion.native-initial-coulomb-contact-impact/1"}
             else{"asterion.native-initial-frictionless-contact-impact/1"};
         return Ok(json!({"schema":schema,"constraint":active[0]["constraint"],
             "restitution":active[0]["restitution"],"maximumMomentumResidualNewtonSeconds":law["maximumMomentumResidualNewtonSeconds"],
@@ -1179,9 +1179,9 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
     };
     let coulomb_single=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
     let coulomb_manifold=law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1";
-    let coulomb=coulomb_single||coulomb_manifold;
+    let mixed=law["schema"]==super::initial_impact::MIXED_MANIFOLD;
     let single=coulomb_single||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
-    let multi=coulomb_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+    let multi=coulomb_manifold||mixed||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
     if !(single||multi)||optional(inputs,"initialContactImpact").is_some()||optional(inputs,"contactImpactBoundary").is_some()||
         optional(inputs,"potentialExpression").is_some()||!staged_mode&&optional(inputs,"frontier").is_some()||
         inputs["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())||real(&inputs["damping"])?!=0.||
@@ -1215,11 +1215,12 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
         b.charge(64,c)?;
         let id=request["constraint"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_BINDING: exact automatic impact relation identity")?;
         if !ids.insert(id)||!(0.0..=1.0).contains(&real(&request["restitution"])?)||
-            (multi&&request.as_object().is_none_or(|v|v.len()!=2)){
+            (multi&&request.as_object().is_none_or(|v|v.len()!=if mixed{3}else{2})){
             return Err("E_BINDING: unique automatic impact relation and actual material restitution".into());
         }
         let bound=*catalog.get(id).ok_or("E_BINDING: actual signed affine contact relation")?;
         let coefficient=real(&bound["friction"]["coefficient"])?;
+        let coulomb=super::initial_impact::contact_uses_coulomb(law,request)?;
         if bound["kind"]!="nonnegative"||real(&bound["compliance"])?!=0.||
             (coulomb&&coefficient<=0.)||(!coulomb&&coefficient!=0.)||
             !super::friction::independently_admits_boundary(bound,&inputs["collisionGeometry"],b,c)?{
@@ -1377,7 +1378,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                 Ok(value)=>value,
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                     let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
-                    if coulomb{return Err(error);}
+                    if coulomb_single||coulomb_manifold||mixed{return Err(error);}
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
                     let (index,order)=if single{(0,None)}else{
                         if law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"{return Err(error);}

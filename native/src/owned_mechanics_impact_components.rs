@@ -52,9 +52,11 @@ pub(super) fn calibrated(contacts:&[Contact<'_>],metric:&Metric,n:usize,exact_cl
         let mut graphs=Components{parent:(0..contacts.len()).collect(),rank:vec![0;contacts.len()]};
         let mut seen=BTreeMap::<usize,usize>::new();
         for(i,row)in contacts.iter().enumerate(){
-            let tangent=row.constraint["friction"]["expressions"].as_array().filter(|x|x.len()==2)
-                .ok_or("E_BINDING: both physical material tangent expressions")?;
-            for e in [row.equation,&tangent[0],&tangent[1]]{
+            let tangent=if row.coulomb{
+                row.constraint["friction"]["expressions"].as_array().filter(|x|x.len()==2)
+                    .ok_or("E_BINDING: both physical material tangent expressions")?.as_slice()
+            }else{&[][..]};
+            for e in std::iter::once(row.equation).chain(tangent){
                 // Structural incidence, including a derivative that happens
                 // to round to zero, cannot falsely separate contact support.
                 position_only(e,exact_clock,program,b,c)?;

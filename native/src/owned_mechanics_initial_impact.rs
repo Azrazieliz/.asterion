@@ -60,6 +60,21 @@ fn anchor(row:&Value)->Result<[f64;3]>{
 #[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
 #[path="owned_mechanics_impact_work_metric.rs"]mod work_metric;
 
+pub(super) const MIXED_MANIFOLD:&str="asterion.native-initial-mixed-impact-manifold/1";
+
+/// A mixed source law types every member, not only the whole event clock.
+pub(super) fn contact_uses_coulomb(law:&Value,request:&Value)->Result<bool>{
+    if law["schema"]==MIXED_MANIFOLD{
+        return match request["tangentLaw"].as_str(){
+            Some("coulomb")=>Ok(true),
+            Some("frictionless")=>Ok(false),
+            _=>Err("E_BINDING: exact per-contact tangent law in a mixed manifold".into()),
+        };
+    }
+    Ok(law["schema"]=="asterion.native-initial-coulomb-contact-impact/1"||
+        law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1")
+}
+
 fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<(&'a Value,&'a Value,expression::SparseGradient)>{
         let constraints=inputs["constraints"].as_array().ok_or("E_BINDING: actual impact constraint catalog")?;
@@ -102,7 +117,7 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
     Ok((constraint,binding,gradient))
 }
 struct Contact<'a>{id:&'a str,restitution:f64,equation:&'a Value,constraint:&'a Value,binding:&'a Value,gradient:expression::SparseGradient,
-    direction:Vec<(usize,f64)>,inverse_mass:f64,rate:f64}
+    direction:Vec<(usize,f64)>,inverse_mass:f64,rate:f64,coulomb:bool}
 
 fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>)>{
@@ -130,11 +145,16 @@ fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:e
             let demand=-contact.restitution*contact.rate.min(0.)-rate;
             if !demand.is_finite(){return Err("E_NUMERIC: actual local Coulomb restitution demand".into());}
             let mut local=base.clone();
-            let (load,tangent)=if demand<=0.{(0.,None)}else{
+            let (load,tangent)=if demand<=0.{(0.,None)}else if contact.coulomb{
                 let phase=expression::State{coordinates:original.coordinates,velocity:&base,time:original.time};
                 let (normal,tangent)=b.with_live_scope(|b|super::impact_friction::apply(contact.constraint,&contact.gradient,&contact.direction,
                     [demand,contact.inverse_mass],phase,&mut local,metric,program,b,c))?;
                 (normal,Some(tangent))
+            }else{
+                let load=demand/contact.inverse_mass;
+                if !load.is_finite()||load<=0.{return Err("E_NUMERIC: actual mixed manifold frictionless normal load".into());}
+                for &(index,value) in &contact.direction{b.charge(16,c)?;local[index]+=load*value;}
+                (load,None)
             };
             impulses[i]=load;tangents[i]=tangent;
             for j in 0..n{
@@ -190,9 +210,9 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
     let result=b.with_live_scope(|b|->Result<_>{
         let coulomb_single=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
         let coulomb_manifold=law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1";
-        let coulomb=coulomb_single||coulomb_manifold;
+        let mixed_manifold=law["schema"]==MIXED_MANIFOLD;
         let single=coulomb_single||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
-        let simultaneous=coulomb_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+        let simultaneous=coulomb_manifold||mixed_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
         let momentum_tolerance=real(&law["maximumMomentumResidualNewtonSeconds"])?;
         let speed_tolerance=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
         let source_clock=super::cycle::rational(&inputs["clock"]["start"])?;
@@ -224,7 +244,9 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             b.charge(96,c)?;
             let id=request["constraint"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_BINDING: actual impact constraint identity")?;
             let restitution=real(&request["restitution"])?;
-            if !ids.insert(id)||!(0.0..=1.0).contains(&restitution)||simultaneous&&request.as_object().is_none_or(|v|v.len()!=2){
+            let coulomb=contact_uses_coulomb(law,request)?;
+            if !ids.insert(id)||!(0.0..=1.0).contains(&restitution)||
+                simultaneous&&request.as_object().is_none_or(|v|v.len()!=if mixed_manifold{3}else{2}){
                 return Err("E_SCOPE: unique actual enrolled coefficient for every initial impact".into());
             }
             let (constraint,binding,gradient)=bind_contact(inputs,id,coulomb,original,exact_clock,program,b,c)?;
@@ -241,7 +263,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             let mut rate=gradient.time;
             for (i,g) in &gradient.coordinates{b.charge(8,c)?;rate+=*g*velocity[*i];}
             if !rate.is_finite(){return Err("E_EVIDENCE: initial normal speed is unresolved".into());}
-            verified.push(Contact{id,restitution,equation,constraint,binding,gradient,direction,inverse_mass,rate});
+            verified.push(Contact{id,restitution,equation,constraint,binding,gradient,direction,inverse_mass,rate,coulomb});
         }
         if !verified.iter().any(|row|row.rate<0.){
             return Err("E_EVIDENCE: an initial impact requires actual approaching material motion".into());
@@ -264,7 +286,8 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         }
         let mut after=velocity.to_vec();
         let mut impact_groups=Value::Null;
-        let (impulses,tangential)=if coulomb_manifold{
+        let any_coulomb=verified.iter().any(|row|row.coulomb);
+        let (impulses,tangential)=if simultaneous&&any_coulomb{
             let (loads,tangents,actual,groups)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,exact_clock,program,b,c)?;
             impact_groups=json!(groups.iter().map(|members|members.iter().map(|&i|verified[i].id).collect::<Vec<_>>()).collect::<Vec<_>>());
             after=actual;
@@ -308,6 +331,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             closing_proved|=approach.high<0.;
             dissipated=dissipated.add(approach.add(separation).mul(exact(0.5)).mul(exact(lambda)));
             observations.push(json!({"signedConstraint":row.id,"restitution":row.restitution,"effectiveInverseMass":row.inverse_mass,
+                "tangentLaw":if row.coulomb{"coulomb"}else{"frictionless"},
                 "impulseNewtonSeconds":lambda,"approachSpeed":[approach.low,approach.high],"separationSpeed":[separation.low,separation.high],
                 "normalSpeedResidual":[velocity_residual.low,velocity_residual.high],
                 "actualTrianglePair":{"first":row.binding["first"],"second":row.binding["second"]}}));
@@ -362,7 +386,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             let retained=super::held(&energy_balance,b,c)?;b.reserve(retained)?;
         }
         let tangent_receipt=if coulomb_single{tangent_receipts.into_iter().next().unwrap_or(Value::Null)}
-            else if coulomb_manifold{json!(tangent_receipts)}else{Value::Null};
+            else if simultaneous&&any_coulomb{json!(tangent_receipts)}else{Value::Null};
         let work_slack=speed_tolerance*impulses.iter().sum::<f64>();
         if !closing_proved||!work_slack.is_finite()||!dissipated.defined||dissipated.high>work_slack{
             return Err("E_EVIDENCE: material-relative impact work or approaching material motion was not independently admissible".into());
@@ -493,6 +517,81 @@ mod fixtures{
             },
             _=>{},
         }
+    }
+
+    fn mixed_moving_support_fixture()->(Value,Value){
+        let(mut input,mut program)=restitution_fixture(true);
+        let(mut constraints,mut vertices,mut triangles)=(vec![],vec![],vec![]);
+        for i in 0..2{
+            let support=if i==0{json!({"op":"constant","value":0.})}
+                else{json!({"op":"mul","args":[0.25,{"op":"time"}]})};
+            let(mut block,_)=restitution_fixture_with_offset(true,support,i as f64*6.);
+            rebind_fixture_graph(&mut block,i);
+            block["constraints"][0]["id"]=json!(format!("mixed:{i}"));
+            if i==1{block["constraints"][0]["friction"]["coefficient"]=json!(0.);}
+            constraints.push(block["constraints"][0].clone());
+            for(j,row)in block["collisionGeometry"]["vertices"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("vertex:{i}:{j}"));vertices.push(row);
+            }
+            for(j,row)in block["collisionGeometry"]["triangles"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("triangle:{i}:{j}"));
+                row["vertices"]=json!((0..3).map(|k|6*i+3*j+k).collect::<Vec<_>>());triangles.push(row);
+            }
+        }
+        input["collisionGeometry"]["vertices"]=Value::Array(vertices);
+        input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        input["constraints"]=Value::Array(constraints);
+        input["coordinateUnits"]=json!(vec!["m";6]);input["forceUnits"]=json!(vec!["N";6]);
+        let mut inverse=[[0.;6];6];
+        for i in 0..6{inverse[i][i]=0.5;}
+        inverse[0][3]=0.05;inverse[3][0]=0.05;
+        input["inverseMass"]=json!({"matrix":inverse});
+        input["initialContactImpact"]=json!({"schema":MIXED_MANIFOLD,"contacts":[
+            {"constraint":"mixed:0","restitution":0.5,"tangentLaw":"coulomb"},
+            {"constraint":"mixed:1","restitution":0.5,"tangentLaw":"frictionless"}],
+            "maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8});
+        program["frictionSolve"]["maximumIterations"]=json!(64);
+        (input,program)
+    }
+
+    #[test]
+    fn actual_moving_mixed_material_impacts_share_the_metric_but_not_tangent_laws(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let (mut inputs,program)=mixed_moving_support_fixture();
+        let q=[1.,0.,0.,1.,0.,0.];let v=[-2.,1.,0.,-1.5,1.25,0.];
+        let (after,receipt)=apply(&inputs,&program,&q,&v,&mut b,&c).unwrap().unwrap();
+        assert!((after[0]-1.).abs()<1e-8&&(after[3]-1.125).abs()<1e-8);
+        assert!(after[1]<0.5&&after[1]>=0.&&after[4]==v[4]);
+        let normal=receipt["coupledContacts"].as_array().unwrap();
+        assert_eq!(normal[0]["tangentLaw"],"coulomb");
+        assert_eq!(normal[1]["tangentLaw"],"frictionless");
+        let tangents=receipt["coulombTangentialImpulse"].as_array().unwrap();
+        assert_eq!(tangents.len(),1);
+        assert_eq!(tangents[0]["signedConstraint"],"mixed:0");
+        inputs["initialContactImpact"]["contacts"][1]["tangentLaw"]=json!("coulomb");
+        assert!(apply(&inputs,&program,&q,&v,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn simultaneous_exact_discovery_preserves_each_mixed_material_law_across_the_real_flight(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let (mut input,program)=mixed_moving_support_fixture();
+        let law=input.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        input["discoverContactImpact"]=law;
+        input["state"]=json!({"coordinates":[2.,-0.5,0.,1.875,0.,0.],"velocity":[-2.,1.,0.,-1.5,0.,0.],"multipliers":[]});
+        input["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        input["dt"]=json!(1.);input["damping"]=json!(0.);input["forces"]=json!(vec![0.;6]);
+        let result=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        let segments=result["segmentFrames"].as_array().unwrap();
+        assert_eq!(segments.len(),2);
+        let exact=json!({"numerator":1,"denominator":2});
+        assert_eq!(segments[0]["integration"]["sourceClock"]["end"],exact);
+        assert_eq!(segments[1]["integration"]["discoveredImpactClock"],exact);
+        let proof=&segments[1]["integration"]["initialContactImpact"];
+        assert_eq!(proof["coupledContacts"][0]["tangentLaw"],"coulomb");
+        assert_eq!(proof["coupledContacts"][1]["tangentLaw"],"frictionless");
+        assert_eq!(proof["coulombTangentialImpulse"][0]["signedConstraint"],"mixed:0");
+        assert!(segments.iter().all(|v|v["continuousVerification"]["state"]=="proved"));
     }
 
     #[test]
@@ -908,7 +1007,7 @@ mod fixtures{
             let (_,gradient)=expression::sparse(equation,state,&program,&mut b,&c).unwrap();
             let (inverse_mass,direction)=metric.direction(&gradient.coordinates,&mut b,&c).unwrap();
             contacts.push(Contact{id,restitution:0.5,equation,constraint,binding:&constraint["friction"]["geometryBinding"],
-                gradient,direction,inverse_mass,rate});
+                gradient,direction,inverse_mass,rate,coulomb:true});
         }
         let (actual,tangent,result)=solve_frictional_manifold(&contacts,&metric,state,1e-8,&program,&mut b,&c).unwrap();
         assert!((result[0]-1.).abs()<1e-8&&(result[3]-0.75).abs()<1e-8);
