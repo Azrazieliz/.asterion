@@ -487,6 +487,11 @@ public final class PackageView extends View implements AutoCloseable {
         }catch(Exception e){taskError(e);}
     }
     private void collectTaskOutputs(JSONObject output,JSONArray options)throws Exception{
+        JSONObject offer=output.optJSONObject("nativeSceneSaveOffer");
+        if(offer!=null)options.put(new JSONObject().put("label","Save editable scene").put("request",
+            new JSONObject().put("method","nativeSaveE03Scene").put("operation","prepare")
+                .put("object",offer.getString("object")).put("namespace",offer.getString("namespace"))
+                .put("revision",offer.getString("revision")).put("expected",offer.getString("revision"))));
         JSONArray values=output.optJSONArray("outputs");if(values==null||values.length()==0)values=output.optJSONArray("objects");if(values==null)return;
         for(int i=0;i<values.length();i++){JSONObject value=values.optJSONObject(i);if(value==null)continue;if(value.has("production")){collectTaskOutputs(value.getJSONObject("production"),options);continue;}
             if(!value.has("object"))continue;JSONObject request=new JSONObject().put("method","viewSelect").put("object",value.getString("object"));
@@ -682,10 +687,39 @@ public final class PackageView extends View implements AutoCloseable {
             JSONArray options=menu.getJSONArray("options");if(options.length()>2048)throw new IOException("E_LIMIT: representation menu");
             String[] labels=new String[options.length()];for(int i=0;i<labels.length;i++)labels[i]=options.getJSONObject(i).getString("label");
             new AlertDialog.Builder(getContext()).setTitle(menu.getString("title")).setItems(labels,(dialog,index)->{
-                try{render(options.getJSONObject(index).getJSONObject("request").toString());}
-                catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+                try{
+                    JSONObject request=options.getJSONObject(index).getJSONObject("request");
+                    if("nativeSaveE03Scene".equals(request.optString("method"))&&"prepare".equals(request.optString("operation")))prepareNativeSceneSave(request);
+                    else render(request.toString());
+                }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
             }).setNegativeButton("Close",null).show();
         }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+    }
+    private void prepareNativeSceneSave(JSONObject request){
+        if(closed)return;
+        worker.execute(()->{try{
+            JSONObject staged=new JSONObject(file.request(request.toString()));
+            if(!"staged".equals(staged.optString("status"))||staged.optBoolean("published")||!staged.has("candidateRevision"))
+                throw new IOException("No exact unpublished scene revision is ready.");
+            post(()->{if(closed)return;new AlertDialog.Builder(getContext()).setTitle("Save editable scene")
+                .setMessage("Save this scene and its GLB to the current Asterion file.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Save to this file",(dialog,which)->worker.execute(()->{try{
+                    JSONObject commit=new JSONObject(request.toString()).put("operation","commit")
+                        .put("candidateRevision",staged.getString("candidateRevision")).put("publicationGrant",true);
+                    JSONObject saved=new JSONObject(file.request(commit.toString()));
+                    String status=saved.optString("status");
+                    if(!"committed".equals(status)&&!"awaiting-joint-publication".equals(status))
+                        throw new IOException("The scene has not been saved.");
+                    post(()->{if(closed)return;
+                        boolean pending="awaiting-joint-publication".equals(status);
+                        boolean reopen="reopen-required".equals(saved.optString("sessionState"));
+                        String message=pending?"Save is pending the required joint publication.":
+                            reopen?"Scene saved. Reopen this file to use the new revision.":"Editable scene saved.";
+                        Toast.makeText(getContext(),message,Toast.LENGTH_LONG).show();
+                        if(!reopen)refresh();
+                    });
+                }catch(Exception failure){post(()->taskError(failure));}})).show();});
+        }catch(Exception failure){post(()->taskError(failure));}});
     }
     private void searchNativeKnowledge(JSONObject prompt){
         if(closed)return;

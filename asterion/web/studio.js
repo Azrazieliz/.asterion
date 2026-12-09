@@ -1094,6 +1094,38 @@ async function operationOutputs(result, box, owner, expanded) {
   if (!result.outputs?.length && result.objects?.length) for (const object of result.objects) {
     if (object.namespace && object.revision && object.object) { box.append(await renderNative(await resolveCard(object, owner), expanded)); count++; }
   }
+  const saveOffer = result.nativeSceneSaveOffer;
+  if (saveOffer?.object && saveOffer.namespace && saveOffer.revision) {
+    const saveBox = el("div", null, "actions");
+    const source = { object: saveOffer.object, namespace: saveOffer.namespace, revision: saveOffer.revision, expected: saveOffer.revision };
+    saveBox.append(button("Save editable scene", async node => {
+      node.disabled = true;
+      try {
+        const staged = await rpc("nativeSaveE03Scene", { ...source, operation: "prepare" });
+        if (staged.status !== "staged" || !staged.candidateRevision || staged.published) throw new Error("The file did not return an exact unpublished scene revision.");
+        saveBox.replaceChildren(el("p", "Save this scene and its GLB to the current Asterion file.", "caption"),
+          button("Save to this file", async confirmation => {
+            confirmation.disabled = true;
+            try {
+              const saved = await rpc("nativeSaveE03Scene", { ...source, operation: "commit",
+                candidateRevision: staged.candidateRevision, publicationGrant: true });
+              if (saved.status === "awaiting-joint-publication") {
+                saveBox.replaceChildren(el("p", "Save is pending the required joint publication.", "caption"));
+              } else if (saved.status !== "committed") {
+                throw new Error("The scene has not been saved.");
+              } else if (saved.sessionState === "reopen-required") {
+                saveBox.replaceChildren(el("p", "Scene saved. Reopen this file to use the new revision.", "caption"));
+              } else {
+                await load();
+                status("Editable scene saved.");
+              }
+            } finally { confirmation.disabled = false; }
+          }, "primary"),
+          button("Cancel", () => saveBox.replaceChildren(node)));
+      } finally { node.disabled = false; }
+    }));
+    box.append(saveBox);
+  }
   if (result.artifacts?.length) { const downloads = el("div", null, "actions");
     for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; const link = el("a", artifact.filename || words(artifact.format || "Download output"), "button");
       link.href = mediaURL(artifact, { handle: { ...nativePin(artifact, owner), object: artifact.object } }); link.download = artifact.filename || ""; downloads.append(link); }
