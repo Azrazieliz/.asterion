@@ -671,6 +671,9 @@ def d24_frame_projection(reader_requests, truth, budget):
     if color_reference is not None:
         for probe in color_reference["probes"]:
             add(probe["frame"],probe["point"])
+    from .wp04_d24_temporal_witness import projector as temporal_projector, temporal_reference
+    temporal=temporal_reference(truth)
+    temporal_readback=temporal_projector(temporal,False,budget) if temporal is not None else None
     @contextmanager
     def open_projection(previous):
         original=_frames(previous,"edited-plate")[0]
@@ -688,7 +691,8 @@ def d24_frame_projection(reader_requests, truth, budget):
                     offset, rgba = _d24_point(frame,point,budget)
                     sampled[str(offset)]=list(rgba)
                 return {**{k:v for k,v in frame.items() if k!="rgba"},
-                        "wp04SampledRgba":sampled,"wp04ProtectedPreserved":True}
+                        "wp04SampledRgba":sampled,"wp04ProtectedPreserved":True,
+                        **({"wp04TemporalMarks":temporal_readback(index,frame)} if temporal_readback is not None else {})}
             yield capture
     return lambda identity, previous: open_projection(previous) if identity in names else None
 

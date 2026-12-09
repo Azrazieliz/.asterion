@@ -258,7 +258,7 @@ pub(super) fn workspace(policy:&Value,channels:usize,append:usize,b:&mut Budget<
         let bytes=u64::try_from(product(&[side,side,channels.min(3),384])?)?
             .checked_add(gap_workspace).ok_or("E_LIMIT: retained feature hypotheses")?
             .checked_add(u64::try_from(transforms)?.checked_mul(192).ok_or("E_LIMIT: retained affine hypotheses")?).ok_or("E_LIMIT: affine feature workspace")?
-            .checked_add(u64::try_from(append)?.checked_mul(192).ok_or("E_LIMIT: local feature simultaneous frame cross-checks")?)
+            .checked_add(u64::try_from(append)?.checked_mul(640).ok_or("E_LIMIT: local feature simultaneous frame cross-checks")?)
             .ok_or("E_LIMIT: local feature buffers")?;
         Ok(sum.checked_add(bytes).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: simultaneous signed feature tracking state")?)
     })

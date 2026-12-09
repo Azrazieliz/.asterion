@@ -11,6 +11,7 @@ from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
 from .native_experiments import exact_pointer, resolve_observed
 from .wp04_d24_registered_paint import d24_registered_paint_reference
+from .wp04_d24_temporal_witness import temporal_reference, observe_temporal_reference
 
 SCHEMA="asterion.wp04.d24-signed-native-qualification/1"
 OUTPUT="wp04-worked-observation"
@@ -194,6 +195,16 @@ def compile_d24_qualification(*,native,stages,exports,readers,truth,equation_tol
     if (not isinstance(readers,dict) or set(readers)!=set(OUTPUTS) or any(
             readers[key].get("retainFrames")!="d24-protected-and-sampled/1" for key in ("apng","ugoira"))):
         _fail("the real paired media readers must retain only bounded calibrated protected and sampled outputs")
+    temporal=temporal_reference(truth)
+    if temporal is not None:
+        capture=temporal["capture"]
+        capture_source=native["sources"]["original"]["namespace"]
+        if (not capture["resource"].startswith(capture_source+":")
+                or capture["resource"]==native["acceptedObject"]
+                or capture["sha256"] in {native["acceptedSha256"],d24_registered_paint_reference(truth)["heldOutOriginal"]["sha256"]}
+                or any(capture[field]==row[field] for row in native["originalMedia"].values() for field in ("resource","sha256"))
+                or any(stages[step][0]["request"]["spec"]["request"].get("temporalFlowWitness")!=temporal["id"] for step in E04)):
+            _fail("both ordinary native multi-clip exports must select the same distinct independently held-out original recording")
     request=bind_worked_request("D24",stages=stages,exports=exports,readers=readers,d24_native=native)
     request["wp04Qualification"]=SCHEMA
     path="/actualD24SignedNative"
@@ -218,6 +229,15 @@ def compile_d24_qualification(*,native,stages,exports,readers,truth,equation_tol
         "exact_timing":[_assert("/period_frame_count","equal",literal=[6,120])],
         "no_compulsory_3d":[_assert("/actualSampledMotionProbes/actualNativeDependencyScope/enrolledOrRequired3DSpecialist","equal",literal=False),
                             _assert("/actualSampledMotionProbes/actualNativeDependencyScope/actualHostFiles","equal",literal=len(SOURCES))]}
+    if temporal is not None:
+        admission["temporalCaptureSha256"]=temporal["capture"]["sha256"]
+        admission["temporalWitnessId"]=temporal["id"]
+        admission["temporalTransitionCount"]=len(temporal["features"])
+        checks["multi_motion"].extend([
+            _assert(path+"/independentOriginalTemporalMotion/captureSha256","equal",truth="/temporalCaptureSha256"),
+            _assert(path+"/independentOriginalTemporalMotion/witnessId","equal",truth="/temporalWitnessId"),
+            _assert(path+"/independentOriginalTemporalMotion/actualTransitionCount","equal",truth="/temporalTransitionCount"),
+            _assert(path+"/independentOriginalTemporalMotion/verifiedCrossWindowTransitionCount","greater-or-equal",literal=1)])
     instruments=[]
     for name in OBSERVABLES:
         descriptor={"operation":"evaluation.measure/"+METRICS[name],"export_policy":deepcopy(owner_policy),
@@ -282,6 +302,61 @@ def _measure_motion(motion,truth,budget):
             _fail("independently observed exact ordinary closing derivative does not match opening")
         rates.append(opening)
     return samples,rates
+
+
+def _observe_original_temporal_task(construction,terminal,source_lease,reference,budget):
+    observed=construction.get("independentOriginalTemporalMotion")
+    capture=reference["capture"]
+    if (not isinstance(observed,dict) or observed.get("id")!=reference["id"]
+            or observed.get("sourceEvidenceKind")!="raw-pixels-reobserved"
+            or observed.get("conditioningSha256")!=construction["animationSourceState"]["sourceSha256"]
+            or not _actual_dependencies(terminal,source_lease,object_id=capture["resource"])):
+        _fail("the ordinary native multi-clip task omitted actual leased original-stream verification")
+    original=observed["original"]
+    readback=observed.get("originalCaptureReadback") or {}
+    actual=readback.get("observation") or {}
+    original_counts=actual.get("actualSourceEndpointObservation") or {}
+    source_pin=readback.get("sourcePin") or {}
+    expected_pin={"namespace":source_lease["namespace"],"revision":source_lease["revision"],
+        "object":capture["resource"],"sha256":capture["sha256"]}
+    if (source_pin!=expected_pin or original.get("resource")!=capture["resource"] or original.get("mediaSha256")!=capture["sha256"]
+            or readback.get("independentEvidenceRoot")!=original.get("evidenceRoot")
+            or actual.get("witnessId")!=reference["id"] or actual.get("sourceSha256")!=capture["sha256"]
+            or actual.get("sourceEndpointAuthorityCreated") is not False or actual.get("hiddenTrajectoryProved") is not False
+            or actual.get("completeOriginalPacketClockVerified") is not True or actual.get("frameCount")!=120
+            or rational(actual["frameDelay"])!=rational([1,20])
+            or original_counts.get("observedTransitions")!=observed.get("observedTransitions")):
+        _fail("the native task's actual original lease, source pixels, complete clock or result pin differ")
+    windows=construction["nativeWindows"]
+    if not isinstance(windows,list) or not 2<=len(windows)<=120 or len(windows)!=observed.get("observedWindows"):
+        _fail("an original temporal fixture needs actual separately sealed native windows")
+    expected={(row["nativeRole"],row["fromFrame"],row["toFrame"]) for row in reference["features"]}
+    checked=set();cross=set()
+    end=0
+    for window in windows:
+        budget.charge(work=16)
+        if (window["firstFrame"]!=end or type(window["frameCount"]) is not int
+                or not 1<=window["frameCount"]<=120-end):
+            _fail("sealed E04 windows do not exactly cover the actual committed playback clock")
+        live=window.get("committedLocalFeatureObservation") or {}
+        flow=live.get("heldOutTemporalFlow") or {}
+        if (flow.get("id")!=reference["id"] or flow.get("original")!=original
+                or flow.get("expectedTransitions")!=flow.get("observedTransitions")):
+            _fail("every sealed native window must carry its actual original temporal comparison subset")
+        for feature in live.get("features",()):
+            for a,z in (feature.get("originalTemporalFlow") or {}).get("actualObservedFrameIntervals",()):
+                budget.charge(work=4)
+                key=(feature.get("role"),a,z)
+                if key in expected:
+                    if key in checked or not 0<=a<z or not end<=z<end+window["frameCount"]:
+                        _fail("an observed native marker transition escaped its actual committed new-pixel window")
+                    checked.add(key)
+                    if a<end:
+                        cross.add(key)
+        end+=window["frameCount"]
+    if end!=120 or checked!=expected or not cross:
+        _fail("both real native marker tracks and at least one across-window transition must be checked in full")
+    return cross
 
 
 def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
@@ -366,6 +441,8 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
         _fail("actual E01 PNG must match the independently reopened signed input to both E04 tasks")
     receipt_count=0
     trajectories=[]
+    temporal=temporal_reference(truth)
+    temporal_crossings=[]
     with reserved(budget,width*height):
         allowed_motion=_mask(_frames(records,"motion-mask")[0],(width,height),budget)
         for name in E04:
@@ -384,6 +461,9 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
                                              object_id=accepted["object"])):
             _fail("ordinary planar codec task must consume the actual independently reopened E01 plate")
         construction=exact_pointer(envelope,CONSTRUCTION)
+        if temporal is not None:
+            temporal_crossings.append(_observe_original_temporal_task(construction,terminal,
+                _clip_receipt(native,"animation-original","original","animation"),temporal,budget))
         src=construction["animationSourceState"]
         if (src.get("sourceSha256")!=accepted["sha256"] or src.get("frameCount")!=120
                 or not _scope_subset(src.get("originalResourcePin"),{k:accepted[k] for k in ("namespace","revision","object","sha256")})
@@ -421,7 +501,16 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
     counts=[sum(row["status"]==status for row in paint) for status in ("registered","unsupported","protected")]
     if min(counts)<=0:
         _fail("measured paint acceptance must retain the positive inferred ray and both independent negative controls")
-    return {"actualD24SignedNative":{"actualNativeScope":scope,"actualOriginalRaws":originals,"actualAcceptedPlateSha256":accepted["sha256"],
+    temporal_value={}
+    if temporal is not None:
+        shared_crossings=set.intersection(*temporal_crossings)
+        if not shared_crossings:
+            _fail("both independent conventional exports must prove the same cross-window original Motion transitions")
+        independent=observe_temporal_reference(temporal,_frames(records,"apng"),_frames(records,"ugoira"),budget)
+        temporal_value={"independentOriginalTemporalMotion":{
+            **independent,"actualTransitionCount":len(independent["independentTransitions"]),
+            "verifiedCrossWindowTransitionCount":len(shared_crossings)}}
+    return {"actualD24SignedNative":{**temporal_value,"actualNativeScope":scope,"actualOriginalRaws":originals,"actualAcceptedPlateSha256":accepted["sha256"],
                 "actualK01K03K04Operands":len((character,inputs,styled)),"distinctDecodedOriginalCompositions":len(hashes)-2,
                 "actualMotionOperations":[sources[role]["operation"] for role in ("hair","ribbon")],
                 "actualSampledMotionReceipts":receipt_count,"actualIndependentPNGs":sum(records[name]["mediaType"]=="image/png" for name in OUTPUTS),

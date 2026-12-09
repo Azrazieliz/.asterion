@@ -58,7 +58,8 @@ pub(super) fn selected<'a>(policy:Option<&'a Value>,tracks:Option<&Value>,input:
 
 #[derive(Default)]
 pub(super) struct Trace<'a>{
-    pending:&'a [Value],len:usize,checked:usize,maximum_error:i64,nonstationary:usize,reacquired:usize,original_capture:bool
+    pending:&'a [Value],len:usize,checked:usize,maximum_error:i64,nonstationary:usize,reacquired:usize,original_capture:bool,
+    observed_intervals:Vec<[usize;2]>
 }
 impl<'a> Trace<'a>{
     pub(super) fn start(scope:Option<&'a Value>,role:&str,offset:usize,append:usize,original_capture:bool,b:&mut Budget<'_>)->Result<Self>{
@@ -75,7 +76,9 @@ impl<'a> Trace<'a>{
         let first=own.partition_point(|row|row["toFrame"].as_u64().unwrap_or(0)<offset as u64);
         let last=own.partition_point(|row|row["toFrame"].as_u64().unwrap_or(0)<until as u64);
         let pending=&own[first..last];
-        Ok(Self{pending,len:pending.len(),original_capture,..Self::default()})
+        let mut observed_intervals=Vec::new();
+        if !original_capture{observed_intervals.try_reserve_exact(pending.len())?;}
+        Ok(Self{pending,len:pending.len(),original_capture,observed_intervals,..Self::default()})
     }
     pub(super) fn expected(&self)->usize{self.len}
     pub(super) fn has_expected(&self)->bool{self.len!=0}
@@ -107,6 +110,7 @@ impl<'a> Trace<'a>{
             return Err("E_UNACCEPTED: actual committed raster motion disagrees with independent original temporal direction or displacement".into());
         }
         self.checked+=1;self.nonstationary+=usize::from(moving);self.reacquired+=usize::from(frame-first>1);
+        if !self.original_capture{self.observed_intervals.push([prior_frame,frame]);}
         self.maximum_error=self.maximum_error.max(i64::try_from(dx.abs().max(dy.abs()))?);
         self.pending=&self.pending[1..];
         Ok(())
@@ -115,6 +119,7 @@ impl<'a> Trace<'a>{
         if self.checked!=self.len{return Err("E_EVIDENCE: native output did not observe all applicable original temporal witness ticks".into());}
         Ok(json!({"checkedTransitions":self.checked,"nonstationaryTransitions":self.nonstationary,
             "checkedReacquisitionIntervals":self.reacquired,"maximumLatticeErrorComponent":self.maximum_error,
+            "actualObservedFrameIntervals":self.observed_intervals,
             "hiddenTrajectoryProved":false,
             "originalScope":"signed sparse local visible-endpoint displacement; not whole-image similarity or production qualification"}))
     }
