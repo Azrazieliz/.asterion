@@ -920,11 +920,12 @@ def _raster_functions(functions, define, call, plan, policy):
                 Q("ge",G(V("stack"),"/coverage"),C(1.0)) if channels==3 else C(True)),
                 R(values=stack_values, layers=G(V("stack"),"/layers")), C(None))))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
-    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9","/10"))
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9","/10","/11"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
-    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith(("/8","/9","/10"))
+    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith(("/8","/9","/10","/11"))
+    mixed_original=bool(stacked_backings and material_policy["schema"].endswith("/11"))
     if isolated_backings:
-        subpixel_backing=material_policy["schema"].endswith(("/7","/8","/9","/10"))
+        subpixel_backing=material_policy["schema"].endswith(("/7","/8","/9","/10","/11"))
         # The lower layer is the immediately underlying actual moved region.
         # An independently measured patch is not a new guess from the flattened
         # completion, and its unsupported neighbouring pixels stay unresolved.
@@ -1024,6 +1025,19 @@ def _raster_functions(functions, define, call, plan, policy):
                 Q("eq",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(lower,"/cell/layer"))),V("point")),C(None))),
                 read_backing,C(None)))
         if stacked_backings:
+            if mixed_original:
+                # A moved chart which was already directly visible is not
+                # required to fabricate a different original backing tile.
+                straight=G(V("measured"),"/values")
+                effective=Concat(Map(C([0,1,2]),At(straight,V("ch")),"ch"),
+                    List(A("sub",A("mul",C(2.),G(V("measured"),"/coverage")),C(1.)))) if channels==4 else straight
+                directly_observed=T(Q("eq",Len(G(lower,"/cell/pigment")),C(0)),
+                    call("observed-ray-layer",lower,V("point"),V("originalCells"),V("source")),C(None))
+                eligible=L([("measured",directly_observed)],T(Both(Q("ne",V("measured"),C(None)),
+                    Q("gt",G(V("measured"),"/coverage",C(0.)),C(0.))),
+                    R(values=effective,separateMedia=C(None),proof=R(sourceKind=C("visible-original-footprint"),
+                        region=G(lower,"/cell/region"),currentLayer=G(lower,"/cell/layer"),
+                        sourceCoordinate=G(V("measured"),"/sourceCoordinate"),surfaceOpacity=G(lower,"/cell/opacity"))),eligible))
             define("isolated-backed-layer",["front","lower","cells","originalCells","source","point"],eligible)
             candidates=Filter(call("visible-hits",V("cells"),V("point")),
                 Q("lt",G(V("item"),"/cell/layer"),G(V("front"),"/cell/layer")))
@@ -1044,14 +1058,15 @@ def _raster_functions(functions, define, call, plan, policy):
             rgb=Map(C([0,1,2]),A("max",C(-1.),A("min",C(1.),
                 A("div",At(G(V("mixture"),"/premult"),V("item")),G(V("mixture"),"/coverage")))))
             rgba=Concat(rgb,List(A("sub",A("mul",C(2.),G(V("mixture"),"/coverage")),C(1.)))) if channels==4 else rgb
-            distinct_media={"op":"unique","value":Map(V("observedLayers"),G(V("item"),"/separateMedia"))}
+            separately_acquired=Filter(V("observedLayers"),Q("ne",G(V("item"),"/separateMedia",C(None)),C(None))) if mixed_original else V("observedLayers")
+            distinct_media={"op":"unique","value":Map(separately_acquired,G(V("item"),"/separateMedia"))}
             # Without an encoded alpha channel RGB cannot represent a
             # stack still transmitting beyond its measured support. A
             # separately observed opaque member closes that support;
             # other measured RGB members may still carry dynamic opacity.
             rgb_closed=Q("gt",Len(Filter(V("observedLayers"),Q("ge",G(V("item"),"/proof/surfaceOpacity"),C(1.)))),C(0)) if channels==3 else C(True)
             complete=L([("observedLayers",lower_layers)],T(Both(_all(V("observedLayers"),Q("ne",V("item"),C(None))),
-                Q("eq",Len(distinct_media),Len(V("observedLayers"))),rgb_closed),L([("mixture",fold)],T(Q("gt",G(V("mixture"),"/coverage"),C(0.)),
+                Q("eq",Len(distinct_media),Len(separately_acquired)),rgb_closed),L([("mixture",fold)],T(Q("gt",G(V("mixture"),"/coverage"),C(0.)),
                     R(values=rgba,proof=Map(V("observedLayers"),G(V("item"),"/proof"))),C(None))),C(None)))
             define("isolated-backing",["front","cells","originalCells","source","point"],
                 L([("candidateHits",candidates),("depths",layer_indices)],
@@ -1246,9 +1261,11 @@ def _raster_functions(functions, define, call, plan, policy):
     # not just the first witness or one example per region pair. A sealed
     # native window consumer compares only newly committed actual output.
     stack_samples=Filter(V("samples"),Q("ne",G(V("item"),"/isolatedBackingStack",C(None)),C(None)))
-    ray_cells=Map(G(V("actualFrame"),"/cells"),R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),
-        points=G(V("item"),"/points"),original=G(V("item"),"/original"),flow=G(V("item"),"/flow"),
-        surfaceOpacity=G(V("item"),"/opacity"),pigmentCount=Len(G(V("item"),"/pigment"))))
+    def ray_cells_for(cells):
+        return Map(cells,R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),
+            points=G(V("item"),"/points"),original=G(V("item"),"/original"),flow=G(V("item"),"/flow"),
+            surfaceOpacity=G(V("item"),"/opacity"),pigmentCount=Len(G(V("item"),"/pigment"))))
+    ray_cells=ray_cells_for(G(V("actualFrame"),"/cells"))
     current_frame=Z("add",V("origin"),V("local"))
     heldout=[] if material_policy is None else [
         {key:r[key] for key in ("artworkSha256","frame","frameDelay","totalFrames")} for r in material_policy.get("heldOutRayTraces",())]
@@ -1263,6 +1280,7 @@ def _raster_functions(functions, define, call, plan, policy):
         material_samples=R(schema=C("asterion.native-artwork-revealed-material-samples/2" if composite_receipts
             else "asterion.native-artwork-revealed-material-samples/1"),
             sourceSha256=G(V("source"),"/sourceSha256"),
+            **({"originalRayCells":ray_cells_for(V("originalCells"))} if mixed_original else {}),
             **({"sequenceClock":G(V("source"),"/materialClock")} if heldout else {}),
             frames=Map(Range(C(0),V("real")),L([
                 ("actualFrame",At(V("measured"),V("local"))),

@@ -715,7 +715,8 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     }else{Value::Null};
     let (material_frontier,material_observation)=if let Some(policy)=material_policy{
         if matches!(policy["schema"].as_str(),Some("asterion.native-revealed-material-continuity-policy/9"|
-            "asterion.native-revealed-material-continuity-policy/10"))&&!material_samples.is_null(){
+            "asterion.native-revealed-material-continuity-policy/10"|
+            "asterion.native-revealed-material-continuity-policy/11"))&&!material_samples.is_null(){
             checked_frame_delay(&input["frameDelay"])?;
             let exact=&material_samples["sequenceClock"];
             if exact["totalFrames"].as_u64()!=Some(u64::try_from(total)?)||exact["frameDelay"]!=input["frameDelay"]{
