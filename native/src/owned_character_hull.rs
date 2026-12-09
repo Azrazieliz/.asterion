@@ -326,6 +326,11 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             ||pair_policy["independentBody"]["exactSeamJoining"].is_null())
         ||request["bindIndependentBodyRig"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["rigBinding"].is_null())
         ||request["bindIndependentBodyRig"]!=true&&!request["bodyRigBinding"].is_null()
+        ||request["combineIndependentBodyRigAndAppearance"]==true&&
+            (request["bindIndependentBodyRig"]!=true||request["useExactSeamJoinedBodyForRig"]==true
+                ||(request["fitIndependentBodyAppearance"]!=true&&request["transferIndependentBodyAppearance"]!=true)
+                ||pair_policy["independentBody"]["rigBinding"]["measuredAttachmentRegion"].is_null()
+                ||pair_policy["independentBody"]["retainedAppearance"]["bodySurface"]!="local-measured-attachment")
         ||request["fitIndependentBodyAppearance"]==true&&(!separate||request["composeIndependentBody"]!=true
             ||request["transferIndependentBodyAppearance"]==true
             ||pair_policy["independentBody"]["retainedAppearance"]["fitFieldEvidenceRoot"].is_null())

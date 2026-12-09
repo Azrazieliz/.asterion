@@ -4557,3 +4557,11 @@ Both use the same owned law and charge actual chart evaluation.
 An analytic primary-pixel fixture distinguishes the retained
 continuous color from a constant or incorrectly ordered corner.
 Conventional GLB and full material parity are not inferred.
+
+The local Character rig and separately supported bare appearance can
+now be instantiated together as a native posed body on explicit
+request. Exact shared geometry pins, component IDs and original
+oriented chart corners are rechecked before the compatible coefficients
+are assigned to actual triangles. Existing weights and joints are
+preserved. Unverified faces remain explicitly unresolved rather than
+being painted by inference.

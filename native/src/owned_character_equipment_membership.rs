@@ -13,6 +13,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_independent_body_appearance.rs"]mod independent_body_appearance;
 #[path="owned_character_membership_subfacets.rs"]mod subfacets;
 #[path="owned_character_membership_attach.rs"]mod attachment;
+#[path="owned_character_matched_body.rs"]mod matched_body;
 
 
 fn key(value:&Value)->Result<&str>{
@@ -570,6 +571,16 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let body_binding=if request["bindIndependentBodyRig"]==true{
             body_rig::bind_composed(&body,request,&policy["independentBody"]["rigBinding"],policy,&seen,b,c)?
         }else{Value::Null};
+        let combined=if request["combineIndependentBodyRigAndAppearance"]==true{
+            let rig_scope=&policy["independentBody"]["rigBinding"];
+            let material_scope=&policy["independentBody"]["retainedAppearance"];
+            if rig_scope["measuredAttachmentRegion"].is_null()||
+                rig_scope["measuredAttachmentRegion"]!=material_scope["measuredAttachmentRegion"]||
+                rig_scope["bindingGeometryDigest"]!=material_scope["measuredAttachmentGeometrySha256"]{
+                return Err("E_SCOPE: actual native rig and appearance must separately enroll the same original measured attachment".into());
+            }
+            matched_body::bind(&body_binding,&appearance,b,c)?
+        }else{Value::Null};
         let any_subregions=partial["nativeConnectedSubregions"].as_array().is_some_and(|rows|!rows.is_empty());
         let mut result=json!({"schema":"asterion.character-controlled-body-equipment-membership/1",
             "state":if resolved[0]+resolved[1]>0{"independent-partial-native-body-equipment-representations"}
@@ -584,7 +595,9 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             "canonicalMutation":false});
         result["faceAssignments"]=Value::Array(assignments);result["regions"]=regions;
         if !partial.is_null(){result["independentlyMeasuredMixedFacetSubregions"]=partial;}
-        result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;result["independentBodyRepresentation"]=body;result["independentBodyRigBinding"]=body_binding;result["independentBodyAppearance"]=appearance;Ok(result)
+        result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;result["independentBodyRepresentation"]=body;result["independentBodyRigBinding"]=body_binding;result["independentBodyAppearance"]=appearance;
+        if !combined.is_null(){result["independentMatchedRigAndAppearanceBody"]=combined;}
+        Ok(result)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(retained)?;Ok(result)

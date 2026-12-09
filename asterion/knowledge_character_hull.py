@@ -135,6 +135,12 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ("rigBindingScope",Require(T(bind_rig,Both(infer_membership,
             Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),C(membership_rig is not None)),C(True)),C(True),
             "actual-enrolled-body-rest-rig-and-independent-measured-pose-sources")),
+        ("combinedBodyScope",Require(T(Q("eq",G(V("request"),"/combineIndependentBodyRigAndAppearance",C(False)),C(True)),
+            Both(bind_rig,bind_appearance,
+                Q("eq",G(V("request"),"/useExactSeamJoinedBodyForRig",C(False)),C(False)),
+                C("measuredAttachmentRegion" in enrollment.get("independentBody",{}).get("rigBinding",{})),
+                C(enrollment.get("independentBody",{}).get("retainedAppearance",{}).get("bodySurface")=="local-measured-attachment")),
+            C(True)),C(True),"actual-exact-same-native-attachment-rig-and-independent-body-appearance")),
         ("bodyCompositionScope",Require(Both(
             T(Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
                 Both(infer_membership,C("independentBody" in enrollment)),C(True)),
