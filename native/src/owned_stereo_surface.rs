@@ -296,3 +296,104 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
     let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(result)
 }
+
+/// Replay the original held-out metric witness on the independently decoded
+/// conventional active scene, not on the fitter's own point roster.
+pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let out=b.with_live_scope(|b|{
+        let decoded=&inputs["decoded"];
+        let document=&decoded["document"];
+        let scene=usize::try_from(document["scene"].as_u64().unwrap_or(0))?;
+        let root=document["scenes"].as_array().and_then(|rows|rows.get(scene))
+            .and_then(|row|row["nodes"].as_array()).filter(|rows|rows.len()==1)
+            .ok_or("E_EXPORT: exactly one active calibrated stereo surface root")?;
+        let node=usize::try_from(root[0].as_u64().ok_or("E_EXPORT: actual active stereo surface node")?)?;
+        let node=decoded["nodes"].as_array().and_then(|rows|rows.get(node)).ok_or("E_EXPORT: actual decoded stereo node")?;
+        let identity=json!([[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]]);
+        if node["matrix"]!=identity||node["children"].as_array().is_none_or(|v|!v.is_empty())||
+            !node["skin"].is_null()||!node["weights"].is_null(){
+            return Err("E_EXPORT: active stereo surface does not preserve its admitted exact world frame".into());
+        }
+        let mesh=node["mesh"].as_u64().ok_or("E_EXPORT: active stereo node is not a mesh")?;
+        let parts=decoded["parts"].as_array().filter(|v|!v.is_empty()).ok_or("E_EXPORT: decoded stereo mesh parts")?;
+        let mut vertices=Vec::new();let mut faces=Vec::new();
+        let mv=cap(limits,"maximumVertices")?;
+        let mf=cap(limits,"maximumTriangles")?;
+        for part in parts{
+            b.charge(1,c)?;
+            if part["mesh"].as_u64()!=Some(mesh)||part["mode"]!="Triangles"||part["morphTargets"].as_array().is_none_or(|m|!m.is_empty()){
+                return Err("E_EXPORT: independently decoded stereo scene contains a foreign or transformed surface".into());
+            }
+            let p=part["vertices"].as_array().filter(|p|!p.is_empty()&&vertices.len().checked_add(p.len()).is_some_and(|n|n<=mv))
+                .ok_or("E_LIMIT: decoded calibrated stereo position extent")?;
+            let indices=part["indices"].as_array().filter(|v|!v.is_empty()&&v.len()%3==0&&faces.len().checked_add(v.len()/3).is_some_and(|n|n<=mf))
+                .ok_or("E_LIMIT: actual decoded indexed stereo geometry")?;
+            // Conservative vector growth, alongside the full decoded input.
+            let held=p.len().checked_add(indices.len()/3).and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: stereo decoded ray workspace")?;
+            b.reserve(u64::try_from(held)?)?;
+            let base=vertices.len();
+            for point in p{b.charge(1,c)?;vertices.push(finite_row::<3>(point)?);}
+            for tri in indices.chunks_exact(3){
+                b.charge(1,c)?;
+                let vertex=|j:usize|->Result<usize>{let local=usize::try_from(tri[j].as_u64().ok_or("E_EXPORT: decoded stereo face index")?)?;
+                    if local>=p.len(){return Err("E_EXPORT: stereo primitive index escaped decoded position accessor".into());}Ok(base+local)};
+                faces.push([vertex(0)?,vertex(1)?,vertex(2)?]);
+            }
+        }
+        let mut checked=observe_independent(&vertices,&faces,&inputs["heldout"],limits,b,c)?;
+        checked["reopenedGlbSha256"]=decoded["sourceSha256"].clone();
+        checked["usedActualActiveScene"]=json!(true);
+        Ok(checked)
+    })?;
+    let extent=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(extent)?;b.charge(extent.div_ceil(16)+1,c)?;Ok(out)
+}
+
+#[cfg(test)]
+mod future_calibrated_fixture{
+    use super::*;
+    use image::{ImageEncoder,Rgba};
+
+    fn encoded_png(image:&RgbaImage)->Vec<u8>{
+        let mut bytes=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(image.as_raw(),image.width(),image.height(),
+            image::ExtendedColorType::Rgba8).unwrap();
+        bytes
+    }
+    fn texture(x:u32,y:u32)->Rgba<u8>{
+        let r=(x*1771+y*3947+x*y*11311+17)%251;Rgba([r as u8,r as u8,r as u8,255])
+    }
+    fn settings()->Value{
+        json!({"inverseDepthSamples":121,"patchRadiusPixels":1,"minimumTextureVariance":0.0001,
+        "minimumCorrelation":0.97,"minimumDistinctCorrelationMargin":0.0001,"maximumReciprocalPixels":0.3,
+        "maximumReciprocalMetres":0.04,"maximumSurfaceEdgeMetres":0.4,"maximumNeighbourDepthRatio":1.05,
+        "minimumAlpha":255,"maximumOriginalBytes":4096,"maximumRasterPixelsPerView":256,
+        "maximumVertices":256,"maximumTriangles":256,"minimumBaselineMetres":0.15,"sampleSpacingPixels":2,
+        "maximumIndependentDepthPixels":4,"maximumIndependentErrorSigma":3.0,"minimumIndependentSamples":1,
+        "minimumIndependentCoverage":1.0})
+    }
+
+    #[test]
+    fn original_stereo_correspondence_retains_metric_geometry_and_refuses_invented_depth(){
+        let (w,h)=(14,14);
+        let a=encoded_png(&RgbaImage::from_fn(w,h,texture));
+        let z=encoded_png(&RgbaImage::from_fn(w,h,|x,y|texture(x+3,y)));
+        let p=[[30.,0.,6.,0.],[0.,30.,6.,0.],[0.,0.,1.,0.]];
+        let q=[[30.,0.,6.,-6.],[0.,30.,6.,0.],[0.,0.,1.,0.]];
+        let mut request=json!({"bytes":a,"rightBytes":z,"heldout":null,
+            "calibration":{"schema":"asterion.calibrated-original-stereo-pair/1",
+            "imageOrigin":"top-left-pixel-centers","lengthUnit":"m","frame":"metric-source","component":"observable-patch",
+            "leftProjection":p,"rightProjection":q,"leftExtent":[w,h],"rightExtent":[w,h],
+            "leftDepthRangeMetres":[1.,3.],"rightDepthRangeMetres":[1.,3.],
+            "sourceSha256":[format!("{:x}",Sha256::digest(&a)),format!("{:x}",Sha256::digest(&z))]}});
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<28);
+        let original=reconstruct(&request,&settings(),&mut b,&cancel).unwrap();
+        assert_eq!(original["missesLeftOpen"],true);
+        let fitted=original["components"][0]["vertices"].as_array().unwrap();
+        assert!(fitted.len()>6&&fitted.iter().all(|v|(v[2].as_f64().unwrap()-2.).abs()<0.04));
+        request["calibration"]["sourceSha256"][1]=json!(format!("{:x}",Sha256::digest(&a)));
+        let mut b=Budget::new(1<<24,1<<28);
+        assert!(reconstruct(&request,&settings(),&mut b,&cancel).is_err());
+    }
+}

@@ -1397,6 +1397,7 @@ mod stereo_surface;
 pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     if program["format"]=="stereo-surface"{return stereo_surface::reconstruct(inputs,&program["stereo"],b,c);}
+    if program["format"]=="stereo-depth-reopen"{return stereo_surface::observe_export(inputs,&program["stereo"],b,c);}
     let encoded=&inputs["bytes"];
     let encoded=encoded.get("nativeBytes").unwrap_or(encoded).as_array().ok_or("E_TYPE: native encoded byte string")?;
     b.reserve(u64::try_from(encoded.len())?)?;

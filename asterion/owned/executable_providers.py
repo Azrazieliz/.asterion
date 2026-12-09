@@ -1592,10 +1592,16 @@ class ExecutableNativeConstructor:
                         "contract":contract(fit,["bytes","rightBytes","calibration","heldout"],
                             ["components","frame","lengthUnit","sourceSha256","independentDepthObservation","rasterSampleSites","supportedMeshVertices","missesLeftOpen"],
                             nullable=["heldout"])})
+                    replay=prefix+"observe-reopened-calibrated-stereo"
+                    codecs.append({"operation":replay,"program":{"schema":"asterion.codec/1","format":"stereo-depth-reopen",
+                        "stereo":enrollment["policy"]},"kernel":"media.decode","max_input_bytes":maximum_input,
+                        "contract":contract(replay,["decoded","heldout"],
+                            ["state","actualVisibleDepthCount","hitCount","maximumErrorSigma","heldoutUsedForFitting",
+                             "reopenedGlbSha256","usedActualActiveScene"])})
                     stereo="produce/calibrated-stereo/"+label
                     plans.append({**base,"operation":stereo,"kind":"native-editable-stereo-surface","stereo":enrollment,
                         "surface_preparation":preparation,
-                        "entries":{key:native_entries[key] for key in ("export","export_decode","depth_decode")}|{"stereo_fit":fit},
+                        "entries":{key:native_entries[key] for key in ("export","export_decode","depth_decode")}|{"stereo_fit":fit,"stereo_reopen":replay},
                         "mode":"creative","input_defaults":{"capture":next(iter(enrollment["collections"]))},
                         "contract":contract(stereo,["capture","revision","seed"],["artifacts","objects","outputs","construction","state"])})
                     options=[{"value":key,"label":key} for key in enrollment["collections"]]
