@@ -615,3 +615,17 @@ def test_portable_owned_character_reopens_one_exact_observed_pose_without_receiv
     assert "direct-local-controls-and-original-evidence-bind-the-retained-rig" in nodes
     assert "reusablePose" in metric_reconstruction_contract()["outputs"]
     assert all(not isinstance(node,dict) or node.get("op")!="native.invoke" for node in nodes)
+
+
+def test_owned_garment_skin_acquisition_feeds_existing_portable_element_reader():
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.creator_character_elements import measured_element_skin_function, portable_element_program
+    program = {"schema":"asterion.program/1","body":{"op":"const","value":{}},
+               "functions":{"creator.metric.articulated-element":measured_element_skin_function([])}}
+    _validate_program(program,set())
+    assert "geometry.bind-character-element-rig" in list(walk(program))
+    assert "actual-signed-original-garment-pose-record" in list(walk(program))
+    res = portable_element_program()
+    _validate_program(res,set())
+    assert "exact-portable-garment-skin-and-original-materials" in list(walk(res))
+    assert "/rigAcquisition" in list(walk(res))

@@ -41,6 +41,10 @@ pub(super) fn bind_metric_rig(candidate:&Value,request:&Value,policy:&Value,b:&m
     equipment_membership::bind_metric_body(candidate,request,policy,b,c)
 }
 
+pub(super) fn acquire_element_skin(element:&Value,body:&Value,records:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    equipment_membership::acquire_element_skin(element,body,records,policy,b,c)
+}
+
 pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     equipment_membership::extract_creator_equipment(bare,equipped,request,policy,b,c)
 }

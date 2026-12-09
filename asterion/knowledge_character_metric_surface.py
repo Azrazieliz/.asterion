@@ -672,7 +672,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                     and isinstance(e.get("equippedMetricScope"),str))
         for scope_index,(key,entry) in enumerate(prepared.items()):
             if key in auxiliary:
-                if any(row["scopes"][key].get(field) is not None for field in ("rig","appearance","measuredIndependentElements","independentElements")):
+                if any(row["scopes"][key].get(field) is not None for field in ("rig","appearance","measuredIndependentElements","independentElements","independentElementRigging")):
                     fail("unscoped_creator_elements","A worn extraction scope cannot also be a bare Character or another equipment acquisition")
                 continue
             # Registered source scopes are compiler data, not caller-supplied arrays.
@@ -751,7 +751,8 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 bindings.append(("material",C(None)))
             scene=T(Both(Q("ne",V("rig"),C(None)),Q("ne",V("material"),C(None))),
                 {"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("material")},C(None))
-            from .owned.creator_character_elements import prepare_elements, element_acquisition_function, acquire_measured_elements
+            from .owned.creator_character_elements import (prepare_elements, element_acquisition_function, acquire_measured_elements,
+                prepare_element_skin, measured_element_skin_function)
             elements=prepare_elements(enrolled.get("independentElements"),scope,authorized,occupied,register)
             if elements:
                 program["functions"]["creator.metric.element"]=element_acquisition_function()
@@ -759,8 +760,15 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 authorized,occupied,register,(assembly.operation(decode),assembly.namespace,p),elements)
             program["functions"].update(element_functions)
             retained_elements=Map(C(elements),Call("creator.metric.element",V("item"),V("scope"))) if elements else C([])
+            measured=Concat(retained_elements,List(*actual_elements))
+            existing={element["owner"]:element["role"] for element in elements}
+            existing.update({owner:row["role"] for owner,row in (enrolled.get("measuredIndependentElements") or {}).items()})
+            skin=prepare_element_skin(enrolled.get("independentElementRigging"),scope,authorized,occupied,register,rig,existing)
+            if skin:
+                program["functions"]["creator.metric.articulated-element"]=measured_element_skin_function(skin)
+                measured=Map(measured,Call("creator.metric.articulated-element",V("item"),V("rig")))
             result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=scene,
-                independentElements=Concat(retained_elements,List(*actual_elements))))
+                independentElements=measured))
             name=prefix+f"K01-measured-scope-{index}-{scope_index}"
             # Every candidate path is bound to the exact admitted construction
             # identity and to real source records supplied to this Creator run.

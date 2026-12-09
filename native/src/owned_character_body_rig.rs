@@ -10,6 +10,12 @@ use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 type Matrix=[[f64;4];4];
 #[path="owned_character_body_rig_multi.rs"]mod multi;
 #[path="owned_character_body_marker_pose.rs"]mod marker_pose;
+#[path="owned_character_element_skin.rs"]mod element_skin;
+
+pub(super) fn acquire_element_skin(element:&Value,body:&Value,records:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    element_skin::acquire(element,body,records,policy,b,c)
+}
+
 
 pub(super) fn digest(domain:&str,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.with_live_scope(|b|{
@@ -1028,6 +1034,48 @@ mod tests{
         altered["registeredPoseSha256"]=json!(id);
         policy["posePins"][altered["evidenceRoot"].as_str().unwrap()]["registeredPoseSha256"]=json!(id);
         assert!(run(&body,&request,&policy,&membership).is_err());
+    }
+    #[test]
+    fn separately_captured_garment_acquires_and_reopens_a_native_skin_without_body_geometry(){
+        let (body,request,policy,membership)=fixtures(false,false);
+        let actual=run(&body,&request,&policy,&membership).unwrap();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let xyz=[[0.,0.,1.4],[1.,0.,1.4],[0.,1.,1.4]];
+        let raw=json!({"frame":"registered-world","units":"m","space":"world","deformation":"final","vertices":xyz,
+            "faces":[[0,1,2]],"faceOwnership":[["independent-coat"]],"material":{"baseColor":[0.2,0.3,0.4,1.]}});
+        let rest=crate::owned_element::isolate(&raw,&json!("independent-coat"),&mut b,&c).unwrap();
+        let rest_id=digest_fixture("K01-independent-isolated-element-rig-rest/v1",&rest);
+        let source=json!({"element":"independent-coat","role":"clothing","native":rest,"canonicalMutation":false,"evidenceRoot":"independent-coat-rest-capture"});
+        let mut rows=Vec::new();let mut pins=serde_json::Map::new();
+        for (i,pose) in actual["measuredPoseLibrary"].as_array().unwrap().iter().enumerate(){
+            let id=format!("coat-capture-{i}");let sha=format!("{:064x}",i+60);
+            let d=tuple::<3>(&pose["joints"][1]["translation"]).unwrap();
+            let measurements=xyz.iter().zip([0.20,0.60,0.40]).map(|(p,weight)|{
+                let observed:Point=std::array::from_fn(|k|p[k]+weight*d[k]);
+                json!({"state":"observed-registered-metric","position":observed,"maximumPositionErrorMetres":0.00001})
+            }).collect::<Vec<_>>();
+            pins.insert(id.clone(),json!({"partition":pose["partition"],"registeredPoseSha256":pose["id"],"sourceMediaSha256":sha}));
+            rows.push(json!({"schema":"asterion.character-independent-measured-element-pose/1","elementIdentity":"independent-coat",
+                "characterForm":actual["characterForm"],"bodyRigCatalogDigest":actual["actualRigCatalogDigest"],
+                "bodyGeometryDigest":actual["bindingGeometryDigest"],"restElementDigest":rest_id,"equippedConfigurationSha256":"1".repeat(64),
+                "frame":"registered-world","units":"m","measurementState":"source-asserted-measured-isolated-element",
+                "partition":pose["partition"],"registeredPoseSha256":pose["id"],"sourceMediaSha256":sha,
+                "evidenceRoot":id,"sourceWork":format!("coat-independent-work-{i}"),"captureLineage":[format!("coat-original-lineage-{i}")],
+                "measurements":measurements}));
+        }
+        let authority=json!({"schema":"asterion.character-independently-measured-element-rig/1","elementIdentity":"independent-coat",
+            "elementRole":"clothing","characterForm":actual["characterForm"],"registeredRestPoseSha256":actual["restPoseSha256"],
+            "equippedConfigurationSha256":"1".repeat(64),"restElementDigest":rest_id,"bodyRigCatalogDigest":actual["actualRigCatalogDigest"],
+            "bodyGeometryDigest":actual["bindingGeometryDigest"],"fitting":policy,"captures":pins,"jointSupport":[[0,1],[0,1],[0,1]]});
+        let measured=acquire_element_skin(&source,&actual,&json!(rows),&authority,&mut b,&c).unwrap();
+        assert_eq!(measured["state"],"independently-observed-portable-element-skin");
+        assert_eq!(measured["native"]["vertices"],json!(xyz));
+        assert_eq!(measured["native"]["material"],source["native"]["material"]);
+        assert_eq!(measured["native"]["isolation"]["bodyGeometryIncluded"],false);
+        assert_eq!(measured["native"]["joint_indices"],json!([[0,1],[0,1],[0,1]]));
+        assert_eq!(measured["heldoutUsedForFitting"],false);
+        rows[2]["measurements"][0]["position"][2]=json!(1.9);
+        assert!(acquire_element_skin(&source,&actual,&json!(rows),&authority,&mut b,&c).is_err());
     }
     #[test]
     fn actual_missing_or_conflicting_heldout_pose_does_not_replace_static_independent_geometry(){

@@ -30,6 +30,10 @@ pub(super) fn combine_metric_body(rig:&Value,appearance:&Value,b:&mut Budget,c:&
     matched_body::bind_metric(rig,appearance,b,c)
 }
 
+pub(super) fn acquire_element_skin(element:&Value,body:&Value,records:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    body_rig::acquire_element_skin(element,body,records,policy,b,c)
+}
+
 pub(super) fn bind_metric_body(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let scope=&candidate["scope"];

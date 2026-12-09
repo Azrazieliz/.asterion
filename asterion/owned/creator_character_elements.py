@@ -12,7 +12,7 @@ ROLES=("clothing","weapons","equipment")
 
 def element_contract():
     return ordinary_contract("character","measured-element",["element","dimension"],
-        ["native","source","bodyRequired","receiverTrainingRequired","canonicalMutation","spatiallySelectable"])
+        ["native","source","bodyRequired","receiverTrainingRequired","canonicalMutation","spatiallySelectable","rigAcquisition"],nullable=["rigAcquisition"])
 
 
 def prepare_elements(raw,scope,authorized,occupied,register):
@@ -213,6 +213,80 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
     return grants,functions
 
 
+def prepare_element_skin(raw,bare,authorized,occupied,register,body_policy,known):
+    """Enroll garment pose measurements without substituting body evidence."""
+    if raw is None:
+        return []
+    if (not isinstance(raw,dict) or not raw or len(raw)>256 or body_policy is None):
+        fail("unscoped_creator_elements","Independently articulated elements require the actual signed measured Character rig")
+    specs=[]
+    for owner,row in raw.items():
+        if (owner not in known or not isinstance(row,dict)
+                or set(row)!={"restElementDigest","equippedConfigurationSha256","jointSupport","captures"}):
+            fail("unscoped_creator_elements","An exact independent existing element must be selected for separately measured deformation")
+        def sha(value):
+            if not isinstance(value,str) or len(value)!=64 or any(c not in "0123456789abcdef" for c in value):
+                fail("unscoped_creator_elements","Pose captures require exact original and control digests")
+            return value
+        rest=sha(row["restElementDigest"]);config=sha(row["equippedConfigurationSha256"])
+        if config==bare["registeredConfigurationSha256"]:
+            fail("unscoped_creator_elements","Do not relabel observed clothing poses as original bare anatomy")
+        palettes=row["jointSupport"]
+        if (not isinstance(palettes,(dict,list)) or not palettes or
+                isinstance(palettes,dict) and "jointSupportSearch" not in body_policy):
+            fail("unscoped_creator_elements","Bound palette candidates for the separately observed element")
+        captures=row["captures"]
+        if not isinstance(captures,list) or not 3<=len(captures)<=16:
+            fail("unscoped_creator_elements","Enroll actual separate fit and held-out moving garment originals")
+        views=[];pins={};poses=set()
+        for capture in captures:
+            if (not isinstance(capture,dict) or set(capture)-{"controlDigest"}!={"evidenceRoot","sourceMediaSha256","registeredPoseSha256","partition","witness"}
+                    or capture["partition"] not in ("fit","heldout") or not isinstance(capture["evidenceRoot"],str)
+                    or capture["evidenceRoot"] not in authorized):
+                fail("unscoped_creator_elements","Each actual garment pose needs an authorized immutable independent original witness")
+            names=("namespace","revision","object")
+            witness=capture["witness"]
+            if (not isinstance(witness,dict) or any(not isinstance(witness.get(k),str) or not witness[k] for k in names)
+                    or witness["revision"]=="self" or not witness["object"].startswith(witness["namespace"]+":")):
+                fail("unscoped_creator_elements","Pin the actual original garment observation record")
+            key=tuple(witness[k] for k in names)
+            pose=sha(capture["registeredPoseSha256"])
+            control=sha(capture["controlDigest"]) if "controlDigest" in capture else None
+            root=capture["evidenceRoot"];source=sha(capture["sourceMediaSha256"])
+            source_pose=[p for p in body_policy["posePins"].values() if p["registeredPoseSha256"]==pose]
+            if (pose in poses or len(source_pose)!=1 or source_pose[0]["role"]!=capture["partition"]
+                    or any(v in occupied for v in (key,root,source))):
+                fail("unscoped_creator_elements","Garment may use only an actual same-role Character pose and distinct original captures")
+            occupied.update((key,root,source));poses.add(pose)
+            register(witness)
+            pins[root]={"sourceMediaSha256":source,"registeredPoseSha256":pose,"controlDigest":control,"partition":capture["partition"]}
+            views.append({"handle":witness,"root":root})
+        if sum(pin["partition"]=="fit" for pin in pins.values())<2 or not any(pin["partition"]=="heldout" for pin in pins.values()):
+            fail("unscoped_creator_elements","Actual independent garment residual proof requires separate fit and held-out sources")
+        specs.append({"element":owner,"sources":views,"policy":{
+            "schema":"asterion.character-independently-measured-element-rig/1","elementIdentity":owner,"elementRole":known[owner],
+            "characterForm":bare["canonicalForm"],"registeredRestPoseSha256":bare["registeredPose"],
+            "equippedConfigurationSha256":config,"restElementDigest":rest,"bodyGeometryDigest":body_policy["bindingGeometryDigest"],
+            "bodyRigCatalogDigest":body_policy["rigCatalogDigest"],"jointSupport":palettes,"captures":pins,"fitting":body_policy}})
+    return specs
+
+
+def measured_element_skin_function(specs):
+    item=V("item");chosen=V("chosen");source=V("source");body=V("body");fitted=V("fitted");value=V("value")
+    matches=Filter(C(specs),Q("eq",G(V("item"),"/element"),G(V("element"),"/element")))
+    read=lambda pin: {"op":"native.query","request":scoped_request(G(pin,"/handle"),operation=const("get"),kind=const("objects"),
+        id=get(G(pin,"/handle"),"/object"),pointer=C("/payload"))}
+    read_all=Map(G(chosen,"/sources"),L([("reply",read(source)),("value",_single_element_record(V("reply"),"actual-signed-original-garment-pose-record"))],
+         Require(Q("eq",G(value,"/evidenceRoot"),G(source,"/root")),value,"exact-frozen-garment-pose-root")),"source")
+    native=G(fitted,"/native")
+    return {"parameters":["element","body"],"body":L([("selected",matches)],T(Q("eq",Len(V("selected")),C(0)),V("element"),
+        L([("chosen",At(Require(Q("eq",Len(V("selected")),C(1)),V("selected"),"one-independent-skin-policy-per-retained-element"),C(0))),
+           ("fitted",{"op":"geometry.bind-character-element-rig","element":V("element"),"body":body,
+               "records":read_all,"policy":G(chosen,"/policy")})],
+        Merge(V("element"),R(native=native,rigAcquisition=Merge(fitted,R(native=C(None))),
+            e04Selectable=native_element_selectable(native,C(False)))))))}
+
+
 def element_acquisition_function():
     grant,scope=V("grant"),V("scope")
     handle=G(grant,"/source")
@@ -272,10 +346,14 @@ def portable_element_program():
         # Construction already ran the actual raster and sealed the verified
         # vector digest. Reopening its exact signed closure needs a byte
         # identity check, never whole-canvas allocation on every clip.
-        ("exactAcquisition",T(Both(Q("eq",V("planar"),C(False)),Q("ne",optional_get(V("selected"),"/geometryDigest",None),C(None))),
-            Require(Q("eq",G(V("selected"),"/geometryDigest"),
-                {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":V("original")}),
-                C(True),"exact-portable-native-equipment-from-controlled-originals"),C(True))),
+        ("exactAcquisition",T(V("planar"),C(True),T(Q("ne",optional_get(V("selected"),"/rigGeometryDigest",None),C(None)),
+            Require(Q("eq",G(V("selected"),"/rigGeometryDigest"),
+                {"op":"digest","domain":"K01-creator-controlled-element-rigged-native/v1",
+                 "value":Merge(V("original"),R(semanticBindings=C(None)))}),C(True),"exact-portable-garment-skin-and-original-materials"),
+            T(Q("ne",optional_get(V("selected"),"/geometryDigest",None),C(None)),
+                Require(Q("eq",G(V("selected"),"/geometryDigest"),
+                    {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":V("original")}),
+                    C(True),"exact-portable-native-equipment-from-controlled-originals"),C(True))))),
         ("native",T(V("planar"),Require(Q("eq",G(V("selected"),"/illustration/nativeDigest"),
             {"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":V("original")}),
             V("original"),"actual-verified-element-illustration-content-identity"),
@@ -287,5 +365,6 @@ def portable_element_program():
             R(semanticBindings=optional_get(V("original"),"/semanticBindings",[])))),
             source=R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),
             object=V("representation")),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
-            spatiallySelectable=T(V("planar"),C(False),G(V("selected"),"/e04Selectable"))),
+            spatiallySelectable=T(V("planar"),C(False),G(V("selected"),"/e04Selectable")),
+            rigAcquisition=T(V("planar"),C(None),optional_get(V("selected"),"/rigAcquisition",None))),
             "actual-independent-measured-K01-element-reopened-without-body")))
