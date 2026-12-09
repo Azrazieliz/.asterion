@@ -330,7 +330,69 @@ def _occluded_view_policy(spec, authorized, metric_evidence, character):
     return policy,capture
 
 
+COMPOSED_BODY_POINTER = "/payload/diagnostics/independentBodyCompletionCandidate/combinedMaterialAndRig/nativePosedMaterial/nativeRendererBinding"
+COMPOSED_BODY_DIGEST_DOMAIN = "K01-retained-composed-rig-diffuse/v1"
+
+
+def install_retained_composed_body(assembly, character, authorized):
+    """Expose the exact previously observed multi-part rig and diffuse body.
+
+    No receiver owns the source, fits new weights or substitutes its paint.
+    The original output is read from the immutable completion result rather
+    than accepted as an unverified caller-provided mesh.
+    """
+    grant = character.get("nativeComposedRigAppearance")
+    if grant is None:
+        return
+    fault = "unscoped_character_composed_body"
+    if not isinstance(grant, dict) or grant.get("schema") != "asterion.character-retained-composed-rig-appearance/1":
+        fail(fault, "Require a separately authorized retained composed native Character body")
+    source, root = grant.get("candidate"), grant.get("evidenceRoot")
+    fields = ("namespace", "revision", "object")
+    optional = ("lease", "lease_epoch", "generation", "selector", "binding")
+    pins = ("candidateDigest", "bindingGeometryDigest", "rigCatalogDigest", "attachmentCorrespondenceDigest", "restPoseSha256")
+    form = character.get("identity", {}).get("canonicalForm")
+    if (not isinstance(source, dict) or not isinstance(root, str) or root not in authorized
+            or any(not isinstance(source.get(k), str) or not source[k] for k in fields)
+            or source["revision"] == "self" or not source["object"].startswith(source["namespace"]+":")
+            or any(not isinstance(grant.get(k), str) or len(grant[k]) != 64 or any(c not in "0123456789abcdef" for c in grant[k]) for k in pins)
+            or not isinstance(form, str) or not form):
+        fail(fault, "The retained composed body needs exact authorized source, form, geometry, rig and original correspondence pins")
+    handle = {k: source[k] for k in fields+optional if source.get(k) is not None}
+    candidate = V("candidate")
+    program = Program(L([
+        ("query", {"op":"native.query","request":scoped_request(C(handle),operation=const("get"),kind=const("objects"),
+            id=C(handle["object"]),pointer=C(COMPOSED_BODY_POINTER))}),
+        ("candidate", G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"actual-pinned-composed-Character-renderer-body"),C(0)),"/value")),
+        ("body", Require(Both(
+            Q("eq",G(candidate,"/schema"),C("asterion.character-composed-rig-and-diffuse-binding/1")),
+            Q("eq",G(candidate,"/state"),C("native-composed-rig-and-diffuse-operate-on-the-same-attached-body")),
+            Q("eq",G(candidate,"/canonicalMutation"),C(False)),
+            Q("eq",G(candidate,"/receiverTrainingRequired"),C(False)),
+            Q("eq",G(candidate,"/bindingGeometryDigest"),C(grant["bindingGeometryDigest"])),
+            Q("eq",G(candidate,"/actualRigCatalogDigest"),C(grant["rigCatalogDigest"])),
+            Q("eq",G(candidate,"/attachmentCorrespondenceDigest"),C(grant["attachmentCorrespondenceDigest"])),
+            Q("eq",G(candidate,"/nativeRiggedAppearanceBody/characterForm"),C(form)),
+            Q("eq",G(candidate,"/nativeRiggedAppearanceBody/restPoseSha256"),C(grant["restPoseSha256"])),
+            Q("eq",{"op":"digest","domain":COMPOSED_BODY_DIGEST_DOMAIN,"value":candidate},C(grant["candidateDigest"]))),
+            G(candidate,"/nativeRiggedAppearanceBody"),"exact-retained-composed-rig-and-diffuse-geometry-authority")),
+    ],R(state=C("retained-native-rig-and-diffuse-body"),nativeMesh=V("body"),
+        bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),rigCatalogDigest=G(candidate,"/actualRigCatalogDigest"),
+        supportedNativeFaces=G(candidate,"/supportedNativeFaces"),unresolvedNativeFaces=G(candidate,"/unresolvedNativeFaces"),
+        spatialSceneSource=R(schema=C("asterion.character-composed-matched-spatial-source/1"),handle=C(handle),
+            candidateDigest=C(grant["candidateDigest"]),bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),
+            rigCatalogDigest=G(candidate,"/actualRigCatalogDigest"),attachmentCorrespondenceDigest=G(candidate,"/attachmentCorrespondenceDigest")),
+        source=R(namespace=C(handle["namespace"]),revision=C(handle["revision"]),object=C(handle["object"]),evidenceRoot=C(root),
+            candidateDigest=C(grant["candidateDigest"])),receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+    assembly.program("character.surface.read-composed-rig-appearance",program,
+        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
+            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
+             "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+
+
 def install_surface_completion(assembly, character, authorized):
+    install_retained_composed_body(assembly, character, authorized)
     source = character.get("nativeSurfaceCompletion")
     if source is None:
         return
