@@ -212,7 +212,14 @@ pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
         return Err("E_SCOPE: signed directed artwork contact tolerance and proof grant".into());
     }
     b.reserve(bytes(times.len(),1024)?)?;
-    let (rows,facets)=original_rows(inputs,n,b,c)?;
+    let (rows,facets)=b.with_live_scope(|b|original_rows(inputs,n,b,c))?;
+    let retained=bytes(rows.capacity(),std::mem::size_of::<Row>())?.checked_add(bytes(facets.capacity(),std::mem::size_of::<Facet<'_>>())?)
+        .ok_or("E_LIMIT: retained native original planar obligations")?;
+    b.reserve(retained)?;
+    for row in &rows{
+        let source=super::held(&row.source,b,c)?;
+        b.reserve(source.checked_add(bytes(row.coefficients.len(),112)?).ok_or("E_LIMIT: retained sparse native artwork obligation")?)?;
+    }
     let mut intervals=Vec::new();intervals.try_reserve_exact(times.len()-1)?;
     let mut all_passed=true;
     b.charge(bytes(n,2)?,c)?;

@@ -3765,3 +3765,9 @@ an end and a start. Provably constant edge controls take a separate
 exact directed determinant path, so stationary or rigidly translating
 original regions need no degree-six arithmetic where those conditions
 hold.
+
+Native planar verification now drops original-domain and adjacency
+index scratch before repeated interval proofs, retaining only the
+compiled sparse obligations and oriented facet bindings. Periodic
+multiple-shooting reports are measured before committing their live
+memory charges, avoiding overlapping mutable budget borrows.
