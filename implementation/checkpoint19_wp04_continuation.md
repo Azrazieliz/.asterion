@@ -4730,3 +4730,15 @@ exact total from exact per-frame source delays. Strict exact-frame mode
 remains the default. The authored 180-frame source fixture checks
 the resulting 33/34 ms schedule and exact six-second duration; no
 artifact or fixture was executed.
+
+### Retained K01 metric geometry supports original registered appearance
+
+An authorized Character file can now infer a calibrated diffuse field
+and eligible texture charts directly on its digest-bound metric mesh.
+It uses the existing signed original view reader and independent
+first-hit depth/appearance observer, without recarving the surface,
+changing geometry or retraining. Each capture must match the exact
+registered Character scope and held-out material captures must not
+reuse fitting work or lineage from the source metric geometry.
+Unobserved appearance remains unresolved; this is not broad material,
+relighting or canonical identity acceptance.

@@ -1,7 +1,7 @@
 """K01-native measured surfaces from the shared E03 original-depth solver."""
 from copy import deepcopy
 
-from .knowledge_providers import (At, Both, C, Call, G, I, L, Len, Map, Program, Q, R, Require, V,
+from .knowledge_providers import (At, Both, C, Call, Filter, G, I, L, Len, Map, Program, Q, R, Require, V,
     fail, finite, ordinary_contract)
 from .owned.geometry_poisson_native import poisson_policy
 from .owned.production_native import native_invocation, resource_functions, scoped_request
@@ -55,11 +55,14 @@ def install_retained_metric_surfaces(assembly, retained, prepared, authorized):
             G(candidate,"/representation"),"original-retained-metric-surface-scope-and-bytes")),
     ],R(state=C("retained-supported-metric-surface"),scope=G(V("grant"),"/scope"),
         representation=V("representation"),receiverTrainingRequired=C(False),canonicalMutation=C(False),
+        constructiveEvidence=Map(Filter(G(candidate,"/diagnostics/sources"),Q("eq",G(V("item"),"/partition"),C("fit"))),
+            R(sourceGroup=G(V("item"),"/sourceGroup"),sha256=G(V("item"),"/sha256"),
+              capture=G(V("item"),"/independentCaptureScope"))),
         source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
             candidateDigest=G(V("grant"),"/digest"),evidenceRoot=G(V("grant"),"/evidenceRoot")))))
     assembly.program("character.surface.read-metric-solid",port,
         ordinary_contract("character","surface-read-metric-solid",["request"],
-            ["state","scope","representation","source","receiverTrainingRequired","canonicalMutation"]))
+            ["state","scope","representation","source","constructiveEvidence","receiverTrainingRequired","canonicalMutation"]))
 
 
 def install_metric_surface(assembly, character, authorized):

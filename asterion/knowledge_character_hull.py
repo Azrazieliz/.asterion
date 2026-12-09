@@ -6,7 +6,7 @@ from .knowledge_character_body_rig import body_rig_functions
 from .knowledge_character_membership import membership_program_functions, prepare_membership
 from .knowledge_character_study_binding import prepare_study_binding, study_binding_functions
 from .owned.construction_native import flat
-from .owned.production_native import resource_functions, scoped_request
+from .owned.production_native import native_invocation, resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
@@ -30,7 +30,8 @@ def _matched_body_digest(value):
     return {"op":"digest","domain":"K01-retained-matched-rig-diffuse-attachment/v1","value":value}
 
 
-def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None, membership_rig=None, membership_appearance=None, namespace=None, population=False):
+def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None,
+        membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None):
     request = I("/request")
     item = V("source")
     functions={**resource_functions()}
@@ -111,13 +112,37 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("pin"),"/sha256"))),
             G(V("read"),"/bytes"),"authorized-original-Character-depth-pin")),
     ],Merge(view,R(nativeDepthInput=V("verified")))))}
-    functions["hull.solve"]={"parameters":["request"],"body":L([
+    signed_inputs=[
         ("sources",Require(Both(Q("ge",Len(G(V("request"),"/witnesses")),C(3)),
             Q("le",Len(G(V("request"),"/witnesses")),C(policy["maximumViews"])),
             Q("eq",Len({"op":"unique","value":Map(G(V("request"),"/witnesses"),G(V("item"),"/evidence"))}),
                 Len(G(V("request"),"/witnesses")))),
             G(V("request"),"/witnesses"),"distinct-pinned-Character-fit-and-heldout-views")),
         ("signedViews",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
+    ]
+    read_inputs=[
+        ("maskPins",Map(V("signedViews"),Call("hull.mask-pin",V("item")))),
+        ("maskIOAdmission",Require(Q("le",Fold(V("maskPins"),C(0),Z("add",V("acc"),G(V("item"),"/bytes"))),
+            C(policy.get("originalMasks",{}).get("maximumAggregateEncodedBytes",0))),C(True),
+            "aggregate-original-mask-byte-admission-before-reads")),
+        ("depthPins",Map(V("signedViews"),Call("hull.depth-pin",V("item")))),
+        ("depthIOAdmission",Require(Q("le",Fold(V("depthPins"),C(0),Z("add",V("acc"),G(V("item"),"/bytes"))),
+            C(policy.get("originalDepth",{}).get("maximumAggregateEncodedBytes",0))),C(True),
+            "aggregate-original-depth-byte-admission-before-reads")),
+        ("views",Map(Range(C(0),Len(V("signedViews"))),Call("hull.read-depth",
+            Call("hull.read-mask",At(V("maskPins"),V("item"))),At(V("depthPins"),V("item"))))),
+    ]
+    if metric_appearance_operation is not None:
+        return Program(L([
+            ("candidate",G(native_invocation(namespace,metric_appearance_operation,
+                R(request=R(scope=G(request,"/metricScope")))),"/result")),
+            ("request",R(frame=G(V("candidate"),"/scope/frame"),component=G(V("candidate"),"/scope/component"),
+                witnesses=G(request,"/witnesses"),inferTexture=G(request,"/inferTexture",C(False)))),
+            *signed_inputs,*read_inputs,
+        ],{"op":"geometry.measure-character-metric-appearance","candidate":V("candidate"),
+            "request":R(views=V("views"),inferTexture=G(V("request"),"/inferTexture")),"policy":C(policy)}),functions)
+    functions["hull.solve"]={"parameters":["request"],"body":L([
+        *signed_inputs,
         ("bodyAppearanceScope",Require(Both(
             T(bind_appearance,Both(infer_membership,Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
                 C(membership_appearance is not None),
@@ -165,16 +190,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 Q("eq",G(V("item"),"/registeredPoseSha256",C(None)),C(enrollment.get("registeredPoseSha256"))),
                 Q("eq",G(V("item"),"/configurationSha256",C(None)),C(enrollment.get("equippedConfigurationSha256")))))),
                 Len(V("signedViews")))),C(True)),C(True),"actual-equipped-fitted-Character-hull-not-unrelated-view")),
-        ("maskPins",Map(V("signedViews"),Call("hull.mask-pin",V("item")))),
-        ("maskIOAdmission",Require(Q("le",Fold(V("maskPins"),C(0),Z("add",V("acc"),G(V("item"),"/bytes"))),
-            C(policy.get("originalMasks",{}).get("maximumAggregateEncodedBytes",0))),C(True),
-            "aggregate-original-mask-byte-admission-before-reads")),
-        ("depthPins",Map(V("signedViews"),Call("hull.depth-pin",V("item")))),
-        ("depthIOAdmission",Require(Q("le",Fold(V("depthPins"),C(0),Z("add",V("acc"),G(V("item"),"/bytes"))),
-            C(policy.get("originalDepth",{}).get("maximumAggregateEncodedBytes",0))),C(True),
-            "aggregate-original-depth-byte-admission-before-reads")),
-        ("views",Map(Range(C(0),Len(V("signedViews"))),Call("hull.read-depth",
-            Call("hull.read-mask",At(V("maskPins"),V("item"))),At(V("depthPins"),V("item"))))),
+        *read_inputs,
         ("appearancePolicy",Require(T(Q("eq",G(V("request"),"/inferAppearance",C(False)),C(True)),
             C("appearance" in policy),C(True)),C(True),"actual-enrolled-K01-depth-diffuse-policy")),
         ("texturePolicy",Require(T(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
@@ -849,3 +865,16 @@ def install_silhouette_hull(assembly, character, authorized):
     assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,
         study_binding=study_binding,membership_pairs=pairs,membership_rig=rig_sources,membership_appearance=appearance_sources,namespace=assembly.namespace),
         ordinary_contract("character","surface-infer-silhouette-hull",["request"],["state","representation","diagnostics","canonicalMutation"]))
+    attach=source.get("appearanceOnRetainedMetricSurface",False)
+    if type(attach) is not bool:
+        fail("invalid_character_hull","Choose typed retained metric appearance authority")
+    if attach:
+        name="character.surface.read-metric-solid"
+        if not assembly.has_operation(name) or "appearance" not in policy or "originalDepth" not in policy:
+            fail("unscoped_character_hull","Metric appearance needs an enrolled retained solid and registered original material captures")
+        assembly.program("character.surface.observe-metric-appearance",hull_program(policy,witnesses,
+            originals=originals,depth_originals=depth_originals,namespace=assembly.namespace,
+            metric_appearance_operation=assembly.operation(name)),
+            ordinary_contract("character","surface-observe-metric-appearance",["request"],
+                ["state","scope","geometrySource","registeredFirstHitDepth","appearance","evidenceRoots","geometryMutated",
+                    "canonicalMutation","empiricalAcceptance"]))

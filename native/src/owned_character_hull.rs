@@ -306,6 +306,131 @@ fn manifold(triangles:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)->
     b.release(bytes);result
 }
 
+fn registered_views<'a>(raw:&'a[Value],policy:&Value,frame:&str,component:&str,membership:Option<&Value>,
+    metric_scope:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<(Vec<View<'a>>,BTreeSet<&'a str>)>{
+    let mut pixels=count(&policy["maximumEvidencePixels"])?;
+    let mut encoded_masks=if policy["originalMasks"].is_null(){0}else{count(&policy["originalMasks"]["maximumAggregateEncodedBytes"])?};
+    let mut encoded_depth=if policy["originalDepth"].is_null(){0}else{count(&policy["originalDepth"]["maximumAggregateEncodedBytes"])?};
+    let mut raw_mask_hashes=BTreeSet::new();let mut raw_depth_hashes=BTreeSet::new();
+    let mut views=Vec::new();views.try_reserve_exact(raw.len())?;
+    let mut roots=BTreeSet::new();let mut fit_captures=BTreeSet::new();let mut check_captures=BTreeSet::new();
+    let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
+    for row in raw{
+        b.charge(1,c)?;
+        if row["frame"]!=frame||row["component"]!=component{return Err("E_SCOPE: actual registered Character frame and identity differ".into());}
+        if membership.is_some_and(|pair_policy|row["characterForm"]!=pair_policy["characterForm"]
+            ||row["registeredPoseSha256"]!=pair_policy["registeredPoseSha256"]
+            ||row["configurationSha256"]!=pair_policy["equippedConfigurationSha256"]){
+            return Err("E_SCOPE: native hull evidence does not establish this Character in the same equipped registered pose".into());
+        }
+        if metric_scope.is_some_and(|scope|&row["metricScope"]!=scope||row["nativeDepth"].is_null()){
+            return Err("E_EVIDENCE: original registered depth/appearance must observe the exact retained Character pose and surface".into());
+        }
+        let observed=view(row,policy,&mut pixels,&mut encoded_masks,&mut encoded_depth,b,c)?;
+        if let Some(hash)=row["nativeMask"]["sha256"].as_str(){
+            b.reserve(256)?;
+            if !raw_mask_hashes.insert(hash){return Err("E_EVIDENCE: identical actual PNG masks are not independent registered sources".into());}
+        }
+        if let Some(hash)=row["nativeDepth"]["sha256"].as_str(){
+            b.reserve(256)?;
+            if !raw_depth_hashes.insert(hash){return Err("E_EVIDENCE: identical actual depth originals are not independent views".into());}
+        }
+        if !roots.insert(observed.source){return Err("E_EVIDENCE: repeated actual silhouette bytes".into());}
+        let (captures,works)=if observed.heldout{(&mut check_captures,&mut check_works)}else{(&mut fit_captures,&mut fit_works)};
+        let work=row["sourceWork"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: actual silhouette source work")?;
+        if works.insert(work){b.reserve(384)?;}
+        let lineage=row["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: silhouette capture lineage")?;
+        for capture in lineage{
+            b.charge(64,c)?;let capture=capture.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: actual silhouette capture lineage")?;
+            if captures.insert(capture){b.reserve(384)?;}
+        }
+        views.push(observed);
+    }
+    if check_works.is_empty()||!fit_works.is_disjoint(&check_works)||!fit_captures.is_disjoint(&check_captures){
+        return Err("E_EVIDENCE: independent heldout silhouette lineage is missing or reused".into());
+    }
+    Ok((views,roots))
+}
+
+// Reuse the actual calibrated original-view observer for the exact
+// retained native metric mesh. This path never recarves or re-fits it.
+pub(crate) fn observe_metric_appearance(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let scope=&candidate["scope"];
+    let representation=&candidate["representation"];
+    let frame=scope["frame"].as_str().filter(|s|!s.is_empty()).ok_or("E_SCOPE: actual retained Character frame")?;
+    let component=scope["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_SCOPE: actual retained metric component")?;
+    if candidate["state"]!="retained-supported-metric-surface"||candidate["canonicalMutation"]!=false||
+        representation["units"]!="m"||representation["frame"]!=frame||candidate["source"]["candidateDigest"].is_null()
+        ||policy["appearance"].is_null()||policy["originalDepth"].is_null(){
+        return Err("E_SCOPE: exact retained native metric geometry and original calibrated appearance policy required".into());
+    }
+    let texture=match request.get("inferTexture"){
+        Some(value)=>value.as_bool().ok_or("E_SCOPE: typed metric appearance texture selection")?,
+        None=>false,
+    };
+    if texture&&policy["appearance"]["texture"].is_null(){return Err("E_SCOPE: no enrolled metric texture inference".into());}
+    let raw=request["views"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: actual calibrated fitting and held-out material captures")?;
+    if raw.len()>count(&policy["maximumViews"])?{return Err("E_LIMIT: actual metric appearance view count".into());}
+    let native_vertices=representation["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual retained metric vertices")?;
+    let native_triangles=representation["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual retained metric triangles")?;
+    if native_vertices.len()>count(&policy["maximumVertices"])?||native_triangles.len()>count(&policy["maximumFaces"])?{
+        return Err("E_LIMIT: admitted retained Character geometry for appearance".into());
+    }
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let scratch=u64::try_from(native_vertices.len().checked_add(native_triangles.len()).ok_or("E_LIMIT: native metric geometry count")?)?
+            .checked_mul(32).ok_or("E_LIMIT: actual metric geometry for first-hit observation")?;
+        b.reserve(scratch)?;
+        let mut vertices=Vec::new();vertices.try_reserve_exact(native_vertices.len())?;
+        let mut triangles=Vec::new();triangles.try_reserve_exact(native_triangles.len())?;
+        for row in native_vertices{b.charge(4,c)?;vertices.push(tuple::<3>(row)?);}
+        for row in native_triangles{
+            b.charge(4,c)?;
+            let row=values(row,3)?;let face=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+            if face.iter().any(|i|*i>=vertices.len()){return Err("E_GEOMETRY: actual retained metric geometry indices".into());}
+            triangles.push(face);
+        }
+        let fit=candidate["constructiveEvidence"].as_array().filter(|v|!v.is_empty())
+            .ok_or("E_EVIDENCE: exact original constructive depth provenance")?;
+        let mut constructive=BTreeSet::new();
+        for row in fit{
+            let lineage=row["capture"]["captureLineage"].as_array().filter(|v|!v.is_empty())
+                .ok_or("E_EVIDENCE: actual original constructive capture lineage")?;
+            for evidence in [&row["sourceGroup"],&row["sha256"],&row["capture"]["sourceWork"]].into_iter().chain(lineage){
+                b.charge(32,c)?;b.reserve(128)?;
+                constructive.insert(evidence.as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: actual constructive depth identity")?);
+            }
+        }
+        for row in raw.iter().filter(|v|v["partition"]=="heldout"){
+            let lineage=row["captureLineage"].as_array().filter(|v|!v.is_empty())
+                .ok_or("E_EVIDENCE: actual held-out material capture lineage")?;
+            for evidence in [&row["sourceWork"],&row["sourceGroup"],&row["nativeDepth"]["sha256"],
+                &row["surfaceAppearance"]["sourceMediaSha256"]].into_iter().chain(lineage){
+                b.charge(32,c)?;
+                if evidence.as_str().is_some_and(|v|constructive.contains(v)){
+                    return Err("E_EVIDENCE: held-out material source reuses the original metric geometry fitting capture".into());
+                }
+            }
+        }
+        let (views,roots)=registered_views(raw,policy,frame,component,None,Some(scope),b,c)?;
+        let near=positive(&policy["minimumDepth"])?;
+        let depth=appearance::verify_registered_depth(&views,&vertices,&triangles,near,
+            &policy["originalDepth"]["heldoutSurfaceVerification"],b,c)?;
+        if depth["state"]!="registered-heldout-depth-supported"{
+            return Err("E_EVIDENCE: actual original material cameras do not verify the retained metric surface".into());
+        }
+        let field=appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,
+            near,true,texture,false,false,&Value::Null,b,c)?;
+        let has_diffuse=field["faceMaterials"].as_array().is_some_and(|v|v.iter().any(|face|!face.is_null()));
+        Ok(json!({"state":if has_diffuse{"measured-metric-surface-appearance-candidate"}else{"unresolved-metric-surface-appearance"},"scope":scope,
+            "geometrySource":candidate["source"],"registeredFirstHitDepth":depth,"appearance":field,
+            "evidenceRoots":roots,"geometryMutated":false,"canonicalMutation":false,"empiricalAcceptance":"pending"}))
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;
+    Ok(result)
+}
+
 pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let raw=request["views"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: multi-view and heldout silhouette witnesses")?;
@@ -360,43 +485,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let minimum_coverage=positive(&policy["minimumHeldoutCoverage"])?;
     let maximum_overfill=positive(&policy["maximumHeldoutOverfill"])?;
     if smallest_angle>1.||minimum_coverage>1.||maximum_overfill>1.{return Err("E_RANGE: silhouette verification policy".into());}
-    let mut pixels=count(&policy["maximumEvidencePixels"])?;
-    let mut encoded_masks=if policy["originalMasks"].is_null(){0}else{count(&policy["originalMasks"]["maximumAggregateEncodedBytes"])?};
-    let mut encoded_depth=if policy["originalDepth"].is_null(){0}else{count(&policy["originalDepth"]["maximumAggregateEncodedBytes"])?};
-    let mut raw_mask_hashes=BTreeSet::new();let mut raw_depth_hashes=BTreeSet::new();
-    let mut views=Vec::new();views.try_reserve_exact(raw.len())?;
-    let mut roots=BTreeSet::new();let mut fit_captures=BTreeSet::new();let mut check_captures=BTreeSet::new();
-    let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
-    for row in raw{
-        b.charge(1,c)?;
-        if row["frame"]!=frame||row["component"]!=component{return Err("E_SCOPE: actual registered Character frame and identity differ".into());}
-        if separate&&(row["characterForm"]!=pair_policy["characterForm"]||row["registeredPoseSha256"]!=pair_policy["registeredPoseSha256"]
-            ||row["configurationSha256"]!=pair_policy["equippedConfigurationSha256"]){
-            return Err("E_SCOPE: native hull evidence does not establish this Character in the same equipped registered pose".into());
-        }
-        let observed=view(row,policy,&mut pixels,&mut encoded_masks,&mut encoded_depth,b,c)?;
-        if let Some(hash)=row["nativeMask"]["sha256"].as_str(){
-            b.reserve(256)?;
-            if !raw_mask_hashes.insert(hash){return Err("E_EVIDENCE: identical actual PNG masks are not independent registered sources".into());}
-        }
-        if let Some(hash)=row["nativeDepth"]["sha256"].as_str(){
-            b.reserve(256)?;
-            if !raw_depth_hashes.insert(hash){return Err("E_EVIDENCE: identical actual depth originals are not independent views".into());}
-        }
-        if !roots.insert(observed.source){return Err("E_EVIDENCE: repeated actual silhouette bytes".into());}
-        let (captures,works)=if observed.heldout{(&mut check_captures,&mut check_works)}else{(&mut fit_captures,&mut fit_works)};
-        let work=row["sourceWork"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: actual silhouette source work")?;
-        if works.insert(work){b.reserve(384)?;}
-        let lineage=row["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: silhouette capture lineage")?;
-        for capture in lineage{
-            b.charge(64,c)?;let capture=capture.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: actual silhouette capture lineage")?;
-            if captures.insert(capture){b.reserve(384)?;}
-        }
-        views.push(observed);
-    }
-    if check_works.is_empty()||!fit_works.is_disjoint(&check_works)||!fit_captures.is_disjoint(&check_captures){
-        return Err("E_EVIDENCE: independent heldout silhouette lineage is missing or reused".into());
-    }
+    let (views,roots)=registered_views(raw,policy,frame,component,separate.then_some(pair_policy),None,b,c)?;
     b.reserve(u64::try_from(views.len())?.checked_mul(64).ok_or("E_LIMIT: actual fit camera direction scratch")?)?;
     let free_margin=if views.iter().any(|v|v.front_depth.is_some()){positive(&policy["minimumFreeSpaceSeparationMetres"])?}else{0.};
     let center=std::array::from_fn(|k|origin[k]+(grid[k]as f64*cell)*0.5);

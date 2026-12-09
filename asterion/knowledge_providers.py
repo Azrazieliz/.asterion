@@ -3694,10 +3694,10 @@ class KnowledgeProvider:
         install_plate_fit(assembly, character, vocal_evidence, representations, feature_ids)
         from .knowledge_character_surface_completion import install_surface_completion
         install_surface_completion(assembly, character, vocal_evidence)
-        from .knowledge_character_hull import install_silhouette_hull
-        install_silhouette_hull(assembly, character, vocal_evidence)
         from .knowledge_character_metric_surface import install_metric_surface
         install_metric_surface(assembly, character, vocal_evidence)
+        from .knowledge_character_hull import install_silhouette_hull
+        install_silhouette_hull(assembly, character, vocal_evidence)
         from .knowledge_character_triangulation import install_metric_triangulation
         install_metric_triangulation(assembly, character, vocal_evidence)
         profile_id = assembly.identity("asterion.profile")

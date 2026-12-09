@@ -106,3 +106,14 @@ def test_direct_depth_choice_is_an_original_bound_typed_scope():
     row["depthSources"]=[0,0]
     with pytest.raises(OwnedFault,match="distinct enrolled original"):
         direct_depth_presets(choice,policy)
+
+
+def test_retained_metric_appearance_invokes_the_registered_observer_not_a_new_hull():
+    from asterion.knowledge_character_hull import hull_program
+    program=hull_program({"maximumViews":4,"appearance":{},"originalDepth":{}},
+        {"measured-color-source":{"namespace":"capture","revision":"pinned","object":"capture:calibrated-view"}},
+        namespace="character",metric_appearance_operation="character:read-metric-solid")
+    nodes=list(walk(program))
+    assert any(isinstance(x,dict) and x.get("op")=="geometry.measure-character-metric-appearance" for x in nodes)
+    assert not any(isinstance(x,dict) and x.get("op") in {"geometry.reconstruct-solid","geometry.infer-character-hull"} for x in nodes)
+    assert "aggregate-original-depth-byte-admission-before-reads" in nodes
