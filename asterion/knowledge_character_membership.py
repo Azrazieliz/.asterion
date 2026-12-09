@@ -55,24 +55,32 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
             fail("unscoped_character_membership", "No new canonical equipment identity can be guessed from pair geometry")
         asset = {"kind": kind, "name": name, "elementIdentity": label(retained.get("elementIdentity"))}
 
+    encoded_limit=natural("maximumAggregateEncodedBytes", 4, 128 << 20)
+    extended="maximumPairCaptures" in raw
+    pair_limit=natural("maximumPairCaptures",2,encoded_limit//2) if extended else 16
+    partition_limit=pair_limit-1 if extended else 8
     policy = {
         "schema": _SCHEMA, "characterForm": form, "component": component, "existingEquipment": asset,
         "registeredPoseSha256": pose, "bareConfigurationSha256": bare, "equippedConfigurationSha256": equipped,
         "maximumPixelsPerPair": natural("maximumPixelsPerPair", 1, 16_777_216),
         "maximumAggregatePairPixels": natural("maximumAggregatePairPixels", 2, 67_108_864),
-        "maximumAggregateEncodedBytes": natural("maximumAggregateEncodedBytes", 4, 128 << 20),
+        "maximumAggregateEncodedBytes": encoded_limit,
         "maximumRegions": natural("maximumRegions", 1, 16384),
         "maximumRowsPerTraceBand": natural("maximumRowsPerTraceBand", 1, 256),
         "coverageSubdivisions": natural("coverageSubdivisions", 2, 10),
         "minimumSamplesPerCell": natural("minimumSamplesPerCell", 1, 16),
-        "minimumFitPairs": natural("minimumFitPairs", 1, 8),
-        "minimumHeldoutPairs": natural("minimumHeldoutPairs", 1, 8),
+        "minimumFitPairs": natural("minimumFitPairs", 1, partition_limit),
+        "minimumHeldoutPairs": natural("minimumHeldoutPairs", 1, partition_limit),
         "maximumPixelLocalizationError": real("maximumPixelLocalizationError", 0.499),
         "maximumShellDepthMismatchMetres": real("maximumShellDepthMismatchMetres", 0.05),
         "maximumFirstHitDepthIntervalMetres": real("maximumFirstHitDepthIntervalMetres", 0.05),
         "maximumSameSurfaceSeparationMetres": real("maximumSameSurfaceSeparationMetres", 0.05),
         "minimumEquipmentDepthDifferenceMetres": real("minimumEquipmentDepthDifferenceMetres", 1.),
     }
+    if policy["minimumFitPairs"]+policy["minimumHeldoutPairs"]>pair_limit:
+        fail("invalid_character_membership", "The signed capture roster must support both independent evidence partitions")
+    if extended:
+        policy["maximumPairCaptures"]=pair_limit
     complementary=raw.get("allowComplementaryIndependentPairCoverage",False)
     if type(complementary) is not bool:
         fail("invalid_character_membership", "Complementary controlled pair coverage requires an explicit boolean grant")
@@ -113,7 +121,7 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         return {key: value[key] for key in fields+optional if value.get(key) is not None}
 
     pairs = raw.get("pairs")
-    if not isinstance(pairs, list) or not 2 <= len(pairs) <= 16:
+    if not isinstance(pairs, list) or not 2 <= len(pairs) <= pair_limit:
         fail("unscoped_character_membership", "Separate fitting and held-out original paired-state registrations are required")
     specs, pins, counts, encoded = [], {}, {"fit": 0, "heldout": 0}, 0
     for pair in pairs:

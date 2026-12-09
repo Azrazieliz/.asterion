@@ -3,15 +3,16 @@
 use super::{all_subcells,count,tuple,FaceDecision,Pair,Point,Settings,BODY,EQUIPMENT};
 use crate::{native_geometry::{exact_affine_enclosure,exact_barycentric_point},owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::{collections::BTreeMap,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Default)]
-pub(super) struct CellWitness{pub observed:[u16;2],pub qualified:[[u16;2];2]}
+pub(super) struct CellWitness{pub observed:[bool;2],pub qualified:[[u16;2];2]}
 impl CellWitness{
-    fn classify(self,s:&Settings)->Option<usize>{
-        if self.observed[BODY]!=0&&self.observed[EQUIPMENT]!=0{return None;}
+    fn classify(self,s:&Settings,extra:[[usize;2];2])->Option<usize>{
+        if self.observed[BODY]&&self.observed[EQUIPMENT]{return None;}
         [BODY,EQUIPMENT].into_iter().find(|&role|
-            self.qualified[role][0].count_ones()as usize>=s.min_fit&&self.qualified[role][1].count_ones()as usize>=s.min_check)
+            self.qualified[role][0].count_ones()as usize+extra[role][0]>=s.min_fit&&
+            self.qualified[role][1].count_ones()as usize+extra[role][1]>=s.min_check)
     }
 }
 // An observation that straddles a child boundary is never positive
@@ -162,11 +163,18 @@ fn group_children(children:&[ChildDomain],frame:&Value,owner:&Value,b:&mut Budge
 pub(super) fn construct(votes:&[FaceDecision],s:&Settings,pairs:&[Pair<'_>],vertices:&[Point],triangles:&[[usize;3]],
     policy:&Value,frame:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(maximum)=s.partial_subfacets else{return Ok(Value::Null)};
-    let sources=|mask:u16,heldout:bool,b:&mut Budget|->Result<Vec<Value>>{
+    let sources=|mask:u16,extra:Option<&BTreeSet<usize>>,heldout:bool,b:&mut Budget|->Result<Vec<Value>>{
         let mut values=Vec::new();
-        for (i,pair) in pairs.iter().enumerate(){
+        let mut remaining=mask;
+        let inline=std::iter::from_fn(move||{
+            if remaining==0{return None;}
+            let ordinal=remaining.trailing_zeros()as usize;
+            remaining&=remaining-1;
+            Some(ordinal)
+        });
+        for i in inline.chain(extra.into_iter().flatten().copied()){
             b.charge(16,c)?;
-            if mask&(1u16<<i)==0{continue;}
+            let pair=pairs.get(i).ok_or("E_BINDING: native subfacet source left its signed original roster")?;
             if pair.heldout!=heldout{return Err("E_BINDING: native subfacet source was placed in the wrong evidence partition".into());}
             b.reserve(1024)?;
             values.push(json!({"root":pair.root,"bare":pair.record["bare"]["nativeDepth"]["sha256"],
@@ -184,7 +192,9 @@ pub(super) fn construct(votes:&[FaceDecision],s:&Settings,pairs:&[Pair<'_>],vert
         let original=triangles[face].map(|i|vertices[i]);
         for index in all_subcells(s.cells){
             b.charge(32,c)?;
-            let Some(role)=ledger[index].classify(s) else{unresolved+=1;continue;};
+            let extra=|role:usize,partition:usize|vote.partial_extra.get(&(index,role,partition));
+            let counts=[BODY,EQUIPMENT].map(|role|[0,1].map(|part|extra(role,part).map_or(0,BTreeSet::len)));
+            let Some(role)=ledger[index].classify(s,counts) else{unresolved+=1;continue;};
             let weights=corners(index,s.cells);
             let Some(child)=measured_child(original,weights,b,c)?else{unresolved+=1;continue;};
             if output.len()>=maximum{return Err("E_LIMIT: additional independently measured Character subfacets exceed admission".into());}
@@ -205,7 +215,7 @@ pub(super) fn construct(votes:&[FaceDecision],s:&Settings,pairs:&[Pair<'_>],vert
             }
             output.push(json!({"sourceFace":face,"subcellIndex":index,"parentBarycentricCorners":weights,
                 "role":if role==BODY{"body"}else{"separable-equipment"},
-                "fit":sources(fit,false,b)?,"heldout":sources(heldout,true,b)?,
+                "fit":sources(fit,extra(role,0),false,b)?,"heldout":sources(heldout,extra(role,1),true,b)?,
                 "nativeIndependentSurfacePatch":native}));
         }
     }

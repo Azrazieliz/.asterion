@@ -5022,3 +5022,12 @@ graph without lossy bit masks or mandatory all-pairs graph materialization;
 missing or disconnected original evidence still blocks the join. A
 future six-original production/reopen fixture preserves every triangle
 and rejects an omitted original locator.
+
+K01 paired body/equipment evidence can now admit a larger original view
+roster under an explicit capture and existing aggregate byte/pixel
+grant, rather than silently truncating after 16. Low-ordinal child
+evidence stays compact; higher exact source ordinals use a metered sparse
+bank and are independently reopened in their correct partition. Complete
+per-cell pair counters cannot wrap at the old byte extent. The authored
+future fixture exercises ordinals 17 and 23, duplicate suppression and
+missing aggregate admission. No physical capture or acquisition ran.

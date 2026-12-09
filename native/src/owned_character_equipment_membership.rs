@@ -94,6 +94,14 @@ fn source_pins<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&At
     }
     Ok(())
 }
+fn pair_limit(policy:&Value)->Result<usize>{
+    let Some(limit)=policy.get("maximumPairCaptures")else{return Ok(16);};
+    let limit=size(limit)?;
+    if limit<2||limit>size(&policy["maximumAggregateEncodedBytes"])?/2||u32::try_from(limit).is_err(){
+        return Err("E_LIMIT: signed paired original roster exceeds its actual two-stream aggregate admission".into());
+    }
+    Ok(limit)
+}
 struct Settings{
     floor:usize,min_fit:usize,min_check:usize,cells:usize,band:usize,
     shell_error:f64,interval_width:f64,same:f64,differ:f64,max_pixel_error:f64,complementary_pairs:bool,partial_subfacets:Option<usize>,
@@ -108,7 +116,10 @@ impl Settings{
             complementary_pairs:match policy.get("allowComplementaryIndependentPairCoverage"){
                 None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: signed complementary body and equipment coverage")?
             },partial_subfacets:policy.get("maximumMixedFacetSubcells").map(size).transpose()?};
-        if !(2..=10).contains(&s.cells)||s.floor>16||s.min_fit>8||s.min_check>8||s.band>256||s.shell_error>0.05||s.interval_width>0.05
+        let limit=pair_limit(policy)?;
+        let independent=s.min_fit.checked_add(s.min_check).ok_or("E_LIMIT: independently required original pair count")?;
+        if !(2..=10).contains(&s.cells)||s.floor>16||independent>limit
+            ||policy.get("maximumPairCaptures").is_none()&&(s.min_fit>8||s.min_check>8)||s.band>256||s.shell_error>0.05||s.interval_width>0.05
             ||s.same>0.05||s.differ>1.||s.differ<=s.same||s.max_pixel_error>0.499||
             s.partial_subfacets.is_some_and(|v|v>65_536||!s.cells.is_power_of_two()){
             return Err("E_TYPE: separate bounded calibrated body matching, equipment difference and sampling uncertainty".into());
@@ -237,8 +248,11 @@ struct FaceDecision{
     // One count per actual triangular subdivision and source partition.
     // The class need not be duplicated here: any pair observing both
     // classes anywhere on a facet prevents publication of that facet.
-    every_cell:Option<Vec<[u8;2]>>,
+    every_cell:Option<Vec<[u32;2]>>,
     partial:Option<Vec<subfacets::CellWitness>>,
+    // Keep legacy small captures compact; exact larger source ordinals
+    // are metered sparsely only for subfacets actually qualified by them.
+    partial_extra:BTreeMap<(usize,usize,usize),BTreeSet<usize>>,
 }
 fn all_subcells(n:usize)->impl Iterator<Item=usize>{
     (0..n).flat_map(move |i|(0..(n-i)).flat_map(move |j|{
@@ -250,7 +264,7 @@ impl FaceDecision{
     fn row_bytes(&self)->Result<u64>{
         let partition=self.every_cell.as_ref().map_or(0,Vec::capacity);
         let partial=self.partial.as_ref().map_or(0,Vec::capacity);
-        u64::try_from(partition.checked_mul(std::mem::size_of::<[u8;2]>())
+        u64::try_from(partition.checked_mul(std::mem::size_of::<[u32;2]>())
             .and_then(|v|v.checked_add(partial.checked_mul(std::mem::size_of::<subfacets::CellWitness>())?))
             .ok_or("E_LIMIT: actual retained Character evidence rows")?).map_err(Into::into)
     }
@@ -259,7 +273,7 @@ impl FaceDecision{
         let before=self.row_bytes()?;
         if s.complementary_pairs&&self.every_cell.is_none(){
             b.charge(u64::try_from(extent)?,c)?;
-            b.reserve(u64::try_from(extent*std::mem::size_of::<[u8;2]>())?)?;
+            b.reserve(u64::try_from(extent*std::mem::size_of::<[u32;2]>())?)?;
             self.every_cell=Some(vec![[0;2];extent]);
         }
         if s.partial_subfacets.is_some()&&self.partial.is_none(){
@@ -269,7 +283,8 @@ impl FaceDecision{
         }
         self.row_bytes()?.checked_sub(before).ok_or_else(||"E_INVARIANT: Character evidence row admission shrank".into())
     }
-    fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+        let mut new_sources=0u64;
         self.contradicted|=vote.counts[CONFLICT]>0;
         for k in [BODY,EQUIPMENT]{
             self.observed[k]|=vote.counts[k]>0;
@@ -287,23 +302,38 @@ impl FaceDecision{
             }
         }
         if let Some(ledger)=&mut self.partial{
-            let source=1u16.checked_shl(u32::try_from(source_index)?).ok_or("E_LIMIT: actual paired membership evidence roster")?;
+            let inline=u32::try_from(source_index).ok().and_then(|i|1u16.checked_shl(i));
             for cell in all_subcells(s.cells){
                 b.charge(32,c)?;
                 for role in [BODY,EQUIPMENT]{
                     let seen=vote.cells[cell][role];
                     if seen!=0||vote.unlocalized[role]||vote.possible_cells.as_ref().is_some_and(|p|p[cell][role]){
-                        ledger[cell].observed[role]|=source;
+                        ledger[cell].observed[role]=true;
                     }
-                    if seen>=s.floor{ledger[cell].qualified[role][usize::from(heldout)]|=source;}
+                    if seen>=s.floor{
+                        let partition=usize::from(heldout);
+                        if let Some(source)=inline{ledger[cell].qualified[role][partition]|=source;}
+                        else{
+                            let key=(cell,role,partition);
+                            b.charge(48,c)?;
+                            if !self.partial_extra.contains_key(&key){
+                                b.reserve(160)?;new_sources=new_sources.checked_add(160).ok_or("E_LIMIT: extra signed child provenance keys")?;
+                            }
+                            let linked=self.partial_extra.entry(key).or_default();
+                            if !linked.contains(&source_index){
+                                b.reserve(64)?;new_sources=new_sources.checked_add(64).ok_or("E_LIMIT: extra signed child provenance rows")?;
+                                linked.insert(source_index);
+                            }
+                        }
+                    }
                 }
             }
         }
-        Ok(())
+        Ok(new_sources)
     }
-    fn restricted_counts(&self,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<[u8;2]>>{
+    fn restricted_counts(&self,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<[u32;2]>>{
         let Some(ledger)=&self.every_cell else{return Ok(s.complementary_pairs.then_some([0;2]));};
-        let mut floor=[u8::MAX;2];
+        let mut floor=[u32::MAX;2];
         for cell in all_subcells(s.cells){
             b.charge(8,c)?;
             for k in 0..2{floor[k]=floor[k].min(ledger[cell][k]);}
@@ -402,7 +432,8 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                 retained_rows=retained_rows.checked_add(out.admit_observed_rows(s,b,c)?)
                     .ok_or("E_LIMIT: actual persistent membership rows")?;
             }
-            out.accumulate(&vote,s,pair.heldout,source_index,b,c)?;
+            retained_rows=retained_rows.checked_add(out.accumulate(&vote,s,pair.heldout,source_index,b,c)?)
+                .ok_or("E_LIMIT: actual signed mixed-facet source retention")?;
             let covered_cells=if s.complementary_pairs{
                 b.charge(u64::try_from(cells)?.checked_mul(16).ok_or("E_LIMIT: effective per-pair coverage work")?,c)?;
                 b.reserve(u64::try_from(cells)?.checked_mul(128).ok_or("E_LIMIT: retained exact per-pair covered cells")?)?;
@@ -428,7 +459,7 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
     Ok(result)
 }
 
-fn classification(vote:&FaceDecision,s:&Settings,complementary:Option<[u8;2]>)->(Option<usize>,&'static str){
+fn classification(vote:&FaceDecision,s:&Settings,complementary:Option<[u32;2]>)->(Option<usize>,&'static str){
     if vote.contradicted{return (None,"unresolved-contradicts-equipped-shell-or-configuration");}
     if vote.observed[BODY]&&vote.observed[EQUIPMENT]{return (None,"unresolved-mixed-body-equipment-facet");}
     for k in [BODY,EQUIPMENT]{
@@ -436,7 +467,7 @@ fn classification(vote:&FaceDecision,s:&Settings,complementary:Option<[u8;2]>)->
             return (Some(k),if k==BODY{"heldout-supported-shared-body-surface"}else{"heldout-supported-separable-equipped-surface"});
         }
     }
-    if complementary.is_some_and(|cell|usize::from(cell[0])>=s.min_fit&&usize::from(cell[1])>=s.min_check){
+    if complementary.is_some_and(|cell|cell[0]as usize>=s.min_fit&&cell[1]as usize>=s.min_check){
         if vote.observed[BODY]{return (Some(BODY),"heldout-supported-complementary-body-subcells");}
         if vote.observed[EQUIPMENT]{return (Some(EQUIPMENT),"heldout-supported-complementary-equipment-subcells");}
     }
@@ -530,7 +561,8 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         return Err("E_SCOPE: independently enrolled body-only and one-element configurations".into());
     }
     digest_pin(&policy["registeredPoseSha256"])?;
-    let captures=request["membershipPairs"].as_array().filter(|v|(2..=16).contains(&v.len()))
+    let pair_limit=pair_limit(policy)?;
+    let captures=request["membershipPairs"].as_array().filter(|v|(2..=pair_limit).contains(&v.len()))
         .ok_or("E_EVIDENCE: actual independent paired-state captured originals")?;
     if policy["pairPins"].as_object().is_none_or(|v|v.len()!=captures.len()){
         return Err("E_EVIDENCE: require every independently enrolled pair exactly once".into());
@@ -676,7 +708,7 @@ mod tests{
         assert_eq!(actual.row_bytes().unwrap(),0);
         let retained=actual.admit_observed_rows(&s,&mut b,&c).unwrap();
         assert_eq!(retained,actual.row_bytes().unwrap());
-        assert_eq!(retained,8*(2+std::mem::size_of::<subfacets::CellWitness>() as u64));
+        assert_eq!(retained,8*(std::mem::size_of::<[u32;2]>() as u64+std::mem::size_of::<subfacets::CellWitness>() as u64));
         assert_eq!(actual.admit_observed_rows(&s,&mut b,&c).unwrap(),0);
         assert_eq!(b.live_bytes,retained);
         let cells=all_subcells(s.cells).collect::<Vec<_>>();
@@ -695,6 +727,32 @@ mod tests{
         assert!(classification(&actual,&s,None).0.is_none());
         actual.observed[BODY]=true;
         assert_eq!(classification(&actual,&s,counts),(None,"unresolved-mixed-body-equipment-facet"));
+    }
+
+    #[test]
+    fn high_pair_ordinals_preserve_distinct_measured_child_sources_and_sparse_memory(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<22);
+        let p=json!({"minimumSamplesPerCell":2,"minimumFitPairs":2,"minimumHeldoutPairs":1,
+            "coverageSubdivisions":2,"maximumRowsPerTraceBand":8,"maximumShellDepthMismatchMetres":0.01,
+            "maximumFirstHitDepthIntervalMetres":0.005,"maximumSameSurfaceSeparationMetres":0.01,
+            "minimumEquipmentDepthDifferenceMetres":0.02,"maximumPixelLocalizationError":0.002,
+            "maximumMixedFacetSubcells":4,"maximumPairCaptures":32,"maximumAggregateEncodedBytes":1048576});
+        let s=Settings::read(&p).unwrap();assert_eq!(pair_limit(&p).unwrap(),32);
+        let mut actual=FaceDecision::default();
+        let mut vote=Votes::new(4,false);vote.counts[BODY]=1;vote.cells[0][BODY]=2;
+        actual.admit_observed_rows(&s,&mut b,&c).unwrap();
+        assert_eq!(actual.accumulate(&vote,&s,false,3,&mut b,&c).unwrap(),0);
+        let before=b.live_bytes;
+        let increment=actual.accumulate(&vote,&s,false,17,&mut b,&c).unwrap();
+        assert!(increment>0);assert_eq!(b.live_bytes,before+increment);
+        assert_eq!(actual.accumulate(&vote,&s,false,17,&mut b,&c).unwrap(),0);
+        assert!(actual.accumulate(&vote,&s,true,23,&mut b,&c).unwrap()>0);
+        assert_eq!(actual.partial.as_ref().unwrap()[0].qualified[BODY][0],1<<3);
+        assert_eq!(actual.partial_extra[&(0,BODY,0)],BTreeSet::from([17]));
+        assert_eq!(actual.partial_extra[&(0,BODY,1)],BTreeSet::from([23]));
+        let mut ungranted=p;
+        ungranted["maximumAggregateEncodedBytes"]=json!(16);
+        assert!(Settings::read(&ungranted).is_err());
     }
 
     fn encoded_depth(codes:impl IntoIterator<Item=u16>,w:u32,h:u32)->Vec<u8>{
