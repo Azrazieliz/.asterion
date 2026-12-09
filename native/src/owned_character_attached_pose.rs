@@ -80,8 +80,8 @@ impl<'a> Observation<'a>{
         }
         let max_error=positive(&permit["maximumPositionErrorMetres"])?;
         let original=array(&rest["components"])?;let charts=array(&record["components"])?;
-        if charts.len()!=original.len()||pieces.len()!=original.len().checked_add(1)
-            .ok_or("E_LIMIT: retained measured charts plus inferred patch")?{
+        let extras=pieces.len().checked_sub(original.len()).ok_or("E_LIMIT: retained measured charts plus inferred patch")?;
+        if charts.len()!=original.len()||!(1..=2).contains(&extras){
             return Err("E_BINDING: alternate pose must keep original measured component incidence".into());
         }
         b.reserve(u64::try_from(charts.len())?.checked_mul(64).ok_or("E_LIMIT: alternate measured source chart storage")?)?;
@@ -123,7 +123,7 @@ impl<'a> Observation<'a>{
             }
             for (face,(triangle,source)) in faces.iter().zip(refs).enumerate(){
                 b.charge(48,c)?;
-                if source["sourceKind"]=="inferred-hidden-patch"{continue;}
+                if source["sourceKind"]=="inferred-hidden-patch"||source["sourceKind"]==super::registration_collar::FAMILY{continue;}
                 if source["sourceKind"]!="retained-measured-body"{return Err("E_INTEGRITY: actual measured alternate face scope".into());}
                 let src=count(&source["sourcePatchIndex"])?;
                 let original_face=count(&source["sourceFace"])?;

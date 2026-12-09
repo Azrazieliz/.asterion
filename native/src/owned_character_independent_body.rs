@@ -10,6 +10,7 @@ use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_exact_body_seam.rs"]mod exact_seam;
 #[path="owned_character_attached_pose.rs"]mod attached_pose;
+#[path="owned_character_registration_collar.rs"]mod registration_collar;
 
 struct Settings{parts:usize,vertices:usize,faces:usize,outputs:usize,pairs:usize,conflicts:usize}
 impl Settings {
@@ -1243,7 +1244,8 @@ fn attached_body_samples(assembled:&Value,pieces:&[Piece],patch:&Value,samples:&
         let mut sample=json!({"component":name,"face":face,"sourceKind":piece.family,"sourcePatchIndex":src,
             "originalFace":orig,"originalFaceBarycentricBounds":source_weights.map(|v|[v.low,v.high]),
             "nativeWorldPositionBoundsMetres":actual_position,"originalWorldPositionBoundsMetres":original_position,
-            "epistemic":if is_inferred{"inferred-supported-candidate"}else{"retained-measured-original"},
+            "epistemic":if is_inferred{"inferred-supported-candidate"}else if piece.family==registration_collar::FAMILY{
+                "independently-checked-original-measured-collar"}else{"retained-measured-original"},
             "uvBounds":null,"linearDiffuseBounds":null,"canonicalMutation":false});
         if is_inferred{
             if let Some(chart)=patch.get("uv").filter(|v|!v.is_null()){
@@ -1347,9 +1349,21 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             }
             pieces.push(piece);
         }
+        let collar=if request["useRegisteredAttachmentCollar"]==true{
+            if pieces.len().checked_add(2).is_none_or(|n|n>max_parts){
+                return Err("E_LIMIT: admitted retained measured regions, collar and inferred patch parts".into());
+            }
+            let Some((source,evidence))=registration_collar::read(grant,request,pieces.len(),
+                &mut remaining_vertices,&mut remaining_faces,b,c)?else{
+                return Ok(json!({"state":"unresolved-independent-registered-collar-observation",
+                    "nativeBody":null,"originalCandidateRetained":true,"canonicalMutation":false}));
+            };
+            pieces.push(source);Some(evidence)
+        }else{None};
         let sampled=request.get("attachedBodySamples");
         let n=patch["faces"].as_array().ok_or("E_BINDING: actual inferred patch incidence")?.len();
-        let hidden=Piece::read("inferred-hidden-patch",components.len(),components.len(),patch,None,(0..n).collect(),
+        let hidden_index=pieces.len();
+        let hidden=Piece::read("inferred-hidden-patch",hidden_index,hidden_index,patch,None,(0..n).collect(),
             &request["frame"],&mut remaining_vertices,&mut remaining_faces,b,c)?;
         let observed=patch["observedBoundary"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: inferred original observed boundary")?;
         let anchored=patch["directlyMeasuredOrAnchored"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: actual inferred patch vertex authority")?;
@@ -1372,7 +1386,8 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
         assembled["retainedMeasuredBodySource"]=json!({"evidenceRoot":grant["evidenceRoot"],"candidateDigest":grant["candidateDigest"],
             "bodySurface":grant["bodySurface"],"sourceComponents":pins,"sourceFaceAndVertexIndicesAddressOriginalCandidate":true});
         let patch_digest=super::body_rig::digest("K01-retained-inferred-source-chart/v1",patch,b,c)?;
-        assembled["inferredPatchSource"]=json!({"sourcePatchIndex":components.len(),"representation":"independent-completion-result",
+        if let Some(collar)=collar{assembled["registeredMeasuredCollar"]=collar;}
+        assembled["inferredPatchSource"]=json!({"sourcePatchIndex":hidden_index,"representation":"independent-completion-result",
             "faceIndicesAddressOriginalPatch":true,"heldoutUsedForFitting":false,"patchMaterialAndUvRemainOnOriginalChart":true,
             "sourceChartDigest":patch_digest,"epistemic":"inferred-supported-candidate","registeredTargetStateSha256":grant["registeredTargetStateSha256"]});
         assembled["sourceCorrespondence"]=json!({"schema":"asterion.character-attached-body-source-correspondence/1",
@@ -1617,6 +1632,69 @@ mod tests{
         let mut tampered=request.clone();
         tampered["retainedBodyAttachment"]["candidate"]["nativeBody"]["components"][0]["vertices"][0]=json!([0.,0.,0.001]);
         assert!(attach_hidden_completion(&completed,&tampered,&grant,&mut b,&c).is_err());
+    }
+    #[test]
+    fn registered_noncoincident_seam_needs_actual_collar_and_independent_interior_checks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let pose="a".repeat(64);let configuration="b".repeat(64);let target="c".repeat(64);
+        let native=json!({"schema":"asterion.character-independent-observed-body-mesh/1","characterForm":"form",
+            "frame":"world","units":"m","space":"world","deformation":"final","registeredPoseSha256":pose,
+            "bareConfigurationSha256":configuration,"components":[{"id":"base",
+                "vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,2,1]]}]});
+        let measured=json!({"schema":"asterion.character-independent-observed-body-composition/1","state":"native-independent-partial-body-available",
+            "canonicalMutation":false,"isIndependentOfEquipmentGeometry":true,"rigOrMaterialsInferred":false,"newBoundaryCaps":false,
+            "nativeBody":native,"conflicts":[],"facesExcludedForExactCrossDomainFindings":0,
+            "partSourceEvidence":[{"component":"base","sourceFaceIndices":[9],"sourceVertexIndices":[1,2,3]}]});
+        let digest=super::super::body_rig::digest("K01-retained-measured-body-composition/v1",&measured,&mut b,&c).unwrap();
+        let mut grant=json!({"schema":"asterion.character-hidden-body-attachment-policy/1","bodySurface":"unstitched-independently-observed",
+            "component":"body","characterForm":"form","registeredPoseSha256":pose,"bareConfigurationSha256":configuration,
+            "registeredTargetStateSha256":target,"candidateDigest":digest,"evidenceRoot":"original-rest-body",
+            "geometry":{"maximumSourceParts":8,"maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,
+                "maximumSeamEdges":64,"maximumVerificationPairs":4096}});
+        let mut request=json!({"frame":"world","component":"body","retainedBodyAttachment":{
+            "component":"body","evidenceRoot":"original-rest-body","candidate":measured}});
+        let completed=json!({"state":"inferred-supported-candidate","canonicalMutation":false,
+            "targetOcclusionVerification":{"state":"independently-observed-target-foreground-over-supported-patch-interior"},
+            "representation":{"frame":"world","units":"m","vertices":[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]],
+                "faces":[[0,1,2]],"observedBoundary":[true,true,true],"directlyMeasuredOrAnchored":[true,true,true]}});
+        assert!(attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap()["nativeBody"].is_null());
+        let triangles=[[0,1,4],[0,4,3],[1,2,5],[1,5,4],[2,0,3],[2,3,5]];
+        let fit_media="d".repeat(64);let held_media="e".repeat(64);
+        let fit=json!({"schema":"asterion.character-measured-registration-collar/1","partition":"fit",
+            "epistemic":"measured-metric-native-correspondence","restCandidateDigest":digest,"registeredTargetStateSha256":target,
+            "characterForm":"form","component":"body","frame":"world","units":"m","evidenceRoot":"collar-fit",
+            "sourceMediaSha256":fit_media,"sourceWork":"fit-survey","captureLineage":"fit-camera",
+            "geometry":{"frame":"world","units":"m","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]],
+                "triangles":triangles}});
+        let locations=[[0.75,0.,0.5],[0.25,0.,0.75],[0.25,0.75,0.5],[0.75,0.25,0.75],[0.,0.25,0.5],[0.,0.75,0.75]];
+        let checks=triangles.iter().zip(locations).enumerate().map(|(i,(indices,position))|
+            json!({"state":"observed-registered-metric","face":i,"sourceVertexIndices":indices,
+                "barycentric":[0.25,0.25,0.5],"position":position,"maximumPositionErrorMetres":0.00001})).collect::<Vec<_>>();
+        let mut heldout=json!({"schema":"asterion.character-measured-registration-collar-holdout/1","partition":"heldout",
+            "epistemic":"measured-metric-native-correspondence","restCandidateDigest":digest,"registeredTargetStateSha256":target,
+            "characterForm":"form","component":"body","frame":"world","units":"m","evidenceRoot":"collar-heldout",
+            "sourceMediaSha256":held_media,"sourceWork":"heldout-survey","captureLineage":"separate-camera","samples":checks});
+        let pin=|domain:&str,record:&Value,b:&mut Budget|super::super::body_rig::digest(domain,record,b,&c).unwrap();
+        grant["registrationCollar"]=json!({"schema":"asterion.character-measured-registration-collar-policy/1",
+            "minimumInteriorChecksPerFace":1,"maximumCheckSamples":12,"maximumHeldoutCoordinateErrorMetres":0.001,
+            "fit":{"evidenceRoot":"collar-fit","sourceMediaSha256":fit_media,"recordDigest":pin("K01-measured-registration-collar/v1",&fit,&mut b)},
+            "heldout":{"evidenceRoot":"collar-heldout","sourceMediaSha256":held_media,
+                "recordDigest":pin("K01-measured-registration-collar-holdout/v1",&heldout,&mut b)}});
+        request["useRegisteredAttachmentCollar"]=json!(true);
+        request["retainedBodyAttachment"]["registrationCollar"]=json!({"fit":fit,"heldout":heldout});
+        let stitched=attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap();
+        assert_eq!(stitched["allComponentsTopologicallyClosed"],true);
+        assert_eq!(stitched["sourceGeometryMoved"],false);
+        assert_eq!(stitched["registeredMeasuredCollar"]["actualDistinctHeldoutInteriorChecks"],6);
+        assert_eq!(stitched["registeredMeasuredCollar"]["bridgingGeometrySynthesized"],false);
+        assert_eq!(stitched["registeredMeasuredCollarInterfacePairs"].as_array().unwrap().len(),6);
+        assert_eq!(stitched["inferredPatchSource"]["sourcePatchIndex"],2);
+        heldout["samples"][0]["position"][2]=json!(0.6);
+        grant["registrationCollar"]["heldout"]["recordDigest"]=json!(pin("K01-measured-registration-collar-holdout/v1",&heldout,&mut b));
+        request["retainedBodyAttachment"]["registrationCollar"]["heldout"]=heldout;
+        let disputed=attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap();
+        assert_eq!(disputed["state"],"unresolved-independent-registered-collar-observation");
+        assert!(disputed["nativeBody"].is_null());
     }
     fn visible(seed:usize,triangle:[[f64;3];3])->Value{
         json!({"hypothesis":"body","regionSeedSourceFace":seed,"native":{"frame":"world","units":"m","vertices":triangle,"triangles":[[0,1,2]]},

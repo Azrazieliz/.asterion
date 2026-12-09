@@ -73,17 +73,26 @@ fn boundaries(pieces:&[Piece],b:&mut Budget,c:&AtomicBool)->Result<Option<BTreeM
 // observation family; only independent bare originals can authorize a cross-family seam.
 fn source_family(piece:&Piece)->Option<u8>{
     match piece.family{"visible-shared-body"|"visible-measured-region-body"|"retained-measured-body"=>Some(0),
-        "measured-bare-counterpart"|"inferred-hidden-patch"=>Some(1),_=>None}
+        "measured-bare-counterpart"|"inferred-hidden-patch"=>Some(1),
+        "independently-measured-registration-collar"=>Some(2),_=>None}
+}
+fn cross_source(a:&Piece,z:&Piece)->bool{
+    a.family!=z.family&&match (source_family(a),source_family(z)){
+        (Some(0),Some(1))|(Some(1),Some(0))=>true,
+        (Some(2),Some(_))=>matches!(z.family,"retained-measured-body"|"inferred-hidden-patch"),
+        (Some(_),Some(2))=>matches!(a.family,"retained-measured-body"|"inferred-hidden-patch"),
+        _=>false,
+    }
 }
 fn seam_contacts(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Boundary>>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[Boundary;2]>>>{
     let mut pairs=Vec::new();
     for rows in families.values(){
         b.charge(u64::try_from(rows.len())?.checked_mul(16).and_then(|v|v.checked_add(32)).ok_or("E_LIMIT: measured seam owner enumeration")?,c)?;
-        let cross=rows.iter().any(|row|source_family(&pieces[row.piece])==Some(0))
-            &&rows.iter().any(|row|source_family(&pieces[row.piece])==Some(1));
+        let families=rows.iter().fold(0u8,|mask,row|mask|source_family(&pieces[row.piece]).map_or(0,|v|1<<v));
+        let cross=families.count_ones()>1;
         if !cross{continue;}
         let [a,z]=rows.as_slice()else{return Ok(None);};
-        if a.positions!=[z.positions[1],z.positions[0]]{return Ok(None);}
+        if !cross_source(&pieces[a.piece],&pieces[z.piece])||a.positions!=[z.positions[1],z.positions[0]]{return Ok(None);}
         if !same_original_vertex(&pieces[a.piece],a.local[0],&pieces[z.piece],z.local[1],b,c)?
             ||!same_original_vertex(&pieces[a.piece],a.local[1],&pieces[z.piece],z.local[0],b,c)?{
             continue;
@@ -123,8 +132,7 @@ fn subdivision_chains(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Bounda
             for child in boundary(){
                 b.charge(16,c)?;
                 let peer=&pieces[child.piece];
-                if source_family(peer)==source_family(piece)||source_family(peer).is_none()
-                    ||peer.rational_refinement.is_some()||used.contains(&child.id()){continue;}
+                if !cross_source(piece,peer)||peer.rational_refinement.is_some()||used.contains(&child.id()){continue;}
                 let [u,v]=child.local.map(|j|peer.vertices[j]);
                 if u[axis]<lower||u[axis]>upper||v[axis]<lower||v[axis]>upper||
                     (0..3).any(|k|u[k]<a[k].min(z[k])||u[k]>a[k].max(z[k])||v[k]<a[k].min(z[k])||v[k]>a[k].max(z[k]))||
@@ -277,8 +285,10 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
         // enter the measured-body route merely because the same exact
         // geometric seam algorithm can be reused.
         let inferred=pieces.iter().any(|p|p.family=="inferred-hidden-patch");
-        if inferred&&(pieces.iter().filter(|p|p.family=="inferred-hidden-patch").count()!=1||
-            pieces.iter().any(|p|!matches!(p.family,"retained-measured-body"|"inferred-hidden-patch"))||
+        let collar=pieces.iter().position(|p|p.family=="independently-measured-registration-collar");
+        if collar.is_some()&&!inferred||inferred&&(pieces.iter().filter(|p|p.family=="inferred-hidden-patch").count()!=1||
+            pieces.iter().filter(|p|p.family=="independently-measured-registration-collar").count()>1||
+            pieces.iter().any(|p|!matches!(p.family,"retained-measured-body"|"inferred-hidden-patch"|"independently-measured-registration-collar"))||
             !pieces.iter().any(|p|p.family=="retained-measured-body")){
             return Err("E_BINDING: separate measured and inferred surface assembly authorities".into());
         }
@@ -335,6 +345,38 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 Ok(true)
             })?;
             if !every_component_anchored{return Ok(unresolved("unresolved-inferred-island-without-measured-seam"));}
+            if let Some(i)=collar{
+                // Every measured strip component has to bridge the two
+                // distinct sources. A dangling strip or island is not fill.
+                let supported=b.with_live_scope(|b|->Result<bool>{
+                    let source=&pieces[i];
+                    let groups=topology_components(source.vertices.len(),&source.faces,b,c)?;
+                    let mut joined=BTreeMap::<usize,u8>::new();
+                    let mut apply=|a:Boundary,z:Boundary,b:&mut Budget|->Result<()>{
+                        let (edge,other)=if a.piece==i{(a,z)}else if z.piece==i{(z,a)}else{return Ok(());};
+                        let bit=match pieces[other.piece].family{
+                            "retained-measured-body"=>1,"inferred-hidden-patch"=>2,
+                            _=>return Err("E_INTEGRITY: exact measured collar join escaped enrolled sources".into()),
+                        };
+                        let root=groups.root(edge.local[0],b,c)?;
+                        b.charge(32,c)?;b.reserve(96)?;
+                        *joined.entry(root).or_default()|=bit;
+                        Ok(())
+                    };
+                    for &[a,z] in &pairs{apply(a,z,b)?;}
+                    for chain in &chains{for &edge in &chain.edges{apply(chain.parent,edge,b)?;}}
+                    for bound in boundary.values().flatten().filter(|bound|bound.piece==i){
+                        b.charge(16,c)?;
+                        if !covered.contains(&bound.id()){return Ok(false);}
+                    }
+                    for face in &source.faces{
+                        b.charge(16,c)?;
+                        if joined.get(&groups.root(face[0],b,c)?)!=Some(&3){return Ok(false);}
+                    }
+                    Ok(true)
+                })?;
+                if !supported{return Ok(unresolved("unresolved-registered-collar-does-not-exactly-bridge-both-original-boundaries"));}
+            }
         }
         let mut offsets=Vec::new();let mut vertices_count=0usize;let mut face_count=0usize;
         for piece in pieces{
@@ -603,7 +645,7 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             "hasExactRationalSourceGeometry":contains_rational,"actualDirectedRationalPairChecks":directed_pairs,"sourceObservationsRetained":true,
             "sourceGeometryMoved":false,"newBoundaryCaps":false,"unobservedAnatomyInferred":inferred,"newMaterialOrRigBinding":false,
             "canonicalMutation":false,"empiricalAcceptance":"pending"});
-        result[if inferred{"measuredToInferredSeamEdgePairs"}else{"measuredSeamEdgePairs"}]=json!(seam_faces);
+        result[if collar.is_some(){"registeredMeasuredCollarInterfacePairs"}else if inferred{"measuredToInferredSeamEdgePairs"}else{"measuredSeamEdgePairs"}]=json!(seam_faces);
         if inferred{
             result["allInferredPatchBoundaryEdgesAttached"]=json!(true);
             result["wholeBodyCoverageCertified"]=json!(false);

@@ -6,7 +6,7 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -161,6 +161,17 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             ("poseObservation",G(At(Require(Both(G(V("foundPose"),"/complete"),Q("eq",Len(G(V("foundPose"),"/records")),C(1))),
                 G(V("foundPose"),"/records"),"exact-independent-heldout-attached-body-pose"),C(0)),"/value")),
         ],V("poseObservation"))
+    collar_requested=Q("eq",G(request,"/useRegisteredAttachmentCollar",C(False)),C(True))
+    collar_observation=C(None)
+    if registration_collar is not None:
+        def collar_record(role):
+            pinned_collar=C(registration_collar[role])
+            found=V("foundCollar"+role)
+            return L([("foundCollar"+role,{"op":"native.query","request":scoped_request(pinned_collar,
+                operation=const("get"),kind=const("objects"),id=get(pinned_collar,"/object"),pointer=const("/payload"))})],
+                G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
+                    G(found,"/records"),"exact-independent-registered-measured-collar-"+role),C(0)),"/value"))
+        collar_observation=R(fit=collar_record("fit"),heldout=collar_record("heldout"))
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -182,7 +193,9 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 C(scope["candidateDigest"])),candidate,"exact-original-measured-body-candidate-bytes")),
         ],R(component=C(scope["component"]),evidenceRoot=C(scope["evidenceRoot"]),candidate=V("exactBody"),
             poseObservation=T(pose_requested,Require(C(attached_pose is not None),pose_observation,
-                "enrolled-independent-alternate-pose-not-caller-coordinates"),C(None))))
+                "enrolled-independent-alternate-pose-not-caller-coordinates"),C(None)),
+            registrationCollar=T(collar_requested,Require(C(registration_collar is not None),collar_observation,
+                "enrolled-original-collar-fit-and-heldout-not-caller-generated-gap-surface"),C(None))))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
@@ -390,6 +403,7 @@ def install_surface_completion(assembly, character, authorized):
             policy["shapeReference"][field]={"schema":schema,**proved}
     body_handle=None
     pose_handle=None
+    collar_handles=None
     attachment=source.get("bodyAttachment")
     if attachment is not None:
         schema="asterion.character-hidden-body-attachment-policy/1"
@@ -456,5 +470,52 @@ def install_surface_completion(assembly, character, authorized):
             pose_handle={k:pose_witness[k] for k in required+optional if pose_witness.get(k) is not None}
             policy["bodyAttachment"]["poseObservation"]={k:pose[k] for k in ("schema","evidenceRoot",*pose_pins)}
             policy["bodyAttachment"]["poseObservation"]["maximumPositionErrorMetres"]=error
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle),
+        collar=attachment.get("registrationCollar")
+        if collar is not None:
+            collar_schema="asterion.character-measured-registration-collar-policy/1"
+            heldout_min=collar.get("minimumInteriorChecksPerFace") if isinstance(collar,dict) else None
+            heldout_max=collar.get("maximumCheckSamples") if isinstance(collar,dict) else None
+            if (not isinstance(collar,dict) or collar.get("schema")!=collar_schema or type(heldout_min) is not int
+                    or type(heldout_max) is not int or not 1<=heldout_min<=heldout_max<=1048576):
+                fail("invalid_character_registration_collar","Bound independent interior observations on the actual measured collar")
+            maximum_error=finite(collar.get("maximumHeldoutCoordinateErrorMetres"))
+            if not 0<maximum_error:
+                fail("invalid_character_registration_collar","Require a positive calibrated coordinate tolerance")
+            used_roots=set(evidence)|{root,occlusion["evidenceRoot"],occlusion["originalDepthRoot"],
+                policy.get("shapeReference",{}).get("evidenceRoot")}
+            used_digests={occlusion["sha256"]}
+            for capture_root,capture_pin in policy.get("hiddenTexture",{}).get("capturePins",{}).items():
+                used_roots.add(capture_root)
+                for channel in ("color","depth"):
+                    used_roots.add(capture_pin[channel]["sourceRoot"])
+                    used_digests.add(capture_pin[channel]["sha256"])
+            if pose is not None:
+                used_roots.add(pose["evidenceRoot"])
+                used_digests.add(pose["sourceMediaSha256"])
+            witness_ids={tuple(body_handle[k] for k in required)}
+            witness_ids.update(tuple(v[k] for k in required) for v in witnesses.values())
+            witness_ids.update(tuple(v[k] for k in required) for v in (prior_handle,pose_handle) if v is not None)
+            collar_handles={}
+            retained={"schema":collar_schema,"minimumInteriorChecksPerFace":heldout_min,
+                "maximumCheckSamples":heldout_max,"maximumHeldoutCoordinateErrorMetres":maximum_error}
+            for role in ("fit","heldout"):
+                original=collar.get(role)
+                witness=original.get("witness") if isinstance(original,dict) else None
+                original_root=original.get("evidenceRoot") if isinstance(original,dict) else None
+                digest_keys=("sourceMediaSha256","recordDigest")
+                if (not isinstance(original,dict) or not isinstance(original_root,str) or original_root not in authorized
+                        or original_root in used_roots or any(not isinstance(original.get(k),str) or len(original[k])!=64
+                            or any(v not in "0123456789abcdef" for v in original[k]) for k in digest_keys)
+                        or original["sourceMediaSha256"] in used_digests or not isinstance(witness,dict)
+                        or any(not isinstance(witness.get(k),str) or not witness[k] for k in required)
+                        or witness["revision"]=="self" or not witness["object"].startswith(witness["namespace"]+":")
+                        or tuple(witness[k] for k in required) in witness_ids):
+                    fail("unscoped_character_registration_collar","Fit and heldout collar records need distinct authorized original sources")
+                used_roots.add(original_root)
+                used_digests.add(original["sourceMediaSha256"])
+                witness_ids.add(tuple(witness[k] for k in required))
+                collar_handles[role]={k:witness[k] for k in required+optional if witness.get(k) is not None}
+                retained[role]={k:original[k] for k in ("evidenceRoot",*digest_keys)}
+            policy["bodyAttachment"]["registrationCollar"]=retained
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

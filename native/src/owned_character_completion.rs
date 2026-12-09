@@ -287,6 +287,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_SCOPE: source correspondence queries require an actual enrolled attached body".into());
     }
     let attachment=policy.get("bodyAttachment").filter(|v|!v.is_null());
+    let collar=request["useRegisteredAttachmentCollar"]==true;
+    if collar&&(!attach||attachment.is_none_or(|v|v["registrationCollar"].is_null())||
+        request["retainedBodyAttachment"]["registrationCollar"].is_null())||
+        !collar&&!request["retainedBodyAttachment"]["registrationCollar"].is_null(){
+        return Err("E_SCOPE: separately enrolled fit and heldout originals for registered attachment collar".into());
+    }
     let pose=request["sampleAttachedBodyPose"]==true;
     if pose&&(!attach||attachment.is_none_or(|v|v["poseObservation"].is_null())||
         request["retainedBodyAttachment"]["poseObservation"].is_null()||
