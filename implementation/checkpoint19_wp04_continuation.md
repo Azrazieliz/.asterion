@@ -4387,3 +4387,9 @@ exact original weighted vertex identities; the refiner independently
 reopens all original attachment fractions before testing the final
 topology and intersections. Truly disconnected or unobserved spans
 are not bridged.
+
+The whole face is now split using exact integer parent-chart ears and
+positive conserved source area. This replaces interior-pivot fitting,
+requires no newly representable world point, and retains exact
+barycentric corners for attachment reuse. Every measured boundary
+edge and original world position remains unchanged.

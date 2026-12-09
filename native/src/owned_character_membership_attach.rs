@@ -34,6 +34,43 @@ fn place_vertex(global:&mut BTreeMap<usize,usize>,patch:&mut Patch,source:usize,
     }
     let id=patch.vertex(point,b)?;b.reserve(128)?;global.insert(source,id);Ok(id)
 }
+type ChartPoint=(usize,[usize;3]);
+fn turn(a:ChartPoint,z:ChartPoint,q:ChartPoint)->i128{
+    let xy=|p:ChartPoint|[p.1[1] as i128,p.1[2] as i128];
+    let [x,y]=xy(a);let [u,v]=xy(z);let [m,n]=xy(q);
+    (u-x)*(n-y)-(v-y)*(m-x)
+}
+fn refine_boundary(mut ring:Vec<ChartPoint>,n:usize,original_face:usize,region:usize,patch:&mut Patch,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    // The already checked ring visits the three actual oriented boundary
+    // edges in order. Work in the exact parent chart, not rounded world
+    // coordinates. Excluding a zero-area remainder also keeps every
+    // collinear measured edge segment on the final surface.
+    let mut area=(n as i128)*(n as i128);
+    let mut proofed=0i128;
+    while ring.len()>3{
+        let mut selected=None;
+        for i in 0..ring.len(){
+            b.charge(32,c)?;
+            let triangle=[ring[(i+ring.len()-1)%ring.len()],ring[i],ring[(i+1)%ring.len()]];
+            let a=turn(triangle[0],triangle[1],triangle[2]);
+            if a>0&&a<area{selected=Some((i,triangle,a));break;}
+        }
+        let Some((i,triangle,a))=selected else{return Err("E_BINDING: no nondegenerate exact Character edge refinement".into());};
+        let coordinates=triangle.map(|p|p.1);
+        patch.face(triangle.map(|p|p.0),json!({"kind":"exact-whole-face-refinement","face":original_face,"region":region,
+            "sourceBarycentricNumerators":coordinates,"sourceBarycentricDenominator":n}),b)?;
+        b.charge(u64::try_from(ring.len())?.checked_mul(12).ok_or("E_LIMIT: actual Character ring compaction")?,c)?;
+        ring.remove(i);area-=a;proofed+=a;
+    }
+    let final_triangle=[ring[0],ring[1],ring[2]];
+    let last=turn(final_triangle[0],final_triangle[1],final_triangle[2]);
+    if last<=0||last!=area||proofed+last!=(n as i128)*(n as i128){
+        return Err("E_BINDING: exact Character edge refinement does not conserve original chart area".into());
+    }
+    patch.face(final_triangle.map(|p|p.0),json!({"kind":"exact-whole-face-refinement","face":original_face,"region":region,
+        "sourceBarycentricNumerators":final_triangle.map(|p|p.1),"sourceBarycentricDenominator":n}),b)
+}
+
 fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut patch=Patch{vertices:Vec::new(),faces:Vec::new(),authority:Vec::new()};
     let mut global=BTreeMap::new();let mut shared_source_points=BTreeMap::<Vec<(usize,usize)>,usize>::new();
@@ -147,7 +184,7 @@ fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:
                 .ok_or("E_LIMIT: measured Character refined outer ring")?)?;
             let mut ring=Vec::new();
             for k in 0..3{
-                let j=(k+1)%3;ring.push(corners[k]);
+                let j=(k+1)%3;let mut corner=[0;3];corner[k]=n;ring.push((corners[k],corner));
                 if let Some(samples)=edges.remove(&[source[k],source[j]]){
                     for (part,id) in samples{
                         b.charge(32,c)?;
@@ -161,35 +198,13 @@ fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:
                                     return Err("E_BINDING: actual measured Character splice does not recover the original edge fraction".into());
                                 }
                             }
-                            ring.push(id);
+                            let mut w=[0;3];w[k]=n-part;w[j]=part;ring.push((id,w));
                         }
                     }
                 }
             }
             if !edges.is_empty(){return Err("E_BINDING: a measured Character link does not lie on an actual oriented whole face edge".into());}
-            if ring.len()==3{
-                patch.face(corners,json!({"kind":"whole-face","face":original_face,"region":region_id}),b)?;
-                continue;
-            }
-            // Try each of the three strict dyadic interior pivots. If the
-            // exact affine image is not representable, retain the two raw
-            // alternatives rather than introducing a rounded native seam.
-            let mut pivot=None;
-            for dominant in 0..3{
-                let mut w=[0.25;3];w[dominant]=0.5;let mut point=[0.;3];let mut exact=true;
-                for k in 0..3{
-                    let [lo,hi]=exact_affine_enclosure(&points.map(|p|p[k]),&w,0.,b,c)?;
-                    if lo!=hi{exact=false;break;}point[k]=lo;
-                }
-                if exact{pivot=Some((point,w));break;}
-            }
-            let Some((point,weights))=pivot else{return Ok(json!({"state":"unresolved-no-exact-native-interior-pivot"}));};
-            let centre=patch.vertex(point,b)?;
-            for i in 0..ring.len(){
-                b.charge(48,c)?;
-                patch.face([ring[i],ring[(i+1)%ring.len()],centre],json!({"kind":"exact-whole-face-refinement",
-                    "face":original_face,"region":region_id,"originalInteriorWeights":weights}),b)?;
-            }
+            refine_boundary(ring,n,original_face,region_id,&mut patch,b,c)?;
         }
     }
     if remaining!=0{return Err("E_BINDING: the retained Character attachment references an absent whole face".into());}
@@ -215,7 +230,7 @@ fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:
 
 pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if mixed.is_null(){return Ok(Value::Null);}
-    if n<2||!n.is_power_of_two(){return Err("E_BINDING: exactly dyadic Character attachment share".into());}
+    if n<2||n>1<<20||!n.is_power_of_two(){return Err("E_BINDING: checked exact dyadic Character attachment share".into());}
     let originals=rows(whole)?;
     let groups=rows(&mixed["nativeConnectedSubregions"])?;
     b.reserve(u64::try_from(groups.len())?.checked_mul(256).ok_or("E_LIMIT: actual Character mixed chart connection graph")?)?;
@@ -283,7 +298,7 @@ mod future_fixtures{
         let result=materialize(&mixed,&whole,2,128,&mut b,&c).unwrap();
         let product=&result["patches"][0]["attachment"];
         assert_eq!(product["state"],"independently-verified-local-attached-surface");
-        assert_eq!(product["native"]["triangles"].as_array().unwrap().len(),5);
+        assert_eq!(product["native"]["triangles"].as_array().unwrap().len(),3);
         assert_eq!(product["remainingOpenBoundary"].as_array().unwrap().len(),5);
         assert_eq!(product["wholeSourceFacesReplacedInLocalView"],json!([2]));
         assert_eq!(product["unobservedCapsAdded"],false);
@@ -298,7 +313,7 @@ mod future_fixtures{
         let both=materialize(&two,&whole,2,128,&mut b,&c).unwrap();
         assert_eq!(both["patches"].as_array().unwrap().len(),1);
         assert_eq!(both["patches"][0]["mixedRegionIndices"],json!([0,1]));
-        assert_eq!(both["patches"][0]["attachment"]["native"]["triangles"].as_array().unwrap().len(),6);
+        assert_eq!(both["patches"][0]["attachment"]["native"]["triangles"].as_array().unwrap().len(),4);
         assert_eq!(both["patches"][0]["attachment"]["attachedDirectedEdges"].as_array().unwrap().len(),2);
         let mut changed=mixed;
         changed["nativeConnectedSubregions"][0]["exactSameRoleWholeBoundaryLinks"][0]["wholeDirectedOriginalVertices"]=json!([2,0]);
