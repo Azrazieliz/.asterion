@@ -112,13 +112,14 @@ impl<'a> Field<'a>{
         // hide incompatible same-depth lower regions from the ray observer.
         // Sorting is in place; charge the comparison work at the tile
         // construction boundary rather than allocating a per-pixel map.
+        let cells=&field.cells;
         for tile in &mut field.tile_map{
             if tile.len()>1{
                 let levels=u64::from(usize::BITS-tile.len().leading_zeros());
                 let work=u64::try_from(tile.len())?.checked_mul(levels).and_then(|n|n.checked_mul(32))
                     .ok_or("E_LIMIT: actual planar tile depth ordering work")?;
                 b.charge(work,c)?;
-                tile.sort_unstable_by_key(|&i|(field.cells[i].layer,i));
+                tile.sort_unstable_by_key(|&i|(cells[i].layer,i));
             }
         }
         Ok(field)
@@ -228,11 +229,11 @@ fn inverse_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point)->Point{
     else{std::array::from_fn(|k|(0..3).map(|i|bary[i]*cell.original[i][k]).sum::<f64>()+cell.flow[k])}
 }
 /// An unchanged ray is already observed as a whole in the original raster.
-    /// It need not be reconstructed from invented isolated translucent paint.
-    /// Only actual equivalent ordered material coordinates qualify; a moving
-    /// lower layer invalidates equivalence even with a stationary foreground.
-fn unchanged_ray<'a>(original:&Field<'a>,posing:&Field<'a>,point:Point,
-    mut old:Option<(&Cell<'a>,[f64;3])>,mut now:Option<(&Cell<'a>,[f64;3])>,
+/// It need not be reconstructed from invented isolated translucent paint.
+/// Only actual equivalent ordered material coordinates qualify; a moving
+/// lower layer invalidates equivalence even with a stationary foreground.
+fn unchanged_ray<'r,'a>(original:&'r Field<'a>,posing:&'r Field<'a>,point:Point,
+    mut old:Option<(&'r Cell<'a>,[f64;3])>,mut now:Option<(&'r Cell<'a>,[f64;3])>,
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
     loop{
         b.charge(96,c)?;
