@@ -968,6 +968,11 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             if identification::applicable(&result["content"]["native"]){identification::select(&result["content"]["native"],q,state,snapshot)?;}
             let mut handle=result["selection"].clone();for key in ["feature","node","frame","time","nativePath"]{if let Some(value)=q.get(key){handle[key]=value.clone();}}
             if let Some(pane)=q.get("pane"){if !matches!(pane.as_str(),Some("representation"|"knowledge")){return Err("E_TYPE: selection pane".into());}state["detailPane"]=pane.clone();}
+            if result["content"]["medium"]=="independent-asset"&&state["selected"]["object"]!=handle["object"]{
+                // Mesh indices and highlighted material edges belong to the
+                // preceding asset, never to the next independent element.
+                state["isolation"]=json!([]);state["feature"]=Value::Null;
+            }
             if state["selected"]!=handle{state["detailScroll"]=json!(0);state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);}
             state["selected"]=handle;Ok(result)},
         "viewVersion"=>{let id=q["version"].as_str().ok_or("E_TYPE: Theme version")?;

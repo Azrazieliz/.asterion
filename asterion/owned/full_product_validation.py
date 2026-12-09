@@ -19,6 +19,7 @@ from .conformance import CompleteProductPlan, NativeIndependentInstrument, stric
 from .conventional_observation import observe_outputs
 from .checkpoint19_wp04_scenarios import validate_worked_request, observe_worked_scenario, d24_frame_projection
 from .native_evaluation import observed_fingerprint, save_evaluation_record
+from .wp04_equipment_view_observation import validate_equipment_request, observe_equipment_views
 from .native_experiments import NativeExperimentSession
 from .ownership import MemoryOwner
 
@@ -135,6 +136,8 @@ class FullProductValidation:
                     fail("stale_receipt", "Actual request/truth differs from the pre-feedback frozen bytes")
                 request = task["request"]
                 wp04_scenario = validate_worked_request(request, frozen)
+                wp04_equipment = validate_equipment_request(request, frozen,
+                    expected_binding="wp04EquipmentViews" in task["truth"])
                 experiments = request.get("experiments")
                 if not isinstance(experiments, dict) or "candidate" not in experiments or not set(experiments) <= {"baseline", "candidate"}:
                     fail("invalid_validation", "Actual trial must bind its candidate and optional comparison sequences")
@@ -183,6 +186,15 @@ class FullProductValidation:
                                 observer_owner = lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(measured)
                                 decoded.records[observer_key] = measured
+                            if side == "candidate" and wp04_equipment:
+                                observer_key = "wp04-d29-equipment-observation"
+                                if observer_key in decoded.records:
+                                    fail("invalid_observation", "An actual artifact cannot impersonate the D29 equipment observer")
+                                measured=observe_equipment_views(result.native_state, decoded.records,
+                                    task["truth"].get("wp04EquipmentViews"), budget)
+                                observer_owner=lifetime.enter_context(MemoryOwner(budget))
+                                observer_owner.claim(measured)
+                                decoded.records[observer_key]=measured
                             fingerprint = observed_fingerprint(replay_content(result, decoded), budget)
                             previous = row["actualOutputs"].get(side)
                             if previous is not None and previous != fingerprint:
