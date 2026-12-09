@@ -1566,6 +1566,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "normalOnlySlidingEdgeContact":sliding_edge.map(|(anchors,parameters,sides,normal)|json!({
                 "firstEdge":anchors.first,"secondEdge":anchors.second,"materialEdgeParameterEnclosures":parameters.map(|v|[v.low,v.high]),
                 "oppositeOpenFaceScalarTripleProducts":sides.map(|v|[v.low,v.high]),"exactAuthoredNormal":normal,
+                "finiteSupportIncludesOnlyProvedClosedEdges":true,
+                "allIntersectionParametersStrictlyInterior":parameters.iter().all(|v|v.low>0.&&v.high<1.),
                 "admittedConstraint":admitted_constraint,"sourceNormalProjectionIdenticalInEveryBasis":true,
                 "tangentialImpulseAuthorized":false,"continuousLoadTransferProved":false})),
             "joinedThicknessCollar":collar_proof.map(|(edge,gap,padding)|json!({

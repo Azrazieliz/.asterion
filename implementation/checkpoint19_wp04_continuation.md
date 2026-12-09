@@ -5217,3 +5217,12 @@ state outside playback, then incrementally observes all three
 formats. Exact rational and balanced conventional millisecond
 boundaries are checked distinctly. The instrument needs its
 owner-authorized acquired E04 fixture and no gate was run.
+
+Signed zero-thickness normal-only sliding edge contact now admits a
+genuine transition onto a closed edge endpoint when the actual
+directed geometry proves all four finite-support inequalities.
+Complementary parameters are recovered from separate opposite
+endpoints, not by subtracting an uncertain quotient. The predicate
+still excludes line-extension contact, multiple intersections and
+unauthorized friction or load transfer. Authored future source
+checks distinguish a reached endpoint from escape past it.

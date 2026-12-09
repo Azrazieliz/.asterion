@@ -97,21 +97,73 @@ pub(super) fn normal_plane(first:&Triangle,second:&Triangle,anchors:Anchors,norm
     })
 }
 
+// Keep a known sign on products that touch zero. Directed multiplication
+// may otherwise add a small negative enclosing endpoint to an exactly
+// nonnegative term and mistake a real boundary contact for uncertainty.
+fn sign_product(a:Range,z:Range)->Range{
+    let value=a.mul(z);
+    if !value.defined{return value;}
+    if a.low>=0.&&z.low>=0.||a.high<=0.&&z.high<=0.{
+        Range::interval(value.low.max(0.),value.high)
+    }else if a.low>=0.&&z.high<=0.||a.high<=0.&&z.low>=0.{
+        Range::interval(value.low,value.high.min(0.))
+    }else{value}
+}
+fn signed_cross(a:Point,z:Point)->Point{
+    std::array::from_fn(|k|{
+        let p=(k+1)%3;let q=(k+2)%3;
+        sign_product(a[p],z[q]).sub(sign_product(a[q],z[p]))
+    })
+}
+fn signed_dot(a:Point,z:Point)->Range{
+    (0..3).fold(Range::exact(0.),|value,k|value.add(sign_product(a[k],z[k])))
+}
+
 pub(super) fn sliding_contact(first:[Point;3],second:[Point;3],anchors:Anchors,
     b:&mut Budget,c:&AtomicBool)->Result<Option<([Range;2],[Range;2])>>{
     // With exact coplanarity certified separately, the nonzero cross
-    // determinant has one line intersection. A strict interior
-    // parameter on each edge and opposite face signs make it the only
-    // geometric contact. Neither original material anchor is redefined.
+    // determinant still has one line intersection at a finite endpoint.
+    // Prove both complementary parameters from separate endpoint
+    // equations. Subtracting two uncertain quotients cannot distinguish
+    // a true edge-to-vertex transition from exit past the edge.
     let Some(sides)=opposing_plane(first,second,anchors,b,c)?else{return Ok(None);};
-    b.charge(192,c)?;
+    b.charge(320,c)?;
     let [a,z]=anchors.first;let [p,q]=anchors.second;
     let e=subtract(first[z],first[a]);let f=subtract(second[q],second[p]);
-    let r=subtract(second[p],first[a]);let normal=cross(e,f);
+    let r=subtract(second[p],first[a]);let normal=signed_cross(e,f);
     let denominator=normal.into_iter().fold(Range::exact(0.),|sum,x|sum.add(x.square()));
     if !denominator.defined||denominator.low<=0.{return Ok(None);}
-    let one=dot(cross(r,f),normal).div(denominator);
-    let two=dot(cross(r,e),normal).div(denominator);
-    Ok((one.defined&&two.defined&&one.low>0.&&one.high<1.&&two.low>0.&&two.high<1.)
-        .then_some(([one,two],sides)))
+    let numerator=[signed_dot(signed_cross(r,f),normal),signed_dot(signed_cross(r,e),normal)];
+    let complement=[
+        signed_dot(signed_cross(subtract(first[z],second[p]),f),normal),
+        signed_dot(signed_cross(e,subtract(second[q],first[a])),normal),
+    ];
+    if numerator.iter().chain(&complement).any(|p|!p.defined||p.low<0.){
+        return Ok(None);
+    }
+    let parameters=numerator.map(|p|{
+        let found=p.div(denominator);
+        if !found.defined{return found;}
+        // Finite closed support has already been proved by the four
+        // numerators, so these clamped edges are true source bounds.
+        Range::interval(found.low.max(0.),found.high.min(1.))
+    });
+    Ok(parameters.iter().all(|p|p.defined).then_some((parameters,sides)))
+}
+
+#[cfg(test)]
+mod future_endpoint_contact_fixtures{
+    use super::*;
+    #[test]
+    fn exact_finite_sliding_support_can_reach_an_endpoint_but_not_extend_past_it(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let anchors=Anchors{first:[0,1],second:[0,1],unused:[2,2],weights:[[0.5,0.5,0.];2]};
+        let origin=|lo,hi|[[Range::interval(lo,hi),Range::exact(0.),Range::exact(0.)],
+            [Range::exact(1.),Range::exact(0.),Range::exact(0.)],[Range::exact(0.),Range::exact(0.),Range::exact(1.)]];
+        let second=[[0.,-1.,0.],[0.,1.,0.],[0.,0.,-1.]].map(|p|p.map(Range::exact));
+        let (parameters,_)=sliding_contact(origin(-0.25,0.),second,anchors,&mut b,&c).unwrap().unwrap();
+        assert_eq!(parameters[0].low,0.);
+        assert!(parameters[0].high>=0.2);
+        assert!(sliding_contact(origin(-0.25,0.01),second,anchors,&mut b,&c).unwrap().is_none());
+    }
 }
