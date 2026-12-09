@@ -2,7 +2,7 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 struct Pose{x:f64,y:f64,angle:f64,opacity:f64}
@@ -33,6 +33,15 @@ fn sample(action:&Action,t:usize)->Pose{
         between(t,action.release,action.end,action.target,action.terminal)
     }else{action.terminal}
 }
+fn immutable_or_selected(frame:usize, previous:&[Action], candidate:&[Action], edited:&BTreeSet<usize>)->bool{
+    for next in candidate.iter().filter(|action|edited.contains(&action.layer)){
+        let before=previous.iter().find(|action|action.layer==next.layer);
+        let current=sample(next,frame);
+        if before.map_or(REST,|action|sample(action,frame))!=current||
+            current.angle!=0.&&before.is_some_and(|action|action.pivot!=next.pivot){return false;}
+    }
+    true
+}
 fn static_vector(value:&Value,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.charge(1,c)?;
     if !value.is_object()||depth>32||["registeredBitmap","resource","sha256","mime","bytes","raster"].iter().any(|key|value.get(key).is_some_and(|v|!v.is_null())){
@@ -57,7 +66,8 @@ fn transform(element:&mut Value,apply:&dyn Fn([f64;2])->[f64;2],b:&mut Budget,c:
     }}
     Ok(())
 }
-fn render(source:&Value,actions:&[Action],frame:usize,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
+fn materialize(source:&Value,actions:&[Action],frame:usize,selection:Option<&BTreeSet<usize>>,
+    b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
     let source_bytes=crate::native_program::value_bytes(source,b.max_bytes,0)?;
     b.reserve(source_bytes.checked_mul(2).ok_or("E_LIMIT: editable frame scratch")?)?;
     b.charge(source_bytes.div_ceil(16),c)?;
@@ -75,6 +85,15 @@ fn render(source:&Value,actions:&[Action],frame:usize,b:&mut Budget,c:&AtomicBoo
             for part in parts.as_array_mut().ok_or("E_TYPE: animated vector elements")?{transform(part,&apply,b,c)?;}
         }}
     }
+    if let Some(scope)=selection {
+        let layers=std::mem::take(&mut value["layers"]).as_array_mut().map(std::mem::take)
+            .ok_or("E_INVARIANT: exact editable source layer partition")?;
+        value["layers"]=Value::Array(layers.into_iter().enumerate().filter_map(|(at,layer)|
+            scope.contains(&at).then_some(layer)).collect());
+        value["background"]=json!([0,0,0,0]);
+        value["regions"]=json!([]);
+        value["paths"]=json!([]);
+    }
     let allowance=b.max_work.saturating_sub(b.work);b.charge(allowance,c)?;
     let mut observed=0;
     let pixels=crate::neutral_view::rasterize_illustration_observed(&value,None,
@@ -83,6 +102,40 @@ fn render(source:&Value,actions:&[Action],frame:usize,b:&mut Budget,c:&AtomicBoo
     b.settle_admitted_work(allowance,observed)?;
     let (pixels,peak)=pixels?; b.reserve(peak)?;
     Ok(pixels)
+}
+
+fn render(source:&Value,actions:&[Action],frame:usize,selection:Option<&BTreeSet<usize>>,
+    b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
+    let image=b.with_live_scope(|b|materialize(source,actions,frame,selection,b,c))?;
+    b.reserve((image.as_raw().capacity()as u64).checked_add(128).ok_or("E_LIMIT: retained vector sample")?)?;
+    Ok(image)
+}
+
+fn verify_unaffected(source:&Value,old:&[Action],current:&[Action],edited:&BTreeSet<usize>,frame:usize,
+    observed:&image::RgbaImage,reference:&str,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    // Reopen the saved laws on the exact same original. Independently observe
+    // paint support by masking out all other source vector paths before
+    // compositing. Old and new silhouettes separately retain antialiasing.
+    let previous=render(source,old,frame,None,b,c)?;
+    let left=render(source,old,frame,Some(edited),b,c)?;
+    let right=render(source,current,frame,Some(edited),b,c)?;
+    let mut sha=Sha256::new();let mut unselected=0;
+    for (index,bytes) in previous.as_raw().chunks(16*1024).enumerate(){
+        b.charge((bytes.len()as u64).checked_mul(4).ok_or("E_LIMIT: vector protected observation work")?,c)?;
+        sha.update(bytes);
+        let start=index*16*1024;let limit=start+bytes.len();
+        for (((a,z),u),v) in bytes.chunks_exact(4)
+            .zip(observed.as_raw()[start..limit].chunks_exact(4))
+            .zip(left.as_raw()[start..limit].chunks_exact(4))
+            .zip(right.as_raw()[start..limit].chunks_exact(4)){
+            if u[3]==0&&v[3]==0{
+                if a!=z{return Err("E_INTEGRITY: vector revision changed native pixels outside the selected old/new paint support".into());}
+                unselected+=1;
+            }
+        }
+    }
+    if format!("{:x}",sha.finalize())!=reference{return Err("E_INTEGRITY: exact old vector laws no longer reproduce the saved frame".into());}
+    Ok(unselected)
 }
 
 pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -106,9 +159,14 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let max_actions=usize_value(&program["maximumActions"])?;
     let steps=input["actions"].as_array().filter(|a|!a.is_empty()&&a.len()<=max_actions)
         .ok_or("E_LIMIT: vector action population")?;
-    b.reserve((steps.len() as u64).checked_mul(4096).ok_or("E_LIMIT: vector action memory")?)?;
-    let mut active=BTreeSet::new();let mut actions=Vec::with_capacity(steps.len());let mut timeline=Vec::with_capacity(steps.len());
-    for row in steps{
+    let prior=if input["previous"].is_null(){None}else{
+        Some(input["previous"]["timeline"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=max_actions)
+            .ok_or("E_LIMIT: exact saved vector action population")?)
+    };
+    b.reserve((steps.len() as u64+prior.map_or(0,|p|p.len()as u64)).checked_mul(4096).ok_or("E_LIMIT: vector action memory")?)?;
+    let parse=|rows:&[Value], previous:bool, b:&mut Budget|->Result<BTreeMap<usize,(Action,Value)>>{
+    let mut output=BTreeMap::new();
+    for row in rows{
         b.charge(1,c)?;
         let index=if let Some(id)=row["layer"].as_str(){
             {
@@ -118,7 +176,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         }else{usize_value(&row["layer"])?.checked_sub(1).ok_or("E_REFERENT: first editable layer is 1")?};
         let layer=layers.get(index).ok_or("E_REFERENT: editable vector layer index")?;
         if layer["independentPlanar"]!=true||layer.get("transform").is_some_and(|x|!x.is_null())
-            ||layer["layers"].as_array().is_some_and(|x|!x.is_empty())||!active.insert(index){
+            ||layer["layers"].as_array().is_some_and(|x|!x.is_empty())||output.contains_key(&index){
             return Err("E_SCOPE: one authored law per independent untransformed editable E01 layer".into());}
         let start=usize_value(&row["start"])?;let reach=usize_value(&row["reach"])?;
         let release=usize_value(&row["release"])?;let end=usize_value(&row["end"])?;
@@ -126,27 +184,42 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         if !(start<reach&&reach<=release&&release<end&&end<=frames)||target==REST&&terminal==REST{
             return Err("E_SCOPE: ordered nonempty authored reach, release and return interval".into());
         }
-        let pivot=if let Some(value)=row.get("pivot"){pair(value)?}else if target.angle==0.&&terminal.angle==0.{[0.,0.]}else{
+        let pivot=if let Some(value)=row.get(if previous {"pivotPx"} else {"pivot"}){pair(value)?}else if target.angle==0.&&terminal.angle==0.{[0.,0.]}else{
             let anchor=["regions","paths"].into_iter().flat_map(|field|layer[field].as_array().into_iter().flatten())
                 .find_map(|part|part["commands"].as_array().and_then(|rows|rows.first())
                     .filter(|command|command["op"]=="move").map(|command|&command["point"]))
                 .ok_or("E_REFERENT: native move anchor is needed for an unqualified vector rotation")?;
             pair(anchor)?
         };
-        actions.push(Action{layer:index,pivot,start,reach,release,end,target,terminal});
-        timeline.push(json!({"layer":layer["id"],"sourceOrder":index,"pivotPx":pivot,"start":start,"reach":reach,
+        let action=Action{layer:index,pivot,start,reach,release,end,target,terminal};
+        let normalized=json!({"layer":layer["id"],"sourceOrder":index,"pivotPx":pivot,"start":start,"reach":reach,
             "release":release,"end":end,"target":row["target"],"terminal":row["terminal"],
-            "interpolation":"cubic-ease-value-and-zero-knot-derivative","transform":"rigid-in-original-canvas-px"}));
+            "interpolation":"cubic-ease-value-and-zero-knot-derivative","transform":"rigid-in-original-canvas-px"});
+        if previous&&normalized!=*row{return Err("E_STALE: saved editable vector action law changed".into());}
+        output.insert(index,(action,normalized));
+    }Ok(output)};
+    let proposed=parse(steps,false,b)?;
+    let edited=proposed.keys().copied().collect::<BTreeSet<_>>();
+    let mut combined=if let Some(rows)=prior{parse(rows,true,b)?}else{BTreeMap::new()};
+    let old=combined.values().map(|(action,_)|*action).collect::<Vec<_>>();
+    combined.extend(proposed);
+    if combined.len()>max_actions{return Err("E_LIMIT: combined editable vector actions".into());}
+    let (actions,timeline):(Vec<_>,Vec<_>)=combined.into_values().unzip();
+    let old_render=&input["previous"]["render"];
+    if prior.is_some()&&(old_render["digestCodec"]!="raw-straight-rgba8-row-major-sha256"||
+        old_render["nativeRasterDigests"].as_array().is_none_or(|rows|rows.len()!=frames)||
+        !old_render["terminalRasterDigest"].is_string()){
+        return Err("E_STALE: complete saved vector renderer observations required".into());
     }
     let area=w.checked_mul(h).ok_or("E_LIMIT: vector frame area")?;
     let samples=area.checked_mul(frames).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: vector animation tensor")?;
     b.reserve((samples as u64).checked_mul(64).ok_or("E_LIMIT: retained vector samples")?)?;
     let mut media=vec![Value::Null;samples];
     b.reserve((frames as u64+1).checked_mul(256).ok_or("E_LIMIT: vector frame receipts")?)?;
-    let mut hashes=Vec::<String>::new();
+    let mut hashes=Vec::<String>::new();let mut protected_frames=0;let mut protected_pixels=0_u64;
     for k in 0..=frames{
-        let hash=b.with_live_scope(|b|{
-            let image=render(source,&actions,k,b,c)?;
+        let observed=b.with_live_scope(|b|{
+            let image=render(source,&actions,k,None,b,c)?;
             let nbytes=image.as_raw().len();
             if nbytes!=area*4{return Err("E_INTEGRITY: actual vector renderer extent".into());}
             let mut sha=Sha256::new();
@@ -158,9 +231,22 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                     for channel in 0..4{media[(channel*frames+k)*area+i]=json!(f64::from(px[channel])/127.5-1.);}
                 }}
             }
-            Ok(format!("{:x}",sha.finalize()))
+            let hash=format!("{:x}",sha.finalize());
+            if prior.is_none(){return Ok((hash,false,0_usize));}
+            b.charge((actions.len() as u64).checked_mul(old.len()as u64+1).ok_or("E_LIMIT: exact unchanged schedule inspection")?,c)?;
+            let expected=if k==frames{&old_render["terminalRasterDigest"]}else{&old_render["nativeRasterDigests"][k]};
+            let expected=expected.as_str().ok_or("E_STALE: missing saved frame digest")?;
+            if immutable_or_selected(k,&old,&actions,&edited){
+                if expected!=hash{return Err("E_INTEGRITY: selective vector revision changed unaffected native pixels".into());}
+                Ok((hash,true,area))
+            }else{
+                let count=verify_unaffected(source,&old,&actions,&edited,k,&image,expected,b,c)?;
+                Ok((hash,false,count))
+            }
         })?;
-        hashes.push(hash);
+        if observed.1{protected_frames+=1;}
+        protected_pixels=protected_pixels.checked_add(observed.2 as u64).ok_or("E_LIMIT: verified protected pixels")?;
+        hashes.push(observed.0);
     }
     let terminal=hashes.pop().ok_or("E_INVARIANT: vector terminal observation")?;
     let closed=hashes[0]==terminal&&actions.iter().all(|a|a.terminal==REST);
@@ -169,7 +255,9 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let mut result=json!({"media":{"shape":[1,4,frames,h,w]},"timeline":timeline,
         "observation":{"closed":closed,"nativeRasterDigests":hashes,"terminalRasterDigest":terminal,
             "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending",
-            "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false}});
+            "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
+            "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
+            "protectedPixelSamplesExactlyRechecked":protected_pixels}});
     result["media"]["values"]=media;Ok(result)
 }
 
@@ -207,6 +295,31 @@ mod future {
         assert_eq!(image["observation"]["closed"],true);
         assert_eq!(image["observation"]["terminalRasterDigest"],image["observation"]["nativeRasterDigests"][0]);
         assert_eq!(u["source"]["layers"][0]["regions"][0]["commands"][2]["control2"],json!([6,7]));
+        Ok(())
+    }
+
+    #[test]
+    fn selective_edit_replays_signed_unaffected_frames_and_protects_pixels_outside_old_and_new_paths() -> Result<()> {
+        let (source,program)=vector_fixture();
+        let make=|id:&str,x:f64,y:f64|json!({"layer":id,"start":0,"reach":1,"release":2,"end":4,
+            "target":{"offset":{"x":x,"y":y},"angle":0,"opacity":1},
+            "terminal":{"offset":{"x":0,"y":0},"angle":0,"opacity":1}});
+        let cancel=AtomicBool::new(false);
+        let prior=run(&program,&json!({"source":source,"actions":[make("moving-ink",4.,0.),make("retained-ink",0.,2.)]}),
+            &mut Budget::new(16<<20,16<<20),&cancel)?;
+        let revised=run(&program,&json!({"source":source,"actions":[make("moving-ink",8.,0.)],
+            "previous":{"timeline":prior["timeline"],"render":prior["observation"]}}),
+            &mut Budget::new(16<<20,16<<20),&cancel)?;
+        assert_eq!(revised["timeline"][1],prior["timeline"][1]);
+        assert_ne!(revised["observation"]["nativeRasterDigests"][1],prior["observation"]["nativeRasterDigests"][1]);
+        assert_eq!(revised["observation"]["unchangedClockSamplesExactlyRechecked"],2);
+        assert!(revised["observation"]["protectedPixelSamplesExactlyRechecked"].as_u64().unwrap_or(0)>24*16*3);
+        let mut poisoned=prior["observation"].clone();
+        poisoned["nativeRasterDigests"][1]=json!("incompatible-old-pixels");
+        assert!(run(&program,&json!({"source":source,"actions":[make("moving-ink",8.,0.)],
+            "previous":{"timeline":prior["timeline"],"render":poisoned}}),
+            &mut Budget::new(16<<20,16<<20),&cancel).expect_err("incorrect saved raster cannot be revised").to_string()
+            .contains("no longer reproduce"));
         Ok(())
     }
 

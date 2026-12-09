@@ -428,7 +428,7 @@ class ExecutableNativeConstructor:
                                 "format":"png","frames":extent[0],"height":extent[1],"width":extent[2],
                                 "maximumActions":artwork["limits"]["drivers"],"maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
-                                "contract":contract(vector_kernel,["source","actions"],["media","timeline","observation"])})
+                                "contract":contract(vector_kernel,["source","actions","previous"],["media","timeline","observation"],nullable=["previous"])})
                             plans.append({**plan,"operation":vector_operation,"kind":"native-vector-animation","entries":vector_entries,
                                 "input_defaults":vector_input_defaults,
                                 "contract":contract(vector_operation,["seed","revision",*vector_input_defaults],vector_outputs,

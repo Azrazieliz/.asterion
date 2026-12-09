@@ -68,6 +68,8 @@ def vector_controls(duration,maximum_shift):
         number("duration","Duration",duration,.001,86_400,"s"),format_control(),playback_control(),
         {"id":"drawingObject","label":"Saved drawing ID (only if the clipped file contains several)",
             "type":"string","default":""},
+        {"id":"previousVectorAnimation","label":"Animation to revise (optional saved construction ID)",
+            "type":"string","default":""},
         number("vectorLayer","Layer in drawing order",1,1,10_000,"layer","integer"),
         number("vectorReachX","Horizontal movement",0.,-maximum_shift,maximum_shift,"px"),
         number("vectorReachY","Vertical movement",0.,-maximum_shift,maximum_shift,"px"),
@@ -95,22 +97,42 @@ def vector_program(namespace,plan,operations):
         terminal=T(Q("eq",G(I(),"/vectorEnd"),C("hold")),fields,rest))
     actions=G(I(),"/vectorActions")
     exact=G(I(),"/drawingObject",C(None))
-    source_reply=Call("vector.read",handle,T(Q("eq",exact,C("")),C(None),exact))
+    previous_id=G(I(),"/previousVectorAnimation")
+    previous=V("previous")
+    previous_reply=V("previousReply")
+    previous_query={"op":"native.query","request":R(namespace=C(namespace),revision=C("self"),kind=C("objects"),
+        id=previous_id,operation=C("get"),limit=C(1),pointer=C("/payload"))}
+    previous_load=L([("previousReply",previous_query)],
+        G(At(Require(Both(G(previous_reply,"/complete"),Q("eq",Len(G(previous_reply,"/records")),C(1))),
+            G(previous_reply,"/records"),"exact-saved-vector-animation-construction-is-required"),C(0)),"/value"))
+    prior_source=G(previous,"/sourcePin/object",C(None))
+    wanted=T(Q("eq",exact,C("")),prior_source,exact)
+    source_reply=Call("vector.read",handle,wanted)
     body=L([
-        ("handle",G(I(),"/drawingSource")),("result",source_reply),
+        ("handle",G(I(),"/drawingSource")),
+        ("previous",T(Q("eq",previous_id,C("")),C(None),previous_load)),
+        ("result",source_reply),
         ("source",G(V("result"),"/source")),("pin",Require(Both(
             Q("eq",G(V("result"),"/pin/namespace"),G(handle,"/namespace")),
             Q("eq",G(V("result"),"/pin/revision"),G(handle,"/revision")),
             Q("eq",G(V("result"),"/pin/sourceDigest"),{"op":"digest","domain":"E01-direct-planar-source/v1","value":source})),
             G(V("result"),"/pin"),"direct-planar-read-must-return-the-exact-selected-retained-original-state")),
-        ("actions",T(Q("eq",Len(actions),C(0)),{"op":"array","items":[control]},actions)),
-        ("raster",G(native_invocation(namespace,entries["vector_raster"],R(source=source,actions=V("actions"))),"/result")),
         ("delay",{"op":"rational","value":G(I(),"/duration"),"scale":C({"numerator":1,"denominator":count})}),
         ("durations",Map(Range(C(0),C(count)),V("delay"))),
+        ("priorGeometry",T(Q("eq",previous,C(None)),C(None),Require(Both(
+            Q("eq",G(previous,"/schema"),C("asterion.native-vector-animation-state/1")),
+            Q("eq",G(previous,"/producer"),C(plan["operation"])),
+            Q("eq",G(previous,"/durations"),V("durations")),Q("eq",G(previous,"/sourcePin"),V("pin"))),
+            R(timeline=G(previous,"/vectorTimeline"),render=G(previous,"/rendererObservation")),
+            "a-selective-vector-revision-must-retain-the-saved-source-geometry-and-frame-clock"))),
+        ("actions",T(Q("eq",Len(actions),C(0)),{"op":"array","items":[control]},actions)),
+        ("raster",G(native_invocation(namespace,entries["vector_raster"],R(source=source,actions=V("actions"),
+            previous=V("priorGeometry"))),"/result")),
         ("playback",Call("animation.loop",G(I(),"/playback"),G(V("raster"),"/observation/closed"))),
         ("encoded",selected_export(namespace,entries,I(),G(V("raster"),"/media"),V("durations"),periodic=G(V("playback"),"/repeat"))),
         ("construction",R(schema=C("asterion.native-vector-animation-state/1"),sourcePin=V("pin"),
-            sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),
+            sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),producer=C(plan["operation"]),
+            revisedConstruction=T(Q("eq",previous,C(None)),C(None),previous_id),
             vectorTimeline=G(V("raster"),"/timeline"),durations=V("durations"),playback=V("playback"),
             rendererObservation=G(V("raster"),"/observation"),empiricalAcceptance=C("pending"))),
     ],native_result("E04",namespace,plan,payload=R(native2D=C(True),vectorAnimation=C(True),frameCount=C(count),
