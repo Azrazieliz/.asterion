@@ -107,17 +107,20 @@ def motion_source_functions(namespace,plan,operations):
     if stereo is not None or stereo_world is not None:
         population={"maximumObservations":policy["maximumObservations"],"minimumTrackSamples":policy["minimumTrackSamples"]}
         define("stereo-view",["row","viewRef"],observed_view)
-        define("stereo-row",["row"],L([
+        define("stereo-key",["row"],R(work=G(V("row"),"/sourceWork"),views=G(stereo_pin,"/stereoViews"),
+            sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root))
+        define("stereo-row",["row","originals"],L([
             ("views",G(stereo_pin,"/stereoViews")),("chart",G(stereo_pin,"/stereoChart")),
             ("enrolled",Require(Both(Q("eq",Len(V("views")),C(2)),
                 Q("eq",G(At(V("views"),C(0)),"/root"),G(stereo_pin,"/sourceRoot")),
                 Q("eq",G(At(V("views"),C(1)),"/root"),companion_root),
                 Q("ne",G(stereo_pin,"/sourceRoot"),companion_root),
+                Q("in",G(stereo_pin,"/sourceRoot"),G(V("row"),"/sourceRoots")),
+                Q("in",companion_root,G(V("row"),"/sourceRoots")),
                 Q("eq",G(V("chart"),"/frame"),G(V("row"),"/frame")),
                 T(stereo_point,Both(C(stereo_world is not None),Q("in",G(V("row"),"/units"),C(["m",["m","m","m"]]))),
                     Both(C(stereo is not None),Q("in",G(V("row"),"/units"),C(["rad",["rad"]]))))),
                 C(True),"actual metric stereo pair and hinge clock on the selected source work")),
-            ("originals",Map(V("views"),call("stereo-view",V("row"),V("item")))),
             ("observed",{"op":"geometry.observe-stereo-motion-hinge","request":R(chart=V("chart"),views=V("originals")),
                 "policy":T(stereo_point,C({**(stereo_world or {}),**population}),C({**(stereo or {}),**population}))}),
         ],Require(Both(Q("eq",G(V("observed"),"/state"),T(stereo_point,
@@ -132,8 +135,17 @@ def motion_source_functions(namespace,plan,operations):
                     usedActualMovingProximalArmReference=G(V("observed"),"/usedActualMovingProximalArmReference",C(False)),
                     usedActualMovingAxisMarker=G(V("observed"),"/usedActualMovingAxisMarker",C(False))))),
             "measured original stereo yields a kinematic hinge track, not invented force or canonical authority")))
+        # Multiple original material roles often share one synchronized
+        # stereo pair. Reuse its authenticated decode, not the measurements
+        # for individual points or the signed chart/clock of each task row.
+        define("stereo-batch",["rows"],L([
+            ("first",At(V("rows"),C(0))),("key",call("stereo-key",V("first"))),
+            ("originals",Map(G(V("key"),"/views"),call("stereo-view",V("first"),V("item")))),
+        ],Map(V("rows"),Require(Q("eq",call("stereo-key",V("row")),V("key")),
+            call("stereo-row",V("row"),V("originals")),"exact same admitted original stereo work and file selectors"),"row")))
     else:
-        define("stereo-row",["row"],Require(C(False),C(None),"actual stereo hinge is outside this signed reconstruction policy"))
+        define("stereo-key",["row"],Require(C(False),C(None),"actual original stereo is outside this signed reconstruction policy"))
+        define("stereo-batch",["rows"],Require(C(False),C(None),"actual original stereo is outside this signed reconstruction policy"))
 
     # Retain exact authored controls for actual source-curve sampling.
     authored_clip=At(Require(Q("eq",Len(V("authoredClips")),C(1)),V("authoredClips"),
@@ -293,6 +305,12 @@ def motion_source_functions(namespace,plan,operations):
         ("videoRows",Flat(Map(V("videoKeys"),call("video-batch",Filter(V("videos"),
             Q("eq",call("video-key",V("item")),V("key")))),"key"))),
         ("videoById",Obj(Map(V("videoRows"),List(G(V("item"),"/id"),V("item"))))),
+        ("stereoRows",Filter(V("rows"),is_stereo,"row")),
+        ("stereoKeys",Unique(Map(V("stereoRows"),call("stereo-key",V("item"))))),
+        ("stereoObserved",Flat(Map(V("stereoKeys"),call("stereo-batch",Filter(V("stereoRows"),
+            Q("eq",call("stereo-key",V("item")),V("key")))),"key"))),
+        ("stereoById",Obj(Map(V("stereoObserved"),List(G(V("item"),"/id"),V("item"))))),
+
         ("rawRows",Filter(V("rows"),Both(Q("ne",G(V("row"),"/originalMotion",None),C(None)),
             Q("eq",is_video,C(False)),Q("eq",is_stereo,C(False))),"row")),
         ("rawKeys",Unique(Map(V("rawRows"),call("raw-key",V("item"))))),
@@ -300,6 +318,6 @@ def motion_source_functions(namespace,plan,operations):
             Q("eq",call("raw-key",V("item")),V("key")))),"key"))),
         ("originalById",Obj(Map(V("rawObserved"),List(G(V("item"),"/id"),V("item")))))],
         Call("motion.source.observe-rows",Map(V("rows"),
-            T(is_video,At(V("videoById"),G(V("row"),"/id")),T(is_stereo,call("stereo-row",V("row")),
+            T(is_video,At(V("videoById"),G(V("row"),"/id")),T(is_stereo,At(V("stereoById"),G(V("row"),"/id")),
                 T(Q("eq",G(V("row"),"/originalMotion",None),C(None)),direct,At(V("originalById"),G(V("row"),"/id"))))),"row"))))
     return f
