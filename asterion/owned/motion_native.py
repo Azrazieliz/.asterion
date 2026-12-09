@@ -141,6 +141,10 @@ def mechanical_schema(limits):
         "maximumPeriodicDyeDifference":positive,"maximumPeriodicSurfaceSpeedDifferenceMetresPerSecond":positive,
         "accelerationMetresPerSecondSquared":arr(number,limits["steps"],1),
         "coordinateTargets":arr(object_schema({"cell":integer_,"coordinate":integer_,"bedLevelMetres":number}),limits["coordinates"],1)})
+    schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]=object_schema({
+        "schema":{"const":"asterion.native-two-way-immersed-tracer/1"},"component":label,"cell":integer_,
+        "worldAxis":{**integer_,"maximum":2},"massKg":positive,"liquidDensityKgPerCubicMetre":positive,
+        "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
     liquid_palette=arr({**nonnegative,"maximum":1},3,3)
     schema["properties"]["liquidChannel"]["properties"]["grid"]=object_schema({
         "schema":{"const":"asterion.native-conserved-shallow-liquid-rectangular-grid/1"},

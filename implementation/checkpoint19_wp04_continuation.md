@@ -5266,3 +5266,16 @@ their true multiplicity, so a zero-speed boundary cannot turn into
 a manufactured simple impulse. Future source fixtures distinguish
 an early double graze before a real impact from an earlier triple
 crossing. Nonrepresentable genuine incoming clocks remain open.
+
+E04 now has a genuinely two-way immersed tracer in the signed native
+grid: a rigid submerged body and the resident liquid cell exchange
+horizontal momentum via a closed drag law. Independent source
+arithmetic checks momentum, relative-speed decay, displacement and
+energy across each exchange; the actual native body geometry follows
+the solved trajectory. Durable interval resumption binds its true
+physical velocity and original coordinates, not the visible chord
+speed, and preserves the aggregate exchange evidence. The new
+future fixture drives the full liquid/geometry solver and authenticated
+stage path. Scope is sub-grid drag with no displaced-volume model,
+in a fixed wet cell. Arbitrary submerged solids, buoyancy/contact,
+cell crossing and exact nonlinear substep rendering remain open.

@@ -1,0 +1,196 @@
+//! Reciprocal sub-grid drag coupling of an immersed rigid tracer with its
+//! resident shallow-liquid cell. No displaced volume, rotating solid,
+//! boundary-crossing particle, buoyancy or arbitrary moving wall is inferred.
+use super::*;
+use interval::Range;
+
+#[derive(Clone,Copy)]
+pub(super) struct State{pub displacement:f64,pub velocity:f64}
+impl State{
+    pub(super) fn wire(self)->Value{json!({"signedDisplacementMetres":self.displacement,"velocityMetresPerSecond":self.velocity})}
+    pub(super) fn read(record:&Value)->Result<Self>{Ok(Self{displacement:real(&record["signedDisplacementMetres"])?,
+        velocity:real(&record["velocityMetresPerSecond"])?})}
+}
+pub(super) struct Plan<'a>{
+    pub name:&'a str,pub cell:usize,pub lane:usize,pub world_axis:usize,pub entry:State,
+    pub coordinates:Vec<(usize,f64)>,
+    pub lower:[f64;3],pub upper:[f64;3],pub residence:[f64;2],
+    mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,
+}
+impl<'a> Plan<'a>{
+    pub(super) fn read(input:&'a Value,program:&Value,axis:usize,bindings:&[Value],positions:&[f64],velocity:&[f64],
+        b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let record=&input["channel"]["immersedParticle"];
+        if record.is_null(){
+            if !input["immersedParticleContinuation"].is_null(){return Err("E_BINDING: unauthored immersed particle frontier".into());}
+            return Ok(None);
+        }
+        let policy=&program["fluid"]["immersedParticlePolicy"];
+        if policy["schema"]!="asterion.native-two-way-immersed-tracer-policy/1"||input["periodic"]!=false||
+            input["channel"]["grid"].is_null()||record["schema"]!="asterion.native-two-way-immersed-tracer/1"||
+            input["channel"]["momentumVerification"].is_null()||input["channel"]["energyVerification"].is_null(){
+            return Err("E_SCOPE: signed immersed tracer needs a nonperiodic grid and independent liquid balance policies".into());
+        }
+        let name=record["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual native immersed particle component")?;
+        if input["channel"]["component"]==name{return Err("E_BINDING: distinct original immersed particle and liquid surfaces".into());}
+        let world_axis=size(&record["worldAxis"])?;
+        let lane=(0..3).filter(|k|*k!=axis).position(|k|k==world_axis)
+            .ok_or("E_SCOPE: actual submerged tracer mode is horizontal")?;
+        let mass=real(&record["massKg"])?;
+        let density=real(&record["liquidDensityKgPerCubicMetre"])?;
+        let drag=real(&record["dragKgPerSecond"])?;
+        let maximum_residual=real(&policy["maximumExchangeMomentumResidualNewtonSeconds"])?;
+        let maximum_energy=real(&policy["maximumExchangeEnergyResidualJoules"])?;
+        let maximum_position=real(&policy["maximumExchangePositionResidualMetres"])?;
+        let minimum_submersion=real(&record["minimumSubmersionMetres"])?;
+        if mass<=0.||density<=0.||drag<=0.||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
+            drag>real(&policy["maximumDragKgPerSecond"])?{
+            return Err("E_SCOPE: actual positive bounded mass, density, coupling and independent residual grants".into());
+        }
+        let resumed=&input["immersedParticleContinuation"];
+        let baseline=if resumed.is_null(){None}else{
+            if resumed["component"]!=name{return Err("E_BINDING: exact authenticated immersed particle stage identity".into());}
+            Some(array(&resumed["originalCoordinates"])?)
+        };
+        if baseline.is_some_and(|v|v.len()!=positions.len()){return Err("E_BINDING: original immersed tracer native coordinate plane".into());}
+        let mut lower=[f64::INFINITY;3];let mut upper=[f64::NEG_INFINITY;3];
+        let mut coordinates=Vec::new();let mut vertices=std::collections::BTreeMap::<usize,u8>::new();
+        let mut initial_speed=None;
+        let mut entry=if resumed.is_null(){State{displacement:0.,velocity:0.}}else{State::read(&resumed["state"])?};
+        for (i,binding) in bindings.iter().enumerate(){
+            b.charge(32,c)?;
+            if binding["id"]!=name{continue;}
+            if binding["kind"]!="component"||binding["frame"]!="world"||binding["unit"]!="m"{
+                return Err("E_BINDING: actual world-metre rigid immersed tracer vertex".into());
+            }
+            let k=size(&binding["axis"])?;
+            if k>=3{return Err("E_BINDING: actual submerged tracer coordinate axis".into());}
+            let point=if let Some(source)=baseline{real(&source[i])?}else{positions[i]};
+            lower[k]=lower[k].min(point);upper[k]=upper[k].max(point);
+            b.reserve(144)?;
+            let found=vertices.entry(size(&binding["vertex"])?).or_default();
+            if *found&(1<<k)!=0{return Err("E_BINDING: duplicate immersed tracer native axis".into());}
+            *found|=1<<k;
+            if k==world_axis{
+                if baseline.is_none()&&initial_speed.replace(velocity[i]).is_some_and(|v|v!=velocity[i]){
+                    return Err("E_BINDING: each admitted immersed tracer vertex must have the same rigid velocity".into());
+                }
+                if point+entry.displacement!=positions[i]{
+                    return Err("E_BINDING: resumed native immersed tracer pose differs from the original measured offset".into());
+                }
+                coordinates.push((i,point));
+            }else if point!=positions[i]||velocity[i]!=0.{
+                return Err("E_SCOPE: other immersed tracer axes remain fixed under this actual drag law".into());
+            }
+        }
+        if baseline.is_none(){entry.velocity=initial_speed.unwrap_or(0.);}
+        if vertices.is_empty()||vertices.values().any(|&v|v!=7){
+            return Err("E_BINDING: complete rigid immersed tracer XYZ surface incidence".into());
+        }
+        Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
+            residence:[f64::NEG_INFINITY,f64::INFINITY],mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion}))
+    }
+
+    pub(super) fn locate(&mut self,grid:&Value,origin:[f64;2],spacing:[f64;2],axes:[usize;2])->Result<()>{
+        let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
+        if columns==0||self.cell/columns>=rows{return Err("E_BINDING: signed original immersed tracer grid cell".into());}
+        let count=[self.cell%columns,self.cell/columns];
+        for i in 0..2{
+            let world=axes[i];let spacing=Range::exact(spacing[i]);
+            let center=Range::exact(origin[i]).add(Range::exact(count[i]as f64).mul(spacing));
+            let pad=spacing.mul(Range::exact(0.5));
+            let low=center.sub(pad).sub(Range::exact(self.lower[world]));
+            let high=center.add(pad).sub(Range::exact(self.upper[world]));
+            if !low.defined||!high.defined||low.high>=high.low{
+                return Err("E_EVIDENCE: original immersed tracer cannot fit its actual resident cell".into());
+            }
+            if i==self.lane{self.residence=[low.high,high.low];}
+            else if low.high>=0.||high.low<=0.{
+                return Err("E_EVIDENCE: actual immersed tracer width leaves its resident cell".into());
+            }
+        }
+        if self.entry.displacement<=self.residence[0]||self.entry.displacement>=self.residence[1]{
+            return Err("E_EVIDENCE: actual immersed tracer starts outside its signed cell clearance".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn project(&self,state:State,values:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        for &(ordinal,source) in &self.coordinates{
+            b.charge(16,c)?;
+            let at=source+state.displacement;
+            if !at.is_finite(){return Err("E_NUMERIC: actual immersed tracer world vertex".into());}
+            *values.get_mut(ordinal).ok_or("E_BINDING: actual immersed tracer visible coordinate")?=at;
+        }
+        Ok(())
+    }
+
+    pub(super) fn exchange(&self,before:State,cell:&mut [f64;4],old_depth:f64,bed:f64,vertical:usize,area:f64,dt:f64,
+        b:&mut Budget,c:&AtomicBool)->Result<(State,Range,Range)>{
+        b.charge(384,c)?;
+        let water_height=Range::exact(bed).add(Range::exact(old_depth.min(cell[0])));
+        let clearance=water_height.sub(Range::exact(self.upper[vertical]));
+        let underside=Range::exact(self.lower[vertical]).sub(Range::exact(bed));
+        if cell[0]<=0.||!clearance.defined||clearance.low<self.minimum_submersion||!underside.defined||underside.low<=0.{
+            return Err("E_EVIDENCE: actual coupled tracer must stay submerged above the original bed".into());
+        }
+        let axis=if self.lane==0{1}else{3};
+        let m=self.density*area*cell[0];
+        let u=cell[axis]/cell[0];let v=before.velocity;
+        let total=m+self.mass;
+        let rate=self.drag*(1./m+1./self.mass);
+        let x=rate*dt;
+        if ![m,total,rate,x,u].iter().all(|v|v.is_finite())||m<=0.||rate<=0.||x<=0.{
+            return Err("E_NUMERIC: finite actual immersed drag and time".into());
+        }
+        let attenuation= -libm::expm1(-x);
+        let change=m*(self.mass/total)*(u-v)*attenuation;
+        let prior_discharge=cell[axis];
+        cell[axis]-=change/(self.density*area);
+        let new_velocity=v+change/self.mass;
+        let mean=(m*u+self.mass*v)/total;
+        let drift=(mean*dt)+(v-mean)*(attenuation/rate);
+        let updated=State{displacement:before.displacement+drift,velocity:new_velocity};
+        if updated.displacement<=self.residence[0]||updated.displacement>=self.residence[1]||
+            ![updated.velocity,updated.displacement,cell[axis]].iter().all(|v|v.is_finite()){
+            return Err("E_EVIDENCE: actual native tracer trajectory exits its independently admitted submerged cell".into());
+        }
+        let s=Range::exact;
+        let water_mass=s(self.density).mul(s(area)).mul(s(cell[0]));
+        let native_rate=s(self.drag).mul(s(1.).div(water_mass).add(s(1.).div(s(self.mass))));
+        let decayed=interval::exp_range(native_rate.mul(s(dt)).neg(),b,c)?;
+        let u_before=s(prior_discharge).div(s(cell[0]));let u_after=s(cell[axis]).div(s(cell[0]));
+        // Original mass and signed velocities enclose all intermediate
+        // physical body speeds, not just the visible line interpolation.
+        let range=s(before.displacement).add(Range::interval(u_before.low.min(v).min(0.),u_before.high.max(v).max(0.)).mul(s(dt)));
+        if !u_before.defined||!range.defined||range.low<=self.residence[0]||range.high>=self.residence[1]{
+            return Err("E_EVIDENCE: complete physical tracer path can leave its signed cell clearance".into());
+        }
+        let independent_mean=water_mass.mul(u_before).add(s(self.mass).mul(s(v))).div(water_mass.add(s(self.mass)));
+        let analytic_drift=independent_mean.mul(s(dt)).add(s(v).sub(independent_mean)
+            .mul(s(1.).sub(decayed).div(native_rate)));
+        let position_defect=s(updated.displacement).sub(s(before.displacement).add(analytic_drift));
+        if !position_defect.defined||position_defect.low< -self.maximum_position||position_defect.high>self.maximum_position{
+            return Err("E_EVIDENCE: independent immersed tracer drift from original coupled law".into());
+        }
+        let initial_relative=u_before.sub(s(v));
+        let final_relative=u_after.sub(s(new_velocity));
+        let water_impulse=water_mass.mul(u_after.sub(u_before));
+        let solid_impulse=s(self.mass).mul(s(new_velocity).sub(s(v)));
+        let momentum=water_impulse.add(solid_impulse);
+        let law=final_relative.sub(initial_relative.mul(decayed)).mul(water_mass);
+        if [momentum,law].into_iter().any(|r|!r.defined||r.low< -self.maximum_residual||r.high>self.maximum_residual){
+            return Err("E_EVIDENCE: actual liquid and immersed body momentum exchange disagrees with the separate physical observer".into());
+        }
+        let energy_after=water_mass.mul(u_after.square()).add(s(self.mass).mul(s(new_velocity).square())).mul(s(0.5));
+        let energy_before=water_mass.mul(u_before.square()).add(s(self.mass).mul(s(v).square())).mul(s(0.5));
+        let observed=energy_before.sub(energy_after);
+        let reduced=water_mass.mul(s(self.mass).div(water_mass.add(s(self.mass))));
+        let expected=s(0.5).mul(reduced).mul(initial_relative.square()).mul(s(1.).sub(decayed.square()));
+        let defect=observed.sub(expected);
+        if !defect.defined||observed.low< -self.maximum_energy||defect.low< -self.maximum_energy||defect.high>self.maximum_energy{
+            return Err("E_EVIDENCE: independently observed actual immersed drag is not energy dissipating".into());
+        }
+        Ok((updated,solid_impulse,observed))
+    }
+}

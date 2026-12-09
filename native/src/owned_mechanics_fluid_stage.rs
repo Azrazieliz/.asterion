@@ -32,6 +32,24 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         if !range.defined{return Err("E_NUMERIC: aggregate native liquid reaction or crest transfer".into());}
         Ok(json!([if absolute{range.low.max(0.)}else{range.low},range.high]))
     };
+    let next_particle=&win["immersedParticleExchange"];
+    if before["immersedParticleExchange"].is_null()!=next_particle.is_null(){
+        return Err("E_BINDING: resumed original immersed particle scope changed".into());
+    }
+    if !next_particle.is_null(){
+        let first_particle=&mut before["immersedParticleExchange"];
+        for key in ["schema","component","cell","worldAxis","relativeLawIndependentlyObserved","displacedVolumeModel"]{
+            if first_particle[key]!=next_particle[key]{
+                return Err("E_BINDING: unchanged actual immersed tracer physical authority".into());
+            }
+        }
+        let count=size(&first_particle["observedSubsteps"])?.checked_add(size(&next_particle["observedSubsteps"])?)
+            .ok_or("E_LIMIT: retained total actual immersed tracer exchanges")?;
+        for key in ["bodyMomentumTransferNewtonSeconds","dissipatedExchangeEnergyJoules"]{
+            first_particle[key]=merge_interval(&first_particle[key],&next_particle[key],false)?;
+        }
+        first_particle["observedSubsteps"]=json!(count);
+    }
     for key in ["stationaryBaffleReactionImpulsePerDensity","crestAndBedReactionImpulsePerDensity"]{
         if before[key].is_null()&&win[key].is_null(){continue;}
         for i in 0..2{
@@ -220,6 +238,15 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
             }{
             return Err("E_BINDING: stale or incomplete original native liquid checkpoint".into());
         }
+        if !source["channel"]["immersedParticle"].is_null(){
+            let exchange=&prior["conservation"]["immersedParticleExchange"];
+            let body=&prior["conservation"]["frames"][step-1]["immersedParticle"];
+            if exchange["observedSubsteps"]!=prior["verifiedSubsteps"]||exchange["component"]!=source["channel"]["immersedParticle"]["component"]||
+                body!=&prior["immersedParticle"]{
+                return Err("E_BINDING: resumed physical tracer state or exchange ledger changed".into());
+            }
+            particle::State::read(body)?;
+        }
         momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         (step,used)
@@ -243,6 +270,12 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         if step!=0{
             actual["channel"]["initialState"]=super::super::copy(&prior["conservation"]["frames"][step-1]["state"],b,c)?;
             actual["initial"]=super::super::copy(&prior["state"],b,c)?;
+            if !source["channel"]["immersedParticle"].is_null(){
+                actual["immersedParticleContinuation"]=json!({
+                    "state":super::super::copy(&prior["immersedParticle"],b,c)?,
+                    "component":source["channel"]["immersedParticle"]["component"],
+                    "originalCoordinates":super::super::copy(&source["initial"]["coordinates"],b,c)?});
+            }
         }
         animate_window(&actual_program,&actual,Some(&source["channel"]["initialState"]),b,c)
     })?;
@@ -268,6 +301,9 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     result["frame"]=solved["frames"].as_array_mut().filter(|v|v.len()==1).ok_or("E_BINDING: one actual observed liquid posing window")?
         .pop().ok_or("E_BINDING: missing actual verified liquid pose")?;
     if complete{result["conservation"]=conservation;}else{
+        if !source["channel"]["immersedParticle"].is_null(){
+            frontier["immersedParticle"]=super::super::copy(&conservation["frames"][step]["immersedParticle"],b,c)?;
+        }
         frontier["state"]=solved["state"].take();
         frontier["conservation"]=conservation;
         result["frontier"]=frontier;

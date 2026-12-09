@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid_energy.rs"]mod energy;
 #[path="owned_mechanics_fluid_momentum.rs"]mod momentum;
 #[path="owned_mechanics_fluid_drive.rs"]mod drive;
+#[path="owned_mechanics_fluid_particle.rs"]mod particle;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
     let v=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual fluid depth, discharge and tracer mass")?;
@@ -338,7 +339,9 @@ impl RunEvidence{
     }
 }
 
-fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Schedule]>,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,
+    vertical_axis:usize,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
         return Err("E_SCOPE: actual file-owned finite-volume liquid domain".into());
     }
@@ -369,7 +372,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
-        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,b,c)?
+        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,particle,vertical_axis,b,c)?
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -575,12 +578,17 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         return Err("E_BINDING: actual independently verified world-axis liquid binding domain".into());
     }
     let crests=crest::Crests::read(input,bindings,&original_coordinates,axis,b,c)?;
+    let mut tracer=particle::Plan::read(input,program,axis,bindings,&original_coordinates,&original_velocity,b,c)?;
     if cycle::rational(&times[0])?.numerator==0{crests.initialize_velocity(times,&original_velocity,b,c)?;}
     let mut seen=std::collections::BTreeMap::<usize,u8>::new();
     let mut vertical=std::collections::BTreeSet::new();
     for (i,bind) in bindings.iter().enumerate(){
         b.charge(24,c)?;b.reserve(96)?;
         let k=size(&bind["axis"])?;
+        if tracer.as_ref().is_some_and(|body|bind["id"]==body.name){
+            if crests.scope(i).is_some(){return Err("E_BINDING: immersed tracer cannot share prescribed crest authority".into());}
+            continue;
+        }
         if let Some(owner)=crests.scope(i){
             if bind["id"]!=owner||owner==component||k!=axis{return Err("E_BINDING: actual independent prescribed crest coordinate".into());}
             continue;
@@ -607,7 +615,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         let mut by_vertex=std::collections::BTreeMap::<usize,[f64;3]>::new();
         for (i,bind) in bindings.iter().enumerate(){
             b.charge(24,c)?;
-            if crests.scope(i).is_some(){continue;}
+            if crests.scope(i).is_some()||tracer.as_ref().is_some_and(|body|bind["id"]==body.name){continue;}
             b.reserve(96)?;
             by_vertex.entry(size(&bind["vertex"])?).or_default()[size(&bind["axis"])?]=original_coordinates[i];
         }
@@ -634,6 +642,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                 }
             }
         }
+        if let Some(particle)=tracer.as_mut(){particle.locate(grid,origin,[dx,dz],[planes[0],planes[1]])?;}
         grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],
             Some((&crests,&original_coordinates)),b,c)?
     }else{grid::BarrierMap::new()};
@@ -642,14 +651,14 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     let resolved=drive::resolve(program,input,b,c)?;
     let config=resolved.as_ref().map_or(&input["channel"],|route|&route.config);
     let forces=resolved.as_ref().map(|route|route.schedules.as_slice());
-    let mut water=channel(program,input,config,forces,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
+    let mut water=channel(program,input,config,forces,tracer.as_ref(),axis,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
     if let Some(route)=resolved{water["clippedForceEvidence"]=route.receipts;}
     if water["state"]=="actual-unclosed-periodic-liquid-trial"{return Ok(water);}
     if let Some(prior_trials)=warm_trial{water["warmCycles"]=json!(prior_trials);}
     if !material_incidence.is_null(){water["materialIncidence"]=material_incidence;}
     let source=array(&water["frames"])?;
     if source.len()+1!=times.len(){return Err("E_BINDING: actual solved liquid timeline extent".into());}
-    let coordinates=|targets:&Value,key:usize,b:&mut Budget|->Result<Vec<f64>>{
+    let coordinates=|targets:&Value,key:usize,particle_state:&Value,b:&mut Budget|->Result<Vec<f64>>{
         let targets=targets.as_array().filter(|v|v.len()==vertical.len())
             .ok_or("E_SCOPE: directly mapped independent liquid surface must cover every actual vertical coordinate")?;
         b.reserve(bytes(dimension,32)?)?;
@@ -661,9 +670,13 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             values[at]=real(&target["heightMetres"])?;
         }
         crests.initialize_pose(key,&mut values,b,c)?;
+        if let Some(plan)=&tracer{
+            let state=if key==0{plan.entry}else{particle::State::read(particle_state)?};
+            plan.project(state,&mut values,b,c)?;
+        }
         Ok(values)
     };
-    let first=coordinates(&water["initialTargets"],0,b)?;
+    let first=coordinates(&water["initialTargets"],0,&Value::Null,b)?;
     let warmed=water["warmCycles"].as_u64().unwrap_or(0)>0;
     // Resuming an exact known liquid state must rebind the actual
     // previous sampled pose; there is no retarget or smoothing here.
@@ -672,8 +685,8 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     }
     let mut velocity_at_start=original_velocity;
     if warmed{
-        let a=if source.len()==1{first.clone()}else{coordinates(&source[source.len()-2]["targets"],source.len()-1,b)?};
-        let z=coordinates(&source[source.len()-1]["targets"],source.len(),b)?;
+        let a=if source.len()==1{first.clone()}else{coordinates(&source[source.len()-2]["targets"],source.len()-1,&Value::Null,b)?};
+        let z=coordinates(&source[source.len()-1]["targets"],source.len(),&Value::Null,b)?;
         let (_,dt)=cycle::clock_projection(&times[times.len()-2],&times[times.len()-1])?;
         for i in 0..dimension{velocity_at_start[i]=(z[i]-a[i])/dt;}
     }
@@ -691,7 +704,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         let clock=json!({"start":times[i],"end":times[i+1],"units":"s"});
         settings["time"]=json!(time);settings["dt"]=json!(dt);settings["clock"]=clock;
         let (end,velocity,row)=b.with_live_scope(|b|->Result<_>{
-            let end=coordinates(&frame["targets"],i+1,b)?;
+            let end=coordinates(&frame["targets"],i+1,&frame["immersedParticle"],b)?;
             b.reserve(bytes(dimension,64)?.checked_add(4096).ok_or("E_LIMIT: independently posed liquid workset")?)?;
             let velocity=end.iter().zip(&previous).map(|(a,z)|(a-z)/dt).collect::<Vec<_>>();
             if velocity.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual liquid free-surface rates".into());}
@@ -717,6 +730,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                     row["integration"]["observations"]=super::observation::step(
                         program,&request,&previous,&previous_velocity,&end,&velocity,b,c)?;
                 }
+            }
+            if tracer.is_some(){
+                row["integration"]["immersedParticleSolvedState"]=super::copy(&frame["immersedParticle"],b,c)?;
+                row["integration"]["immersedParticleVisualPath"]=json!("bound source-key chord in native playback; physical substep residence checked separately");
             }
             row["continuousVerification"]=continuous;
             Ok((end,velocity,row))
@@ -793,6 +810,79 @@ mod future_liquid_source_fixtures{
         assert_eq!(actual["discardedWarmVerifiedSubsteps"],1);
         assert_eq!(actual["aggregateIndependentWarmAndPublishedEvidence"]["mechanicalEnergy"]["observedSubsteps"],2);
         assert_eq!(observed["observedSubsteps"],1);
+    }
+
+    #[test]
+    fn submerged_tracer_and_water_exchange_actual_momentum_and_resume_native_geometry(){
+        let c=AtomicBool::new(false);
+        let budget=||Budget::new(1<<28,1<<31);
+        let times=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":32}),
+            json!({"numerator":1,"denominator":16})];
+        let mut positions=Vec::new();let mut velocities=Vec::new();let mut bindings=Vec::new();
+        let mut vertices=Vec::new();let mut triangles=Vec::new();let mut targets=Vec::new();
+        for cell in 0..5{
+            let body=cell==4;
+            let name=if body{"tracer"}else{"water"};
+            let x=(if body{0}else{cell%2})as f64;let z=(if body{0}else{cell/2})as f64;
+            let mut corners=[0;3];
+            for (j,(dx,dz)) in [(0.,0.),(0.03125,0.),(0.,0.03125)].into_iter().enumerate(){
+                let vertex=if body{j}else{cell*3+j};
+                corners[j]=vertices.len();let base=positions.len();
+                for axis in 0..3{
+                    bindings.push(json!({"kind":"component","id":name,"vertex":vertex,"axis":axis,"frame":"world","unit":"m"}));
+                }
+                positions.extend([x+dx,if body{0.25}else{1.},z+dz]);
+                velocities.extend([if body{0.2}else{0.},0.,0.]);
+                vertices.push(json!({"id":{"component":name,"vertex":vertex},"source":{"component":name,"vertex":vertex},
+                    "position":[{"op":"coordinate","index":base},{"op":"coordinate","index":base+1},{"op":"coordinate","index":base+2}]}));
+                if !body{targets.push(json!({"cell":cell,"coordinate":base+1,"bedLevelMetres":0.}));}
+            }
+            triangles.push(json!({"id":{"component":name,"triangle":if body{0}else{cell}},
+                "source":{"component":name,"triangle":if body{0}else{cell}},"vertices":corners,"thickness":0.}));
+        }
+        let source=json!({"periodic":false,"trajectory":{"interpolation":"linear"},"times":times,"coordinates":positions.len(),
+            "collidingNativeSurface":true,"bindings":bindings,
+            "initial":{"coordinates":positions,"velocity":velocities,"multipliers":[]},
+            "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
+                "sourceBindings":bindings,"vertices":vertices,"triangles":triangles,
+                "surfacePhysics":{"water":{"domain":"surface"},"tracer":{"domain":"surface"}}},
+            "channel":{"schema":"asterion.native-conserved-shallow-liquid-channel/1","boundary":"periodic",
+                "component":"water","verticalAxis":1,"initialState":([[1.,0.,0.,0.];4]),
+                "minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,
+                "linearDragPerSecond":0.,"courantLimit":0.3,"accelerationMetresPerSecondSquared":[0.,0.],
+                "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+                "grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1","columns":2,"rows":2,
+                    "maximumPlanarCellBindingErrorMetres":0.0625,"accelerationAcrossMetresPerSecondSquared":[0.,0.]},
+                "momentumVerification":{"schema":"asterion.native-shallow-liquid-momentum-policy/1","maximumMomentumResidualPerDensityPerSubstep":1e-8},
+                "energyVerification":{"schema":"asterion.native-shallow-liquid-energy-policy/1",
+                    "maximumAdvectionEnergyIncreasePerDensityPerSubstep":1e-7,"maximumCumulativeAdvectionEnergyIncreasePerDensity":1e-6},
+                "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,
+                "maximumPeriodicDyeDifference":1e-6,"coordinateTargets":targets,
+                "immersedParticle":{"schema":"asterion.native-two-way-immersed-tracer/1","component":"tracer","cell":0,"worldAxis":0,
+                    "massKg":1.,"liquidDensityKgPerCubicMetre":1.,"dragKgPerSecond":2.,"minimumSubmersionMetres":0.125}}});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel-stage",
+            "fluid":{"maximumCells":16,"maximumSubsteps":64,"immersedParticlePolicy":{"schema":"asterion.native-two-way-immersed-tracer-policy/1",
+                "maximumDragKgPerSecond":4.,"maximumExchangeMomentumResidualNewtonSeconds":1e-8,
+                "maximumExchangeEnergyResidualJoules":1e-8,"maximumExchangePositionResidualMetres":1e-8}},
+            "maximumExpressionNodes":128,"maximumExpressionDepth":8,
+            "continuous":{"maximumIntervals":48,"maximumDepth":8,"minimumParameterWidth":0.003,"scaledTolerance":0.},
+            "collision":{"maximumVertices":24,"maximumTriangles":12,"maximumPairs":64,"leafTriangles":4,
+                "maximumCoverageCells":48,"maximumDepth":8,"maximumIntervals":48,"minimumParameterWidth":0.003}});
+        let whole=animate(&program,&source,&mut budget(),&c).unwrap();
+        let first=&whole["conservation"]["frames"][0];
+        let moving=particle::State::read(&first["immersedParticle"]).unwrap();
+        assert!(moving.displacement>0.&&moving.velocity<0.2);
+        assert!(real(&first["state"][0][1]).unwrap()>0.);
+        assert!(real(&whole["conservation"]["immersedParticleExchange"]["dissipatedExchangeEnergyJoules"][0]).unwrap()>0.);
+        let first=stage(&program,&json!({"source":source,"frontier":null}),&mut budget(),&c).unwrap();
+        let second=stage(&program,&json!({"source":source,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(second["frame"],whole["frames"][1]);
+        assert_eq!(second["conservation"]["frames"],whole["conservation"]["frames"]);
+        assert_eq!(second["conservation"]["immersedParticleExchange"]["observedSubsteps"],
+            whole["conservation"]["verifiedSubsteps"]);
+        let mut altered=first["frontier"].clone();altered["immersedParticle"]["velocityMetresPerSecond"]=json!(0.02);
+        assert!(stage(&program,&json!({"source":source,"frontier":altered}),&mut budget(),&c)
+            .unwrap_err().to_string().contains("physical tracer state"));
     }
 
     #[test]
