@@ -1,0 +1,148 @@
+"""Private actual D15 E09 fit → signed K06 candidate → read-only trial."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import os
+
+from .contracts import OwnedFault
+from .independent_package import IndependentPackageReader, Limits
+from .native_evaluation import observed_fingerprint
+from .native_experiments import ExperimentFile
+from .package import OwnedNeutralMaterializer
+from .portable_creator import NativeConstructionProvider
+
+
+def _fail(message,**details):
+    raise OwnedFault("incomplete_worked_fixture",message,**details)
+
+
+def _sha(value):
+    return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+
+
+@dataclass(frozen=True)
+class PreparedD15Candidate:
+    # Selected, signed and reopened on a read-only candidate role. Publication
+    # remains a separate explicit Owner action via the existing materializer.
+    experiment_file: ExperimentFile
+    enrollment: dict
+    prepared: dict
+
+
+def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,heldout_roots,
+                          motion_options,maximum_signed_bytes,budget,phase_grants):
+    if not {"product_execution","independent_evaluation","private_fixture_construction"}<=set(phase_grants):
+        raise OwnedFault("execution_not_authorized","D15 native candidate construction requires its separate bounded private qualification grant")
+    if (not isinstance(provider,NativeConstructionProvider) or provider.derivative!="K06"
+            or not provider.reconstruction_operation or not isinstance(materializer,OwnedNeutralMaterializer)
+            or item.derivative!="K06" or item.mode!="reconstruction" or not isinstance(system,str) or not system
+            or type(maximum_signed_bytes) is not int or maximum_signed_bytes<=0):
+        _fail("D15 requires the actual E09 reconstruction→native K06 construction and private signed staging ports")
+    fit_originals=frozenset(fit_roots)
+    heldout=frozenset(heldout_roots)
+    if (len(fit_originals)!=2 or len(heldout)!=2 or not all(map(_sha,fit_originals|heldout))
+            or fit_originals&heldout or heldout.intersection(item.evidence_roots)):
+        _fail("D15 assigned fittable and independently withheld original stereo captures must remain disjoint")
+    if item.expected_revision is not None:
+        _fail("D15 qualification constructs a new independent private Motion, never overwrites an existing clip")
+    if (not isinstance(motion_options,dict) or not motion_options.get("trustedKeys")
+            or any(motion_options.get(key) for key in ("edit","construct","publication","signingKeyFile","inspectUntrusted"))):
+        _fail("D15 actuated candidate must reopen as an ordinary read-only K06 dependency")
+    candidate=provider.construct(item,context,budget,withheld_evidence=heldout)
+    native=candidate["native"]
+    fit_record=native["construction"]["reconstruction"]
+    actual=fit_record["fittedKnowledge"].get(system)
+    if not isinstance(actual,dict) or actual.get("kind")!="periodic-field" or actual.get("independentlyAccepted") is not False:
+        _fail("D15 exact E09 source system did not emit an operative, uncovered scalar periodic fit")
+    originals=set(actual.get("sourceScope",{}).get("sourceRoots",()))
+    if not fit_originals<=originals or originals&heldout:
+        _fail("D15 signed K06 candidate lacks its fit stereo evidence or references a withheld source")
+    uses=fit_record.get("uses")
+    if not isinstance(uses,list) or not any(isinstance(row,dict) and system in row.get("fits",())
+                                             and row.get("mechanism") in native["records"]["mechanisms"] for row in uses):
+        _fail("D15 returned signed construction has no operative file mechanism using the exact fit")
+    if not _sha(candidate.get("providerRevision")) or not candidate.get("fitMechanism"):
+        _fail("D15 producer response lacks its actual exact E09 fit dispatch pin")
+    prepared=materializer.prepare(item,candidate,budget)
+    signed=prepared["candidate"]
+    if (signed.get("namespace")!=item.authority or signed.get("object")!=native["profile_id"]
+            or not all(_sha(signed.get(key)) for key in ("revision","manifestChunk","candidateSha256"))):
+        _fail("D15 native writer returned a different or incomplete candidate identity")
+    path=Path(signed["candidateFile"])
+    if path.resolve()!=Path(materializer.publication["stagingPath"]).resolve():
+        _fail("D15 signed candidate escaped the host-selected private staging path")
+    descriptor=os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0))
+    with os.fdopen(descriptor,"rb") as source:
+        stat=os.fstat(source.fileno())
+        if not 0<stat.st_size<=maximum_signed_bytes:
+            raise OwnedFault("resource_exhausted","D15 actual signed private candidate exceeds the admitted file byte extent")
+        fingerprint=sha256()
+        from .conformance import reserved
+        with reserved(budget,2<<20):
+            remaining=stat.st_size
+            while remaining:
+                chunk=source.read(min(remaining,1<<20))
+                if not chunk:
+                    _fail("D15 actual private candidate ended during signed byte observation")
+                remaining-=len(chunk)
+                budget.charge(work=len(chunk))
+                fingerprint.update(chunk)
+            after=os.fstat(source.fileno())
+            if (after.st_size,after.st_mtime_ns,after.st_ctime_ns)!=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns):
+                _fail("D15 private candidate changed during bounded signed artifact inspection")
+        if fingerprint.hexdigest()!=signed["candidateSha256"]:
+            _fail("D15 staged file bytes differ from the actual native writer's signed candidate")
+        with IndependentPackageReader(source,budget,limits=Limits(read_bytes=maximum_signed_bytes*4,closure_bytes=maximum_signed_bytes),
+                revision=signed["revision"],trusted_keys=motion_options["trustedKeys"],revoked_keys=motion_options.get("revokedKeys",()),
+                minimum_epoch=motion_options.get("minimumEpochs",{})) as reader:
+            report=reader.report()
+            if (report.get("profile")!="K06" or report.get("authority")!="authorized-for-observation"
+                    or any(report[k]!=signed[orig] for k,orig in (("namespace","namespace"),("revision","revision"),
+                                                                 ("signedManifestChunk","manifestChunk")))):
+                _fail("D15 signed closure cannot independently reopen with its exact K06 owner and revision")
+            closure=reader.closure()
+            reader.unchanged_source()
+    motion=ExperimentFile(path,signed["namespace"],signed["revision"],"K06",dict(motion_options))
+    enrollment={"namespace":signed["namespace"],"revision":signed["revision"],"object":signed["object"],
+                "manifestChunk":signed["manifestChunk"],"closureDigest":closure["closureDigest"],
+                "creatorNamespace":context.backend.namespace,"creatorRevision":candidate["providerRevision"],
+                "fitOperation":candidate["fitOperation"],"fitMechanism":candidate["fitMechanism"],
+                "fitEnvelopeDigest":observed_fingerprint(actual,budget)}
+    return PreparedD15Candidate(motion,enrollment,prepared)
+
+
+def validate_d15_enrollment(enrollment):
+    fields={"namespace","revision","object","manifestChunk","closureDigest","creatorNamespace","creatorRevision",
+            "fitOperation","fitMechanism","fitEnvelopeDigest"}
+    if (not isinstance(enrollment,dict) or set(enrollment)!=fields
+            or not all(_sha(enrollment[k]) for k in ("revision","manifestChunk","closureDigest","creatorRevision","fitEnvelopeDigest"))
+            or not all(isinstance(enrollment[k],str) and enrollment[k] for k in fields)
+            or enrollment["creatorNamespace"]==enrollment["namespace"]
+            or not enrollment["fitOperation"].startswith("reconstruct/native/K06/")):
+        _fail("D15 prepared enrollment needs the actual E09 and independent signed K06 revision pins")
+    return enrollment
+
+
+def observe_prepared_d15(native,fit,motion_source,enrollment,budget):
+    validate_d15_enrollment(enrollment)
+    steps=native["steps"]
+    reopened=steps.get("d15-prepared-motion")
+    if not isinstance(reopened,dict) or reopened.get("observation",{}).get("operation")!="independent_closure_read":
+        _fail("D15 actual staged K06 was not independently reopened before sampling")
+    signed=reopened.get("result")
+    if (not isinstance(signed,dict) or not signed.get("materialized")
+            or any(signed.get(key)!=enrollment[anchor] for key,anchor in (
+                ("namespace","namespace"),("revision","revision"),("signedManifestChunk","manifestChunk"),
+                ("closureDigest","closureDigest")))
+            or any(motion_source.get(key)!=enrollment[key] for key in ("namespace","revision","object"))):
+        _fail("D15 actual sampled K06 differs from the enrolled freshly constructed private signed file")
+    replay=steps["reconstruct-motion"]
+    source=replay.get("result")
+    if (not isinstance(source,dict) or replay.get("observation",{}).get("operation")!="nativeInvoke"
+            or any(source.get(k)!=enrollment[field] for k,field in (
+                ("namespace","creatorNamespace"),("revision","creatorRevision"),("mechanism","fitMechanism")))
+            or observed_fingerprint(fit,budget)!=enrollment["fitEnvelopeDigest"]):
+        _fail("D15 independent forward replay did not reopen the exact native E09 fit installed into this K06")
+    return {"actualCandidateManifest":signed["signedManifestChunk"],"actualCandidateClosure":signed["closureDigest"],
+            "actualFitEnvelopeDigest":enrollment["fitEnvelopeDigest"],"actualCreatorRevision":source["revision"]}

@@ -76,3 +76,35 @@ def test_d15_native_gate_has_no_source_reuse_or_unearned_complete_k06_scope():
     case["truth"]["wp04MotionAcquisition"]["heldoutViews"][0]["sha256"]="a"*64
     with pytest.raises(OwnedFault,match="independently withheld"):
         compile_spatial_qualification("D15",**case)
+
+
+def test_d15_sketch_cannot_seal_a_preexisting_file_as_a_prepared_actual_candidate():
+    from asterion.owned.contracts import Budget
+    from asterion.owned.wp04_spatial_qualification import seal_spatial_task
+    sketch=compile_spatial_qualification("D15",**_d15_case())
+    with pytest.raises(OwnedFault,match="preexisting substitute K06"):
+        seal_spatial_task(sketch,identity="d15",evidence="original",independent_group="held-out",
+            stratum="stereo-hinge",annex_clauses=(),instruments={},budget=Budget(1<<20,1000,0))
+
+
+def test_d15_exact_e09_fit_replay_cannot_substitute_a_signed_k06():
+    from asterion.owned.contracts import Budget
+    from asterion.owned.native_evaluation import observed_fingerprint
+    from asterion.owned.wp04_d15_candidate import observe_prepared_d15
+    fit={"nativeScalarCurve":[0,.1]}
+    budget=Budget(1<<20,10000,0)
+    pin=dict(namespace="private-K06",revision="a"*64,object="profile-object",manifestChunk="b"*64,
+             closureDigest="c"*64,creatorNamespace="actual-E09",creatorRevision="d"*64,
+             fitOperation="reconstruct/native/K06/fixture",fitMechanism="exact-owned-fit",
+             fitEnvelopeDigest=observed_fingerprint(fit,budget))
+    stage={"namespace":pin["namespace"],"revision":pin["revision"],"signedManifestChunk":pin["manifestChunk"],
+           "closureDigest":pin["closureDigest"],"materialized":True}
+    native={"steps":{"d15-prepared-motion":{"observation":{"operation":"independent_closure_read"},"result":stage},
+                     "reconstruct-motion":{"observation":{"operation":"nativeInvoke"},"result":{
+                         "namespace":pin["creatorNamespace"],"revision":pin["creatorRevision"],"mechanism":pin["fitMechanism"]}}}}
+    sampled={key:pin[key] for key in ("namespace","revision","object")}
+    assert observe_prepared_d15(native,fit,sampled,pin,budget)["actualCandidateManifest"]=="b"*64
+    with pytest.raises(OwnedFault,match="differs from the enrolled"):
+        observe_prepared_d15(native,fit,{**sampled,"revision":"e"*64},pin,budget)
+    with pytest.raises(OwnedFault,match="exact native E09 fit"):
+        observe_prepared_d15(native,{"nativeScalarCurve":[0,.05]},sampled,pin,budget)

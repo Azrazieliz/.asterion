@@ -80,7 +80,7 @@ def _capture(native,item,budget,maxbytes):
     return work,phases
 
 
-def observe_motion_acquisition(native,reference,budget):
+def observe_motion_acquisition(native,reference,budget,*,enrollment=None):
     """Original stereo fits, off-grid independent selection, and actual K06 retargeting."""
     keys={"fitViews","heldoutViews","frame","maximumBytes","maximumRayError","maximumLengthError",
           "maximumAngleError","maximumPositionError","maximumVelocityError","fitPointer","samplePointer","retargetPointer","driver","receiverPoints"}
@@ -266,13 +266,18 @@ def observe_motion_acquisition(native,reference,budget):
                 or not all(reopened.get(k)==expected.get(k) for k in ("namespace","revision"))
                 or not all(sha(reopened.get(k)) for k in ("signedManifestChunk","closureDigest"))):
             fail("D15 independently reopened closure does not bind the actual complete package",role=role)
+    if enrollment is not None:
+        from .wp04_d15_candidate import observe_prepared_d15
+        prepared=observe_prepared_d15(native,fit,actual.get("source"),enrollment,budget)
+    else:
+        prepared=None
     from .wp04_d15_hinge_authority import observe_hinge_authority
     authority=observe_hinge_authority(law,captured,mapped,actual.get("source"),transfer.get("source"),bound,
                                      samples,mapped_samples,segment,angle_error,velocity_error,budget)
     return {"actualFitBiasCosSin":[bias,cos,sin],"independentSourceWorksDisjoint":True,
             "actualSampledPhases":len(samples),"actualRetargetLateralMetres":lateral,
             "forceIdentification":"not-established-by-kinematic-evidence",
-            "actualReopenedHingeAuthority":authority,
+            "actualReopenedHingeAuthority":authority,"actualPreparedMotion":prepared,
             "actualVerifiedFitCaptureRoots":sorted(roots[:2]),"actualVerifiedHeldoutCaptureRoots":sorted(roots[2:]),
             "observed_quarter_angles_radians":[fit_angles[Fraction(i,4)] for i in range(5)],
             "periodic_coefficients":[finite(law["offset"][0]),harmonics[1][1],harmonics[1][0]],

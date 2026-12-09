@@ -143,12 +143,48 @@ def _d15(truth):
 
 
 def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equation_tolerances,
-                                  owner_policy,max_input_bytes,maximum_elements=4096,maximum_checks=64):
-    if fixture not in SCHEMAS or not isinstance(truth,dict) or set(truth)&{"worked","wp04SpatialAdmission"}:
+                                  owner_policy,max_input_bytes,maximum_elements=4096,maximum_checks=64,
+                                  prepared_motion=None):
+    if (fixture not in SCHEMAS or not isinstance(truth,dict)
+            or set(truth)&{"worked","wp04SpatialAdmission","wp04PreparedD15Motion"}):
         _fail("Only real D09/D15 scoped G06 instruments are supported")
-    request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers)
+    motion=None
+    if prepared_motion is not None:
+        from .wp04_d15_candidate import PreparedD15Candidate,validate_d15_enrollment
+        if fixture!="D15" or not isinstance(prepared_motion,PreparedD15Candidate):
+            _fail("D15 requires the actual separately prepared signed K06 role")
+        motion=validate_d15_enrollment(prepared_motion.enrollment)
+        if (prepared_motion.experiment_file.namespace,prepared_motion.experiment_file.revision)!=(motion["namespace"],motion["revision"]):
+            _fail("D15 staged role differs from the frozen signed private K06 revision")
+    request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers,admitted_motion=motion)
     request["wp04Qualification"]=SCHEMAS[fixture]
     admitted,groups=_d09(truth,readers) if fixture=="D09" else _d15(truth)
+    if motion is not None:
+        partition=truth["wp04MotionAcquisition"]
+        fit_steps={row.get("step") for row in partition["fitViews"]}
+        heldout_steps={row.get("step") for row in partition["heldoutViews"]}
+        if (len(fit_steps)!=2 or len(heldout_steps)!=2 or fit_steps&heldout_steps
+                or any(not isinstance(step,str) or not step.startswith("evidence:") for step in (fit_steps|heldout_steps))):
+            _fail("D15 actual E09 fit replay and held-out verification require distinct original read steps")
+        def origins(value):
+            if isinstance(value,dict):
+                if set(value)=={"observedStep","pointer"}:
+                    yield value["observedStep"]
+                else:
+                    for part in value.values():
+                        yield from origins(part)
+            elif isinstance(value,list):
+                for part in value:
+                    yield from origins(part)
+        # Native stage inputs may refer to other native reconstruction steps,
+        # but every source edge feeding this stage is checked transitively by
+        # walking all its authored requests before allowing qualification.
+        involved={x for row in stages["reconstruct-motion"] for x in origins(row["request"]) if x.startswith("evidence")}
+        if involved!=fit_steps:
+            _fail("D15 native E09 replay cannot see any independent withheld stereo source")
+        admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"])
+        groups[0][0].extend((_assert("/actualPreparedMotion/actualCandidateManifest","equal",truth="candidateManifest"),
+                              _assert("/actualPreparedMotion/actualFitEnvelopeDigest","equal",truth="fitEnvelope")))
     if any(len(checks)>maximum_checks for checks,_ in groups):
         _fail("Spatial native independent checks exceed the stated measurement grant")
     independent=[_metric(fixture,key,checks,scope,owner_policy,max_input_bytes)
@@ -158,7 +194,8 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         maximum_elements=maximum_elements,maximum_checks=maximum_checks)
     return {"schema":SCHEMAS[fixture],"fixture":fixture,
             "independent_measurements":[*independent,*equations["independent_measurements"]],
-            "request":request,"truth":{**deepcopy(truth),**equations["protectedTruth"],"wp04SpatialAdmission":admitted}}
+            "request":request,"truth":{**deepcopy(truth),**equations["protectedTruth"],"wp04SpatialAdmission":admitted,
+                                       **({"wp04PreparedD15Motion":deepcopy(motion)} if motion is not None else {})}}
 
 
 def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
@@ -166,6 +203,8 @@ def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,ann
     if (fixture not in SCHEMAS or compiled.get("schema")!=SCHEMAS[fixture] or not evidence
             or not all(isinstance(v,str) and v for v in (identity,independent_group,stratum))):
         _fail("Spatial qualification needs actual case, source and independent cohort")
+    if fixture=="D15" and not isinstance(compiled.get("truth",{}).get("wp04PreparedD15Motion"),dict):
+        _fail("D15 normal qualification cannot seal a preexisting substitute K06 instead of the prepared actual candidate")
     metrics={item["specification"]["metric"] for item in compiled["independent_measurements"]}
     if not isinstance(instruments,dict) or set(instruments)!=metrics:
         _fail("Spatial qualification requires the actual signed evaluator files")

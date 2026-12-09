@@ -117,7 +117,9 @@ def copy_owned_assets(native, backend, budget, directory, *, maximum_chunk_bytes
 
 class NativeConstructionProvider:
     """Invoke the actual owned full-record compiler for one established profile."""
-    def __init__(self, derivative, operation, evidence_resolver, candidate_root, *, maximum_chunk_bytes, authority, acquired_assets=None, acquired_graphs=None, media_assets=None, source_records=None):
+    def __init__(self, derivative, operation, evidence_resolver, candidate_root, *, maximum_chunk_bytes, authority,
+                 acquired_assets=None, acquired_graphs=None, media_assets=None, source_records=None,
+                 reconstruction_operation=None):
         from .closure_native import DERIVATIVES
         if derivative not in DERIVATIVES or not isinstance(operation, str) or not operation:
             raise OwnedFault("invalid_provider", "Portable provider needs its actual derivative/owned operation")
@@ -129,11 +131,17 @@ class NativeConstructionProvider:
         self.acquired_graphs = deepcopy({} if acquired_graphs is None else acquired_graphs)
         self.media_assets = deepcopy({} if media_assets is None else media_assets)
         self.source_records = source_records
+        if reconstruction_operation is not None and (not isinstance(reconstruction_operation,str)
+                or derivative!="K06" or not reconstruction_operation.startswith("reconstruct/native/K06/")
+                or not operation.startswith("construct/file/K06/") or
+                reconstruction_operation.split("/")[-1]!=operation.split("/")[-1]):
+            raise OwnedFault("incompatible_provider","Portable Motion fit and file compiler must belong to the same actual E09 enrollment")
+        self.reconstruction_operation=reconstruction_operation
         self.authority = dict(authority)
         if authority.get("executionAuthorized") is not True or authority.get("constructionGrant") is not True:
             raise OwnedFault("permission_denied", "Portable construction needs its actual host execution/construction grant")
 
-    def construct(self, item, context, budget):
+    def construct(self, item, context, budget, *, withheld_evidence=()):
         from .native_backend import SessionBackend
         if item.derivative != self.derivative or not isinstance(context.backend, SessionBackend):
             raise OwnedFault("incompatible_provider", "Portable construction requires the exact native consumer session")
@@ -152,6 +160,14 @@ class NativeConstructionProvider:
                 "lease":handle.lease,"lease_epoch":handle.lease_epoch,"generation":handle.generation,"selector":handle.selector,
                 "scope":"read-only-retained-knowledge","canonicalWrite":False}
         evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget) if self.source_records is None else self.source_records
+        withheld=frozenset(withheld_evidence)
+        if withheld:
+            evidence=tuple(evidence)
+            for record in evidence:
+                budget.charge(work=64)
+                provenance=record.get("provenance") or {}
+                if withheld.intersection([record.get("root"),record.get("sha256"),*provenance.get("sources",())]):
+                    raise OwnedFault("evidence_leakage","Withheld original Motion evidence reached the source observation adapter")
         from .observations import observe_records
         evidence, media_assets = observe_records(item, context, evidence, budget, operations=self.authority.get("observationOperations"),
             execution_authorized=self.authority["executionAuthorized"])
@@ -160,24 +176,56 @@ class NativeConstructionProvider:
         for row in evidence:
             if row["root"] not in item.evidence_roots or not row.get("native"):
                 raise OwnedFault("unavailable_evidence", "Portable inference requires the actual authorized native source state")
+            # Withheld independent originals must not re-enter through an
+            # alternate evidence handle or typed provenance source root.
+            provenance=row.get("provenance") or {}
+            if withheld.intersection([row["root"],row["sha256"],*provenance.get("sources",())]):
+                raise OwnedFault("evidence_leakage","Withheld original Motion evidence reached the E09 producer inputs")
             actual.append({"root":row["root"], "sha256":row["sha256"], "native":row["native"], "provenance":row.get("provenance"), "uncertainty":row.get("uncertainty", [])})
-        response = context.backend._request({"method":"nativeInvoke", "namespace":context.backend.namespace, "revision":context.backend.revision,
-            "operation":self.operation, "inputs":{"evidence":actual, "objective":objective, "seed":item.seed,
-                "revision":context.backend.revision, "deterministic":item.objective.get("deterministic", True),
-                "acquiredAssets":self.acquired_assets, "acquiredGraphs":self.acquired_graphs, "mediaAssets":media_assets}}, budget)
+        source_pin={"method":"nativeInvoke","namespace":context.backend.namespace,"revision":context.backend.revision}
+        inputs={"evidence":actual,"objective":objective,"seed":item.seed,"revision":context.backend.revision}
+        reconstruction=None
+        if self.reconstruction_operation is not None:
+            if item.mode!="reconstruction":
+                raise OwnedFault("incompatible_provider","The actual E09 Motion fit is not an original construction request")
+            selected=context.backend._request({**source_pin,"operation":self.reconstruction_operation,"inputs":inputs},budget)
+            reconstruction=selected.get("result")
+            if (selected.get("namespace")!=context.backend.namespace or selected.get("revision")!=context.backend.revision
+                    or not isinstance(selected.get("receipt"),dict) or not selected["receipt"]
+                    or not isinstance(reconstruction,dict) or reconstruction.get("sourceRevision")!=context.backend.revision
+                    or reconstruction.get("state")!="fitted-unaccepted-native-knowledge"
+                    or reconstruction.get("canonicalWrite") is not False or reconstruction.get("derivative")!="K06"
+                    or reconstruction.get("evidence")!=[row["root"] for row in actual]
+                    or not isinstance(reconstruction.get("fittedKnowledge"),dict) or not reconstruction["fittedKnowledge"]):
+                raise OwnedFault("unresolved_motion_acquisition","Pinned E09 did not return an actual unaccepted operative Motion fit")
+            for fit in reconstruction["fittedKnowledge"].values():
+                roots=fit.get("sourceScope",{}).get("sourceRoots") if isinstance(fit,dict) else None
+                if not isinstance(roots,list) or not roots or withheld.intersection(roots):
+                    raise OwnedFault("evidence_leakage","E09 actual Motion fit lacks separately scoped original inputs")
+            inputs.update(fittedKnowledge=reconstruction["fittedKnowledge"],reconstruction=reconstruction)
+        response = context.backend._request({**source_pin,"operation":self.operation,"inputs":{
+                **inputs,"deterministic":item.objective.get("deterministic", True),
+                "acquiredAssets":self.acquired_assets,"acquiredGraphs":self.acquired_graphs,"mediaAssets":media_assets}},budget)
         result = response["result"]
         if result.get("sourceRevision") != context.backend.revision or result.get("derivative") != self.derivative or result.get("state") != "unaccepted-native-closure" or result.get("canonicalWrite") is not False:
             raise OwnedFault("invalid_candidate", "Owned provider did not return its actual pinned unpublished closure")
         native = result["nativeCandidate"]
         if native.get("namespace") != item.authority or native.get("portableClosure") is not True:
             raise OwnedFault("invalid_candidate", "Owned compiler omitted its real independent neutral file construction")
+        if reconstruction is not None:
+            carried=native.get("construction",{}).get("reconstruction",{})
+            if (carried.get("fittedKnowledge")!=reconstruction["fittedKnowledge"]
+                    or carried.get("sourceRevision")!=context.backend.revision
+                    or carried.get("independentlyAccepted") is not False):
+                raise OwnedFault("invalid_candidate","Portable K06 compiler lost the exact actual E09 native fit")
         if item.objective.get("collectionSource") is not None and native.get("data",{}).get("collectionSource")!=item.objective["collectionSource"]:
             raise OwnedFault("invalid_candidate", "Owned constructor lost the actual canonical collection source pin")
         directory = self.candidate_root / digest({"work":item.identity, "derivative":item.derivative, "objective":objective,
                                                   "evidence":list(item.evidence_roots), "seed":item.seed, "provider":context.backend.revision})
         native = copy_owned_assets(native, context.backend, budget, directory, maximum_chunk_bytes=self.maximum_chunk_bytes, admitted_assets={**self.acquired_assets,**media_assets})
         return {"derivative":self.derivative, "native":native, "evidence":list(item.evidence_roots),
-                "uncertainty":native["uncertainty"], "status":"native_unaccepted_candidate", "providerRevision":context.backend.revision}
+                "uncertainty":native["uncertainty"], "status":"native_unaccepted_candidate", "providerRevision":context.backend.revision,
+                **({"fitOperation":self.reconstruction_operation,"fitMechanism":selected.get("mechanism")} if reconstruction is not None else {})}
 
     def repair(self, candidate, counterexamples, item, context, budget):
         from dataclasses import replace

@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -194,7 +194,18 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             fail("Signed replacement scope must select a valid D19 stable native export")
         steps.append({"id":"d19-signed-replacement","kind":"d19SignedReplacement","file":"animation",
                       "operation":replacement_export})
+    if admitted_motion is not None:
+        from .wp04_d15_candidate import validate_d15_enrollment
+        if fixture!="D15":
+            fail("A signed prepared Motion can bind only its worked D15 producer/receiver trial")
+        validate_d15_enrollment(admitted_motion)
+        steps.append({"id":"d15-prepared-motion","kind":"closure","file":"motion","includeReplay":False})
     for stage, role, methods, dependencies in recipe:
+        if admitted_motion is not None and stage=="sample-motion":
+            # The actual selected private file already contains the output
+            # of the pinned E09 fit. Its standard native sampling contract
+            # never accepts a caller-precomputed 'fittedKnowledge' argument.
+            dependencies=()
         rows = stages[stage]
         if not isinstance(rows, list) or not rows:
             fail("Missing actual operation sequence", stage=stage)
@@ -229,6 +240,9 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             if replacement_export is not None and stage in {"before","after","unfamiliar","history"} and index==len(rows)-1:
                 if request.get("method")!="nativeInvoke" or request.get("operation")!=replacement_export:
                     fail("Signed D19 replacement must actually invoke the enrolled unchanged export name",stage=stage)
+            if admitted_motion is not None and stage=="reconstruct-motion" and index==len(rows)-1:
+                if request.get("method")!="nativeInvoke" or request.get("operation")!=admitted_motion["fitOperation"]:
+                    fail("D15 replay must invoke the original actual pinned E09 fit operation")
             if stage == "mirror" and index == len(rows)-1 and "expectedError" not in row:
                 fail("D08 needs the actual native rejection of the staged mirrored correction")
             if fixture == "D09" and stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
@@ -304,7 +318,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None):
+                        replacement_export=None, admitted_motion=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -314,6 +328,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
                "readers": deepcopy(readers), "immutable_receivers": sorted(set(immutable_receivers))}
     if replacement_export is not None:
         binding["replacement_export"]=replacement_export
+    if admitted_motion is not None:
+        binding["admitted_motion"]=deepcopy(admitted_motion)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -332,7 +348,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -1207,7 +1223,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         return result
     if fixture == "D15":
         from .wp04_motion_fit_observation import observe_motion_acquisition
-        return observe_motion_acquisition(native_state,(truth or {}).get("wp04MotionAcquisition"),budget)
+        return observe_motion_acquisition(native_state,(truth or {}).get("wp04MotionAcquisition"),budget,
+                                          enrollment=(truth or {}).get("wp04PreparedD15Motion"))
     if fixture == "D19":
         from .wp04_replacement_observation import observe_motion_replacement
         return observe_motion_replacement(native_state,(truth or {}).get("wp04MotionReplacement"),budget)
