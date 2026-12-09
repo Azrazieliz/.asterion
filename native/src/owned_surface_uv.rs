@@ -375,6 +375,86 @@ fn preserve_fields(source:&Value,coordinates:&[[f64;2]],origins:&[Vec<(usize,f64
     Ok(Some(Value::Object(result)))
 }
 
+pub(super) fn authored_morphs<'a>(part:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<(&'a[Value],&'a[Value])>{
+    for (a,z) in [("morphTargets","morph_targets"),("morphWeights","morph_weights")]{
+        if part.get(a).zip(part.get(z)).is_some_and(|(x,y)|x!=y){
+            return Err("E_CONFLICT: exact original native morph target or weight aliases".into());
+        }
+    }
+    let entries=|a:&str,z:&str|->Result<&'a[Value]>{
+        part.get(a).or_else(||part.get(z)).filter(|v|!v.is_null())
+            .map(|v|array(v).map(Vec::as_slice)).transpose().map(|v|v.unwrap_or(&[]))
+    };
+    let targets=entries("morphTargets","morph_targets")?;
+    let weights=entries("morphWeights","morph_weights")?;
+    let supplied_weights=part.get("morphWeights").or_else(||part.get("morph_weights")).is_some_and(|v|!v.is_null());
+    if targets.len()>256||supplied_weights&&weights.len()!=targets.len(){
+        return Err("E_LIMIT: exact original morph target catalogue and default controls".into());
+    }
+    for target in targets{
+        b.charge(32,c)?;
+        let fields=target.as_object().filter(|v|!v.is_empty()).ok_or("E_BINDING: original nonempty morph target")?;
+        if fields.keys().any(|name|!matches!(name.as_str(),"positions"|"normals"|"tangents"))||fields.values().any(Value::is_null){
+            return Err("E_SCOPE: actual defined native morph coefficient fields".into());
+        }
+    }
+    for weight in weights{
+        b.charge(8,c)?;
+        if number(weight)?.abs()>f64::from(f32::MAX){return Err("E_RANGE: representable default native morph weight".into());}
+    }
+    Ok((targets,weights))
+}
+fn transport_morphs(part:&Value,origins:&[Vec<(usize,f64)>],b:&mut Budget,c:&AtomicBool)->Result<Option<(Value,Value)>>{
+    let (targets,weights)=authored_morphs(part,b,c)?;
+    if targets.is_empty(){return Ok(None);}
+    let extent=array(&part["vertices"])?.len();
+    b.reserve(bytes(targets.len(),360)?.checked_add(bytes(weights.len(),48)?).ok_or("E_LIMIT: retained editable morph catalogue")?)?;
+    let mut result=Vec::new();result.try_reserve_exact(targets.len())?;
+    for target in targets{
+        let mut output=serde_json::Map::new();
+        for field in ["positions","normals","tangents"]{
+            let Some(values)=target.get(field)else{continue;};
+            let values=array(values)?;
+            if values.len()!=extent{return Err("E_BINDING: complete original morph field per render vertex".into());}
+            b.reserve(bytes(origins.len(),240)?.checked_add(128).ok_or("E_LIMIT: actual output morph lane")?)?;
+            let rows=b.with_live_scope(|b|->Result<Value>{
+                b.reserve(bytes(extent,24)?.checked_add(bytes(origins.len(),24)?).ok_or("E_LIMIT: original and transformed morph coefficient buffers")?)?;
+                let mut original=Vec::new();original.try_reserve_exact(extent)?;
+                for row in values{
+                    b.charge(24,c)?;
+                    let value=vector::<3>(row)?;
+                    if value.iter().any(|v|v.abs()>f64::from(f32::MAX)){return Err("E_RANGE: exact portable morph coefficient domain".into());}
+                    original.push(value);
+                }
+                let mut transformed=Vec::new();transformed.try_reserve_exact(origins.len())?;
+                for stencil in origins{
+                    if let [(i,weight)] = stencil.as_slice(){
+                        if *weight==1.{
+                            b.charge(8,c)?;
+                            transformed.push(*original.get(*i).ok_or("E_BINDING: exact unchanged morph source address")?);continue;
+                        }
+                    }
+                    if field!="positions"{
+                        return Err("E_SCOPE: altered vertex domain is not authorized for an original directional morph".into());
+                    }
+                    let mut position=[0.;3];
+                    for &(i,weight) in stencil{
+                        b.charge(48,c)?;
+                        let p=original.get(i).ok_or("E_BINDING: exact morph source stencil vertex")?;
+                        for k in 0..3{position[k]=finite(position[k]+p[k]*weight)?;}
+                    }
+                    if position.iter().any(|v|v.abs()>f64::from(f32::MAX)){return Err("E_RANGE: representable carried morph coefficient".into());}
+                    transformed.push(position);
+                }
+                Ok(json!(transformed))
+            })?;
+            output.insert(field.to_owned(),rows);
+        }
+        result.push(Value::Object(output));
+    }
+    Ok(Some((json!(result),if weights.is_empty(){json!(vec![0.;targets.len()])}else{json!(weights)})))
+}
+
 pub(super) fn has_color_fields(source:&Value)->bool{
     source.get("colors").is_some_and(|v|!v.is_null()&&
         v.as_array().is_none_or(|a|!a.is_empty())&&v.as_object().is_none_or(|m|!m.is_empty()))
@@ -479,7 +559,7 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
                         (uv[1]*(1.-2.*p.padding)+p.padding+(i/side)as f64)/side as f64]}else{uv};
                     positions.push(source.position);coordinates.push(packed);normals_.push(normal);topology_vertices.push(vertex);origins.push(source.sources.clone());
                     if retain_bound_primary{original_primary.push(source.uv);}
-                    if let Some(frame)=basis{tangents.push(frame.tangent);}
+                    if let Some(tangent)=basis.and_then(|frame|frame.tangent){tangents.push(tangent);}
                     let next=uv_vertex_ids.len();uv_vertices.push(*uv_vertex_ids.entry((i,local)).or_insert(next));
                     if !source.weights.is_empty(){joints.push(source.weights.keys().copied().collect::<Vec<_>>());weights.push(source.weights.values().copied().collect::<Vec<_>>());}
                     mapped.insert(key,index);index
@@ -505,6 +585,7 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
         if direction==std::cmp::Ordering::Equal||(mesh.recover_uv||p.positive_uv)&&direction!=std::cmp::Ordering::Greater{return Err("E_UV: actual packed triangle orientation".into());}}
     let primary=if retain_bound_primary{&original_primary}else{&coordinates};
     let transferred_colors=transport_color(source,&origins,b,c)?;
+    let transferred_morphs=transport_morphs(source,&origins,b,c)?;
     let mut transferred=preserve_fields(source,primary,&origins,b,c)?;
     if retain_bound_primary{
         b.reserve(bytes(coordinates.len(),192)?.checked_add(256).ok_or("E_LIMIT: independent recovered atlas coordinate records")?)?;
@@ -518,6 +599,12 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
         report["materialsResampled"]=json!(false);
     }
     let mut result=source.clone();
+    if let Some((targets,weights))=transferred_morphs{
+        let map=result.as_object_mut().ok_or("E_BINDING: actual retained corrective morph object")?;
+        map.remove("morph_targets");map.remove("morph_weights");
+        result["morphTargets"]=targets;result["morphWeights"]=weights;
+        report["originalCorrectiveMorphFieldsRetained"]=json!(true);
+    }
     if !tangents.is_empty(){
         if tangents.len()!=positions.len(){return Err("E_BINDING: complete original normal-map tangent lane".into());}
         result["tangents"]=json!(tangents);
@@ -739,6 +826,48 @@ mod developed_atlas_fixtures{
         let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
         assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
             .unwrap_err().to_string().contains("differs from its pinned original native field"));
+        Ok(())
+    }
+
+    #[test]
+    fn actual_corrective_fields_keep_authored_units_defaults_and_exact_decoded_morph_accessors()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"joints":[],"frame":"metered","lengthUnit":"m","materials":[{"id":"surface","base_color":[1.,1.,1.,1.]}],
+            "components":[{"id":"corrective-panel","material":0,
+                "vertices":[[0.,0.,0.],[2.,0.,0.],[2.,1.,0.],[0.,1.,0.]],
+                "triangles":[[0,1,2],[0,2,3]],"weights":[],"joint_indices":[],
+                "morph_targets":[{"positions":[[0.,0.,0.],[0.,0.,0.25],[0.,0.,0.5],[0.,0.,0.25]]}],"morph_weights":[0.375]}]});
+        let requirements=json!({"components":[{
+            "component":"corrective-panel","targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["shell","shell"],"uvMode":"recover"}]});
+        let mut policy=policy();
+        policy["splitRatio"]=json!(1.4);
+        let prepared=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];let surface=&asset["components"][0];
+        let inserted=surface["sourceVertexWeights"].as_array().unwrap().iter().position(|v|*v==json!([[0,0.5],[1,0.5]])).unwrap();
+        assert_eq!(surface["morphTargets"][0]["positions"][inserted],json!([0.,0.,0.125]));
+        assert_eq!(surface["morphWeights"],json!([0.375]));
+        assert_eq!(prepared["components"][0]["atlas"]["originalCorrectiveMorphFieldsRetained"],true);
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        assert_eq!(proof["components"][0]["actualDecodedCorrectiveMorphTargets"],1);
+        let mut wrong=asset.clone();
+        wrong["components"][0]["morphTargets"][0]["positions"][inserted][2]=json!(0.1875);
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":wrong}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
+            .unwrap_err().to_string().contains("differs from its pinned original native field"));
+        let mut direction=source;
+        direction["components"][0]["normals"]=json!(vec![[0.,0.,1.];4]);
+        direction["components"][0]["morph_targets"][0]["normals"]=json!([[0.,0.,0.],[0.,0.25,0.],[0.,0.5,0.],[0.,0.25,0.]]);
+        let prepared=super::super::prepare(&direction,&requirements,&policy,&mut b,&cancel)?;
+        let component=&prepared["asset"]["components"][0];
+        // Never normalize a newly invented intermediate direction field.
+        assert_eq!(component["vertices"].as_array().unwrap().len(),4);
+        assert!(component["sourceVertexWeights"].as_array().unwrap().iter().all(|v|v.as_array().unwrap().len()==1));
+        assert_eq!(component["morphTargets"][0]["normals"].as_array().unwrap().len(),4);
         Ok(())
     }
 

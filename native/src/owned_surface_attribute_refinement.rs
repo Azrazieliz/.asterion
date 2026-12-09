@@ -83,6 +83,36 @@ pub(super) fn observe_tangent_basis(native:&Value,decoded:&Value,extent:usize,b:
     Ok(true)
 }
 
+/// Exact ordinary readback of authored correction coefficients and default
+/// controls. This does not claim that every possible resulting pose is safe.
+pub(super) fn observe_morph_catalogue(native:&Value,decoded:&Value,extent:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let (targets,weights)=super::uv::authored_morphs(native,b,c)?;
+    let actual=array(&decoded["morphTargets"])?;
+    if actual.len()!=targets.len(){return Err("E_EXPORT: exact independently decoded morph target count".into());}
+    if targets.is_empty(){
+        if !decoded["morphWeights"].is_null()&&!array(&decoded["morphWeights"])?.is_empty(){
+            return Err("E_EXPORT: unexpected actual decoded morph weights".into());
+        }
+        return Ok(0);
+    }
+    let defaults=array(&decoded["morphWeights"])?;
+    if defaults.len()!=targets.len(){return Err("E_EXPORT: complete independently decoded morph defaults".into());}
+    if targets.iter().any(|target|!target["normals"].is_null()){
+        exact_encoded_field::<3>(&native["normals"],&decoded["normals"],extent,b,c)?;
+    }
+    for (i,(a,z)) in targets.iter().zip(actual).enumerate(){
+        b.charge(64,c)?;
+        let default=weights.get(i).map(number).transpose()?.unwrap_or(0.);
+        if f64::from(default as f32)!=number(&defaults[i])?{return Err("E_EXPORT: changed decoded native morph default".into());}
+        for field in ["positions","normals","tangents"]{
+            if a[field].is_null(){
+                if !z[field].is_null(){return Err("E_EXPORT: introduced an unauthorized decoded morph field".into());}
+            }else{exact_encoded_field::<3>(&a[field],&z[field],extent,b,c)?;}
+        }
+    }
+    Ok(targets.len())
+}
+
 pub(super) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],weights:&[Vec<f64>],
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(history)=component.get("surfaceEdgeSubdivisions").filter(|v|!v.is_null())else{return Ok(Value::Null)};

@@ -22,7 +22,8 @@ fn split(mesh:&mut Mesh,e:Edge,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool
     // A unit-vector tangent accessor cannot in general encode the
     // unnormalized affine midpoint of different authored frames. Rechart
     // untouched geometry, but only subdivide a truly constant basis edge.
-    if a.basis!=z.basis{return Ok(false);}
+    if a.basis!=z.basis||mesh.morph_scope==MorphScope::Directions||
+        mesh.morph_scope==MorphScope::Positions&&a.weights!=z.weights{return Ok(false);}
     let(position,midpoint_error)=crate::native_geometry::midpoint_with_error(a.position,z.position,b,c)?;
     if position==a.position||position==z.position{return Ok(false);}
     let vertex=Vertex{position,uv:std::array::from_fn(|i|a.uv[i]*0.5+z.uv[i]*0.5),weights:merge_weights(&a.weights,&z.weights,p)?,

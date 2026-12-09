@@ -146,7 +146,7 @@ mod future_exact_nested_material_fixtures{
         let n=vertices.len();
         let mesh=Mesh{vertices,faces,fixed:BTreeSet::new(),features:BTreeMap::new(),target:1.,
             expected_components:3,expected_boundaries:Some(0),expected_genus:Some(0),recover_uv:false,exact_appearance:false,
-            history:vec![],deviation:0.};
+            morph_scope:MorphScope::None,history:vec![],deviation:0.};
         let topology=Topology{edges:BTreeMap::new(),neighbors,incident:vec![vec![];n],boundaries:vec![],components:3,genus:0};
         (mesh,topology)
     }

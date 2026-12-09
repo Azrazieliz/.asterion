@@ -78,12 +78,13 @@ impl Policy{
             .and_then(|n|n.checked_add(source_bytes.checked_mul(4)?)).and_then(|n|n.checked_add(65536)).ok_or_else(||"E_LIMIT: total surface workspace".into())
     }
 }
-#[derive(Clone,Copy,PartialEq)]struct ShadingBasis{normal:Point,tangent:[f64;4]}
+#[derive(Clone,Copy,PartialEq)]struct ShadingBasis{normal:Point,tangent:Option<[f64;4]>}
+#[derive(Clone,Copy,PartialEq,Eq)]enum MorphScope{None,Positions,Directions}
 #[derive(Clone)]struct Vertex{position:Point,uv:[f64;2],weights:BTreeMap<usize,f64>,sources:Vec<(usize,f64)>,active:bool,
     basis:Option<ShadingBasis>}
 #[derive(Clone)]struct Face{vertices:[usize;3],label:String,material:Option<usize>,sources:Vec<usize>}
 #[derive(Clone)]struct Mesh{vertices:Vec<Vertex>,faces:Vec<Face>,fixed:BTreeSet<usize>,features:BTreeMap<Edge,BTreeSet<String>>,
-    target:f64,expected_components:usize,expected_boundaries:Option<usize>,expected_genus:Option<usize>,recover_uv:bool,exact_appearance:bool,history:Vec<Value>,deviation:f64}
+    target:f64,expected_components:usize,expected_boundaries:Option<usize>,expected_genus:Option<usize>,recover_uv:bool,exact_appearance:bool,morph_scope:MorphScope,history:Vec<Value>,deviation:f64}
 #[derive(Clone,Copy)]struct Use{face:usize,from:usize,to:usize,opposite:usize}
 struct Topology{edges:BTreeMap<Edge,Vec<Use>>,neighbors:Vec<BTreeSet<usize>>,incident:Vec<Vec<usize>>,boundaries:Vec<Vec<usize>>,components:usize,genus:usize}
 
@@ -133,7 +134,7 @@ pub(crate) fn inspect_measured_open_topology(vertices:&[Point],triangles:&[[usiz
             .ok_or("E_LIMIT: measured open topology scratch")?)?;
         let mut mesh=Mesh{vertices:Vec::new(),faces:Vec::new(),fixed:BTreeSet::new(),features:BTreeMap::new(),
             target:0.,expected_components:0,expected_boundaries:None,expected_genus:None,recover_uv:false,
-            exact_appearance:false,history:Vec::new(),deviation:0.};
+            exact_appearance:false,morph_scope:MorphScope::None,history:Vec::new(),deviation:0.};
         mesh.vertices.try_reserve_exact(vertices.len())?;
         mesh.faces.try_reserve_exact(triangles.len())?;
         for &position in vertices{
@@ -178,13 +179,19 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
     let weights=array(&component["weights"])?;let indices=array(&component["joint_indices"])?;let labels=array(&requirements["faceLabels"])?;
     if positions.len()>p.vertices||faces.len()>p.faces||positions.len()<3||uv.is_some_and(|v|v.len()!=positions.len())||labels.len()!=faces.len()
         ||(!weights.is_empty()&&(weights.len()!=positions.len()||indices.len()!=positions.len()))||weights.is_empty()!=indices.is_empty(){return Err("E_TYPE: complete actual geometry, UV, labels and skin correspondence".into());}
-    for field in ["morphTargets","morph_targets","jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
+    for field in ["jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
         return Err(format!("E_UNSUPPORTED: explicit {field} transfer contract is required before topology editing").into());}}
+    let (morph_targets,_)=uv::authored_morphs(component,b,c)?;
+    let normal_targets=morph_targets.iter().any(|m|!m["normals"].is_null());
+    let tangent_targets=morph_targets.iter().any(|m|!m["tangents"].is_null());
+    let morph_scope=if normal_targets||tangent_targets{MorphScope::Directions}
+        else if morph_targets.is_empty(){MorphScope::None}else{MorphScope::Positions};
     let tangent_field=component.get("tangents").filter(|v|!v.is_null()&&v.as_array().is_none_or(|a|!a.is_empty()));
-    let basis_fields=if let Some(tangent)=tangent_field{
-        let tangent=array(tangent)?;let normal=array(&component["normals"])?;
-        if tangent.len()!=positions.len()||normal.len()!=positions.len(){
-            return Err("E_BINDING: complete actual normal and tangent basis per original render vertex".into());
+    if tangent_targets&&tangent_field.is_none(){return Err("E_BINDING: actual native tangent morph lacks its original base field".into());}
+    let basis_fields=if tangent_field.is_some()||normal_targets{
+        let tangent=tangent_field.map(array).transpose()?;let normal=array(&component["normals"])?;
+        if tangent.is_some_and(|t|t.len()!=positions.len())||normal.len()!=positions.len(){
+            return Err("E_BINDING: complete actual direction field per original render vertex".into());
         }
         Some((normal,tangent))
     }else{None};
@@ -196,13 +203,14 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
             if !sum.is_finite()||(sum-1.).abs()>p.solve_tolerance{return Err("E_TYPE: original skin weights must already form a partition of unity".into());}}
         let basis=if let Some((normals,tangents))=basis_fields{
             b.charge(96,c)?;
-            let normal=vector::<3>(&normals[i])?;let tangent=vector::<4>(&tangents[i])?;
-            let direction=[tangent[0],tangent[1],tangent[2]];
-            // Keep the real authored orthonormal basis. Do not silently
-            // replace it with a synthesized normal or tangent frame.
-            if (length(normal)-1.).abs()>1e-5||(length(direction)-1.).abs()>1e-5||
-                dot(normal,direction).abs()>1e-5||(tangent[3]!=-1.&&tangent[3]!=1.){
-                return Err("E_RANGE: original normal maps need a finite unit orthogonal tangent basis and explicit handedness".into());
+            let normal=vector::<3>(&normals[i])?;let tangent=tangents.map(|rows|vector::<4>(&rows[i])).transpose()?;
+            // Keep the real authored basis and direction-morph origin.
+            // Synthesizing either changes the meaning of its coefficients.
+            if (length(normal)-1.).abs()>1e-5||tangent.is_some_and(|t|{
+                let direction=[t[0],t[1],t[2]];
+                (length(direction)-1.).abs()>1e-5||dot(normal,direction).abs()>1e-5||(t[3]!=-1.&&t[3]!=1.)
+            }){
+                return Err("E_RANGE: original direction field needs a finite unit normal and compatible tangent handedness".into());
             }
             Some(ShadingBasis{normal,tangent})
         }else{None};
@@ -217,8 +225,8 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
         expected_components:if derive_topology{0}else{count(&requirements["connectedComponents"])?},
         expected_boundaries:requirements.get("boundaryLoops").filter(|v|!v.is_null()).map(count).transpose()?,
         expected_genus:requirements.get("genusSum").filter(|v|!v.is_null()).map(count).transpose()?,recover_uv:mode=="recover",
-        exact_appearance:uv_fields.is_some_and(|v|v.keys().any(|key|key!="0"))||uv::has_color_fields(component)||basis_fields.is_some(),
-        history:vec![],deviation:0.};
+        exact_appearance:uv_fields.is_some_and(|v|v.keys().any(|key|key!="0"))||uv::has_color_fields(component)||basis_fields.is_some()||morph_scope!=MorphScope::None,
+        morph_scope,history:vec![],deviation:0.};
     let actual=topology(&mesh,p,b,c)?;
     if derive_topology{
         mesh.expected_components=actual.components;mesh.expected_boundaries=Some(actual.boundaries.len());mesh.expected_genus=Some(actual.genus);
@@ -272,6 +280,11 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
             local.operations=p.operations.checked_sub(operations).ok_or("E_LIMIT: retained topology operation budget")?;
             let matching=wanted.iter().filter(|row|row["component"].as_str()==Some(id)).collect::<Vec<_>>();if matching.len()!=1{return Err("E_SCOPE: one actual complete construction requirement per component".into());}
             let mut mesh=admit(component,matching[0],array(&asset["joints"])?.len(),&local,b,c)?;
+            if mesh.morph_scope!=MorphScope::None
+                &&(asset["timeline"]["cloth"].as_array().is_some_and(|v|!v.is_empty())
+                    ||!asset["timeline"]["coordinatePath"].is_null()||!component["finalWorldDeformation"].is_null()){
+                return Err("E_SCOPE: vertex-indexed external deformation requires its own chart correspondence authority".into());
+            }
             let mut used=BTreeSet::new();
             if !component["material"].is_null(){used.insert(count(&component["material"])?);}
             for face in &mesh.faces{
