@@ -16,6 +16,19 @@ def metric_candidate_digest(scope,representation,diagnostics):
         "value":R(scope=scope,representation=representation,diagnostics=diagnostics)}
 
 
+def metric_rig_geometry_digest(scope,representation):
+    return {"op":"digest","domain":"K01-measured-body-bind-geometry/v1",
+        "value":R(frame=G(scope,"/frame"),units=G(representation,"/units"),
+            components=List(R(id=G(scope,"/component"),vertices=G(representation,"/vertices"),
+                triangles=G(representation,"/triangles"))))}
+
+
+def metric_originals(candidate, role):
+    return Map(Filter(G(candidate,"/diagnostics/sources"),Q("eq",G(V("item"),"/partition"),C(role))),
+        R(sourceGroup=G(V("item"),"/sourceGroup"),sha256=G(V("item"),"/sha256"),
+            capture=G(V("item"),"/independentCaptureScope")))
+
+
 def install_retained_metric_surfaces(assembly, retained, prepared, authorized):
     if retained is None:
         return
@@ -55,14 +68,62 @@ def install_retained_metric_surfaces(assembly, retained, prepared, authorized):
             G(candidate,"/representation"),"original-retained-metric-surface-scope-and-bytes")),
     ],R(state=C("retained-supported-metric-surface"),scope=G(V("grant"),"/scope"),
         representation=V("representation"),receiverTrainingRequired=C(False),canonicalMutation=C(False),
-        constructiveEvidence=Map(Filter(G(candidate,"/diagnostics/sources"),Q("eq",G(V("item"),"/partition"),C("fit"))),
-            R(sourceGroup=G(V("item"),"/sourceGroup"),sha256=G(V("item"),"/sha256"),
-              capture=G(V("item"),"/independentCaptureScope"))),
+        constructiveEvidence=metric_originals(candidate,"fit"),validationEvidence=metric_originals(candidate,"heldout"),
+        rigBindingGeometryDigest=metric_rig_geometry_digest(G(V("grant"),"/scope"),V("representation")),
         source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
             candidateDigest=G(V("grant"),"/digest"),evidenceRoot=G(V("grant"),"/evidenceRoot")))))
     assembly.program("character.surface.read-metric-solid",port,
         ordinary_contract("character","surface-read-metric-solid",["request"],
-            ["state","scope","representation","source","constructiveEvidence","receiverTrainingRequired","canonicalMutation"]))
+            ["state","scope","representation","source","constructiveEvidence","validationEvidence",
+                "rigBindingGeometryDigest","receiverTrainingRequired","canonicalMutation"]))
+
+
+def install_metric_rig(assembly, scopes, prepared, retained, authorized):
+    entries={key:scope["rig"] for key,scope in scopes.items() if scope.get("rig") is not None}
+    if not entries:
+        return
+    from .knowledge_character_body_rig import body_rig_functions, prepare_body_rig
+    if not isinstance(retained,dict) or not set(entries)<=set(retained):
+        fail("invalid_character_metric_surface","Rig acquisition must bind an exact retained metric candidate")
+    read_op=assembly.operation("character.surface.read-metric-solid")
+    functions={}
+    result=C(None)
+
+    def pins_rebound(expression, aliases):
+        if isinstance(expression,list):
+            return [pins_rebound(value,aliases) for value in expression]
+        if isinstance(expression,dict):
+            return {key:aliases.get(value,value) if key=="name" and isinstance(value,str) and expression.get("op")=="call"
+                    else pins_rebound(value,aliases) for key,value in expression.items()}
+        return expression
+
+    for index,(key,raw) in enumerate(entries.items()):
+        enrolled=prepared[key]["scope"]
+        rest=enrolled["registeredPose"]
+        config=enrolled.get("registeredConfigurationSha256")
+        if (len(rest)!=64 or any(c not in "0123456789abcdef" for c in rest)
+                or config is None or isinstance(raw,dict) and "measuredAttachmentRegion" in raw):
+            fail("invalid_character_metric_surface","Metric rigging needs the actual exact rest pose and full enrolled bare configuration")
+        membership={"registeredPoseSha256":rest,"characterForm":enrolled["canonicalForm"],"bareConfigurationSha256":config}
+        already_used={row[field] for row in prepared[key]["originals"] for field in ("evidenceRoot","sha256")}
+        policy,sources=prepare_body_rig(raw,membership,authorized,already_used)
+        original=body_rig_functions(policy,sources)
+        aliases={name:f"metric.rig.{index}.{name.rsplit('.',1)[-1]}" for name in original}
+        for name,fn in original.items():
+            functions[aliases[name]]=pins_rebound(fn,aliases)
+        result=T(Q("eq",V("selected"),C(key)),
+            L([("candidate",G(native_invocation(assembly.namespace,read_op,
+                R(request=R(scope=V("selected")))),"/result")),
+               ("poseRequest",R(frame=G(V("candidate"),"/scope/frame"))),
+               ("rigBank",Call(aliases["hull.body-rig.all"],V("poseRequest")))],
+              {"op":"geometry.bind-character-metric-rig","candidate":V("candidate"),
+               "request":R(frame=G(V("poseRequest"),"/frame"),bodyRigBinding=V("rigBank")),"policy":C(policy)}),
+            result)
+    body=L([("selected",Require(Q("in",I("/request/scope"),C(list(entries))),I("/request/scope"),
+        "actual-enrolled-metric-rig-scope"))],result)
+    assembly.program("character.surface.bind-metric-rig",Program(body,functions),
+        ordinary_contract("character","surface-bind-metric-rig",["request"],
+            ["state","nativeRiggedBody","scope","geometrySource","geometryMutated","canonicalMutation"]))
 
 
 def install_metric_surface(assembly, character, authorized):
@@ -130,6 +191,11 @@ def install_metric_surface(assembly, character, authorized):
         frame=spec["frame"]
         scope={"canonicalIdentity":identity,"canonicalForm":form,"registeredPose":spec["registeredPose"],
                "component":component,"frame":frame}
+        configuration=spec.get("registeredConfigurationSha256")
+        if configuration is not None:
+            if not isinstance(configuration,str) or len(configuration)!=64 or any(ch not in "0123456789abcdef" for ch in configuration):
+                fail(fault,"Registered bare configuration must carry its exact signed digest")
+            scope["registeredConfigurationSha256"]=configuration
         prepared[key]={"scope":scope,"originals":entries,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
                      "components":[{"id":component,"material":None,"weights":[],"joint_indices":[]}],
@@ -180,8 +246,12 @@ def install_metric_surface(assembly, character, authorized):
         ("diagnostics",G(V("result"),"/components/0")),
     ],R(schema=C(RESULT_SCHEMA),state=C("supported-inferred-metric-surface"),scope=V("scope"),canonicalMutation=C(False),
         empiricalAcceptance=C("pending"),representation=V("representation"),diagnostics=V("diagnostics"),
-        candidateDigest=metric_candidate_digest(V("scope"),V("representation"),V("diagnostics"))))
+        candidateDigest=metric_candidate_digest(V("scope"),V("representation"),V("diagnostics")),
+        rigBindingGeometryDigest=metric_rig_geometry_digest(V("scope"),V("representation"))))
     assembly.program("character.surface.infer-metric-solid",Program(body,functions),
         ordinary_contract("character","surface-infer-metric-solid",["request"],
-            ["schema","state","scope","representation","diagnostics","candidateDigest","canonicalMutation","empiricalAcceptance"]))
-    install_retained_metric_surfaces(assembly,source.get("retained"),prepared,authorized)
+            ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
+                "canonicalMutation","empiricalAcceptance"]))
+    retained=source.get("retained")
+    install_retained_metric_surfaces(assembly,retained,prepared,authorized)
+    install_metric_rig(assembly,scopes,prepared,retained,authorized)

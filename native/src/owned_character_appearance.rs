@@ -18,6 +18,10 @@ pub(super) fn semantic_surface_studies(request:&Value,field:&Value,diffuse:&Valu
     semantic_regions::surface_studies(request,field,diffuse,vertices,triangles,frame,component,limit,b,c)
 }
 
+pub(super) fn bind_metric_rig(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    equipment_membership::bind_metric_body(candidate,request,policy,b,c)
+}
+
 pub(super) fn separate_body_equipment(request:&Value,policy:&Value,raw:&[Value],vertices:&[Point],triangles:&[[usize;3]],texture:&Value,near:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     equipment_membership::separate(request,policy,raw,vertices,triangles,texture,near,b,c)

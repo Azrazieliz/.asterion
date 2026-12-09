@@ -16,6 +16,54 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_matched_body.rs"]mod matched_body;
 
 
+pub(super) fn bind_metric_body(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;
+    let scope=&candidate["scope"];
+    let representation=&candidate["representation"];
+    if candidate["state"]!="retained-supported-metric-surface"||candidate["canonicalMutation"]!=false
+        ||representation["units"]!="m"||representation["frame"]!=scope["frame"]||representation["topology"]["boundaryLoops"]!=0
+        ||scope["canonicalForm"]!=policy["characterForm"]||scope["registeredPose"]!=policy["restPoseSha256"]
+        ||scope["registeredConfigurationSha256"]!=policy["bareConfigurationSha256"]
+        ||request["frame"]!=scope["frame"]||candidate["rigBindingGeometryDigest"]!=policy["bindingGeometryDigest"]{
+        return Err("E_SCOPE: measured articulated rig must bind the same retained metric Character, rest pose and bare configuration".into());
+    }
+    let component=key(&scope["component"])?;
+    let _=digest_pin(&scope["registeredConfigurationSha256"])?;
+    let _=digest_pin(&candidate["source"]["candidateDigest"])?;
+    let fitted=b.with_live_scope(|b|->Result<Value>{
+        let mut occupied=BTreeSet::new();
+        for label in ["constructiveEvidence","validationEvidence"]{
+            let admitted=candidate[label].as_array().filter(|v|!v.is_empty())
+                .ok_or("E_EVIDENCE: complete original metric geometry fitting and validation provenance")?;
+            for row in admitted{
+                let capture=&row["capture"];
+                for evidence in [&row["sourceGroup"],&row["sha256"],&capture["sourceWork"]].into_iter()
+                    .chain(capture["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual metric capture lineage")?){
+                    b.charge(32,c)?;add(&mut occupied,key(evidence)?,b)?;
+                }
+            }
+        }
+        let bytes=crate::native_program::value_bytes(representation,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes.checked_add(2048).ok_or("E_LIMIT: actual retained metric rest geometry")?)?;
+        b.charge(bytes.div_ceil(16)+1,c)?;
+        let body=json!({"frame":scope["frame"],"units":"m","components":[{"id":component,
+            "vertices":representation["vertices"],"triangles":representation["triangles"]}]});
+        let membership=json!({"registeredPoseSha256":scope["registeredPose"],"characterForm":scope["canonicalForm"],
+            "bareConfigurationSha256":scope["registeredConfigurationSha256"]});
+        let mut output=body_rig::bind(&body,request,policy,&membership,&occupied,b,c)?;
+        b.reserve(2048)?;
+        output["geometrySource"]=candidate["source"].clone();
+        output["scope"]=scope.clone();
+        output["bodySurface"]=json!("retained-independently-verified-metric-surface");
+        output["geometryMutated"]=json!(false);
+        Ok(output)
+    })?;
+    let retained=crate::native_program::value_bytes(&fitted,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;
+    Ok(fitted)
+}
+
+
 fn key(value:&Value)->Result<&str>{
     value.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or_else(||"E_EVIDENCE: exact paired-state Character evidence identity".into())
 }

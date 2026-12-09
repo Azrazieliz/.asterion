@@ -716,6 +716,43 @@ mod tests{
         bind(body,request,policy,membership,&BTreeSet::new(),&mut Budget::new(1<<29,1<<28),&AtomicBool::new(false))
     }
     #[test]
+    fn retained_metric_body_uses_the_same_registered_pose_solver_and_refuses_reused_geometry_evidence()->Result<()>{
+        let (mut body,mut request,mut policy,membership)=fixtures(false,false);
+        body["components"][0]["vertices"].as_array_mut().unwrap().push(json!([0.,0.,2.]));
+        body["components"][0]["triangles"]=json!([[0,2,1],[0,1,3],[0,3,2],[1,2,3]]);
+        let actual=digest_fixture("K01-measured-body-bind-geometry/v1",&body);
+        policy["bindingGeometryDigest"]=json!(actual);
+        request["bodyRigBinding"]["rig"]["bindingGeometryDigest"]=json!(actual);
+        request["bodyRigBinding"]["rig"]["jointSupport"]["measured-part"].as_array_mut().unwrap().push(json!([0,1]));
+        for pose in request["bodyRigBinding"]["poses"].as_array_mut().unwrap(){
+            pose["bindingGeometryDigest"]=json!(actual);
+            let shift=tuple::<3>(&pose["joints"][1]["translation"])?;
+            let measured:Point=std::array::from_fn(|i|[0.,0.,2.][i]+0.4*shift[i]);
+            pose["measurements"]["measured-part"].as_array_mut().unwrap().push(json!({"state":"observed-registered-metric",
+                "position":measured,"maximumPositionErrorMetres":0.00001}));
+        }
+        let mut candidate=json!({"state":"retained-supported-metric-surface","canonicalMutation":false,
+            "scope":{"canonicalForm":membership["characterForm"],"registeredPose":membership["registeredPoseSha256"],
+                "registeredConfigurationSha256":membership["bareConfigurationSha256"],"component":"measured-part","frame":body["frame"]},
+            "representation":{"frame":body["frame"],"units":"m","topology":{"boundaryLoops":0},
+                "vertices":body["components"][0]["vertices"],"triangles":body["components"][0]["triangles"]},
+            "source":{"candidateDigest":"1".repeat(64)},"rigBindingGeometryDigest":actual,
+            "constructiveEvidence":[{"sourceGroup":"metric-first-group","sha256":"2".repeat(64),
+                "capture":{"sourceWork":"independent-depth-fit","captureLineage":["metric-construction"]}}],
+            "validationEvidence":[{"sourceGroup":"metric-second-group","sha256":"3".repeat(64),
+                "capture":{"sourceWork":"independent-depth-check","captureLineage":["metric-validation"]}}]});
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<29,1<<28);
+        let output=super::super::bind_metric_body(&candidate,&request,&policy,&mut b,&c)?;
+        assert_eq!(output["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses");
+        assert_eq!(output["geometryMutated"],false);
+        assert_eq!(output["nativeRiggedBody"]["components"][0]["vertices"],candidate["representation"]["vertices"]);
+        candidate["validationEvidence"][0]["capture"]["captureLineage"]=json!(["signed-independent-capture-2"]);
+        assert!(super::super::bind_metric_body(&candidate,&request,&policy,&mut b,&c).unwrap_err().to_string().contains("independent"));
+        Ok(())
+    }
+
+    #[test]
     fn actual_pose_evidence_induces_a_unique_joint_subset_without_using_heldout_for_selection(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
         let shift=|v:Point|[[1.,0.,0.,v[0]],[0.,1.,0.,v[1]],[0.,0.,1.,v[2]],[0.,0.,0.,1.]];

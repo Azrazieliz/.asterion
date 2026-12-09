@@ -4742,3 +4742,12 @@ registered Character scope and held-out material captures must not
 reuse fitting work or lineage from the source metric geometry.
 Unobserved appearance remains unresolved; this is not broad material,
 relighting or canonical identity acceptance.
+
+A retained metric K01 body with an actual signed bare configuration
+and rest pose can now also bind a measured native rig. The original
+joint catalog, inverse binds and separately measured alternate pose
+bank feed the existing Character rig fitter. The mesh digest pins
+actual vertices and triangles, all original geometry capture lineage
+is excluded from the alternate pose evidence, and unbound vertices
+and unsupported poses cannot qualify. Native shape is unchanged. This
+route does not invent a rig or resolve general autonomous anatomy.
