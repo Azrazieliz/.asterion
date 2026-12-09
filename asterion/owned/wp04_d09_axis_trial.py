@@ -24,7 +24,7 @@ def _seen(step,pointer):
 
 
 def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,construct_settings,reconstruction_settings,
-                       readers,truth,equation_tolerances,owner_policy,max_input_bytes,provisional_reconstruction):
+                       readers,truth,equation_tolerances,owner_policy,max_input_bytes,provisional_reconstruction,bearing_verification):
     """Compile the real enrolled camera/geometry chain, never inject evaluator truth.
 
     Actual original bytes are independently opened from their native owner.
@@ -47,7 +47,7 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
             or not isinstance(attachment.get("policy"),dict) or not attachment["policy"].get("activeLease")):
         _fail("original calibration and resource access must use a real authorized exact E03 clip")
     if (not isinstance(captures,list) or not 2<=len(captures)<=64
-            or not isinstance(truth,dict) or {"wp04D09BracketAdverse","worked","wp04SpatialAdmission"}&truth.keys()):
+            or not isinstance(truth,dict) or {"wp04D09BracketAdverse","worked","wp04SpatialAdmission","wp04D09BearingOriginals"}&truth.keys()):
         _fail("actual source and independent gates are separately frozen")
     if (not isinstance(accepted_assembly,dict) or accepted_assembly.get("schema")!="asterion.native-axis-assembly/1"
             or not isinstance(accepted_assembly.get("components"),list) or not isinstance(accepted_assembly.get("radialInterfaces"),list)):
@@ -67,6 +67,13 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
             or not all(isinstance(v,str) and v for v in withheld) or len(set(withheld))!=len(withheld)):
         _fail("the two actual independently enrolled depth presets must preserve the provisional/selection boundary")
     withheld=set(withheld)
+    bearing_fields={"joint","maximumOriginalPointErrorMetres","maximumPoseResidualMetres",
+                    "maximumOriginalAngleDifferenceRadians","originals","pairs"}
+    if (not isinstance(bearing_verification,dict) or set(bearing_verification)!=bearing_fields
+            or not isinstance(bearing_verification["joint"],str) or not bearing_verification["joint"]
+            or not isinstance(bearing_verification["originals"],list) or not 1<=len(bearing_verification["originals"])<=64
+            or not isinstance(bearing_verification["pairs"],list) or not 1<=len(bearing_verification["pairs"])<=64):
+        _fail("real depth bearing verification needs independently chosen recovered shaft originals")
     depth=deepcopy(truth)
     reference=depth.get("wp04DepthReconstruction")
     if not isinstance(reference,dict) or not isinstance(reference.get("captures"),list) or len(reference["captures"])!=len(captures) or type(reference.get("maximumBytes")) is not int:
@@ -88,7 +95,7 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
                 or source["sha256"]!=witness.get("sha256")):
             _fail("the disjoint original-resource census must match its separately authorized metric evidence")
         roles.add(source["role"]);ids.add(source["object"]);hashes.add(source["sha256"])
-        name="depth" if index==len(captures)-1 else "depth:"+str(index)
+        name="depth:"+str(index)
         witness.update(step=name,pointer="/info",originalResource=source["object"],originalBytes=source["bytes"])
         stage.append({"request":{"method":"nativeQuery","operation":"resourceInfo",
             "revision":authority["originalRevision"],"id":source["object"]}})
@@ -107,6 +114,37 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
             provisional_fit.add(source["role"])
     if roles!={"fit","heldout"} or provisional_fit!={"fit","heldout"} or actually_withheld!=withheld:
         _fail("both stages need original partitioned fit and heldout views, with the extra interior originals withheld from stage one")
+    alternate=deepcopy(bearing_verification)
+    alternate["originals"]={}
+    for index,source in enumerate(bearing_verification["originals"]):
+        if (not isinstance(source,dict) or set(source)!={"object","sha256","bytes"}
+                or not isinstance(source["object"],str) or not source["object"].startswith(authority["originalNamespace"]+":")
+                or source["object"] in ids or not _sha(source["sha256"]) or source["sha256"] in hashes
+                or type(source["bytes"]) is not int or not 0<source["bytes"]<=reference["maximumBytes"]):
+            _fail("actual moved shaft captures must have separate original signed resource identities from reconstruction")
+        ids.add(source["object"]);hashes.add(source["sha256"])
+        name="depth" if index==len(bearing_verification["originals"])-1 else "depth:"+str(len(captures)+index)
+        stage.append({"request":{"method":"nativeQuery","operation":"resourceInfo",
+            "revision":authority["originalRevision"],"id":source["object"]}})
+        alternate["originals"][source["sha256"]]={"sha256":source["sha256"],"step":name,"pointer":"/info",
+            "originalResource":source["object"],"originalBytes":source["bytes"]}
+    referenced_alternates=set()
+    available={c["sha256"]:c for c in reference["captures"] if c.get("role")=="heldout"}
+    for pair in bearing_verification["pairs"]:
+        if (not isinstance(pair,dict) or set(pair)!={"reference","alternate"}
+                or any(not isinstance(point,dict) or set(point)!={"sha256","pixel"} or not _sha(point["sha256"])
+                       or not isinstance(point["pixel"],list) or len(point["pixel"])!=2
+                       or any(type(n) is not int or n<0 for n in point["pixel"]) for point in pair.values())):
+            _fail("independent bearing pose proof needs actual held-out source pixel selectors")
+        a,z=pair["reference"]["sha256"],pair["alternate"]["sha256"]
+        if a not in available or z not in alternate["originals"]:
+            _fail("the nonzero original bearing pose must check separately enrolled rest and moved originals")
+        referenced_alternates.add(z)
+        alternate["originals"][a]=deepcopy(available[a])
+    if not referenced_alternates or len(referenced_alternates)!=len(bearing_verification["originals"]):
+        _fail("alternate shaft original discovery cannot include unreferenced evidence")
+    alternate.update(maximumBytes=reference["maximumBytes"],maximumPixels=reference["maximumPixels"],frame=reference["frame"])
+    depth["wp04D09BearingOriginals"]=alternate
     hidden=depth.get("wp04HiddenDepthAlternatives")
     if not isinstance(hidden,dict) or hidden.get("provisionalStep") not in (None,"reconstruct:0"):
         _fail("the independent hidden hypotheses must address the actual first native reconstruction")

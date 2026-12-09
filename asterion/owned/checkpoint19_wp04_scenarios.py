@@ -1318,6 +1318,10 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         from .wp04_radial_rejection_observation import observe_d09_radial_rejection
         from .wp04_glb_surface_topology import observe_d09_surfaces
         worked=truth or {}
+        if "wp04D09BearingOriginals" in worked:
+            from .wp04_d09_bearing_observation import observe_original_bearing
+            hinge["measuredBearingOriginals"]=observe_original_bearing(
+                native_state,worked["wp04D09BearingOriginals"],reference["hinge"],budget,sources)
         depth=worked.get("wp04DepthReconstruction")
         depth_report=observe_depth_reconstruction(native_state,reconstructed,depth,budget,sources=sources)
         depth_report["actualHiddenAlternatives"]=observe_hidden_alternatives(

@@ -103,6 +103,18 @@ def _d09(truth,readers):
               "minimumMovement":geometry["hinge"]["minimumRealPinMovementMetres"]}
     depth_root="/actualIndependentDepthReconstruction"
     hidden=depth_root+"/actualHiddenAlternatives"
+    observed_native_bearing=[]
+    if "wp04D09BearingOriginals" in truth:
+        alternate=truth["wp04D09BearingOriginals"]
+        if not isinstance(alternate,dict) or not isinstance(alternate.get("originals"),dict) or not alternate["originals"]:
+            _fail("D09 calibrated motion fixture must freeze actual independently reopened shaft originals")
+        admitted["bearingOriginals"]=sorted(alternate["originals"])
+        admitted["bearingPairs"]=len(alternate["pairs"])
+        bearing="/actualEditableReimport/measuredBearingOriginals"
+        observed_native_bearing=[
+          _assert(bearing+"/actualOriginalsReopened","exact-set",truth="bearingOriginals"),
+          _assert(bearing+"/actualOriginalPosePairs","equal",truth="bearingPairs"),
+          _assert(bearing+"/actualConventionalEditMatchesOriginalMotion","equal",literal=True)]
     return admitted,[
         ([_assert(depth_root+"/heldoutFirstHits","greater-or-equal",literal=1),
           _assert(depth_root+"/independentlyVerifiedHeldoutOriginals","exact-set",truth="heldoutOriginals"),
@@ -118,7 +130,7 @@ def _d09(truth,readers):
         ([_assert("/actualEditableReimport/maximumDecodedPoseErrorMetres","less-or-equal",truth="editError"),
           _assert("/actualEditableReimport/actualPinMovementMetres","greater-or-equal",truth="minimumMovement"),
           _assert("/actualEditableReimport/protectedPlateUnchanged","equal",literal=True),
-          _assert("/actualAdverseRejection","equal",literal="E_EVIDENCE")],
+          _assert("/actualAdverseRejection","equal",literal="E_EVIDENCE"),*observed_native_bearing],
          "Actual same native component edits in independently reopened GLB and exact under-clearance rejection.")]
 
 
