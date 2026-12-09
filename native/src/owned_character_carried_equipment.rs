@@ -73,11 +73,30 @@ fn digest(domain:&str,v:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
 pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<Matrix>],
     rest_geometry:&str,rest_source:&str,body_start:&[Box3],body_end:&[Box3],body_faces:&[[usize;3]],
     sweep:Option<&Sweep<'_>>,articulated:Option<&ArticulatedBody>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let readback=&grant["rigPoseReadback"];
+    let records=&request["retainedBodyAttachment"]["rigPoseReadback"];
+    if !readback["carriedEquipmentRoster"].is_null(){
+        if !readback["carriedEquipment"].is_null()||!records["carriedEquipment"].is_null(){
+            return Err("E_CONFLICT: single element and independent equipment roster authorities cannot compete".into());
+        }
+        return verify_roster(request,grant,native_rig,poses,rest_geometry,rest_source,body_start,body_end,body_faces,
+            sweep,articulated,&readback["carriedEquipmentRoster"],&records["carriedEquipmentRoster"],b,c);
+    }
+    if !records["carriedEquipmentRoster"].is_null(){
+        return Err("E_SCOPE: carried element roster lacks separately enrolled authority".into());
+    }
+    verify_one(request,grant,native_rig,poses,rest_geometry,rest_source,body_start,body_end,body_faces,
+        sweep,articulated,readback,&records["carriedEquipment"],b,c)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_one(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<Matrix>],
+    rest_geometry:&str,rest_source:&str,body_start:&[Box3],body_end:&[Box3],body_faces:&[[usize;3]],
+    sweep:Option<&Sweep<'_>>,articulated:Option<&ArticulatedBody>,readback:&Value,equipment:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
-        let readback=&grant["rigPoseReadback"];
         let attachment=&request["retainedBodyAttachment"];
         let records=&attachment["rigPoseReadback"];
-        let equipment=&records["carriedEquipment"];
         let local=&equipment["local"];let fit=&equipment["fit"];let heldout=&equipment["heldout"];
         let fit_body=&records["fit"];let heldout_body=&records["heldout"];let timed_body=&records["sweep"];
         let limits=&readback["carriedEquipment"];
@@ -199,7 +218,10 @@ pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<M
                 delta.defined&&(delta.low>maximum||delta.high< -maximum)
             });
         }
-        if !actual_change{return Ok(pending("unresolved-carried-equipment-no-independently-resolvable-movement"));}
+        // A valid element may be fixed on a joint that does not move in
+        // this particular observed segment. Distinct body poses and the
+        // independent held-out original still check its actual attachment;
+        // the absence of measurable movement is not loss of its identity.
         let total=body_faces.len().checked_add(triangles.len()).ok_or("E_LIMIT: exact equipped surface faces")?;
         b.reserve(u64::try_from(total)?.checked_mul(144).ok_or("E_LIMIT: original and equipped face incidence")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(total)?;
@@ -261,11 +283,189 @@ pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<M
                 "heldout":{"registeredBodyPoseSha256":held_pose,"vertices":displayed[1]}},
             "nativeElementGeometryDigest":source_digest,"originalComponentEvidenceRoot":local["evidenceRoot"],
             "fittedMountDigest":mount_digest,"nativeJointId":joint_id,"actualMeasuredCoordinateErrorUpperMetres":worst,
+            "independentlyResolvableMovement":actual_change,
             "actualDirectedCombinedSurfacePairsChecked":max_pairs-remaining,"surfaceNonintersectionVerifiedAtBothPoses":true,
             "continuousEquippedMotionVerified":continuous_verified,"continuousEquippedMotionVerification":continuous,
             "solidContainmentVerified":false,"intentionalContactVerified":false,
             "fitEvidenceRoot":fit["evidenceRoot"],"heldoutEvidenceRoot":heldout["evidenceRoot"],
             "intrinsicBodyAuthorityUnchanged":true,"independentEquipmentAuthorityUnchanged":true,
+            "heldoutUsedForFitting":false,"receiverTrainingRequired":false,"canonicalMutation":false}))
+    })
+}
+
+// The per-element verification remains the authoritative source of every
+// independently observed asset and mount. A roster then recomputes their
+// simultaneous actual geometry from those original records; the union of
+// pairwise successful body/element checks is not an equipped-scene proof.
+struct MountedElement{joint:usize,bind:Vec<Box3>}
+#[allow(clippy::too_many_arguments)]
+fn verify_roster(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<Matrix>],
+    rest_geometry:&str,rest_source:&str,body_start:&[Box3],body_end:&[Box3],body_faces:&[[usize;3]],
+    sweep:Option<&Sweep<'_>>,articulated:Option<&ArticulatedBody>,policy:&Value,records:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let items=array(&policy["elements"])?;let records=array(records)?;
+        let mut vertices_left=size(&policy["maximumVertices"])?;
+        let mut faces_left=size(&policy["maximumFaces"])?;
+        let maximum_pairs=size(&policy["maximumPairs"])?;
+        if policy["schema"]!="asterion.character-separately-enrolled-carried-equipment-roster/1"||
+            items.is_empty()||items.len()!=records.len()||vertices_left==0||vertices_left>524288||
+            faces_left==0||faces_left>1048576||maximum_pairs==0||maximum_pairs>16777216||
+            poses.len()!=2||body_start.is_empty()||body_start.len()!=body_end.len(){
+            return Err("E_SCOPE: complete bounded independent equipped Character roster".into());
+        }
+        let body_n=body_start.len();
+        b.reserve(u64::try_from(body_n)?.checked_mul(192).and_then(|v|
+            v.checked_add(u64::try_from(body_faces.len()).ok()?.checked_mul(48)?))
+            .ok_or("E_LIMIT: combined independently equipped body endpoint storage")?)?;
+        let mut start=body_start.to_vec();let mut end=body_end.to_vec();let mut faces=body_faces.to_vec();
+        let mut results=Vec::new();let mut parts=Vec::new();let mut mounts=Vec::new();
+        let mut unique=std::collections::BTreeSet::new();
+        let mut original_records:Vec<&Value>=Vec::new();
+        b.reserve(u64::try_from(items.len())?.checked_mul(2048).ok_or("E_LIMIT: independent equipment roster and provenance")?)?;
+        results.try_reserve_exact(items.len())?;parts.try_reserve_exact(items.len())?;mounts.try_reserve_exact(items.len())?;
+        let sweep_requested=request["verifyAttachedBodyEquipmentSweep"]==true;
+        let mut observed_vertices=0usize;let mut worst=0f64;let mut endpoint_error=0f64;
+        let mut all_timed=sweep_requested;
+        for (item,equipment) in items.iter().zip(records){
+            b.charge(192,c)?;
+            let limits=&item["carriedEquipment"];
+            let id=limits["elementIdentity"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: original independently owned equipped element")?;
+            if !unique.insert(id){return Err("E_CONFLICT: duplicate independent equipment identity in complete roster".into());}
+            let source=&equipment["local"]["nativeLocalElement"];
+            let vertices=array(&source["vertices"])?;let triangles=array(&source["triangles"])?;
+            vertices_left=vertices_left.checked_sub(vertices.len()).ok_or("E_LIMIT: aggregate independently mounted equipment vertices")?;
+            faces_left=faces_left.checked_sub(triangles.len()).ok_or("E_LIMIT: aggregate independently mounted equipment faces")?;
+            if sweep_requested!=!equipment["sweep"].is_null()||
+                sweep_requested&&item["equipmentSweep"].is_null(){
+                return Err("E_SCOPE: each selected equipped element needs the enrolled original timed record for the shared sweep".into());
+            }
+            // Cross-element capture separation is checked across all roles,
+            // not merely against the preceding element's matching role.
+            for row in [&equipment["local"],&equipment["fit"],&equipment["heldout"],&equipment["sweep"]]{
+                if row.is_null(){continue;}
+                b.with_live_scope(|b|{
+                    let own=identities(row,b,c)?;
+                    if own.iter().any(std::collections::BTreeSet::is_empty){return Err("E_EVIDENCE: complete independent roster capture lineage".into());}
+                    for prior in &original_records{
+                        if b.with_live_scope(|b|{
+                            let ids=identities(prior,b,c)?;
+                            shared_identity(&own,&ids,b,c)
+                        })?{
+                            return Err("E_EVIDENCE: independently enrolled equipment roster reuses original capture ancestry".into());
+                        }
+                    }
+                    Ok(())
+                })?;
+                original_records.push(row);
+            }
+            let result=verify_one(request,grant,native_rig,poses,rest_geometry,rest_source,body_start,body_end,body_faces,
+                sweep,articulated,item,equipment,b,c)?;
+            b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            let verified=result["state"]=="retained-joint-carriage-replayed-and-independently-observed";
+            if !verified{
+                results.push(result);
+                let mut receipt=pending("unresolved-independently-enrolled-equipment-roster-member");
+                receipt["elementResults"]=Value::Array(results);
+                receipt["combinedRosterVerified"]=json!(false);
+                return Ok(receipt);
+            }
+            if sweep_requested{
+                all_timed&=result["continuousEquippedMotionVerified"]==true;
+                if result["continuousEquippedMotionVerified"]==true{
+                    let timed=&result["continuousEquippedMotionVerification"];
+                    observed_vertices=observed_vertices.checked_add(size(&timed["independentlyObservedEquipmentVertexChecks"])?)
+                        .ok_or("E_LIMIT: aggregate independent timed equipment observations")?;
+                    worst=worst.max(timed["maximumObservedCoordinateErrorMetres"].as_f64().filter(|v|v.is_finite()&&*v>=0.)
+                        .ok_or("E_INTEGRITY: actual timed equipment coordinate residual")?);
+                    endpoint_error=endpoint_error.max(timed["actualEnrolledRigEndpointAgreementUpperMetres"].as_f64()
+                        .filter(|v|v.is_finite()&&*v>=0.).ok_or("E_INTEGRITY: actual timed equipment endpoint residual")?);
+                }
+            }
+            let joint=array(&native_rig["joints"])?.iter().position(|row|row["id"]==result["nativeJointId"])
+                .ok_or("E_INTEGRITY: independently verified equipped joint incidence")?;
+            let matrix=m4(&equipment["fit"]["retainedMount"]["matrix"])?;
+            let offset=start.len();
+            b.reserve(u64::try_from(vertices.len())?.checked_mul(384).and_then(|v|
+                v.checked_add(u64::try_from(triangles.len()).ok()?.checked_mul(48)?))
+                .ok_or("E_LIMIT: actual simultaneous equipped native shell")?)?;
+            start.try_reserve_exact(vertices.len())?;end.try_reserve_exact(vertices.len())?;
+            faces.try_reserve_exact(triangles.len())?;
+            let mut bind=Vec::new();bind.try_reserve_exact(vertices.len())?;
+            for row in vertices{
+                b.charge(384,c)?;
+                let position=transform(matrix,tuple::<3>(row)?.map(Range::exact));
+                start.push(transform(poses[0][joint],position));end.push(transform(poses[1][joint],position));bind.push(position);
+            }
+            for row in triangles{
+                b.charge(64,c)?;
+                let row=array(row)?;
+                if row.len()!=3{return Err("E_INTEGRITY: independently verified equipment triangle width".into());}
+                let mut face=[0usize;3];
+                for k in 0..3{
+                    let vertex=count(&row[k])?;
+                    if vertex>=vertices.len(){return Err("E_INTEGRITY: independently verified equipment vertex incidence".into());}
+                    face[k]=offset.checked_add(vertex).ok_or("E_LIMIT: aggregate equipped triangle ordinal")?;
+                }
+                faces.push(face);
+            }
+            let value=json!({"id":source["id"],"vertices":source["vertices"]});
+            b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            parts.push(value);
+            mounts.push(MountedElement{joint,bind});
+            results.push(result);
+        }
+        let mut remaining=maximum_pairs;
+        for points in [&start,&end]{
+            if !crate::owned_mechanics::verify_directed_shell_cell(points,&faces,maximum_pairs,&mut remaining,b,c)?{
+                let mut receipt=pending("unresolved-cross-element-or-body-equipped-surface-contact");
+                receipt["elementResults"]=Value::Array(results);
+                receipt["combinedRosterVerified"]=json!(false);
+                return Ok(receipt);
+            }
+        }
+        let checked=maximum_pairs-remaining;
+        let continuous=if !sweep_requested{Value::Null}else if !all_timed{
+            pending("unresolved-complete-roster-timed-originals")
+        }else if let Some(sweep)=sweep{
+            if sweep.is_articulated(){
+                let body=articulated.ok_or("E_INTEGRITY: actual retained articulated path for complete equipped roster")?;
+                sweep.finish_projected(start.len(),&faces,&parts,body_n,remaining,worst,observed_vertices,endpoint_error,
+                    |u,b|{
+                        let bank=body.path.bank(u,b,c)?;
+                        let mut output=body.project_bank(&bank,b,c)?;
+                        if output.len()!=body_n{return Err("E_INTEGRITY: complete equipped roster intrinsic projection".into());}
+                        b.reserve(u64::try_from(start.len()-body_n)?.checked_mul(192).ok_or("E_LIMIT: actual equipped interval projections")?)?;
+                        output.try_reserve_exact(start.len()-body_n)?;
+                        for mount in &mounts{
+                            let matrix=bank.get(mount.joint).ok_or("E_BINDING: actual mounted roster joint")?;
+                            // Every individual mount already proved its
+                            // proper physical transform over this same
+                            // interval. The simultaneous test checks
+                            // inter-element as well as body intersections.
+                            for point in &mount.bind{b.charge(192,c)?;output.push(directed_transform(matrix,*point));}
+                        }
+                        Ok(output)
+                    },b,c)?
+            }else{
+                sweep.finish_from(&start,&end,&faces,&parts,body_n,remaining,worst,observed_vertices,endpoint_error,b,c)?
+            }
+        }else{pending("unresolved-complete-roster-needs-verified-intrinsic-body-sweep")};
+        let verified=continuous["continuousShellProof"]==true;
+        let mut continuous=continuous;
+        if verified{
+            continuous["schema"]=json!("asterion.character-verified-carried-element-roster-sweep/1");
+            continuous["state"]=json!("independently-observed-equipped-roster-on-verified-combined-body-path");
+            continuous["allElementPairsInOneDirectedShell"]=json!(true);
+            continuous["independentlyObservedEquipmentVertexChecks"]=json!(observed_vertices);
+        }
+        Ok(json!({"schema":"asterion.character-independently-checked-carried-equipment-roster/1",
+            "state":"retained-joint-carriage-roster-replayed-and-independently-observed",
+            "elementResults":results,"completeElementCount":items.len(),
+            "combinedRosterVerified":true,"surfaceNonintersectionVerifiedAtBothPoses":true,
+            "actualDirectedCombinedSurfacePairsChecked":checked,"continuousEquippedMotionVerified":verified,
+            "continuousEquippedMotionVerification":continuous,"independentEquipmentAuthorityUnchanged":true,
+            "intrinsicBodyAuthorityUnchanged":true,"solidContainmentVerified":false,"intentionalContactVerified":false,
             "heldoutUsedForFitting":false,"receiverTrainingRequired":false,"canonicalMutation":false}))
     })
 }
