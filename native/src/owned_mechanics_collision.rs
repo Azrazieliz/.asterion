@@ -2001,6 +2001,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     for(index,triangle)in triangles.iter().enumerate(){let baseline=b.live_bytes;let result=primitive(index,triangle,vertices_source,path,time,program,policy,b,c)?;primitives_complete&=result["state"]=="proved";
         b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;primitive_validity.push(result);}
     let admitted=admitted_pairs(policy,inputs,triangle_source,b,c)?;
+    let footprints=if inputs["liquidCellFootprints"].is_null(){None}else{
+        Some(super::wet_topology::footprints::collision_cells(&inputs["liquidCellFootprints"],source,&bounded,b,c)?)};
     let collars=joined_collar_policy(policy,b,c)?;
     let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;
     let solid=solid::verify(source,&triangles,&hierarchy,vertices_source,path,time,program,policy,b,c)?;
@@ -2027,7 +2029,19 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
                 let component=triangle_source[first]["source"]["component"].as_str();
                 let joined=component.filter(|id|triangle_source[second]["source"]["component"].as_str()==Some(*id))
                     .and_then(|id|collars.get(id).copied());
-                let result=pair_with_laws(first,second,&triangles,vertices_source,path,time,program,policy,permission,joined,b,c)?;
+                let cell_pair=footprints.as_ref().and_then(|v|v[first].zip(v[second]));
+                let result=if let Some((a,z))=cell_pair.filter(|_|permission.is_empty()&&joined.is_none()){
+                    // Both actual triangles belong to an independently checked
+                    // nonoverlapping projected cell cover over the whole path.
+                    // Shared projected borders are internal fluid incidence,
+                    // not solid collision exclusions or load-bearing contacts.
+                    b.charge(96,c)?;b.reserve(2048)?;
+                    json!({"triangles":[first,second],"intervals":[{"parameter":[0.,1.],
+                        "classification":"proved-internal-fluid-footprint-interiors-disjoint","sourceCells":[a,z],
+                        "surfaceProximity":contact.map(|_|json!({"state":"unresolved"})),
+                        "continuousLoadTransferProved":false}], "coverageComplete":true,"parameter":[0.,1.],
+                        "testedTemporalCells":1,"state":"proved"})
+                }else{pair_with_laws(first,second,&triangles,vertices_source,path,time,program,policy,permission,joined,b,c)?};
                 complete&=result["state"]=="proved";violating|=result["state"]=="violating";b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;pair_results.push(result);
             }}if cells.len()>=maximum_cells{return Err("E_BUDGET: collision coverage terminal extent".into());}cells.push(json!({"nodes":[first,second],"classification":"explicit-primitive-pairs","primitivePairCount":tested-before}));},
         }

@@ -638,8 +638,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             let p=by_vertex.get(&vertex).ok_or("E_BINDING: actual XYZ liquid surface vertex")?;
             Ok([p[planes[0]],p[planes[1]]])
         };
-        let origin=world(targets.iter().find(|v|v["cell"].as_u64()==Some(0)).ok_or("E_BINDING: native grid anchor cell")?)?;
-        for target in targets{
+        let footprint=input["channel"]["wetTopology"]["schema"]==super::wet_topology::footprints::SCHEMA;
+        let origin=if footprint{super::wet_topology::footprints::origin(input,b,c)?}else{
+            world(targets.iter().find(|v|v["cell"].as_u64()==Some(0)).ok_or("E_BINDING: native grid anchor cell")?)?};
+        if !footprint{for target in targets{
             b.charge(64,c)?;
             let cell=size(&target["cell"])?;
             if cell/columns>=rows{return Err("E_BINDING: actual native grid cell index".into());}
@@ -652,6 +654,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                     return Err("E_BINDING: actual rendered liquid surface vertex does not coincide with its admitted cell centre".into());
                 }
             }
+        }
         }
         if let Some(particle)=tracer.as_mut(){particle.locate(grid,origin,[dx,dz],[planes[0],planes[1]],b,c)?;}
         grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],
@@ -709,6 +712,11 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     let shared_geometry=super::copy(&input["collisionGeometry"],b,c)?;
     let mut settings=json!({"trajectory":{"interpolation":"linear"},"constraints":[],"coordinateUnits":vec!["m";dimension]});
     settings["collisionGeometry"]=shared_geometry;
+    if water["wetTopology"]["schema"]==super::wet_topology::footprints::SCHEMA{
+        let mut record=super::copy(&water["wetTopology"],b,c)?;
+        record.as_object_mut().ok_or("E_BINDING: actual finite-volume footprint authority")?.remove("keys");
+        settings["liquidCellFootprints"]=record;
+    }
     let mut frames=Vec::new();
     for (i,frame) in source.iter().enumerate(){
         let (time,dt)=cycle::clock_projection(&times[i],&times[i+1])?;

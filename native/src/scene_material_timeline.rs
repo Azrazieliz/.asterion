@@ -439,7 +439,10 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             if actual.mask!=Some(cutoff)&&actual.mask!=Some(2.){return Err("E_EVIDENCE: actual wet visibility is not binary".into());}
             source_slots.push(source);visible.push(actual.mask==Some(cutoff));
         }
-        crate::owned_mechanics::wet_topology::observe(native,name,faces,&source_slots,&visible,cell,b,c)?
+        let mut topology=crate::owned_mechanics::wet_topology::observe(native,name,faces,&source_slots,&visible,cell,b,c)?;
+        let actual_positions=crate::owned_mechanics::wet_topology::observe_sampled_positions(native,name,&new.geometry.positions,cell,end,u,b,c)?;
+        if !actual_positions.is_null(){topology["sampledGeometry"]=actual_positions;}
+        topology
     };
     Ok(json!({"state":"observed-agreement","wetTopology":topology,"sampleSeconds":time,"clockCell":[&times[cell],&times[end]],"channels":result,
         "closedValueAndDerivative":seam,"scope":"actual-posed-renderer-material-factors-and-unchanged-off-track-factors",

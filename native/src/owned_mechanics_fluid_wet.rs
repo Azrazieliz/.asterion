@@ -7,6 +7,7 @@ use super::{bytes,real,size,Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 const SCHEMA:&str="asterion.native-wet-triangle-complex/1";
+#[path="owned_mechanics_fluid_footprints.rs"]pub(crate) mod footprints;
 fn arr(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_BINDING: actual wet surface array".into())}
 #[derive(Clone,Copy)]
 struct Face{cells:[usize;3],material:usize}
@@ -161,6 +162,7 @@ fn admitted_visible(faces:&[Face],wet:&[bool],b:&mut Budget,c:&AtomicBool)->Resu
     Ok(visible)
 }
 pub(super) fn produce(input:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    if input["channel"]["wetTopology"]["schema"]==footprints::SCHEMA{return footprints::produce(input,initial,frames,clock,b,c);}
     let plan=Plan::read(input,b,c)?;
     if clock.len()!=frames.len()+1{return Err("E_CLOCK: exact wet subcomplex state clock".into());}
     let component=&input["channel"]["component"];let n=plan.source_vertices.len();
@@ -197,6 +199,7 @@ pub(super) fn produce(input:&Value,initial:&Value,frames:&[Value],clock:&[Value]
 pub(crate) fn observe(native:&Value,component:&str,faces:&[[u32;3]],materials:&[usize],visible:&[bool],key:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let conservation=&native["timeline"]["closure"]["conservation"];let record=&conservation["wetTopology"];
     if record.is_null(){return Ok(Value::Null);}
+    if record["schema"]==footprints::SCHEMA{return footprints::observe(native,component,faces,materials,visible,key,b,c);}
     if record["schema"]!=SCHEMA||record["component"]!=component{return Err("E_BINDING: actual renderer wet topology component".into());}
     let rows=size(&record["rows"])?;let columns=size(&record["columns"])?;let n=rows.checked_mul(columns).ok_or("E_LIMIT: independently observed wet grid extent")?;
     let axis=size(&record["verticalAxis"])?;if axis>=3{return Err("E_BINDING: actual wet vertical coordinate".into());}
@@ -254,6 +257,10 @@ pub(crate) fn observe(native:&Value,component:&str,faces:&[[u32;3]],materials:&[
     }
     Ok(json!({"state":"observed-agreement","sourceKey":expected["time"],"actualDrawableTopology":graph,
         "allActualFaceMasksIndependentlyCompared":true,"continuousWetFrontProved":false}))
+}
+pub(crate) fn observe_sampled_positions(native:&Value,name:&str,positions:&[[f32;3]],key:usize,end:usize,u:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if native["timeline"]["closure"]["conservation"]["wetTopology"]["schema"]!=footprints::SCHEMA{return Ok(Value::Null);}
+    footprints::observe_positions(native,name,positions,key,end,u,b,c)
 }
 #[cfg(test)]
 mod fixtures{
