@@ -259,6 +259,30 @@ def full_file_program(namespace, plan, operations):
         functions.update(plate_assembly_functions())
     inputs = {"op": "input", "path": ""}
     proposal = var("proposal")
+    finite_motion_setup=[]
+    if derivative=="K06":
+        from ..knowledge_motion_native_finite import (FIT_KIND as FINITE_MOTION_FIT,OPERATION as FINITE_MOTION_OPERATION,
+            PROGRAM_ROLE as FINITE_MOTION_ROLE,contract as finite_motion_contract,program as finite_motion_program)
+        template=finite_motion_program(const({}))
+        template_body=template["body"]
+        fitted_laws=object_(var("finite_motion_systems"),"motion_fit",var("motion_fit"),record(nativeFit=var("motion_fit")))
+        sampler=merge(const(template),record(body=merge(const(template_body),
+            record(bindings=concat(array(record(name=const("laws"),value=record(op=const("const"),value=fitted_laws))),
+                                   const(template_body["bindings"][1:]))))))
+        new_sampler=record(key=const(FINITE_MOTION_ROLE),kernel=const("native.program"),mode=const("deterministic"),
+                           program=sampler,contract=const(finite_motion_contract()))
+        system_keys=filter_(keys(var("fit_catalog")),"motion_fit",
+            compare("eq",get(at(var("fit_catalog"),var("motion_fit")),"/kind"),const(FINITE_MOTION_FIT)))
+        conflicts=filter_(get(var("proposal"),"/mechanisms"),"mechanism",
+                       compare("eq",get(var("mechanism"),"/key"),const(FINITE_MOTION_ROLE)))
+        unique=and_(compare("eq",length(conflicts),const(0)),
+            {"op":"not","value":compare("in",const(FINITE_MOTION_OPERATION),keys(get(var("proposal"),"/operations")))})
+        update=merge(var("proposal"),record(mechanisms=concat(get(var("proposal"),"/mechanisms"),array(new_sampler)),
+            operations=merge(get(var("proposal"),"/operations"),record(**{
+                FINITE_MOTION_OPERATION:record(nativeRef=const(FINITE_MOTION_ROLE))}))))
+        finite_motion_setup=[("finite_motion_systems",system_keys),
+            ("proposal",branch(compare("gt",length(var("finite_motion_systems")),const(0)),
+                require(unique,update,"finite-observed-Motion-may-not-replace-existing-operation-authority"),var("proposal")))]
     groups = ("objects", "assertions", "relations", "mechanisms")
     metric_element_key=lambda item, suffix: concat(get(item,"/key"),const(suffix))
     metric_element_ref=lambda item, suffix: record(nativeRef=metric_element_key(item,suffix))
@@ -485,6 +509,7 @@ def full_file_program(namespace, plan, operations):
             all_(get(var("fit"),"/sourceScope/sourceRoots"),"root",compare("in",var("root"),flat(map_(get(inputs,"/evidence"),"source",
                 concat(array(get(var("source"),"/root")),get(var("source"),"/provenance/sources",[]))))))))),
             const(True),"actual-sourced-native-fit-envelopes")),
+        *finite_motion_setup,
         ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),
             fits={"op":"unique","value":branch(compare("eq",get(var("mechanism"),"/kernel"),const("native.program")),
                 bind([("program",call("closure.fit-program",var("mechanism")))],call("closure.reachable-fits",var("program"),get(var("program"),"/body"),const([]))),
@@ -590,6 +615,13 @@ def full_file_program(namespace, plan, operations):
         *([("exports",merge(var("exports"),branch(var("metric_elements_available"),
             record(**{MEASURED_ELEMENT_OPERATION:_measured_element_export(inputs,element_contract())}),const({}))))]
             if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(compare("gt",length(var("finite_motion_systems")),const(0)),
+            require({"op":"not","value":compare("in",const(FINITE_MOTION_OPERATION),keys(var("exports")))},
+                record(**{FINITE_MOTION_OPERATION:record(object=at(var("ids"),const(FINITE_MOTION_ROLE)),
+                    contract=const(finite_motion_contract()),policy=get(inputs,"/objective/export_policy"),
+                    closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(FINITE_MOTION_ROLE)))))}),
+            "native finite Motion stable export must not shadow an existing authority"),const({}))))]
+            if derivative=="K06" else []),
         ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),

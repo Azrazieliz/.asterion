@@ -346,5 +346,19 @@ def motion_functions(policy):
         T(G(V("attempt"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=Call("fit.envelope",V("rows"),V("kind"),G(V("attempt"),"/value"),
             List(R(scope=C("complete source-owned Motion observation/closure semantics"),status=C("requires-independent-produced-cycle-acceptance"))))),
             R(system=V("system"),state=C("unresolved"),uncertainty=Merge(Call("fit.missing",V("system"),C("Actual complete Motion observation evidence is unresolved")),R(predicate=G(V("attempt"),"/error"))))))
-    define("fit.system",["system","rows"],T(Q("in",kind,C(["closure-observation","observation-plan","physical-parameters"])),acquisition,Call("motion.fit.periodic",V("system"),V("rows"))))
+    from .knowledge_motion_native_finite import FIT_KIND,finite_motion_functions
+    f.update(finite_motion_functions(policy))
+    finite_window=L([
+        ("homogeneous",Require(All(V("rows"),Q("eq",G(V("item"),"/kind"),C(FIT_KIND))),C(True),
+                               "one-actual-finite-motion-measurement-domain")),
+        ("attempt",{"op":"attempt","value":Call("motion.finite.reconstruct",V("rows"))})],
+        T(G(V("attempt"),"/accepted"),R(system=V("system"),state=C("fitted"),
+            fit=Call("fit.envelope",V("rows"),C(FIT_KIND),G(V("attempt"),"/value"),
+                List(R(scope=C("finite original kinematic support only"),status=C("independent-candidate-verification-required"))))),
+            R(system=V("system"),state=C("unresolved"),uncertainty=Merge(
+                Call("fit.missing",V("system"),C("No independently supported finite original interval")),
+                R(predicate=G(V("attempt"),"/error"))))))
+    define("fit.system",["system","rows"],T(Q("eq",kind,C(FIT_KIND)),finite_window,
+        T(Q("in",kind,C(["closure-observation","observation-plan","physical-parameters"])),acquisition,
+            Call("motion.fit.periodic",V("system"),V("rows")))))
     return f

@@ -181,6 +181,36 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertEqual(result["fittedKnowledge"],{})
         self.assertEqual(result["state"],"missing-independent-native-evidence")
 
+    def test_finite_observed_motion_preserves_joins_gaps_and_outside_without_wrap(self):
+        from asterion.knowledge_motion_native_finite import contract as sample_contract,program as sample_program
+        p={**policy(),"maximumInterpolationGap":1.01}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        def track(partition,root,clock,measurements,visible):
+            return {"partition":partition,"sourceWork":root,"sourceRoots":[root],
+                    "domain":{"quantity":"offset"},"frame":"observed-rail","units":"m","representation":"native-3d",
+                    "samples":[{"time":t,"value":[y],"visible":[v],"sigma":.01}
+                        for t,y,v in zip(clock,measurements,visible,strict=True)]}
+        evidence=[
+            track("fit","original-rail-a",[0,1,2,3,4,5],[0,1,3,99,7,9],[True,True,True,False,True,True]),
+            track("selection","original-rail-b",[.5,1.5,2.5,3.5,4.5],[.5,2,4,6,8],[True]*5),
+        ]
+        fitted=self.invoke(Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions),{"tracks":evidence},
+            ordinary_contract("fixture","finite-original-Motion",["tracks"],["finite"]))["finite"]
+        self.assertFalse(fitted["wrap"])
+        self.assertIsNone(fitted["period"])
+        self.assertEqual([(piece["start"],piece["end"]) for piece in fitted["segments"]],[(0,1),(1,2),(4,5)])
+        times=[[0,1],[1,2],[1,1],[3,1],[9,2],[5,1],[6,1]]
+        sample=self.invoke(sample_program(C({"rail":fitted})),{"system":"rail","times":times},sample_contract())
+        rows=sample["samples"]
+        self.assertEqual([row["value"] for row in rows],[[0],[.5],[1],None,[8],[9],None])
+        self.assertEqual((rows[2]["derivativeFromLeft"],rows[2]["derivativeFromRight"]),([1],[2]))
+        self.assertIsNone(rows[-2]["derivativeFromRight"])
+        self.assertEqual(rows[-1]["state"],"out-of-observation-support")
+        evidence[1]["sourceRoots"]=["original-rail-a"]
+        with self.assertRaisesRegex(Fault,"finite-Motion-needs-separate"):
+            self.invoke(Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions),{"tracks":evidence},
+                ordinary_contract("fixture","finite-original-Motion",["tracks"],["finite"]))
+
     def test_actual_cycle_alignment_matches_independent_dynamic_program(self):
         p=policy();functions={**common_functions(p,"K06"),**motion_functions(p)}
         a=[{"value":[x],"sigma":1.0} for x in [0,1,2,1,0]]
