@@ -5238,3 +5238,13 @@ native law. The optional conventional GLB explicitly withholds an
 exact harmonic curve rather than silently substituting zero-slope
 keys. A future raster fixture verifies affected and untouched
 fragments, exact loop seam and out-of-range rejection.
+
+The E04 swept observer now bounds actual world distances under a
+shared non-isometric affine motion. It combines independent exact
+reference triangle distance with a directed Gram spectrum enclosure,
+rather than treating a shared deforming frame as rigid. The result
+can certify strict separation, strict thickness overlap or a
+distance observation through changing nearest features. It cannot
+assert contact equality, tangential traction, or load transfer.
+The future fixture contrasts an expanding and compressing metric
+under the same large world translation.

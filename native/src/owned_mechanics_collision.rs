@@ -289,6 +289,47 @@ fn nonsingular(matrix:&AffineMatrix<'_>,path:&Path<'_>,time:f64,u:Range,program:
     let determinant=dot(rows[0],cross(rows[1],rows[2]));
     Ok((determinant.defined&&(determinant.low>0.||determinant.high<0.)).then_some(determinant))
 }
+/// Bound the world metric of a shared, time-varying affine map without
+/// pretending its reference coordinates are isometric. Gershgorin on
+/// the directed Gram matrix bounds every displacement, so it remains
+/// valid when the nearest world feature differs from the reference one.
+fn common_affine_metric(matrix:&AffineMatrix<'_>,path:&Path<'_>,time:f64,u:Range,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    b.with_live_scope(|b|{
+        let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
+        let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+        let mut columns=[[Range::exact(0.);3];3];
+        for (i,row) in matrix.iter().enumerate(){for (j,term) in row.iter().enumerate(){
+            columns[j][i]=interval::evaluate(term,&state,program,b,c)?;
+        }}
+        let mut lower=f64::INFINITY;let mut upper=0f64;
+        for i in 0..3{
+            b.charge(192,c)?;
+            let diagonal=columns[i].into_iter().fold(Range::exact(0.),|sum,x|sum.add(x.square()));
+            let mut radius=Range::exact(0.);
+            for j in 0..3{
+                if i==j{continue;}
+                let term=dot(columns[i],columns[j]);
+                if !term.defined{return Ok(None);}
+                radius=radius.add(Range::exact(term.low.abs().max(term.high.abs())));
+            }
+            let enclosure=diagonal.add(Range::interval(-radius.high,radius.high));
+            if !enclosure.defined{return Ok(None);}
+            lower=lower.min(enclosure.low);upper=upper.max(enclosure.high);
+        }
+        let metric=Range::interval(lower.max(0.),upper);
+        Ok(metric.defined.then_some(metric))
+    })
+}
+
+fn local_affine_triangle_distance(frame:&CommonAffine<'_,6>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    b.with_live_scope(|b|{
+        let [a,z,q,r,s,t]=frame.local.map(|p|p.map(|v|v.low));
+        let proof=crate::native_geometry::exact_triangle_envelopes([a,z,q],[r,s,t],[0.;2],None,None,b,c)?;
+        Ok(Range::interval(proof.square_metres[0],proof.square_metres[1]))
+    })
+}
+
 fn scene_affine_reference(sources:&[Value],world:&[Point],path:&Path<'_>,time:f64,u:Range,program:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<Point>,Range)>>{
     if sources.is_empty()||sources.len()!=world.len(){return Ok(None);}
@@ -1117,8 +1158,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut exact_sliding_edge=None;
+    let mut affine_local_distance=None;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1456,12 +1498,42 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 &&harmonic_envelope.is_none()&&normalized_envelope.is_none()&&strict_moving_overlap.is_none()
                 &&moving_feature_envelope.and_then(|proof|proof.thickness).is_none();
             if need_relation||contact.is_some()&&near.is_none(){
+                if let Some(frame)=&affine{
+                    if let Some(gain)=common_affine_metric(&frame.matrix,path,time,u,program,b,c)?{
+                        let local=if let Some(value)=affine_local_distance{value}else{
+                            let value=local_affine_triangle_distance(frame,b,c)?;affine_local_distance=Some(value);value
+                        };
+                        let distance=gain.mul(local);
+                        if distance.defined{
+                            let distance=Range::interval(distance.low.max(0.),distance.high);
+                            let compare=|limit:Range,allow_inside:bool|->Option<Ordering>{
+                                let threshold=limit.square();
+                                if !threshold.defined{return None;}
+                                if distance.low>threshold.high{Some(Ordering::Greater)}
+                                else if distance.high<threshold.low||allow_inside&&distance.high==threshold.low{Some(Ordering::Less)}
+                                else{None}
+                            };
+                            let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
+                            if need_relation{swept_order=compare(padding,false);}
+                            if let Some(gap)=contact.filter(|_|near.is_none()){
+                                if let Some(relation)=compare(Range::exact(gap),true){
+                                    near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
+                                        "cause":"measured-shared-affine-metric-bound","metricThresholdMetres":gap,
+                                        "distanceSquaredSquareMetresEnclosure":[distance.low,distance.high]}));
+                                }
+                            }
+                            affine_metric_envelope=Some((gain,distance));
+                        }
+                    }
+                }
+            }
+            if (need_relation&&swept_order.is_none())||contact.is_some()&&near.is_none(){
                 // Work in world coordinates: nonrigid common frames do
                 // not preserve distance. A synthetic reference establishes
                 // an enclosure only, never contact, anchors or load.
                 if let Some(proof)=swept_metric(world_a,world_z,b,c)?{
                     let radii=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
-                    if need_relation{swept_order=proof.compare(radii,false);}
+                    if need_relation&&swept_order.is_none(){swept_order=proof.compare(radii,false);}
                     if let Some(gap)=contact.filter(|_|near.is_none()){
                         if let Some(relation)=proof.compare(Range::exact(gap),true){
                             near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
@@ -1637,6 +1709,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "gapVersusExactThicknessSum":p.thickness.map(|order|if order==Ordering::Less{"less"}else{"greater"}),
                 "scope":"independently solved finite projection or line-pair minima; no boundary or load authority"
             })),
+            "commonAffineSweptMetric":affine_metric_envelope.map(|(gain,distance)|json!({
+                "gramSpectrumBounds":[gain.low,gain.high],
+                "worldMinimumDistanceSquaredEnclosure":[distance.low,distance.high],
+                "strictRelationOnly":true,"contactForceOrEqualityProved":false})),
             "featureIndependentSweptMetric":swept_envelope.map(|p|json!({
                 "distanceMetresEnclosure":[p.distance.low,p.distance.high],
                 "referenceMinimumSquaredSquareMetresEnclosure":p.reference_squared,
@@ -2139,6 +2215,34 @@ mod translated_contact_tests{
         let sources=local.map(|v|emit(v,&singular));
         let frame=common_affine([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().unwrap();
         assert!(nonsingular(&frame.matrix,&path,0.,Range::interval(0.,1.),&program,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn shared_nonisometric_motion_uses_a_bounded_world_metric_not_the_reference_distance(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let q=json!({"op":"coordinate","index":1});
+        let matrix=[[json!(1.),json!(0.),json!(0.)],[json!(0.),json!(1.),json!(0.)],[json!(0.),json!(0.),q]];
+        let emit=|point:[f64;3]|{
+            json!({"position":matrix.iter().map(|row|{
+                let mut args=row.iter().zip(point).map(|(entry,coord)|json!({"op":"mul","args":[entry,coord]})).collect::<Vec<_>>();
+                args.push(json!({"op":"coordinate","index":0}));json!({"op":"add","args":args})
+            }).collect::<Vec<_>>()})
+        };
+        let sources=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,0.3],[1.,0.,0.3],[0.,1.,0.3]].map(emit);
+        let pair_geometry=[Triangle{vertices:[0,1,2],radius:0.1,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.1,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.,1.],previous_velocity:&[0.;2],current:&[20.,1.25],current_velocity:&[0.;2],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.4});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let checked=pair(0,1,&pair_geometry,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
+        assert_eq!(checked["state"],"proved");
+        let proof=&checked["intervals"][0]["commonAffineSweptMetric"];
+        assert!(proof["worldMinimumDistanceSquaredEnclosure"][0].as_f64().unwrap()>0.04);
+        assert!(proof["worldMinimumDistanceSquaredEnclosure"][1].as_f64().unwrap()<0.16);
+        assert_eq!(proof["contactForceOrEqualityProved"],false);
+        let compressed=Path{previous:&[0.,0.4],previous_velocity:&[0.;2],current:&[20.,0.5],current_velocity:&[0.;2],dt:1.,cubic:false};
+        let checked=pair(0,1,&pair_geometry,&sources,&compressed,0.,&program,&policy,None,&mut b,&c).unwrap();
+        assert_ne!(checked["state"],"proved");
     }
 
     #[test]
