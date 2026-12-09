@@ -123,6 +123,89 @@ impl Local{
         }else if j==3{lerp(self.t0[i],self.t1[i],u)}else{rotation[i][j].mul(scale[j])})))
     }
 }
+/// Reusable directed hierarchical pose evaluator. A receiver can apply the
+/// actual retained joint law to its own independently registered skin or
+/// mounted element without copying a particular Character's fit machinery.
+/// Local shortest-arc rotations, translations and positive scales compose
+/// in hierarchy order; no restriction on the number or relative axes of
+/// moving joints beyond the admitted joint/work/memory grant.
+pub(crate) struct RetainedJointPath{joints:Vec<Local>}
+impl RetainedJointPath{
+    pub(crate) fn read(rig:&Value,first:&Value,last:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let p=Policy::read(policy)?;
+        let joints=array(&rig["joints"])?;
+        let a=array(&first["joints"])?;let z=array(&last["joints"])?;
+        let inverse=array(&rig["inverse_bind_matrices"])?;
+        if rig["matrixConvention"]!="row-major"||joints.is_empty()||joints.len()>p.joints||
+            [a.len(),z.len(),inverse.len()].iter().any(|&n|n!=joints.len()){
+            return Err("E_BINDING: complete retained hierarchical pose controls and inverse binds".into());
+        }
+        let bytes=u64::try_from(joints.len())?.checked_mul(1024).ok_or("E_LIMIT: retained directed joint path storage")?;
+        b.reserve(bytes)?;
+        let mut locals=Vec::new();locals.try_reserve_exact(joints.len())?;
+        // Use the ordinary owned endpoint evaluator for exact identities,
+        // rest hierarchy and inverse-bind admission. Its temporary bank is
+        // discarded; the continuous evaluator below derives from the controls.
+        b.with_live_scope(|b|{
+            let poses=json!([{"joints":a},{"joints":z}]);
+            b.reserve(crate::native_program::value_bytes(&poses,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            let _=super::retained_skin_transform_bank(rig,array(&poses)?,policy,b,c)?;
+            Ok(())
+        })?;
+        for i in 0..joints.len(){
+            b.charge(96,c)?;
+            let parent=if joints[i]["parent"].is_null(){None}else{Some(count(&joints[i]["parent"])?)};
+            if parent.is_some_and(|v|v>=i)||a[i]["id"]!=joints[i]["id"]||z[i]["id"]!=joints[i]["id"]{
+                return Err("E_BINDING: retained directed pose joint identity and topology".into());
+            }
+            locals.push(Local::read(&a[i],&z[i],parent,&inverse[i],&p,b,c)?);
+        }
+        Ok(Self{joints:locals})
+    }
+    /// The caller owns a real normalized clock interval and receives
+    /// simultaneous skin matrices, not independently sampled pose extrema.
+    pub(crate) fn bank(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Vec<[[Range;4];4]>>{
+        if !u.defined||u.low<0.||u.high>1.{return Err("E_TIME: directed retained pose parameter outside its enrolled interval".into());}
+        let bytes=u64::try_from(self.joints.len())?.checked_mul(512).ok_or("E_LIMIT: directed retained skin matrices")?;
+        let result=b.with_live_scope(|b|->Result<Vec<M>>{
+            b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: simultaneous directed world and skin banks")?)?;
+            let mut worlds:Vec<M>=Vec::new();let mut systems=Vec::new();
+            worlds.try_reserve_exact(self.joints.len())?;systems.try_reserve_exact(self.joints.len())?;
+            for joint in &self.joints{
+                b.charge(512,c)?;
+                let local=joint.at(u,b,c)?;
+                let world=match joint.parent{Some(parent)=>m4(worlds[parent],local),None=>local};
+                let skin=m4(world,joint.inverse);
+                if world.iter().flatten().chain(skin.iter().flatten()).any(|r|!r.defined){
+                    return Err("E_NUMERIC: unresolved retained articulated transform".into());
+                }
+                worlds.push(world);systems.push(skin);
+            }
+            Ok(systems)
+        })?;
+        b.reserve(bytes)?;Ok(result)
+    }
+    /// Rebind directed endpoints to the existing separately evaluated
+    /// native transforms; a broad interval is not evidence of agreement.
+    pub(crate) fn matches_endpoints(&self,first:&[[[f64;4];4]],last:&[[[f64;4];4]],tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        if !tolerance.is_finite()||tolerance<=0.||first.len()!=self.joints.len()||last.len()!=self.joints.len(){return Ok(false);}
+        for (u,expected) in [(0.,first),(1.,last)]{
+            if !b.with_live_scope(|b|->Result<bool>{
+                let actual=self.bank(Range::exact(u),b,c)?;
+                for (matrix,target) in actual.iter().zip(expected){
+                    b.charge(128,c)?;
+                    for i in 0..4{for j in 0..4{
+                        let d=matrix[i][j].sub(Range::exact(target[i][j]));
+                        if !d.defined||d.low< -tolerance||d.high>tolerance{return Ok(false);}
+                    }}
+                }
+                Ok(true)
+            })?{return Ok(false);}
+        }
+        Ok(true)
+    }
+}
+
 fn encloses(row:&V3,expected:Point,tolerance:f64)->bool{
     row.iter().zip(expected).all(|(r,x)|{
         let low=Range::exact(x).sub(Range::exact(tolerance));let high=Range::exact(x).add(Range::exact(tolerance));
