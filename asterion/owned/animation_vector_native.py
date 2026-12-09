@@ -102,13 +102,14 @@ def vector_defaults(controls):
 
 def vector_program(namespace,plan,operations):
     from .animation_vector_motion import vector_motion_functions
-    from . import animation_vector_paint_observation as paint
+    from . import animation_vector_paint_observation as paint, animation_vector_finite_hinge as finite_hinge
     from .production_native import resource_functions
     from ..knowledge_motion import _rational
     entries={role:operations[name] for role,name in plan["entries"].items()}
     handle=V("handle"); source=V("source")
     count=plan["extent"][0]
     evidence=paint.functions(namespace,entries,plan)
+    hinge=finite_hinge.functions(plan.get("vector_hinge_calibrations"))
     witness=V("paintWitness")
     fields=R(offset=R(x=G(I(),"/vectorReachX"),y=G(I(),"/vectorReachY")),
         angle=G(I(),"/vectorAngle"),opacity={"op":"arithmetic","operator":"div","args":[G(I(),"/vectorOpacity"),C(100.)]})
@@ -146,7 +147,8 @@ def vector_program(namespace,plan,operations):
         ("delay",{"op":"rational","value":G(I(),"/duration"),"scale":C({"numerator":1,"denominator":count})}),
         ("durations",Map(Range(C(0),C(count)),V("delay"))),
         ("times",Map(Range(C(0),C(count+1)),_rational(V("delay"),scale=V("item")))),
-        ("motions",Call("vector.motion.fields",clips,source,V("pin"),V("times"),_rational(G(I(),"/duration")))),
+        ("motions",Concat(Call("vector.motion.fields",clips,source,V("pin"),V("times"),_rational(G(I(),"/duration"))),
+            Call("vector.motion.finite-hinge",I(),source,V("pin"),V("times"),_rational(G(I(),"/duration"))) if hinge else C([]))),
         ("motionBinding",motion_digest),
         ("priorGeometry",T(Q("eq",previous,C(None)),C(None),Require(Both(
             Q("eq",G(previous,"/schema"),C("asterion.native-vector-animation-state/1")),
@@ -155,7 +157,7 @@ def vector_program(namespace,plan,operations):
             Q("eq",G(previous,"/motionBinding",unbound_digest),V("motionBinding"))),
             R(timeline=G(previous,"/vectorTimeline"),render=G(previous,"/rendererObservation")),
             "a-selective-vector-revision-must-retain-the-saved-source-geometry-and-frame-clock"))),
-        ("actions",T(Q("eq",Len(drafted),C(0)),T(Both(Q("gt",Len(clips),C(0)),no_authored_change),C([]),
+        ("actions",T(Q("eq",Len(drafted),C(0)),T(Both(Q("gt",Len(V("motions")),C(0)),no_authored_change),C([]),
             {"op":"array","items":[control]}),drafted)),
         ("paintWitness",T(Q("in",G(I(),"/outputFormat"),C(["apng","mov","ugoira"])),
             Call("vector.paint.observe",V("pin"),V("motions"),C(count),V("delay")),C(None)) if evidence else C(None)),
@@ -179,7 +181,9 @@ def vector_program(namespace,plan,operations):
             revisedConstruction=T(Q("eq",previous,C(None)),C(None),previous_id),
             motionBinding=V("motionBinding"),motionClips=Map(V("motions"),R(source=G(V("item"),"/source"),
                 driver=G(V("item"),"/driver"),layer=G(V("item"),"/layer"),period=G(V("item"),"/period"),
-                nativeLawDigest=G(V("item"),"/nativeLawDigest"),correspondenceDigest=G(V("item"),"/correspondenceDigest"))),
+                nativeLawDigest=G(V("item"),"/nativeLawDigest"),correspondenceDigest=G(V("item"),"/correspondenceDigest"),
+                calibratedHinge=G(V("item"),"/hingeCalibration",C(None)))),
+            finiteHingeTimeline=Filter(V("motions"),Q("eq",G(V("item"),"/effect"),C("observed-hinge"))),
             vectorTimeline=G(V("raster"),"/timeline"),durations=V("durations"),playback=V("playback"),
             rendererObservation=G(V("raster"),"/observation"),empiricalAcceptance=C("pending"))),
     ],native_result("E04",namespace,plan,payload=R(native2D=C(True),vectorAnimation=C(True),vectorProducer=C(plan["operation"]),frameCount=C(count),
@@ -189,4 +193,4 @@ def vector_program(namespace,plan,operations):
         acquisition_state=C("direct-native-construction")))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
          "functions":{**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"]),
-            **(resource_functions() if evidence else {}),**evidence},"body":body}
+            **(resource_functions() if evidence else {}),**evidence,**hinge},"body":body}

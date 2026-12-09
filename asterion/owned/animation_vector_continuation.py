@@ -4,7 +4,7 @@ from ..knowledge_motion import _rational
 from .animation_exports import admitted_ugoira_task_clock,playback_functions
 from .animation_vector_native import read_functions
 from .animation_vector_motion import vector_motion_functions
-from . import animation_vector_paint_observation as paint
+from . import animation_vector_paint_observation as paint, animation_vector_finite_hinge as finite_hinge
 from .visual_tiling_native import _request
 from .production_native import native_invocation,native_result,scoped_request,uuid_functions,resource_functions
 
@@ -12,8 +12,9 @@ from .production_native import native_invocation,native_result,scoped_request,uu
 def vector_task_program(namespace,plan,operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
     evidence=paint.functions(namespace,entries,plan)
+    hinge=finite_hinge.functions(plan.get("vector_hinge_calibrations"))
     functions={**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"]),
-        **(resource_functions() if evidence else {}),**evidence}
+        **(resource_functions() if evidence else {}),**evidence,**hinge}
     def define(name,args,body):functions["vector.task."+name]={"parameters":args,"body":body}
     def call(name,*args):return Call("vector.task."+name,*args)
     def invoke(name,media):return G(native_invocation(namespace,entries[name],media),"/result")
@@ -72,9 +73,10 @@ def vector_task_program(namespace,plan,operations):
                     Q("le",G(V("delay"),"/denominator"),C(65535))),C(True)))),
             C(True),"exact durable editable vector frame clock")),
         ("clocks",Map(Range(C(0),Z("add",chosen,C(1))),_rational(V("delay"),scale=V("item")))),
-        ("motion",Call("vector.motion.fields",clips,sampled_source,V("pin"),clocks,duration)),
+        ("motion",Concat(Call("vector.motion.fields",clips,sampled_source,V("pin"),clocks,duration),
+            Call("vector.motion.finite-hinge",captured,sampled_source,V("pin"),clocks,duration) if hinge else C([]))),
         ("paintWitness",Call("vector.paint.observe",V("pin"),V("motion"),chosen,V("delay")) if evidence else C(None)),
-        ("actions",T(Q("gt",Len(authored),C(0)),authored,T(Both(Q("gt",Len(clips),C(0)),no_authored),C([]),List(control)))),
+        ("actions",T(Q("gt",Len(authored),C(0)),authored,T(Both(Q("gt",Len(V("motion")),C(0)),no_authored),C([]),List(control)))),
         ("law",law_digest(R(actions=V("actions"),motion=V("motion"),delay=V("delay"),frameCount=chosen))),
     ],R(source=sampled_source,pin=V("pin"),actions=V("actions"),motion=V("motion"),law=V("law"),frameCount=chosen,
         delay=V("delay"),journal=C([]),timeline=C(None),terminal=C(None),
@@ -84,10 +86,10 @@ def vector_task_program(namespace,plan,operations):
     original=At(G(V("renew"),"/records"),C(0))
     clip_pins=Map(G(state,"/motion"),R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
         layer=G(V("item"),"/layer"),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
-        correspondenceDigest=G(V("item"),"/correspondenceDigest")))
+        correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))
     fields_pin=lambda v:Map(v,R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
         layer=G(V("item"),"/layer"),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
-        correspondenceDigest=G(V("item"),"/correspondenceDigest")))
+        correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))
     define("live",["state","captured"],L([
         ("offer",Call("vector.verify-offer",handle,G(pin,"/object"))),
         ("renew",scene_renew),
@@ -96,8 +98,9 @@ def vector_task_program(namespace,plan,operations):
             Q("eq",G(original,"/id"),G(pin,"/object")),G(original,"/present"),
             Q("eq",G(original,"/value"),C("asterion.analytic-drawing-state/1"))),
             C(True),"live original vector authority before resuming")),
-        ("motions",Call("vector.motion.fields",clips,G(state,"/source"),pin,
-            List(C({"numerator":0,"denominator":1}),duration),duration)),
+        ("renewedClock",List(C({"numerator":0,"denominator":1}),duration)),
+        ("motions",Concat(Call("vector.motion.fields",clips,G(state,"/source"),pin,V("renewedClock"),duration),
+            Call("vector.motion.finite-hinge",captured,G(state,"/source"),pin,V("renewedClock"),duration) if hinge else C([]))),
         ("paintLive",T(Q("eq",witness,C(None)),C(True),Call("vector.paint.live",witness)) if evidence else C(True)),
     ],Require(Q("eq",fields_pin(V("motions")),clip_pins),C(True),"live original K06 permissions and law remain exact during vector resume")))
     at=Len(schedule)
@@ -142,6 +145,7 @@ def vector_task_program(namespace,plan,operations):
         timeline=G(state,"/timeline"),playback=V("playback"))
     construction=R(schema=C("asterion.native-vector-animation-state/2"),sourcePin=pin,producer=C(plan["operation"]),
         sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),motionClips=clip_pins,clock=delay,
+        finiteHingeTimeline=Filter(G(state,"/motion"),Q("eq",G(V("item"),"/effect"),C("observed-hinge"))),
         vectorTimeline=G(state,"/timeline"),frameJournal=schedule,playback=V("playback"),lawDigest=G(state,"/law"),
         rendererObservation=G(terminal,"/observation"),independentOriginalVectorPigment=V("paintRelease"),
         empiricalAcceptance=C("pending"))

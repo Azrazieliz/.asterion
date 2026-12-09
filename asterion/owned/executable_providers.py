@@ -423,6 +423,8 @@ class ExecutableNativeConstructor:
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit",
                             ugoiraClock=plan["ugoira_clock"])
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        from . import animation_vector_finite_hinge as vector_hinge
+                        vector_hinge_calibrations=vector_hinge.enroll(assets.get("vector_hinge_acquisition"),actual,extent)
                         vector_short_plan=None
                         if extent[0]>=2:
                             from .animation_vector_native import ROLE as vector_source_role,SOURCE_OPERATION as vector_source_export,source_contract as vector_source_contract,vector_controls,vector_defaults
@@ -430,6 +432,9 @@ class ExecutableNativeConstructor:
                             vector_operation="produce/planar-vector/"+label
                             vector_parameters=vector_controls(profile["duration"],artwork["numerics"]["maximumDisplacement"])
                             vector_input_defaults=vector_defaults(vector_parameters)
+                            if vector_hinge_calibrations:
+                                vector_parameters=vector_parameters+vector_hinge.controls()
+                                vector_input_defaults.update(vector_hinge.defaults())
                             vector_outputs=["artifacts","objects","outputs","construction","state"]
                             vector_entries={role:native_entries[role] for role in ("export","export_gif","export_ugoira","export_mov")}
                             vector_entries["vector_raster"]=vector_kernel
@@ -440,7 +445,7 @@ class ExecutableNativeConstructor:
                                 "contract":contract(vector_kernel,["source","actions","previous","motion","paintObservation"],["media","timeline","observation"],
                                     nullable=["previous","paintObservation"])})
                             vector_short_plan={**plan,"operation":vector_operation,"kind":"native-vector-animation","entries":vector_entries,
-                                "input_defaults":vector_input_defaults,"vector_motion_policy":{
+                                "input_defaults":vector_input_defaults,"vector_hinge_calibrations":vector_hinge_calibrations,"vector_motion_policy":{
                                     "limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
                                 "contract":contract(vector_operation,["seed","revision",*vector_input_defaults],vector_outputs,
                                     nullable=set(vector_input_defaults)-{"drawingSource"})}
@@ -456,7 +461,8 @@ class ExecutableNativeConstructor:
                                     "requiresQuery":True,"multiple":False,"required":True,
                                     "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
                                     {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                                     "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False}],
+                                     "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False},
+                                    *([vector_hinge.clip_slot()] if vector_hinge_calibrations else [])],
                                 "parameterControls":vector_parameters,"inputDefaults":vector_input_defaults,
                                 "nativeStateRetained":True},role="executable.production")
                         phase_long=None
@@ -542,6 +548,8 @@ class ExecutableNativeConstructor:
                                     stream_format_control(),{"id":"frameCount","label":"Frames","type":"integer","minimum":4,
                                         "maximum":window_policy["maximumFrames"],"default":extent[0]}]
                                 vector_task_defaults=vector_defaults(long_controls)
+                                if vector_hinge_calibrations:
+                                    vector_task_defaults.update(vector_hinge.defaults())
                                 vector_task_defaults.pop("previousVectorAnimation")
                                 vector_frame=prefix+"one-editable-vector-frame"
                                 codecs.append({"operation":vector_frame,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
@@ -557,7 +565,7 @@ class ExecutableNativeConstructor:
                                 if vector_paint:
                                     task_entries["vector_paint_original"]=flow_capture
                                 plans.append({**plan,"operation":vector_task,"kind":"native-vector-animation-task","entries":task_entries,
-                                    "vector_paint_evidence":vector_paint,
+                                    "vector_paint_evidence":vector_paint,"vector_hinge_calibrations":vector_hinge_calibrations,
                                     "vector_long_policy":{k:window_policy[k] for k in ("maximumFrames","maximumEncodedFrameBytes")},
                                     "vector_motion_policy":{"limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
                                     "mode":"creative","continuation_protocol":"asterion.continuation/1","input_defaults":{},
@@ -577,7 +585,8 @@ class ExecutableNativeConstructor:
                                     "requiresQuery":True,"multiple":False,"required":True,
                                         "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
                                         {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                                         "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False}],
+                                         "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False},
+                                        *([vector_hinge.clip_slot()] if vector_hinge_calibrations else [])],
                                     "parameterControls":long_controls,"inputDefaults":vector_task_defaults,"nativeStateRetained":True},role="executable.production")
                             long_operation="produce/planar-animation-task/"+label
                             long_defaults={**planar_defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}

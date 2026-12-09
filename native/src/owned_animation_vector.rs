@@ -53,10 +53,10 @@ impl Influence{
     }
 }
 #[derive(Clone,Copy,PartialEq)]
-enum Effect{Displacement,Opacity,Pigment}
+enum Effect{Displacement,Opacity,Pigment,ObservedHinge}
 struct PaintTrack<'a>{role:&'a str,entire_layer:bool,units:&'a str,operator:&'a str,boundary:&'a str,composition:&'a str}
 struct Motion<'a>{layer:usize,effect:Effect,composable:bool,samples:Vec<[f64;3]>,
-    appearance:Option<PaintTrack<'a>>,influence:Influence,closed:bool}
+    appearance:Option<PaintTrack<'a>>,hinge_pivot:Option<[f64;2]>,influence:Influence,closed:bool}
 fn painted_feature(part:&Value,role:&str)->bool{part["role"]==role||part["feature"]==role}
 
 fn inks(part:&Value,region:bool)->impl Iterator<Item=&'static str>+'_{
@@ -94,6 +94,14 @@ fn paint_frame(part:&mut Value,region:bool,drivers:&[&Motion<'_>],frame:usize,b:
     Ok(())
 }
 
+fn original_anchor(layer:&Value,kind:&str)->Result<[f64;2]>{
+    let geometry=layer["regions"].get(0).or_else(||layer["paths"].get(0)).ok_or("E_EVIDENCE: original editable layer anatomy")?;
+    let locator=&layer["motionAnchors"][kind];
+    let index=usize_value(&locator["command"])?;
+    let field=locator["coordinate"].as_str().filter(|name|matches!(*name,"point"|"control1"|"control2"))
+        .ok_or("E_EVIDENCE: original editable attachment or distal command coordinate")?;
+    pair(&geometry["commands"].get(index).ok_or("E_EVIDENCE: actual signed original vector anchor command")?[field])
+}
 fn chart_influence(layer:&Value,knots:&Value,b:&mut Budget,c:&AtomicBool)->Result<Influence>{
     if knots.is_null(){return Ok(UNIFORM);}
     let law=knots.as_array().filter(|k|k.len()>=2).ok_or("E_TYPE: actual Motion spatial weight law")?;
@@ -112,15 +120,8 @@ fn chart_influence(layer:&Value,knots:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         normalized.push([x,y]);before=x;
     }
     if linear&&slope==0.{return Ok(Influence{base:first[1],..UNIFORM});}
-    let geometry=layer["regions"].get(0).or_else(||layer["paths"].get(0)).ok_or("E_EVIDENCE: original editable layer anatomy")?;
-    let anchors=&layer["motionAnchors"];
-    let point=|name:&str|->Result<[f64;2]>{
-        let locator=&anchors[name];let index=usize_value(&locator["command"])?;
-        let field=locator["coordinate"].as_str().filter(|name|matches!(*name,"point"|"control1"|"control2"))
-            .ok_or("E_EVIDENCE: original editable attachment or distal command coordinate")?;
-        pair(&geometry["commands"].get(index).ok_or("E_EVIDENCE: actual signed original vector anchor command")?[field])
-    };
-    let origin=point("attachment")?;let end=point("distal")?;
+    let origin=original_anchor(layer,"attachment")?;
+    let end=original_anchor(layer,"distal")?;
     let delta=[end[0]-origin[0],end[1]-origin[1]];let length=delta[0]*delta[0]+delta[1]*delta[1];
     if !length.is_finite()||length<=f64::EPSILON{return Err("E_EVIDENCE: distinct original signed vector attachment and distal anchors".into());}
     let result=Influence{origin,direction:[delta[0]/length,delta[1]/length],base:first[1],slope,
@@ -149,7 +150,7 @@ fn clip_motion<'a>(input:&'a Value,layers:&[Value],frames:usize,max_actions:usiz
             return Err("E_SCOPE: K06 vector requires actual directly editable independent paint".into());
         }
         let effect=match row["effect"].as_str(){Some("opacity")=>Effect::Opacity,Some("displacement")=>Effect::Displacement,
-            Some("pigment")=>Effect::Pigment,_=>return Err("E_SCOPE: unsupported direct K06 vector effect".into())};
+            Some("pigment")=>Effect::Pigment,Some("observed-hinge")=>Effect::ObservedHinge,_=>return Err("E_SCOPE: unsupported direct K06 vector effect".into())};
         let composition=row["composition"].as_str().ok_or("E_SCOPE: declared K06 vector composition")?;
         let appearance=if effect==Effect::Pigment{
             let role=row["targetRole"].as_str().filter(|r|!r.is_empty()&&r.len()<=256).ok_or("E_BINDING: exact original vector pigment target")?;
@@ -169,6 +170,14 @@ fn clip_motion<'a>(input:&'a Value,layers:&[Value],frames:usize,max_actions:usiz
             (Effect::Pigment,"additive") if appearance.as_ref().is_some_and(|p|p.operator=="add")=>true,
             (Effect::Pigment,"multiplicative") if appearance.as_ref().is_some_and(|p|p.operator=="multiply")=>true,
             _=>return Err("E_SCOPE: incompatible K06 vector overlap binding".into())};
+        let hinge_pivot=if effect==Effect::ObservedHinge{
+            let pivot=pair(&row["pivot"])?;
+            if pivot!=original_anchor(&layers[layer],"attachment")?||row["periodChoice"]["valid"]!=false||
+                row["hingeCalibration"]["sha256"].as_str().is_none_or(|v|v.len()!=64||!v.bytes().all(|n|n.is_ascii_hexdigit())){
+                return Err("E_EVIDENCE: fixed finite angle needs the actual original signed path attachment and calibration".into());
+            }
+            Some(pivot)
+        }else{None};
         let influence=if effect==Effect::Displacement{chart_influence(&layers[layer],&row["weightKnots"],b,c)?}
             else{if !row["weightKnots"].is_null(){return Err("E_SCOPE: this paint needs a uniform path-level law".into());}UNIFORM};
         let samples=row["samples"].as_array().filter(|a|a.len()==frames+1).ok_or("E_BINDING: actual complete K06 vector clock")?;
@@ -188,6 +197,15 @@ fn clip_motion<'a>(input:&'a Value,layers:&[Value],frames:usize,max_actions:usiz
                     if x.hypot(y)*influence.extent()>max_shift{return Err("E_SCOPE: actual vector Motion exceeds its displacement envelope".into());}
                     [x,y,0.]
                 },
+                Effect::ObservedHinge=>{
+                    let scalar=|key:&str|->Result<f64>{
+                        let lane=item[key].as_array().filter(|row|row.len()==1).ok_or("E_TYPE: signed finite hinge angular value and slope")?;
+                        number(&lane[0])
+                    };
+                    let radians=scalar("value")?;
+                    let _one_sided_derivative=scalar("derivative")?;
+                    [radians,0.,0.]
+                },
                 Effect::Pigment=>{
                     let vals=item["value"].as_array().filter(|v|matches!(v.len(),1|3)).ok_or("E_TYPE: K06 pigment channels")?;
                     let deriv=item["derivative"].as_array().filter(|v|v.len()==vals.len()).ok_or("E_TYPE: K06 pigment derivative channels")?;
@@ -202,7 +220,7 @@ fn clip_motion<'a>(input:&'a Value,layers:&[Value],frames:usize,max_actions:usiz
         }
         let last=&samples[frames];let first=&samples[0];
         let closed=row["periodChoice"]["valid"]==true&&first["value"]==last["value"]&&first["derivative"]==last["derivative"];
-        motions.push(Motion{layer,effect,composable,samples:values,appearance,influence,closed});
+        motions.push(Motion{layer,effect,composable,samples:values,appearance,hinge_pivot,influence,closed});
     }
     Ok(motions)
 }
@@ -218,7 +236,21 @@ impl Affine{
     }
     fn overlay(&mut self,motion:&Motion,frame:usize,coordinate:f64){
         let value=motion.samples[frame];
-        match motion.effect{Effect::Opacity=>{self.opacity*=value[0];return;},Effect::Pigment=>return,Effect::Displacement=>{}}
+        match motion.effect{
+            Effect::Opacity=>{self.opacity*=value[0];return;},
+            Effect::ObservedHinge=>{
+                if let Some([x,y])=motion.hinge_pivot{
+                    if value[0]==0.{return;}
+                    let (s,k)=value[0].rem_euclid(std::f64::consts::TAU).sin_cos();
+                    let at=[x-k*x+s*y,y-s*x-k*y];
+                    let old=self.matrix;
+                    self.shift=self.point(at);
+                    self.matrix=old.map(|[a,b]|[a*k+b*s,-a*s+b*k]);
+                }
+                return;
+            },
+            Effect::Pigment=>return,Effect::Displacement=>{}
+        }
         let q=&motion.influence;let (base,slope)=q.at(coordinate);
         let offset=base-slope*(q.origin[0]*q.direction[0]+q.origin[1]*q.direction[1]);
         for (axis,delta) in value[..2].iter().copied().enumerate(){
@@ -302,7 +334,15 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
             let start=if i==0{0.}else{cuts[i-1]};
             let end=cuts.get(i).copied().unwrap_or(1.);
             let mut affine=seed;
-            for motion in &drivers{affine.overlay(motion,frame,0.5*(start+end));}
+            // First the observed rotation about the owned vector attachment;
+            // remaining compatible displacements stay on their original
+            // chart and are superposed, never turned into a serial warp.
+            for motion in drivers.iter().filter(|m|m.effect==Effect::ObservedHinge){
+                affine.overlay(motion,frame,0.5*(start+end));
+            }
+            for motion in drivers.iter().filter(|m|m.effect!=Effect::ObservedHinge){
+                affine.overlay(motion,frame,0.5*(start+end));
+            }
             if !affine.det().is_finite()||affine.det()<=1e-10{
                 return Err("E_SCOPE: actual piecewise vector material orientation exceeded its admitted domain".into());}
             transforms.push(affine);
@@ -483,9 +523,13 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         // unrelated paint in the same layer or against geometry/opacity.
         if field.effect==Effect::Pigment{continue;}
         let overlap=motions.iter().filter(|m|m.layer==field.layer&&m.effect==field.effect).count()>1||
-            actions.iter().chain(old.iter()).any(|a|a.layer==field.layer&&if field.effect==Effect::Opacity{
-                a.target.opacity!=1.||a.terminal.opacity!=1.
-            }else{(a.target.x,a.target.y,a.target.angle)!=(0.,0.,0.)||(a.terminal.x,a.terminal.y,a.terminal.angle)!=(0.,0.,0.)});
+            actions.iter().chain(old.iter()).any(|a|a.layer==field.layer&&match field.effect{
+                Effect::Opacity=>a.target.opacity!=1.||a.terminal.opacity!=1.,
+                Effect::ObservedHinge=>a.target.angle!=0.||a.terminal.angle!=0.,
+                Effect::Displacement=>(a.target.x,a.target.y,a.target.angle)!=(0.,0.,0.)||
+                    (a.terminal.x,a.terminal.y,a.terminal.angle)!=(0.,0.,0.),
+                Effect::Pigment=>false,
+            });
         if overlap&&!field.composable{return Err("E_CONFLICT: an exclusive clipped vector law overlaps another authored or clipped law".into());}
     }
     let old_render=&input["previous"]["render"];
@@ -529,6 +573,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let authored_closed=actions.iter().all(|a|a.terminal==REST);
     let piecewise=motions.iter().filter(|motion|!motion.influence.knots.is_empty()).count();
     let pigment=motions.iter().filter(|motion|motion.effect==Effect::Pigment).count();
+    let observed_hinges=motions.iter().filter(|motion|motion.effect==Effect::ObservedHinge).count();
     let settle_prior=|k:usize,hash:&str,image:&image::RgbaImage,b:&mut Budget|->Result<(bool,usize)>{
         if prior.is_none(){return Ok((false,0));}
         b.charge((actions.len() as u64).checked_mul(old.len()as u64+1).ok_or("E_LIMIT: exact unchanged schedule inspection")?,c)?;
@@ -577,7 +622,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                 "closed":closed,"endpointIsObservationOnly":frame==frames,"terminalFrameEmitted":false,
                 "exactAuthoredSeam":authored_closed,"exactClippedValueAndDerivativeSeam":motion_closed,
                  "actualK06ClippedFields":motions.len(),"nativePiecewiseWeightLaws":piecewise,
-                "nativeVectorPigmentLaws":pigment,"paintSamples":paint_observation.into_iter().collect::<Vec<_>>(),
+                "nativeVectorPigmentLaws":pigment,"observedOriginalVectorHinges":observed_hinges,"paintSamples":paint_observation.into_iter().collect::<Vec<_>>(),
                 "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSampleExactlyRechecked":protected.0,
                 "protectedPixelSamplesExactlyRechecked":protected.1}});
         let mut plane=serde_json::Map::new();plane.insert("nativeBytes".into(),rgba);
@@ -624,7 +669,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending","width":w,"height":h,
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
             "actualK06ClippedFields":motions.len(),"exactClippedValueAndDerivativeSeam":motion_closed,
-            "nativePiecewiseWeightLaws":piecewise,"nativeVectorPigmentLaws":pigment,
+            "nativePiecewiseWeightLaws":piecewise,"nativeVectorPigmentLaws":pigment,"observedOriginalVectorHinges":observed_hinges,
             "paintSamples":paint_observations,"revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
             "protectedPixelSamplesExactlyRechecked":protected_pixels}});
     result["media"]["values"]=media;Ok(result)
@@ -732,6 +777,33 @@ mod future {
         let mut conflict=input.clone();
         conflict["motion"][1]["composition"]=json!("exclusive");
         assert!(run(&program,&conflict,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn original_finite_hinge_rotates_curves_around_verified_attachment_without_forcing_a_loop()->Result<()>{
+        let (mut source,program)=vector_fixture();
+        source["layers"][0]["motionAnchors"]=json!({"attachment":{"command":0,"coordinate":"point"},
+            "distal":{"command":1,"coordinate":"point"}});
+        let theta=std::f64::consts::FRAC_PI_2;
+        let mut law=json!({"layer":"moving-ink","effect":"observed-hinge","composition":"exclusive","pivot":[1,3],
+            "hingeCalibration":{"sha256":"d".repeat(64)},"periodChoice":{"valid":false},
+            "samples":[{"value":[0.],"derivative":[theta]},{"value":[theta],"derivative":[0.]},
+                {"value":[theta],"derivative":[-theta]},{"value":[0.],"derivative":[0.]},{"value":[0.],"derivative":[0.]}]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(16<<20,16<<20);
+        let laws=json!([law]);
+        let native=clip_motion(&laws,source["layers"].as_array().ok_or("editable layers")?,4,2,20.,&mut b,&c)?;
+        let mut own=Affine::authored(None,1);own.overlay(&native[0],1,0.5);
+        let pivot=own.point([1.,3.]);let endpoint=own.point([6.,3.]);
+        assert!((pivot[0]-1.).abs()<1e-12&&(pivot[1]-3.).abs()<1e-12);
+        assert!((endpoint[0]-1.).abs()<1e-12&&(endpoint[1]-8.).abs()<1e-12);
+        let mut input=json!({"source":source,"motion":laws,"actions":[]});
+        let output=run(&program,&input,&mut b,&c)?;
+        assert_eq!(output["observation"]["observedOriginalVectorHinges"],1);
+        assert_eq!(output["observation"]["closed"],false);
+        assert_ne!(output["observation"]["nativeRasterDigests"][0],output["observation"]["nativeRasterDigests"][1]);
+        law["pivot"]=json!([2,3]);input["motion"]=json!([law]);
+        assert!(run(&program,&input,&mut b,&c).is_err());
         Ok(())
     }
 
