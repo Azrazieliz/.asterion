@@ -476,6 +476,11 @@ impl Problem<'_,'_>{
         let mut possible=true;
         for law in &self.laws{
             b.charge(8,c)?;
+            if self.finite.as_ref().is_some_and(|s|s.outside_step(law.id)){
+                // The absent finite chart has no active infinite-plane
+                // predicate or normal dual on this retained clock.
+                gaps.push(Range::interval(f64::NAN,f64::NAN));continue;
+            }
             let range=law.gap(u,&state,program,b,c)?;gaps.push(range);
             if law.compliance>0.{possible&=range.defined;continue;}
             if range.defined&&(range.high<0.||!law.unilateral&&range.low>0.){
@@ -788,7 +793,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
     let result=(||->Result<Option<Value>>{
         let finite=if policy["requireFiniteLoadSupportWindows"]==true{
             let Some(geometry)=geometry else{return unresolved("missing-actual-finite-support-collision-proof",b);};
-            let Some(support)=finite_load::read(program,geometry,maximum,b,c)?else{
+            let Some(support)=finite_load::read(program,inputs,geometry,maximum,b,c)?else{
                 return unresolved("finite-support-needs-proved-geometry-and-bounded-signed-windows",b);
             };
             Some(support)
@@ -1008,7 +1013,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
 }
 
 #[cfg(test)]
-mod tests{
+pub(in crate::owned_mechanics) mod tests{
     use super::*;
     fn data()->(Value,Value){
         let coord=|i|json!({"op":"coordinate","index":i});
@@ -1023,7 +1028,7 @@ mod tests{
                 {"id":"oblique-b","kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,"expression":gap(1,2)}],
             "forces":[-2.,-5.,-3.]}))
     }
-    fn finite_support_fixture(frictional:bool)->(Value,Value){
+    pub(in crate::owned_mechanics) fn finite_support_fixture(frictional:bool)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
         let q=|index|json!({"op":"coordinate","index":index});
@@ -1058,6 +1063,7 @@ mod tests{
             let tangents=[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant));
             let friction=json!({"coefficient":if frictional{0.75}else{0.},
                 "unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
+                "residualScale":1.,"multiplierScale":1.,
                 "frame":{"schema":"asterion.native-material-virtual-work-frame/1",
                     "transport":"differentiate-signed-material-coordinates","id":id},
                 "normalOffset":constant(0.),"normalVector":normals,

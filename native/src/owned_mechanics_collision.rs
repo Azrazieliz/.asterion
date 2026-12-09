@@ -1943,11 +1943,10 @@ fn exact_contact_window(start:&Value,end:&Value,step:&Value,b:&mut Budget,c:&Ato
     })();
     b.live_bytes=saved;result
 }
-fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
-    let mut admitted=std::collections::BTreeMap::<(usize,usize),Vec<TimedLaw<'a>>>::new();
-    if policy["allowBoundSurfaceContact"]!=true{
-        if !policy["contactLawWindows"].is_null(){return Err("E_SCOPE: timed boundary contact windows need signed bound-contact admission".into());}
-        return Ok(admitted);
+pub(super) fn contact_windows<'a>(policy:&'a Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<BTreeMap<&'a str,Option<[f64;2]>>>{
+    if policy["allowBoundSurfaceContact"]!=true&&!policy["contactLawWindows"].is_null(){
+        return Err("E_SCOPE: timed boundary contact windows need signed bound-contact admission".into());
     }
     let mut windows=BTreeMap::new();
     if let Some(raw)=super::optional(policy,"contactLawWindows"){
@@ -1969,6 +1968,15 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
             }
         }
     }
+    Ok(windows)
+}
+fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
+    let mut admitted=std::collections::BTreeMap::<(usize,usize),Vec<TimedLaw<'a>>>::new();
+    if policy["allowBoundSurfaceContact"]!=true{
+        if !policy["contactLawWindows"].is_null(){return Err("E_SCOPE: timed boundary contact windows need signed bound-contact admission".into());}
+        return Ok(admitted);
+    }
+    let mut windows=contact_windows(policy,inputs,b,c)?;
     let mut identities=BTreeSet::new();
     let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: actual owned contact constraints")?;
     for constraint in constraints{

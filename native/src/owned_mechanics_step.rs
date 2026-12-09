@@ -4,8 +4,9 @@ use super::{bytes,expression,metric,real,size,vector,Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_force_acceleration.rs"]mod acceleration;
+#[path="owned_mechanics_timed_projection.rs"]mod timed_projection;
 
-struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool}
+struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool}
 #[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool,friction:Option<super::friction::Residual>}
 struct Projection{coordinates:Vec<f64>,velocity:Vec<f64>,velocity_change:Vec<f64>,multipliers:Vec<f64>,friction:Vec<[f64;2]>,impulses:Vec<f64>,residuals:Vec<Residual>,trace:Vec<f64>,converged:bool}
 impl Projection{
@@ -108,6 +109,9 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         }
         for (i,constraint) in constraints.iter().enumerate(){
             b.charge(4,c)?;
+            if !constraint.projection_active&&(multipliers[i]!=0.||friction[i]!=[0.;2]){
+                return Err("E_BINDING: inactive finite contact cannot carry a resumed projection multiplier".into());
+            }
             if constraint.unilateral&&multipliers[i]<0.{
                 return Err("E_BINDING: negative unilateral multiplier in actual XPBD resume state".into());
             }
@@ -117,14 +121,18 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         }
     }else if program["warmStart"]==true{
         let source=inputs["state"]["multipliers"].as_array().filter(|v|v.len()==constraints.len()).ok_or("E_TYPE: complete actual multiplier warm start")?;
-        for(index,constraint)in constraints.iter().enumerate(){b.charge(1,c)?;let value=real(&source[index])?;if constraint.unilateral&&value<0.{return Err("E_TYPE: negative actual unilateral warm multiplier".into());}multipliers[index]=value;
+        for(index,constraint)in constraints.iter().enumerate(){b.charge(1,c)?;let value=real(&source[index])?;
+            if !constraint.projection_active{continue;}
+            if constraint.unilateral&&value<0.{return Err("E_TYPE: negative actual unilateral warm multiplier".into());}multipliers[index]=value;
             if value!=0.{let(_,gradient)=expression::position_gradient(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
                 let(_,direction)=metric.direction(&gradient,b,c)?;update(&mut coordinates,&mut velocity,&mut impulses,&gradient,&direction,value,b)?;
                 let held=sparse_bytes(&gradient)?.checked_add(sparse_bytes(&direction)?).ok_or("E_LIMIT: warm projection scratch")?;drop(gradient);drop(direction);b.release(held);}
         }
-        if constraints.iter().any(|constraint|super::optional(constraint.source,"friction").is_some()){
+        if constraints.iter().any(|constraint|constraint.projection_active&&super::optional(constraint.source,"friction").is_some()){
             let source=inputs["state"]["frictionMultipliers"].as_array().filter(|v|v.len()==constraints.len()).ok_or("E_TYPE: complete actual tangential multiplier warm start")?;
-            for(index,constraint)in constraints.iter().enumerate(){let Some(law)=super::optional(constraint.source,"friction")else{continue;};let row=source[index].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual tangent warm-start pair")?;
+            for(index,constraint)in constraints.iter().enumerate(){
+                if !constraint.projection_active{continue;}
+                let Some(law)=super::optional(constraint.source,"friction")else{continue;};let row=source[index].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual tangent warm-start pair")?;
                 friction[index]=[real(&row[0])?,real(&row[1])?];let expressions=law["expressions"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual tangent equations")?;
                 for axis in 0..2{let(_,gradient)=expression::position_gradient(&expressions[axis],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
                     let(_,direction)=metric.direction(&gradient,b,c)?;update(&mut coordinates,&mut velocity,&mut impulses,&gradient,&direction,friction[index][axis],b)?;
@@ -139,6 +147,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         b.charge(1,c)?;
         if let Some(stage)=journal.as_mut(){*stage.remaining-=1;}
         for(index,constraint)in constraints.iter().enumerate(){
+            if !constraint.projection_active{b.charge(1,c)?;continue;}
             let(value,gradient)=expression::position_gradient(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
             let(weight,direction)=metric.direction(&gradient,b,c)?;let denominator=weight+constraint.alpha;let desired=-value-constraint.alpha*multipliers[index];
             if !denominator.is_finite()||!desired.is_finite(){return Err("E_NUMERIC: actual compliant projection denominator or residual".into());}
@@ -149,7 +158,9 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
                 if !next.is_finite()||!delta.is_finite(){return Err("E_NUMERIC: actual constraint multiplier update".into());}multipliers[index]=next;update(&mut coordinates,&mut velocity,&mut impulses,&gradient,&direction,delta,b)?;}
             let held=sparse_bytes(&gradient)?.checked_add(sparse_bytes(&direction)?).ok_or("E_LIMIT: local constraint scratch")?;drop(gradient);drop(direction);b.release(held);
         }
-        for(index,constraint)in constraints.iter().enumerate(){let Some(law)=super::optional(constraint.source,"friction")else{continue;};
+        for(index,constraint)in constraints.iter().enumerate(){
+            if !constraint.projection_active{b.charge(1,c)?;continue;}
+            let Some(law)=super::optional(constraint.source,"friction")else{continue;};
             let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
             let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
             let actual=super::friction::project(law,constraint.source,normal,friction[index],state,start,metric,dt,program,b,c)?;
@@ -157,7 +168,11 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             let held=actual.bytes()?;drop(actual);b.release(held);
         }
         residuals.clear();let mut maximum=0f64;
-        for(index,constraint)in constraints.iter().enumerate(){let value=expression::scalar(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},program,b,c)?;
+        for(index,constraint)in constraints.iter().enumerate(){
+            if !constraint.projection_active{
+                b.charge(1,c)?;residuals.push(Residual{value:0.,compliant:0.,scaled:0.,satisfied:false,friction:None});continue;
+            }
+            let value=expression::scalar(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},program,b,c)?;
             let compliant=value+constraint.alpha*multipliers[index];let residual=if constraint.unilateral&&multipliers[index]==0.{compliant.min(0.).abs()}else{compliant.abs()};let scaled=residual/constraint.scale;
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
             let tangent=super::optional(constraint.source,"friction").map(|law|->Result<_>{
@@ -257,6 +272,11 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     b.charge(1,c)?;let rows=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual mechanical coordinate state")?;let n=rows.len();
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
+    let timed=timed_projection::roster(program,inputs,b,c)?;
+    if timed.is_some()&&(event_terminal.is_some()||inputs["signedBallisticFlight"]==true||
+        super::optional(inputs,"initialContactImpact").is_some()){
+        return Err("E_SCOPE: use separate admitted flight/impact steps before a sustained finite-contact projection".into());
+    }
     let previous=vector(&inputs["state"]["coordinates"],n,b)?;let original_velocity=vector(&inputs["state"]["velocity"],n,b)?;
     let viscous=super::viscous::Viscous::read(inputs,program,n,b,c)?;
     let (old_velocity,initial_impact)=if let Some((after,witness))=super::initial_impact::apply(inputs,program,&previous,&original_velocity,b,c)?{
@@ -271,6 +291,17 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     for constraint in source{b.charge(1,c)?;let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual constraint identity")?;if !identities.insert(id){return Err("E_TYPE: duplicate actual constraint identity".into());}
         let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: actual constraint relation".into())};
         let declared=real(&constraint["compliance"])?;
+        let finite=timed.as_ref().and_then(|windows|windows.get(id)).copied();
+        if timed.is_some(){
+            let geometry_bound=super::optional(&constraint["friction"],"geometryBinding").is_some();
+            if finite.is_some(){
+                if !super::friction::independently_admits_boundary(constraint,&inputs["collisionGeometry"],b,c)?{
+                    return Err("E_SCOPE: timed XPBD row does not bind the actual signed rigid finite contact".into());
+                }
+            }else if geometry_bound{
+                return Err("E_SCOPE: geometry-bound XPBD row omitted from the signed contact clock roster".into());
+            }
+        }
         let compliance=if let Some(profile)=metric::declared_prescribed_compliance(constraint,program,b,c)?{
             profile.at(time,program,b,c)?
         }else{declared};
@@ -279,7 +310,11 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         if let Some(law)=super::optional(constraint,"friction"){
             super::friction::admit_incremental_transport(constraint,law,&inputs["collisionGeometry"],program,b,c)?;
         }
-        constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral});
+        constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral,
+            projection_active:finite.unwrap_or(true),finite_window:finite.is_some()});
+    }
+    if timed.as_ref().is_some_and(|windows|windows.keys().any(|id|!identities.contains(id))){
+        return Err("E_SCOPE: timed XPBD clock references no actual source constraint".into());
     }
     admit_prescribed_assignments(&constraints,inputs,program,time,b,c)?;
     let dependent=viscous.is_some()||super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||
@@ -429,7 +464,25 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     for unit in units{b.charge(1,c)?;b.reserve(u64::try_from(unit.as_str().ok_or("E_TYPE: actual coordinate unit")?.len())?.checked_mul(2).ok_or("E_LIMIT: coordinate unit projection")?)?;}
     let continuous=if verify_continuous{super::continuous::verify(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}
         else{b.reserve(2048)?;json!({"schema":"asterion.mechanical-continuous-verification/1","state":"trial-not-certified","scope":"numerical-shooting-trial-only"})};
-    let continuous_converged=!verify_continuous||program.get("continuous").is_none()||continuous["state"]=="proved";
+    let mut timed_projection_bound=true;
+    if verify_continuous&&timed.is_some(){
+        let proof=&continuous["continuousManifoldForceBalance"];
+        timed_projection_bound=proof["finiteSupportClockConstrained"]==true;
+        let cells=proof["intervals"].as_array();
+        for (i,constraint) in constraints.iter().enumerate(){
+            if !constraint.finite_window||selected.multipliers[i]==0.&&selected.friction[i]==[0.;2]{continue;}
+            let Some(cells)=cells else{timed_projection_bound=false;break;};
+            for row in cells{
+                b.charge(12,c)?;
+                let seats=row["actualFiniteLoadSupport"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                b.charge(u64::try_from(seats.len())?,c)?;
+                timed_projection_bound&=row["state"]=="proved"&&seats.iter().any(|v|v["constraint"]==constraint.id);
+            }
+            timed_projection_bound&=!cells.is_empty();
+        }
+    }
+    let continuous_converged=!verify_continuous||program.get("continuous").is_none()||
+        continuous["state"]=="proved"&&timed_projection_bound;
     let affine_observation=if let Some(law)=affine_time.filter(|_|verify_continuous){
         if selected.impulses.iter().any(|value|*value!=0.){
             return Err("E_EVIDENCE: signed affine-time drift cannot absorb an unobserved continuous constraint impulse".into());
@@ -449,6 +502,8 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     let source_clock=inputs.get("clock").map(|value|super::copy(value,b,c)).transpose()?;
     let observations=if verify_continuous{super::observation::step(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}else{Value::Null};
     let residuals=constraints.iter().zip(&selected.residuals).enumerate().map(|(index,(constraint,residual))|json!({"id":constraint.id,"value":residual.value,"compliantResidual":residual.compliant,"scaledResidual":residual.scaled,"multiplier":selected.multipliers[index],"geometricallySatisfied":residual.satisfied,
+        "projectionActive":constraint.projection_active,
+        "retainedGapInterpreted":constraint.projection_active,
         "friction":residual.friction.map(|value|json!({"multipliers":value.multiplier,"coneRadius":value.radius,"stationarity":value.stationarity,"complementarity":value.complementarity,"coneViolation":value.cone_violation,"maximumScaledResidual":value.maximum,"basisResidual":value.basis_residual,
             "basisScope":if super::friction::uses_incremental_transport(&constraint.source["friction"]){
                 "actual-world-anchor-increment-projected-into-prescribed-end-tangent"}else{"actual-corrected-state"}}))})).collect::<Vec<_>>();
@@ -461,12 +516,61 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
          "integration":{"method":if viscous.is_some(){"mixed-inertial-and-overdamped-implicit-step-with-directed-balance"}else if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
              "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
+    if timed.is_some(){
+        result["forceVerification"]["finiteContactProjection"]=json!({"state":if !verify_continuous{"trial-not-certified"}
+                else if timed_projection_bound{"proved"}else{"unresolved"},
+            "scope":"absolute-clock endpoint projection and independent retained-path finite geometry",
+            "inactiveMultipliersCarried":false});
+    }
     if coupled{result["forceVerification"]["nonlinearCorrection"]=accelerator.receipt();}
     if let Some(viscous)=&viscous{
         result["integration"]["viscousMetric"]=viscous.receipt();
         if !viscous_continuous.is_null(){result["integration"]["independentViscousContinuousBalance"]=viscous_continuous;}
     }
     if staged.is_some(){b.reserve(4096)?;Ok(json!({"state":"completed","frontier":null,"solution":result}))}else{Ok(result)}
+}
+
+#[cfg(test)]
+mod timed_projection_tests{
+    use super::*;
+    fn fixture()->(Value,Value){
+        let (mut program,mut inputs)=super::super::reactions::manifold::tests::finite_support_fixture(false);
+        let point=|numerator,denominator|json!({"numerator":numerator,"denominator":denominator});
+        program["collision"]["contactLawWindows"]=json!([
+            {"constraint":"early-contact","startClock":point(0,1),"endClock":point(1,2)},
+            {"constraint":"late-contact","startClock":point(1,2),"endClock":point(1,1)}]);
+        program["maximumIterations"]=json!(4);
+        program["residualTolerance"]=json!(1e-8);
+        program["warmStart"]=json!(true);
+        inputs["state"]=json!({"coordinates":[0.],"velocity":[0.],"multipliers":[0.5,0.],
+            "frictionMultipliers":[[0.,0.],[0.,0.]]});
+        inputs["time"]=json!(0.5);inputs["dt"]=json!(0.5);
+        inputs["clock"]=json!({"start":point(1,2),"end":point(1,1),"units":"s"});
+        (program,inputs)
+    }
+    #[test]
+    fn exact_boundary_step_clears_the_previous_seat_and_verifies_new_actual_projection(){
+        let (program,inputs)=fixture();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let output=step(&program,&inputs,&mut b,&c).unwrap();
+        assert_eq!(output["converged"],true);
+        assert_eq!(output["residuals"][0]["projectionActive"],false);
+        assert_eq!(output["residuals"][1]["projectionActive"],true);
+        assert_eq!(output["state"]["multipliers"][0],0.);
+        assert!(output["state"]["multipliers"][1].as_f64().unwrap()>0.);
+        assert_eq!(output["continuousVerification"]["constraints"][0]["state"],
+            "inactive-outside-signed-finite-contact-clock");
+        assert_eq!(output["forceVerification"]["finiteContactProjection"]["state"],"proved");
+    }
+    #[test]
+    fn no_single_projection_can_straddle_the_signed_support_boundary(){
+        let (program,mut inputs)=fixture();
+        inputs["time"]=json!(0.);inputs["dt"]=json!(1.);
+        inputs["clock"]["start"]=json!({"numerator":0,"denominator":1});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let error=step(&program,&inputs,&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("split this XPBD step"));
+    }
 }
 
 #[cfg(test)]

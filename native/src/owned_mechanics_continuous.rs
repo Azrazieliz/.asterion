@@ -117,12 +117,23 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     if previous.len()!=current.len()||previous_velocity.len()!=previous.len()||current_velocity.len()!=current.len(){return Err("E_TYPE: actual retained trajectory extent".into());}
     let path=Path{previous,previous_velocity,current,current_velocity,dt,cubic};let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual continuous predicate set")?;
     let manifold=policy["forceBalance"]["schema"]=="asterion.native-affine-manifold-force-balance-policy/1";
+    let timed=if include_frames&&manifold&&policy["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
+        Some(super::collision::contact_windows(&program["collision"],inputs,b,c)?)
+    }else{None};
     let manifold_affine=manifold&&previous.len()<=size(&policy["forceBalance"]["maximumCoordinates"])?
         &&source.len()<=size(&policy["forceBalance"]["maximumConstraints"])?;
     b.reserve(bytes(source.len(),std::mem::size_of::<Value>())?.checked_add(bytes(previous.len(),512)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual continuous proof output")?)?;
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut all_proved=true;let mut any_violating=false;
     for(index,constraint)in source.iter().enumerate(){b.charge(1,c)?;if real(&constraint["compliance"])?!=0.{continue;}
         let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: continuous predicate identity")?;let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: continuous predicate relation".into())};
+        if timed.as_ref().and_then(|windows|windows.get(id)).is_some_and(Option::is_none){
+            b.charge(24,c)?;b.reserve(4096+u64::try_from(id.len())?)?;
+            let expression=copy(&constraint["expression"],b,c)?;
+            constraints.push(json!({"id":id,"index":index,"kind":constraint["kind"],"expression":expression,
+                "intervals":[],"coverageComplete":true,"parameterScope":null,
+                "state":"inactive-outside-signed-finite-contact-clock"}));
+            continue;
+        }
         let scale=real(&constraint["residualScale"])?;let allowed=constraint.get("continuousTolerance").map(real).transpose()?.unwrap_or(tolerance*scale);
         if scale<=0.||allowed<0.||!allowed.is_finite(){return Err("E_TYPE: explicit continuous residual tolerance".into());}
         let digest=digest(&constraint["expression"],b,c)?;let baseline=b.live_bytes;

@@ -4,9 +4,10 @@
 use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
 pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str}
-pub(super) struct Support<'a>{named:BTreeMap<&'a str,Vec<Seat<'a>>>,pub cuts:Vec<f64>}
+pub(super) struct Support<'a>{named:BTreeMap<&'a str,Vec<Seat<'a>>>,outside_step:BTreeSet<&'a str>,pub cuts:Vec<f64>}
 impl<'a> Support<'a>{
     pub fn contains(&self,id:&str)->bool{self.named.contains_key(id)}
+    pub fn outside_step(&self,id:&str)->bool{self.outside_step.contains(id)}
     pub fn seat(&self,id:&str,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<&Seat<'a>>>{
         let Some(seats)=self.named.get(id)else{return Ok(None);};
         b.charge(u64::from(usize::BITS),c)?;
@@ -16,19 +17,20 @@ impl<'a> Support<'a>{
     pub fn names(&self)->impl Iterator<Item=&'a str>+'_ {self.named.keys().copied()}
 }
 
-pub(super) fn read<'a>(program:&'a Value,geometry:&'a Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Support<'a>>>{
+pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Support<'a>>>{
     if geometry["schema"]!="asterion.mechanical-collision-verification/1"||geometry["coverageComplete"]!=true||geometry["state"]!="proved"
         ||program["collision"]["allowBoundSurfaceContact"]!=true{
         return Ok(None);
     }
-    let Some(rows)=program["collision"]["contactLawWindows"].as_array().filter(|v|!v.is_empty())else{return Ok(None);};
-    let mut support=Support{named:BTreeMap::new(),cuts:Vec::new()};
-    b.reserve(bytes(rows.len(),128)?.checked_add(128).ok_or("E_LIMIT: actual finite support roster")?)?;
+    let windows=super::super::super::collision::contact_windows(&program["collision"],inputs,b,c)?;
+    if windows.is_empty(){return Ok(None);}
+    let mut support=Support{named:BTreeMap::new(),outside_step:BTreeSet::new(),cuts:Vec::new()};
+    b.reserve(bytes(windows.len(),192)?.checked_add(128).ok_or("E_LIMIT: actual finite support roster")?)?;
     support.cuts.extend([0.,1.]);
-    for row in rows{
+    for (id,phase) in windows{
         b.charge(16,c)?;
-        let id=row["constraint"].as_str().ok_or("E_TYPE: actual finite support identity")?;
-        if support.named.insert(id,Vec::new()).is_some(){return Err("E_TYPE: distinct finite support identities".into());}
+        support.named.insert(id,Vec::new());
+        if phase.is_none(){support.outside_step.insert(id);}
     }
     let Some(pairs)=geometry["pairs"].as_array()else{return Ok(None);};
     for pair in pairs{
