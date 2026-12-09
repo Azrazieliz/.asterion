@@ -153,6 +153,7 @@ fn solve(rows:&[Datapoint],dimension:usize,b:&mut Budget,c:&AtomicBool)->Result<
     bounded_feasible(rows,dimension,b,c)?.ok_or_else(||
         "E_UNIDENTIFIED: bounded correction did not find a common verified cap interior skin law".into())
 }
+#[path="owned_surface_cap_fit_many.rs"]mod many;
 pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,rig_policy:&Value,attachment:&CapSkin<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<Pin>>{
     if config["schema"]!="asterion.native-trim-cap-interior-deformation-fit/1"||cap["requireHeldOutInteriorMeasurements"]!=true
@@ -161,7 +162,8 @@ pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Val
     }
     let specs=rows(config,"anchors")?;
     let fit_poses=rows(rig,"capInteriorFitPoses")?;
-    if !(1..=128).contains(&specs.len())||!(2..=32).contains(&fit_poses.len()){
+    if specs.is_empty()||specs.len()>count(&rig_policy["maximumVertices"])?
+        ||fit_poses.len()<2||fit_poses.len()>count(&rig_policy["maximumPoses"])?{
         return Err("E_LIMIT: bounded native fitted interior anchor and fit pose count".into());
     }
     let mut used=BTreeSet::new();let mut fit_ids=BTreeSet::new();
@@ -198,7 +200,7 @@ pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Val
     b.reserve(rig_size.checked_mul(2).ok_or("E_LIMIT: actual source fitted cap rig catalog")?)?;
     let rig_record=json!({"joints":source["joints"],"inverse_bind_matrices":source["inverse_bind_matrices"],"matrixConvention":"row-major"});
     let matrices=crate::owned_skin::retained_skin_transform_bank(&rig_record,fit_poses,rig_policy,b,c)?;
-    let policy_shares=count(&rig_policy["maximumInfluences"])?.min(4);
+    let policy_shares=count(&rig_policy["maximumInfluences"])?;
     let mut names=BTreeSet::new();let mut points=BTreeSet::new();let mut pins=Vec::new();
     for spec in specs{
         b.charge(128,c)?;b.reserve(u64::try_from(fit_poses.len())?*256+4096)?;
@@ -218,6 +220,13 @@ pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Val
         let scope=indices.iter().map(|j|(*j as u64,1.)).collect::<BTreeMap<_,_>>();
         if !attachment.admit(&scope){return Err("E_SCOPE: fit cannot introduce an unauthorized cap joint".into());}
         let mut data=Vec::new();
+        let mut measured=Vec::new();
+        let expanded=indices.len()>4;
+        if expanded{
+            b.reserve(u64::try_from(indices.len())?.checked_mul(u64::try_from(fit_poses.len())?)
+                .and_then(|v|v.checked_mul(144)).ok_or("E_LIMIT: actual multi-influence cap observation bank")?)?;
+            measured.try_reserve_exact(fit_poses.len())?;
+        }
         for (pose,bank) in fit_poses.iter().zip(&matrices){
             b.charge(u64::try_from(specs.len())?.checked_mul(16).ok_or("E_LIMIT: exact fit-original anchor lookup work")?,c)?;
             let mut matching=rows(pose,"observations")?.iter().filter(|entry|entry["id"]==id);
@@ -229,19 +238,37 @@ pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Val
             let radius=finite(&observed["registrationRadiusMeters"])?;
             let limit=finite(&spec["maximumTotalFitErrorMeters"])?;
             if radius<0.||radius>=limit{return Err("E_EVIDENCE: interior registration exceeds admitted fit residual".into());}
-            let mut columns=[[0.;3];4];
-            for (local,&at) in indices.iter().enumerate(){
-                b.charge(64,c)?;
-                let m=bank.get(at).ok_or("E_BINDING: exact fit pose joint matrix")?;
-                columns[local]=std::array::from_fn(|k|m[k][3]+(0..3).map(|j|m[k][j]*point[j]).sum::<f64>());
+            if expanded{
+                let mut columns=Vec::new();columns.try_reserve_exact(indices.len())?;
+                for &at in &indices{
+                    b.charge(128,c)?;
+                    let m=bank.get(at).ok_or("E_BINDING: exact fit pose joint matrix")?;
+                    columns.push(many::direction(m,point));
+                }
+                measured.push(many::Measurement{columns,target,radius,limit});
+            }else{
+                let mut columns=[[0.;3];4];
+                for (local,&at) in indices.iter().enumerate(){
+                    b.charge(64,c)?;
+                    let m=bank.get(at).ok_or("E_BINDING: exact fit pose joint matrix")?;
+                    columns[local]=std::array::from_fn(|k|m[k][3]+(0..3).map(|j|m[k][j]*point[j]).sum::<f64>());
+                }
+                data.push((columns,target,radius,limit));
             }
-            data.push((columns,target,radius,limit));
         }
-        let (weights,error)=solve(&data,indices.len(),b,c)?;
-        let joints=indices.into_iter().zip(weights).filter(|(_,w)|*w>0.).map(|(i,w)|(i as u64,w)).collect();
+        let (weights,error)=if expanded{
+            many::solve(&measured,indices.len(),count(&rig_policy["maximumIterations"])?,b,c)?
+        }else{
+            let (w,error)=solve(&data,indices.len(),b,c)?;
+            (w[..indices.len()].to_vec(),error)
+        };
+        let admitted=indices.len();
+        let joints:BTreeMap<u64,f64>=indices.into_iter().zip(weights).filter(|(_,w)|*w>0.).map(|(i,w)|(i as u64,w)).collect();
+        let influence_count=joints.len();
         pins.push(Pin{id:id.to_owned(),point,joints,fit_observation:json!({"id":id,
             "actualOriginalFitCaptures":used,"maximumFittedCaptureResidualIncludingRegistrationMeters":error,
-            "heldOutUsedForFitting":false})});
+            "heldOutUsedForFitting":false,"actualInfluenceCount":influence_count,
+            "enrolledInfluenceCount":admitted,"directedFullInfluenceRankObserved":expanded})});
     }
     Ok(pins)
 }

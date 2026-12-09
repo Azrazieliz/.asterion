@@ -26,6 +26,27 @@ impl Range{
     fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
     fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
 }
+/// Directed Schur pivots for an interval enclosure of a symmetric matrix.
+/// Positive lower bounds certify the actual matrix for all entries in the
+/// supplied envelope, rather than merely the nominal rounded candidate.
+pub(crate) fn positive_definite_enclosure(matrix:&mut [Range],n:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if n==0||matrix.len()!=n.checked_mul(n).ok_or("E_LIMIT: directed matrix order")?{
+        return Err("E_TYPE: complete actual square directed matrix".into());
+    }
+    for k in 0..n{
+        b.charge(32,c)?;
+        let d=matrix[k*n+k];
+        if !d.defined||d.low<=0.{return Ok(false);}
+        for i in k+1..n{for j in k+1..=i{
+            b.charge(96,c)?;
+            let corrected=matrix[i*n+j].sub(matrix[i*n+k].mul(matrix[j*n+k]).div(d));
+            if !corrected.defined{return Ok(false);}
+            matrix[i*n+j]=corrected;matrix[j*n+i]=corrected;
+        }}
+    }
+    Ok(true)
+}
+
 /// The rounded integer casts are not themselves exact clock values.
 fn integer_enclosure(value:i128)->Range{
     let shown=value as f64;

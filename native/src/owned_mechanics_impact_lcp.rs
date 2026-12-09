@@ -95,17 +95,7 @@ fn strongly_monotone(matrix:&[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<
         b.reserve(bytes(cells,std::mem::size_of::<Range>())?)?;
         let mut schur=Vec::new();schur.try_reserve_exact(cells)?;
         for i in 0..n{for j in 0..n{b.charge(32,c)?;schur.push(symmetric_entry(matrix,n,i,j));}}
-        for k in 0..n{
-            let d=schur[k*n+k];
-            if !d.defined||d.low<=0.{return Ok(false);}
-            for i in k+1..n{for j in k+1..=i{
-                b.charge(96,c)?;
-                let corrected=schur[i*n+j].sub(schur[i*n+k].mul(schur[j*n+k]).div(d));
-                if !corrected.defined{return Ok(false);}
-                schur[i*n+j]=corrected;schur[j*n+i]=corrected;
-            }}
-        }
-        Ok(true)
+        super::interval::positive_definite_enclosure(&mut schur,n,b,c)
     })
 }
 

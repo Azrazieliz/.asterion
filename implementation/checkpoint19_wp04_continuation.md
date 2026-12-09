@@ -5785,3 +5785,16 @@ semantic feature. Tracking is optional where no such originals were
 authorized; it does not authorize repeat, generalize to hidden features
 or claim continuous cross-cut geometry. The authored shifted-feature
 counterexample has not run.
+
+### Cap deformation uses the complete admitted measured skin palette
+
+E03 fitted interior cap anchors no longer truncate actual authorized
+influences at four slots. For wider sources, the solver independently
+encloses registered source-pose transforms, proves directed full
+excitation of the actual affine influence domain, solves signed
+nonnegative partition weights, and checks every fit observation and
+its measurement radius. Held-out poses remain prohibited as fit input
+and still bind the independently reopened cap. Signed pose/rig budgets
+govern the admitted extent. The authored six-influence counterexample
+refuses a rank-deficient original. General nonlinear constitutive
+deformation and actual held-out product acceptance remain open.

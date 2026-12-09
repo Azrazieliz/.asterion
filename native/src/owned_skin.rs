@@ -145,7 +145,7 @@ fn anchor_joints(asset:&mut Value,request:&Value,p:&Policy,b:&mut Budget,c:&Atom
     Ok(json!({"kind":"actual-semantic-support-joint-fitting","anchors":anchors,"fittedJoints":targets.keys().copied().collect::<Vec<_>>(),"unobservedOrientationsInvented":false}))
 }
 
-fn simplex(value:&[f64],allowed:&[usize],out:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()> {
+pub(crate) fn simplex(value:&[f64],allowed:&[usize],out:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()> {
     if allowed.is_empty(){return Err("E_RIG: empty actual skin support".into());}
     let mut ranked=allowed.iter().map(|j|(*j,value[*j])).collect::<Vec<_>>();b.charge((ranked.len()as u64).saturating_mul(16),c)?;
     ranked.sort_by(|a,z|z.1.total_cmp(&a.1).then(a.0.cmp(&z.0)));
