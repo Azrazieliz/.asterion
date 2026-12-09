@@ -5400,3 +5400,16 @@ and export paths. The original source digest and appended identities are
 retained as production state, not canonical K01 mutations. Authored
 portable fixture source checks valid assembly and source/rig/ID substitution;
 a complete original D05 qualification case remains separate.
+
+A future linked D05 readback now opens the real independent K01
+and two K06 source revisions and the actual retained spatial E04
+result. It checks preserved source geometry/rig/material authority,
+the distinct source-owned controls and exact common period, positions
+and rates against the analytical breathing and relative cloth laws,
+and actual world attachment through an independent native expression
+reader. A separate exact rational Bernstein projection checks the
+enrolled finite torso/cloth clearance throughout each interval. Actual
+renderer endpoint/semantic cloth pixels and a real contradictory
+third-Motion request are checked when the separately authorized
+fixture is available. The wrist-edge perturbation and real case
+enrollment still need separate evidence and execution.
