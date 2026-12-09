@@ -21,6 +21,10 @@ def functions():
     define("unit",["q"],L([("norm",A("sqrt",call("dot",q,q)))],
         Require(Both(Q("eq",Len(q),C(4)),Q("ge",V("norm"),C(.999)),Q("le",V("norm"),C(1.001))),
             scaled(q,A("div",C(1.),V("norm"))),"actual original unit quaternion")))
+    dominant=Fold(Range(C(1),C(4)),C(0),
+        T(Q("gt",A("abs",At(q,k)),A("abs",At(q,V("acc")))),k,V("acc")),"qLane")
+    define("canonical",["q"],L([("dominant",dominant)],
+        T(Q("lt",At(q,V("dominant")),C(0.)),scaled(q,C(-1.)),q)))
     define("align",["left","right"],T(Q("lt",call("dot",left,right),C(0.)),scaled(right,C(-1.)),right))
     cosine=A("max",C(0.),A("min",C(1.),A("abs",call("dot",left,right))))
     define("distance",["left","right"],A("mul",C(2.),A("acos",cosine)))

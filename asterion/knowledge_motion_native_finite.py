@@ -128,9 +128,12 @@ def finite_motion_functions(policy):
     hinge_proof=lambda track:Both(Q("in",g(track,"/extraction/fixedHingeWitness/state",None),C(["verified-original-fixed-hinge-binding","verified-original-relative-joint-binding"])),
         Q("eq",g(track,"/extraction/fixedHingeWitness/domain",None),g(track,"/domain")))
     fixed_sources=T(fixed_hinge,All(rows,hinge_proof(V("item"))),C(True))
-    local_sources=T(rotation_fit,All(rows,Both(
-        Q("eq",g(V("item"),"/extraction/state",None),C("actual-original-local-skeleton-orientation-reopened")),
-        Q("eq",g(V("item"),"/extraction/signedLocalOrientationDomain",None),g(V("item"),"/domain")))),C(True))
+    local_sources=T(rotation_fit,Both(
+        Q("eq",Len(Call("fit.roots",selection)),Fold(selection,C(0),Z("add",V("acc"),
+            Len(Call("fit.roots",List(V("item"))))))),
+        All(rows,Both(
+            Q("eq",g(V("item"),"/extraction/state",None),C("actual-original-local-skeleton-orientation-reopened")),
+            Q("eq",g(V("item"),"/extraction/signedLocalOrientationDomain",None),g(V("item"),"/domain"))))),C(True))
     exact_sample=Merge(V("item"),R(exactTime=_rational(g(V("item"),"/time"))))
     exact_track=Merge(V("track"),R(samples=Map(g(V("track"),"/samples"),exact_sample)))
     exact_observations=Map(rows,Call("motion.track",exact_track),"track")
@@ -144,6 +147,9 @@ def finite_motion_functions(policy):
         ends=g(At(V("pieces"),Z("sub",Len(V("pieces")),C(1))),"/end"),segments=V("pieces"),
         domain=g(fit,"/domain"),frame=g(fit,"/frame"),units=g(fit,"/units"),period=C(None),
         fixedHingeOriginalWitnesses=T(fixed_hinge,Map(rows,g(V("item"),"/extraction/fixedHingeWitness")),C([])),
+        localOrientationOriginalWitnesses=T(rotation_fit,Map(rows,R(work=g(V("item"),"/sourceWork"),
+            partition=g(V("item"),"/partition"),root=g(V("item"),"/extraction/sourceRoot"),
+            sha256=g(V("item"),"/extraction/sourceSha256"),target=g(V("item"),"/extraction/target"))),C([])),
         wrap=C(False),extrapolation=C(False),forceEvidence=C(False),clockUnits=C("s")),
         "finite-Motion-needs-actual-supported-unseen-between-knot-observations")))
     return f

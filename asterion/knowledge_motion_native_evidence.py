@@ -201,7 +201,7 @@ def motion_source_functions(namespace,plan,operations):
         ("selectedRigNode",decoded_node),("parents",parents),
         ("actualParent",T(Q("eq",Len(V("parents")),C(0)),C(None),G(At(Require(
             Q("eq",Len(V("parents")),C(1)),V("parents"),"actual rigged source node has one parent"),C(0)),"/name"))),
-        ("rest",quaternion_call("unit",G(V("selectedRigNode"),"/rotation"))),
+        ("rest",quaternion_call("canonical",quaternion_call("unit",G(V("selectedRigNode"),"/rotation")))),
         ("domain",R(quantity=C(JOINT_ORIENTATION),joint=G(V("selectedRigNode"),"/name"),parent=V("actualParent"),
             restQuaternion=V("rest"),receiverRigCatalogDigest=G(orientation_chart,"/receiverRigCatalogDigest"),
             maximumRestDeviationRadians=G(orientation_chart,"/maximumRestDeviationRadians"),

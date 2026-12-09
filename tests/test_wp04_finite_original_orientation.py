@@ -50,12 +50,31 @@ def test_future_actual_original_orientation_reaches_owned_joint_and_portable_pos
         lane,=construction["scene"]["timeline"]["channels"]
         assert lane["nativeBinding"]=="observed-local-orientation-skin"
         assert lane["target"]=={"kind":"joint","id":target}
-        for sample,expected in zip(lane["samples"],case["independentOrientationAtKnots"],strict=True):
-            assert _quaternion_error(sample,expected)<=case["maximumOrientationErrorRadians"]
-        # The independently observed rotations vary on nonparallel axes,
-        # ruling out a one-axis hinge dressed up as a quaternion contract.
-        spread=case["independentlyObservedAxisCrossMagnitude"]
-        assert len(spread)>=2 and max(spread)>0.1
+        original=case["independentOrientationOriginal"]
+        assert original["sha256"] not in case["fitAndSelectionOriginalSha256"]
+        path=Path(original["path"])
+        size=path.stat().st_size
+        assert 32<=size<=case["maximumGlbBytes"]
+        with reserved(budget,size+65536):
+            with path.open("rb") as stream:
+                raw_truth=stream.read(size+1)
+            assert len(raw_truth)==size and sha256(raw_truth).hexdigest()==original["sha256"]
+            with IndependentGLB(raw_truth,budget,**case["glbReaderLimits"]) as heldout:
+                node,=tuple(i for i,row in enumerate(heldout.document["nodes"]) if row.get("name")==original["targetJoint"])
+                truth=[]
+                for sample,key in zip(lane["samples"],construction["sourceTimes"],strict=True):
+                    expected=heldout._channels(original["animation"],float(rational(key)))[node]["rotation"]
+                    truth.append(expected)
+                    assert _quaternion_error(sample,expected)<=case["maximumOrientationErrorRadians"]
+                base=truth[0]
+                def multiply(a,b):
+                    x,y,z,w=a
+                    X,Y,Z,W=b
+                    return (w*X+x*W+y*Z-z*Y,w*Y-x*Z+y*W+z*X,w*Z+x*Y-y*X+z*W,w*W-x*X-y*Y-z*Z)
+                vectors=[multiply((*(-v for v in base[:3]),base[3]),q)[:3] for q in truth[1:]]
+                directions=[tuple(x/math.hypot(*v) for x in v) for v in vectors if math.hypot(*v)>0.05]
+                assert any(math.sqrt(max(0.,1.-sum(x*y for x,y in zip(a,b,strict=True))**2))>0.1
+                    for a in directions for b in directions)  # real nonparallel local orientation, not a hinge
         artifact,=tuple(row for row in outcome["artifacts"] if row["mime"]=="model/gltf-binary")
         raw=artifact["bytes"]
         raw=raw["nativeBytes"] if isinstance(raw,dict) else raw
