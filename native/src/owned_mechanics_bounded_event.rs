@@ -409,10 +409,22 @@ impl Event{
             (!jerk.is_empty()&&(jerk.len()!=n||program["continuous"]["allowAffineTimeForceIntegration"]!=true)){
             return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and position-only signed finite barriers".into());
         }
-        b.reserve(bytes(requests.len(),16)?)?;
-        let mut uses_coulomb=Vec::new();uses_coulomb.try_reserve_exact(requests.len())?;
-        for request in requests{uses_coulomb.push(initial_impact::contact_uses_coulomb(law,request)?);}
-        let has_coulomb=uses_coulomb.iter().any(|v|*v);
+        b.reserve(bytes(requests.len(),32)?)?;
+        let catalog=interval["constraints"].as_array().ok_or("E_BINDING: signed original algebraic-contact tangent catalog")?;
+        let mut tangent_laws=Vec::new();tangent_laws.try_reserve_exact(requests.len())?;
+        for request in requests{
+            let mut selected=None;
+            if initial_impact::contact_uses_coulomb(law,request)?{
+                for row in catalog{
+                    b.charge(32,c)?;
+                    if row["id"]==request["constraint"]&&selected.replace(&row["friction"]).is_some(){
+                        return Err("E_BINDING: duplicate original algebraic-contact tangent relation".into());
+                    }
+                }
+                if selected.is_none(){return Err("E_BINDING: actual original algebraic-contact tangent relation".into());}
+            }
+            tangent_laws.push(selected);
+        }
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
         let q0=vector(&preview["coordinates"],b)?;
         let v0=vector(&preview["velocity"],b)?;
@@ -472,11 +484,15 @@ impl Event{
                         "E_SCOPE: exact finite configuration needs an isolated linear, quadratic or cubic gap"|
                         "E_UNIDENTIFIED: actual finite contact geometry retains nonconstant coordinate at the physical root"|
                         "E_UNIDENTIFIED: actual finite contact coordinate is not represented exactly")=>{
-                        // A translated surface law is sufficient for normal
-                        // restitution, but arbitrary user material tangent
-                        // frames need their own exact origin invariance.
-                        if has_coulomb{return Err(error);}
-                        let Some(witness)=root_translation::prove(&interval["collisionGeometry"],i,limits,b,c)?else{return Err(error);};
+                        let Some(mut witness)=root_translation::prove(&interval["collisionGeometry"],i,limits,b,c)?else{return Err(error);};
+                        let mut checked=0;
+                        for tangent in tangent_laws.iter().flatten(){
+                            if !root_translation::tangent_frame_invariant(tangent,i,limits,b,c)?{
+                                return Err("E_UNIDENTIFIED: original material tangent frame changes with nonrepresentable world origin".into());
+                            }
+                            checked+=1;
+                        }
+                        witness["invariantOriginalMaterialTangentFrames"]=json!(checked);
                         gauge_indices.push(i);translation_witnesses.push(witness);
                         None
                     },
@@ -512,17 +528,8 @@ impl Event{
         let mut charts=Vec::new();
         b.reserve(bytes(n.checked_mul(requests.len()).ok_or("E_LIMIT: algebraic tangent Jacobians")?,64)?)?;
         charts.try_reserve_exact(requests.len())?;
-        let catalog=interval["constraints"].as_array().ok_or("E_BINDING: signed original algebraic-contact tangent catalog")?;
-        for (request,&uses_tangent) in requests.iter().zip(&uses_coulomb){
-            if !uses_tangent{charts.push(None);continue;}
-            let mut selected=None;
-            for row in catalog{
-                b.charge(32,c)?;
-                if row["id"]==request["constraint"]&&selected.replace(row).is_some(){
-                    return Err("E_BINDING: duplicate original algebraic-contact tangent relation".into());
-                }
-            }
-            let tangent=&selected.ok_or("E_BINDING: actual original algebraic-contact tangent relation")?["friction"];
+        for tangent in tangent_laws{
+            let Some(tangent)=tangent else{charts.push(None);continue;};
             tangent_impulse::proper_frame(tangent,&terminal,limits,b,c)?;
             let coefficient=real(&tangent["coefficient"])?;
             if coefficient<=0.{return Err("E_SCOPE: original bounded Coulomb tangent coefficient".into());}

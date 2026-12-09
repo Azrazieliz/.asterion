@@ -488,14 +488,18 @@ mod fixtures{
         restitution_fixture_with_offset(coulomb,altitude,0.)
     }
     fn restitution_fixture_with_offset(coulomb:bool,altitude:Value,x_origin:f64)->(Value,Value){
+        restitution_fixture_with_world_origin(coulomb,altitude,x_origin,false)
+    }
+    fn restitution_fixture_with_world_origin(coulomb:bool,altitude:Value,x_origin:f64,origin_drift:bool)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
+        let world_x=|x:Value|if origin_drift{expr("add",vec![x,json!({"op":"coordinate","index":3})])}else{x};
         let a=[[x_origin,0.,1.],[x_origin+2.,0.,1.],[x_origin,2.,1.]].map(|p|{
             let point=|axis:usize|if coulomb{expr("add",vec![constant(p[axis]),json!({"op":"coordinate","index":axis+1})])}
                 else{constant(p[axis])};
-            [point(0),point(1),json!({"op":"coordinate","index":0})]
+            [world_x(point(0)),point(1),json!({"op":"coordinate","index":0})]
         });
-        let z=[[x_origin,0.],[x_origin+2.,0.],[x_origin,2.]].map(|p|[constant(p[0]),constant(p[1]),altitude.clone()]);
+        let z=[[x_origin,0.],[x_origin+2.,0.],[x_origin,2.]].map(|p|[world_x(constant(p[0])),constant(p[1]),altitude.clone()]);
         let weights=[0.25,0.25,0.5];
         let anchor=|face:&[[Value;3];3],k:usize|expr("add",(0..3).map(|i|expr("mul",vec![constant(weights[i]),face[i][k].clone()])).collect());
         let edge=|i:usize,k:usize|expr("sub",vec![z[i][k].clone(),z[0][k].clone()]);
@@ -897,12 +901,14 @@ mod fixtures{
     #[test]
     fn actual_algebraic_coulomb_impact_observes_sliding_and_sticking_from_both_retained_flights()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
-        let (mut input,mut program)=restitution_fixture(true);
+        let (mut input,mut program)=restitution_fixture_with_world_origin(true,json!({"op":"constant","value":0.}),0.,true);
         let law=input.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
         input["discoverContactImpact"]=law;
-        input["state"]=json!({"coordinates":[1.5,0.5,0.],"velocity":[0.,0.,0.]});
+        input["state"]=json!({"coordinates":[1.5,0.5,0.,0.],"velocity":[0.,0.,0.,0.25]});
+        input["coordinateUnits"]=json!(["m","m","m","m"]);input["forceUnits"]=json!(["N","N","N","N"]);
+        input["inverseMass"]["diagonal"]=json!([0.5,0.5,0.5,0.5]);
         input["trajectory"]=json!({"interpolation":"cubic-hermite"});
-        input["dt"]=json!(1.);input["damping"]=json!(0.);input["forces"]=json!([-4.,-4.,0.]);
+        input["dt"]=json!(1.);input["damping"]=json!(0.);input["forces"]=json!([-4.,-4.,0.,0.]);
         program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
         program["continuous"]["allowPolynomialContactDiscovery"]=json!(true);
         program["continuous"]["maximumContactIsolationDepth"]=json!(40);
@@ -922,12 +928,22 @@ mod fixtures{
             assert_eq!(event["representativeImpulse"],*applied);
             assert_eq!(actual["state"],kind);
             assert_eq!(actual["exactMetricDecouplingProved"],true);
+            let gauge=&event["physicalRoot"]["positionOnlyCommonWorldTranslationColumns"][0];
+            assert_eq!(gauge["coordinate"],3);
+            assert_eq!(gauge["invariantOriginalMaterialTangentFrames"],1);
+            assert_eq!(event["sameFiniteRelativeContactGeometryAtPhysicalRoot"],true);
+            assert_eq!(event["sameFiniteContactGeometryAtPhysicalRoot"],false);
             let x_kick=if mu<1.{0.75*2f64.sqrt()}else{2.*2f64.sqrt()};
             let wire=real(&applied["coulombTangentialImpulse"]["actualTangentImpulseNewtonSeconds"][0])?;
             assert!((wire-x_kick).abs()<1e-9);
             assert!(event["physicalRootWorkBalance"]["residualUpperJoules"].as_f64().unwrap()<=1e-8);
             assert!(frames.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
         }
+        let varying=json!({"op":"add","args":[1.,{"op":"coordinate","index":3}]});
+        input["constraints"][0]["friction"]["basisVectors"][0][0]=varying.clone();
+        input["constraints"][0]["friction"]["expressions"][0]["args"][0]["args"][0]=varying;
+        let error=super::super::execute(&program,&input,&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("tangent frame changes with nonrepresentable world origin"));
         Ok(())
     }
 

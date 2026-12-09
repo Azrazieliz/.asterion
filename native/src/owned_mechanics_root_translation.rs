@@ -102,6 +102,23 @@ pub(super) fn prove(geometry:&Value,index:usize,limits:[usize;2],b:&mut Budget,c
     Ok(result)
 }
 
+/// A surface's common world-origin column does not by itself prove a
+/// user-authored material frame is invariant. Each original tangent world
+/// axis must independently have zero affine coefficient of that origin.
+pub(super) fn tangent_frame_invariant(law:&Value,index:usize,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.with_live_scope(|b|{
+        let basis=law["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: original tangent basis for translation proof")?;
+        for row in basis{
+            let terms=row.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: original tangent world axes for translation proof")?;
+            for term in terms{
+                let Some(v)=fixed_translation(term,index,limits,0,&mut 0,b,c)?else{return Ok(false);};
+                if v.numerators[0].sign()!=Sign::NoSign{return Ok(false);}
+            }
+        }
+        Ok(true)
+    })
+}
+
 fn exact_vertices(program:&Value,geometry:&Value,q:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let state=expression::State{coordinates:q,velocity,time:None};
     let rows=geometry["vertices"].as_array().ok_or("E_BINDING: actual finite origin gauge vertices")?;
