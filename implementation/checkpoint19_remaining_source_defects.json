@@ -637,7 +637,7 @@
     "deferred_next": "WP06 has not started; WP05 must first source-close. WP07–WP09 and branch integration remain separate."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "275a3346bd4186681f44b33665ca072c2c5b521e",
+    "preservedSourceCheckpoint": "99024c8c319361fc8608553e6d3273529725ee1e",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -4031,6 +4031,216 @@
         "sha": "275a3346bd4186681f44b33665ca072c2c5b521e",
         "scope": "Connect measured transmission originals to ordinary E03 production and native inspection",
         "entry": "asterion/owned/executable_providers.py"
+      },
+      {
+        "sha": "9e4290fb2d446158780639c0dfb6bd0720ce43a0",
+        "scope": "Open measured native glass in the mesh viewport without an interchange artifact",
+        "entry": "asterion/owned/executable_providers.py"
+      },
+      {
+        "sha": "6c5a645ec1725c986aa933f7e390f5600e575192",
+        "scope": "Author actual native and conventional viewport role-pick witness",
+        "entry": "native/src/scene_asset.rs"
+      },
+      {
+        "sha": "b772277148ee1fc05c87009c6f03941323445cbd",
+        "scope": "Clip exact native-only E03 optical scenes into ordinary E04 playback",
+        "entry": "asterion/owned/executable_providers.py"
+      },
+      {
+        "sha": "df0be02ce394a8df7dc9a8c3aea94d877240e614",
+        "scope": "Save measured native E03 optical scenes without inventing GLB exports",
+        "entry": "asterion/web/studio.js"
+      },
+      {
+        "sha": "0912a66ef1e4b1be722cf2a2013ac7e03b337d9b",
+        "scope": "Preserve narrow conventional clip permissions while admitting native-only optical scenes",
+        "entry": "asterion/owned/spatial_retained_scene_native.py"
+      },
+      {
+        "sha": "8318604f2b0ca4bb4c79209d611ba4827057ecaa",
+        "scope": "Couple original tensioned membrane deformation to native pressure and work",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "99591f2bcbde6c950a721d6c1b209a46803dee83",
+        "scope": "Discover saved native optics through signed E03 Laboratory",
+        "entry": "native/src/native_save_e03.rs"
+      },
+      {
+        "sha": "b313e2c73dc7e23f3d497f9fdd6a090e3b9bcbfd",
+        "scope": "Discover force-driven impact clocks from original rotating finite geometry",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "4a6cd1b1aeab38f125817e93f03e7b47a95f47db",
+        "scope": "Reconstruct from actual distorted photo originals under independently validated metric lens calibration",
+        "entry": "asterion/owned/geometry_stereo_native.py"
+      },
+      {
+        "sha": "8e3ba3d6b0b6c9343a50117b9cf337257527c27e",
+        "scope": "Compose independent exclusive Motion axes in one ordinary E04 native solve",
+        "entry": "asterion/owned/animation_continuation_native.py"
+      },
+      {
+        "sha": "2ad1ee51bf9cb34ffff0b8a888a5b087546f837e",
+        "scope": "Author signed G02 frozen shape and sparse original garment clean-consumer assessment",
+        "entry": "asterion/owned/wp04_g02_retained_character.py"
+      },
+      {
+        "sha": "7c9048033d3e28f495bd31cf95da5eb80997fa39",
+        "scope": "Register G02 retained body and sparse garment with live signed ordinary Character offers",
+        "entry": "asterion/owned/full_product_validation.py"
+      },
+      {
+        "sha": "4c8dc580edd6019fc2be7ee987b71d246a3764ca",
+        "scope": "Admit only the separately signed readonly K01 conformance witness in clean G02 consumers",
+        "entry": "asterion/owned/native_experiments.py"
+      },
+      {
+        "sha": "505aabc583553736ce2c161efdd2a866656f98d0",
+        "scope": "Bind independently rendered editable K01 study views to one original landmark",
+        "entry": "asterion/knowledge_character_hull.py"
+      },
+      {
+        "sha": "5d7d79e62edcb312ce575b9270b56e6f4069a61c",
+        "scope": "Bind the actual editable study correspondence program constructors",
+        "entry": "asterion/knowledge_character_study_binding.py"
+      },
+      {
+        "sha": "b63af10d9f23738e7937cc25e11d58a8555b0cb7",
+        "scope": "Author exact signed retained Character G02 enrollment and original garment pose fixtures",
+        "entry": "asterion/owned/wp04_g02_retained_character.py"
+      },
+      {
+        "sha": "ec6c517268b8e43119da54339cdfeae86bcfad37",
+        "scope": "Preserve actual original and ideal working pixel coordinates through distorted-source stereo",
+        "entry": "native/src/owned_stereo_rectification.rs"
+      },
+      {
+        "sha": "9009a0f9dc95e092e3c6f25557d0d4a576ac239e",
+        "scope": "Prove clean receiving evaluation uses none of the actual original sparse garment fit captures",
+        "entry": "asterion/owned/wp04_g02_retained_character.py"
+      },
+      {
+        "sha": "320158009f28170f7b8c359516e9ae7960ab62c5",
+        "scope": "Reject renamed garment acquisition works and calibration ancestry in independent reuse",
+        "entry": "asterion/owned/wp04_g02_retained_character.py"
+      },
+      {
+        "sha": "eae85e807f5c36fca10a5f59698c42e173930b6f",
+        "scope": "Conservatively move native dry and wet flow past measured partial-width barriers",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "7ec540f89fbfbf0a58efe7f24eb282b9f1427e43",
+        "scope": "Fit measured portable thin-sheet material and independently reopen its GLB",
+        "entry": "asterion/owned/executable_providers.py"
+      },
+      {
+        "sha": "80b7407c8fd11e90d1a58e476f7cb9a4ed8d1e4a",
+        "scope": "Locate finite force-driven impact of independently rotating original bodies",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "3662cd4e5ff4f0a6f8e41cadf3d85bfa149c8aca",
+        "scope": "Recover metric camera poses from measured rectified original charts",
+        "entry": "native/src/owned_stereo_calibrated_pair.rs"
+      },
+      {
+        "sha": "efecc69d8f60f6e04f4ed635afcc8156959036eb",
+        "scope": "Blend two independent planar Motion goals inside one attachment-constrained solve",
+        "entry": "asterion/owned/animation_continuation_native.py"
+      },
+      {
+        "sha": "a743ead72f21a3d22324611bd5ce60c8f76cae0e",
+        "scope": "Qualify signed D15 Motion through actual clean ordinary retargeting",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "8eee4a168f0bb42e625637a97ba55e1e4418f167",
+        "scope": "Recover typed K01 regions across independently measured sparse original neighborhoods",
+        "entry": "asterion/knowledge_character_hull.py"
+      },
+      {
+        "sha": "715e65cfb94d286a1f24de77d4d23ded8b5c4da0",
+        "scope": "Carry sustained normal load on truly deforming original crossed edges",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "16afc5083f985108d1cebe06231bfed6c144b0a6",
+        "scope": "Bind the actual signed D15 receiver state to portable task-local correspondence",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "0bd78b8d981c89d261343c649559149844ed498f",
+        "scope": "Limit shared water and tracer transport by actual moving rigid hull apertures",
+        "entry": "native/src/owned_mechanics_fluid.rs"
+      },
+      {
+        "sha": "60abd79efe150b5b3745a2b01928cc11da8aff51",
+        "scope": "Acquire owned periodic hinge Motion from actual independent stereo originals",
+        "entry": "asterion/knowledge_motion_native_evidence.py"
+      },
+      {
+        "sha": "bb168cd45bf80d55f7a9f5ffb0dcc9b117a3ee47",
+        "scope": "Drive native E04 lighting from independent calibrated clip originals",
+        "entry": "asterion/owned/executable_providers.py"
+      },
+      {
+        "sha": "8a7248564112c15b4f4a0009e8042e0e393886cc",
+        "scope": "Keep D15 periodic selection and untouched stereo in separate native evidence works",
+        "entry": "asterion/owned/wp04_d15_candidate.py"
+      },
+      {
+        "sha": "43e91e2971fe7a9d78bd87bafae835dcbc61952b",
+        "scope": "Isolate true D15 acquisition originals from untouched native evaluation",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "6036cafc1c595c0b194d3c9385ff81aa86ea8f1d",
+        "scope": "Preserve exact Motion original byte extent into ordinary E09 fitting",
+        "entry": "asterion/owned/portable_creator.py"
+      },
+      {
+        "sha": "4030be73453b92b1a8a6cabd4dc4ee0e527f4076",
+        "scope": "Transport sustained Coulomb work at actual deforming crossed-edge material points",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "1fb5943b4bc6e8a2ac61ac189bde34235f4a2915",
+        "scope": "Preserve occluded Motion markers as unknown on the signed stereo clock",
+        "entry": "asterion/knowledge_providers.py"
+      },
+      {
+        "sha": "a7d73e3cafe94137f6477cc5fd1726f850428b89",
+        "scope": "Bind D15 replay coefficients to live verified native stereo resource handles",
+        "entry": "asterion/owned/wp04_d15_candidate.py"
+      },
+      {
+        "sha": "f70b20da2ebc8f5d498521ab32245378a16176de",
+        "scope": "Reject contaminated D15 original scopes before native package loading",
+        "entry": "asterion/owned/native_experiments.py"
+      },
+      {
+        "sha": "47750fa4c65f9b416a86cb4c3c66e5ce73ea3da7",
+        "scope": "Retain separately learned planar pigment in each original material chart through visibility changes",
+        "entry": "asterion/owned/animation_continuation_native.py"
+      },
+      {
+        "sha": "a8388c6bac54ab95eed6acdf04f5adcdba95eb2e",
+        "scope": "Acquire actual native three-axis Motion from independently observed stereo material points",
+        "entry": "asterion/knowledge_motion_native_evidence.py"
+      },
+      {
+        "sha": "82e75d48ccc554f41e6be774e76bd098bb40f83c",
+        "scope": "Run D15 ordinary owned stereo acquisition from real calibrated capture selectors",
+        "entry": "asterion/owned/wp04_d15_candidate.py"
+      },
+      {
+        "sha": "99024c8c319361fc8608553e6d3273529725ee1e",
+        "scope": "Bound raw D15 camera read residency and keep unseen acquisition markers unknown",
+        "entry": "asterion/owned/wp04_d15_candidate.py"
       }
     ],
     "openDefects": [
@@ -4040,14 +4250,14 @@
     ],
     "currentRemaining": [
       "K01: connected signed reconstruction handles registered RGB/depth, independently reconstructed camera routes, exact folded or partially overlapping measured extensions, body, materials, rig and independent equipment. Multiple common-chart originals can fuse mismatched geometry; independent visibility reopens true source geometry across cameras. Actual typed Character scene selection is live in ordinary E03 and E04, with signed geometry-only scene availability while rig or appearance is still unknown. Exact independently backed canonical, clinical, detail and equipment plates keep editable paths and original bytes; independently supported partial garment rigging is retained separately from the entire original equipment; sparse interior original pose marks can select an actual rigid panel with withheld validation. Owner-confirmed inferred corrections replace changed exact coordinates, preserve untouched measured authority, and admit separately bounded conventional views. Broader uncontrolled acquisition and uncalibrated or disjoint reconstruction, general rig inference and genuinely unknown anatomy remain open.",
-      "K06/E04 planar: original packet-clock observations and learned intervals are digest-bound; reacquired endpoints now require observed source correspondence and do not invent the intervening hidden path. Ordinary signed original-video witnesses are streamed through the shared actual packet decoder, retaining only active tracking state while the full packet clock is checked. Shared journals and original raster motion preserve temporal authority and export with exact original/learned Motion contracts. General naturally occluded motion induction and deployed calibration remain open.",
-      "E03: ordinary stereo can recover metric pose using surveyed landmarks, registered depth, calibrated neighboring views, or automatically extracted mutual original pixel evidence with separate signed intrinsics, metric baseline and withheld validation. Bounded automatic multiview support transfers and constrained joint pose/landmark refinement improve the retained metric state before any withheld check. Signed source region correspondence is preserved only where both original views support the actual triangle; independently reopened conventional stereo retains those observed labels on the same ordered triangle without assigning canonical authority. Exact stamped annotations can reopen as editable E03 roles, while changed ordinary topology does not inherit the old exact incidence. Actual reconstructed editable surfaces and conventional reopening use existing preparation, texture and separate metric depth witnesses with exact nearest BVH and outward intervals. Calibrated environment appearance and measured direct lighting feed native rendered material; homogeneous original-evidenced native absorption and real layered clearcoat and authored curves are retained. The bounded unlit diffuse projection preserves actual separate native state rather than standing in for it. Calibration-free metric scale, general ambiguity, arbitrary appearance reconstruction and wider independently admitted geometry remain open.",
+      "K06/E04 planar: original packet-clock observations and learned intervals are digest-bound; reacquired endpoints now require observed source correspondence and do not invent the intervening hidden path. Ordinary signed original-video witnesses are streamed through the shared actual packet decoder, retaining only active tracking state while the full packet clock is checked. Ordinary overlapping clipped originals can now combine separately signed kinematic axes or fit two same-axis objectives in one protected-material solve. Independently enrolled learned pigment may stay in its actual original rest-material chart across visibility and resumed windows. Shared journals and original raster motion preserve temporal authority and export with exact original/learned Motion contracts. Exact two-camera K06 measurement now derives stereo hinge and metric point motion from signed raw original markers and clocks (not premeasured angles), preserves unobserved samples, and separate fit / selection / untouched D15 works remain independently bound. General naturally occluded motion, broader gesture induction and empirical calibration remain open.",
+      "E03: ordinary stereo can recover metric pose using surveyed landmarks, registered depth, calibrated neighboring views, or automatically extracted mutual original pixel evidence with separate signed intrinsics, metric baseline and withheld validation. Independently measured lens rectification preserves upright original pixels and honest raw/working coordinates. Bounded automatic multiview support transfers and constrained joint pose/landmark refinement improve the retained metric state before any withheld check. Signed source region correspondence is preserved only where both original views support the actual triangle; independently reopened conventional stereo retains those observed labels on the same ordered triangle without assigning canonical authority. Exact stamped annotations can reopen as editable E03 roles, while changed ordinary topology does not inherit the old exact incidence. Actual reconstructed editable surfaces and conventional reopening use existing preparation, texture and separate metric depth witnesses with exact nearest BVH and outward intervals. Calibrated environment appearance and measured direct lighting feed native rendered material; homogeneous original-evidenced native absorption and real layered clearcoat and authored curves are retained. The bounded unlit diffuse projection preserves actual separate native state rather than standing in for it. Calibration-free metric scale, general ambiguity, arbitrary appearance reconstruction and wider independently admitted geometry remain open.",
       "E04 physical: moving-face Coulomb/contact includes independently rotating bodies and supports at a measured focal pivot, with nonzero local body anchor and actual off-pivot angular relative motion. A unique finite support contact corner can now be found and independently rechecked through authored original swept geometry. Native liquid applies observed directional drag through conservative coupled discharge. The new bounded small-signal compressible grid drives actual exterior and interior diaphragms with reciprocal work/energy checks and measured passive screen transmission and continuously verified native geometry between actual recoverable midpoint keys. Independent standard GLB replay includes actual animated camera, light and material lanes alongside skin and pose. Existing native 3D and separately native planar animation, material and geometry replay plus APNG/MOV/Ugoira remain. General evolving multi-feature contact, unmeasured material and environment laws and broad original acquisition are not source-closed.",
       "Acceptance: future independently enrolled/scoped D01/D05/D08/D09/D10/D15/D19/D23/D24/D26/D29 and G02/G06/G11/G13 instruments exercise actual paths. Final universal D/G coverage and evidence-enrolled independent device cohorts are not claimed. Source implementations do not establish creative or physical quality. No builds, tests, CI, product execution or acceptance ran.",
       "WP09 and Nexus were not changed. WP04, ASRC-008 and WP04-dependent portions of ASRC-012/013 remain open. Preserve the one-way scoped originals, signed Character scenes, independent material/camera observations and actual new contact/temporal provider variants when handing off."
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
     "latestBatchBase": "87efe1ca694f99d8a4657f6caa344abfd908324c",
-    "latestBatchSourceCommits": 327
+    "latestBatchSourceCommits": 369
   }
 }
