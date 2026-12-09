@@ -74,6 +74,14 @@ def reconstruction_policy(value, derivative):
                     or stereo["minimumTriangulationSine"]>=1. or stereo["maximumUnaliasedAnglePerKnot"]>=3.141592653589793
                     or stereo["maximumAngularSigmaRad"]>=stereo["maximumUnaliasedAnglePerKnot"]*.5):
                 fail("invalid_motion_acquisition","Original stereo hinge requires finite metric, reprojection, temporal and uncertainty grants")
+        world_stereo=policy.get("stereoWorldPointSource")
+        if world_stereo is not None:
+            numeric={"maximumRayGapMetres","maximumReprojectionPixels","minimumTriangulationSine","minimumBaselineMetres",
+                     "maximumPositionSigmaMetres"}
+            if (not isinstance(world_stereo,dict) or set(world_stereo)!=numeric or any(finite(world_stereo[k])<=0 for k in numeric)
+                    or world_stereo["minimumTriangulationSine"]>=1.
+                    or world_stereo["maximumPositionSigmaMetres"]<world_stereo["maximumRayGapMetres"]):
+                fail("invalid_motion_acquisition","Original world-point stereo needs signed positioning and independent camera bounds")
         continuous=numerics["continuous"]
         if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"]<=0
                 or type(continuous.get("maximumDepth")) is not int or not 1<=continuous["maximumDepth"]<=53

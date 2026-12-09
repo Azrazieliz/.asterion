@@ -153,8 +153,8 @@ fn actual_motion_source_roots(evidence:&Value,b:&mut Budget<'_>)->Result<BTreeMa
             for observation in package["observations"].as_array().ok_or("E_EVIDENCE: actual Motion package observations")?{
                 b.charge(1,0)?;
                 let selection=&observation["originalMotion"];
-                let stereo=selection["kind"]=="stereo-hinge";
-                if !matches!(selection["kind"].as_str(),Some("video-region"|"animation-channel"|"native-json"|"stereo-hinge")){continue;}
+                let stereo=matches!(selection["kind"].as_str(),Some("stereo-hinge"|"stereo-world-point"));
+                if !matches!(selection["kind"].as_str(),Some("video-region"|"animation-channel"|"native-json"|"stereo-hinge"|"stereo-world-point")){continue;}
                 let first=operative::field(selection,"sourceRoot")?;
                 let companion=if stereo{
                     let root=operative::field(selection,"companionRoot")?;

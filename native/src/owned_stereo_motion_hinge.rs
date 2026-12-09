@@ -55,8 +55,73 @@ fn triangulate(a:Camera,z:Camera,u:[f64;2],v:[f64;2],minimum:f64,gap:f64,pixels:
     }
     Ok(midpoint)
 }
+fn observed_world_point(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let chart=&request["chart"];
+    let role=chart["featureRole"].as_str().filter(|x|!x.is_empty()&&x.len()<=128)
+        .ok_or("E_EVIDENCE: exact original stereo material point role")?;
+    if chart["geometricAuthority"]!="independently-calibrated-original-stereo-world-frame"||
+        chart["clockAuthority"]!="actual-original-camera-clock-calibration"||
+        chart["frame"].as_str().is_none_or(str::is_empty){
+        return Err("E_EVIDENCE: signed metric point trajectory and original-clock calibration".into());
+    }
+    let gauge=clock(&chart["secondsPerClockUnit"])?;
+    let coordinates=chart["clockField"].as_str().filter(|s|matches!(*s,"time"|"phase"))
+        .ok_or("E_EVIDENCE: exact original material-point clock field")?;
+    let reference=finite_row::<3>(&chart["referenceMetres"])?;
+    let sigma=real(&chart["positionMeasurementSigmaMetres"])?;
+    let gap=real(&policy["maximumRayGapMetres"])?;
+    let leverage=real(&policy["minimumTriangulationSine"])?;
+    let reprojection=real(&policy["maximumReprojectionPixels"])?;
+    if gauge.0<=0||sigma<gap||sigma>real(&policy["maximumPositionSigmaMetres"])?||gap<=0.||reprojection<=0.||leverage<=0.||leverage>=1.{
+        return Err("E_TYPE: bounded measured point uncertainty, synchronized camera units and independent metrology".into());
+    }
+    let views=request["views"].as_array().filter(|v|v.len()==2).ok_or("E_EVIDENCE: two actual camera recordings")?;
+    if views[0]["sourceRoot"]==views[1]["sourceRoot"]||views[0]["sourceSha256"]==views[1]["sourceSha256"]{
+        return Err("E_EVIDENCE: measured world-point Motion requires two distinct originals".into());
+    }
+    let left=Camera::new(&views[0]["projection"])?;let right=Camera::new(&views[1]["projection"])?;
+    if length(sub(left.origin,right.origin))<real(&policy["minimumBaselineMetres"])?{
+        return Err("E_UNIDENTIFIED: actual world-point stereo baselines are indistinguishable".into());
+    }
+    let min=policy["minimumTrackSamples"].as_u64().ok_or("E_TYPE: original stereo point observation floor")?;
+    let mx=policy["maximumObservations"].as_u64().ok_or("E_TYPE: original stereo point observation ceiling")?;
+    let a=views[0]["frames"].as_array().filter(|v|(min..=mx).contains(&(v.len()as u64))).ok_or("E_EVIDENCE: bounded original point frames")?;
+    let z=views[1]["frames"].as_array().filter(|v|v.len()==a.len()).ok_or("E_EVIDENCE: original point clocks have different extents")?;
+    b.reserve(u64::try_from(a.len())?.checked_mul(1024).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: actual world-point track")?)?;
+    let mut previous:Option<Clock>=None;
+    let mut observed=0u64;
+    let mut samples=Vec::with_capacity(a.len());
+    for (x,y) in a.iter().zip(z){
+        b.charge(896,c)?;
+        let time=clock(&x[coordinates])?;
+        if clock(&y[coordinates])?!=time||time.0<0||(coordinates=="phase"&&time.0>time.1)||
+            previous.is_some_and(|p|time.0*p.1<=p.0*time.1){
+            return Err("E_EVIDENCE: both complete visible original point clocks must align exactly".into());
+        }
+        let scaled=reduced(time.0.checked_mul(gauge.0).ok_or("E_LIMIT: physical point clock numerator")?,
+            time.1.checked_mul(gauge.1).ok_or("E_LIMIT: physical point clock denominator")?);
+        let exact=json!({"numerator":i64::try_from(scaled.0)?,"denominator":i64::try_from(scaled.1)?});
+        previous=Some(time);
+        let original_coordinate=|row:&Value|->Result<Option<[f64;2]>>{
+            let value=&row["points"][role];if value.is_null(){Ok(None)}else{Ok(Some(finite_row::<2>(value)?))}
+        };
+        let point=match (original_coordinate(x)?,original_coordinate(y)?){
+            (Some(p),Some(q))=>Some(sub(triangulate(left,right,p,q,leverage,gap,reprojection)?,reference)),
+            _=>None,
+        };
+        if point.is_some(){observed+=1;}
+        samples.push(json!({"time":exact,"value":point.unwrap_or([0.;3]),"visible":[point.is_some();3],"sigma":sigma}));
+    }
+    if min<3||observed<min{return Err("E_EVIDENCE: insufficient simultaneously observed raw material-point geometry".into());}
+    Ok(json!({"samples":samples,"phaseOrigin":samples.first().ok_or("E_EVIDENCE: original point clock origin")?["time"],
+        "sourceRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],"sourceSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
+        "state":"actual-observed-stereo-world-point","forceEvidence":false,"canonicalMutation":false,"observedSamples":observed,
+        "trackedOriginalRole":role,"occludedOriginalSamples":a.len()as u64-observed,"hiddenTrajectoryObserved":false}))
+}
+
 pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let chart=&request["chart"];
+    if chart["schema"]=="asterion.native-stereo-world-point-chart/1"{return observed_world_point(request,policy,b,c);}
     if chart["schema"]!="asterion.native-stereo-hinge-chart/1"||chart["geometricAuthority"]!="independently-measured-hinge-frame-and-arms"||
         chart["clockAuthority"]!="actual-original-camera-clock-calibration"||
         chart["frame"].as_str().is_none_or(str::is_empty){
@@ -165,6 +230,29 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
 #[cfg(test)]
 mod future_calibrated_stereo_hinge_source{
     use super::*;
+    #[test]
+    fn original_visible_material_point_yields_owned_metric_motion_without_filling_gaps(){
+        let a=json!([[200.,0.,80.,0.],[0.,200.,60.,0.],[0.,0.,1.,0.]]);
+        let z=json!([[200.,0.,80.,-40.],[0.,200.,60.,0.],[0.,0.,1.,0.]]);
+        let positions=|camera:Camera| (0..5).map(|i|{
+            let p=[0.1*f64::from(i),0.05,2.];
+            json!({"time":[i,10],"points":{"actual-material-mark":if i==2{None}else{camera.project(p)}}})
+        }).collect::<Vec<_>>();
+        let request=json!({"chart":{"schema":"asterion.native-stereo-world-point-chart/1","frame":"bench-metric",
+            "geometricAuthority":"independently-calibrated-original-stereo-world-frame","clockAuthority":"actual-original-camera-clock-calibration",
+            "clockField":"time","secondsPerClockUnit":[1,1],"positionMeasurementSigmaMetres":0.001,
+            "referenceMetres":[0.,0.05,2.],"featureRole":"actual-material-mark"},
+            "views":[{"sourceRoot":"left-root","sourceSha256":"a".repeat(64),"projection":a,"frames":positions(Camera::new(&a).unwrap())},
+            {"sourceRoot":"right-root","sourceSha256":"b".repeat(64),"projection":z,"frames":positions(Camera::new(&z).unwrap())}]});
+        let policy=json!({"maximumRayGapMetres":0.0001,"maximumReprojectionPixels":0.1,
+            "minimumTriangulationSine":0.025,"minimumBaselineMetres":0.1,"maximumPositionSigmaMetres":0.1,
+            "maximumObservations":24,"minimumTrackSamples":4});
+        let result=observe(&request,&policy,&mut Budget::new(1<<24,1<<28),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["samples"][2]["visible"],json!([false,false,false]));
+        assert!((result["samples"][3]["value"][0].as_f64().unwrap()-0.3).abs()<1.0e-9);
+        assert_eq!(result["hiddenTrajectoryObserved"],false);
+    }
+
     #[test]
     fn actual_two_camera_rays_and_clock_recover_kinematic_hinge_samples(){
         let a=json!([[200.,0.,80.,0.],[0.,200.,60.,0.],[0.,0.,1.,0.]]);
