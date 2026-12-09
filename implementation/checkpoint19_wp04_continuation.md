@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current conventional material batch:
-`420314f45cd4e719925ae2c630e52c027a485487`.
+WP04 remains source-open. Latest verified remote checkpoint before the current smooth liquid force batch:
+`8f981c70d508707f747544ad26030edddf634f1c`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5340,3 +5340,17 @@ presence by itself cannot authorize material or physical state
 injection. Comparison, journal reads and native work share the
 parent resource grant, and an independently authored source fixture
 covers substituted states, altered source and opening/resume mixups.
+
+
+An enrolled E04/K06 liquid profile now admits genuinely nonlinear
+smooth time laws, using the original signed expression, not a held
+sample or affine substitution. Native finite-volume substeps apply
+the drag-weighted force; an independent source jet bounds curvature
+and selects a bounded quadrature extent. A separately reopened
+interval force integral is consumed by the existing independent
+global momentum observer. Actual source peaks inform the CFL bound.
+The source program cannot read receiver state under this profile;
+nonsmooth, unbounded and state-dependent feedback remain separate
+unimplemented physical scopes. Signed work/tolerance and original
+clock are carried through staged recovery. Analytic convolution and
+actual stage replay fixture source added, not executed.

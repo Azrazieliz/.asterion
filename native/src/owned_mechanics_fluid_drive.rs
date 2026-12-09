@@ -2,20 +2,22 @@
 //! Force is converted to uniform horizontal acceleration via an explicit
 //! effective mass. No solid reaction or spatially distributed load is inferred.
 use super::*;
+#[path="owned_mechanics_fluid_smooth_drive.rs"]mod smooth;
+use smooth::Smooth;
 
 pub(super) struct Resolved{
     pub config:Value,pub receipts:Value,pub schedules:Vec<Schedule>,
 }
-#[derive(Clone,Copy)]
 pub(super) struct Schedule{
     pub initial:[f64;2],pub rate:[f64;2],pub peak:[f64;2],
     initial_range:[interval::Range;2],rate_range:[interval::Range;2],
+    smooth:Option<Smooth>,
 }
 const ZERO:interval::Range=interval::Range{low:0.,high:0.,defined:true};
 impl Schedule{
     fn with_direct(initial:[f64;2])->Self{
         Self{initial,rate:[0.;2],peak:initial.map(f64::abs),
-            initial_range:initial.map(interval::Range::exact),rate_range:[ZERO;2]}
+            initial_range:initial.map(interval::Range::exact),rate_range:[ZERO;2],smooth:None}
     }
     fn add(&mut self,lane:usize,law:Law,mass:f64)->Result<()>{
         use interval::Range;
@@ -34,12 +36,17 @@ impl Schedule{
             let end=self.initial_range[k].add(self.rate_range[k].mul(width));
             if !end.defined{return Err("E_NUMERIC: complete affine liquid forcing range".into());}
             let start=self.initial_range[k];
-            self.peak[k]=[start.low,start.high,end.low,end.high].into_iter().map(f64::abs).fold(0.,f64::max);
+            let affine=[start.low,start.high,end.low,end.high].into_iter().map(f64::abs).fold(0.,f64::max);
+            self.peak[k]=if let Some(row)=&self.smooth{
+                let bound=interval::Range::exact(affine).add(interval::Range::exact(row.magnitude(k,0)));
+                if !bound.defined{return Err("E_NUMERIC: combined original smooth liquid forcing peak".into());}
+                bound.high
+            }else{affine};
         }
         Ok(())
     }
     pub(super) fn time_varying(&self)->bool{
-        self.rate_range.iter().any(|bound|bound.low!=0.||bound.high!=0.)
+        self.smooth.is_some()||self.rate_range.iter().any(|bound|bound.low!=0.||bound.high!=0.)
     }
     pub(super) fn numerical_impulse(&self,elapsed:f64,drag:f64,dt:f64,alpha:f64,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
         let product=drag*dt;
@@ -48,7 +55,11 @@ impl Schedule{
             for k in 1..=16{b.charge(4,c)?;term*= -product/f64::from(k+2);sum+=term;}
             dt*dt*sum
         }else{(dt-alpha)/drag};
-        let values=std::array::from_fn(|k|alpha*(self.initial[k]+elapsed*self.rate[k])+beta*self.rate[k]);
+        let mut values=std::array::from_fn(|k|alpha*(self.initial[k]+elapsed*self.rate[k])+beta*self.rate[k]);
+        if let Some(row)=&self.smooth{
+            let added=row.numerical(elapsed,drag,dt,b,c)?;
+            for k in 0..2{values[k]+=added[k];}
+        }
         if values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual affine liquid body impulse".into());}
         Ok(values)
     }
@@ -63,8 +74,12 @@ impl Schedule{
             let tail=next.low.abs().max(next.high.abs());
             sum.add(Range::interval(-tail,tail)).mul(Range::exact(dt).square())
         }else{Range::exact(dt).sub(alpha).div(Range::exact(drag))};
-        let out=std::array::from_fn(|k|self.initial_range[k].add(self.rate_range[k].mul(Range::exact(elapsed)))
+        let mut out=std::array::from_fn(|k|self.initial_range[k].add(self.rate_range[k].mul(Range::exact(elapsed)))
             .mul(alpha).add(self.rate_range[k].mul(beta)));
+        if let Some(row)=&self.smooth{
+            let added=row.independent(elapsed,drag,dt,b,c)?;
+            for k in 0..2{out[k]=out[k].add(added[k]);}
+        }
         if out.iter().any(|v|!v.defined){return Err("E_EVIDENCE: independently enclosed affine liquid body impulse".into());}
         Ok(out)
     }
@@ -90,7 +105,8 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     if windows.len()+1!=times.len(){return Err("E_CLOCK: complete clipped-force liquid schedule".into());}
     let policy=&program["fluid"]["clippedForcePolicy"];
     let allow_affine=policy["schema"]=="asterion.native-liquid-clipped-affine-force/1";
-    if !allow_affine&&policy["schema"]!="asterion.native-liquid-clipped-constant-force/1"{
+    let allow_smooth=policy["schema"]=="asterion.native-liquid-clipped-smooth-force/1";
+    if !allow_affine&&!allow_smooth&&policy["schema"]!="asterion.native-liquid-clipped-constant-force/1"{
         return Err("E_SCOPE: liquid has no signed clipped-force conversion authority".into());
     }
     let routes=array(&policy["routes"])?;
@@ -144,7 +160,7 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         }
         let forces=array(&window["forces"])?;
         if forces.len()!=routes.len(){return Err("E_SCOPE: every actual liquid force and every signed route must be accounted for".into());}
-        let (schedule,observed)=b.with_live_scope(|b|->Result<_>{
+        let (schedule,observed,at_start,initial_rate)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(forces.len(),1280)?)?;
             let mut observed=std::collections::BTreeMap::new();
             for force in forces{
@@ -155,14 +171,17 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
                 let &(axis,lane,mass,cap)=indexed.get(&key).ok_or("E_BINDING: unadmitted pinned K06 force or coordinate in liquid")?;
                 if force["forceUnit"]!="N"{return Err("E_BINDING: liquid force conversion requires native newtons".into());}
                 let expression=&force["expression"];
-                let law=if allow_affine{
-                    affine_force(expression,program,start,source_begin,source_end,b,c)?
-                }else{constant_law(expression,program,b,c)?};
+                let (law,jets)=if allow_smooth{
+                    let (begin,rate,begin_range,whole)=smooth::admit(expression,program,start,source_begin,source_end,b,c)?;
+                    (Law{begin,rate,begin_range,rate_range:whole[1],whole:whole[0]},Some(whole))
+                }else if allow_affine{
+                    (affine_force(expression,program,start,source_begin,source_end,b,c)?,None)
+                }else{(constant_law(expression,program,b,c)?,None)};
                 if lane.is_none()&&(law.whole.low!=0.||law.whole.high!=0.||law.begin!=0.||law.rate!=0.){
                     return Err("E_SCOPE: nonzero clipped force on an unsupported liquid axis".into());
                 }
                 if law.whole.low< -cap||law.whole.high>cap||
-                    observed.insert(key,(axis,lane,law,mass)).is_some(){
+                    observed.insert(key,(axis,lane,law,mass,expression,jets)).is_some(){
                     return Err("E_RANGE: bounded and unique actual K06 liquid force contribution".into());
                 }
             }
@@ -188,9 +207,17 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             // cannot change the numerical trajectory or reproducibility.
             let mut schedule=Schedule::with_direct([real(&along[i])?,transverse.map(|v|real(&v[i])).transpose()?.unwrap_or(0.)]);
             let mut receipt=Vec::with_capacity(observed.len());
-            for ((namespace,revision,object,driver,coordinate),(axis,lane,law,mass)) in observed{
+            let mut at_start=schedule.initial;let mut initial_rate=schedule.rate;
+            let smooth=if allow_smooth{b.reserve(1024)?;Some(Smooth::new(policy,program,source_begin,start)?)}else{None};
+            schedule.smooth=smooth;
+            for ((namespace,revision,object,driver,coordinate),(axis,lane,law,mass,expression,jets)) in observed{
                 b.charge(48,c)?;
-                if let Some(lane)=lane{schedule.add(lane,law,mass)?;}
+                if let Some(lane)=lane{
+                    at_start[lane]+=law.begin/mass;initial_rate[lane]+=law.rate/mass;
+                    if let Some(smooth)=&mut schedule.smooth{
+                        smooth.add(lane,expression,mass,jets.ok_or("E_INTEGRITY: admitted original smooth force jet")?,b,c)?;
+                    }else{schedule.add(lane,law,mass)?;}
+                }
                 for label in [namespace,revision,object,driver]{b.reserve(label.len() as u64)?;}
                 receipt.push(json!({"source":{"namespace":namespace,"revision":revision,"object":object},
                     "driver":driver,"coordinate":coordinate,"forceNewtons":law.begin,"forceRateNewtonsPerSecond":law.rate,
@@ -198,15 +225,21 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
                     "sourceForceEnclosureNewtons":[law.whole.low,law.whole.high],
                     "accelerationMetresPerSecondSquared":law.begin/mass}));
             }
+            if at_start.iter().chain(&initial_rate).any(|v|!v.is_finite()){
+                return Err("E_NUMERIC: combined initial clipped force acceleration and rate".into());
+            }
             schedule.certify(source_end.sub(source_begin))?;
-            Ok((schedule,receipt))
+            Ok((schedule,receipt,at_start,initial_rate))
         })?;
         let observed=Value::Array(observed);
         let retained=super::super::held(&observed,b,c)?;b.reserve(retained)?;
-        resolved["accelerationMetresPerSecondSquared"][i]=json!(schedule.initial[0]);
-        if across{resolved["grid"]["accelerationAcrossMetresPerSecondSquared"][i]=json!(schedule.initial[1]);}
-        receipts.push(json!({"start":times[i],"end":times[i+1],"sources":observed,
-            "effectiveAlongAcrossAcceleration":schedule.initial,"effectiveAlongAcrossAccelerationRate":schedule.rate}));
+        if let Some(smooth)=&schedule.smooth{b.reserve(smooth.footprint())?;}
+        resolved["accelerationMetresPerSecondSquared"][i]=json!(at_start[0]);
+        if across{resolved["grid"]["accelerationAcrossMetresPerSecondSquared"][i]=json!(at_start[1]);}
+        let mut receipt=json!({"start":times[i],"end":times[i+1],"sources":observed,
+            "effectiveAlongAcrossAcceleration":at_start,"effectiveAlongAcrossAccelerationRate":initial_rate});
+        if let Some(smooth)=&schedule.smooth{receipt["actualSmoothForceIntegration"]=smooth.receipt();}
+        receipts.push(receipt);
         schedules.push(schedule);
     }
     Ok(Some(Resolved{config:resolved,receipts:Value::Array(receipts),schedules}))

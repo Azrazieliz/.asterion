@@ -457,6 +457,24 @@ mod future_source_window_fixtures{
         ramp["clippedForceWindows"][0]["forces"][0]["expression"]=json!({"op":"mul","args":[{"op":"time"},{"op":"time"}]});
         assert!(animate(&affine_program,&ramp,&mut make_budget(),&c).is_err());
 
+        let mut smooth_program=signed.clone();
+        let smooth=&mut smooth_program["fluid"]["clippedForcePolicy"];
+        smooth["schema"]=json!("asterion.native-liquid-clipped-smooth-force/1");
+        smooth["maximumQuadratureCells"]=json!(256);
+        smooth["maximumImpulseErrorMetresPerSecond"]=json!(1e-10);
+        let mut wave=driven.clone();
+        for n in 0..2{
+            wave["clippedForceWindows"][n]["forces"][0]["expression"]=json!({"op":"sin","args":[{"op":"time"}]});
+        }
+        let direct_wave=animate(&smooth_program,&wave,&mut make_budget(),&c).unwrap();
+        assert_ne!(direct_wave["conservation"]["frames"],whole["conservation"]["frames"]);
+        assert_eq!(direct_wave["conservation"]["clippedForceEvidence"][0]["actualSmoothForceIntegration"]["actualOriginalSourceTermCount"],1);
+        let first_wave=stage(&smooth_program,&json!({"source":wave,"frontier":null}),&mut make_budget(),&c).unwrap();
+        let resumed_wave=stage(&smooth_program,&json!({"source":wave,"frontier":first_wave["frontier"]}),&mut make_budget(),&c).unwrap();
+        assert_eq!(resumed_wave["frame"],direct_wave["frames"][1]);
+        assert_eq!(resumed_wave["conservation"]["clippedForceEvidence"],direct_wave["conservation"]["clippedForceEvidence"]);
+        wave["clippedForceWindows"][0]["forces"][0]["expression"]=json!({"op":"coordinate","index":0});
+        assert!(animate(&smooth_program,&wave,&mut make_budget(),&c).unwrap_err().to_string().contains("receiving state"));
         let mut periodic=source.clone();
         periodic["periodic"]=json!(true);
         periodic["channel"]["maximumWarmCycles"]=json!(2);
