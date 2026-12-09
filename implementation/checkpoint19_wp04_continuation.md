@@ -3841,3 +3841,10 @@ observer reconstructs support rates with free coordinates held fixed
 and uses the original mass rows. The future moving-wall fixture
 requires +3 J body kinetic energy, +6 J drive work, and −3 J material
 loss. General dense-metric work closure is not claimed.
+
+The signed impact work gate now extends to dense original metrics.
+It contracts the actual direct-mass expressions at the original
+impact phase or independently solves the original inverse-mass
+equations with directed elimination. A separate future fixture
+checks distinct known direct and inverse cross-coordinate couplings.
+Unproved pivots fail closed rather than trusting the producer factor.

@@ -58,6 +58,7 @@ fn anchor(row:&Value)->Result<[f64;3]>{
     if result.iter().any(|v|*v<0.){return Err("E_RANGE: actual positive material anchor coordinate".into());}Ok(result)
 }
 #[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
+#[path="owned_mechanics_impact_work_metric.rs"]mod work_metric;
 
 fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<(&'a Value,&'a Value,expression::SparseGradient)>{
@@ -287,20 +288,9 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         if work_policy.is_some_and(|v|v<=0.){
             return Err("E_SCOPE: positive authored impact energy-work closure tolerance".into());
         }
-        let source_inverse=inputs["inverseMass"]["diagonal"].as_array().filter(|v|v.len()==length)
-            .filter(|_|work_policy.is_some()&&optional(inputs,"massMatrix").is_none());
-        let energy_balance=if let Some(inverse)=source_inverse{
+        let energy_balance=if work_policy.is_some(){
             b.with_live_scope(|b|->Result<Value>{
-                let mut kinetic=exact(0.);
-                for (i,row) in inverse.iter().enumerate(){
-                    b.charge(64,c)?;
-                    let mass=real(row)?;
-                    if mass<0.{return Err("E_EVIDENCE: actual diagonal impact work coefficient".into());}
-                    if mass==0.{continue;}
-                    let pre=exact(velocity[i]);let post=exact(after[i]);
-                    let delta=if velocity[i]==after[i]{exact(0.)}else{post.sub(pre)};
-                    kinetic=kinetic.add(delta.mul(post.add(pre)).mul(exact(0.5)).div(exact(mass)));
-                }
+                let (kinetic,metric_scope)=work_metric::observe(inputs,&before_phase,velocity,&after,program,b,c)?;
                 // Holding free coordinates fixed isolates the source clock
                 // rate and any prescribed pinned support drift in the
                 // actual relative normal and material tangent coordinates.
@@ -328,12 +318,9 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 Ok(json!({"state": if admissible{"proved-to-signed-joule-tolerance"}else if defect.defined{"observed-not-gated"}else{"unresolved"},
                     "bodyKineticChangeBoundsJoules":enclosure(kinetic),"prescribedBoundaryWorkBoundsJoules":enclosure(boundary),
                     "materialRelativeWorkBoundsJoules":enclosure(dissipated),"closureDefectBoundsJoules":enclosure(defect),
-                    "signedToleranceJoules":work_policy,"metricScope":"actual-fixed-diagonal-Cartesian-free-coordinates"}))
+                    "signedToleranceJoules":work_policy,"metricScope":metric_scope}))
             })?
-        }else{
-            if work_policy.is_some(){return Err("E_SCOPE: independently gated impact work requires the admitted original fixed Cartesian diagonal mass".into());}
-            Value::Null
-        };
+        }else{Value::Null};
         if !energy_balance.is_null(){
             let retained=super::held(&energy_balance,b,c)?;b.reserve(retained)?;
         }
