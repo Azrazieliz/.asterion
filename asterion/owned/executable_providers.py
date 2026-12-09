@@ -1731,7 +1731,7 @@ class ExecutableNativeConstructor:
                 measured_contract=contract(measured_absorption,["revision","seed",*measured_defaults],
                     ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
                 measured_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
-                plans.append({**base,"operation":measured_absorption,"kind":"native-measured-volume-absorption","entries":{},
+                plans.append({**base,"operation":measured_absorption,"kind":"native-measured-volume-absorption","output_title":"Measured transparent surface","entries":{},
                     "mode":"deterministic","input_defaults":measured_defaults,"contract":measured_contract,
                     "maximum_absorption_originals":max(3,solid["maximumSources"]),"max_input_bytes":profile["maximum_source_bytes"]})
                 assembly.object("production/measured-transparent-material/"+label,"owned:production-interface",{

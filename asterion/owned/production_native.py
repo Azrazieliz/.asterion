@@ -133,7 +133,7 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
         ("construction_id", call("identity", const(namespace), get(inputs, "/seed"), record(scope=var("identity_scope"), role=const("construction")))),
     ]
     payload = merge(payload, record(role=const("executable.results"), construction=var("construction_id"),
-        title=get(inputs, "/instruction", ""), acquisitionState=const("trained_candidate") if acquisition_state is None else acquisition_state))
+        title=get(inputs, "/instruction", plan.get("output_title", "")), acquisitionState=const("trained_candidate") if acquisition_state is None else acquisition_state))
     artifacts = const([])
     exports = const([])
     if encoded is not None:

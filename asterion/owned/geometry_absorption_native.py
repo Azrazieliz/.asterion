@@ -30,6 +30,6 @@ def measured_absorption_program(namespace, plan):
         construction=R(asset=V("asset"), surfaceProducer=C(plan["operation"]), measuredNativeAbsorption=V("proof"),
             conventionalExport=R(state=C("unavailable"), reason=G(V("proof"), "/conventionalReadback")),
             exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
-        acquisition_state=C("measured_original_transparent_absorption_candidate")))
+        medium="media:mesh", acquisition_state=C("measured_original_transparent_absorption_candidate")))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1",
         "functions": {**uuid_functions(), **resource_functions(), **source_functions()}, "body": body}
