@@ -307,6 +307,95 @@ pub(in super::super) fn section(triangles:&[Triangle],axis:usize,level:f64,offse
     })
 }
 
+// Clip a single original oriented face without manufacturing cap faces.
+// The verifier integrates only actual pressure-bearing exterior triangles.
+fn clip_open_face(face:Polygon,plane:&RationalPlane,keep:Ordering,owns_coincident:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<Polygon>{
+    if face.is_empty(){return Ok(face);}
+    let mut previous=face.last().ok_or("E_INVARIANT: original exterior face predecessor")?;
+    let mut from=plane.side(previous,b,c)?;
+    let mut all_coincident=true;
+    let mut clipped=Vec::new();
+    for point in &face{
+        b.charge(16,c)?;
+        let to=plane.side(point,b,c)?;
+        all_coincident&=to==Ordering::Equal;
+        if from!=to&&from!=Ordering::Equal&&to!=Ordering::Equal{
+            append(&mut clipped,&RationalVertex::cut(previous,point,plane,b,c)?,b,c)?;
+        }
+        if to==keep||to==Ordering::Equal{append(&mut clipped,point,b,c)?;}
+        previous=point;from=to;
+    }
+    if all_coincident&&!owns_coincident{return Ok(Vec::new());}
+    if clipped.len()>1&&clipped[0]==clipped[clipped.len()-1]{clipped.pop();}
+    Ok(clipped)
+}
+
+pub(in super::super) fn exterior_pressure_projection(triangles:&[Triangle],column:Column,axis:usize,vertical:usize,
+    offset:f64,head_above_datum:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if axis>=3||vertical>=3||axis==vertical||!head_above_datum.defined{
+        return Err("E_BINDING: original independently observed wet exterior projected axes".into());
+    }
+    column.check()?;
+    let lane=column.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: original pressure projection lane")?;
+    if column.axes.contains(&vertical){return Err("E_BINDING: actual exterior height orthogonal to the column plane".into());}
+    b.with_live_scope(|b|{
+        let [lo,hi]=column.extents[lane];
+        let first=RationalPlane::axis_pullback(axis,lo,offset,b,c)?;
+        let last=RationalPlane::axis_pullback(axis,hi,offset,b,c)?;
+        b.reserve(first.resident_bytes()?.checked_add(last.resident_bytes()?).ok_or("E_LIMIT: exterior face clipping planes")?)?;
+        let e=Range::exact;
+        let mut observed=e(0.);
+        for face in triangles{
+            b.charge(52,c)?;
+            let contribution=b.with_live_scope(|b|->Result<Range>{
+                let mut original=Vec::with_capacity(3);
+                b.reserve(3*96)?;
+                for point in face{
+                    append(&mut original,&RationalVertex::from_binary64(*point,b,c)?,b,c)?;
+                }
+                let normal=RationalVertex::orientation(&original[0],&original[1],&original[2],axis,b,c)?;
+                if normal==Ordering::Equal{return Ok(e(0.));}
+                // On an exactly coincident shared plane, the wet side is
+                // the one to which the original exterior normal points.
+                // Never count the same original projected area twice.
+                let lo_clip=clip_open_face(original,&first,Ordering::Greater,normal==Ordering::Greater,b,c)?;
+                let clip=clip_open_face(lo_clip,&last,Ordering::Less,normal==Ordering::Less,b,c)?;
+                let mut supported=e(0.);
+                for i in 1..clip.len().saturating_sub(1){
+                    b.charge(160,c)?;
+                    let tri=[&clip[0],&clip[i],&clip[i+1]];
+                    let (_,ar)=tri[0].presentation(b,c)?;
+                    let (_,zr)=tri[1].presentation(b,c)?;
+                    let (_,tr)=tri[2].presentation(b,c)?;
+                    let parse=|r:[f64;2]|Range::interval(r[0],r[1]);
+                    let [a,z,t]=[ar.map(parse),zr.map(parse),tr.map(parse)];
+                    let j=(axis+1)%3;let k=(axis+2)%3;
+                    let twice=z[j].sub(a[j]).mul(t[k].sub(a[k])).sub(z[k].sub(a[k]).mul(t[j].sub(a[j])));
+                    let heights=[a[vertical],z[vertical],t[vertical]].map(|height|height.sub(e(datum)));
+                    // The force law covers only entirely submerged
+                    // original face fragments, including exact plane
+                    // coincidences whose neighboring occupancy is zero.
+                    if heights.iter().any(|&v|{
+                        let clearance=head_above_datum.sub(v);
+                        !clearance.defined||clearance.low<minimum_clearance
+                    }){
+                        return Err("E_EVIDENCE: independent original pressure-bearing exterior lacks required submerged clearance".into());
+                    }
+                    let arm=heights[0].add(heights[1]).add(heights[2]).div(e(3.));
+                    let value=twice.mul(e(0.5)).mul(head_above_datum.sub(arm)).neg();
+                    if !value.defined{return Err("E_EVIDENCE: valid pressure projection of each actual original hull fragment".into());}
+                    supported=supported.add(value);
+                }
+                Ok(supported)
+            })?;
+            observed=observed.add(contribution);
+        }
+        if !observed.defined{return Err("E_EVIDENCE: independently projected exterior pressure force".into());}
+        Ok(observed)
+    })
+}
+
 /// A fixed-water split of a column while an outside actuator moves the
 /// complete submerged solid horizontally. The positive displacement can
 /// move between columns; water masses must not be changed by this split.

@@ -68,6 +68,32 @@ impl Cross{
         })
     }
 
+    // Independent geometric balance: do not infer fluid force
+    // from the producer's interface caps or its nominated impulse.
+    // Integrate the exact locally clipped original exterior shell.
+    fn exterior_force(&self,source:&[Triangle],solid:Range,state:State,water:&[[f64;4]],bed:&[f64],
+        density:f64,gravity:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        b.with_live_scope(|b|{
+            let occupied=self.occupies(source,solid,state,b,c)?;
+            let axes=self.columns.first().ok_or("E_BINDING: original independently admitted pressure lane")?.axes;
+            let vertical=(0..3).find(|axis|!axes.contains(axis)).ok_or("E_BINDING: original upright immersed-solid source")?;
+            let datum=self.lower_y;
+            let e=Range::exact;
+            let mut projected=e(0.);
+            for ((&cell,&column),volume) in self.cells.iter().zip(&self.columns).zip(occupied){
+                b.charge(96,c)?;
+                let first=*bed.get(cell).ok_or("E_BINDING: original exterior-pressure floor datum")?;
+                let depth=water.get(cell).ok_or("E_BINDING: actual original wet pressure support")?[0];
+                let liquid=e(first).sub(e(datum)).add(e(depth));
+                let head=liquid.add(volume.div(e(self.area)));
+                projected=projected.add(occupancy::exterior_pressure_projection(source,column,self.world_axis,vertical,state.displacement,head,datum,self.minimum_clearance,b,c)?);
+            }
+            let force=projected.mul(e(density)).mul(e(gravity));
+            if !force.defined{return Err("E_EVIDENCE: finite independently integrated hull exterior pressure force".into());}
+            Ok(force)
+        })
+    }
+
     pub(in super::super::super) fn hydrostatic_half(&self,source:&[Triangle],solid:Range,state:State,
         water:&[[f64;4]],bed:&[f64],mass:f64,density:f64,gravity:f64,head_error:f64,dt:f64,
         ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Vec<f64>)>{
@@ -91,6 +117,11 @@ impl Cross{
             if residual.defined&&residual.low>= -policy.impulse_error&&residual.high<=policy.impulse_error{
                 let next=State{velocity:candidate,displacement:state.displacement+dt*midpoint_velocity};
                 self.check_state(next)?;
+                let exterior=self.exterior_force(source,solid,midpoint,water,bed,density,gravity,b,c)?;
+                let direct=impulse.sub(exterior.mul(e(dt)));
+                if !direct.defined||direct.low< -policy.impulse_error||direct.high>policy.impulse_error{
+                    return Err("E_EVIDENCE: accepted column force does not agree with the separately clipped original exterior pressure impulse".into());
+                }
                 // Independently bind the actual committed drift and the force
                 // evaluation coordinate; endpoint rounding does not grant a
                 // larger radial lane or excuse a path reversal.
@@ -104,7 +135,8 @@ impl Cross{
                 }else{origin.add(Range::interval(0.,dt).mul(velocities))};
                 let kinetic=e(0.5).mul(impulse).mul(e(next.velocity).add(e(state.velocity)));
                 let effective=self.observe_pressure(source,solid,state,next,water,bed,density,gravity,head_error,
-                    path,Some((impulse,kinetic,residual.low.abs().max(residual.high.abs()))),ledger,b,c)?;
+                    path,Some((impulse,kinetic,residual.low.abs().max(residual.high.abs()),
+                        direct.low.abs().max(direct.high.abs()))),ledger,b,c)?;
                 return Ok((next,effective));
             }
             let representative=0.5*force.low+0.5*force.high;
@@ -136,6 +168,12 @@ mod fixtures{
         // True projected tetra section is (1-.5)^2/2. Difference
         // in opposed full heads is -1+(7-1)/(8*6*2) = -0.9375 m.
         assert!(observed.low<= -0.9375&&observed.high>= -0.9375);
+        let exterior=route.exterior_force(&original,solid,initial,&water,&bed,1.,8.,&mut b,&c).unwrap();
+        assert!(exterior.low<= -0.9375&&exterior.high>= -0.9375);
+        let mut level=water;
+        level[1][0]=level[0][0]+0.0625;
+        let balanced=route.exterior_force(&original,solid,initial,&level,&bed,1.,8.,&mut b,&c).unwrap();
+        assert!(balanced.low<=0.&&balanced.high>=0.&&balanced.low> -1e-10&&balanced.high<1e-10);
         let mut ledger=Ledger::new();
         let dt=1./1024.;
         let (next,_)=route.hydrostatic_half(&original,solid,initial,&water,&bed,1.,1.,8.,1e-10,dt,&mut ledger,&mut b,&c).unwrap();

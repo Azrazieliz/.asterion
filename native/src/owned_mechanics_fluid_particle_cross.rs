@@ -16,7 +16,7 @@ pub(in super::super) struct Ledger{
     count:usize,work:Range,moved:Range,absolute:Range,
     kicks:usize,pairs:usize,water_impulse:Range,solid_impulse:Range,dissipation:Range,
     pressure_steps:usize,pressure_impulse:Range,pressure_work:Range,pressure_body_work:Range,
-    absolute_pressure_residual:Range,maximum_pressure_impulse_residual:f64,
+    absolute_pressure_residual:Range,maximum_pressure_impulse_residual:f64,maximum_exterior_impulse_residual:f64,
 }
 impl Ledger{
     pub(in super::super) fn new()->Self{
@@ -24,7 +24,7 @@ impl Ledger{
         Self{count:0,work:zero,moved:zero,absolute:zero,
             kicks:0,pairs:0,water_impulse:zero,solid_impulse:zero,dissipation:zero,
             pressure_steps:0,pressure_impulse:zero,pressure_work:zero,pressure_body_work:zero,
-            absolute_pressure_residual:zero,maximum_pressure_impulse_residual:0.}
+            absolute_pressure_residual:zero,maximum_pressure_impulse_residual:0.,maximum_exterior_impulse_residual:0.}
     }
 }
 pub(in super::super) const LAW:&str="prescribed horizontal pressure-transport-pressure split, exact swept clipped occupancy, water mass unchanged by actuator";
@@ -163,7 +163,7 @@ impl Cross{
         self.observe_pressure(source,solid,previous,next,water,bed,density,gravity,head_error,path,None,ledger,b,c)
     }
     fn observe_pressure(&self,source:&[Triangle],solid:Range,previous:State,next:State,water:&[[f64;4]],bed:&[f64],
-        density:f64,gravity:f64,head_error:f64,path:Range,pressure:Option<(Range,Range,f64)>,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        density:f64,gravity:f64,head_error:f64,path:Range,pressure:Option<(Range,Range,f64,f64)>,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         self.check_state(previous)?;
         self.check_state(next)?;
         let (occupancy,updated)=b.with_live_scope(|b|{
@@ -196,7 +196,7 @@ impl Cross{
             let observe=occupancy::exchange(&before,&after,&affected,solid,density,gravity,self.volume_error,head_error,b,c)?;
             let mut updated=*ledger;
             updated.moved=updated.moved.add(observe.moved_volume);
-            if let Some((impulse,kinetic_work,impulse_residual))=pressure{
+            if let Some((impulse,kinetic_work,impulse_residual,exterior_residual))=pressure{
                 let residual=observe.prescribed_work.add(kinetic_work);
                 if !residual.defined{return Err("E_EVIDENCE: independently observed native pressure plus hull work".into());}
                 updated.pressure_steps=updated.pressure_steps.checked_add(1).ok_or("E_LIMIT: hydrostatic recoil half-step population")?;
@@ -204,6 +204,7 @@ impl Cross{
                 updated.pressure_work=updated.pressure_work.add(observe.prescribed_work);
                 updated.pressure_body_work=updated.pressure_body_work.add(kinetic_work);
                 updated.maximum_pressure_impulse_residual=updated.maximum_pressure_impulse_residual.max(impulse_residual);
+                updated.maximum_exterior_impulse_residual=updated.maximum_exterior_impulse_residual.max(exterior_residual);
                 updated.work=updated.work.add(residual);
                 let error=e(residual.high.abs().max(residual.low.abs()));
                 updated.absolute=updated.absolute.add(error);
@@ -335,6 +336,8 @@ impl Cross{
                 receipt["hydrostaticRecoil"]=json!({"law":pressure::LAW,"observedHalfSteps":l.pressure_steps,
                     "maximumHalfStepSeconds":policy.max_half_step,"maximumImpulseResidualNewtonSeconds":policy.impulse_error,
                     "maximumObservedImpulseResidualNewtonSeconds":l.maximum_pressure_impulse_residual,
+                    "maximumIndependentExteriorImpulseResidualNewtonSeconds":l.maximum_exterior_impulse_residual,
+                    "pressureVerifier":"oriented clipped original wet faces; excludes newly created column caps",
                     "opposingColumnPotentialWorkJoules":interval(l.pressure_work),"hullPressureKineticWorkJoules":interval(l.pressure_body_work),
                     "hullPressureImpulseNewtonSeconds":interval(l.pressure_impulse),
                     "absoluteUnbalancedPressureWorkJoules":interval(l.absolute_pressure_residual),
@@ -403,17 +406,19 @@ pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mu
         let hydro=if pressure{
             if recovery["law"]!=pressure::LAW||size(&recovery["observedHalfSteps"])?!=count
                 ||recovery["separateFluidVelocityPressureKick"]!=false
+                ||recovery["pressureVerifier"]!="oriented clipped original wet faces; excludes newly created column caps"
                 ||real(&recovery["maximumHalfStepSeconds"])?!=real(&source_pressure["maximumHalfStepSeconds"])?
                 ||real(&recovery["maximumImpulseResidualNewtonSeconds"])?!=real(&source_pressure["maximumImpulseResidualNewtonSeconds"])?{
                 return Err("E_BINDING: original independently admitted pressure and pressure half-step scope".into());
             }
             let residual=real(&recovery["maximumObservedImpulseResidualNewtonSeconds"])?;
+            let independent=real(&recovery["maximumIndependentExteriorImpulseResidualNewtonSeconds"])?;
             let momentum_limit=real(&source_pressure["maximumImpulseResidualNewtonSeconds"])?;
             let column=read_interval(&recovery["opposingColumnPotentialWorkJoules"])?;
             let body=read_interval(&recovery["hullPressureKineticWorkJoules"])?;
             let unbalanced=read_interval(&recovery["absoluteUnbalancedPressureWorkJoules"])?;
             let combined=column.add(body);
-            if residual<0.||residual>momentum_limit||unbalanced.low<0.||unbalanced.high>limit||
+            if residual<0.||residual>momentum_limit||independent<0.||independent>momentum_limit||unbalanced.low<0.||unbalanced.high>limit||
                 !combined.defined||combined.low>unbalanced.high||combined.high< -unbalanced.high{
                 return Err("E_EVIDENCE: total unresolved pressure recoil work or observed impulse grant exceeded".into());
             }
@@ -527,13 +532,14 @@ pub(in super::super) fn merge(before:&mut Value,after:&Value)->Result<()>{
         let a=&mut before["hydrostaticRecoil"];
         let z=&after["hydrostaticRecoil"];
         if !a.is_null()||!z.is_null(){
-            for field in ["law","maximumHalfStepSeconds","maximumImpulseResidualNewtonSeconds","separateFluidVelocityPressureKick"]{
+            for field in ["law","maximumHalfStepSeconds","maximumImpulseResidualNewtonSeconds","separateFluidVelocityPressureKick","pressureVerifier"]{
                 if a[field]!=z[field]{return Err("E_BINDING: immutable authored submerged pressure authority changed".into());}
             }
             a["observedHalfSteps"]=json!(size(&a["observedHalfSteps"])?.checked_add(size(&z["observedHalfSteps"])?)
                 .ok_or("E_LIMIT: retained total hydrostatic recoil steps")?);
-            a["maximumObservedImpulseResidualNewtonSeconds"]=json!(real(&a["maximumObservedImpulseResidualNewtonSeconds"])?
-                .max(real(&z["maximumObservedImpulseResidualNewtonSeconds"])?));
+            for field in ["maximumObservedImpulseResidualNewtonSeconds","maximumIndependentExteriorImpulseResidualNewtonSeconds"]{
+                a[field]=json!(real(&a[field])?.max(real(&z[field])?));
+            }
             for field in ["opposingColumnPotentialWorkJoules","hullPressureKineticWorkJoules","hullPressureImpulseNewtonSeconds",
                 "absoluteUnbalancedPressureWorkJoules"]{
                 let merged=read_interval(&a[field])?.add(read_interval(&z[field])?);

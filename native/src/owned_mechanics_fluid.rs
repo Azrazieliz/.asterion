@@ -1147,6 +1147,8 @@ mod future_liquid_source_fixtures{
         let flow=&moved["conservation"];
         let receipt=&flow["immersedParticleExchange"]["reciprocalCrossColumnExchange"];
         assert_eq!(receipt["hydrostaticHorizontalRecoilResolved"],true);
+        assert_eq!(receipt["hydrostaticRecoil"]["pressureVerifier"],"oriented clipped original wet faces; excludes newly created column caps");
+        assert!(real(&receipt["hydrostaticRecoil"]["maximumIndependentExteriorImpulseResidualNewtonSeconds"]).unwrap()<=1e-12);
         assert_eq!(receipt["observedDragHalfSteps"],0);
         assert!(real(&receipt["hydrostaticRecoil"]["hullPressureImpulseNewtonSeconds"][1]).unwrap()<0.);
         assert!(real(&receipt["hydrostaticRecoil"]["opposingColumnPotentialWorkJoules"][1]).unwrap()<0.);
