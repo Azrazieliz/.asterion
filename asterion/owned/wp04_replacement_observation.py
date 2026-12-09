@@ -67,6 +67,8 @@ def observe_motion_replacement(native,reference,budget):
     expected=(x,y,0.)
     expected_derivative=(-y*rate,x*rate,0.)
     recorded={}
+    max_position=0.
+    max_velocity=0.
     steps=native["steps"]
     for name in names:
         budget.charge(work=100)
@@ -88,10 +90,13 @@ def observe_motion_replacement(native,reference,budget):
         actual_pos,actual_vel=vector(record.get("position")),vector(record.get("velocity"))
         selected=alternative if name=="unfamiliar" else {"phase":reference["phase"],"position":list(expected),
                     "velocity":list(expected_derivative),"role":role}
+        position_error=vec_error(actual_pos,vector(selected["position"]))
+        velocity_error=vec_error(actual_vel,vector(selected["velocity"]))
         if (rational(record.get("phase"))!=rational(selected["phase"]) or record.get("role")!=selected["role"]
-                or vec_error(actual_pos,vector(selected["position"]))>q_limit
-                or vec_error(actual_vel,vector(selected["velocity"]))>v_limit):
+                or position_error>q_limit or velocity_error>v_limit):
             fail("D19 actual receiver failed the independent compatibility witness", step=name)
+        max_position=max(max_position,position_error)
+        max_velocity=max(max_velocity,velocity_error)
         recorded[name]=(support,actual_pos,actual_vel)
     before,after,history=(recorded[name] for name in ("before","after","history"))
     if (before[0]!=after[0] or before!=history or vec_error(before[1],after[1])>q_limit
@@ -106,7 +111,9 @@ def observe_motion_replacement(native,reference,budget):
         fail("D19 purported rejection did not exercise the actual incompatible native operation")
     report={"actualCompatibleReceivers":2,"actualUnfamiliarMotionExercised":True,
             "actualPredecessorReplayUnchanged":True,"positionError":vec_error(before[1],after[1]),
-            "velocityError":vec_error(before[2],after[2]),"actualAdverseRejection":result["actualError"]}
+            "velocityError":vec_error(before[2],after[2]),"actualAdverseRejection":result["actualError"],
+            "maximumActualIndependentPositionErrorMetres":max_position,
+            "maximumActualIndependentVelocityErrorMetresPerSecond":max_velocity}
     if "d19-signed-replacement" in steps:
         from .wp04_d19_signed_replacement import observe_dispatched_replacement
         report["actualSignedMechanismReplacement"]=observe_dispatched_replacement(native,recorded,budget)

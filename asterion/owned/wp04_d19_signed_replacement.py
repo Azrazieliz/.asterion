@@ -4,7 +4,7 @@ import time
 from uuid import UUID
 
 from .contracts import OwnedFault
-from .independent_package import CborDocument, IndependentPackageReader, Limits, chunk_ref, expect
+from .independent_package import CborDocument, IndependentPackageReader, Limits, chunk_ref, expect, uint
 
 
 def _fail(message, **details):
@@ -83,6 +83,25 @@ def _dispatch_program(data, identity, budget, limits):
         _fail("D19 signed typed native program has no actual dispatcher binding data")
 
 
+def _signed_fidelity(document):
+    fidelity=document.root.field("fidelity")
+    result={}
+    for name in ("position_error_m","velocity_error_m_per_s"):
+        interval=fidelity.field(name)
+        values={}
+        for endpoint in ("lower","upper"):
+            value=interval.field(endpoint)
+            numerator=uint(value.field("numerator"),(1<<63)-1)
+            denominator=uint(value.field("denominator"))
+            if not denominator:
+                _fail("D19 signed fidelity interval has an invalid rational denominator",measure=name)
+            values[endpoint]={"numerator":numerator,"denominator":denominator}
+        if values["lower"]["numerator"]!=0 or values["upper"]["numerator"]<=0:
+            _fail("D19 stable fidelity must bound nonnegative numerical error with a positive ceiling",measure=name)
+        result[name]=values
+    return result
+
+
 def _signed_export(reader, operation, budget):
     report=reader.report()
     if report["authority"]!="authorized-for-observation" or report["profile"]!="E04":
@@ -109,6 +128,10 @@ def _signed_export(reader, operation, budget):
     with reader.chunk(contract) as observed_contract:
         if observed_contract.kind!=6 or not observed_contract.data:
             _fail("D19 signed operation contract bytes do not reopen as native content")
+        fidelity=None
+        if operation.startswith("animation.d19-hinge-transform/"):
+            with CborDocument(observed_contract.data,budget,reader.limits,borrowed=True) as document:
+                fidelity=_signed_fidelity(document)
     with reader.chunk(body) as module:
         if module.kind!=6 or len(module.data)!=size:
             _fail("D19 verified native operative chunk differs from the signed body reference")
@@ -127,6 +150,7 @@ def _signed_export(reader, operation, budget):
     return {"namespace":report["namespace"],"revision":report["revision"],"signedManifestChunk":report["signedManifestChunk"],
             "genesis":info["genesis"].hex(),"parents":[row.hex() for row in info["parents"]],
             "mechanism":mechanism,"contract":contract.hex(),"accessPolicySha256":policy_hash,
+            **({"fidelity":fidelity} if fidelity is not None else {}),
             "body":body.hex(),"bodyBytes":size,"programPayloadSha256":program_digest,"closure":closure.hex(),"verifiedClosureDigest":verified["closureDigest"]}
 
 

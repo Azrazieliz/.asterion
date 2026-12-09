@@ -16,7 +16,7 @@ from asterion.owned.full_product_validation import ObservedProduct
 from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile, ExperimentGrant, NativeExperimentSession, exact_pointer
 from asterion.owned.wp04_d19_qualification import (
-    ATTACHMENTS,EQUATIONS,METRICS,OUTPUT,RAW_STAGES,build_d19_request,d19_measurement_input,seal_d19_task,
+    ATTACHMENTS,EQUATIONS,METRICS,OUTPUT,RAW_STAGES,build_d19_request,d19_measurement_input,require_signed_fidelity,seal_d19_task,
 )
 
 
@@ -36,10 +36,10 @@ def _recipe():
     novel=deepcopy(known)
     novel.update(phase=[1,4],time=[1,2],driver="independent/hinge")
     return dict(sources=sources,attachments=attachments,operation="animation.d19-hinge-transform/ordinary",known=known,
-                unfamiliar=novel,reference={"maximumPositionError":.00001,"maximumVelocityError":.00001,
+                unfamiliar=novel,reference={"maximumPositionError":1e-8,"maximumVelocityError":1e-7,
                 "unfamiliar":{"phase":[1,4],"position":[.397,.03,0],"velocity":[-.01,.04,0],"role":"hinge"}},
                 adverse_role="outside-retained-hinge-contract",adverse_error="E_ASSERT",
-                equation_tolerances={"retargeted_tip_metres":1e-7,"retargeted_tip_velocity_metres_per_second":1e-7},
+                equation_tolerances={"retargeted_tip_metres":1e-8,"retargeted_tip_velocity_metres_per_second":1e-7},
                 export_policy={},max_input_bytes=1<<20)
 
 
@@ -68,6 +68,25 @@ def test_d19_exact_stable_export_actual_clips_and_same_adverse_native_path_are_b
     changed["attachments"]["after"]["policy"]["activeLease"]="unedited-lease-not-admitted"
     with pytest.raises(OwnedFault,match="actual.*authorization cannot change|owner-issued motion authorization cannot change"):
         build_d19_request(**changed)
+
+
+def test_d19_independent_limit_can_never_exceed_actual_signed_contract():
+    zero={"numerator":0,"denominator":1}
+    fidelity={name:{"lower":zero,"upper":{"numerator":1,"denominator":denominator}}
+              for name,denominator in (("position_error_m",10**8),("velocity_error_m_per_s",10**7))}
+    contracts={role:{"fidelity":deepcopy(fidelity)} for role in ("active","predecessor","history")}
+    enrollment=build_d19_request(**_recipe())["truth"]["wp04D19Enrollment"]
+    observed={"positionError":1e-9,"velocityError":2e-8,"maximumActualIndependentPositionErrorMetres":8e-9,
+              "maximumActualIndependentVelocityErrorMetresPerSecond":5e-8}
+    assert require_signed_fidelity(contracts,enrollment,observed)==fidelity
+    changed=deepcopy(enrollment)
+    changed["equationTolerances"]["retargeted_tip_metres"]=2e-8
+    with pytest.raises(OwnedFault,match="exceeds the signed"):
+        require_signed_fidelity(contracts,changed,observed)
+    actual=deepcopy(observed)
+    actual["maximumActualIndependentVelocityErrorMetresPerSecond"]=1.1e-7
+    with pytest.raises(OwnedFault,match="exceeds the signed"):
+        require_signed_fidelity(contracts,enrollment,actual)
 
 
 def test_actual_d19_signed_normal_replacement_and_native_independent_instruments():

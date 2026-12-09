@@ -1,6 +1,8 @@
 """Normal D19 signed E04 stable mechanism replacement and actual K06 use."""
 from copy import deepcopy
 from dataclasses import replace
+from fractions import Fraction
+import math
 
 from .checkpoint19_worked_fixtures import compile_worked_fixture
 from .checkpoint19_wp04_scenarios import bind_worked_request
@@ -72,7 +74,8 @@ def _metric(observable,checks,policy,max_input_bytes):
 def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference,adverse_role,adverse_error,
                        equation_tolerances,export_policy,max_input_bytes):
     _scope(sources)
-    if not valid_export(operation) or not isinstance(attachments,dict) or set(attachments)!=set(ATTACHMENTS):
+    if (not valid_export(operation) or not operation.startswith("animation.d19-hinge-transform/")
+            or not isinstance(attachments,dict) or set(attachments)!=set(ATTACHMENTS)):
         _fail("same stable export and one actual signed clip attachment per native dispatch transition are required")
     for stage,attachment in attachments.items():
         role=RAW_STAGES[stage][1]
@@ -122,12 +125,15 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
     enrolled={"sources":deepcopy(sources),"scope":{role:{key:pin[key] for key in _PINS} for role,pin in sources.items()},
               "operation":operation,"adverseError":adverse_error,"adverseRole":adverse_role,
               "adverseTemplate":deepcopy(stages["adverse"][0]["request"]),
-              "positionTolerance":reference["maximumPositionError"],"velocityTolerance":reference["maximumVelocityError"]}
+              "positionTolerance":reference["maximumPositionError"],"velocityTolerance":reference["maximumVelocityError"],
+              "equationTolerances":deepcopy(equation_tolerances)}
     checks={
         "compatible_replacement":[_assert("/actualSignedMechanismReplacement/actualNativeDispatchComparisons","equal",literal=4),
                                   _assert("/actualSignedOperation","equal",truth="/operation"),
                                   _assert("/positionError","less-or-equal",truth="/positionTolerance"),
-                                  _assert("/velocityError","less-or-equal",truth="/velocityTolerance")],
+                                  _assert("/velocityError","less-or-equal",truth="/velocityTolerance"),
+                                  _assert("/maximumActualIndependentPositionErrorMetres","less-or-equal",truth="/positionTolerance"),
+                                  _assert("/maximumActualIndependentVelocityErrorMetresPerSecond","less-or-equal",truth="/velocityTolerance")],
         "receiver_unchanged":[_assert("/actualNativeSignedScope","equal",truth="/scope"),
                               _assert("/actualPredecessorReplayUnchanged","equal",literal=True)],
         "unfamiliar_knowledge":[_assert("/actualUnfamiliarMotionExercised","equal",literal=True),
@@ -142,6 +148,26 @@ def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference
             **equations["protectedTruth"]},"independent_measurements":[*instruments,*equations["independent_measurements"]]}
 
 
+def require_signed_fidelity(signed,enrolled,report):
+    """Do not let independent trial policy loosen the portable owner contract."""
+    law=signed["active"].get("fidelity")
+    if not isinstance(law,dict) or any(row.get("fidelity")!=law for row in (signed["predecessor"],signed["history"])):
+        _fail("both deployed editions and historical replay need the same actual signed output tolerances")
+    roster=(("position_error_m","positionTolerance","retargeted_tip_metres","positionError","maximumActualIndependentPositionErrorMetres"),
+            ("velocity_error_m_per_s","velocityTolerance","retargeted_tip_velocity_metres_per_second","velocityError",
+             "maximumActualIndependentVelocityErrorMetresPerSecond"))
+    for name,policy,equation,interchange,against_reference in roster:
+        entry=law.get(name)
+        if not isinstance(entry,dict) or set(entry)!={"lower","upper"} or rational(entry["lower"])!=0:
+            _fail("ordinary signed output fidelity lacks an exact nonnegative error interval")
+        upper=rational(entry["upper"])
+        values=(enrolled[policy],enrolled["equationTolerances"][equation],report[interchange],report[against_reference])
+        if upper<=0 or any(type(value) not in (int,float) or not math.isfinite(value) or
+                not 0<=Fraction(str(value))<=upper for value in values):
+            _fail("selected fixture tolerance or actual numerical error exceeds the signed portable contract")
+    return law
+
+
 def observe_d19_enrollment(native,report,enrolled,budget):
     sources=enrolled["sources"]
     _scope(sources)
@@ -149,6 +175,7 @@ def observe_d19_enrollment(native,report,enrolled,budget):
     witnesses=steps["d19-signed-replacement"]
     signed=witnesses["result"]
     closure_pins={}
+    signed_fidelity=require_signed_fidelity(signed,enrolled,report)
     if (witnesses["observation"].get("operation")!="independent_signed_export_replacement"
             or signed["operation"]!=enrolled["operation"] or not report.get("actualSignedMechanismReplacement")):
         _fail("native dispatch must belong to both independently reopened versions of the unchanged portable export")
@@ -200,6 +227,7 @@ def observe_d19_enrollment(native,report,enrolled,budget):
         actual_sources[stage]={key:closure_pins[clip][key] for key in _PINS}
     actual_after=steps["after"]["result"]["result"]
     return report|{"actualNativeSignedScope":closure_pins,"actualSignedOperation":signed["operation"],
+        "actualSignedContractFidelity":signed_fidelity,
         "actualUnfamiliarSource":actual_sources["unfamiliar"],"actualRejectedIncompatibleRole":rejected_role,
         "retargeted_tip_metres":actual_after["position"],
         "retargeted_tip_velocity_metres_per_second":actual_after["velocity"]}
