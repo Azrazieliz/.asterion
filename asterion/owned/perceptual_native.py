@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .perceptual_measurements import measurement_policy
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
-from .production_native import length,integer,arithmetic
+from .production_native import length,integer,arithmetic,scoped_request,bounded_image_codec
 from .identification_native import filter_,all_,object_
 from .construction_native import range_,flat,and_,or_,kind_is
 
@@ -166,9 +166,76 @@ def measurement_functions(policy):
     return functions
 
 
-def measurement_program(policy):
-    inputs={"op":"input","path":""}
+def streamed_measurement_functions(policy, maximum_source_bytes):
+    """Reuse the acquired geometry/landmark policy with exact source-code statistics.
+
+    Only the full-raster color/support path changes. The source-owned native
+    primitive consumes the actual eroded, mutually exclusive region cores and
+    original handle, not a supplied histogram or resized perception image.
+    """
+    if type(maximum_source_bytes) is not int or maximum_source_bytes <= 0:
+        raise ValueError("An explicit original source-byte grant is required")
+    policy=measurement_policy(policy)
     functions=measurement_functions(policy)
+    region=functions["measure.region"]
+    region["parameters"].append("streamedRegions")
+    body=region["body"]
+    body["bindings"]=[row for row in body["bindings"] if row["name"] not in ("indices","rgb","chromatic")]
+    body["bindings"].append({"name":"streamedRegion","value":at(var("streamedRegions"),var("region"))})
+    fields=body["body"]["fields"]
+    support=fields["support"]["fields"]
+    del support["sourcePixelIndices"]
+    support.update(sourcePixelRuns=get(var("streamedRegion"),"/sourcePixelRuns"),
+                   sourcePixelCount=get(var("streamedRegion"),"/sourcePixelCount"),
+                   sourcePixelIndexEncoding=const("sorted-half-open-source-pixel-runs"))
+    fields["color"]=get(var("streamedRegion"),"/color")
+
+    aggregate=functions["measure.all"]["body"]
+    valid=next(row for row in aggregate["bindings"] if row["name"]=="valid")["value"]["condition"]["items"]
+    # Retain every existing shape, mask and landmark assertion; only the
+    # obsolete complete decoded tensor assertion is replaced.
+    pixel_values=valid.pop()
+    if pixel_values!=all_(get(var("pixels"),"/values"),"value",and_(kind_is(var("value"),"number"),compare("ge",var("value"),const(-1)),compare("le",var("value"),const(1)))):
+        raise ValueError("Unexpected original raster validation")
+    valid.extend([compare("eq",get(var("pixels"),"/sourceRasterRetained"),const(False)),
+                  compare("eq",get(var("pixels"),"/source"),var("source"))])
+    aggregate["bindings"]=[row for row in aggregate["bindings"] if row["name"]!="pixels_actual"]
+    mh,mw=at(var("maskShape"),const(0)),at(var("maskShape"),const(1))
+    source_extent=array(at(var("shape"),const(2)),at(var("shape"),const(3)))
+    source=var("source")
+    def request(operation,**fields):
+        return {"op":"native.query","request":scoped_request(source,operation=const(operation),id=get(source,"/object"),**fields)}
+    cores=map_(range_(length(var("masks"))),"region",bind([
+        ("mask",at(var("masks"),var("region"))),
+        ("support",filter_(range_(length(var("mask"))),"pixel",at(var("mask"),var("pixel")))),
+    ],filter_(var("support"),"pixel",call("measure.core",var("mask"),var("masks"),var("region"),var("pixel"),mh,mw))))
+    measured=request("measureImageRegions",codec=bounded_image_codec(get(var("sourceInfo"),"/mime")),
+        maximumSourceBytes=const(maximum_source_bytes),maximumPixels=const(policy["maximum_pixels"]),
+        maximumRegions=const(policy["maximum_regions"]),minimumPixels=const(policy["minimum_pixels"]),
+        opacityThreshold=const(policy["opacity_threshold"]),minimumChromaticSum=const(policy["minimum_chromatic_sum"]),
+        quantiles=const(policy["quantiles"]),maskShape=var("maskShape"),cores=var("cores"),
+        sourceExtent=source_extent,sourceSha256=get(var("pixels"),"/sourceSha256"))
+    aggregate["bindings"].extend([
+        {"name":"sourceInfo","value":get(request("resourceInfo"),"/info")},
+        {"name":"sourceValid","value":require(compare("eq",get(var("sourceInfo"),"/sha256"),get(var("pixels"),"/sourceSha256")),const(True),"actual-measurement-original-digest")},
+        {"name":"cores","value":cores},
+        {"name":"measured","value":measured},
+        {"name":"streamedRegions","value":require(and_(
+            compare("eq",get(var("measured"),"/sourceSha256"),get(var("sourceInfo"),"/sha256")),
+            compare("eq",get(var("measured"),"/sourceExtent"),source_extent),
+            compare("eq",get(var("measured"),"/completeOriginalCoverage"),const(True)),
+            compare("eq",length(get(var("measured"),"/regions")),length(var("masks"))),
+            all_(range_(length(var("masks"))),"i",compare("eq",get(at(get(var("measured"),"/regions"),var("i")),"/region"),var("i"))),
+            get(var("measured"),"/regions"),"authenticated-complete-original-region-coverage")},
+    ])
+    aggregate["body"]["body"]["args"].append(var("streamedRegions"))
+    return functions
+
+
+def measurement_program(policy, *, maximum_source_bytes=None):
+    inputs={"op":"input","path":""}
+    functions=(measurement_functions(policy) if maximum_source_bytes is None else
+               streamed_measurement_functions(policy,maximum_source_bytes))
     functions.update(catalog_functions(policy))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,
         "body":bind([("measurements",call("measure.all",get(inputs,"/pixels"),get(inputs,"/masks"),get(inputs,"/maskShape"),get(inputs,"/landmarks"),get(inputs,"/source")))],

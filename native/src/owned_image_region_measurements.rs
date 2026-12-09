@@ -80,7 +80,7 @@ fn source_code(v:&Value)->Result<f64>{
 fn cell(x:u64,source:u64,mask:u64)->Result<usize>{
     Ok(usize::try_from(((u128::from(x)*2+1)*u128::from(mask))/(u128::from(source)*2))?)
 }
-pub(super) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
+pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     mut read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
     b.check()?;
     let maximum=positive(q,"maximumPixels")?;

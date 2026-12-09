@@ -12,7 +12,7 @@ import math
 from .contracts import OwnedFault
 from .identification import observation_schema, require_calibration
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function, schema_object
-from .production_native import integer, arithmetic, length, native_invocation, native_result, uuid_functions, value_functions, resource_functions, scoped_request
+from .production_native import integer, arithmetic, length, native_invocation, native_result, uuid_functions, value_functions, resource_functions, scoped_request, bounded_image_projection
 
 
 def filter_(value, name, condition):
@@ -254,9 +254,12 @@ def identification_program(namespace, plan, operations):
     values=[
         ("sources",get(inputs,"/nativeInputs/source")),
         ("source",require(compare("eq",length(var("sources")),const(1)),at(var("sources"),const(0)),"one-selected-source-evidence")),
-        ("raw",call("read_resource",var("source"))),
-        ("pixels",get(native_invocation(namespace,entries["source_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result/pixels")),
-        ("perception_pixels",get(native_invocation(namespace,entries["perception_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result/pixels")),
+        ("conditioned",bounded_image_projection(var("source"),plan)),
+        ("pixels",record(shape=array(const(1),const(4),get(var("conditioned"),"/native/height"),get(var("conditioned"),"/native/width")),
+            source=var("source"),sourceSha256=get(var("conditioned"),"/sourceSha256"),
+            sourceRasterRetained=const(False),sampleConvention=const("normalized-decoded-rgba8"),
+            originalResourcePreserved=const(True))),
+        ("perception_pixels",get(var("conditioned"),"/pixels")),
         ("taxonomy_handle",get(inputs,"/taxonomy",None)),
         ("taxonomy_profile",branch(compare("eq",var("taxonomy_handle"),const(None)),const({"data":{"taxonomy":default_taxonomy["taxonomy"]},"operations":{}}),bind([
             ("queried",{"op":"native.query","request":scoped_request(var("taxonomy_handle"),operation=const("get"),kind=const("objects"),id=get(var("taxonomy_handle"),"/object"),pointer=const(""))}),

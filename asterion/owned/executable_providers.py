@@ -1176,12 +1176,14 @@ class ExecutableNativeConstructor:
                 from .perceptual_native import measurement_program
                 recognition_calibration(plan,label)
                 measurement_operation=prefix+"source-measurements"
-                assembly.program(measurement_operation,measurement_program(assets["measurement_policy"]),
+                assembly.program(measurement_operation,measurement_program(assets["measurement_policy"],maximum_source_bytes=maximum_input),
                     contract(measurement_operation,["pixels","masks","maskShape","landmarks","source"],
                         ["measurements","catalog","summary","calibration","canonicalWrite"]))
                 native_entries["measurements"]=measurement_operation
                 native_entries["recognition_page_encode"]=codec(prefix+"recognition-evidence-page","json",maximumBytes=maximum_input)
                 plan.update(kind="native-perception",instances=spec.instances,context_capacity=context_capacity,
+                    extent=list(profile["extent"]),source_conditioning_channels=spec.input_channels,
+                    maximum_source_pixels=assets["measurement_policy"]["maximum_pixels"],maximum_source_bytes=maximum_input,
                     default_taxonomy=default_taxonomy,
                     observation_limits=assets["observation_limits"],mask_calibration=assets["mask_calibration"],
                     measurement_policy=assets["measurement_policy"],knownness_calibration=assets["knownness_calibration"],
