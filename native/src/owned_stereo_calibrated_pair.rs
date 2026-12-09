@@ -262,6 +262,119 @@ fn image_anchors(images:[&image::RgbaImage;2],intrinsics:[Intrinsics;2],policy:&
     Ok(pixels.into_iter().map(|[left,right]|Row{p:intrinsics[0].ray(left),q:intrinsics[1].ray(right),left,right}).collect())
 }
 
+// Jointly refine an original relative camera and the fitted landmark positions
+// (eliminated by closest-ray intersection at each trial). Translation moves
+// on the externally measured baseline sphere; neither intrinsics nor the
+// primary world frame can drift to buy lower residuals.
+#[derive(Clone,Copy)]
+struct Refiner{iterations:usize,epsilon:f64,huber:f64,step:f64,damping:f64}
+impl Refiner{
+    fn new(v:&Value)->Result<Self>{
+        let out=Self{iterations:cap(v,"maximumIterations")?,epsilon:real(&v["differenceStep"])?,
+            huber:real(&v["huberPixels"])?,step:real(&v["maximumPoseStepRadians"])?,damping:real(&v["damping"])?};
+        if out.iterations>24||!(1.0e-8..=1.0e-3).contains(&out.epsilon)||
+            out.huber<=0.||!(1.0e-3..=0.25).contains(&out.step)||out.damping<=0.||out.damping>1.{
+            return Err("E_TYPE: bounded original pose refinement".into());
+        }
+        Ok(out)
+    }
+}
+type Delta=[f64;5];
+fn tangent(t:V3)->Option<[V3;2]>{
+    let t=unit(t)?;
+    let min=(0..3).min_by(|&i,&j|t[i].abs().total_cmp(&t[j].abs()))?;
+    let a=unit(cross(t,ID[min]))?;
+    Some([a,cross(t,a)])
+}
+fn perturb(r:M3,t:V3,basis:[V3;2],baseline:f64,d:Delta)->Option<(M3,V3)>{
+    let v=[d[0],d[1],d[2]];
+    let a=length(v);
+    let next=if a==0.{r}else{
+        let axis=unit(v)?;let (si,co)=a.sin_cos();
+        transpose(transpose(r).map(|p|add(add(scale(p,co),scale(cross(axis,p),si)),scale(axis,dot(axis,p)*(1.-co)))))
+    };
+    let direction=add(t,scale(add(scale(basis[0],d[3]),scale(basis[1],d[4])),baseline));
+    Some((next,scale(unit(direction)?,baseline)))
+}
+fn normal_solve(mut a:[[f64;5];5],mut rhs:Delta)->Option<Delta>{
+    for i in 0..5{
+        let j=(i..5).max_by(|&j,&k|a[j][i].abs().total_cmp(&a[k][i].abs()))?;
+        a.swap(i,j);rhs.swap(i,j);
+        let diagonal=a[i][i];
+        if !diagonal.is_finite()||diagonal.abs()<1.0e-14{return None;}
+        for k in i..5{a[i][k]/=diagonal;}
+        rhs[i]/=diagonal;
+        let pivot=a[i];let right=rhs[i];
+        for j in 0..5{
+            if j==i{continue;}
+            let delta=a[j][i];
+            for k in i..5{a[j][k]-=delta*pivot[k];}
+            rhs[j]-=delta*right;
+        }
+    }
+    rhs.iter().all(|v|v.is_finite()).then_some(rhs)
+}
+fn fit_error(row:&Row,k:[Intrinsics;2],r:M3,t:V3,sine:f64)->Option<[f64;4]>{
+    let point=closest(row.p,row.q,r,t,sine,f64::MAX)?;
+    let a=k[0].pixel(point)?;let z=k[1].pixel(add(apply(r,point),t))?;
+    let e=[a[0]-row.left[0],a[1]-row.left[1],z[0]-row.right[0],z[1]-row.right[1]];
+    e.iter().all(|v|v.is_finite()).then_some(e)
+}
+fn robust_energy(e:f64,h:f64)->f64{
+    if e<=h{0.5*e*e}else{h*(e-0.5*h)}
+}
+fn refine(rows:&[Row],k:[Intrinsics;2],mut r:M3,mut t:V3,baseline:f64,sine:f64,
+    options:Refiner,b:&mut Budget,c:&AtomicBool)->Result<(M3,V3,usize)>{
+    let mut improved=0;
+    for _ in 0..options.iterations{
+        let axes=tangent(t).ok_or("E_NUMERIC: original baseline tangent")?;
+        let mut a=[[0.;5];5];let mut rhs=[0.;5];let mut before=0.;
+        let mut shifted=[(r,t);5];
+        for i in 0..5{
+            let mut d=[0.;5];d[i]=options.epsilon;
+            shifted[i]=perturb(r,t,axes,baseline,d).ok_or("E_NUMERIC: bounded original camera difference")?;
+        }
+        for row in rows{
+            b.charge(2500,c)?;
+            let Some(e)=fit_error(row,k,r,t,sine)else{return Ok((r,t,improved));};
+            let norm=e.iter().map(|q|q*q).sum::<f64>().sqrt();
+            if !norm.is_finite(){return Ok((r,t,improved));}
+            before+=robust_energy(norm,options.huber);
+            let weight=if norm>options.huber{options.huber/norm}else{1.};
+            let mut jac=[[0.;4];5];
+            for i in 0..5{
+                let Some(z)=fit_error(row,k,shifted[i].0,shifted[i].1,sine)else{return Ok((r,t,improved));};
+                jac[i]=std::array::from_fn(|j|(z[j]-e[j])/options.epsilon);
+            }
+            for i in 0..5{
+                rhs[i]-=weight*(0..4).map(|j|jac[i][j]*e[j]).sum::<f64>();
+                for q in 0..5{a[i][q]+=weight*(0..4).map(|j|jac[i][j]*jac[q][j]).sum::<f64>();}
+            }
+        }
+        for i in 0..5{a[i][i]+=options.damping*a[i][i].max(1.);}
+        let Some(mut delta)=normal_solve(a,rhs)else{break;};
+        let norm=delta.iter().map(|v|v*v).sum::<f64>().sqrt();
+        if !norm.is_finite()||norm<=options.epsilon*0.01{break;}
+        if norm>options.step{delta=delta.map(|v|v*options.step/norm);}
+        let mut retry=false;
+        for shift in [1.,0.5,0.25,0.125]{
+            let Some((q,v))=perturb(r,t,axes,baseline,delta.map(|x|x*shift))else{continue;};
+            if !pose_basis(q){continue;}
+            let mut next=0.;
+            for row in rows{
+                b.charge(300,c)?;
+                let Some(e)=fit_error(row,k,q,v,sine)else{next=f64::INFINITY;break;};
+                next+=robust_energy(e.iter().map(|x|x*x).sum::<f64>().sqrt(),options.huber);
+            }
+            if next.is_finite()&&next<before{
+                r=q;t=v;improved+=1;retry=true;break;
+            }
+        }
+        if !retry{break;}
+    }
+    Ok((r,t,improved))
+}
+
 pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hashes:&[String;2],frame:&Value,
     ranges:[[f64;2];2],p:Numerics,settings:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Camera,Value)>{
     let params=&settings["stereoRelativePose"];
@@ -278,6 +391,10 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
     let max_baseline=real(&params["maximumBaselineMetres"])?;
     if baseline<real(&settings["minimumBaselineMetres"])?||baseline>max_baseline||baseline<=0.{
         return Err("E_RANGE: independently measured original baseline outside signed scope".into());
+    }
+    let refinement=if params["jointPoseRefinement"].is_null(){None}else{Some(Refiner::new(&params["jointPoseRefinement"])?)};
+    if refinement.is_some_and(|x|x.huber>p.reciprocal_pixels){
+        return Err("E_RANGE: original pose refinement cannot exceed the pair's measured reciprocal tolerance".into());
     }
     let sweeps=cap(params,"eigenSweeps")?;
     let tol=real(&params["eigenTolerance"])?;let rank=real(&params["minimumRelativeRank"])?;
@@ -409,7 +526,21 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
             },
             other=>other?,
         };
-        let (rot,t,fit_error)=selected.ok_or("E_UNACCEPTED: no proper source-fit pose passes cheirality and triangulation")?;
+        let (mut rot,mut t,mut fit_error)=selected.ok_or("E_UNACCEPTED: no proper source-fit pose passes cheirality and triangulation")?;
+        let mut joint_refinement=0;
+        if let Some(options)=refinement{
+            let (q,v,count)=refine(&rows[0],[left,right],rot,t,baseline,min_sine,options,b,c)?;
+            let mut maximum:f64=0.;
+            let mut valid=true;
+            for row in &rows[0]{
+                b.charge(256,c)?;
+                let Some((err,_))=measure(row,q,v)else{valid=false;break;};
+                maximum=maximum.max(err);
+            }
+            if valid&&maximum<=fit_error{
+                rot=q;t=v;fit_error=maximum;joint_refinement=count;
+            }
+        }
         let world=matrix(rot,primary);
         let translation=sub(t,apply(world,seed.camera.origin));
         let k=right.matrix();
@@ -434,7 +565,7 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
         Ok((camera,json!({"authority":"verified-relative-pose-from-two-original-images-and-independent-metric-baseline",
             "sourceSha256":hashes[1],"seedSourceSha256":hashes[0],"baselineMetres":baseline,"projection":projection,
             "fittingAuthority":if auto{"bounded-mutual-original-image-features"}else{"signed-original-fit-anchors"},
-            "fittingCount":rows[0].len(),"heldoutCount":rows[1].len(),"maximumFittingReprojectionPixels":fit_error,
+            "fittingCount":rows[0].len(),"heldoutCount":rows[1].len(),"acceptedJointPoseRefinementIterations":joint_refinement,"maximumFittingReprojectionPixels":fit_error,
             "maximumHeldOutReprojectionPixels":worst,"minimumHeldOutOriginalPatchAgreement":weakest,
             "heldOutUsedToFitCamera":false,"independentShapeDepthQualifiedByCalibration":false})))
     })?;
@@ -446,6 +577,29 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
 mod future_original_relative_pose{
     use super::*;
     use image::{Rgba,RgbaImage};
+    #[test]
+    fn original_fit_variable_camera_improves_two_view_error_without_scale_drift(){
+        let k=Intrinsics{fx:220.,fy:210.,skew:0.2,cx:180.,cy:160.};
+        let baseline=0.2;
+        let t=[-baseline,0.,0.];
+        let exact_rotation=perturb(ID,t,tangent(t).unwrap(),baseline,[0.012,0.027,-0.009,0.,0.]).unwrap().0;
+        let rows=(0..35).map(|i|{
+            let p=[((i*13)%53)as f64*0.02-0.5,((i*17)%47)as f64*0.02-0.45,1.3+((i*11)%23)as f64*0.05];
+            let left=k.pixel(p).unwrap();let right=k.pixel(add(apply(exact_rotation,p),t)).unwrap();
+            Row{p:k.ray(left),q:k.ray(right),left,right}
+        }).collect::<Vec<_>>();
+        let metric=|r,t|rows.iter().map(|row|{
+            fit_error(row,[k,k],r,t,0.02).unwrap().iter().map(|x|x*x).sum::<f64>()
+        }).sum::<f64>();
+        let (start,shifted)=perturb(ID,t,tangent(t).unwrap(),baseline,[0.011,0.026,-0.007,0.012,0.008]).unwrap();
+        let initial=metric(start,shifted);
+        let (r,t,n)=refine(&rows,[k,k],start,shifted,baseline,0.02,
+            Refiner{iterations:18,epsilon:1.0e-5,huber:2.,step:0.03,damping:0.01},
+            &mut Budget::new(1<<24,1<<29),&AtomicBool::new(false)).unwrap();
+        assert!(n>0&&pose_basis(r)&&metric(r,t)<initial*0.2);
+        assert!((length(t)-baseline).abs()<1.0e-13);
+    }
+
     #[test]
     fn original_feature_bank_excludes_heldout_and_keeps_contrast_distinct_pairing(){
         let make=|offset:u32,bright:bool|RgbaImage::from_fn(160,160,|x,y|{
