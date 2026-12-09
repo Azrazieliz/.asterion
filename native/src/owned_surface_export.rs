@@ -135,6 +135,7 @@ fn map_source<'a>(material:&'a Value,slot:&str)->Option<&'a Value>{
         "baseColorTexture"=>if imported.is_some(){material.get("texture_rgba").or_else(||imported?.pointer("/pbrMetallicRoughness/baseColorTexture"))}
             else{material.get("baseTexture").or_else(||material.get("texture_rgba"))},
         "metallicRoughnessTexture"=>imported.map_or_else(||material.get(slot),|original|original["pbrMetallicRoughness"].get(slot)),
+        "specularTexture"|"specularColorTexture"=>imported.unwrap_or(material)["extensions"]["KHR_materials_specular"].get(slot),
         _=>imported.unwrap_or(material).get(slot),
     };
     value.filter(|map|map["index"].is_null())
@@ -172,7 +173,8 @@ fn optional_material_array(value:&Value)->Result<&[Value]>{
 }
 fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&mut Budget,&AtomicBool)->Result<()>,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    const MAPS:[&str;5]=["normalTexture","occlusionTexture","metallicRoughnessTexture","emissiveTexture","baseColorTexture"];
+    const MAPS:[&str;7]=["normalTexture","occlusionTexture","metallicRoughnessTexture","emissiveTexture",
+        "baseColorTexture","specularTexture","specularColorTexture"];
     let materials=array(&expected["materials"])?;let actual=array(&decoded["document"]["materials"])?;
     if materials.len()!=actual.len(){return Err("E_EXPORT: complete native material catalog changed".into());}
     let original_doc=&expected["sourceGltf"]["document"];
@@ -250,6 +252,9 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
                 wanted["alphaMode"]=json!("BLEND");
             }
             if original["unlit"]==true{wanted["extensions"]["KHR_materials_unlit"]=json!({});}
+            if let Some(specular)=original.pointer("/extensions/KHR_materials_specular"){
+                wanted["extensions"]["KHR_materials_specular"]=specular.clone();
+            }
             if let Some(emission)=original.get("emissive"){
                 let values=array(emission)?;
                 if values.len()!=3{return Err("E_EXPORT: explicit RGB emissive authority".into());}
@@ -275,6 +280,7 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
         let mut diffuse_hash=None;
         for slot in MAPS{
             let pbr=matches!(slot,"baseColorTexture"|"metallicRoughnessTexture");
+            let specular=matches!(slot,"specularTexture"|"specularColorTexture");
             let Some(source)=map_source(original,slot)else{
                 if original.get("gltf").is_none(){
                     if let Some(reference)=original.get(slot){if pbr{wanted["pbrMetallicRoughness"][slot]=reference.clone();}
@@ -294,7 +300,9 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
             if slot=="baseColorTexture"{diffuse_hash=Some(digest.clone());}
             observed_maps.push(json!({"material":material,"channel":slot,"uvSet":set,
                 "image":next_image,"texture":next_texture,"sampler":next_sampler,"rgbaSha256":digest}));
-            if pbr{wanted["pbrMetallicRoughness"][slot]=info;}else{wanted[slot]=info;}
+            if pbr{wanted["pbrMetallicRoughness"][slot]=info;}
+            else if specular{wanted["extensions"]["KHR_materials_specular"][slot]=info;}
+            else{wanted[slot]=info;}
             next_texture+=1;next_image+=1;next_sampler+=1;
         }
         native_rgba.push(diffuse_hash);
@@ -315,7 +323,7 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
     }
     Ok(json!({"materialCount":materials.len(),"originalImageByteDigests":old_images.len(),"nativeTexturesDecodedAndCompared":additional,
         "decodedNativeRgbaSha256ByMaterial":native_rgba,"authoredMapObservations":observed_maps,
-        "scope":"material factors, embedded dependencies, actual native diffuse/normal/occlusion/metal-roughness/emission texels and authored UV/sampler semantics; no scene lighting or perceptual equivalence claim"}))
+        "scope":"material factors, embedded dependencies, actual native diffuse/normal/occlusion/metal-roughness/emission/dielectric specular texels and authored UV/sampler semantics; no scene lighting or perceptual equivalence claim"}))
 }
 
 fn skin(decoded:&Value,count_:usize,joints:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<usize>>,Vec<Vec<f64>>)> {
@@ -1301,17 +1309,27 @@ mod wp04_scene_source_tests{
                 "baseTexture":{"rgba":[[[0.25,0.5,0.75,0.25]]],"uvSet":1,"offset":[0.25,0.5],
                     "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"mirror"}},
                 "metallicRoughnessTexture":{"shape":[1,1,3],"values":[230,72,200]},
-                "emissiveTexture":{"shape":[1,1,3],"values":[200,100,60],"uvSet":1}}]});
+                "emissiveTexture":{"shape":[1,1,3],"values":[200,100,60],"uvSet":1},
+                "extensions":{"KHR_materials_specular":{"specularFactor":0.7,"specularColorFactor":[1.2,0.8,0.1],
+                    "specularTexture":{"shape":[1,1,4],"values":[200,100,60,50],"uvSet":0},
+                    "specularColorTexture":{"shape":[1,1,3],"values":[120,200,60],"uvSet":1}}}}]});
         let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
         let encoded=crate::owned_codec::encode(&program,&json!({"media":source}),&mut b,&c).unwrap();
         let mut reopened=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
         let proof=verify_materials(&source,&reopened,&mut b,&c).unwrap();
-        assert_eq!(proof["nativeTexturesDecodedAndCompared"],3);
+        assert_eq!(proof["nativeTexturesDecodedAndCompared"],5);
         assert_eq!(proof["authoredMapObservations"][2]["uvSet"],1);
+        assert_eq!(proof["authoredMapObservations"][3]["channel"],"specularTexture");
+        assert_eq!(proof["authoredMapObservations"][4]["channel"],"specularColorTexture");
+        assert_eq!(proof["authoredMapObservations"][4]["uvSet"],1);
         let material=&reopened["document"]["materials"][0];
         assert_eq!(material["doubleSided"],true);assert_eq!(material["alphaMode"],"BLEND");
         assert_eq!(material["pbrMetallicRoughness"]["metallicFactor"],0.);
         assert_eq!(material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],2.);
+        assert_eq!(material["extensions"]["KHR_materials_specular"]["specularFactor"],0.7);
+        reopened["document"]["materials"][0]["extensions"]["KHR_materials_specular"]["specularTexture"]["texCoord"]=json!(1);
+        assert!(verify_materials(&source,&reopened,&mut b,&c).is_err());
+        reopened["document"]["materials"][0]["extensions"]["KHR_materials_specular"]["specularTexture"]["texCoord"]=json!(0);
         reopened["document"]["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"]=json!(0);
         assert!(verify_materials(&source,&reopened,&mut b,&c).is_err());
     }

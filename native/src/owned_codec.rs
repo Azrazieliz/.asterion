@@ -473,8 +473,13 @@ fn flat_material(value:&Value)->Result<Value>{
     }
     if let Some(extensions)=source.get("extensions"){
         let extensions=extensions.as_object().ok_or("E_TYPE: actual independent material extension catalog")?;
-        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior")||!value.is_object()){
+        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular")||!value.is_object()){
             return Err("E_CAPABILITY: independent material has an unsupported conventional extension".into());
+        }
+        if let Some(specular)=extensions.get("KHR_materials_specular"){
+            for map in ["specularTexture","specularColorTexture"]{
+                if specular[map]["index"].is_u64(){return Err("E_DEPENDENCY: independent specular map requires locally owned texture pixels".into());}
+            }
         }
         result["extensions"]=json!(extensions);
     }
@@ -631,6 +636,10 @@ fn scene_material(material:&Value)->Result<Value>{
             result["alphaMode"]=json!("BLEND");
         }
         if material["unlit"]==true{result["extensions"]["KHR_materials_unlit"]=json!({});}
+        if let Some(specular)=material.pointer("/extensions/KHR_materials_specular"){
+            if !specular.is_object(){return Err("E_TYPE: authored standard specular material extension".into());}
+            result["extensions"]["KHR_materials_specular"]=specular.clone();
+        }
         if let Some(values)=material.get("emissive"){
             let channels=values.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual native emissive spectrum")?;
             let rgb=[number(&channels[0])?,number(&channels[1])?,number(&channels[2])?];
@@ -1152,11 +1161,12 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     for material in materials.as_array_mut().ok_or("E_TYPE: actual material array")?{
         let flat_native=material.as_object_mut().ok_or("E_TYPE: actual material record")?.remove("nativeTexture");
         if let Some(texture)=flat_native{material["pbrMetallicRoughness"]["baseColorTexture"]=texture;}
-        for (field,pbr,strength_key) in [("normalTexture",false,Some("scale")),("occlusionTexture",false,Some("strength")),
-            ("metallicRoughnessTexture",true,None),("emissiveTexture",false,None),("baseColorTexture",true,None)]{
-            let target=if pbr{
-                let Some(target)=material.get_mut("pbrMetallicRoughness")else{continue;};target
-            }else{&mut *material};
+        for (field,parent,strength_key) in [("normalTexture","",Some("scale")),("occlusionTexture","",Some("strength")),
+            ("metallicRoughnessTexture","/pbrMetallicRoughness",None),("emissiveTexture","",None),
+            ("baseColorTexture","/pbrMetallicRoughness",None),
+            ("specularTexture","/extensions/KHR_materials_specular",None),
+            ("specularColorTexture","/extensions/KHR_materials_specular",None)]{
+            let Some(target)=material.pointer_mut(parent)else{continue;};
             let Some(texture)=target.get(field).filter(|v|v["index"].is_null())else{continue;};
             if !texture["shape"].is_array()&&!texture["rgba"].is_array()&&!texture.is_array(){
                 return Err(mechanical_glb::Unavailable("an authored native material texture has no admitted inline pixels for the portable asset").into());

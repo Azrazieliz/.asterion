@@ -205,18 +205,31 @@ impl<'a> Textures<'a>{
         material.occlusion_texture=original.get("occlusionTexture").map(|v|->Result<_>{let strength=optional_number(v,"strength",1.)?;
             if !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_RANGE: glTF occlusion strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,strength as f32))}).transpose()?;
         if let Some(specular)=original["extensions"].get("KHR_materials_specular"){
-            if material.diffuse_reflectance.is_some()||material.mirror_reflectance.is_some()||
-                material.rough_conductor.is_some()||material.volume_absorption.is_some(){
-                return Err("E_CONFLICT: ordinary standard specular cannot own a separate native scattering law".into());
+            if value["extensions"].get("KHR_materials_specular").is_some(){
+                return Err("E_CONFLICT: native specular is not a second authority over an exact original material".into());
             }
-            let strength=optional_number(specular,"specularFactor",1.)?;
-            if !(0.0..=1.0).contains(&strength){return Err("E_RANGE: original specular weight".into());}
-            let color=specular.get("specularColorFactor").map(super::vector3).transpose()?.unwrap_or([1.;3]);
-            let strength_map=specular.get("specularTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
-            let color_map=specular.get("specularColorTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
-            material.specular=Some(Specular::checked(strength as f32,color,strength_map,color_map)?);
+            Self::check_specular_authority(&material)?;
+            material.specular=Some(Self::resolve_specular(specular,|v|self.gltf_texture(root,v,geometry_bytes,c))?);
+        }else if value["extensions"].get("KHR_materials_specular").is_some(){
+            return Err("E_CONFLICT: material with retained original cannot acquire an unpinned optical override".into());
         }
         Ok(material)
+    }
+    fn check_specular_authority(material:&Material)->Result<()>{
+        if material.diffuse_reflectance.is_some()||material.mirror_reflectance.is_some()||
+            material.rough_conductor.is_some()||material.volume_absorption.is_some(){
+            return Err("E_CONFLICT: ordinary standard specular cannot own a separate native scattering law".into());
+        }
+        Ok(())
+    }
+    fn resolve_specular(value:&Value,mut texture:impl FnMut(&Value)->Result<Texture>)->Result<Specular>{
+        if !value.is_object(){return Err("E_TYPE: actual standard specular material extension".into());}
+        let strength=optional_number(value,"specularFactor",1.)?;
+        if !(0.0..=1.0).contains(&strength){return Err("E_RANGE: authored specular weight".into());}
+        let color=value.get("specularColorFactor").map(super::vector3).transpose()?.unwrap_or([1.;3]);
+        let strength_map=value.get("specularTexture").map(&mut texture).transpose()?;
+        let color_map=value.get("specularColorTexture").map(texture).transpose()?;
+        Specular::checked(strength as f32,color,strength_map,color_map)
     }
     fn ray_transmission(value:&Value)->Result<Option<V3>>{
         let Some(port)=value.get("nativeRayTransmission")else{return Ok(None);};
@@ -324,8 +337,13 @@ impl<'a> Textures<'a>{
         }
         let ior=explicit_ior.map(super::ordinary_ior).transpose()?.unwrap_or(1.5);
         let dielectric_f0=super::dielectric_fresnel(ior)?;
-        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_ior:ior,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
+        let mut material=Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_ior:ior,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,specular:None,
-            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption,volume_density:1.})
+            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption,volume_density:1.};
+        if let Some(specular)=value["extensions"].get("KHR_materials_specular"){
+            Self::check_specular_authority(&material)?;
+            material.specular=Some(Self::resolve_specular(specular,|v|self.texture(v,geometry_bytes,c))?);
+        }
+        Ok(material)
     }
 }
