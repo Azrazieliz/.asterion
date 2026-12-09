@@ -26,6 +26,7 @@ fn constant_polynomial(p:&Polynomial)->bool{degree(p)==0}
 // One positive denominator for the exact native gap polynomial. A
 // non-dyadic original cadence or a signed constant unit conversion may
 // contribute real rational coefficients without choosing a rounded key.
+#[derive(Clone)]
 struct RationalGap{numerators:Polynomial,denominator:BigInt}
 impl RationalGap{
     fn new(numerators:Polynomial,denominator:BigInt)->Self{Self{numerators,denominator}}
