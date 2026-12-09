@@ -513,12 +513,16 @@ def install_retained_matched_body(assembly, grant, membership, authorized):
     ],R(state=C("retained-native-rig-and-diffuse-body"),nativeMesh=V("body"),
         bindingGeometryDigest=G(V("candidate"),"/bindingGeometryDigest"),rigCatalogDigest=G(V("candidate"),"/actualRigCatalogDigest"),
         supportedNativeFaces=G(V("candidate"),"/supportedNativeFaces"),unresolvedNativeFaces=G(V("candidate"),"/unresolvedNativeFaces"),
+        spatialSceneSource=R(schema=C("asterion.character-matched-spatial-source/1"),
+            handle=R(namespace=C(pin["namespace"]),revision=C(pin["revision"]),object=C(pin["object"])),
+            candidateDigest=C(witness),bindingGeometryDigest=G(V("candidate"),"/bindingGeometryDigest"),
+            rigCatalogDigest=G(V("candidate"),"/actualRigCatalogDigest")),
         source=R(namespace=C(pin["namespace"]),revision=C(pin["revision"]),object=C(pin["object"]),
             evidenceRoot=C(root),candidateDigest=C(witness)),receiverTrainingRequired=C(False),canonicalMutation=C(False))))
     assembly.program("character.surface.read-matched-rig-appearance",program,
         ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
             ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
-                "unresolvedNativeFaces","source","receiverTrainingRequired","canonicalMutation"]))
+                "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
 
 
 def install_silhouette_hull(assembly, character, authorized):

@@ -4571,3 +4571,15 @@ Character body directly reusable without replaying rig or appearance
 acquisition. It pins the original Character form, pose, geometry,
 joint catalog and full content digest rather than treating the
 rendered result or a material name as identity authority.
+
+### Direct K01-to-E04 native body cooperation
+
+The retained measured Character operation exposes an actual exact
+spatial source selector. E04 spatial production reopens that exact
+signed Character candidate, native rig, geometry and diffuse charts
+through the original scope and content digest, with no mandatory
+GLB conversion or receiver training. The native dynamics branch
+needs no prompt or context model when the scene and controls are
+already supplied. Competing geometry sources are rejected and
+correction preserves the original pinned scene. This is a partial
+measured Character surface, not a claim of complete anatomy.

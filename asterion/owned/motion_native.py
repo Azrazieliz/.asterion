@@ -12,7 +12,7 @@ from __future__ import annotations
 from .contracts import OwnedFault
 from .resolver import object_schema
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
-from .production_native import arithmetic,integer,length,native_invocation,native_result,uuid_functions,value_functions,resource_functions
+from .production_native import arithmetic,integer,length,native_invocation,native_result,scoped_request,uuid_functions,value_functions,resource_functions
 from .construction_native import native_functions,condition_bindings,range_,flat,fold,and_,or_,kind_is
 
 
@@ -447,6 +447,44 @@ def realization_functions(namespace,plan,entries):
     return functions
 
 
+def character_scene_function():
+    """Use the independently admitted native Character scene, not a GLB proxy."""
+    selection=var("selection")
+    actual=var("nativeCharacterCandidate")
+    return function(["selection"],bind([
+        ("selection",get(selection,"/spatialSceneSource",selection)),
+        ("nativeCharacterHandle",get(selection,"/handle")),
+        ("nativeCharacterScope",require(and_(
+            compare("eq",get(selection,"/schema"),const("asterion.character-matched-spatial-source/1")),
+            compare("ne",get(var("nativeCharacterHandle"),"/revision"),const("self"))),
+            const(True),"exact-previous-independent-Character-source-revision")),
+        ("nativeCharacterRecord",{"op":"native.query","request":scoped_request(var("nativeCharacterHandle"),
+            operation=const("get"),kind=const("objects"),id=get(var("nativeCharacterHandle"),"/object"),
+            pointer=const("/payload/representation/bodyEquipmentMembership/independentMatchedRigAndAppearanceBody"))}),
+        ("nativeCharacterCandidate",get(at(require(and_(get(var("nativeCharacterRecord"),"/complete"),
+            compare("eq",length(get(var("nativeCharacterRecord"),"/records")),const(1))),
+            get(var("nativeCharacterRecord"),"/records"),"one-exact-authorized-native-Character-body"),const(0)),"/value")),
+        ("nativeCharacterMesh",require(and_(
+            compare("eq",get(actual,"/schema"),const("asterion.character-measured-native-rig-and-diffuse-binding/1")),
+            compare("eq",get(actual,"/state"),const("native-measured-rig-and-diffuse-operate-on-the-same-attached-body")),
+            compare("eq",get(actual,"/canonicalMutation"),const(False)),
+            compare("eq",get(actual,"/bindingGeometryDigest"),get(selection,"/bindingGeometryDigest")),
+            compare("eq",get(actual,"/actualRigCatalogDigest"),get(selection,"/rigCatalogDigest")),
+            compare("eq",{"op":"digest","domain":"K01-retained-matched-rig-diffuse-attachment/v1","value":actual},
+                get(selection,"/candidateDigest")),
+            compare("eq",get(actual,"/nativeRiggedAppearanceBody/units"),const("m")),
+            compare("eq",get(actual,"/nativeRiggedAppearanceBody/space"),const("rig-bind-world")),
+            compare("eq",get(actual,"/nativeRiggedAppearanceBody/matrixConvention"),const("row-major"))),
+            get(actual,"/nativeRiggedAppearanceBody"),"exact-native-Character-geometry-rig-material-and-source-digests")),
+    ],merge(var("nativeCharacterMesh"),record(lengthUnit=const("m"),componentCoordinates=const("bind-world"),
+        skinConvention=const("world-joint-times-inverse-bind"),
+        nativeCharacterSource=record(namespace=get(var("nativeCharacterHandle"),"/namespace"),revision=get(var("nativeCharacterHandle"),"/revision"),
+            object=get(var("nativeCharacterHandle"),"/object"),candidateDigest=get(selection,"/candidateDigest"),
+            bindingGeometryDigest=get(actual,"/bindingGeometryDigest"),rigCatalogDigest=get(actual,"/actualRigCatalogDigest"),
+            receiverTrainingRequired=const(False))))))
+
+
+
 def spatial_motion_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .mechanical_surface import surface_functions
@@ -479,6 +517,7 @@ def spatial_motion_program(namespace,plan,operations):
     functions.update(spatial_correction_functions(namespace,plan["operation"]))
     from .spatial_events_native import event_functions
     functions.update(event_functions(namespace,entries["spatial_events"]))
+    functions["motion.read-native-character-scene"]=character_scene_function()
     from .spatial_action_constraints_native import constraint_functions as action_constraint_functions
     functions.update(action_constraint_functions())
     authored_materials=branch(compare("eq",var("prior"),const(None)),get(var("scene"),"/timeline/materialChannels",None),
@@ -536,31 +575,41 @@ def spatial_motion_program(namespace,plan,operations):
         view=render_view(var("time")))),"/result"))
     view_override=branch(compare("ne",get(inputs,"/view",None),const(None)),get(inputs,"/view"),
         get(var("prior_spatial"),"/view",None))
+    has_source=or_(compare("ne",get(inputs,"/nativeScene",None),const(None)),
+        compare("ne",get(inputs,"/nativeCharacterScene",None),const(None)),
+        compare("ne",get(inputs,"/nativeSpatialCorrection",None),const(None)),
+        compare("gt",length(get(inputs,"/nativeInputs/geometry",[])),const(0)))
+    authored_native=and_(has_source,compare("ne",get(inputs,"/nativeDynamics",None),const(None)))
     values=[
         ("spatial_edit",get(inputs,"/nativeSpatialCorrection",None)),
         ("prior_spatial",branch(compare("eq",var("spatial_edit"),const(None)),const(None),call("spatial.edit.source",var("spatial_edit")))),
         ("event_requirements",call("spatial.events.requirements",get(inputs,"/nativeSpatialEvents",None),var("prior_spatial"))),
-        ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
+        ("encoded",branch(authored_native,const(None),
+            get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction",""))),"/result"))),
         ("base_encoded",var("encoded")),
-        *condition_bindings(inputs),
+        *((key,branch(authored_native,const(None),value)) for key,value in condition_bindings(inputs)),
         ("imported_geometry",branch(compare("eq",var("prior_spatial"),const(None)),
             call("geometry.import",get(inputs,"/nativeInputs/geometry",[]),get(inputs,"/sourcePose")),
             require(compare("eq",length(get(inputs,"/nativeInputs/geometry",[])),const(0)),const(None),
                 "temporal-correction-cannot-import-replacement-geometry"))),
+        ("characterSceneSelection",get(inputs,"/nativeCharacterScene",None)),
         ("scene",branch(compare("ne",var("prior_spatial"),const(None)),
-            require(compare("eq",get(inputs,"/nativeScene",None),const(None)),get(var("prior_spatial"),"/spatialRevision/restScene"),
-                "spatial-correction-consumes-its-actual-pinned-rest-scene"),
-            branch(compare("eq",var("imported_geometry"),const(None)),
-                branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
-                require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation")))),
+            require(and_(compare("eq",get(inputs,"/nativeScene",None),const(None)),compare("eq",var("characterSceneSelection"),const(None))),
+                get(var("prior_spatial"),"/spatialRevision/restScene"),"spatial-correction-consumes-its-actual-pinned-rest-scene"),
+            branch(compare("ne",var("characterSceneSelection"),const(None)),
+                require(and_(compare("eq",get(inputs,"/nativeScene",None),const(None)),compare("eq",var("imported_geometry"),const(None))),
+                    call("motion.read-native-character-scene",var("characterSceneSelection")),"one-authoritative-native-Character-scene-source"),
+                branch(compare("eq",var("imported_geometry"),const(None)),
+                    branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
+                    require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation"))))),
         ("material_channels",call("spatial.materials.select",get(inputs,"/nativeSpatialMaterials",None),var("prior_spatial"),var("scene"))),
         ("observations",call("motion.observe-sources",get(inputs,"/motionSources",[]))),
-        ("scene_context",call("construction.context",merge(record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
+        ("scene_context",branch(authored_native,const(None),call("construction.context",merge(record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
             temporalCorrection=branch(compare("eq",var("prior_spatial"),const(None)),const(None),record(
                 initialPlan=get(var("prior_spatial"),"/mechanicalPlan"),firstStep=get(var("spatial_edit"),"/firstStep"),
                 lastStepExclusive=get(var("spatial_edit"),"/lastStepExclusive")))),
             branch(compare("eq",var("event_requirements"),const(None)),const({}),record(spatialEvents=var("event_requirements")))),
-            get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask"))),
+            get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask")))),
         ("motion",branch(compare("eq",get(inputs,"/nativeDynamics",None),const(None)),bind([
             ("decoded",get(native_invocation(namespace,entries["spatial_plan"],record(context_tensor=get(var("scene_context"),"/context"),context_mask=get(var("scene_context"),"/mask"))),"/result")),
         ],get(call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")),get(inputs,"/nativeDynamics"))),

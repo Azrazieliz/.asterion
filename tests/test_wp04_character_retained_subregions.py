@@ -98,6 +98,12 @@ def test_matched_body_reopens_exact_owned_rig_and_actual_diffuse_without_refitti
     assert sum(x.get("op") == "native.query" for x in expressions) == 1
     assert not any(x.get("op") == "geometry.infer-character-hull" for x in expressions)
     assert any(x.get("domain") == "K01-retained-matched-rig-diffuse-attachment/v1" for x in expressions)
+    from asterion.owned.motion_native import character_scene_function
+    spatial = list(nodes(character_scene_function()))
+    assert sum(x.get("op") == "native.query" for x in spatial if isinstance(x, dict)) == 1
+    assert "asterion.character-matched-spatial-source/1" in spatial
+    assert "world-joint-times-inverse-bind" in spatial
+    assert any(isinstance(x, dict) and x.get("domain") == "K01-retained-matched-rig-diffuse-attachment/v1" for x in spatial)
     membership["independentBody"]["retainedAppearance"]["measuredAttachmentRegion"] = 1
     with pytest.raises(OwnedFault, match="same separately enrolled"):
         install_retained_matched_body(operations, grant, membership, {"matched-root"})

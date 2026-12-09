@@ -804,14 +804,19 @@ class ExecutableNativeConstructor:
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),
                                 **({"gifPolicy":gif} if name=="gif" else {}))
-                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
+                        spatial_defaults={**defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
-                            "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
+                            "contract":contract(spatial_operation,["seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                             "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
-                        spatial_cooperation=[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
+                        spatial_cooperation=[{"id":"nativeCharacterScene","label":"Measured native Character body",
+                            "semanticRole":"asterion:character/spatialSceneSource","requiresQuery":True,"multiple":False,"required":False,
+                            "requiredContract":ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
+                                ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
+                                    "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])},
+                            {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
                             "multiple":True,"required":False,"requiredContract":ordinary_contract("motion","mechanical-fields",
                             ["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],
                             ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
@@ -860,7 +865,7 @@ class ExecutableNativeConstructor:
                                 maximumFramePixels=extent[1]*extent[2])
                             staged="produce/spatial-render-task/"+label
                             long_defaults={**spatial_defaults,"frameCount":extent[0],"outputFormat":"apng"}
-                            request_contract=contract(staged+"/request",["instruction","seed","revision",*long_defaults],
+                            request_contract=contract(staged+"/request",["seed","revision",*long_defaults],
                                 ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
                             plans.append({**plan,"operation":staged,"kind":"native-spatial-render-task","spatial_profile":spatial,
                                 "spatial_long_render":long_render,"mode":"creative","continuation_protocol":"asterion.continuation/1",
