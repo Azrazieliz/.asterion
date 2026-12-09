@@ -198,11 +198,17 @@ impl RetainedScene{
         if let Some(values)=&value.normals{self.vec(values)?;}if let Some(values)=&value.tangents{self.vec(values)?;}if let Some(values)=&value.colors{self.vec(values)?;}
         if !value.uvs.is_empty(){self.add(1024)?;}for values in value.uvs.values(){self.add(256)?;self.vec(values)?;}
         self.vec(&value.triangles)?;self.vec(&value.attributes)?;for text in &value.attributes{self.text(text)?;}self.add(value.deformation.resident_bytes()?)?;Ok(())}
-    fn asset(&mut self,value:&Asset)->Result<()>{self.add(std::mem::size_of::<Asset>()as u64+64)?;self.value(&value.description)?;self.value(&value.bindings)?;
-        self.vec(&value.instances)?;for instance in &value.instances{self.text(&instance.node_name)?;if let Some(rows)=&instance.face_materials{self.vec(rows)?;}self.geometry(&instance.geometry)?;}
+    fn asset_clone_shell(&mut self,value:&Asset)->Result<()>{
+        self.add(std::mem::size_of::<Asset>()as u64+64)?;self.value(&value.description)?;self.value(&value.bindings)?;
+        self.vec(&value.instances)?;for instance in &value.instances{self.text(&instance.node_name)?;if let Some(rows)=&instance.face_materials{self.vec(rows)?;}}
         self.vec(&value.materials)?;
+        self.vec(&value.images)?;for image in &value.images{for levels in [&image.linear,&image.srgb]{self.vec(levels)?;}}Ok(())
+    }
+    fn asset(&mut self,value:&Asset)->Result<()>{
+        self.asset_clone_shell(value)?;
+        for instance in &value.instances{self.geometry(&instance.geometry)?;}
         for material in &value.materials{if let Some(law)=&material.diffuse_reflectance{self.add(law.retained_bytes())?;}}
-        self.vec(&value.images)?;for image in &value.images{for levels in [&image.linear,&image.srgb]{self.vec(levels)?;
+        for image in &value.images{for levels in [&image.linear,&image.srgb]{
             for level in levels{self.add(std::mem::size_of::<Vec<u8>>()as u64+64)?;self.vec(&level.rgba)?;}}}
         if let Some(rig)=&value.rig{self.add(64)?;self.add(rig.resident_bytes()?)?;}Ok(())}
     fn view(&mut self,value:&NativeView)->Result<()>{if let Some(selected)=&value.selected{self.text(selected)?;}self.vec(&value.isolation)?;
@@ -574,16 +580,30 @@ impl Asset{
         description["binary"]["wholeSpanDigestVerified"]=json!(true);
         description["preparationWork"]=json!(inspection_work);
         if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings),rig:None});}
+        let default_material=doc.materials().len();
+        let material_count=default_material.checked_add(1).ok_or("E_LIMIT: complete original material catalog count")?;
+        let material_bytes=material_count.checked_mul(std::mem::size_of::<Material>()).and_then(|n|n.checked_add(64))
+            .ok_or("E_LIMIT: complete retained original material catalog bytes")?;
+        let material_work=u64::try_from(material_count)?.checked_mul(512)
+            .ok_or("E_LIMIT: complete original material catalog work")?;
+        let mut image_budget=budget.clone();
+        image_budget.decoded_bytes=image_budget.decoded_bytes.checked_sub(material_bytes).ok_or("E_LIMIT: retained original material catalog memory")?;
+        image_budget.fragment_work=image_budget.fragment_work.checked_sub(material_work).ok_or("E_LIMIT: retained original material catalog work")?;
         let (images,image_bytes,image_work)=if geometry_witness{
             description["geometryWitnessOnly"]=json!(true);
             (Vec::new(),0,0)
-        }else{load_images(doc,blob,budget,c,observed)?};
-        let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
+        }else{load_images(doc,blob,&image_budget,c,observed)?};
+        let mut materials=Vec::new();materials.try_reserve_exact(material_count)?;
+        for source in doc.materials(){
+            check(c)?;observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed original material work")?);
+            materials.push(material(source)?);
+        }
+        observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed default material work")?);
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,specular:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();let mut light_nodes=Vec::new();
-        let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
-        let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;
+        let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=material_work;
+        let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=material_bytes;
         while let Some((node,parent,depth))=stack.pop(){
             check(c)?;
             if depth>256||!nodes.insert(node.index()){return Err("E_INTEGRITY: cyclic or multiply-parented scene node".into());}
@@ -1718,6 +1738,9 @@ impl NativeAsset{
                 colors.as_ref().is_some_and(|v|v.iter().flatten().any(|n|!(0.0..=1.0).contains(n))){return Err("E_INTEGRITY: native normals, tangents or colors".into());}
             let deformation=dynamic::native_deformation(part,count,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c)?;bytes+=deformation.bytes();
             let material_value=if let Some(index)=part["material"].as_u64(){value["materials"].get(usize::try_from(index)?).ok_or("E_SCOPE: native material index")?}else{part.get("material").unwrap_or(&Value::Null)};
+            let material_residency=2*std::mem::size_of::<Material>()+64;
+            bytes=bytes.checked_add(material_residency).filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes))
+                .ok_or("E_LIMIT: retained native material catalog before texture decoding")?;
             let material=textures.material_for(value,material_value,bytes,c)?;
             for tex in material.active_maps(){
                 if !uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: native texture requires its actual UV set".into());}}
@@ -1732,7 +1755,7 @@ impl NativeAsset{
                     if face%128==0{check(c)?;}
                     let id=usize::try_from(row.as_u64().ok_or("E_TYPE: actual native face material index")?)?;
                     let resolved=if let Some(&known)=local.get(&id){known}else{
-                        bytes=bytes.checked_add(1024).filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes))
+                        bytes=bytes.checked_add(material_residency+256).filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes))
                             .ok_or("E_LIMIT: native face material catalog")?;
                         let pinned=value["materials"].get(id).ok_or("E_SCOPE: native face material index")?;
                         let material=textures.material_for(value,pinned,bytes,c)?;

@@ -808,14 +808,16 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
         asset.materials.len().checked_mul(std::mem::size_of::<Material>()).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: simultaneous source and posed materials")?
     }else{0};
     let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).and_then(|n|n.checked_add(coordinate_scratch))
-        .and_then(|n|n.checked_add(material_scratch)).ok_or("E_LIMIT: posed rig scratch")?;
-    let metadata=crate::native_program::value_bytes(&asset.description,budget.decoded_bytes as u64,0)?
-        .checked_add(crate::native_program::value_bytes(&asset.bindings,budget.decoded_bytes as u64,0)?).ok_or("E_LIMIT: posed metadata")?;
+        .ok_or("E_LIMIT: posed rig scratch")?;
+    // Every pose clones the mutable scene shell, even with no material
+    // track. Pixel, geometry and rig Arc payloads remain shared; labels,
+    // face assignments, mip tables and compile-time material slots do not.
+    let mut cloned=RetainedScene(0);cloned.asset_clone_shell(asset)?;
     let mut retained=RetainedScene(0);retained.asset(asset)?;
-    let mut bytes=usize::try_from(retained.0)?.checked_add(scratch).and_then(|n|n.checked_add(usize::try_from(metadata.checked_mul(2)?).ok()?))
+    let mut bytes=usize::try_from(retained.0.checked_add(cloned.0).ok_or("E_LIMIT: source and posed scene residency")?)?.checked_add(scratch)
         .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed aggregate memory")?;
     admit(node_work.checked_add(channel_work).and_then(|n|n.checked_add(sample_work))
-        .and_then(|n|n.checked_add(metadata.div_ceil(16))).ok_or("E_LIMIT: posed scene initialization work")?)?;
+        .and_then(|n|n.checked_add(cloned.0.div_ceil(8))).ok_or("E_LIMIT: posed scene initialization work")?)?;
     let(nodes,world)=rig.pose(view,c)?;
     for state in authored_lights{
         admit(128)?;
