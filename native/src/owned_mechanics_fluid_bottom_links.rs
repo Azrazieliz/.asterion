@@ -88,13 +88,15 @@ pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],gravity:f64,dt:f64,
         b.reserve(bytes(cells,8)?.checked_add(bytes(n,16)?).ok_or("E_LIMIT: linked bottom matrix and rhs")?)?;
         let mut matrix=vec![0.;cells];
         let mut rhs=vec![0.;n];
-        for (i,(body,s)) in p.bodies.iter().zip(states).enumerate(){
-            let mut depth=0.;
-            for &(cell,_) in &body.faces{b.charge(6,c)?;depth+=water[cell][0];}
-            matrix[i*n+i]=body.mass;
-            rhs[i]=body.mass*s.velocity+dt*0.5*(body.force-p.density*gravity*p.area*depth);
-        }
         let half=dt*0.5;
+        for (i,(body,s)) in p.bodies.iter().zip(states).enumerate(){
+            let(pressure,slope)=partial::load(p,body,*s,water,gravity,b,c)?;
+            matrix[i*n+i]=body.mass-half*half*slope;
+            if !matrix[i*n+i].is_finite()||matrix[i*n+i]<=0.5*body.mass{
+                return Err("E_NUMERIC: actual partial-floor midpoint leaves its positive inertial grant".into());
+            }
+            rhs[i]=body.mass*s.velocity+half*(body.force-pressure);
+        }
         for l in &p.links{
             b.charge(26,c)?;
             let(a,z)=(l.a,l.z);

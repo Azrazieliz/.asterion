@@ -452,6 +452,29 @@ mod future_source_window_fixtures{
         let mut forged=initial["frontier"].clone();
         forged["conservation"]["movingBottomExchange"]["verifiedMeshFootprints"][0]["triangles"]=json!([0,2]);
         assert!(stage(&program,&json!({"source":coarse,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut subcell=source.clone();
+        let mut geometry=source["collisionGeometry"]["triangles"].as_array().unwrap().iter()
+            .filter(|r|r["source"]["component"]!="floor").cloned().collect::<Vec<_>>();
+        geometry.push(json!({"id":{"component":"floor","triangle":0},"source":{"component":"floor","triangle":0},
+            "vertices":[4,5,8],"sourceMaterial":0,"thickness":0.}));
+        subcell["collisionGeometry"]["triangles"]=json!(geometry);
+        subcell["channel"]["movingBottomCoupling"]["bodies"][0]=json!({"component":"floor","massKg":2.,"externalForceNewtons":4.,
+            "partialFootprint":{"stationaryRemainderAtOriginalDatum":true,"patches":[{"cell":0,"areaFraction":0.5,"triangles":[0]}]}});
+        let solved=animate(&program,&subcell,&mut budget(),&c).unwrap();
+        let actual=&solved["conservation"];
+        let proof=&actual["movingBottomExchange"]["partialHydrostaticExchange"];
+        assert!(real(&proof["minimumMovingSubareaDepthMetres"]).unwrap()>0.);
+        assert!(real(&proof["minimumStationarySubareaDepthMetres"]).unwrap()>0.);
+        assert_eq!(proof["observedPatchHalfUpdates"],4);
+        assert_eq!(actual["frames"][1]["actualBedLevelsMetres"][0],
+            json!(0.5*real(&actual["frames"][1]["movingBottomStates"][0]["offsetMetres"]).unwrap()));
+        assert_eq!(actual["frames"][1]["actualBedLevelsMetres"][1],0.);
+        let first=stage(&program,&json!({"source":subcell,"frontier":null}),&mut budget(),&c).unwrap();
+        let follow=stage(&program,&json!({"source":subcell,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(follow["conservation"]["frames"],actual["frames"]);
+        let mut wrong_fraction=subcell.clone();
+        wrong_fraction["channel"]["movingBottomCoupling"]["bodies"][0]["partialFootprint"]["patches"][0]["areaFraction"]=json!(0.75);
+        assert!(animate(&program,&wrong_fraction,&mut budget(),&c).is_err());
     }
 
     #[test]

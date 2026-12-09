@@ -9,6 +9,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use interval::Range;
 #[path="owned_mechanics_fluid_bottom_links.rs"]mod links;
 #[path="owned_mechanics_fluid_bottom_footprint.rs"]mod footprint;
+#[path="owned_mechanics_fluid_bottom_partial.rs"]mod partial;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub(super) struct State{pub offset:f64,pub velocity:f64}
@@ -35,11 +36,12 @@ pub(super) struct Resume<'a>{pub states:&'a Value,pub original_coordinates:&'a [
 struct Body{
     name:String,mass:f64,force:f64,entry:State,coordinates:Vec<(usize,f64)>,
     faces:Vec<(usize,Option<[usize;2]>)>,vertices:BTreeMap<usize,[usize;3]>,mesh_footprint:Option<Vec<usize>>,
+    partial_faces:Vec<partial::Patch>,
 }
 pub(super) struct Plan{
     bodies:Vec<Body>,density:f64,step:f64,travel:f64,impulse_limit:f64,work_limit:f64,
     total_work_limit:f64,axis:usize,base:Vec<f64>,area:f64,
-    links:Vec<links::Link>,
+    links:Vec<links::Link>,partial_fractions:BTreeMap<usize,f64>,volume_limit:f64,
 }
 impl Plan{
     pub(super) fn read(input:&Value,axis:usize,bindings:&[Value],q:&[f64],v:&[f64],
@@ -74,6 +76,7 @@ impl Plan{
         }
         let base=base.into_iter().collect::<Option<Vec<_>>>().ok_or("E_BINDING: complete original bottom datum")?;
         let mut names=BTreeSet::new();let mut used=BTreeSet::new();let mut bodies=Vec::new();
+        let mut partial_fractions=BTreeMap::new();
         let original=resume.as_ref().map(|r|r.original_coordinates);
         if original.is_some_and(|r|r.len()!=q.len())||resume.as_ref().is_some_and(|r|r.states.as_array().is_none_or(|a|a.len()!=rows)){
             return Err("E_BINDING: exact recovered original moving-bottom population".into());
@@ -111,7 +114,19 @@ impl Plan{
             }
             let entry=restored.unwrap_or(State{offset:0.,velocity:speed.unwrap_or(0.)});
             let mut faces=Vec::new();let mut triangle_ids=BTreeSet::new();
-            let mesh_footprint=if row["meshFootprint"].is_null(){
+            let mut partial_faces=Vec::new();
+            let mesh_footprint=if !row["partialFootprint"].is_null(){
+                if !row["cellFaces"].is_null()||!row["meshFootprint"].is_null(){
+                    return Err("E_BINDING: one actual partial moving floor footprint".into());
+                }
+                partial_faces=partial::read(&row["partialFootprint"],cells,array(&input["collisionGeometry"]["triangles"])?.len(),b,c)?;
+                for patch in &partial_faces{
+                    if !used.insert(patch.cell){return Err("E_BINDING: only one independently confirmed moving patch per hydraulic cell".into());}
+                    partial_fractions.insert(patch.cell,patch.fraction);
+                    faces.push((patch.cell,None));
+                }
+                None
+            }else if row["meshFootprint"].is_null(){
                 for cell in array(&row["cellFaces"])?{
                     b.charge(64,c)?;
                     let at=size(&cell["cell"])?;
@@ -148,10 +163,12 @@ impl Plan{
                 Some(selected)
             };
             if faces.is_empty(){return Err("E_BINDING: original moving bottom needs actual full-cell faces".into());}
-            bodies.push(Body{name:name.into(),mass,force,entry,coordinates,faces,vertices,mesh_footprint});
+            bodies.push(Body{name:name.into(),mass,force,entry,coordinates,faces,vertices,mesh_footprint,partial_faces});
         }
         let links=links::read(&raw["suspensionLinks"],&bodies,q,original,axis,b,c)?;
-        Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.,links}))
+        let volume_limit=if partial_fractions.is_empty(){0.}else{real(&config["maximumVolumeResidualCubicMetres"])?};
+        if !partial_fractions.is_empty()&&volume_limit<=0.{return Err("E_SCOPE: positive partial-cell conserved volume grant".into());}
+        Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.,links,partial_fractions,volume_limit}))
     }
     pub(super) fn owns(&self,id:&Value)->bool{self.bodies.iter().any(|p|id==p.name)}
     pub(super) fn locate(&mut self,geometry:&Value,q:&[f64],origin:[f64;2],spacing:[f64;2],columns:usize,
@@ -183,6 +200,10 @@ impl Plan{
                     }}
                 }
                 if seen.len()!=body.vertices.len(){return Err("E_BINDING: moving body collision mesh omits native vertices".into());}
+                if !body.partial_faces.is_empty(){
+                    partial::locate(body,&triangle_map,source_vertices,q,[axes[0],axes[1]],self.axis,origin,spacing,columns,&self.base,b,c)?;
+                    continue;
+                }
                 if let Some(selected)=&body.mesh_footprint{
                     b.with_live_scope(|b|{
                         b.reserve(bytes(selected.len(),160)?.checked_add(bytes(body.faces.len(),24)?).ok_or("E_LIMIT: actual planar moving footprint vertices")?)?;
@@ -256,7 +277,7 @@ impl Plan{
     pub(super) fn beds(&self,states:&[State])->Result<Vec<f64>>{
         if states.len()!=self.bodies.len(){return Err("E_BINDING: moving bottom state population".into());}
         let mut result=self.base.clone();
-        for (p,s) in self.bodies.iter().zip(states){for &(cell,_) in &p.faces{result[cell]+=s.offset;}}
+        for (p,s) in self.bodies.iter().zip(states){for &(cell,_) in &p.faces{result[cell]+=self.fraction(cell)*s.offset;}}
         if result.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: actual moving liquid bed".into());}Ok(result)
     }
     pub(super) fn project(&self,states:&Value,output:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -275,9 +296,10 @@ impl Plan{
     }
     pub(super) fn substep(&self,states:&[State],water:&[[f64;4]],gravity:f64,remaining:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         let mut dt=self.step.min(remaining);
+        if !self.partial_fractions.is_empty(){dt=dt.min(partial::stable_clock(self,gravity,b,c)?);}
         let mut volume=Range::exact(0.);
         for row in water{b.charge(16,c)?;volume=volume.add(Range::exact(row[0]).mul(Range::exact(self.area)));}
-        if !self.links.is_empty(){return links::restrict(self,states,volume,gravity,remaining,b,c);}
+        if !self.links.is_empty(){return Ok(dt.min(links::restrict(self,states,volume,gravity,remaining,b,c)?));}
         for (p,s) in self.bodies.iter().zip(states){
             b.charge(64,c)?;
             // All the liquid volume is a conservative upper pressure-force
@@ -295,7 +317,7 @@ impl Plan{
         if !dt.is_finite()||dt<=0.{return Err("E_NUMERIC: positive moving boundary half-step clock".into());}
         if states.len()!=self.bodies.len(){return Err("E_BINDING: actual coupled moving-bottom state population".into());}
         b.with_live_scope(|b|{
-            if self.links.is_empty(){return self.half_scoped(states,water,gravity,dt,ledger,b,c);}
+            if self.links.is_empty()&&self.partial_fractions.is_empty(){return self.half_scoped(states,water,gravity,dt,ledger,b,c);}
             b.reserve(bytes(states.len(),std::mem::size_of::<State>())?)?;
             b.charge(bytes(states.len(),4)?,c)?;
             let mut candidate=states.to_vec();
@@ -312,7 +334,7 @@ impl Plan{
         let pressure_factor=e(self.density).mul(e(gravity)).mul(e(self.area));
         let dt_range=e(dt);
         let(mut suspension_impulse,mut suspension_work)=(Vec::new(),Vec::new());
-        let trial=if self.links.is_empty(){None}else{
+        let trial=if self.links.is_empty()&&self.partial_fractions.is_empty(){None}else{
             b.reserve(bytes(states.len(),2*std::mem::size_of::<Range>())?)?;
             suspension_impulse.resize(states.len(),e(0.));
             suspension_work.resize(states.len(),e(0.));
@@ -340,8 +362,18 @@ impl Plan{
             let impulse=e(p.mass).mul(e(next_v).sub(e(s.velocity))).sub(e(p.force).mul(dt_range).add(reaction)
                 .add(suspension_impulse.get(i).copied().unwrap_or(e(0.))));
             let mut liquid_work=Range::exact(0.);let mut volume=Range::exact(0.);
+            let mut patch_impulse=Range::exact(0.);
             for &(cell,_) in &p.faces{
                 b.charge(96,c)?;
+                let part=self.fraction(cell);
+                if part!=1.{
+                    let observed=partial::observe(self,cell,water[cell][0],*s,State{offset:next_q,velocity:next_v},
+                        gravity,dt,&mut ledger.partial,b,c)?;
+                    volume=volume.add(observed.0);
+                    liquid_work=liquid_work.add(observed.1);
+                    patch_impulse=patch_impulse.add(observed.2);
+                    continue;
+                }
                 // Independently use the represented actual elevations,
                 // rather than the solver's nominal rigid displacement.
                 let old=self.base[cell]+s.offset;let new=self.base[cell]+next_q;
@@ -349,6 +381,13 @@ impl Plan{
                 volume=volume.add(e(self.area).mul(bed_shift));
                 liquid_work=liquid_work.add(pressure_factor.mul(e(water[cell][0])).mul(bed_shift));
             }
+            // Replace the nominal whole-cell hydrostatic terms by the sum of
+            // independently observed full-cell and actual partial-area tractions.
+            let reaction=if p.partial_faces.is_empty(){reaction}else{patch_impulse};
+            let impulse=if p.partial_faces.is_empty(){impulse}else{
+                e(p.mass).mul(e(next_v).sub(e(s.velocity))).sub(e(p.force).mul(dt_range).add(reaction)
+                    .add(suspension_impulse.get(i).copied().unwrap_or(e(0.))))
+            };
             let kinetic=e(0.5).mul(e(p.mass)).mul(e(next_v).square().sub(e(s.velocity).square()));
             let work=kinetic.add(liquid_work).sub(e(p.force).mul(shift)).sub(suspension_work.get(i).copied().unwrap_or(e(0.)));
             let max=|r:Range|r.low.abs().max(r.high.abs());
@@ -405,13 +444,15 @@ impl Plan{
                 "proof":"exact-cell-union-area-with-independent-positive-area-exclusivity"}));
         }
         if !verified.is_empty(){receipt["verifiedMeshFootprints"]=json!(verified);}
+        if !self.partial_fractions.is_empty(){receipt["partialHydrostaticExchange"]=partial::receipt(self,l.partial,b,c)?;}
         Ok(receipt)
     }
+    fn fraction(&self,cell:usize)->f64{self.partial_fractions.get(&cell).copied().unwrap_or(1.)}
 }
 #[derive(Clone,Copy)]
-pub(super) struct Ledger{pressure_impulse:Range,liquid_work:Range,displaced:Range,error:Range,max_impulse:f64,half_updates:usize,links:links::Exchange}
+pub(super) struct Ledger{pressure_impulse:Range,liquid_work:Range,displaced:Range,error:Range,max_impulse:f64,half_updates:usize,links:links::Exchange,partial:partial::Ledger}
 impl Ledger{
-    pub(super) fn new()->Self{Self{pressure_impulse:Range::exact(0.),liquid_work:Range::exact(0.),displaced:Range::exact(0.),error:Range::exact(0.),max_impulse:0.,half_updates:0,links:links::Exchange::new()}}
+    pub(super) fn new()->Self{Self{pressure_impulse:Range::exact(0.),liquid_work:Range::exact(0.),displaced:Range::exact(0.),error:Range::exact(0.),max_impulse:0.,half_updates:0,links:links::Exchange::new(),partial:partial::Ledger::new()}}
 }
 pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let policy=&config["movingBottomCoupling"];let receipt=&conservation["movingBottomExchange"];
@@ -439,6 +480,7 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         }
     }
     links::bind(&receipt["reciprocalSuspension"],policy,steps,b,c)?;
+    partial::bind(&receipt["partialHydrostaticExchange"],config,steps,b,c)?;
     let h=&receipt["verifiedMeshFootprints"];
     if bodies.iter().any(|r|!r["meshFootprint"].is_null()){
         let dx=real(&config["cellLengthMetres"])?;
@@ -468,11 +510,13 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
             let state=State::read(row)?;
             if row["component"]!=body["component"]{return Err("E_BINDING: recovered actual moving bottom state identity".into());}
             let mesh=!body["meshFootprint"].is_null();
-            let cells=if mesh{array(&body["meshFootprint"]["cells"])?}else{array(&body["cellFaces"])?};
+            let partial=!body["partialFootprint"].is_null();
+            let cells=if mesh{array(&body["meshFootprint"]["cells"])?}else if partial{array(&body["partialFootprint"]["patches"])?}else{array(&body["cellFaces"])?};
             for cell in cells{
                 b.charge(32,c)?;
                 let i=if mesh{size(cell)?}else{size(&cell["cell"])?};
-                let slot=offsets.get_mut(i).ok_or("E_BINDING: recovered actual moving bottom cell")?;*slot=state.offset;
+                let f=if partial{real(&cell["areaFraction"])?}else{1.};
+                let slot=offsets.get_mut(i).ok_or("E_BINDING: recovered actual moving bottom cell")?;*slot=f*state.offset;
             }
         }
         for ((a,z),d) in base.iter().zip(levels).zip(offsets){
@@ -510,6 +554,9 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
         let limit=real(&before["maximumCumulativeWorkResidualJoules"])?;
         links::merge(&mut before["reciprocalSuspension"],&after["reciprocalSuspension"],limit)?;
     }
+    if !before["partialHydrostaticExchange"].is_null()||!after["partialHydrostaticExchange"].is_null(){
+        partial::merge(&mut before["partialHydrostaticExchange"],&after["partialHydrostaticExchange"])?;
+    }
     Ok(())
 }
 #[cfg(test)]
@@ -519,8 +566,8 @@ mod fixtures{
     fn actual_pressure_displaces_volume_and_returns_body_work(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
         let p=Plan{bodies:vec![Body{name:"floor".into(),mass:2.,force:8.,entry:State{offset:0.,velocity:0.},coordinates:vec![],
-            faces:vec![(0,Some([0,1]))],vertices:BTreeMap::new(),mesh_footprint:None}],density:1.,step:0.125,travel:0.125,impulse_limit:1e-8,work_limit:1e-8,
-            total_work_limit:1e-6,axis:1,base:vec![0.],area:1.,links:vec![]};
+            faces:vec![(0,Some([0,1]))],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:vec![]}],density:1.,step:0.125,travel:0.125,impulse_limit:1e-8,work_limit:1e-8,
+            total_work_limit:1e-6,axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::new(),volume_limit:0.};
         let water=[[0.5,0.,0.25,0.]];
         let mut state=p.entry();let mut ledger=Ledger::new();
         p.half(&mut state,&water,8.,0.125,&mut ledger,&mut b,&c).unwrap();
@@ -536,13 +583,13 @@ mod fixtures{
     fn reciprocal_suspension_conserves_antisymmetric_midpoint_and_retained_exchange(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
         let bodies=["a","z"].into_iter().enumerate().map(|(i,name)|Body{name:name.into(),mass:1.,force:8.,
-            entry:State{offset:0.,velocity:if i==0{1.}else{-1.}},coordinates:vec![],faces:vec![(i,Some([2*i,2*i+1]))],vertices:BTreeMap::new(),mesh_footprint:None}).collect::<Vec<_>>();
+            entry:State{offset:0.,velocity:if i==0{1.}else{-1.}},coordinates:vec![],faces:vec![(i,Some([2*i,2*i+1]))],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:vec![]}).collect::<Vec<_>>();
         let policy=json!({"maximumCumulativeWorkResidualJoules":1e-6,
             "suspensionLinks":[{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
                 "dampingNewtonSecondsPerMetre":1.,"restOffsetDifferenceMetres":0.}]});
         let actual_links=links::read(&policy["suspensionLinks"],&bodies,&[],None,1,&mut b,&c).unwrap();
         let p=Plan{bodies,density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,
-            total_work_limit:1e-6,axis:1,base:vec![0.,0.],area:1.,links:actual_links};
+            total_work_limit:1e-6,axis:1,base:vec![0.,0.],area:1.,links:actual_links,partial_fractions:BTreeMap::new(),volume_limit:0.};
         let water=[[1.,0.,0.25,0.];2];
         let mut state=p.entry();let mut ledger=Ledger::new();
         let dt=0.125;
@@ -574,13 +621,13 @@ mod fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
         let bodies=["a","z"].into_iter().enumerate().map(|(i,name)|Body{name:name.into(),mass:1.,force:8.,
             entry:State{offset:0.,velocity:0.},coordinates:vec![],faces:vec![(i,Some([2*i,2*i+1]))],
-            vertices:BTreeMap::from([(0,[i*3,i*3+1,i*3+2])]),mesh_footprint:None}).collect::<Vec<_>>();
+            vertices:BTreeMap::from([(0,[i*3,i*3+1,i*3+2])]),mesh_footprint:None,partial_faces:vec![]}).collect::<Vec<_>>();
         let raw=json!([{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
             "dampingNewtonSecondsPerMetre":0.,"worldAnchors":{"firstVertex":0,"secondVertex":0,"restSignedVerticalSeparationMetres":1.}}]);
         let original=[1.,0.25,2.,1.,0.75,2.];
         let links=links::read(&raw,&bodies,&original,None,1,&mut b,&c).unwrap();
         let p=Plan{bodies,density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,
-            total_work_limit:1e-6,axis:1,base:vec![0.25,0.75],area:1.,links};
+            total_work_limit:1e-6,axis:1,base:vec![0.25,0.75],area:1.,links,partial_fractions:BTreeMap::new(),volume_limit:0.};
         let dt=0.125;
         let mut state=p.entry();let mut ledger=Ledger::new();
         p.half(&mut state,&[[1.,0.,0.,0.];2],8.,dt,&mut ledger,&mut b,&c).unwrap();
@@ -601,5 +648,30 @@ mod fixtures{
         assert!(links::bind_original(&source,&receipt["reciprocalSuspension"],&mut b,&c).is_err());
         let mut mismatched=original;mismatched[3]=0.5;
         assert!(links::read(&raw,&p.bodies,&mismatched,None,1,&mut b,&c).is_err());
+    }
+    #[test]
+    fn hydrostatic_partial_plate_has_the_analytic_depth_force_and_conserved_volume(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let patches=partial::read(&json!({"stationaryRemainderAtOriginalDatum":true,
+            "patches":[{"cell":0,"areaFraction":0.5,"triangles":[0]}]}),1,1,&mut b,&c).unwrap();
+        let p=Plan{bodies:vec![Body{name:"floor".into(),mass:2.,force:4.,entry:State{offset:0.,velocity:0.},
+            coordinates:vec![],faces:vec![(0,None)],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:patches}],
+            density:1.,step:0.125,travel:0.5,impulse_limit:1e-8,work_limit:1e-8,total_work_limit:1e-6,
+            axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8};
+        let dt=0.125;
+        let mut state=p.entry();let mut ledger=Ledger::new();
+        p.half(&mut state,&[[0.5,0.,0.,0.]],8.,dt,&mut ledger,&mut b,&c).unwrap();
+        // Net initial upward force is 4 - rho*g*0.5*0.5 = 2.
+        // As the half-cell plate rises, local water depth falls by q/2,
+        // hence the net load grows by (rho*g/4)*q = 2*q.
+        let midpoint=dt/(2.-0.5*dt*dt);
+        let expected=dt*midpoint;
+        assert!((state[0].offset-expected).abs()<1e-13);
+        assert!((state[0].velocity-2.*midpoint).abs()<1e-13);
+        assert!((p.beds(&state).unwrap()[0]-0.5*expected).abs()<1e-13);
+        assert!(ledger.displaced.low<=0.5*expected&&ledger.displaced.high>=0.5*expected);
+        let empty=State{offset:1.,velocity:0.};
+        let mut checked=partial::Ledger::new();
+        assert!(partial::observe(&p,0,0.25,empty,empty,8.,dt,&mut checked,&mut b,&c).is_err());
     }
 }

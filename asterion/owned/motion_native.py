@@ -151,6 +151,9 @@ def mechanical_schema(limits):
         "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
+    partial_bottom=object_schema({"stationaryRemainderAtOriginalDatum":{"const":True},"patches":arr(object_schema({
+        "cell":integer_,"areaFraction":{**positive,"exclusiveMaximum":1},
+        "triangles":arr(integer_,limits["coordinates"],1)}),limits["coordinates"],1)})
     schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]=object_schema({
         "schema":{"const":"asterion.native-reciprocal-moving-bottom/1"},
         "liquidDensityKgPerCubicMetre":positive,"maximumStepSeconds":positive,
@@ -158,7 +161,8 @@ def mechanical_schema(limits):
         "maximumWorkResidualJoules":positive,"maximumCumulativeWorkResidualJoules":positive,
         "bodies":arr({"oneOf":[object_schema({**moving_bottom_body,
             "cellFaces":arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)}),
-            object_schema({**moving_bottom_body,"meshFootprint":bottom_footprint})]},limits["surface_components"],1)})
+            object_schema({**moving_bottom_body,"meshFootprint":bottom_footprint}),
+            object_schema({**moving_bottom_body,"partialFootprint":partial_bottom})]},limits["surface_components"],1)})
     link={"firstComponent":label,"secondComponent":label,"stiffnessNewtonsPerMetre":nonnegative,"dampingNewtonSecondsPerMetre":nonnegative}
     schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]["properties"]["suspensionLinks"]=arr({"oneOf":[
         object_schema({**link,"restOffsetDifferenceMetres":number}),

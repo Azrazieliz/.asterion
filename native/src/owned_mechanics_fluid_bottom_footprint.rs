@@ -60,6 +60,19 @@ pub(super) fn reject_extra(covered:&[Triangle],mut actual:Triangle,b:&mut Budget
     }
     Ok(())
 }
+pub(super) fn reject_extra_in_cell(mut p:Triangle,cell:usize,columns:usize,origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    match orientation_2d(p,b,c)?{
+        Ordering::Equal=>return Ok(()),
+        Ordering::Less=>p.swap(1,2),
+        Ordering::Greater=>{},
+    }
+    let mid=[origin[0]+(cell%columns)as f64*spacing[0],origin[1]+(cell/columns)as f64*spacing[1]];
+    let rect=std::array::from_fn(|i|[mid[i]-0.5*spacing[i],mid[i]+0.5*spacing[i]]);
+    if open_boxes(bounds(&p),rect)&&overlaps_cell(&p,rect,b,c)?{
+        return Err("E_BINDING: an unassigned moving face occupies the stationary remainder of a partial hydraulic cell".into());
+    }
+    Ok(())
+}
 struct Grid{axis:[Vec<[f64;2]>;2],columns:usize,rows:usize}
 impl Grid{
     fn new(total:usize,columns:usize,origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -93,6 +106,15 @@ impl Grid{
 /// the chosen hydraulic vertical axis). Coplanarity and source incidence
 /// are checked by the caller, independently of this coverage proof.
 pub(super) fn prove(points:&[Triangle],owned:&[usize],total:usize,columns:usize,origin:[f64;2],spacing:[f64;2],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    prove_area(points,owned,total,columns,origin,spacing,None,b,c)
+}
+pub(super) fn prove_fraction(points:&[Triangle],cell:usize,fraction:f64,total:usize,columns:usize,origin:[f64;2],spacing:[f64;2],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if !fraction.is_finite()||fraction<=0.||fraction>=1.{return Err("E_SCOPE: strict partial-cell area fraction".into());}
+    prove_area(points,&[cell],total,columns,origin,spacing,Some(fraction),b,c)
+}
+fn prove_area(points:&[Triangle],owned:&[usize],total:usize,columns:usize,origin:[f64;2],spacing:[f64;2],fraction:Option<f64>,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.with_live_scope(|b|{
         if points.is_empty()||owned.is_empty(){return Err("E_BINDING: actual populated rigid footprint".into());}
@@ -145,7 +167,8 @@ pub(super) fn prove(points:&[Triangle],owned:&[usize],total:usize,columns:usize,
         }
         b.charge(45_000,c)?;
         let need=dyadic_scaled(spacing[0])*dyadic_scaled(spacing[1])*BigInt::from(owned.len())*2u8;
-        if occupied!=need{return Err("E_BINDING: exact moving-bottom triangles do not cover the full admitted hydraulic cell union".into());}
+        let agrees=if let Some(part)=fraction{b.charge(42_000,c)?;(occupied<<1074usize)==need*dyadic_scaled(part)}else{occupied==need};
+        if !agrees{return Err("E_BINDING: exact moving-bottom triangle area differs from admitted hydraulic coverage".into());}
         Ok(())
     })
 }
@@ -175,5 +198,14 @@ mod fixtures{
         let mut changed=triangles;
         changed[3][2]=[1.25,2.];
         assert!(prove(&changed,&[0,1,2],4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+    }
+    #[test]
+    fn known_half_cell_area_is_measured_independently_of_the_declared_fraction(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let triangle=[[[0.,0.],[1.,0.],[1.,1.]]];
+        assert!(prove_fraction(&triangle,0,0.5,4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
+        assert!(prove_fraction(&triangle,0,0.75,4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+        assert!(reject_extra_in_cell([[0.,0.],[1.,1.],[0.,1.]],0,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+        assert!(reject_extra_in_cell([[1.,0.],[2.,0.],[1.,1.]],0,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
     }
 }
