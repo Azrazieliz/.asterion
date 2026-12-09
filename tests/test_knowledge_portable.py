@@ -725,6 +725,48 @@ class PortableKnowledgeTests(unittest.TestCase):
             self.assertAlmostEqual(sample["value"][0], 0.1 * math.sin(math.tau * index / 15), places=8)
         self.assertGreater(max(abs(row["contactReaction"][0]) for row in result["trajectory"]), 0.01)
 
+    def test_d05_reduced_motion_response_keeps_the_root_and_advances_the_relative_fabric_field(self):
+        functions=motion_program_functions()
+        period_functions(functions)
+        program=Program(R(
+            schedule=Call("motion.schedule",I("/drivers"),C([4,1]),C(6),C(None)),
+            response=Call("motion.periodic-response",I("/system"),I("/drivers"),C(24),C(6.))),functions)
+        def proven_field(key,channel,period,amplitude,role,unit):
+            return {"id":key,"source":{"namespace":key,"revision":"owner-immutable-test-source"},"target":"torso-and-cloth",
+                "channels":[channel],"effect":role,"units":unit,"frame":"registered-world","period":[period,1],"basis":"harmonic",
+                "offset":[0.],"harmonics":[{"order":1,"sin":[amplitude],"cos":[0.]}]}
+        breathing=proven_field("breathing",0,2,.008,"hard-contact","m")
+        wind=proven_field("wind",1,3,.24,"force","N")
+        # The inventoried D05 reduced model deliberately has zero
+        # inertia on the relative mode: 2*x' + 4*x = .24*sin(w*t).
+        system={"rest":[0.,0.],"mass":[[0.,0.],[0.,0.]],"damping":[[0.,0.],[0.,2.]],
+            "stiffness":[[0.,0.],[0.,4.]],"stateUnits":"m","forceUnits":"N",
+            "frame":"registered-world","authority":self.namespace,"residualTolerance":1e-8}
+        request={"drivers":[breathing,wind],"system":system}
+        result=self.invoke(program,request,["schedule","response"])
+        schedule=result["schedule"]
+        self.assertEqual(schedule["period"],[6,1])
+        self.assertEqual([row["periodSelection"]["cycles"] for row in schedule["drivers"]],[3,2])
+        self.assertEqual(result["response"]["state"],"periodic-boundary-solved")
+        trajectory=result["response"]["trajectory"]
+        self.assertEqual(len(trajectory),24)
+        omega=math.tau/3
+        gain=.12/(4+omega**2)
+        for index,row in enumerate(trajectory):
+            time=index/4
+            expected_root=.008*math.sin(math.pi*time)
+            expected_extension=gain*(2*math.sin(omega*time)-omega*math.cos(omega*time))
+            expected_derivative=gain*omega*(2*math.cos(omega*time)+omega*math.sin(omega*time))
+            a,z=row["value"]
+            self.assertAlmostEqual(a,expected_root,places=8)
+            self.assertAlmostEqual(z,expected_extension,places=8)
+            self.assertAlmostEqual(a+z,expected_root+expected_extension,places=8)
+            self.assertAlmostEqual(row["derivative"][1],expected_derivative,places=8)
+        conflicting=proven_field("third-file",0,2,.031,"hard-contact","m")
+        request["drivers"].append(conflicting)
+        with self.assertRaisesRegex(Exception,"contradictory-periodic-native-contact"):
+            self.invoke(program,request,["schedule","response"])
+
     def test_motion_period_intervals_choose_an_exact_compatible_cycle_without_changing_canon(self):
         functions = motion_program_functions(); period_functions(functions)
         program = Program(R(schedule=Call("motion.schedule", I("/drivers"), I("/rate"), I("/maximum"), I("/policy"))), functions)

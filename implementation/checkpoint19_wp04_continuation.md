@@ -4825,3 +4825,11 @@ A different feature cannot substitute its registration, and a failed
 local proof is not replaced by a convenient global transform. This
 supports separately moving or differently foreshortened regions with
 actual evidence; it is not unobserved whole-Character recovery.
+
+D05 now also has an authored native reduced-response fixture for the
+actual common-period selection and massless damped fabric equation.
+Every retained position and derivative is compared to an independent
+closed form, and a third contradictory hard source must fail the
+actual spectral solve. This does not qualify nonlinear spatial
+cloth/contact, actual appearance continuity, or the full frozen D05
+package and test remains unexecuted.
