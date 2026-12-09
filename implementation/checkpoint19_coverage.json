@@ -22430,7 +22430,7 @@
     "deferred_integration_scope": "WP09 exclusively owned by parallel conversation; await independently justified WP04 source closure."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "e854cc9cbb4983b8728513b84aed5edc6545e888",
+    "preservedSourceCheckpoint": "273fde7f2f80c3f4fb07fe8b76d1d08d347aecb8",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -23024,6 +23024,11 @@
         "sha": "e854cc9cbb4983b8728513b84aed5edc6545e888",
         "scope": "D24 disocclusion readback binds to actual retained native frame provenance; D09 requires a real before-export radial clearance rejection.",
         "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "273fde7f2f80c3f4fb07fe8b76d1d08d347aecb8",
+        "scope": "E04 consuming native K01 rig now retains per-face appearance coverage and distinguishes unresolved diagnostic paint from independently supported Character appearance.",
+        "entry": "asterion/owned/motion_native.py"
       }
     ],
     "openDefects": [
@@ -23040,6 +23045,6 @@
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
     "latestBatchBase": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
-    "latestBatchSourceCommits": 31
+    "latestBatchSourceCommits": 32
   }
 }

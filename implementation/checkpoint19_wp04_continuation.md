@@ -6149,3 +6149,5 @@ For actual future WP04 trials, evaluator-only D10 truth uses `wp04PaintedTrack` 
 - WP04-specific ASRC-008/012/013 remain open. D09/D10/D24 have actual independent source observers; the complete signed actual fixtures, D08 coverage, continuous mechanics/loop and applicable independent G gate source still need reconciliation and correction. Fixture execution and device qualification are separate and unauthorized.
 
 Static Python parse and diff checks only. No build, test, CI, product, acquisition, training, inference, migration, deployment or device operation. WP09 remains independently owned and untouched.
+
+Additional preserved K01→E04 product source: `273fde7f2f80c3f4fb07fe8b76d1d08d347aecb8` carries independently supported and unresolved appearance-face counts through the actual retained Character source in the spatial animation rest scene. Unresolved diagnostic appearance cannot be promoted to independently observed Character appearance. Future independent D05 source asserts this against the exact clipped K01 binding. Static inspection only; no empirical qualification.
