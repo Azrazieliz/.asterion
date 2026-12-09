@@ -1725,6 +1725,26 @@ class ExecutableNativeConstructor:
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
                 native_entries["depth_fields"]=tensor(prefix+"depth-fields","geometry.depth-context",{"media":[1,6,*depth_extent]},outputs=["context"])
+                from .spatial_retained_scene_native import INPUT as absorption_scene, OBJECT as absorption_object, ROLE as absorption_role, slot as absorption_slot
+                measured_absorption="produce/measured-transparent-material/"+label
+                measured_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"absorptionOriginals":[]}}
+                measured_contract=contract(measured_absorption,["revision","seed",*measured_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                measured_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":measured_absorption,"kind":"native-measured-volume-absorption","entries":{},
+                    "mode":"deterministic","input_defaults":measured_defaults,"contract":measured_contract,
+                    "maximum_absorption_originals":max(3,solid["maximumSources"]),"max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-transparent-material/"+label,"owned:production-interface",{
+                    "title":"Measured transparent material",
+                    "description":"Use a retained closed shell and actual transmission originals to recover editable native absorption.",
+                    "actions":{"produce":{"operation":measured_absorption,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover transparent material"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"absorptionOriginals",
+                        "label":"Original absorption calibrations","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["absorptionOriginals"]}],
+                    "parameterControls":[],"inputDefaults":measured_defaults,"hideInstruction":True,"nativeStateRetained":True},
+                    role="executable.production")
                 from .geometry_axis_assembly_native import enrolled_axis_assemblies
                 axis_assembly="produce/axis-assembly/"+label
                 axis_defaults={**base,"kind":"native-editable-axis-assembly",

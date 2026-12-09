@@ -1942,6 +1942,27 @@ impl NativeAsset{
             "components":instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},"node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "primitives":instances.iter().map(|i|json!({"node":i.node,"mesh":i.mesh,"primitive":i.primitive,"material":i.material,"vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>()});
         if let Some(rig)=&rig{description["animation"]=rig.describe();}
+        if let Some(measured)=value.pointer("/extras/asterionMeasuredAbsorption"){
+            let id=measured["component"].as_str().ok_or("E_BINDING: actual measured recipient shell identity")?;
+            let coefficient=vector3(&measured["inverseMetresLinearRGB"])?;
+            let mut shells=parts.iter().zip(&instances).filter(|(part,_)|part["id"].as_str()==Some(id));
+            let (_,shell)=shells.next().ok_or("E_BINDING: actual measured component is absent from native inspection")?;
+            if measured["schema"]!="asterion.observed-native-homogeneous-absorption/1"||
+                measured["exactGeometryPathUsedByRenderer"]!=true||shells.next().is_some()||
+                shell.geometry.triangles.iter().enumerate().any(|(face,_)|
+                    materials[shell.face_material(face)].volume_absorption!=Some(volume_absorption::Law::Homogeneous(coefficient))){
+                return Err("E_BINDING: native measured-volume inspection must name the exact retained qualified optical material".into());
+            }
+            let preview=&measured["renderLighting"];
+            NativeLighting::from_value(preview)?;
+            let shadow=directional_shadow::Policy::read(&preview["directionalShadow"])?;
+            if preview["directionalShadow"]["volumeAbsorption"]!=measured["nativeVolumePolicy"]||
+                preview["directionalShadow"]["attenuateCameraBackground"]!=true{
+                return Err("E_BINDING: native inspection must retain its calibrated straight-through volume policy".into());
+            }
+            description["measuredNativeVolumePreview"]=json!({"ambient":preview["ambient"],"directional":preview["directional"],
+                "exposure":preview["exposure"],"toneMap":preview["toneMap"],"directionalShadow":shadow.value()});
+        }
         Ok(Self{asset:Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig}),source})
     }
     pub fn load(raw:&[u8],descriptor:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
@@ -1990,6 +2011,8 @@ impl NativeAsset{
         let fragment_cost=fragment_cost.checked_add(if self.asset.materials.iter().any(|m|m.specular.is_some()){384}else{0})
             .ok_or("E_LIMIT: authored dielectric texture response fragment work")?;
         let light_source=&self.asset.description["portableDirectionalLighting"];
+        let measured_volume=&self.asset.description["measuredNativeVolumePreview"];
+        let use_measured_volume=!view.legacy&&view.directional_shadow.is_none()&&measured_volume.is_object();
         let camera_source=&self.asset.description["portableProductionCamera"];
         let use_lighting=!view.lighting_explicit&&!light_source.is_null();
         // Preserve the actual recorded frustum. A differently shaped
@@ -2002,8 +2025,13 @@ impl NativeAsset{
         let mut camera_work=0u64;
         let mut lighting_work=0u64;
         let mut view_budget=budget.clone();
-        let (view,mut fragment_cost)=if use_lighting||use_camera{
+        let (view,mut fragment_cost)=if use_lighting||use_camera||use_measured_volume{
             let mut effective=view.clone();
+            if use_measured_volume{
+                if !view.lighting_explicit{effective.lighting=NativeLighting::from_value(measured_volume)?;}
+                effective.directional_shadow=Some(directional_shadow::Policy::read(&measured_volume["directionalShadow"])?);
+                if effective.background.is_none(){effective.background=Some([220,220,220,255]);}
+            }
             if use_camera{
                 let mut camera=NativeCamera::from_value(&camera_source["camera"])?;
                 if !camera_source["cameraDolly"].is_null()&&view.animation==Some(0){

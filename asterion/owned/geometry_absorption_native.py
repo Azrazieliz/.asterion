@@ -1,0 +1,35 @@
+"""Ordinary E03 operation over a clipped retained scene and real radiometer originals."""
+from ..knowledge_providers import Both, C, Call, G, I, L, Len, Map, Merge, Q, R, Require, V
+from .production_native import native_result, resource_functions, uuid_functions
+from .spatial_retained_scene_native import INPUT, OBJECT, source_functions
+
+
+def measured_absorption_program(namespace, plan):
+    inputs = I()
+    handle = V("item")
+    original = L([
+        ("raw", Call("read_bounded_animation_original", handle, C(plan["max_input_bytes"]))),
+        ("pin", G(V("raw"), "/resourcePin")),
+    ], R(handle=R(namespace=G(V("pin"), "/namespace"), revision=G(V("pin"), "/revision"),
+                  object=G(V("pin"), "/object")),
+         resourcePin=V("pin"), sha256=G(V("pin"), "/sha256"), bytes=G(V("raw"), "/bytes")))
+    body = L([
+        ("source", Call("retained-scene.read", G(inputs, "/" + INPUT), G(inputs, "/" + OBJECT, C(None)))),
+        ("handles", Require(Both(Q("ge", Len(G(inputs, "/nativeInputs/absorptionOriginals", C([]))), C(3)),
+                                 Q("le", Len(G(inputs, "/nativeInputs/absorptionOriginals", C([]))), C(plan["maximum_absorption_originals"]))),
+                            G(inputs, "/nativeInputs/absorptionOriginals"), "bounded-complete-absorption-originals")),
+        ("originals", Map(V("handles"), original)),
+        ("measured", {"op": "geometry.acquire-volume-absorption", "asset": G(V("source"), "/scene"),
+                      "component": C(None), "sources": V("originals"), "policy": C(None)}),
+        ("proof", G(V("measured"), "/independentObservation")),
+        ("asset", G(V("measured"), "/asset")),
+    ], native_result("E03", namespace, plan,
+        payload=Merge(V("asset"), R(nativeStateRetained=C(True), conventionalExportAvailable=C(False),
+            nativeOpticalInspection=R(lighting=G(V("proof"), "/renderLighting"), measuredShell=G(V("proof"), "/component"),
+                background=C([220, 220, 220, 255])))),
+        construction=R(asset=V("asset"), surfaceProducer=C(plan["operation"]), measuredNativeAbsorption=V("proof"),
+            conventionalExport=R(state=C("unavailable"), reason=G(V("proof"), "/conventionalReadback")),
+            exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
+        acquisition_state=C("measured_original_transparent_absorption_candidate")))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1",
+        "functions": {**uuid_functions(), **resource_functions(), **source_functions()}, "body": body}

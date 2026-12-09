@@ -78,6 +78,37 @@ fn material(coefficient:Point)->Value{
         "nativeVolumeAbsorption":{"schema":"asterion.native-homogeneous-absorption-coefficient/1",
             "inverseMetresLinearRGB":coefficient}})
 }
+fn parse_original(raw:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,String)>{
+    if let Some(bytes)=raw.pointer("/bytes/nativeBytes"){
+        let data=rows(bytes)?;
+        let extent=u64::try_from(data.len())?;
+        return b.with_live_scope(|b|{
+            b.reserve(extent.checked_mul(2).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual unresolved radiometry bytes")?)?;
+            let mut mem=Vec::new();mem.try_reserve_exact(data.len())?;
+            for chunk in data.chunks(16384){
+                b.charge(u64::try_from(chunk.len())?,c)?;
+                for byte in chunk{mem.push(u8::try_from(byte.as_u64().ok_or("E_TYPE: original optical encoded byte")?)?);}
+            }
+            let sha=hash(&mem);
+            if raw["sha256"]!=sha.as_str(){return Err("E_EVIDENCE: raw measured optical original changed before parsing".into());}
+            let mut limits=crate::operative::Limits::default();
+            limits.memory_bytes=b.max_bytes.saturating_sub(b.live_bytes);
+            limits.work=b.max_work.saturating_sub(b.work);
+            let mut syntax=crate::operative::Budget::new(limits,c);
+            let measured=crate::operative::transactions::json_extent(&mem,&mut syntax);
+            b.charge(syntax.work,c)?;
+            b.reserve(measured?)?;
+            Ok((serde_json::from_slice(&mem)?,sha))
+        });
+    }
+    let value=&raw["value"];
+    let authority=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.with_live_scope(|b|{
+        b.reserve(authority.checked_mul(2).ok_or("E_LIMIT: canonical pinned original radiometry")?)?;
+        b.charge(authority.div_ceil(8)+1,c)?;
+        Ok((value.clone(),hash(crate::canonical(value)?.as_bytes())))
+    })
+}
 fn prepare(component:&Value,coefficient:Point,policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<volume_absorption::Volumes>{
     let bytes=crate::native_program::value_bytes(component,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes.checked_mul(2).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: retained editable calibration shell")?)?;
@@ -104,7 +135,19 @@ fn extent(measured:Measurement,scene:&volume_absorption::Volumes,b:&mut Budget,c
 
 pub(crate) fn acquire(asset:&Value,component:&Value,sources:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let answer=b.with_live_scope(|b|{
-        let target=label(component)?;let frame=label(&asset["frame"])?;let p=Policy::read(policy)?;
+        let frame=label(&asset["frame"])?;
+        let raws=rows(sources)?;
+        b.reserve(u64::try_from(raws.len())?.checked_mul(384).ok_or("E_LIMIT: immutable absorption original inventory")?)?;
+        let mut decoded=Vec::new();decoded.try_reserve_exact(raws.len())?;
+        for raw in raws{
+            let (value,observed)=parse_original(raw,b,c)?;
+            b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            decoded.push((value,observed));
+        }
+        let first=&decoded.first().ok_or("E_EVIDENCE: actual pinned absorption originals")?.0;
+        let target=if component.is_null(){label(&first["component"])?}else{label(component)?};
+        let from_original=policy.is_null();
+        let p=Policy::read(if from_original{&first["acquisitionPolicy"]}else{policy})?;
         let components=rows(&asset["components"])?;
         let mut matching=components.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(target));
         let (slot,original)=matching.next().ok_or("E_BINDING: actual calibrated transparent component")?;
@@ -117,30 +160,22 @@ pub(crate) fn acquire(asset:&Value,component:&Value,sources:&Value,policy:&Value
         if rows(&asset["materials"])?.get(base).is_none_or(|v|v["id"]!="unmeasured-diagnostic-surface"){
             return Err("E_AUTHORITY: calibrated absorption may not overwrite an already owned material law".into());
         }
-        let raws=rows(sources)?;
-        b.reserve(u64::try_from(raws.len())?.checked_mul(384).ok_or("E_LIMIT: immutable absorption original inventory")?)?;
         let mut captures=Vec::new();captures.try_reserve_exact(raws.len())?;
         let mut seen=BTreeSet::new();let mut calibrations=BTreeSet::new();let mut count=0usize;
-        for raw in raws{
+        for (raw,(measured,observed)) in raws.iter().zip(&decoded){
             check(c)?;b.charge(256,c)?;
-            let measured=&raw["value"];
             let sha=digest(&raw["sha256"])?;
-            let authority=crate::native_program::value_bytes(measured,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-            let observed=b.with_live_scope(|b|{
-                b.reserve(authority.checked_mul(2).ok_or("E_LIMIT: canonical pinned original radiometry")?)?;
-                b.charge(authority.div_ceil(8)+1,c)?;
-                Ok(hash(crate::canonical(measured)?.as_bytes()))
-            })?;
             if !seen.insert(sha)||raw["resourcePin"]["sha256"]!=sha||raw["handle"]["revision"]!=raw["resourcePin"]["revision"]||
-                label(&raw["handle"]["namespace"])?.is_empty()||label(&raw["handle"]["object"])?.is_empty()||observed!=sha||
+                label(&raw["handle"]["namespace"])?.is_empty()||label(&raw["handle"]["object"])?.is_empty()||observed.as_str()!=sha||
                 measured["schema"]!="asterion.calibrated-isolated-transmission-original/1"||measured["frame"]!=frame||
-                measured["component"]!=target||measured["partition"]!=raw["partition"]||
+                measured["component"]!=target||raw.get("partition").is_some_and(|v|v!=&measured["partition"])||
+                from_original&&measured["acquisitionPolicy"]!=first["acquisitionPolicy"]||
                 measured["scatteringRefractionAndSurfaceLossAbsent"]!=true{
                 return Err("E_EVIDENCE: exact signed isolated straight-through original and metric specimen identity".into());
             }
             let calibration=digest(&measured["calibrationSha256"])?;
             if !calibrations.insert(calibration){return Err("E_EVIDENCE: distinct original optical calibration conditions required".into());}
-            let fit=match raw["partition"].as_str(){Some("fit")=>true,Some("heldout")=>false,
+            let fit=match measured["partition"].as_str(){Some("fit")=>true,Some("heldout")=>false,
                 _=>return Err("E_EVIDENCE: separate original fit and heldout optical authority".into())};
             let rays=rows(&measured["rays"])?;
             count=count.checked_add(rays.len()).filter(|n|*n<=p.samples).ok_or("E_LIMIT: aggregate signed optical ray inventory")?;
@@ -283,9 +318,13 @@ mod fixtures{
         assert!(point(&proof["inverseMetresLinearRGB"])?.into_iter().zip(coefficient).all(|(a,z)|(a-z).abs()<1e-4));
         let palette=RenderBudget::default();
         let native=NativeAsset::from_mesh(&result["asset"],json!({}),&palette,&c)?;
-        let camera=NativeView::from_value(&json!({"lighting":proof["renderLighting"],"background":[255,255,255,255],
-            "camera":{"position":[0.5,0.5,-2],"target":[0.5,0.5,0],"up":[0,1,0],"projection":"orthographic","height":0.75,"near":0.01,"far":10}}))?;
+        let viewport=json!({"background":[255,255,255,255],
+            "camera":{"position":[0.5,0.5,-2],"target":[0.5,0.5,0],"up":[0,1,0],"projection":"orthographic","height":0.75,"near":0.01,"far":10}});
+        let camera=NativeView::from_value(&viewport)?;
         let image=native.render(12,12,&camera,&palette,&c)?;
+        let mut explicit=viewport;explicit["lighting"]=proof["renderLighting"].clone();
+        let reference=native.render(12,12,&NativeView::from_value(&explicit)?,&palette,&c)?;
+        assert_eq!(image.rgba(),reference.rgba());
         let pixel=&image.rgba()[4*(6*12+6)..4*(6*12+7)];
         let expected=coefficient.map(|sigma|{
             let v=(-sigma).exp();((1.055*v.powf(1./2.4)-0.055)*255.).round()as u8
