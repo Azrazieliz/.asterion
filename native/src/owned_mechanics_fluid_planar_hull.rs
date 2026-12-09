@@ -274,6 +274,14 @@ impl<'a> Hull<'a>{
         if let Some(route)=&self.rigid{return route.wave_factor(self,b,c);}
         if self.can_cross_surface(){floating::wave_factor(self,b,c)}else{Ok(1.)}
     }
+    pub(super) fn has_rigid_transport_apertures(&self)->bool{
+        self.spec.rigid.is_some_and(|r|r.free_surface_error().is_some())
+    }
+    pub(super) fn transport_face_openings(&self,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)
+        ->Result<std::collections::BTreeMap<(usize,usize),Range>>{
+        if !self.has_rigid_transport_apertures(){return Ok(Default::default());}
+        self.rigid.as_ref().ok_or("E_BINDING: original free rigid body aperture owner")?.transport_face_openings(self,state,water,bed,b,c)
+    }
     pub(super) fn free_surface_transport_potential(&self,state:State,cell:usize,floor:f64,depth:[f64;2],datum:f64,
         b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
         if let Some(route)=&self.rigid{return route.transport_potential(self,state,cell,floor,depth,datum,b,c);}

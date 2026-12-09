@@ -15,6 +15,30 @@ fn reflected(mut q:Cell,direction:usize)->Cell{let d=if direction==0{1}else{3};q
 fn face(a:Cell,z:Cell,beds:[f64;2],direction:usize,g:f64,floor:f64)->Result<[Cell;2]>{
     crest_face(a,z,beds,beds[0].max(beds[1]),direction,g,floor)
 }
+fn through_hull_aperture(a:Cell,z:Cell,beds:[f64;2],direction:usize,g:f64,floor:f64,opening:Option<interval::Range>)->Result<[Cell;2]>{
+    let mut flux=face(a,z,beds,direction,g,floor)?;
+    let Some(open)=opening else{return Ok(flux);};
+    let f=open.low;
+    if !open.defined||!(0. ..=1.).contains(&f)||open.high>1.{
+        return Err("E_EVIDENCE: actual directed wetted opening is not in the original physical face".into());
+    }
+    // Restrict the shared transport, including Rusanov dissipation.
+    // Preserve common hydrostatic pressure and separate bed corrections:
+    // the original moving-shell pressure operator already owns its load.
+    let crown=beds[0].max(beds[1]);
+    let [ha,hz]=[reconstructed_depth(a[0],beds[0],crown)?,reconstructed_depth(z[0],beds[1],crown)?];
+    let normal=if direction==0{1}else{3};
+    let pressure_mean=0.25*g*(ha*ha+hz*hz);
+    let left_bed=0.5*g*(a[0]*a[0]-ha*ha);
+    let delta=(1.-f)*(flux[0][normal]-left_bed-pressure_mean);
+    for side in &mut flux{
+        for k in 0..4{
+            side[k]=if k==normal{side[k]-delta}else{side[k]*f};
+            if !side[k].is_finite(){return Err("E_NUMERIC: actual shared aperture-constrained hydraulic transport".into());}
+        }
+    }
+    Ok(flux)
+}
 fn crest_face(a:Cell,z:Cell,beds:[f64;2],crown:f64,direction:usize,g:f64,floor:f64)->Result<[Cell;2]>{
     let l=axis(a,direction);let r=axis(z,direction);
     let base=hydrostatic_interface(l,r,beds,crown,g,floor)?;
@@ -66,6 +90,7 @@ impl Lateral{
 }
 pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
 const BYPASS:&str="asterion.native-original-lateral-baffle-bypass/1";
+const HULL_APERTURE:&str="asterion.native-posed-rigid-wet-aperture-transport/1";
 
 // If the rounded head and the original crest differ, the rounding bin
 // cannot cross that representable crest. At equality, the residual of
@@ -354,13 +379,16 @@ struct HydraulicLedger{
     steps:usize,maximum_components:usize,maximum_closed:usize,wettings:usize,dryings:usize,
     maximum_partition:[f64;2],maximum_cell:[f64;2],
     bypass:BypassLedger,
+    hull_apertures:BypassLedger,
+    maximum_hull_opening_enclosure:f64,
+    minimum_hull_opening:f64,
 }
 struct BypassLedger{count:usize,absolute:[interval::Range;2],error:[f64;2]}
 impl Default for BypassLedger{
     fn default()->Self{Self{count:0,absolute:[interval::Range::exact(0.);2],error:[0.;2]}}
 }
 impl BypassLedger{
-    fn observe(&mut self,a:Cell,z:Cell,beds:[f64;2],axis:usize,shape:Lateral,flux:Cell,g:f64,dt:f64,limits:[f64;2],
+    fn observe(&mut self,a:Cell,z:Cell,beds:[f64;2],axis:usize,opening:interval::Range,width:f64,flux:Cell,g:f64,dt:f64,limits:[f64;2],
         b:&mut Budget,c:&AtomicBool)->Result<()>{
         use interval::Range;
         let e=Range::exact;let crown=beds[0].max(beds[1]);
@@ -381,14 +409,14 @@ impl BypassLedger{
         };
         let (left,adv_l,vl)=lane(a,beds[0],b)?;
         let (right,adv_r,vr)=lane(z,beds[1],b)?;
-        let speed=vl.max(vr);let scale=e(dt).mul(e(shape.face_width));
+        let speed=vl.max(vr);let scale=e(dt).mul(e(width));
         for (slot,k) in [0usize,2].into_iter().enumerate(){
             let reopened=adv_l[slot].add(adv_r[slot]).sub(speed.mul(right[slot].sub(left[slot])))
-                .mul(e(0.5)).mul(shape.directed()).mul(scale);
+                .mul(e(0.5)).mul(opening).mul(scale);
             let observed=e(flux[k]).mul(scale);
             let residual=observed.sub(reopened);
             if !residual.defined||residual.low< -limits[slot]||residual.high>limits[slot]{
-                return Err("E_EVIDENCE: actual original lateral opening transfer differs from independent width, hydrostatic water and tracer flux".into());
+                return Err("E_EVIDENCE: actual geometrically observed opening differs from independent hydraulic water and tracer transfer".into());
             }
             self.error[slot]=self.error[slot].max(residual.low.abs().max(residual.high.abs()));
             self.absolute[slot]=self.absolute[slot].add(e(flux[k].abs()).mul(scale).max(e(0.)));
@@ -417,7 +445,8 @@ fn root(parent:&mut [usize],mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usi
 impl HydraulicLedger{
     fn observe(&mut self,water:&[Cell],updated:&[Cell],bed:&[f64],barriers:&BarrierMap,
         xflux:&[[Cell;2]],zflux:&[[Cell;2]],rows:usize,columns:usize,wrapped:bool,
-        dt:f64,spacing:[f64;2],area:f64,gravity:f64,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        dt:f64,spacing:[f64;2],area:f64,gravity:f64,limits:[f64;2],openings:&std::collections::BTreeMap<(usize,usize),interval::Range>,
+        b:&mut Budget,c:&AtomicBool)->Result<()>{
         use interval::Range;
         let n=rows.checked_mul(columns).ok_or("E_LIMIT: hydraulic cell incidence")?;
         if water.len()!=n||updated.len()!=n||bed.len()!=n||rows<2||columns<2||
@@ -429,7 +458,7 @@ impl HydraulicLedger{
             let mut parent=(0..n).collect::<Vec<_>>();let mut rank=vec![0usize;n];
             let mut closed=0usize;
             {
-                let mut edge=|a:usize,z:usize,solid:Option<&Barrier>,flux:[Cell;2],b:&mut Budget|->Result<()>{
+                let mut edge=|axis:usize,a:usize,z:usize,solid:Option<&Barrier>,flux:[Cell;2],b:&mut Budget|->Result<()>{
                     b.charge(224,c)?;
                     if flux[0][0]!=flux[1][0]||flux[0][2]!=flux[1][2]{
                         return Err("E_EVIDENCE: actual shared grid face does not conserve liquid and tracer".into());
@@ -438,9 +467,19 @@ impl HydraulicLedger{
                     if let Some(wall)=solid{crown=crown.max(wall.top);}
                     if let Some((wall,shape))=solid.and_then(|wall|wall.bypass.map(|shape|(wall,shape))){
                         self.bypass.observe(water[a],water[z],[bed[a],bed[z]],wall.axis,
-                            shape,flux[0],gravity,dt,limits,b,c)?;
+                            shape.directed(),shape.face_width,flux[0],gravity,dt,limits,b,c)?;
                     }
-                    let blocked=solid.is_some_and(|wall|!wall.allows_overflow&&wall.bypass.is_none())||
+                    if let Some(&open)=openings.get(&(axis,a)){
+                        if solid.is_some()||!open.defined||open.low<0.||open.high>1.{
+                            return Err("E_INVARIANT: actual moving shell aperture is not independent of other hydraulic face authorities".into());
+                        }
+                        self.minimum_hull_opening=self.minimum_hull_opening.min(open.low);
+                        self.maximum_hull_opening_enclosure=self.maximum_hull_opening_enclosure.max(open.high-open.low);
+                        self.hull_apertures.observe(water[a],water[z],[bed[a],bed[z]],axis,Range::exact(open.low),
+                            spacing[1-axis],flux[0],gravity,dt,limits,b,c)?;
+                    }
+                    let blocked=openings.get(&(axis,a)).is_some_and(|open|open.low==0.)||
+                        solid.is_some_and(|wall|!wall.allows_overflow&&wall.bypass.is_none())||
                         !head_above(bed[a],water[a][0],crown)?&&!head_above(bed[z],water[z][0],crown)?;
                     if blocked{
                         if flux.iter().any(|side|side[0]!=0.||side[2]!=0.){
@@ -458,11 +497,11 @@ impl HydraulicLedger{
                 for row in 0..rows{
                     let start=row*columns;let face_start=row*(columns+1);
                     for i in 1..columns{
-                        let a=start+i-1;edge(a,a+1,barriers.get(&(0,a)),xflux[face_start+i],b)?;
+                        let a=start+i-1;edge(0,a,a+1,barriers.get(&(0,a)),xflux[face_start+i],b)?;
                     }
                     if wrapped{
                         if xflux[face_start]!=xflux[face_start+columns]{return Err("E_BINDING: one actual periodic x-face flux".into());}
-                        edge(start+columns-1,start,None,xflux[face_start],b)?;
+                        edge(0,start+columns-1,start,None,xflux[face_start],b)?;
                     }else{
                         for side in [xflux[face_start],xflux[face_start+columns]]{
                             b.charge(48,c)?;
@@ -473,11 +512,11 @@ impl HydraulicLedger{
                 for col in 0..columns{
                     for row in 1..rows{
                         let z=row*columns+col;let a=z-columns;
-                        edge(a,z,barriers.get(&(1,a)),zflux[z],b)?;
+                        edge(1,a,z,barriers.get(&(1,a)),zflux[z],b)?;
                     }
                     if wrapped{
                         if zflux[col]!=zflux[rows*columns+col]{return Err("E_BINDING: one actual periodic z-face flux".into());}
-                        edge((rows-1)*columns+col,col,None,zflux[col],b)?;
+                        edge(1,(rows-1)*columns+col,col,None,zflux[col],b)?;
                     }else{
                         for side in [zflux[col],zflux[rows*columns+col]]{
                             b.charge(48,c)?;
@@ -531,14 +570,20 @@ impl HydraulicLedger{
         for k in 0..2{self.maximum_partition[k]=self.maximum_partition[k].max(partition[k]);self.maximum_cell[k]=self.maximum_cell[k].max(cell_error[k]);}
         Ok(())
     }
-    fn receipt(self,barriers:&BarrierMap)->Value{
+    fn receipt(self,barriers:&BarrierMap,hull_apertures_enabled:bool)->Value{
+        let aperture=if hull_apertures_enabled{Some(json!({"schema":HULL_APERTURE,"observedSubsteps":self.steps,
+            "clippedFaceSubsteps":self.hull_apertures.count,"minimumAppliedOpenFraction":self.minimum_hull_opening,
+            "maximumOpeningFractionEnclosureWidth":self.maximum_hull_opening_enclosure,
+            "absoluteWaterAndTracerTransferCubicMetres":self.hull_apertures.absolute.map(|r|[r.low,r.high]),
+            "maximumWaterAndTracerResidualCubicMetres":self.hull_apertures.error,
+            "scope":"exact original moving rigid cross sections limit shared water, tracer and momentum transport; existing pressure exchange remains separate"}))}else{None};
         json!({"schema":"asterion.native-grid-hydraulic-topology-observation/1",
             "scope":"published actual finite-volume face-time substeps, including dry cells; no continuous wet-front or moving-solid sweep claim",
             "observedSubsteps":self.steps,"maximumHydraulicComponents":self.maximum_components,
             "maximumClosedInternalFaces":self.maximum_closed,"observedCellWettings":self.wettings,"observedCellDryings":self.dryings,
             "maximumComponentVolumeAndTracerResidualCubicMetres":self.maximum_partition,
             "maximumCellFluxResidualCubicMetres":self.maximum_cell,
-            "stationaryLateralBypass":self.bypass.receipt(barriers)})
+            "stationaryLateralBypass":self.bypass.receipt(barriers),"movingHullTransportApertures":aperture})
     }
 }
 pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
@@ -582,6 +627,55 @@ pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
             old["absoluteSharedTransferCubicMetres"][i]=json!([total.low,total.high]);
             let error=real(&old["maximumTransferResidualCubicMetres"][i])?.max(real(&next["maximumTransferResidualCubicMetres"][i])?);
             old["maximumTransferResidualCubicMetres"][i]=json!(error);
+        }
+    }
+    let old=&mut before["movingHullTransportApertures"];let next=&after["movingHullTransportApertures"];
+    if !old.is_null()||!next.is_null(){
+        if old["schema"]!=HULL_APERTURE||next["schema"]!=HULL_APERTURE||old["scope"]!=next["scope"]{
+            return Err("E_BINDING: unchanged original moving hull aperture proof scope after resumption".into());
+        }
+        for k in ["observedSubsteps","clippedFaceSubsteps"]{
+            let sum=size(&old[k])?.checked_add(size(&next[k])?).ok_or("E_LIMIT: resumed moving hull aperture counts")?;
+            old[k]=json!(sum);
+        }
+        let key="maximumOpeningFractionEnclosureWidth";
+        old[key]=json!(real(&old[key])?.max(real(&next[key])?));
+        let key="minimumAppliedOpenFraction";
+        old[key]=json!(real(&old[key])?.min(real(&next[key])?));
+        for axis in 0..2{
+            let key="maximumWaterAndTracerResidualCubicMetres";
+            old[key][axis]=json!(real(&old[key][axis])?.max(real(&next[key][axis])?));
+            let key="absoluteWaterAndTracerTransferCubicMetres";
+            let parse=|v:&Value|->Result<interval::Range>{Ok(interval::Range::interval(real(&v[key][axis][0])?,real(&v[key][axis][1])?))};
+            let total=parse(old)?.add(parse(next)?);
+            if !total.defined||total.low<0.{return Err("E_EVIDENCE: actual nonnegative resumed moving hull water/tracer flux".into());}
+            old[key][axis]=json!([total.low,total.high]);
+        }
+    }
+    Ok(())
+}
+pub(super) fn bind_hull_apertures(config:&Value,receipt:&Value,steps:usize)->Result<()>{
+    let hull=&config["immersedPlanarSolid"];
+    let wanted=!hull["spatialRigidResponse"]["freeSurface"].is_null();
+    let a=&receipt["movingHullTransportApertures"];
+    if !wanted{return if a.is_null(){Ok(())}else{Err("E_BINDING: no signed original moving hull aperture route".into())};}
+    let limit=array(&hull["cells"])?.len().checked_mul(steps).and_then(|v|v.checked_mul(2))
+        .ok_or("E_LIMIT: actual retained moving hull face-substep population")?;
+    let actual=size(&a["clippedFaceSubsteps"])?;
+    let open=real(&a["minimumAppliedOpenFraction"])?;
+    let uncertainty=real(&a["maximumOpeningFractionEnclosureWidth"])?;
+    if a["schema"]!=HULL_APERTURE||size(&a["observedSubsteps"])?!=steps||actual>limit||
+        !(0. ..=1.).contains(&open)||!(0. ..=1.).contains(&uncertainty)||
+        (actual==0&&(open!=1.||uncertainty!=0.)){
+        return Err("E_BINDING: original hull aperture coverage or validated range changed across recovery".into());
+    }
+    for (i,k) in ["maximumVolumeResidualCubicMetres","maximumTracerResidualCubicMetres"].into_iter().enumerate(){
+        let error=real(&a["maximumWaterAndTracerResidualCubicMetres"][i])?;
+        let lower=real(&a["absoluteWaterAndTracerTransferCubicMetres"][i][0])?;
+        let upper=real(&a["absoluteWaterAndTracerTransferCubicMetres"][i][1])?;
+        if lower<0.||upper<lower||error<0.||error>real(&config[k])?||
+            (actual==0&&(error!=0.||lower!=0.||upper!=0.)){
+            return Err("E_EVIDENCE: signed original moving hull aperture ledger exceeds its physical transport bound".into());
         }
     }
     Ok(())
@@ -680,6 +774,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
     let original=totals(reference,area,b,c)?;
     let (partitions,groups)=compartments(rows,columns,wrapped,baffles,b,c)?;
     let admitted_crests=baffles.values().filter(|v|v.allows_overflow).count();
+    let hull_apertures_enabled=planar.is_some_and(planar::Hull::has_rigid_transport_apertures);
     let lateral_bypasses=baffles.values().filter(|v|v.bypass.is_some()).count();
     b.reserve(bytes(lateral_bypasses,640)?)?;
     let moving_crests=crests.map_or(0,crest::Crests::count);
@@ -712,7 +807,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut crest_reaction=[interval::Range::exact(0.);2];
             let mut crest_transport=[[interval::Range::exact(0.);2];2];
             let mut partition_residual=[0f64;2];
-            let mut maximum_crest_sweep=0f64;let mut hydraulic=HydraulicLedger::default();
+            let mut maximum_crest_sweep=0f64;let mut hydraulic=HydraulicLedger{minimum_hull_opening:1.,..Default::default()};
             let mut tracer_state=particle.map(|plan|plan.entry);
             let mut cross_ledger=particle::cross::Ledger::new();
             let mut rotor_ledger=particle::rotor::Ledger::new();
@@ -851,6 +946,11 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     }else{None};
                     let bed=middle.as_ref().map(|(_,_,heights)|heights.as_slice()).or(fleet_middle.as_deref()).or(planar_middle.as_deref())
                         .or(actual_beds.as_deref()).unwrap_or(original_bed);
+                    let apertures=if let (Some(hull),Some(phase))=(planar,planar_phase){
+                        b.with_live_scope(|b|hull.transport_face_openings(phase,&water,original_bed,b,c))?
+                    }else{Default::default()};
+                    let aperture_memory=bytes(apertures.len(),160)?;
+                    b.reserve(aperture_memory)?;
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
                         let source_end=if dt==remaining{duration}else{elapsed+dt};
                         let amount=scope.sample(i,[elapsed/duration,(source_end/duration).min(1.)],sample,b,c)?;
@@ -868,7 +968,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                                 b.charge(224,c)?;
                                 barrier_flux(water[a],water[z],[bed[a],bed[z]],wall,dt,dz,gravity,floor,&mut reaction[0],
                                     &mut crest_reaction[0],&mut crest_transport[0])?
-                            }else{face(water[a],water[z],[bed[a],bed[z]],0,gravity,floor)?};
+                            }else{through_hull_aperture(water[a],water[z],[bed[a],bed[z]],0,gravity,floor,apertures.get(&(0,a)).copied())?};
                         }
                         xflux[out+columns]=if wrapped{xflux[out]}else{wall(water[right],bed[right],0,true,gravity,floor)?};
                     }
@@ -884,7 +984,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                                 b.charge(224,c)?;
                                 barrier_flux(water[a],water[at],[bed[a],bed[at]],wall,dt,dx,gravity,floor,&mut reaction[1],
                                     &mut crest_reaction[1],&mut crest_transport[1])?
-                            }else{face(water[a],water[at],[bed[a],bed[at]],1,gravity,floor)?};
+                            }else{through_hull_aperture(water[a],water[at],[bed[a],bed[at]],1,gravity,floor,apertures.get(&(1,a)).copied())?};
                         }
                         zflux[rows*columns+col]=if wrapped{zflux[col]}else{wall(water[last],bed[last],1,true,gravity,floor)?};
                     }
@@ -968,7 +1068,12 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         tracer_state=Some(next);tracer_impulse=tracer_impulse.add(impulse);tracer_energy=tracer_energy.add(energy);
                         if !tracer_impulse.defined||!tracer_energy.defined{return Err("E_NUMERIC: aggregate reciprocal drag observations".into());}
                     }
-                    hydraulic.observe(&water,&updated,bed,active_baffles,&xflux,&zflux,rows,columns,wrapped,dt,[dx,dz],area,gravity,conservation,b,c)?;
+                    let before_apertures=hydraulic.hull_apertures.count;
+                    hydraulic.observe(&water,&updated,bed,active_baffles,&xflux,&zflux,rows,columns,wrapped,dt,[dx,dz],area,gravity,conservation,&apertures,b,c)?;
+                    if before_apertures.checked_add(apertures.len())!=Some(hydraulic.hull_apertures.count){
+                        return Err("E_INVARIANT: actual wetted moving rigid face count differs from updated and verified shared transport".into());
+                    }
+                    drop(apertures);b.release(aperture_memory);
                     let end_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
                         let check=|s:&[bottom::State],b:&mut Budget|->Result<bool>{
                             let mut observed=false;
@@ -1178,7 +1283,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     plan.receipt(ledgers,total_steps-before,b,c)?
                 }else{Value::Null},
                 planar.map(|p|p.receipt(planar_ledger,total_steps-before,b,c)).transpose()?.unwrap_or(Value::Null),
-                bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt(baffles)))
+                bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt(baffles,hull_apertures_enabled)))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
         run.add(advanced,&energy,&momentum,b,c)?;
@@ -1216,6 +1321,23 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
 #[cfg(test)]
 mod future_grid_channel_fixtures{
     use super::*;
+    #[test]
+    fn original_hull_aperture_limits_one_shared_water_dye_and_tangential_flux_without_second_bed_pressure(){
+        let e=interval::Range::exact;
+        let a=[1.,0.4,0.3,0.2];let z=[0.8,-0.1,0.2,-0.15];let beds=[0.,0.1];
+        let clear=face(a,z,beds,0,8.,0.).unwrap();
+        let partial=through_hull_aperture(a,z,beds,0,8.,0.,Some(e(0.25))).unwrap();
+        for k in [0,2,3]{
+            assert_eq!(partial[0][k],partial[1][k]);
+            assert_eq!(partial[0][k],0.25*clear[0][k]);
+        }
+        assert!(((partial[0][1]-partial[1][1])-(clear[0][1]-clear[1][1])).abs()<1e-14);
+        let stopped=through_hull_aperture(a,z,beds,0,8.,0.,Some(e(0.))).unwrap();
+        for side in stopped{for k in [0,2,3]{assert_eq!(side[k],0.);}}
+        let still=[1.,0.,0.25,0.];let still_shallow=[0.5,0.,0.125,0.];
+        assert_eq!(through_hull_aperture(still,still_shallow,[0.,0.5],0,8.,0.,Some(e(0.))).unwrap(),
+            face(still,still_shallow,[0.,0.5],0,8.,0.).unwrap());
+    }
     #[test]
     fn exact_native_crest_threshold_orders_heads_in_the_same_binary64_rounding_bin(){
         let next=f64::from_bits(1f64.to_bits()+1);

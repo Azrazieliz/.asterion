@@ -460,7 +460,7 @@ pub(in super::super::super) fn section(triangles:&[Triangle],axis:usize,level:f6
 }
 pub(in super::super::super) fn section_strip(triangles:&[Triangle],axis:usize,level:f64,offset:f64,
     strip:Option<(usize,[f64;2],f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
-    section_measure(triangles,axis,level,offset,strip,None,None,None,b,c)
+    section_measure(triangles,axis,level,offset,strip,None,None,None,None,b,c)
 }
 /// Independent cap integral of max(head-y,0) over the actual rigid
 /// section, in the floor-independent world vertical datum. Opposite
@@ -471,8 +471,8 @@ pub(in super::super::super) fn wet_section_pressure(triangles:&[Triangle],axis:u
     if vertical>=3||vertical==axis||vertical==strip.0||!head.defined||!rise.is_finite(){
         return Err("E_BINDING: original wet strip vertical ordinate".into());
     }
-    let low=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.low,rise)),None,None,b,c)?;
-    let high=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.high,rise)),None,None,b,c)?;
+    let low=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.low,rise)),None,None,None,b,c)?;
+    let high=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.high,rise)),None,None,None,b,c)?;
     let bounds=Range::interval(low.low,high.high);
     if !bounds.defined{return Err("E_EVIDENCE: inconsistent actual wet strip cap pressure enclosure".into());}
     Ok(bounds)
@@ -485,7 +485,7 @@ pub(in super::super::super) fn yaw_section_arm(triangles:&[Triangle],axis:usize,
     if axis>=3||axis==yaw.axis||strip.0==axis||strip.0==yaw.axis||strip.0>=3{
         return Err("E_BINDING: original surface strip force normal and bearing lever axes".into());
     }
-    section_measure(triangles,axis,level,0.,Some(strip),None,Some(Orient::Yaw(yaw)),Some((strip.0,yaw.pivot[strip.0])),b,c)
+    section_measure(triangles,axis,level,0.,Some(strip),None,Some(Orient::Yaw(yaw)),Some((strip.0,yaw.pivot[strip.0])),None,b,c)
 }
 pub(in super::super::super) fn rigid_section(triangles:&[Triangle],axis:usize,level:f64,strip:(usize,[f64;2]),pose:RigidPose,
     arm:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
@@ -495,7 +495,7 @@ pub(in super::super::super) fn rigid_section(triangles:&[Triangle],axis:usize,le
     // Before translation, the lever is measured about the mounted
     // mass centre; the common shift cancels exactly.
     section_measure(triangles,axis,level,pose.shift[axis],Some((strip.0,strip.1,pose.shift[strip.0])),
-        None,Some(Orient::Rigid(pose)),arm.map(|k|(k,pose.centre[k])),b,c)
+        None,Some(Orient::Rigid(pose)),arm.map(|k|(k,pose.centre[k])),None,b,c)
 }
 /// Integrate clipped hydrostatic cap load or its moment about the actual
 /// moving mass centre. The pressure/lever product is quadratic on each
@@ -507,10 +507,21 @@ pub(in super::super::super) fn rigid_wet_cap(triangles:&[Triangle],axis:usize,le
         return Err("E_BINDING: original rotating wet-cap load requires distinct physical section axes".into());
     }
     section_measure(triangles,axis,level,pose.shift[axis],Some((strip.0,strip.1,pose.shift[strip.0])),
-        Some((vertical,head,pose.shift[vertical])),Some(Orient::Rigid(pose)),arm.map(|k|(k,pose.centre[k])),b,c)
+        Some((vertical,head,pose.shift[vertical])),Some(Orient::Rigid(pose)),arm.map(|k|(k,pose.centre[k])),None,b,c)
+}
+/// Solid occupancy of an actual vertical hydraulic opening, not a
+/// hydrostatic pressure integral. Clip both bed and head before projecting.
+pub(in super::super::super) fn rigid_wet_section_area(triangles:&[Triangle],axis:usize,level:f64,strip:(usize,[f64;2]),pose:RigidPose,
+    vertical:usize,floor:f64,head:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if vertical>=3||axis>=3||strip.0>=3||axis==strip.0||axis==vertical||strip.0==vertical||!head.is_finite()||!floor.is_finite(){
+        return Err("E_BINDING: original wetted passage physical section coordinates".into());
+    }
+    if head<=floor{return Ok(Range::exact(0.));}
+    section_measure(triangles,axis,level,pose.shift[axis],Some((strip.0,strip.1,pose.shift[strip.0])),
+        Some((vertical,head,pose.shift[vertical])),Some(Orient::Rigid(pose)),None,Some(floor),b,c)
 }
 fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:Option<(usize,[f64;2],f64)>,
-    wet:Option<(usize,f64,f64)>,yaw:Option<Orient>,arm:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    wet:Option<(usize,f64,f64)>,yaw:Option<Orient>,arm:Option<(usize,f64)>,area_above:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.with_live_scope(|b|{
         let plane=RationalPlane::axis_pullback(axis,level,offset,b,c)?;
         b.reserve(plane.resident_bytes()?)?;
@@ -569,6 +580,12 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
             b.reserve(surface.resident_bytes()?)?;
             ring=clip_open_face(ring,&surface,Ordering::Less,true,b,c)?;
             if ring.len()<3{return Ok(Range::exact(0.));}
+            if let Some(floor)=area_above{
+                let bed=RationalPlane::axis_pullback(vertical,floor,rise,b,c)?;
+                b.reserve(bed.resident_bytes()?)?;
+                ring=clip_open_face(ring,&bed,Ordering::Greater,true,b,c)?;
+                if ring.len()<3{return Ok(Range::exact(0.));}
+            }
         }
         let mut area=Range::exact(0.);
         for i in 1..ring.len()-1{
@@ -589,7 +606,7 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
                     }
                     measure=measure.mul(pressures.mul(arms).add(products).div(e(12.)));
                 }
-                (Some((vertical,head,rise)),None)=>{
+                (Some((vertical,head,rise)),None) if area_above.is_none()=>{
                     let mut sum=e(0.);
                     for p in [&ring[0],&ring[i],&ring[i+1]]{
                         b.charge(42,c)?;
@@ -609,7 +626,7 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
                     }
                     measure=measure.mul(sum.div(e(3.)));
                 }
-                (None,None)=>{},
+                (_,None)=>{},
             }
             area=area.add(measure);
         }
@@ -1054,6 +1071,13 @@ mod free_surface_moment_fixtures{
         let turn=RigidPose{chart:[1.;3],..pose};
         let fresh=rigid_wet_column(&original,column,turn,1,0.25,&mut b,&c).unwrap();
         assert!(has(fresh[0],5./64.)); // arbitrary exact proper rotation of this symmetric tetrahedron
+        let section=rigid_wet_section_area(&original,0,0.5,strip,turn,1,0.125,0.25,&mut b,&c).unwrap();
+        // Independent integral of the section width 1/2-y, over the
+        // actually wetted ribbon above 1/8 and below 1/4.
+        assert!(has(section,5./128.));
+        assert_eq!(rigid_wet_section_area(&original,0,0.5,strip,turn,1,0.25,0.125,&mut b,&c).unwrap().high,0.);
+        let moved=RigidPose{shift:[1.,0.,0.],..turn};
+        assert_eq!(rigid_wet_section_area(&original,0,0.5,strip,moved,1,0.125,0.25,&mut b,&c).unwrap().high,0.);
     }
     #[test]
     fn exact_clipped_material_second_moments_admit_distributed_not_point_drag(){

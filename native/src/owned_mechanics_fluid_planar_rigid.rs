@@ -198,6 +198,52 @@ impl Binding{
         let mut shift=h.translate(state.position);shift[h.vertical]=p.vertical;
         Ok(occupancy::RigidPose{centre:self.policy.centre,chart:p.chart,shift})
     }
+    pub(super) fn transport_face_openings(&self,h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)
+        ->Result<std::collections::BTreeMap<(usize,usize),Range>>{
+        let Some(policy)=self.policy.free_surface else{return Ok(Default::default());};
+        let pose=self.pose(h,state)?;
+        let (original,_,_)=h.geometry.cross_column_authority();
+        let world=std::array::from_fn::<_,3,_>(|k|e(pose.centre[k]).add(e(pose.shift[k])).add(Range::interval(-self.radius,self.radius)));
+        if world.iter().any(|v|!v.defined){return Err("E_NUMERIC: authentic rigid wetted aperture candidate bounds".into());}
+        let mut result=std::collections::BTreeMap::new();
+        let mut cache=std::collections::BTreeMap::new();
+        for face in &h.faces{
+            b.charge(92,c)?;
+            let k=h.axes[face.lane];let t=h.axes[1-face.lane];
+            if face.level<world[k].low||face.level>world[k].high||face.strip[1]<world[t].low||face.strip[0]>world[t].high{continue;}
+            let mut heads=[e(0.);2];let mut floor=f64::NEG_INFINITY;
+            for (i,j) in [face.a,face.z].into_iter().enumerate(){
+                let cell=h.cells[j];
+                let base=bed[cell];floor=floor.max(base);
+                heads[i]=if let Some(&x)=cache.get(&j){x}else{
+                    let head=wet::sample(h,pose,self.radius,j,base,water[cell][0],base,policy,b,c)?.head;
+                    b.reserve(128)?;cache.insert(j,head);head
+                };
+            }
+            // The numerical Riemann fan can wet an initially dry neighbor,
+            // so its physical carrier cannot be limited to the lower head.
+            let head=heads[0].max(heads[1]);
+            if head.high<=floor||head.high<=world[h.vertical].low{continue;}
+            let width=e(face.strip[1]).sub(e(face.strip[0]));
+            let total=width.mul(head.sub(e(floor)).max(e(0.)));
+            let clip=|z,b:&mut Budget|occupancy::rigid_wet_section_area(original,k,face.level,(t,face.strip),pose,
+                h.vertical,floor,z,b,c);
+            let early=clip(head.low,b)?;let late=if head.high==head.low{early}else{clip(head.high,b)?};
+            let obstructed=Range::interval(early.low,late.high);
+            if !obstructed.defined||!total.defined||obstructed.low>total.high{
+                return Err("E_EVIDENCE: original shell section is not inside its admitted physical wet transport ribbon".into());
+            }
+            if obstructed.high==0.{continue;}
+            let directed=if total.low<=0.{Range::interval(0.,1.)}else{
+                let open=e(1.).sub(obstructed.div(total));
+                Range::interval(open.low.max(0.),open.high.min(1.))
+            };
+            if !directed.defined{return Err("E_EVIDENCE: independently cut original hull section cannot certify a valid conservative open fraction".into());}
+            b.reserve(160)?;
+            result.insert((face.lane,h.cells[face.a]),directed);
+        }
+        Ok(result)
+    }
     pub(super) fn project(&self,h:&Hull<'_>,state:State,out:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
         let pose=self.pose(h,state)?;
         for &(ids,p) in &self.points{

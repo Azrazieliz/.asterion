@@ -1644,6 +1644,9 @@ mod future_liquid_source_fixtures{
         assert!(array(&pose["angularVelocityWorldRadiansPerSecond"]).unwrap().iter()
             .any(|v|real(v).unwrap().abs()>1e-8));
         assert_eq!(water["mechanicalEnergy"]["floatingHullEnergy"]["columnsPerSubstep"],4);
+        let apertures=&water["hydraulicTopology"]["movingHullTransportApertures"];
+        assert_eq!(apertures["schema"],"asterion.native-posed-rigid-wet-aperture-transport/1");
+        assert_eq!(apertures["observedSubsteps"],water["verifiedSubsteps"]);
         let pressure=&water["immersedPlanarSolidExchange"];
         assert_eq!(pressure["spatialRigidResponse"]["freeSurface"]["schema"],"asterion.native-spatial-rigid-free-surface/1");
         assert_eq!(pressure["freeSurfaceCrossingAllowed"],true);
@@ -1652,6 +1655,11 @@ mod future_liquid_source_fixtures{
         let final_stage=stage(&float6,&json!({"source":geometric_float,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(final_stage["frame"],actual["frames"][1]);
         assert_eq!(final_stage["conservation"]["frames"],water["frames"]);
+        assert_eq!(final_stage["conservation"]["hydraulicTopology"]["movingHullTransportApertures"]["clippedFaceSubsteps"],
+            apertures["clippedFaceSubsteps"]);
+        let mut wrong_aperture=first["frontier"].clone();
+        wrong_aperture["conservation"]["hydraulicTopology"]["movingHullTransportApertures"]["observedSubsteps"]=json!(0);
+        assert!(stage(&float6,&json!({"source":geometric_float,"frontier":wrong_aperture}),&mut budget(),&c).is_err());
         let mut wrong_moment=first["frontier"].clone();
         wrong_moment["conservation"]["frames"][0]["floatingHullWetState"]["actualOriginalColumns"][0]
             ["signedWetFirstMomentsAboutMovingMassCentre"][1]=json!([1.,1.]);
