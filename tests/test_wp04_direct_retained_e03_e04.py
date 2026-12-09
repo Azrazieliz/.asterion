@@ -207,3 +207,120 @@ def test_character_environment_composition_retains_two_simultaneous_source_autho
     assert any(row.get("name")=="motion.compose-character-supplement" for row in terms)
     assert any(row.get("path")=="/nativeCharacterSource/bindingGeometryDigest" for row in terms)
     assert any(row.get("path")=="/nativeRetainedScene" for row in terms)
+
+
+def test_future_ordinary_e03_save_survives_fresh_signed_reopen():
+    """Acquire no data here: a later owner phase supplies its actual local E03."""
+    from hashlib import sha256
+    import json
+    import os
+    from pathlib import Path
+    import shutil
+    import tempfile
+
+    import pytest
+
+    from asterion.native_host import NativeLibrary
+    from asterion.owned.contracts import Budget,OwnedFault
+    from asterion.owned.independent_glb import IndependentGLB
+    from asterion.owned.independent_package import IndependentPackageReader,Limits
+    from asterion.store import Fault
+
+    raw_case=os.environ.get("ASTERION_WP04_ORDINARY_E03_NATIVE_SAVE_CASE")
+    if not raw_case:
+        raise OwnedFault("unacquired_acceptance_case","Enroll an actual signed local E03 producing a structurally observed editable metric GLB.")
+    case=json.loads(Path(raw_case).read_text(encoding="utf-8"))
+    assert case["schema"]=="asterion.wp04.e03-local-native-save-case/1"
+    assert {"product_execution","independent_evaluation","private_fixture_construction"}<=set(case["phaseGrants"])
+    assert not case["openOptions"].get("dependencies")
+    assert case["openOptions"]["compute"] is True and case["openOptions"]["edit"] is True
+    assert not any(case["nativeActionInputs"].get("nativeInputs",{}).values())
+    assert 28<=case["maximumGlbBytes"]<=case["maximumClosureBytes"]
+    library=NativeLibrary(case["nativeLibrary"])
+    budget=Budget(**case["observationBudget"])
+
+    def get(session,identity,pointer=None):
+        q={"method":"nativeQuery","operation":"get","kind":"objects","id":identity}
+        if pointer is not None:
+            q["pointer"]=pointer
+        result=session.request(q)
+        assert result["complete"]
+        return result["records"]
+
+    def glb(session,identity,revision):
+        export=session.request({"method":"nativeExport","object":identity,"format":"glb"})
+        assert export["mime"]=="model/gltf-binary" and export["revision"]==revision
+        size=export["size"]
+        assert 28<=size<=case["maximumGlbBytes"]
+        budget.charge(reserve=size*3)
+        try:
+            received=bytearray()
+            for page in session.stream(export["resource"],revision,0,size):
+                assert len(received)+len(page)<=size
+                budget.charge(work=len(page))
+                received.extend(page)
+            assert len(received)==size
+            raw=bytes(received)
+            with IndependentGLB(raw,budget,**case["glbReaderLimits"]) as observer:
+                model=observer.pose(include_geometry=False)
+                assert model["vertices"]>0 and model["triangles"]>0
+                observed=[(primitive["posedPositionSha256"],primitive["topologySha256"])
+                          for primitive in model["primitives"]]
+            return sha256(raw).hexdigest(),observed
+        finally:
+            budget.release(size*3)
+
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-e03-save-") as directory:
+        private=Path(directory)/"geometry.asterion"
+        source=Path(case["source"])
+        assert 0<source.stat().st_size<=case["maximumClosureBytes"]
+        shutil.copyfile(source,private)
+        current=case["revision"]
+        with library.open(private,**{**case["openOptions"],"revision":current}) as session:
+            produced=session.request({"method":"derivativeAction","operation":"invoke","object":case["ordinaryE03Card"],
+                "action":"produce","inputs":case["nativeActionInputs"]})
+            offer=produced["nativeSceneSaveOffer"]
+            assert set(offer)=={"object","namespace","revision"}
+            assert offer["namespace"]==case["namespace"] and offer["revision"]==current
+            assert offer["object"]==produced["outputs"][0]["object"]
+            direct=get(session,produced["construction"],"/payload/asset")
+            assert len(direct)==1 and direct[0]["present"] is True
+            expected_model=direct[0]["value"]
+            actual=glb(session,offer["object"],current)
+            request={"method":"nativeSaveE03Scene","object":offer["object"],"namespace":offer["namespace"],"expected":current}
+            staged=session.request({**request,"operation":"prepare"})
+            assert staged["status"]=="staged" and staged["published"] is False
+            saved=staged["savedScene"];revision=staged["candidateRevision"]
+            assert revision!=current and len(set(saved.values()))==4
+            assert not get(session,saved["catalogue"])
+            assert session.request({"method":"capabilities"})["revision"]==current
+            with pytest.raises(Fault,match="explicit owner grant"):
+                session.request({**request,"operation":"commit","candidateRevision":revision})
+            with pytest.raises(Fault,match="exact privately staged scene revision"):
+                session.request({**request,"operation":"commit","candidateRevision":current,"publicationGrant":True})
+            assert session.request({"method":"capabilities"})["revision"]==current
+            done=session.request({**request,"operation":"commit","candidateRevision":revision,"publicationGrant":True})
+            assert done["status"]=="committed" and done["published"] is True
+            assert done["revision"]==revision and done["savedScene"]==saved
+        # The ephemeral producer and its artifact cache are gone. Check real
+        # authority, native data and independently decoded GLB from disk.
+        read_only={**case["openOptions"],"edit":False,"compute":False}
+        read_only.pop("signingKeyFile")
+        with private.open("rb") as stream,IndependentPackageReader(stream,budget,revision=revision,
+                trusted_keys=read_only["trustedKeys"],revoked_keys=read_only.get("revokedKeys",()),
+                minimum_epoch=read_only.get("minimumEpochs",{}),
+                limits=Limits(read_bytes=case["maximumClosureBytes"],closure_bytes=case["maximumClosureBytes"])) as signed:
+            assert signed.report()["authority"]=="authorized-for-observation" and signed.report()["profile"]=="E03"
+            assert signed.closure()["complete"]
+            for identity in saved.values():
+                with signed.semantic_record("objects",identity) as actual_record:
+                    assert actual_record is not None
+        with library.open(private,**{**read_only,"revision":revision}) as reopened:
+            catalogue,=get(reopened,saved["catalogue"])
+            construction,=get(reopened,saved["construction"])
+            assert catalogue["type"]=="owned:E03-editable-scene-reference"
+            assert catalogue["payload"]["construction"]==saved["construction"]
+            assert construction["payload"]["asset"]==expected_model
+            assert construction["payload"]["sourceProduction"]["revision"]==current
+            assert glb(reopened,saved["object"],revision)==actual
+            assert not get(reopened,produced["construction"])
