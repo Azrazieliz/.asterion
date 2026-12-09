@@ -320,6 +320,30 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         gap=cycle({**p,"maximumInterpolationGap":.1},window_source(dense_later,lambda t:True))
         self.assertEqual(gap[0]["time"],1.0)
 
+    def test_finite_motion_uses_multiple_actual_fit_works_and_never_averages_a_conflicting_knot(self):
+        p={**policy(),"minimumFitWorks":2}
+        def observations(partition,work,fixture_root,times,measured):
+            return {"partition":partition,"sourceWork":work,"sourceRoots":[fixture_root],
+                "representation":"native-3d","domain":"evidence-controlled-translation","frame":"metered","units":"m",
+                "phaseOrigin":0.0,"samples":[{"time":t,"value":[measured(t)],"visible":[True],"sigma":0.02} for t in times]}
+        keys=[0.,.1,.2,.3,.4,.5]
+        selection=[.05,.15,.25,.35,.45]
+        evidence=[
+            observations("fit","actual-fit-a","fit-a-original",keys,lambda t:t+0.01),
+            observations("fit","actual-fit-b","fit-b-original",keys,lambda t:t-0.01 if t!=.3 else t+0.12),
+            observations("selection","actual-independent","selection-original",selection,lambda t:t),
+        ]
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        program=Program(R(finite=Call("motion.finite.reconstruct",I("/tracks"))),functions)
+        contract=ordinary_contract("fixture","joint-native-finite-Motion",["tracks"],["finite"])
+        fitted=self.invoke(program,{"tracks":evidence},contract)["finite"]
+        self.assertEqual([(piece["start"],piece["end"]) for piece in fitted["segments"]],[(0.,.1),(.1,.2),(.4,.5)])
+        self.assertAlmostEqual(fitted["segments"][0]["first"][0],0.)
+        self.assertIsNone(fitted["period"])
+        evidence[1]["sourceRoots"]=["fit-a-original"]
+        with self.assertRaisesRegex(Fault,"finite-Motion-needs-separate"):
+            self.invoke(program,{"tracks":evidence},contract)
+
     def test_fitted_binding_reads_actual_values_and_excludes_unused_functions(self):
         functions=closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20)
         native_program={"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","body":{"op":"call","name":"actual","args":[]},
