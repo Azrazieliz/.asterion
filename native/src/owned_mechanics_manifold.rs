@@ -692,15 +692,17 @@ impl Problem<'_,'_>{
         let (combined,aliases)=self.combine_normal_columns(u,&gaps,b,c)?;
         for (i,law) in self.laws.iter().enumerate(){
             if aliases.get(i)==Some(&true){continue;}
-            let finite=if let Some(support)=self.finite.as_ref().filter(|v|v.contains(law.id)){
-                Some(support.seat(law.id,u,b,c)?.is_some())
-            }else{None};
+            let (finite,seat)=if let Some(support)=self.finite.as_ref().filter(|v|v.contains(law.id)){
+                let seat=support.seat(law.id,u,b,c)?;
+                (Some(seat.is_some()),seat)
+            }else{(None,None)};
             if law.compliance==0.&&zero(gaps[i])
                 &&finite.unwrap_or_else(||matches!(&law.normal,Normal::Nonlinear{..})){
                 b.reserve(bytes(n,2*std::mem::size_of::<Range>())?.checked_add(192).ok_or("E_LIMIT: nonlinear rigid directional proof")?)?;
                 let mut gradient=Vec::new();gradient.try_reserve_exact(n)?;
                 for j in 0..n{
-                    let bound=law.partial(j,&state,program,b,c)?;
+                    let focal=seat.map(|value|value.focal_gradient(j,n,b,c)).transpose()?.flatten();
+                    let bound=if let Some(value)=focal{value}else{law.partial(j,&state,program,b,c)?};
                     if !bound.defined{return Ok(Local::early(Status::Unknown,gaps));}
                     gradient.push(bound);
                 }
@@ -723,7 +725,8 @@ impl Problem<'_,'_>{
                             let mut wrench=Vec::new();wrench.try_reserve_exact(n)?;
                             for j in 0..n{
                                 b.charge(32,c)?;
-                                let normal=law.partial(j,&state,program,b,c)?;
+                                let normal=if let Some(gradient)=nonlinear_rigid.get(&i){gradient[j]}
+                                    else{law.partial(j,&state,program,b,c)?};
                                 wrench.push(normal.add(per_newton[0].mul(columns[0][j])).add(per_newton[1].mul(columns[1][j])));
                             }
                             moving_rigid_slip.insert(i,(wrench,per_newton,regime));

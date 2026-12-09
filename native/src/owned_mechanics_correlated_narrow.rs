@@ -42,6 +42,72 @@ impl<'a> Source<'a>{
         Ok(source)
     }
 
+    /// The exact signed barycentric points can coincide throughout the
+    /// retained physical clock even when an independent normal coordinate
+    /// would open the gap. This does not substitute equal sample locations.
+    pub(super) fn focal_clock_coincidence(&self,weights:[[f64;3];2],state:&interval::State<'_>,
+        program:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        use crate::native_geometry::exact_affine_enclosure;
+        for row in weights{
+            if row.iter().any(|v|!v.is_finite()||*v<0.||*v>1.)||
+                exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]{return Ok(false);}
+        }
+        let [a,z]=weights;
+        let coefficients=[a[0],a[1],a[2],-z[0],-z[1],-z[2]];
+        let common=|points:Values,b:&mut Budget|->Result<bool>{
+            for axis in 0..3{
+                if exact_affine_enclosure(&coefficients,&points.map(|v|v[axis]),0.,b,c)?!=[0.,0.]{
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        if !common(self.constant,b)?{return Ok(false);}
+        for (term,points,_) in &self.terms{
+            if !common(*points,b)?{
+                let value=interval::evaluate(term,state,program,b,c)?;
+                if !value.defined||value.low!=0.||value.high!=0.{return Ok(false);}
+            }
+        }
+        Ok(true)
+    }
+
+    /// At an exact focal coincidence n·(p−q)=0 and its generalized
+    /// derivative is n·(∂p−∂q). The term containing ∂n vanishes exactly.
+    /// Differentiate the original shared subexpressions after cancelling
+    /// their joint weighted moments, then bind the actual moving unit normal.
+    pub(super) fn focal_normal_gradient(&self,cell:&Cell,weights:[[f64;3];2],point_side:usize,
+        coordinates:usize,state:&interval::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
+        use crate::native_geometry::exact_affine_enclosure;
+        let normal=cell.oriented_face_normal(point_side);
+        let norm2=normal.into_iter().fold(Range::exact(0.),|sum,v|sum.add(v.square()));
+        let norm=interval::sqrt_range(norm2,b,c)?;
+        if !norm.defined||norm.low<=0.{return Ok(None);}
+        let unit=normal.map(|v|v.div(norm));
+        let [a,z]=weights;
+        let sign=if point_side==0{1.}else{-1.};
+        let weight=[a[0],a[1],a[2],-z[0],-z[1],-z[2]].map(|v|sign*v);
+        b.reserve(super::super::bytes(coordinates,size_of::<Range>())?)?;
+        let mut gradient=vec![Range::exact(0.);coordinates];
+        for (term,points,_) in &self.terms{
+            let mut coefficient=ZERO;
+            for k in 0..3{
+                let [lo,hi]=exact_affine_enclosure(&weight,&points.map(|v|v[k]),0.,b,c)?;
+                coefficient[k]=Range::interval(lo,hi);
+            }
+            let projected=dot(coefficient,unit);
+            if !projected.defined{return Ok(None);}
+            if projected.low==0.&&projected.high==0.{continue;}
+            for (i,column) in gradient.iter_mut().enumerate(){
+                b.charge(6,c)?;
+                let (_,derivative)=interval::evaluate_with_coordinate_partial(term,state,i,program,b,c)?;
+                *column=column.add(projected.mul(derivative));
+                if !column.defined{return Ok(None);}
+            }
+        }
+        Ok(Some(gradient))
+    }
+
     pub(super) fn enclose(&self,state:&interval::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Cell>>{
         let difference=|a:f64,z:f64|if a==z{Range::exact(0.)}else{Range::exact(a).sub(Range::exact(z))};
         b.charge(6*5*3/2,c)?;
@@ -108,6 +174,23 @@ impl Cell{
             }
         }
         Ok(None)
+    }
+
+    fn oriented_face_normal(&self,point_side:usize)->Point{
+        let face=if point_side==0{3}else{0};
+        cross(self.delta[face][face+1],self.delta[face][face+2])
+    }
+
+    /// The touching vertex itself is tied to the exact authored point.
+    /// Both other original corners must stay strictly above the actual
+    /// oriented opposing face, making this the only contact of the pair.
+    pub(super) fn vertex_on_open_face_support(&self,point_side:usize,vertex:usize,b:&mut Budget,
+        c:&AtomicBool)->Result<Option<[Range;2]>>{
+        b.charge(96,c)?;
+        let (point,face)=if point_side==0{(0,3)}else{(3,0)};
+        let normal=self.oriented_face_normal(point_side);
+        let margin=std::array::from_fn(|i|dot(normal,self.delta[face][point+(vertex+i+1)%3]));
+        Ok(margin.iter().all(|test|test.defined&&test.low>0.).then_some(margin))
     }
 
     pub(super) fn crossing(&self,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,usize,[Range;4])>>{
@@ -194,4 +277,77 @@ mod future_workflow {
         }
         Ok(())
     }
+
+    fn focal_assembly(back_side:bool)->(Value,Value){
+        let (mut program,mut inputs)=assembly(false);
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let c=|value:f64|json!({"op":"constant","value":value});
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let h=if back_side{-1.}else{1.};
+        let left=[[c(0.5),c(0.5),q(0)],[c(0.75),c(0.5),e("add",vec![q(0),c(0.5*h)])],
+            [c(0.5),c(0.75),e("add",vec![q(1),c(0.75*h)])]];
+        let right=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(c));
+        let vertices=left.iter().chain(&right).enumerate().map(|(i,p)|json!({
+            "id":i,"position":p,"source":{"component":if i<3{"a"}else{"z"}}})).collect::<Vec<_>>();
+        let weights=[[1.,0.,0.],[0.5,0.25,0.25]];
+        let anchor=|f:&[[Value;3];3],w:[f64;3],k:usize|e("add",(0..3).map(|i|
+            e("mul",vec![c(w[i]),f[i][k].clone()])).collect());
+        let signed:Vec<_>=(0..3).map(|k|e("sub",vec![anchor(&left,weights[0],k),anchor(&right,weights[1],k)])).collect();
+        let delta=|i:usize,k:usize|e("sub",vec![right[i][k].clone(),right[0][k].clone()]);
+        let n=(0..3).map(|axis|{let x=(axis+1)%3;let z=(axis+2)%3;
+            e("sub",vec![e("mul",vec![delta(1,x),delta(2,z)]),e("mul",vec![delta(1,z),delta(2,x)])])
+        }).collect::<Vec<_>>();
+        let length=e("sqrt",vec![e("add",n.iter().map(|v|e("mul",vec![v.clone(),v.clone()])).collect())]);
+        let normal=n.into_iter().map(|v|e("div",vec![v,length.clone()])).collect::<Vec<_>>();
+        let basis=[[c(1.),c(0.),c(0.)],[c(0.),c(1.),c(0.)]];
+        let dot=|x:&[Value]|e("add",(0..3).map(|k|e("mul",vec![x[k].clone(),signed[k].clone()])).collect());
+        let a=json!({"component":"a","triangle":0});let z=json!({"component":"z","triangle":0});
+        inputs["constraints"]=json!([{"id":"focal","kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+            "expression":e("add",vec![dot(&normal),c(0.)]),
+            "friction":{"coefficient":0.,"unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
+                "residualScale":1.,"multiplierScale":1.,"frame":"measured-focal-material","normalOffset":c(0.),
+                "normalVector":normal,"relativeDisplacement":signed,"basisVectors":basis,
+                "expressions":[dot(&basis[0]),dot(&basis[1])],
+                "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":a,"second":z,
+                    "anchors":{"first":{"component":"a","triangle":0,"barycentric":weights[0]},
+                        "second":{"component":"z","triangle":0,"barycentric":weights[1]}}}}}]);
+        let key=|numerator|json!({"numerator":numerator,"denominator":1});
+        inputs["clock"]=json!({"start":key(0),"end":key(1),"units":"s"});
+        inputs["state"]["velocity"]=json!([0.,0.03125]);
+        inputs["forces"]=json!([-2.,0.]);
+        inputs["collisionGeometry"]["vertices"]=json!(vertices);
+        for i in 0..2{inputs["collisionGeometry"]["triangles"][i]["thickness"]=json!(0.);}
+        program["collision"]["allowBoundSurfaceContact"]=json!(true);
+        program["collision"]["contactLawWindows"]=json!([{"constraint":"focal","startClock":key(0),"endClock":key(1)}]);
+        program["continuous"]["forceBalance"]=json!({"schema":"asterion.native-affine-manifold-force-balance-policy/1",
+            "requireFiniteLoadSupportWindows":true,"maximumCoordinates":2,"maximumConstraints":2,"absoluteToleranceNewtons":1e-8});
+        program["frictionSolve"]=json!({"basisTolerance":1e-8,"pivotTolerance":1e-9,
+            "maximumIterations":24,"multiplierTolerance":1e-9});
+        (program,inputs)
+    }
+
+    #[test]
+    fn retained_joint_motion_uses_exact_focal_contact_for_independent_force_and_rejects_back_side()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,inputs)=focal_assembly(false);
+        let observed=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(observed["converged"],true);
+        let proof=&observed["continuousVerification"];
+        assert_eq!(proof["path"]["endCoordinates"][1],0.03125);
+        let pair=&proof["geometry"]["pairs"][0]["intervals"][0];
+        let witness=&pair["exactFiniteLoadSupport"];
+        assert_eq!(witness["kind"],"exact-vertex-on-open-face-reduced-over-retained-source-clock");
+        let derivative=&witness["focalNormalGradientBounds"];
+        assert!(derivative[0][0].as_f64().unwrap()<=1.&&derivative[0][1].as_f64().unwrap()>=1.);
+        assert_eq!(derivative[1],json!([0.,0.]));
+        let force=&proof["continuousManifoldForceBalance"];
+        assert_eq!(force["solverMultipliersUsed"],false);
+        let load=&force["intervals"][0]["actualFiniteLoadSupport"][0]["normalLoadNewtons"];
+        assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+        let (program,back)=focal_assembly(true);
+        let rejected=super::super::super::execute(&program,&back,&mut b,&cancel)?;
+        assert_eq!(rejected["converged"],false);
+        Ok(())
+    }
+
 }

@@ -3,7 +3,18 @@
 //! produced by the native collision verifier on this same retained path.
 use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
-pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>}
+pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>}
+impl Seat<'_>{
+    pub fn focal_gradient(&self,index:usize,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+        let Some(column)=self.focal_normal_gradient else{return Ok(None);};
+        b.charge(12,c)?;
+        if column.len()!=n||index>=n{return Err("E_INVARIANT: actual focal gradient must cover the complete motion state".into());}
+        let row=column[index].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual focal normal bounds")?;
+        let found=Range::interval(real(&row[0])?,real(&row[1])?);
+        if !found.defined{return Err("E_INVARIANT: ordered focal normal bounds".into());}
+        Ok(Some(found))
+    }
+}
 pub(super) struct Support<'a>{named:BTreeMap<&'a str,Vec<Seat<'a>>>,outside_step:BTreeSet<&'a str>,pub cuts:Vec<f64>}
 impl<'a> Support<'a>{
     pub fn contains(&self,id:&str)->bool{self.named.contains_key(id)}
@@ -62,8 +73,15 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
             if kind=="exact-moving-open-patch-with-uniform-normal-covector"&&covector_axis.is_none(){
                 return Err("E_INVARIANT: distributed normal load seat lacks its actual uniform covector".into());
             }
+            if kind==super::super::super::collision::FINITE_CLOCK_FOCAL_KIND&&
+                !super::super::super::collision::focal_receipt_matches_cell(proof,cell,pair,b,c)?{
+                return Err("E_INVARIANT: focal dual must consume original signed finite support".into());
+            }
             let covector_world=super::super::super::collision::finite_edge_receipt_covector(proof,b,c)?;
-            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world});
+            let focal_normal_gradient=if kind==super::super::super::collision::FINITE_CLOCK_FOCAL_KIND{
+                Some(proof["focalNormalGradientBounds"].as_array().ok_or("E_INVARIANT: actual focal normal column")?.as_slice())
+            }else{None};
+            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient});
             support.cuts.extend(range);
         }
     }
