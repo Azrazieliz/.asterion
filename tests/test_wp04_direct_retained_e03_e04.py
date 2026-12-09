@@ -16,13 +16,20 @@ def test_retained_scene_receiver_reads_real_verified_editable_construction_and_c
     functions=source_functions()
     read=list(walk(functions["retained-scene.read"]["body"]))
     renew=list(walk(functions["retained-scene.renew"]["body"]))
+    field=list(walk(functions["retained-scene.field"]["body"]))
+    offer=list(walk(functions["retained-scene.verify-offer"]["body"]))
     assert slot()["requiresQuery"] and slot()["nativeRetainedSceneChoice"]
-    assert any(row.get("op")=="native.invoke" and "expectedProfile" in row["request"]["args"][1]["fields"] for row in read)
-    assert any(row.get("path")=="/payload/asset" for row in read)
-    assert any(row.get("path")=="/payload/exportVerification/state" for row in read)
-    assert any(row.get("op")=="native.query" for row in renew)
+    assert any(row.get("op")=="native.invoke" and "expectedProfile" in row["request"]["args"][1]["fields"] for row in offer)
+    actual_read_fields={row["value"] for row in read if row.get("op")=="const" and isinstance(row.get("value"),str)}
+    assert {"/payload/asset","/payload/exportVerification/state","/payload/surfaceProducer"}<=actual_read_fields
+    assert any(row.get("op")=="native.query" for row in field)
+    assert any(row.get("path")=="/present" for row in field)
+    assert any(row.get("path")=="/value" for row in field)
+    assert any(row.get("name")=="retained-scene.verify-offer" for row in renew)
+    assert any(row.get("name")=="retained-scene.field" for row in renew)
+    assert any(row.get("path")=="/grantEvidenceDigest" for row in renew)
     assert any(row.get("value")=="/payload/exportVerification/state" for row in renew)
-    assert not any(row.get("path")=="/payload/resource" for row in read)
+    assert "/payload/resource" not in actual_read_fields
 
 
 def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_clip():
@@ -96,6 +103,8 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
         assert active["caller"]==receiver["namespace"] and active["revision"]==source["revision"]
         allowed={item["object"] for item in active["selectors"]}
         assert {catalogue,source_id}<=allowed and denied_id not in allowed and "*" not in allowed
+        scoped_fields={item["path"] for item in active["selectors"] if item["object"]==source_id}
+        assert scoped_fields=={"/payload/asset","/payload/exportVerification/state","/payload/surfaceProducer"}
         attachment_handle={key:ref("attach","/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}
         evaluation={"method":"nativeConformance","operation":"evaluate","hostBinding":"real-scene-conformance",
             "object":case["ordinarySpatialCard"],"slot":"retainedSceneSource","suite":conformance["suite"],"attach":True,
@@ -128,6 +137,8 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
                 "operation":"get","kind":"objects","id":ref("animated","/construction")}},
             {"id":"export","file":"animation","request":{"method":"nativeExport","object":ref("animated","/outputs/0/object"),"format":"apng"},
              "artifacts":[{"id":"actual-apng","pointer":""}]},
+            {"id":"no-authority-to-read-source-whole-record","file":"animation","request":get_source(source_id),
+                "expectedError":"E_PERMISSION"},
             {"id":"no-authority-to-read-other-real-scene","file":"animation","request":get_source(denied_id,"/payload/asset"),
                 "expectedError":"E_PERMISSION"},
             {"id":"no-authority-to-render-other-real-scene","file":"animation",
@@ -159,7 +170,8 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
             assert saved["asset"]!=withheld["asset"] and saved["asset"]["lengthUnit"]==withheld["asset"]["lengthUnit"]=="m"
             state,=steps["read-narrow-state"]["result"]["records"]
             assert state=={"id":source_id,"pointer":"/payload/exportVerification/state","present":True,"value":"verified-structure"}
-            for rejected in ("no-authority-to-read-other-real-scene","no-authority-to-render-other-real-scene","no-authority-after-detach"):
+            for rejected in ("no-authority-to-read-source-whole-record","no-authority-to-read-other-real-scene",
+                    "no-authority-to-render-other-real-scene","no-authority-after-detach"):
                 assert steps[rejected]["observation"]["actualNativeDispatch"] is True
                 assert steps[rejected]["observation"]["expectedFailureObserved"] is True
             assert "native selector outside lease" in steps["no-authority-to-read-other-real-scene"]["result"]["message"]
@@ -169,7 +181,7 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
             inherited=retained["retainedE03Scene"]
             assert inherited["object"]==source_id and inherited["receiverTrainingRequired"] is False
             assert all(inherited[key]==source[key] for key in ("namespace","revision"))
-            assert isinstance(inherited["nativeDigest"],str) and len(inherited["nativeDigest"])==64
+            assert all(isinstance(inherited[key],str) and len(inherited[key])==64 for key in ("nativeDigest","grantEvidenceDigest"))
             used=retained["spatialRevision"]["restScene"]
             for key in ("frame","lengthUnit","components","materials","joints","inverse_bind_matrices"):
                 if key in saved["asset"]:
