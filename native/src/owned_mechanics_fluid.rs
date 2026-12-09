@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid_momentum.rs"]mod momentum;
 #[path="owned_mechanics_fluid_drive.rs"]mod drive;
 #[path="owned_mechanics_fluid_particle.rs"]mod particle;
+#[path="owned_mechanics_fluid_bottom.rs"]mod bottom;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
     let v=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual fluid depth, discharge and tracer mass")?;
@@ -339,7 +340,7 @@ impl RunEvidence{
     }
 }
 
-fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,
+fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,bottom:Option<&bottom::Plan>,
     vertical_axis:usize,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
@@ -372,7 +373,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
-        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,particle,vertical_axis,b,c)?
+        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,particle,bottom,vertical_axis,b,c)?
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -442,22 +443,27 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
         mapping.push((cell,coordinate,real(&row["bedLevelMetres"])?));
     }
     if used_cells.len()!=cells.len(){return Err("E_BINDING: each actual liquid cell needs a visible surface target".into());}
-    let values=|state:&Value,b:&mut Budget|->Result<Value>{
+    let values=|state:&Value,beds:&[f64],b:&mut Budget|->Result<Value>{
         let mut targets=Vec::new();
         b.reserve(bytes(mapping.len(),512)?)?;
-        for &(cell,coordinate,bed) in &mapping{
+        for &(cell,coordinate,_) in &mapping{
             b.charge(16,c)?;
-            let height=bed+real(&state[cell][0])?;
+            let height=beds[cell]+real(&state[cell][0])?;
             if !height.is_finite(){return Err("E_NUMERIC: actual visible liquid height".into());}
             targets.push(json!({"coordinate":coordinate,"heightMetres":height}));
         }
         Ok(json!(targets))
     };
-    let initial_targets=values(&initial_state,b)?;
-    for frame in &mut frames{frame["targets"]=values(&frame["state"],b)?;}
+    let initial_beds=if let Some(p)=bottom{p.beds(&p.entry())?}else{bed.clone()};
+    let initial_targets=values(&initial_state,&initial_beds,b)?;
+    for frame in &mut frames{
+        let actual=if bottom.is_some(){array(&frame["actualBedLevelsMetres"])?.iter().map(real).collect::<Result<Vec<_>>>()?}else{bed.clone()};
+        if actual.len()!=bed.len(){return Err("E_BINDING: exact actual moving bed field".into());}
+        frame["targets"]=values(&frame["state"],&actual,b)?;
+    }
     let mut materials=dye_material_channels(config,&initial_state,&frames,clock,b,c)?;
     let (mut wetness,wet_topology)=if !config["wetTopology"].is_null(){
-        super::wet_topology::produce(input,&initial_state,&frames,clock,b,c)?
+        super::wet_topology::produce_with_beds(input,&initial_state,&frames,clock,Some(&initial_beds),b,c)?
     }else{(wetness_material_channels(config,&initial_state,&frames,clock,b,c)?,Value::Null)};
     if periodic&&!wet_topology.is_null(){
         let keys=array(&wet_topology["keys"])?;
@@ -482,6 +488,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     let Value::Object(fields)=evidence else{return Err("E_INTEGRITY: actual independent liquid evidence")};
     for (key,value) in fields{result[key.as_str()]=value;}
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
+    if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());result["initialActualBedLevelsMetres"]=json!(initial_beds);}
     Ok(result)
 }
 
@@ -565,10 +572,10 @@ fn verify_material_incidence(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    animate_window_with_trial(program,input,None,None,None,b,c)
+    animate_window_with_trial(program,input,None,None,None,None,b,c)
 }
 fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,
-    tracer_resume:Option<particle::Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    tracer_resume:Option<particle::Resume<'_>>,bottom_resume:Option<bottom::Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if input.get("immersedParticleContinuation").is_some(){
         return Err("E_PERMISSION: authored source cannot provide a native tracer recovery state".into());
     }
@@ -590,12 +597,16 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     }
     let crests=crest::Crests::read(input,bindings,&original_coordinates,axis,b,c)?;
     let mut tracer=particle::Plan::read(input,program,axis,bindings,&original_coordinates,&original_velocity,tracer_resume,b,c)?;
+    let mut bottom=bottom::Plan::read(input,axis,bindings,&original_coordinates,&original_velocity,bottom_resume,b,c)?;
     if cycle::rational(&times[0])?.numerator==0{crests.initialize_velocity(times,&original_velocity,b,c)?;}
     let mut seen=std::collections::BTreeMap::<usize,u8>::new();
     let mut vertical=std::collections::BTreeSet::new();
     for (i,bind) in bindings.iter().enumerate(){
         b.charge(24,c)?;b.reserve(96)?;
         let k=size(&bind["axis"])?;
+        if bottom.as_ref().is_some_and(|p|p.owns(&bind["id"])){
+            if crests.scope(i).is_some(){return Err("E_BINDING: moving bottom cannot share prescribed crest authority".into());}continue;
+        }
         if tracer.as_ref().is_some_and(|body|bind["id"]==body.name){
             if crests.scope(i).is_some(){return Err("E_BINDING: immersed tracer cannot share prescribed crest authority".into());}
             continue;
@@ -626,7 +637,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         let mut by_vertex=std::collections::BTreeMap::<usize,[f64;3]>::new();
         for (i,bind) in bindings.iter().enumerate(){
             b.charge(24,c)?;
-            if crests.scope(i).is_some()||tracer.as_ref().is_some_and(|body|bind["id"]==body.name){continue;}
+            if crests.scope(i).is_some()||tracer.as_ref().is_some_and(|body|bind["id"]==body.name)||bottom.as_ref().is_some_and(|p|p.owns(&bind["id"])){continue;}
             b.reserve(96)?;
             by_vertex.entry(size(&bind["vertex"])?).or_default()[size(&bind["axis"])?]=original_coordinates[i];
         }
@@ -657,6 +668,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         }
         }
         if let Some(particle)=tracer.as_mut(){particle.locate(grid,origin,[dx,dz],[planes[0],planes[1]],b,c)?;}
+        if let Some(p)=bottom.as_mut(){p.locate(&input["collisionGeometry"],&original_coordinates,origin,[dx,dz],columns,b,c)?;}
         grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],
             Some((&crests,&original_coordinates)),b,c)?
     }else{grid::BarrierMap::new()};
@@ -665,7 +677,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     let resolved=drive::resolve(program,input,b,c)?;
     let config=resolved.as_ref().map_or(&input["channel"],|route|&route.config);
     let forces=resolved.as_ref().map(|route|route.schedules.as_slice());
-    let mut water=channel(program,input,config,forces,tracer.as_ref(),axis,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
+    let mut water=channel(program,input,config,forces,tracer.as_ref(),bottom.as_ref(),axis,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
     if let Some(route)=resolved{water["clippedForceEvidence"]=route.receipts;}
     if water["state"]=="actual-unclosed-periodic-liquid-trial"{return Ok(water);}
     if let Some(prior_trials)=warm_trial{water["warmCycles"]=json!(prior_trials);}
@@ -688,6 +700,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             let state=if key==0{plan.entry}else{particle::State::read(particle_state)?};
             plan.project(state,&mut values,b,c)?;
         }
+        if let Some(p)=&bottom{let states=if key==0{&water["initialMovingBottomStates"]}else{&source[key-1]["movingBottomStates"]};p.project(states,&mut values,b,c)?;}
         Ok(values)
     };
     let first=coordinates(&water["initialTargets"],0,&Value::Null,b)?;
@@ -755,6 +768,8 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                 row["integration"]["immersedParticleSolvedState"]=super::copy(&frame["immersedParticle"],b,c)?;
                 row["integration"]["immersedParticleVisualPath"]=json!("bound source-key chord in native playback; physical substep residence checked separately");
             }
+            if bottom.is_some(){row["integration"]["movingBottomSolvedStates"]=super::copy(&frame["movingBottomStates"],b,c)?;
+                row["integration"]["movingBottomVisualPath"]=json!("source-key chord independently swept; separate hydrostatic pressure substep trajectory");}
             row["continuousVerification"]=continuous;
             Ok((end,velocity,row))
         })?;

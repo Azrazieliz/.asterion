@@ -185,7 +185,8 @@ impl Layout{
             "boundaryIncidence":"displayed rectangular footprint including domain perimeter; periodic physical seams are not welded",
             "wholePhysicalCellCoverageProved":self.exact,"wholeOriginalWetFootprintCoverageProved":true,"continuousWetFrontProved":false})
     }
-    fn snapshot(&self,state:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<bool>,Value)>{
+    fn snapshot(&self,state:&Value,beds:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(Vec<bool>,Value)>{
+        if beds.len()!=self.cells.len(){return Err("E_BINDING: actual dynamic bed extent".into());}
         let wet=super::wet_cells(state,self.cells.len(),b,c)?;let state=arr(state)?;
         b.reserve(bytes(self.cells.len(),512)?.checked_add(bytes(self.faces.len(),128)?).ok_or("E_LIMIT: actual whole-cell wet graph")?)?;
         let visible=self.faces.iter().map(|f|wet[f.cell]).collect::<Vec<_>>();
@@ -197,7 +198,7 @@ impl Layout{
             b.charge(128,c)?;if !show{continue;}
             let x=i%self.columns;let z=i/self.columns;let at=z*stride+x;
             let footprint=Range::exact(self.x[x+1]).sub(Range::exact(self.x[x])).mul(Range::exact(self.z[z+1]).sub(Range::exact(self.z[z])));
-            let depth=real(&state[i][0])?;let bed=self.beds[i];let elevation=bed+depth;
+            let depth=real(&state[i][0])?;let bed=beds[i];let elevation=bed+depth;
             if !elevation.is_finite()||elevation<=bed{return Err("E_EVIDENCE: conserved wet depth collapses at actual source elevation".into());}
             let actual=exact_affine_enclosure(&[1.,-1.],&[elevation,bed],0.,b,c)?;
             let cell_volume=footprint.mul(Range::interval(actual[0],actual[1]));
@@ -232,6 +233,9 @@ pub(in crate::owned_mechanics) fn origin(input:&Value,b:&mut Budget,c:&AtomicBoo
         Ok([layout.x[0]+layout.spacing[0]*0.5,layout.z[0]+layout.spacing[1]*0.5])})
 }
 pub(super) fn produce(input:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    produce_with_beds(input,initial,frames,clock,None,b,c)
+}
+pub(super) fn produce_with_beds(input:&Value,initial:&Value,frames:&[Value],clock:&[Value],initial_beds:Option<&[f64]>,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let layout=Layout::read(input,b,c)?;
     if clock.len()!=frames.len()+1{return Err("E_CLOCK: actual complete cell reconstruction clock".into());}
     b.reserve(bytes(layout.faces.len(),1024)?.checked_add(bytes(layout.cells.len(),1024)?).ok_or("E_LIMIT: retained footprint incidence")?)?;
@@ -239,7 +243,11 @@ pub(super) fn produce(input:&Value,initial:&Value,frames:&[Value],clock:&[Value]
     let mut keys=Vec::new();
     for (i,time) in clock.iter().enumerate(){
         let state=if i==0{initial}else{&frames[i-1]["state"]};
-        let (visible,mut graph)=b.with_live_scope(|b|layout.snapshot(state,b,c))?;
+        let (visible,mut graph)=b.with_live_scope(|b|{
+            let dynamic=if i>0&&!frames[i-1]["actualBedLevelsMetres"].is_null(){Some(arr(&frames[i-1]["actualBedLevelsMetres"])?.iter().map(real).collect::<Result<Vec<_>>>()?)}else{None};
+            let beds=if i==0{initial_beds.unwrap_or(&layout.beds)}else{dynamic.as_deref().unwrap_or(&layout.beds)};
+            layout.snapshot(state,beds,b,c)
+        })?;
         let retained=crate::owned_mechanics::held(&graph,b,c)?;
         b.reserve(retained.checked_add(bytes(visible.len(),128)?).ok_or("E_LIMIT: retained actual full-cell key")?)?;
         for (channel,show) in channels.iter_mut().zip(visible){
@@ -286,7 +294,7 @@ pub(super) fn observe(native:&Value,name:&str,faces:&[[u32;3]],materials:&[usize
     let frame=if key==0{None}else{Some(arr(&conservation["frames"])?.get(key-1).ok_or("E_BINDING: actual full-cell solved key")?)};
     let state=frame.map_or(&conservation["initialState"],|v|&v["state"]);
     let targets=arr(frame.map_or(&conservation["initialTargets"],|v|&v["targets"]))?;
-    let beds=arr(&conservation["actualCellBedLevelsMetres"])?;
+    let beds=arr(super::bed_key(conservation,key))?;
     let cells=arr(state)?;
     if beds.len()!=layout.cells.len()||cells.len()!=layout.cells.len()||targets.len()!=layout.cells.len()*4{
         return Err("E_BINDING: actual full-cell storage and original height coverage".into());
@@ -298,7 +306,8 @@ pub(super) fn observe(native:&Value,name:&str,faces:&[[u32;3]],materials:&[usize
         for coord in cell.heights{b.charge(32,c)?;
             if target_heights.get(&coord).copied()!=Some(h)||real(&coordinates[coord])?!=h{return Err("E_EVIDENCE: actual original cell corner does not carry its conserved elevation".into());}}
     }
-    let (expected,graph)=layout.snapshot(state,b,c)?;
+    let physical_beds=beds.iter().map(real).collect::<Result<Vec<_>>>()?;
+    let (expected,graph)=layout.snapshot(state,&physical_beds,b,c)?;
     let retained=arr(&record["keys"])?.get(key).ok_or("E_BINDING: retained original full-cell graph")?;
     if expected.as_slice()!=visible||retained["time"]!=timeline["times"][key]||graph.as_object().is_none_or(|m|m.iter().any(|(k,v)|retained.get(k)!=Some(v))){
         return Err("E_EVIDENCE: actual whole-cell material masks or independent shoreline graph changed".into());
@@ -335,7 +344,7 @@ pub(super) fn observe_positions(native:&Value,name:&str,positions:&[[f32;3]],key
         }
     }
     verify_projected_positions(record,positions,b,c)?;
-    let cells=arr(&record["sourceCellVertices"])?;let beds=arr(&record["sourceCellBedLevelsMetres"])?;
+    let cells=arr(&record["sourceCellVertices"])?;let beds=arr(super::bed_key(&timeline["closure"]["conservation"],key))?;
     let wet=arr(&record["keys"][key]["wetCells"])?;
     b.reserve(bytes(cells.len(),1)?)?;let mut active=vec![false;cells.len()];
     for item in wet{b.charge(16,c)?;let i=size(item)?;*active.get_mut(i).ok_or("E_BINDING: sampled wet cell ordinal")?=true;}

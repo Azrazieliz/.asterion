@@ -308,10 +308,10 @@ fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]]
 #[cfg(test)]
 pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
-    solve_with_trial(program,config,clock,bed,periodic,baffles,crests,reference,false,None,None,1,b,c)
+    solve_with_trial(program,config,clock,bed,periodic,baffles,crests,reference,false,None,None,None,1,b,c)
 }
 pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,
-    one_trial:bool,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,vertical_axis:usize,
+    one_trial:bool,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,bottom:Option<&bottom::Plan>,vertical_axis:usize,
     b:&mut Budget,c:&AtomicBool)->Result<(Value,Vec<Value>,Value)>{
     let grid=&config["grid"];
     if grid["schema"]!="asterion.native-conserved-shallow-liquid-rectangular-grid/1"||
@@ -374,7 +374,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
     loop{
         let before=total_steps;
         let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,
-            energy,momentum,maximum_crest_sweep,tracer_balance)=b.with_live_scope(|b|->Result<_>{
+            energy,momentum,maximum_crest_sweep,tracer_balance,bottom_balance)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
@@ -387,6 +387,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut partition_residual=[0f64;2];
             let mut maximum_crest_sweep=0f64;
             let mut tracer_state=particle.map(|plan|plan.entry);
+            let mut bottom_state=bottom.map(bottom::Plan::entry);let mut bottom_ledger=bottom::Ledger::new();
+            b.reserve(bytes(n,24)?)?;
             let mut tracer_impulse=interval::Range::exact(0.);let mut tracer_energy=interval::Range::exact(0.);
             if moving_crests>0&&momentum.is_none(){
                 return Err("E_EVIDENCE: actual moving crest needs independent signed liquid momentum verification".into());
@@ -417,8 +419,13 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             speed[plan.lane]+force_cap[plan.lane]*remaining,remaining),
                         _=>remaining,
                     };
-                    let dt=(cfl/rate).min(remaining).min(driven_step).min(particle_step);
+                    let bottom_step=match (bottom,&bottom_state){(Some(p),Some(s))=>p.substep(s,&water,gravity,remaining,b,c)?,_=>remaining};
+                    let dt=(cfl/rate).min(remaining).min(driven_step).min(particle_step).min(bottom_step);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
+                    let actual_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
+                        p.half(s,&water,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds(s)?)
+                    }else{None};
+                    let bed=actual_beds.as_deref().unwrap_or(bed);
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
                         let source_end=if dt==remaining{duration}else{elapsed+dt};
                         let amount=scope.sample(i,[elapsed/duration,(source_end/duration).min(1.)],sample,b,c)?;
@@ -508,6 +515,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         tracer_state=Some(next);tracer_impulse=tracer_impulse.add(impulse);tracer_energy=tracer_energy.add(energy);
                         if !tracer_impulse.defined||!tracer_energy.defined{return Err("E_NUMERIC: aggregate reciprocal drag observations".into());}
                     }
+                    let end_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
+                        p.half(s,&updated,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds(s)?)
+                    }else{None};
+                    let bed=end_beds.as_deref().unwrap_or(bed);
                     for solid in active_baffles.values(){
                         b.charge(16,c)?;
                         if solid.allows_overflow{continue;}
@@ -534,6 +545,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 }
                 b.reserve(bytes(n,384)?.checked_add(1024).ok_or("E_LIMIT: checked native liquid grid output step")?)?;
                 let mut frame=json!({"time":times[1],"state":water});
+                if let (Some(p),Some(s))=(bottom,&bottom_state){b.reserve(bytes(n,64)?.checked_add(bytes(s.len(),512)?).ok_or("E_LIMIT: actual moving bottom key")?)?;
+                    frame["movingBottomStates"]=p.states(s);frame["actualBedLevelsMetres"]=json!(p.beds(s)?);}
                 if let Some(state)=tracer_state{b.reserve(768)?;frame["immersedParticle"]=state.wire();}
                 if let Some(scope)=crests.filter(|scope|!scope.is_empty()){
                     b.reserve(bytes(moving_crests,480)?)?;
@@ -566,7 +579,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false})).unwrap_or(Value::Null)))
+                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false})).unwrap_or(Value::Null),bottom.map(|p|p.receipt(bottom_ledger)).unwrap_or(Value::Null)))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
         run.add(advanced,&energy,&momentum,b,c)?;
@@ -576,7 +589,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
                 "mechanicalEnergy":energy,"independentMomentum":momentum,
-                "immersedParticleExchange":tracer_balance,
+                "immersedParticleExchange":tracer_balance,"movingBottomExchange":bottom_balance,
                 "publishedVerifiedSubsteps":scope["publishedVerifiedSubsteps"],"discardedWarmVerifiedSubsteps":scope["discardedWarmVerifiedSubsteps"],
                 "aggregateIndependentWarmAndPublishedEvidence":scope["aggregateIndependentWarmAndPublishedEvidence"],
                 "stationaryOriginalBaffleFaces":stationary,"actualPrescribedMovingCrests":moving_crests,

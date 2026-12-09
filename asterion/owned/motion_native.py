@@ -149,6 +149,13 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-two-way-immersed-tracer/1"},"component":label,"cell":integer_,
         "worldAxis":{**integer_,"maximum":2},"massKg":positive,"liquidDensityKgPerCubicMetre":positive,
         "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
+    schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]=object_schema({
+        "schema":{"const":"asterion.native-reciprocal-moving-bottom/1"},
+        "liquidDensityKgPerCubicMetre":positive,"maximumStepSeconds":positive,
+        "maximumBottomTravelMetresPerSubstep":positive,"maximumImpulseResidualNewtonSeconds":positive,
+        "maximumWorkResidualJoules":positive,"maximumCumulativeWorkResidualJoules":positive,
+        "bodies":arr(object_schema({"component":label,"massKg":positive,"externalForceNewtons":number,
+            "cellFaces":arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)}),limits["surface_components"],1)})
     sample_weight_sweep={**positive,"maximum":1}
     schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"]["adjacentWetSupport"]={"oneOf":[
         object_schema({"schema":{"const":"asterion.native-two-cell-immersed-drag-support/1"},

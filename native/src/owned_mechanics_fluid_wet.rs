@@ -162,7 +162,10 @@ fn admitted_visible(faces:&[Face],wet:&[bool],b:&mut Budget,c:&AtomicBool)->Resu
     Ok(visible)
 }
 pub(super) fn produce(input:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
-    if input["channel"]["wetTopology"]["schema"]==footprints::SCHEMA{return footprints::produce(input,initial,frames,clock,b,c);}
+    produce_with_beds(input,initial,frames,clock,None,b,c)
+}
+pub(super) fn produce_with_beds(input:&Value,initial:&Value,frames:&[Value],clock:&[Value],initial_beds:Option<&[f64]>,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    if input["channel"]["wetTopology"]["schema"]==footprints::SCHEMA{return footprints::produce_with_beds(input,initial,frames,clock,initial_beds,b,c);}
     let plan=Plan::read(input,b,c)?;
     if clock.len()!=frames.len()+1{return Err("E_CLOCK: exact wet subcomplex state clock".into());}
     let component=&input["channel"]["component"];let n=plan.source_vertices.len();
@@ -210,7 +213,7 @@ pub(crate) fn observe(native:&Value,component:&str,faces:&[[u32;3]],materials:&[
     b.reserve(bytes(n,192)?.checked_add(bytes(faces.len(),192)?).ok_or("E_LIMIT: independent wet renderer source incidence")?)?;
     let bindings=arr(&native["timeline"]["coordinatePath"]["bindings"])?;
     let pose=arr(&native["timeline"]["coordinatePath"]["states"])? .get(key).ok_or("E_BINDING: actual wet topology source state key")?;
-    let heights=arr(&pose["coordinates"])?;let beds=arr(&conservation["actualCellBedLevelsMetres"])?;
+    let heights=arr(&pose["coordinates"])?;let beds=arr(bed_key(conservation,key))?;
     let targets=if key==0{&conservation["initialTargets"]}else{&conservation["frames"][key-1]["targets"]};
     let targets=arr(targets)?;
     let state=if key==0{&conservation["initialState"]}else{&conservation["frames"][key-1]["state"]};
@@ -257,6 +260,10 @@ pub(crate) fn observe(native:&Value,component:&str,faces:&[[u32;3]],materials:&[
     }
     Ok(json!({"state":"observed-agreement","sourceKey":expected["time"],"actualDrawableTopology":graph,
         "allActualFaceMasksIndependentlyCompared":true,"continuousWetFrontProved":false}))
+}
+pub(super) fn bed_key(conservation:&Value,key:usize)->&Value{
+    let actual=if key==0{&conservation["initialActualBedLevelsMetres"]}else{&conservation["frames"][key-1]["actualBedLevelsMetres"]};
+    if actual.is_null(){&conservation["actualCellBedLevelsMetres"]}else{actual}
 }
 pub(crate) fn observe_sampled_positions(native:&Value,name:&str,positions:&[[f32;3]],key:usize,end:usize,u:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if native["timeline"]["closure"]["conservation"]["wetTopology"]["schema"]!=footprints::SCHEMA{return Ok(Value::Null);}

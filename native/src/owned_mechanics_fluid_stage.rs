@@ -9,6 +9,12 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         if before[key]!=win[key]{return Err("E_BINDING: resumed liquid topology or source profile changed".into());}
     }
     energy::merge(&mut before["mechanicalEnergy"],&win["mechanicalEnergy"])?;
+    if !before["movingBottomExchange"].is_null()||!win["movingBottomExchange"].is_null(){
+        if before["frames"][step-1]["movingBottomStates"]!=win["initialMovingBottomStates"]||
+            before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
+            return Err("E_BINDING: actual moving bottom shared boundary changed".into());}
+        bottom::merge(&mut before["movingBottomExchange"],&win["movingBottomExchange"])?;
+    }
     if !(before["independentMomentum"].is_null()&&win["independentMomentum"].is_null()){
         momentum::merge(&mut before["independentMomentum"],&win["independentMomentum"],b,c)?;
     }
@@ -193,7 +199,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
                 *coordinates.get_mut(coordinate).ok_or("E_BINDING: actual periodic liquid prepared surface coordinate")?=json!(elevation);
             }
         }
-        animate_window_with_trial(&actual_program,&actual,Some(&config["initialState"]),Some(attempts),None,b,c)
+        animate_window_with_trial(&actual_program,&actual,Some(&config["initialState"]),Some(attempts),None,None,b,c)
     })?;
     let retained=super::super::held(&solved,b,c)?;b.reserve(retained)?;
     let unclosed=solved["state"]=="actual-unclosed-periodic-liquid-trial";
@@ -298,7 +304,10 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
                 original_coordinates:array(&source["initial"]["coordinates"])?,
             })
         }else{None};
-        animate_window_with_trial(&actual_program,&actual,Some(&source["channel"]["initialState"]),None,tracer_resume,b,c)
+        let bottom_resume=if step!=0&&!source["channel"]["movingBottomCoupling"].is_null(){Some(bottom::Resume{
+            states:&prior["conservation"]["frames"][step-1]["movingBottomStates"],original_coordinates:array(&source["initial"]["coordinates"])?,
+        })}else{None};
+        animate_window_with_trial(&actual_program,&actual,Some(&source["channel"]["initialState"]),None,tracer_resume,bottom_resume,b,c)
     })?;
     let retained=super::super::held(&solved,b,c)?;b.reserve(retained)?;
     let win=solved["conservation"].take();
