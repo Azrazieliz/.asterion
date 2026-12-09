@@ -1,5 +1,6 @@
 """Independent original-ray and conventional topology evidence for a frozen K01 edit."""
 from collections import Counter
+from fractions import Fraction
 import math
 import struct
 
@@ -39,8 +40,8 @@ def _scaled(original,changed,declared,budget):
         "Owner-adjusted geometry cannot replace actual protected topology declarations")
     for name in baseline.keys()-{component}:
         require(baseline[name]==edited[name],"An unrelated Character component actually changed")
-    require({k:v for k,v in before.items() if k not in ("vertices","normals")}==
-            {k:v for k,v in after.items() if k not in ("vertices","normals")},
+    require({k:v for k,v in before.items() if k not in ("vertices","normals","sourceAuthority")}==
+            {k:v for k,v in after.items() if k not in ("vertices","normals","sourceAuthority")},
         "Actual adjustment changed face incidence, semantic labels, UV, material or component authority")
     p=[vec(row,3) for row in before["vertices"]];q=[vec(row,3) for row in after["vertices"]]
     require(len(p)==len(q),"Actual native vertex roster changed")
@@ -71,6 +72,7 @@ def _scaled(original,changed,declared,budget):
         maximum=max(maximum,math.dist(u,v))
         touched.add(i)
     require(bool(touched) and maximum>=min_move,"The inferred edit did not realize distinct geometrical motion")
+    _coordinate_authority(before,after,touched,p,q,budget)
     for ids in faces:
         budget.charge(work=64)
         if not touched.intersection(ids):continue
@@ -78,6 +80,42 @@ def _scaled(original,changed,declared,budget):
         require(sum(x*y for x,y in zip(a,b,strict=True))>0,"An actual adjusted triangle reversed or collapsed")
     return touched
 
+
+
+def _coordinate_authority(before,after,touched,p,q,budget):
+    """Keep immutable rational atoms exact; newly adjusted atoms are not original observations."""
+    left=before.get("sourceAuthority",{})
+    right=after.get("sourceAuthority",{})
+    original=left.get("rationalRefinement")
+    if original is None:
+        require(left==right,"Unrelated geometry source authority changed during the edit")
+        return
+    current=right.get("rationalRefinement")
+    require(isinstance(current,dict) and current["schema"]==original["schema"] and
+            len(original["exactVertices"])==len(current["exactVertices"])==len(p),
+        "Actual adjusted component loses original exact point incidence")
+    old_authority={k:v for k,v in left.items() if k not in ("rationalRefinement","reopenedMeasuredClosure")}
+    new_authority={k:v for k,v in right.items() if k not in ("rationalRefinement","preAdjustmentMeasuredClosure")}
+    require(old_authority==new_authority and right.get("preAdjustmentMeasuredClosure")==left.get("reopenedMeasuredClosure"),
+        "An edited shape must retain original measured closure only as historical evidence")
+    require({k:v for k,v in original.items() if k not in ("exactVertices","coordinateDerivation")}==
+            {k:v for k,v in current.items() if k not in ("exactVertices","coordinateDerivation")},
+        "Actual reference representation or completed rational check changed scope")
+    def rational(record):
+        fields=[*record["numerators"],record["denominator"]]
+        extent=sum(len(str(v)) for v in fields)
+        require(extent<=1600 and all(isinstance(v,str) for v in fields),"Independent rational coordinate grant exceeded")
+        budget.charge(work=extent*32+1)
+        values=tuple(int(v) for v in fields)
+        require(values[3]>0 and math.gcd(*values)==1,"Adjusted exact atom is not canonical homogeneous geometry")
+        return tuple(Fraction(v,values[3]) for v in values[:3])
+    for i,(old,new) in enumerate(zip(original["exactVertices"],current["exactVertices"],strict=True)):
+        budget.charge(work=16)
+        if i not in touched:
+            require(old==new,"A protected rational vertex no longer matches its exact original cell")
+            continue
+        require(old!=new and tuple(map(float,rational(old)))==tuple(map(float,p[i])) and rational(new)==q[i],
+            "Changed inferred coordinates must be newly derived exact dyadics, not stale original geometry")
 
 def _triangles(asset,active,touched):
     for part in asset["components"]:
