@@ -3296,6 +3296,7 @@
       "source_line": 731,
       "state": "source-reconciled-partial",
       "sources": [
+        "native/src/owned_character_matched_body.rs",
         "asterion/knowledge_character_metric_surface.py",
         "native/src/owned_character_membership_attach.rs",
         "native/src/owned_character_membership_subfacets.rs",
@@ -3331,6 +3332,7 @@
       "key": "K01.2@731",
       "runtime_verified": false,
       "connected_source_changes": [
+        "Exact retained measured metric body geometry now directly receives independently enrolled calibrated appearance and native rest-rig/alternate-pose binding; a signed combined clip is usable by E04. Full anatomy, material and Character representation breadth remain open.",
         "Separate signed measured K01 form/pose captures can produce a first-hit-checked closed native mesh; this path does not produce anatomy semantics, rig, materials or appearance on its own.",
         "C19-RESUME-18",
         "C19-RESUME-30",
@@ -3452,6 +3454,7 @@
       "source_line": 734,
       "state": "source-reconciled-partial",
       "sources": [
+        "native/src/owned_character_completion.rs",
         "asterion/knowledge_character_metric_surface.py",
         "asterion/knowledge_character_occlusion.py",
         "asterion/knowledge_character_plate_fit.py",
@@ -3500,6 +3503,7 @@
       "key": "K01.5@734",
       "runtime_verified": false,
       "connected_source_changes": [
+        "Original obtuse chart cells can use a bounded signed cotangent finite-element law with independently enclosed source residuals. Unsupported topology and genuinely unseen anatomy remain unresolved.",
         "K01 consumes exact original metric captures through the shared E03 fitter and independent first-hit and closed topology checks. Arbitrary unmatched or unobserved anatomy is not closed.",
         "C19-RESUME-13",
         "C19-RESUME-30",
@@ -4581,6 +4585,7 @@
       "key": "E03.1@752",
       "runtime_verified": false,
       "connected_source_changes": [
+        "Registered measured-depth presets bypass text and learned proposals, keep input originals pinned, prepare editable geometry, and independently compare the reopened conventional mesh. A bounded native Character chart can also export as a separate unlit study.",
         "Explicit independent original depth partitions now gate closed extraction and the independently reopened final GLB component even after editable surface preparation. General perceptual and empirical acceptance remain open.",
         "C19-RESUME-19",
         "C19-RESUME-44",
@@ -4601,6 +4606,7 @@
       "source_line": 753,
       "state": "source-reconciled-partial",
       "sources": [
+        "native/src/owned_ugoira_clock.rs",
         "native/src/owned_mechanics_fluid_crest.rs",
         "native/src/owned_mechanics_fluid_grid.rs",
         "native/src/owned_mechanics_fluid_stage.rs",
@@ -4680,6 +4686,7 @@
       "key": "E04.1@753",
       "runtime_verified": false,
       "connected_source_changes": [
+        "A native direct Character scene may reopen measured metric geometry with exact rig and diffuse bindings; exact-total signed Ugoira and D10/D24 independent source fixtures were added. General coupled motion and authored scenario coverage remain open.",
         "C19-RESUME-01",
         "C19-RESUME-21",
         "C19-RESUME-23",

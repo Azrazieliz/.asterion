@@ -117,3 +117,17 @@ def test_retained_metric_appearance_invokes_the_registered_observer_not_a_new_hu
     assert any(isinstance(x,dict) and x.get("op")=="geometry.measure-character-metric-appearance" for x in nodes)
     assert not any(isinstance(x,dict) and x.get("op") in {"geometry.reconstruct-solid","geometry.infer-character-hull"} for x in nodes)
     assert "aggregate-original-depth-byte-admission-before-reads" in nodes
+
+
+def test_k01_metric_appearance_preview_and_rig_operations_enter_the_portable_validator():
+    from asterion.knowledge_character_hull import hull_program
+    from asterion.knowledge_providers import C, Program, _validate_program
+    program=hull_program({"maximumViews":4,"appearance":{},"originalDepth":{}}, {},
+        namespace="character",metric_appearance_operation="character:exact-metric",
+        metric_preview_ops=("character:preview-encode","character:preview-decode"))
+    _validate_program(program,set())
+    for op in ("geometry.bind-character-metric-rig","geometry.combine-character-metric-body"):
+        _validate_program(Program({"op":op,"candidate":C(None),"rig":C(None),"appearance":C(None),
+            "policy":C(None),"request":C(None)}),set())
+    with pytest.raises(OwnedFault,match="unknown generic instruction"):
+        _validate_program(Program({"op":"geometry.nonexistent-metric-action"}),set())
