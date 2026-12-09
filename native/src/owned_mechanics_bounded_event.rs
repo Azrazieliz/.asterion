@@ -249,27 +249,27 @@ fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[
 }
 
 /// Order the first root of each authored stationary affine relation on
-/// the actual scalar constant-force flight. If a root has no admissible
-/// exact native clock, independently isolate it before ranking. Overlapping
+/// the actual scalar constant- or affine-time force flight. If a root has
+/// no admissible exact native clock, independently isolate it. Overlapping
 /// enclosures never authorize a representative single contact.
 pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,preview:&Value,
-    acceleration:&[f64],limits:[usize;2],grant:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
+    acceleration:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
     if staged.len()!=2||preview["coordinates"].as_array().is_none_or(|v|v.len()!=1)
-        ||acceleration.len()!=1||!acceleration[0].is_finite()||real(&interval["damping"])?!=0.||
-        ["forceExpressions","massMatrix","viscousMetric"].into_iter().any(|key|optional(interval,key).is_some()){
-        return Err("E_SCOPE: competing bounded impact requires two scalar stationary constant-force finite relations".into());
+        ||acceleration.len()!=1||!acceleration[0].is_finite()||
+        !jerk.is_empty()&&(jerk.len()!=1||!jerk[0].is_finite())||
+        jerk.is_empty()&&optional(interval,"forceExpressions").is_some()||real(&interval["damping"])?!=0.||
+        ["massMatrix","viscousMetric"].into_iter().any(|key|optional(interval,key).is_some()){
+        return Err("E_SCOPE: competing bounded impact requires two scalar stationary finite relations with independently exact forcing".into());
     }
     let one=|row:&Value|->Result<f64>{
         let row=row.as_array().filter(|v|v.len()==1).ok_or("E_SCOPE: exact source scalar force and diagonal mass")?;
         real(&row[0])
     };
     let inv=one(&interval["inverseMass"]["diagonal"])?;let force=one(&interval["forces"])?;
-    if inv<=0.||dyadic_scaled(acceleration[0])*(BigInt::from(1u8)<<1074usize)!=dyadic_scaled(inv)*dyadic_scaled(force){
-        return Err("E_SCOPE: independently exact actual acceleration for competing stationary boundary order".into());
-    }
     let start_row=&interval["clock"]["start"];let end_row=&interval["clock"]["end"];
     let start=cycle::rational(start_row)?;let end=cycle::rational(end_row)?;
-    let mut first:Option<(usize,Fraction,Fraction)>=None;
+    exact_source_accelerations(interval,start,&[inv],&[force],acceleration,jerk,limits,b,c)?;
+    let mut roots:[Option<(Fraction,Fraction)>;2]=[None,None];
     for (i,(_,equation)) in staged.iter().enumerate(){
         let mut dependent=[false];
         stationary_geometry(equation,&mut dependent,b,c)?;
@@ -278,32 +278,34 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
             let mut visited=0;
             rational_gap(equation,&basis,&[0.],&[],[1,1],None,limits,1,0,&mut visited,b,c)?;
             visited=0;
-            along_jets(equation,preview,acceleration,&[],[2,1],None,limits,2,0,&mut visited,b,c)
+            along_jets(equation,preview,acceleration,jerk,[2,6],None,limits,grant.2.min(3),0,&mut visited,b,c)
         })?;
         b.reserve(8192)?;
-        let algebra=[p[0].clone(),p[1].clone(),p[2].clone()];
-        let root=b.with_live_scope(|b|quadratic_clock(start_row,end_row,algebra,b,c));
-        let (low,high)=match root{
-            Ok(Some(key))=>{let exact=fraction(cycle::rational(&key)?);(exact.clone(),exact)},
-            Ok(None)=>continue,
+        let root=b.with_live_scope(|b|polynomial_clock(start_row,end_row,p.clone(),grant.0,grant.1,b,c));
+        roots[i]=match root{
+            Ok(Some(key))=>{let exact=fraction(cycle::rational(&key)?);Some((exact.clone(),exact))},
+            Ok(None)=>None,
             Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                 let (low,high,_,_)=b.with_live_scope(|b|root_bracket(start,end,&p,grant,b,c))?;
-                (low,high)
+                Some((low,high))
             },
             Err(error)=>return Err(error),
         };
-        if let Some((_,prior_left,prior_right))=&first{
-            if order(prior_right,&low).is_lt(){continue;}
-            if !order(&high,prior_left).is_lt(){
-                return Err("E_SCOPE: simultaneous or unresolved competing finite contact order cannot authorize one bounded impulse".into());
-            }
-        }
-        first=Some((i,low,high));
     }
-    let (index,low,high)=first.ok_or("E_EVIDENCE: no unique physical inward boundary in the complete competing flight")?;
+    let index=match [&roots[0],&roots[1]]{
+        [Some((_,latest)),Some((earliest,_))] if order(latest,earliest).is_lt()=>0,
+        [Some((earliest,_)),Some((_,latest))] if order(latest,earliest).is_lt()=>1,
+        [Some(_),None]=>0,
+        [None,Some(_)]=>1,
+        [None,None]=>return Err("E_EVIDENCE: no unique physical inward boundary in the complete competing flight".into()),
+        _=>return Err("E_SCOPE: simultaneous or unresolved competing finite contact order cannot authorize one bounded impulse".into()),
+    };
+    let (low,high)=roots[index].as_ref().ok_or("E_INVARIANT: proved selected physical inward root")?;
     let evidence=json!({"schema":"asterion.native-competing-affine-flight-root-order/1",
         "selectedConstraint":staged[index].0["constraint"],"excludedConstraint":staged[1-index].0["constraint"],
-        "physicalRootLowerAbsolute":wire(&low),"physicalRootUpperAbsolute":wire(&high),"origin":start_row,
+        "physicalRootLowerAbsolute":wire(low),"physicalRootUpperAbsolute":wire(high),"origin":start_row,
+        "otherRelation":roots[1-index].as_ref().map(|(a,z)|json!({"state":"independently-later-inward-root",
+            "lowerAbsolute":wire(a),"upperAbsolute":wire(z)})).unwrap_or_else(||json!({"state":"no-inward-crossing-in-full-source-window"})),
         "otherRelationExcludedAtAndBeforeSelectedRoot":true});
     Ok((index,evidence))
 }
@@ -1161,11 +1163,11 @@ mod deferred{
         let state=json!({"coordinates":[2.],"velocity":[-3.]});
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<24,1<<27);
-        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[0.],[16,128],(128,40,4),&mut b,&c)?;
+        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[0.],&[],[16,128],(128,40,4),&mut b,&c)?;
         assert_eq!(index,1);
         assert_eq!(proof["excludedConstraint"],"upper");
         assert_eq!(proof["otherRelationExcludedAtAndBeforeSelectedRoot"],true);
-        assert!(competing_boundary(&[(&req[0],&overlapping),(&req[1],&lower)],&interval,&state,&[0.],[16,128],(128,40,4),&mut b,&c).is_err());
+        assert!(competing_boundary(&[(&req[0],&overlapping),(&req[1],&lower)],&interval,&state,&[0.],&[],[16,128],(128,40,4),&mut b,&c).is_err());
         Ok(())
     }
 
@@ -1180,7 +1182,7 @@ mod deferred{
         let state=json!({"coordinates":[1.],"velocity":[-1.]});
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<24,1<<27);
-        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[2.],[16,128],(256,40,4),&mut b,&c)?;
+        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[2.],&[],[16,128],(256,40,4),&mut b,&c)?;
         assert_eq!(index,0);
         assert_ne!(proof["physicalRootLowerAbsolute"],proof["physicalRootUpperAbsolute"]);
         assert_eq!(proof["otherRelationExcludedAtAndBeforeSelectedRoot"],true);

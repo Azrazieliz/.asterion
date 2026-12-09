@@ -472,4 +472,62 @@ mod deferred{
         Ok(())
     }
 
+    #[test]
+    fn actual_affine_time_flight_selects_unique_irrational_event_from_two_finite_stop_laws()->Result<()>{
+        let (mut input,mut program)=fixture(5.,[1.5,0.],0.);
+        input["clock"]=json!({"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1},"units":"s"});
+        input["time"]=json!(0.);input["dt"]=json!(1.);
+        input["stateScale"]=json!([1.,1.]);input["forceScale"]=json!([1.]);
+        input["inverseMass"]["diagonal"]=json!([0.5]);
+        input["forceExpressions"]=json!([{"op":"mul","args":[-12.,{"op":"time"}]}]);
+        program["continuous"]["allowAffineTimeForceIntegration"]=json!(true);
+        program["continuous"]["maximumAffineAccelerationErrorMetresPerSecondSquared"]=json!(1e-8);
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<29,1<<34);
+        let frame=super::super::super::super::execute(&program,&input,&mut b,&c)?;
+        let frames=frame["segmentFrames"].as_array().ok_or("actual multi-law timed finite collision replay")?;
+        assert_eq!(frames.len(),2);
+        let incoming=&frames[0]["integration"]["boundedInwardEvent"];
+        let order=&incoming["competingPhysicalRootOrder"];
+        assert_eq!(incoming["physicalForceLaw"],"exact-authored-affine-time-diagonal-force");
+        assert_eq!(order["selectedConstraint"],"lower");
+        assert_eq!(order["excludedConstraint"],"upper");
+        assert_eq!(order["otherRelation"]["state"],"no-inward-crossing-in-full-source-window");
+        assert_eq!(frames[1]["integration"]["initialContactImpact"]["signedConstraint"],"lower");
+        assert_eq!(frames[1]["integration"]["initialContactImpact"],incoming["representativeImpulse"]);
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&[1.5,0.],std::slice::from_ref(&frame),&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn actual_affine_time_sequence_applies_two_finite_impulses_and_reopens_force_at_each_clock()->Result<()>{
+        let (mut input,mut program)=fixture(2.25,[1.125,-1.5],0.);
+        input["clock"]=json!({"start":{"numerator":0,"denominator":1},"end":{"numerator":3,"denominator":8},"units":"s"});
+        input["time"]=json!(0.);input["dt"]=json!(0.375);
+        input["stateScale"]=json!([1.,1.]);input["forceScale"]=json!([1.]);
+        input["forceExpressions"]=json!([{"op":"mul","args":[-8.,{"op":"time"}]}]);
+        program["continuous"]["allowAffineTimeForceIntegration"]=json!(true);
+        program["continuous"]["maximumAffineAccelerationErrorMetresPerSecondSquared"]=json!(1e-8);
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<29,1<<34);
+        let frame=super::super::super::super::execute(&program,&input,&mut b,&c)?;
+        let flights=frame["segmentFrames"].as_array().ok_or("actual multi-impact affine-time finite flights")?;
+        assert_eq!(flights.len(),3);
+        for (i,wall) in ["lower","upper"].into_iter().enumerate(){
+            let event=&flights[i]["integration"]["boundedInwardEvent"];
+            let outgoing=&flights[i+1]["integration"];
+            assert_eq!(event["competingPhysicalRootOrder"]["selectedConstraint"],wall);
+            assert_eq!(event["physicalJerk"],json!([-8.]));
+            assert_eq!(event["representativeImpulse"],outgoing["initialContactImpact"]);
+            assert_eq!(outgoing["initialContactImpact"]["signedConstraint"],wall);
+            assert_eq!(outgoing["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"],true);
+        }
+        let new_clock=flights[1]["integration"]["startTime"].as_f64().unwrap();
+        let new_force=&flights[1]["integration"]["boundedInwardEvent"]["physicalAccelerationAtSourceStart"];
+        assert!(new_clock>0.);
+        assert_eq!(new_force,json!([-8.*new_clock]));
+        assert!(verify_cycle(&program,std::slice::from_ref(&input),&[1.125,-1.5],std::slice::from_ref(&frame),&mut b,&c).is_err());
+        Ok(())
+    }
+
 }

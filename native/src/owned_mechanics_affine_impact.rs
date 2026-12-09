@@ -1237,11 +1237,11 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 Ok(value)=>value,
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                     let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
-                    if coulomb||(!single&&time_coefficients.is_some()){return Err(error);}
+                    if coulomb{return Err(error);}
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
                     let (index,order)=if single{(0,None)}else{
                         if law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"||staged.len()!=2{return Err(error);}
-                        let (index,order)=bounded_event::competing_boundary(&staged,&interval,&preview,accel,limits,grant,b,c)?;
+                        let (index,order)=bounded_event::competing_boundary(&staged,&interval,&preview,accel,jerk,limits,grant,b,c)?;
                         (index,Some(order))
                     };
                     let selected=selected_law(law,&[staged[index].0],single,b,c)?;
