@@ -3481,3 +3481,10 @@ already consumed remains charged on cancellation. Future source uses
 an actual PNG-track movie and validates a later terminal key without
 materializing that picture. This is not network-range acquisition of
 arbitrary codecs or an empirical training pass.
+
+The selected source pixel tensor is now constructed with its actual
+three- or four-channel grant. When its extent and channel domain match
+the requested acquisition window, the validated array moves into the
+native temporal input without a second full-window copy. Full-source
+generic video remains RGBA; source clock, original pin and per-frame
+variation checks are unchanged.

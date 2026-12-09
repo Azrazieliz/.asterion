@@ -39,7 +39,7 @@ impl Clock{
         Self::new(n,d)
     }
 }
-pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn project_window(decoded:&mut Value,alignment:&Value,p:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let w=positive(&p["width"])?;let h=positive(&p["height"])?;
     let expected=positive(&p["windowFrames"])?;let stride=positive(&p["codecFactor"])?;
@@ -49,7 +49,9 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
     let kept=&decoded["native"]["retainedPixelWindow"];
     let (retained_first,retained_count)=if kept.is_null(){(0,decoded_count)}
         else{(integer(&kept["start"])?,positive(&kept["count"])?)};
-    if decoded["frames"]["shape"]!=json!([1,4,retained_count,h,w])||decoded["native"]["width"]!=w||decoded["native"]["height"]!=h{
+    let decoded_channels=positive(&decoded["frames"]["shape"][1])?;
+    if !(decoded_channels==4||decoded_channels==channels)||
+        decoded["frames"]["shape"]!=json!([1,decoded_channels,retained_count,h,w])||decoded["native"]["width"]!=w||decoded["native"]["height"]!=h{
         return Err("E_SHAPE: actual source capture must agree with the enrolled codec canvas and complete window".into());
     }
     let declared=alignment["mime"].as_str().ok_or("E_TYPE: actual authorized capture MIME")?;
@@ -86,18 +88,22 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
         .filter(|start|start.checked_add(expected).is_some_and(|end|end<=retained_count))
         .ok_or("E_CLOCK: owned phase decode did not retain its admitted source window")?;
     let area=count(w,h)?;let frame_band=count(expected,area)?;
-    let decoded_extent=count(count(4,retained_count)?,area)?;
+    let decoded_extent=count(count(decoded_channels,retained_count)?,area)?;
     let values=decoded["frames"]["values"].as_array().filter(|v|v.len()==decoded_extent)
         .ok_or("E_SHAPE: complete decoded phase capture tensor")?;
     let extent=count(channels,frame_band)?;
-    b.reserve(tariff(extent,64)?.checked_add(8192).ok_or("E_LIMIT: actual phase window allowance")?)?;
-    let mut retained=Vec::new();retained.try_reserve_exact(extent)?;
+    let transferred=local_first==0&&retained_count==expected&&channels==decoded_channels;
+    b.reserve(8192)?;
+    let mut retained=Vec::new();
+    if !transferred{b.reserve(tariff(extent,64)?)?;retained.try_reserve_exact(extent)?;}
     let mut varies=false;
     for channel in 0..channels{
         let start=count(channel*retained_count+local_first,area)?;
-        for chunk in values[start..start+frame_band].chunks(1024){
-            b.charge(tariff(chunk.len(),4)?,c)?;
-            retained.extend_from_slice(chunk);
+        if !transferred{
+            for chunk in values[start..start+frame_band].chunks(1024){
+                b.charge(tariff(chunk.len(),4)?,c)?;
+                retained.extend_from_slice(chunk);
+            }
         }
         if !varies{
             for frame in 1..expected{
@@ -116,8 +122,8 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
             "startFrame":begin,"endFrameInclusive":last,"phaseZeroFrame":zero,"terminalFrame":terminal,
             "startTime":source_positions[begin],"endTime":source_positions[last],"cadence":alignment["cadence"],
             "track":decoded["native"]["source"]["track"],"container":container,
-            "actualPacketClock":true,"materializedSourcePixelFrames":retained_count,"temporalPixelsVary":varies,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
-    result["media"]["values"]=Value::Array(retained);
+            "actualPacketClock":true,"materializedSourcePixelFrames":retained_count,"transferredRetainedPixelStorage":transferred,"temporalPixelsVary":varies,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
+    result["media"]["values"]=if transferred{decoded["frames"]["values"].take()}else{Value::Array(retained)};
     Ok(result)
 }
 
@@ -346,16 +352,16 @@ mod tests{
     fn actual_distinct_packet_frames_enter_exact_temporal_source_crop()->Result<()>{
         let p=json!({"width":1,"height":1,"windowFrames":4,"codecFactor":2,"channels":3});
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
-        let source=capture();let got=project_window(&source,&alignment(),&p,&mut b,&c)?;
+        let source=capture();let got=project_window(&mut source.clone(),&alignment(),&p,&mut b,&c)?;
         assert_eq!(got["media"]["shape"],json!([1,3,4,1,1]));
         assert_eq!(got["media"]["values"][0],source["frames"]["values"][1]);
         assert_eq!(got["media"]["values"][3],source["frames"]["values"][4]);
         assert_eq!(got["media"]["values"][4],source["frames"]["values"][9]);
         assert_eq!(got["observation"]["track"],7);
         let mut bad=source.clone();bad["positions"][5]=clock(6);
-        assert!(project_window(&bad,&alignment(),&p,&mut b,&c).is_err());
+        assert!(project_window(&mut bad,&alignment(),&p,&mut b,&c).is_err());
         let mut still=source.clone();still["frames"]["values"]=json!(vec![0.;32]);
-        assert_eq!(project_window(&still,&alignment(),&p,&mut b,&c)?["observation"]["temporalPixelsVary"],false);
+        assert_eq!(project_window(&mut still,&alignment(),&p,&mut b,&c)?["observation"]["temporalPixelsVary"],false);
         Ok(())
     }
     fn row(root:&str,partition:&str,offset:f64)->Value{

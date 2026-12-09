@@ -1240,8 +1240,8 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 if bytes.starts_with(b"GIF")||bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"PK"){
                     return Err("E_TYPE: actual packet-timed video is required for original phase acquisition".into());
                 }
-                let decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
-                crate::owned_animation_phase_acquisition::project_window(&decoded,&inputs["alignment"],policy,b,c)
+                let mut decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
+                crate::owned_animation_phase_acquisition::project_window(&mut decoded,&inputs["alignment"],policy,b,c)
             })();
             drop(bytes);b.live_bytes=baseline;b.release(byte_storage);
             let output=result?;
@@ -1406,6 +1406,7 @@ mod wp04_glb_source_tests {
         let second=admitted["media"]["values"][1].as_f64().unwrap();
         assert!((first-(32./127.5-1.)).abs()<1e-6&&(second-(200./127.5-1.)).abs()<1e-6);
         assert_eq!(admitted["observation"]["materializedSourcePixelFrames"],2);
+        assert_eq!(admitted["observation"]["transferredRetainedPixelStorage"],true);
         assert_eq!(admitted["observation"]["terminalFrame"],3);
         assert_eq!(admitted["observation"]["endTime"],t(1,2));
         input["alignment"]["terminalTime"]=t(5,8);

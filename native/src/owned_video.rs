@@ -950,13 +950,18 @@ fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Optio
 }
 
 fn finish(images:Vec<RgbaImage>,clocks:Vec<(Time,Option<Time>)>,metadata:Value,total:usize,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    finish_channels(images,clocks,metadata,total,bytes,4,b,c)
+}
+fn finish_channels(images:Vec<RgbaImage>,clocks:Vec<(Time,Option<Time>)>,metadata:Value,total:usize,bytes:&[u8],
+    channels:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if !matches!(channels,3|4){return Err("E_TYPE: actual native retained video channel selection".into());}
     if images.is_empty()||images.len()!=clocks.len(){return Err("E_MEDIA: actual source has no complete displayed frame clock".into());}
     let zero_allowed=metadata["container"]=="apng"||metadata["container"]=="ugoira"||metadata["container"]=="gif";
     let vp8=metadata["codec"]=="vp8";
     let(width,height)=images[0].dimensions();let frame_count=images.len();
     let expected=usize::try_from(u64::from(width)*u64::from(height))?.checked_mul(frame_count).ok_or("E_LIMIT: actual decoded frame total")?;
     if total!=expected||images.iter().any(|frame|frame.dimensions()!=(width,height)){return Err("E_INTEGRITY: actual complete video pixel coverage".into());}
-    let count=amount(total,4)?;
+    let count=amount(total,channels)?;
     // Admit the actual scalar tree, rational maps and final records before
     // constructing them. Original images remain live until projection ends.
     let projection=amount(count,64)?.checked_add(amount(frame_count,8192)?).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: actual video projection")?;
@@ -975,7 +980,7 @@ fn finish(images:Vec<RgbaImage>,clocks:Vec<(Time,Option<Time>)>,metadata:Value,t
         declared.push(duration.map(|value|value.value()).transpose()?.unwrap_or(Value::Null));
     }
     let mut values=Vec::with_capacity(count);
-    for channel in 0..4{
+    for channel in 0..channels{
         for image in &images{
             for row in image.as_raw().chunks(65536){
                 b.charge((row.len()/4)as u64,c)?;
@@ -987,10 +992,10 @@ fn finish(images:Vec<RgbaImage>,clocks:Vec<(Time,Option<Time>)>,metadata:Value,t
     drop(images);drop(clocks);
     b.release((amount(total,4)?as u64).checked_add(images_allocation).and_then(|n|n.checked_add(clocks_allocation)).ok_or("E_LIMIT: actual video input release")?);
     let source_sha256=sha256(bytes,b,c)?;
-    let mut tensor=json!({"shape":[1,4,frame_count,height,width],"values":null,"dtype":"f32"});
+    let mut tensor=json!({"shape":[1,channels,frame_count,height,width],"values":null,"dtype":"f32"});
     tensor["values"]=Value::Array(values);
     let mut native=json!({"source":null,"width":width,"height":height,"frameCount":frame_count,"declaredDurations":null,
-        "pixelRepresentation":"straight-alpha-rgba8-derived-from-actual-codec",
+        "pixelRepresentation":if channels==4{"straight-alpha-rgba8-derived-from-actual-codec"}else{"rgb8-window-derived-from-actual-codec"},
         "conversion":if vp8{"codec-yuv420-bt601-limited-to-rgba8"}else{"source-codec-raster-with-explicit-orientation"},
         "originalResourcePreserved":true,"canonicalRepresentationReplaced":false});
     native["source"]=metadata;native["declaredDurations"]=Value::Array(declared);
@@ -1031,7 +1036,7 @@ fn phase_pixel_window(program:&Value,inputs:&Value)->Result<Option<std::ops::Ran
     Ok(Some(begin..end))
 }
 fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>,metadata:Value,total:usize,bytes:&[u8],
-    selection:std::ops::Range<usize>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    selection:std::ops::Range<usize>,channels:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let actual=all_clocks.get(selection.clone()).filter(|v|!v.is_empty()&&v.len()==images.len())
         .ok_or("E_CLOCK: actual source packet clock does not cover the selected phase pixels")?;
     let mut kept=vector(selection.len(),b)?;kept.extend_from_slice(actual);
@@ -1052,7 +1057,7 @@ fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>
     }
     let count=all_clocks.len();let clocks_storage=held(&all_clocks)?;
     drop(all_clocks);b.release(clocks_storage);
-    let mut result=finish(images,kept,metadata,total,bytes,b,c)?;
+    let mut result=finish_channels(images,kept,metadata,total,bytes,channels,b,c)?;
     result["positions"]=Value::Array(positions);
     result["native"]["frameCount"]=json!(count);
     result["native"]["retainedPixelWindow"]=json!({"start":selection.start,"count":selection.len()});
@@ -1174,8 +1179,10 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     }
     drop(decoder);b.release(decoder_storage+8192);
     let packet_memory=held(&packets)?;drop(packets);b.release(packet_memory);
-    if let Some(selection)=selection{finish_phase_window(images,clocks,metadata,total,bytes,selection,b,c)}
-    else{finish(images,clocks,metadata,total,bytes,b,c)}
+    if let Some(selection)=selection{
+        let channels=required(&program["phaseAcquisition"],"channels")?;
+        finish_phase_window(images,clocks,metadata,total,bytes,selection,channels,b,c)
+    }else{finish(images,clocks,metadata,total,bytes,b,c)}
 }
 
 /// All decoder-local allocations live beneath the caller's remaining grant.

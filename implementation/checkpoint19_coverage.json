@@ -21368,7 +21368,8 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "64cb624b35e46b4696ccc732b6e7ce9a0e786f86",
+      "current_verified_checkpoint_before_source_update": "334e959abe86e7f40bee504df6a8c622289e6f29",
+      "selective_original_temporal_capture_pixel_window": "334e959abe86e7f40bee504df6a8c622289e6f29",
       "connected_native_character_subfacet_regions": "64cb624b35e46b4696ccc732b6e7ce9a0e786f86",
       "native_mixed_facet_candidates_and_ambiguous_ray_veto": "d1d6f099ff2448f5b5d0d9c512c712996cda466d",
       "affine_force_verification_bound_to_actual_rational_endpoints": "ff220ddbd6369b4d55b2699b64d723e1353a18ed",
