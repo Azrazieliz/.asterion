@@ -3,6 +3,7 @@
 //! Character features. This joins evidence; it does not invent feature names.
 use crate::{owned_inference::Budget,owned_mechanics::interval::{sqrt_range,Range},Result};
 use serde_json::{json,Value};
+#[path="owned_character_semantic_neighborhood.rs"]mod neighborhood;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 type EdgeUses=([usize;2],(usize,usize),Option<(usize,usize)>);
@@ -185,7 +186,7 @@ fn unit(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).co
 pub(super) struct Settings<'a>{
     layer:&'a str,form:&'a str,features:&'a serde_json::Map<String,Value>,
     minimum_pixels:usize,minimum_confidence:f64,minimum_fit:usize,minimum_check:usize,
-    complementary_coverage:bool,corroborate:bool,
+    complementary_coverage:bool,corroborate:bool,recovery:Option<neighborhood::Policy>,
 }
 impl<'a> Settings<'a>{
     pub(super) fn read(scope:&'a Value,layer:&'a Value)->Result<Self>{
@@ -197,6 +198,7 @@ impl<'a> Settings<'a>{
             minimum_confidence:unit(&scope["minimumRegisteredConfidence"])?,
             minimum_fit:positive_size(&scope["minimumFitViews"])?,
             minimum_check:positive_size(&scope["minimumHeldoutViews"])?,
+            recovery:neighborhood::Policy::read(&scope["measuredNeighborhoodRecovery"])?,
             complementary_coverage:match scope.get("allowComplementaryIndependentCoverage"){
                 None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: signed complementary semantic coverage authority")?
             },corroborate:match scope.get("corroborateLocalizedFeatureAnchors"){
@@ -207,6 +209,7 @@ impl<'a> Settings<'a>{
         }
         Ok(result)
     }
+    pub(super) fn uses_measured_neighborhood(&self)->bool{self.recovery.is_some()}
     pub(super) fn validate_capture(&self,source:&Value)->Result<()>{
         if source["characterForm"]!=self.form{
             return Err("E_SCOPE: signed first-hit semantic evidence is not for this exact Character form".into());
@@ -240,9 +243,22 @@ impl Locator{
     }
 }
 #[derive(Clone,Copy)]struct LabelStats{pixels:usize,coverage:u8,min_confidence:f64,corners:[Option<Locator>;3]}
-pub(super) struct PixelVotes<'a>{faces:BTreeMap<usize,BTreeMap<&'a str,LabelStats>>}
+#[derive(Clone,Copy)]
+struct Measured{pixels:usize,coverage:u8,corners:[Option<Locator>;3]}
+pub(super) struct PixelVotes<'a>{faces:BTreeMap<usize,BTreeMap<&'a str,LabelStats>>,measured:BTreeMap<usize,Measured>}
 impl<'a> PixelVotes<'a>{
-    pub(super) fn new()->Self{Self{faces:BTreeMap::new()}}
+    pub(super) fn new()->Self{Self{faces:BTreeMap::new(),measured:BTreeMap::new()}}
+    pub(super) fn measure(&mut self,face:usize,coverage:u8,locator:Locator,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(48,c)?;
+        if !self.measured.contains_key(&face){b.reserve(416)?;}
+        let row=self.measured.entry(face).or_insert(Measured{pixels:0,coverage:0,corners:[None;3]});
+        row.pixels=row.pixels.checked_add(1).ok_or("E_LIMIT: exact independent regional depth pixel count")?;
+        row.coverage|=coverage;
+        for (corner,value) in row.corners.iter_mut().enumerate(){
+            if coverage&(1<<corner)!=0&&value.is_none(){*value=Some(locator);}
+        }
+        Ok(())
+    }
     pub(super) fn add(&mut self,face:usize,observation:Observation<'a>,coverage:u8,locator:Option<Locator>,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(32,c)?;
         if !self.faces.contains_key(&face){b.reserve(128)?;}
@@ -258,15 +274,17 @@ impl<'a> PixelVotes<'a>{
     }
 }
 #[derive(Clone,Copy)]enum Vote<'a>{Supported(&'a str,LabelStats),Incomplete(&'a str,LabelStats),Mixed}
-struct Capture<'a>{root:&'a str,work:&'a str,original:&'a str,heldout:bool,lineage:Vec<&'a str>}
+struct Capture<'a>{root:&'a str,work:&'a str,original:&'a str,heldout:bool,lineage:Vec<&'a str>,matrix:Option<super::Matrix>}
 struct Record<'a>{capture:usize,vote:Vote<'a>}
 pub(super) struct Collector<'a>{
     settings:Settings<'a>,views:Vec<Capture<'a>>,rows:Vec<Vec<Record<'a>>>,
+    measured:Option<Vec<Vec<(usize,Measured)>>>,
 }
 impl<'a> Collector<'a>{
     pub(super) fn new(settings:Settings<'a>,faces:usize,b:&mut Budget)->Result<Self>{
         b.reserve(u64::try_from(faces)?.checked_mul(384).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: semantic face evidence domain")?)?;
-        Ok(Self{settings,views:Vec::new(),rows:(0..faces).map(|_|Vec::new()).collect()})
+        let measured=settings.recovery.map(|_|(0..faces).map(|_|Vec::new()).collect());
+        Ok(Self{settings,views:Vec::new(),rows:(0..faces).map(|_|Vec::new()).collect(),measured})
     }
     pub(super) fn settings(&self)->&Settings<'a>{&self.settings}
     pub(super) fn retain(&mut self,source:&'a Value,root:&'a str,original:&'a str,heldout:bool,pixels:PixelVotes<'a>,
@@ -281,7 +299,16 @@ impl<'a> Collector<'a>{
         }
         pins.push(original);pins.push(root);
         let capture=self.views.len();
-        self.views.push(Capture{root,heldout,original,work:label(&source["sourceWork"])?,lineage:pins});
+        let matrix=if self.settings.recovery.is_some(){
+            let rows=super::values(&source["camera"],3)?;
+            Some([super::tuple(&rows[0])?,super::tuple(&rows[1])?,super::tuple(&rows[2])?])
+        }else{None};
+        self.views.push(Capture{root,heldout,original,work:label(&source["sourceWork"])?,lineage:pins,matrix});
+        if let Some(ledger)=self.measured.as_mut(){for (face,entry) in pixels.measured{
+            b.charge(64,c)?;b.reserve(416)?;
+            reserved=reserved.checked_add(416).ok_or("E_LIMIT: actual regional retained depth incidence")?;
+            ledger.get_mut(face).ok_or("E_INTEGRITY: measured original outside editable face domain")?.push((capture,entry));
+        }}
         for (face,votes) in pixels.faces{
             b.charge(64,c)?;
             let vote=if votes.len()!=1{Vote::Mixed}else{
@@ -476,6 +503,10 @@ impl<'a> Collector<'a>{
         // A temporary second edge use never retires the original
         // incidence: a third (nonmanifold) face must still be detected.
         let (edges,adjacency)=original_edge_incidence(triangles,vertices.len(),b,c)?;
+        if let Some(policy)=self.settings.recovery{
+            neighborhood::resolve(&self,policy,vertices,triangles,&adjacency,&all_fit_works,&all_fit_lineage,
+                &mut assignments,&mut qualifications,&mut diagnostics,b,c)?;
+        }
         let mut assigned_regions=vec![None;assignments.len()];let mut regions=Vec::new();
         for seed in 0..assignments.len(){
             b.charge(8,c)?;
@@ -530,8 +561,13 @@ impl<'a> Collector<'a>{
         }
         let boundaries=region_boundaries(&edges,vertices,&assignments,&assigned_regions,&qualifications,b,c)?;
         drop((all_fit_works,all_fit_lineage));b.release(index_storage);
-        let faces=(0..assignments.len()).map(|face|assignments[face].map(|feature|
-            json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face],"sourceQualification":qualifications[face]}))).collect::<Vec<_>>();
+        let faces=(0..assignments.len()).map(|face|assignments[face].map(|feature|{
+            let mut row=json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face],"sourceQualification":qualifications[face]});
+            if let Some(proof)=diagnostics[face].get("measuredNeighborhoodRecovery"){
+                row["measuredNeighborhoodRecovery"]=proof.clone();
+            }
+            row
+        })).collect::<Vec<_>>();
         let supported=assigned_regions.iter().filter(|v|v.is_some()).count();
         Ok(json!({"schema":"asterion.character-visible-surface-semantics/1","layer":self.settings.layer,"characterForm":self.settings.form,
             "state":if supported==0{"unresolved"}else if supported==assignments.len(){"all-faces-supported"}else{"partially-supported"},

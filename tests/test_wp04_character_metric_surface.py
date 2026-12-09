@@ -636,7 +636,11 @@ def test_reconstructed_character_semantics_consumes_real_editable_geometry_and_o
     witness = [{"evidence": root, "partition": partition} for root,partition in
                (("fit-a", "fit"), ("fit-b", "fit"), ("untouched", "heldout"))]
     actual = hull_program({"maximumViews": 3, "appearance": {}, "originalDepth": {},
-        "editableSemanticSurface": {"witnesses": witness,"captureComponent":"rest"}},
+        "editableSemanticSurface": {"witnesses": witness,"captureComponent":"rest",
+            "measuredNeighborhoodRecovery":{"schema":"asterion.character-measured-semantic-neighborhood/1",
+                "maximumMeasuredPathMetres":.05,"minimumSharedFaceNormalCosine":.95,"minimumWithheldRaySeparationSine":.15,
+                "maximumFacesPerNeighborhood":64,"maximumRecoveredFaces":32,"minimumMeasuredDepthPixelsPerView":3,
+                "minimumWithheldTypedPixelsPerView":1}}},
         {row["evidence"]:{"namespace":"camera","revision":"original","object":"camera:"+row["evidence"]} for row in witness},
         namespace="character", editable_semantic_operation="character:read-editable-reconstruction")
     _validate_program(actual,set())
@@ -645,6 +649,7 @@ def test_reconstructed_character_semantics_consumes_real_editable_geometry_and_o
     assert "aggregate-original-depth-byte-admission-before-reads" in nodes
     assert "asterion.character-reconstructed-semantic-correspondence/1" in nodes
     assert "geometry.measure-character-metric-appearance" in nodes
+    assert "asterion.character-measured-semantic-neighborhood/1" in nodes
     assert "geometry.infer-character-hull" not in nodes
     assert "geometry.reconstruct-solid" not in nodes
 

@@ -11,7 +11,7 @@ fn cross(a:[Range;3],z:[Range;3])->[Range;3]{
 fn length(v:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     sqrt_range(v.into_iter().fold(Range::exact(0.),|sum,v|sum.add(v.square())),b,c)
 }
-fn ray_bank(matrix:&Matrix,pixel:[usize;2])->[Range;3]{
+pub(super) fn ray_bank(matrix:&Matrix,pixel:[usize;2])->[Range;3]{
     // The complete original top-left sensor cell, not just its centre. A
     // projective camera's world ray follows the intersection of both back-
     // projecting image coordinate planes, invariant to positive scale/crop.
@@ -20,7 +20,7 @@ fn ray_bank(matrix:&Matrix,pixel:[usize;2])->[Range;3]{
         Range::exact(matrix[row][k]).sub(cell.mul(Range::exact(matrix[2][k]))));
     cross(normal(0,x),normal(1,y))
 }
-fn different_rays(first:[Range;3],second:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<Range>{
+pub(super) fn different_rays(first:[Range;3],second:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.charge(384,c)?;
     let magnitude=length(first,b,c)?.mul(length(second,b,c)?);
     Ok(length(cross(first,second),b,c)?.div(magnitude))
@@ -129,6 +129,11 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
         let size=crate::native_program::value_bytes(p,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(size.checked_add(1024).ok_or("E_LIMIT: exact reconstructed semantic observer policy")?)?;
         let mut observer=p.clone();observer["requireNativeDepthForSemanticSamples"]=json!(true);
+        let neighborhood=&policy["editableSemanticSurface"]["measuredNeighborhoodRecovery"];
+        if !neighborhood.is_null(){
+            b.reserve(crate::native_program::value_bytes(neighborhood,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            observer["semanticRegions"]["measuredNeighborhoodRecovery"]=neighborhood.clone();
+        }
         let observed=appearance::infer(raw,&views,&vertices,&triangles,&observer,source_component,near,false,false,false,false,layer,b,c)?;
         let semantic=&observed["semanticRegions"];
         let domain=semantic["faceAssignments"].as_array().filter(|v|v.len()==addresses.len()).ok_or("E_INTEGRITY: actual observed semantic topology extent")?;
@@ -141,8 +146,22 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
         for (i,assigned) in domain.iter().enumerate(){
             b.charge(64,c)?;b.reserve(768)?;
             let locator=location(i)?;
-            bindings.push(json!({"locator":locator,"feature":assigned["feature"],"qualification":assigned["sourceQualification"],
-                "state":if assigned.is_null(){"unresolved"}else{"independent-original-feature-supported"}}));
+            let mut row=json!({"locator":locator,"feature":assigned["feature"],"qualification":assigned["sourceQualification"],
+                "state":if assigned.is_null(){"unresolved"}else{"independent-original-feature-supported"}});
+            if let Some(proof)=assigned.get("measuredNeighborhoodRecovery"){
+                let size=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(size.checked_mul(2).ok_or("E_LIMIT: reconstructed original evidence chain locators")?)?;
+                let mut retained=proof.clone();
+                let chain=retained["fitMeasuredSurfaceChain"].as_array_mut().ok_or("E_INTEGRITY: measured fit support neighborhood chain")?;
+                for node in chain{
+                    b.charge(64,c)?;b.reserve(512)?;
+                    node["nativeBodyLocator"]=location(count(&node["nativeFace"])?)?;
+                }
+                retained["nativeBodyLocator"]=location(i)?;
+                row["state"]=json!("measured-region-candidate-confirmed-by-independent-heldout-marks");
+                row["measuredNeighborhoodRecovery"]=retained;
+            }
+            bindings.push(row);
         }
         for region in semantic["regions"].as_array().ok_or("E_INTEGRITY: independently observed native feature regions")?{
             let seed=count(&region["regionSeedFace"])?;
@@ -155,9 +174,12 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
                 }
                 out
             };
-            let mut members=Vec::new();
+            let mut members=Vec::new();let mut measured_candidates=Vec::new();
             for face in region["faces"].as_array().ok_or("E_INTEGRITY: native semantic member face")?{
-                b.charge(32,c)?;b.reserve(768)?;members.push(location(count(face)?)?);
+                b.charge(32,c)?;b.reserve(768)?;
+                let global=count(face)?;let current=location(global)?;
+                if bindings[global].get("measuredNeighborhoodRecovery").is_some(){b.reserve(512)?;measured_candidates.push(current.clone());}
+                members.push(current);
             }
             let boundary=&semantic["regionBoundaryGraph"]["indexedByRegionSeedFace"][seed]["originalIndexedBoundary"];
             let mut boundaries=Vec::new();
@@ -171,8 +193,10 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
                     "relation":item["relation"],"metricLengthEnclosureMetres":item["metricLengthEnclosureMetres"]}));
             }
             b.reserve(crate::native_program::value_bytes(&exact_anchor,b.max_bytes.saturating_sub(b.live_bytes),0)?+512)?;
-            regions.push(json!({"feature":region["feature"],"seed":location(seed)?,"nativeFaceRoster":members,
-                "directedBoundaries":boundaries,"independent2DTo3DAnchor":exact_anchor}));
+            let mut row=json!({"feature":region["feature"],"seed":location(seed)?,"nativeFaceRoster":members,
+                "directedBoundaries":boundaries,"independent2DTo3DAnchor":exact_anchor});
+            if !measured_candidates.is_empty(){row["withheldVerifiedMeasuredNeighborhoodCandidateFaces"]=json!(measured_candidates);}
+            regions.push(row);
         }
         Ok(json!({"state":if regions.is_empty(){"unresolved-no-independently-observed-character-feature"}else{"registered-reconstructed-character-feature-correspondence"},
             "scope":{"identity":scope,"bindingGeometryDigest":candidate["bindingGeometryDigest"],

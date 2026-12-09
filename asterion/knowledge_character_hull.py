@@ -948,8 +948,28 @@ def install_silhouette_hull(assembly, character, authorized):
                 or sum(row["partition"]=="heldout" for row in rows)<semantic["minimumHeldoutViews"]):
             fail("unscoped_character_hull","Bind one predefined disjoint fit and held-out semantic original cohort, not manual face correspondences")
         paired=prepare_reconstructed_study_views(reconstruction_semantics.get("independentStudyViews"),character,rows,authorized,assembly.namespace)
+        recovery=reconstruction_semantics.get("measuredNeighborhoodRecovery")
+        if recovery is not None:
+            fields={"schema","maximumMeasuredPathMetres","minimumSharedFaceNormalCosine","minimumWithheldRaySeparationSine",
+                "maximumFacesPerNeighborhood","maximumRecoveredFaces","minimumMeasuredDepthPixelsPerView","minimumWithheldTypedPixelsPerView"}
+            if (not isinstance(recovery,dict) or set(recovery)!=fields
+                    or recovery["schema"]!="asterion.character-measured-semantic-neighborhood/1"):
+                fail("unscoped_character_hull","Unmarked semantic neighborhoods require separate enrolled exact observed-surface recovery")
+            if (not 0<finite(recovery["maximumMeasuredPathMetres"])<=4
+                    or not 0<finite(recovery["minimumSharedFaceNormalCosine"])<=1
+                    or not 0<finite(recovery["minimumWithheldRaySeparationSine"])<1):
+                fail("unscoped_character_hull","Use signed metric neighborhood, orientation, and independent camera separation limits")
+            for key,low,cap in (("maximumFacesPerNeighborhood",1,min(policy["maximumFaces"],4096)),
+                                ("maximumRecoveredFaces",1,min(policy["maximumFaces"],65536)),
+                                ("minimumMeasuredDepthPixelsPerView",3,policy["appearance"]["maximumSamples"]),
+                                ("minimumWithheldTypedPixelsPerView",1,policy["appearance"]["maximumSamples"])):
+                if type(recovery[key]) is not int or not low<=recovery[key]<=cap:
+                    fail("unscoped_character_hull","Require bounded native ray, neighborhood, and original typed sample limits",field=key)
+            if recovery["minimumWithheldTypedPixelsPerView"]>recovery["minimumMeasuredDepthPixelsPerView"]:
+                fail("unscoped_character_hull","Sparse held-out type requirement exceeds the registered measured evidence aperture")
         scoped={**policy,"editableSemanticSurface":{"captureComponent":reconstruction_semantics["captureComponent"],"witnesses":rows,
-            **({"independentStudyViews":paired} if paired is not None else {})}}
+            **({"independentStudyViews":paired} if paired is not None else {}),
+            **({"measuredNeighborhoodRecovery":recovery} if recovery is not None else {})}}
         outputs=["state","scope","source","regions","faceBindings","sourceObservations","receiverTrainingRequired","canonicalMutation"]
         targets=[];publications=list(rows)
         if paired is not None:

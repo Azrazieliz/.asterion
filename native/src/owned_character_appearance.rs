@@ -327,6 +327,9 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
     let mut remaining=settings.maximum_samples;
     let mut semantic=if semantic_layer.is_null(){None}else{
         let checked=semantic_regions::Settings::read(&policy["semanticRegions"],semantic_layer)?;
+        if checked.uses_measured_neighborhood()&&policy["requireNativeDepthForSemanticSamples"]!=true{
+            return Err("E_SCOPE: measured neighborhood classification requires verified original depth".into());
+        }
         Some(Collector::new(checked,triangles.len(),b)?)
     };
     let mut texture=if infer_texture{
@@ -444,9 +447,16 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
                     }
                 }
             }
+            let measured_neighborhood=use_settings.is_some_and(|scope|scope.uses_measured_neighborhood());
+            let locator=if measured_neighborhood||pixel.semantic.is_some(){semantic_locator(hit,[pixel.x,y],pixel.depth)}else{None};
+            if measured_neighborhood{
+                if let Some(ray)=locator{
+                    votes.measure(hit.face,hit.coverage,ray,b,c)?;
+                }
+            }
             if let Some(observation)=pixel.semantic{
                 accepted_semantics+=1;
-                votes.add(hit.face,observation,hit.coverage,semantic_locator(hit,[pixel.x,y],pixel.depth),b,c)?;
+                votes.add(hit.face,observation,hit.coverage,locator,b,c)?;
             }
         }}
         let work=source["sourceWork"].as_str().ok_or("E_EVIDENCE: exact appearance source work")?;
