@@ -4433,3 +4433,9 @@ the common non-binary `jerk/6` case. It no longer rejects an otherwise
 exact event simply because an intermediate cubic coefficient cannot
 be stored in binary64. Actual flight and independently observed
 finite geometry and impulse remain separate publication gates.
+
+Automatic earliest-contact discovery also removes a complete set of
+exact double factors when their square reproduces the original signed
+gap and the remaining quotient is coprime. This skips independently
+proved irrational grazes before a later real inward event. Repeated
+odd crossings are not converted into artificial simple impacts.

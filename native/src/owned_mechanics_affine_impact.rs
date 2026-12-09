@@ -281,13 +281,7 @@ fn primitive_contact_polynomial(p:&mut Polynomial,b:&mut Budget,c:&AtomicBool)->
     }
     Ok(true)
 }
-fn candidate_rational_repeated_factor(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<(BigInt,BigInt)>>{
-    // This algebra only proposes a factor. Every caller independently
-    // reconstructs its complete original signed polynomial before use.
-    let n=degree(p);
-    let mut a=p.clone();
-    let mut z:Polynomial=std::array::from_fn(|_|BigInt::from(0));
-    for k in 1..=n{z[k-1]=&p[k]*BigInt::from(k);}
+fn exact_polynomial_gcd(mut a:Polynomial,mut z:Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
     if !primitive_contact_polynomial(&mut a,b,c)?||!primitive_contact_polynomial(&mut z,b,c)?{return Ok(None);}
     while degree(&z)>0{
         let dz=degree(&z);
@@ -295,18 +289,71 @@ fn candidate_rational_repeated_factor(p:&Polynomial,b:&mut Budget,c:&AtomicBool)
         while degree(&remainder)>=dz{
             b.charge(8192,c)?;
             let dr=degree(&remainder);let leading=remainder[dr].clone();let offset=dr-dz;
-            for j in 0..=dr{remainder[j]*=&z[dz];}
+            for term in &mut remainder[..=dr]{*term*=&z[dz];}
             for j in 0..=dz{remainder[j+offset]-=&leading*&z[j];}
             if !primitive_contact_polynomial(&mut remainder,b,c)?{return Ok(None);}
         }
         a=z;z=remainder;
     }
-    if z[0].sign()!=Sign::NoSign||degree(&a)!=1{return Ok(None);}
-    let mut denominator=a[1].clone();let mut numerator=-&a[0];
-    if denominator.sign()==Sign::Minus{denominator=-denominator;numerator=-numerator;}
-    Ok(Some((numerator,denominator)))
+    if z[0].sign()!=Sign::NoSign{
+        return Ok(Some(std::array::from_fn(|k|BigInt::from(u8::from(k==0)))));
+    }
+    if a[degree(&a)].sign()==Sign::Minus{a=a.map(|value|-value);}
+    Ok(Some(a))
+}
+fn repeated_contact_factors(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    let mut derivative=std::array::from_fn(|_|BigInt::from(0));
+    for k in 1..=degree(p){derivative[k-1]=&p[k]*BigInt::from(k);}
+    exact_polynomial_gcd(p.clone(),derivative,b,c)
+}
+fn candidate_rational_repeated_factor(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<(BigInt,BigInt)>>{
+    let Some(a)=repeated_contact_factors(p,b,c)?else{return Ok(None);};
+    if degree(&a)!=1{return Ok(None);}
+    Ok(Some((-&a[0],a[1].clone())))
 }
 
+// A square factor may encode multiple irrational tangencies. Independently
+// reconstruct the entire original signed polynomial and prove its exact
+// quotient and factor share no zero before removing those grazing roots.
+fn remove_exact_double_factor_set(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    let Some(factor)=repeated_contact_factors(p,b,c)?else{return Ok(None);};
+    let k=degree(&factor);let n=degree(p);
+    if k<2||2*k>=n{return Ok(None);}
+    let mut square:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    for a in 0..=k{for z in 0..=k{
+        b.charge(2048,c)?;
+        square[a+z]+=&factor[a]*&factor[z];
+    }}
+    if !primitive_contact_polynomial(&mut square,b,c)?{return Ok(None);}
+    let head=&square[2*k];
+    if head.sign()!=Sign::Plus{return Ok(None);}
+    let mut q:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    let mut rem=p.clone();let mut scale=BigInt::from(1);
+    for index in (2*k..=n).rev(){
+        if rem[index].sign()==Sign::NoSign{continue;}
+        b.charge(8192,c)?;
+        let top=rem[index].clone();let at=index-2*k;
+        scale*=head;
+        for coefficient in &mut q[..=n-2*k]{*coefficient*=head;}
+        q[at]+=&top;
+        for coefficient in &mut rem[..=index]{*coefficient*=head;}
+        for j in 0..=2*k{rem[at+j]-=&square[j]*&top;}
+        if q.iter().chain(&rem).any(|v|v.bits()>8192)||scale.bits()>8192{return Ok(None);}
+    }
+    if rem.iter().any(|v|v.sign()!=Sign::NoSign){return Ok(None);}
+    for i in 0..=n{
+        let mut rebuilt=BigInt::from(0);
+        for j in 0..=i.min(2*k){
+            b.charge(2048,c)?;
+            rebuilt+=&square[j]*&q[i-j];
+        }
+        if rebuilt!=&p[i]*&scale{return Ok(None);}
+    }
+    if !primitive_contact_polynomial(&mut q,b,c)?{return Ok(None);}
+    let Some(shared)=exact_polynomial_gcd(q.clone(),factor,b,c)?else{return Ok(None);};
+    if degree(&shared)!=0||shared[0].sign()==Sign::NoSign{return Ok(None);}
+    Ok(Some(q))
+}
 /// Return q only when (D t - N) q = D^degree p on every coefficient.
 fn remove_exact_linear(p:&Polynomial,numerator:&BigInt,denominator:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
     let n=degree(p);
@@ -467,6 +514,9 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
                     }
                 }
             }
+        }
+        if let Some(quotient)=remove_exact_double_factor_set(&p,b,c)?{
+            return Ok(Some(polynomial_clock(start,end,quotient,maximum_cells,maximum_depth,b,c)?));
         }
         Ok(None)
     })?;
@@ -1050,6 +1100,22 @@ mod source_fixtures{
         assert_eq!(polynomial_clock(&start,&end,square,128,24,&mut b,&c).unwrap(),None);
         let negative=[-1.,-2.,-1.,4.,4.,0.,-4.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,negative,128,24,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn independently_removes_multiple_irrational_grazes_without_skipping_simple_inward_contact(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<29);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        // (2t² - 1)² (3 - 4t)(1 + t) touches at sqrt(1/2) before
+        // the actual strictly inward 3/4 event.
+        let p=[3.,-1.,-16.,4.,28.,-4.,-16.].map(dyadic_scaled);
+        let quotient=remove_exact_double_factor_set(&p,&mut b,&c).unwrap().unwrap();
+        assert_eq!(&quotient[..3],&[BigInt::from(3),BigInt::from(-1),BigInt::from(-4)]);
+        assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(json!({"numerator":3,"denominator":4})));
+        // (2t² - 1)³ has genuine odd crossings with zero instantaneous
+        // derivative. Do not turn them into simple impact candidates.
+        let cubic_multiplicity=[-1.,0.,6.,0.,-12.,0.,8.].map(dyadic_scaled);
+        assert!(remove_exact_double_factor_set(&cubic_multiplicity,&mut b,&c).unwrap().is_none());
     }
 
     #[test]
