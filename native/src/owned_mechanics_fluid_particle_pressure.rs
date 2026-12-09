@@ -160,6 +160,16 @@ impl Cross{
     pub(in super::super::super) fn hydrostatic_half(&self,source:&[Triangle],solid:Range,state:State,
         water:&[[f64;4]],bed:&[f64],mass:f64,density:f64,gravity:f64,head_error:f64,dt:f64,
         ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Vec<f64>)>{
+        let mut next_ledger=*ledger;
+        let (end,local)=self.hydrostatic_columns(source,solid,state,water,bed,mass,density,gravity,head_error,dt,&mut next_ledger,b,c)?;
+        let effective=self.materialize(bed,&local,b,c)?;
+        b.release(bytes(local.len(),8)?);
+        *ledger=next_ledger;
+        Ok((end,effective))
+    }
+    pub(in super::super::super) fn hydrostatic_columns(&self,source:&[Triangle],solid:Range,state:State,
+        water:&[[f64;4]],bed:&[f64],mass:f64,density:f64,gravity:f64,head_error:f64,dt:f64,
+        ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Vec<f64>)>{
         let policy=self.hydrostatic.ok_or("E_BINDING: original hydrostatic submerged recoil authority")?;
         if !dt.is_finite()||dt<=0.||dt>policy.max_half_step||mass<=0.{
             return Err("E_SCOPE: actual finite-mass hydrostatic recoil half-step".into());

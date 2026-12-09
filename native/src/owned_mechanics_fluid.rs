@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid_particle_momentum.rs"]mod particle_momentum;
 #[path="owned_mechanics_fluid_drive.rs"]mod drive;
 #[path="owned_mechanics_fluid_particle.rs"]mod particle;
+#[path="owned_mechanics_fluid_fleet.rs"]mod fleet;
 #[path="owned_mechanics_fluid_bottom.rs"]mod bottom;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
@@ -375,7 +376,7 @@ impl RunEvidence{
     }
 }
 
-fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,bottom:Option<&bottom::Plan>,
+fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,fleet:Option<&fleet::Fleet<'_>>,bottom:Option<&bottom::Plan>,
     vertical_axis:usize,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
@@ -409,7 +410,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     if let Some(plan)=particle{plan.hydraulic_bed(&mut bed)?;}
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
-        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,particle,bottom,vertical_axis,b,c)?
+        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,particle,fleet,bottom,vertical_axis,b,c)?
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -493,7 +494,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     b.reserve(bytes(bed.len(),32)?)?;
     let cross_column=particle.filter(|p|p.cross.is_some());
     let initial_beds=if let Some(p)=bottom{p.beds_for(&p.entry(),|cell|real(&initial_state[cell][0]))?}
-        else if let Some(p)=cross_column{
+        else if cross_column.is_some()||fleet.is_some(){
             let water=b.with_live_scope(|b|{
                 let rows=array(&initial_state)?;
                 b.reserve(bytes(rows.len(),128)?)?;
@@ -507,13 +508,21 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
                 Ok::<_,Box<dyn std::error::Error>>(out)
             })?;
             b.reserve(bytes(water.len(),32)?)?;
-            let beds=p.cross_initial(&water,&bed,real(&config["gravityMetresPerSecondSquared"])?,b,c)?;
+            let gravity=real(&config["gravityMetresPerSecondSquared"])?;
+            let beds=if let Some(p)=cross_column{p.cross_initial(&water,&bed,gravity,b,c)?}
+                else if let Some(p)=fleet{
+                    b.with_live_scope(|b|{
+                        b.reserve(bytes(p.plans.len(),32)?)?;
+                        p.bed(&p.entry(),&water,&bed,gravity,b,c)
+                    })?
+                }else{unreachable!()};
+            if fleet.is_some(){b.reserve(bytes(beds.len(),8)?)?;}
             b.release(bytes(water.len(),32)?);
             beds
         }else{bed.clone()};
     let initial_targets=values(&initial_state,&initial_beds,b)?;
     for frame in &mut frames{
-        let actual=if bottom.is_some()||cross_column.is_some(){array(&frame["actualBedLevelsMetres"])?.iter().map(real).collect::<Result<Vec<_>>>()?}else{bed.clone()};
+        let actual=if bottom.is_some()||cross_column.is_some()||fleet.is_some(){array(&frame["actualBedLevelsMetres"])?.iter().map(real).collect::<Result<Vec<_>>>()?}else{bed.clone()};
         if actual.len()!=bed.len(){return Err("E_BINDING: exact actual moving bed field".into());}
         frame["targets"]=values(&frame["state"],&actual,b)?;
     }
@@ -545,10 +554,18 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     for (key,value) in fields{result[key.as_str()]=value;}
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
     if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());}
-    if bottom.is_some()||cross_column.is_some(){result["initialActualBedLevelsMetres"]=json!(initial_beds);}
+    if bottom.is_some()||cross_column.is_some()||fleet.is_some(){result["initialActualBedLevelsMetres"]=json!(initial_beds);}
     if let Some(p)=particle{
         result["initialImmersedParticle"]=p.encode(p.entry);
     }
+    if let Some(p)=fleet{
+        result["initialImmersedFleet"]=b.with_live_scope(|b|{
+            b.reserve(bytes(p.plans.len(),64)?)?;
+            p.layout(&p.entry(),b,c)
+        })?;
+        let held=super::held(&result["initialImmersedFleet"],b,c)?;b.reserve(held)?;
+    }
+    fleet::bind(config,program,&result,size(&result["verifiedSubsteps"])?,b,c)?;
     particle::rotor::bind(config,program,&result,size(&result["verifiedSubsteps"])?)?;
     bottom::bind_receipt(&result,config,size(&result["verifiedSubsteps"])?,b,c)?;
     particle::bind_partial_support(config,&result["immersedParticleExchange"],size(&result["verifiedSubsteps"])?,b,c)?;
@@ -636,11 +653,11 @@ fn verify_material_incidence(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    animate_window_with_trial(program,input,None,None,None,None,b,c)
+    animate_window_with_trial(program,input,None,None,None,None,None,b,c)
 }
 fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,
-    tracer_resume:Option<particle::Resume<'_>>,bottom_resume:Option<bottom::Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if input.get("immersedParticleContinuation").is_some()||input.get("movingBottomContinuation").is_some(){
+    tracer_resume:Option<particle::Resume<'_>>,fleet_resume:Option<fleet::Resume<'_>>,bottom_resume:Option<bottom::Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if input.get("immersedParticleContinuation").is_some()||input.get("immersedFleetContinuation").is_some()||input.get("movingBottomContinuation").is_some(){
         return Err("E_PERMISSION: authored source cannot provide a native body recovery state".into());
     }
     if warm_trial.is_some()&&input["periodic"]!=true{return Err("E_SCOPE: actual periodic liquid trial requires original periodic authority".into());}
@@ -661,6 +678,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     }
     let crests=crest::Crests::read(input,bindings,&original_coordinates,axis,b,c)?;
     let mut tracer=particle::Plan::read(input,program,axis,bindings,&original_coordinates,&original_velocity,tracer_resume,b,c)?;
+    let mut fleet=fleet::Fleet::read(input,program,axis,bindings,&original_coordinates,&original_velocity,fleet_resume,b,c)?;
     let mut bottom=bottom::Plan::read(input,axis,bindings,&original_coordinates,&original_velocity,bottom_resume,b,c)?;
     if cycle::rational(&times[0])?.numerator==0{crests.initialize_velocity(times,&original_velocity,b,c)?;}
     let mut seen=std::collections::BTreeMap::<usize,u8>::new();
@@ -671,7 +689,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         if bottom.as_ref().is_some_and(|p|p.owns(&bind["id"])){
             if crests.scope(i).is_some(){return Err("E_BINDING: moving bottom cannot share prescribed crest authority".into());}continue;
         }
-        if tracer.as_ref().is_some_and(|body|bind["id"]==body.name){
+        if tracer.as_ref().is_some_and(|body|bind["id"]==body.name)||fleet.as_ref().is_some_and(|body|body.owns(&bind["id"])){
             if crests.scope(i).is_some(){return Err("E_BINDING: immersed tracer cannot share prescribed crest authority".into());}
             continue;
         }
@@ -701,7 +719,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         let mut by_vertex=std::collections::BTreeMap::<usize,[f64;3]>::new();
         for (i,bind) in bindings.iter().enumerate(){
             b.charge(24,c)?;
-            if crests.scope(i).is_some()||tracer.as_ref().is_some_and(|body|bind["id"]==body.name)||bottom.as_ref().is_some_and(|p|p.owns(&bind["id"])){continue;}
+            if crests.scope(i).is_some()||tracer.as_ref().is_some_and(|body|bind["id"]==body.name)||fleet.as_ref().is_some_and(|body|body.owns(&bind["id"]))||bottom.as_ref().is_some_and(|p|p.owns(&bind["id"])){continue;}
             b.reserve(96)?;
             by_vertex.entry(size(&bind["vertex"])?).or_default()[size(&bind["axis"])?]=original_coordinates[i];
         }
@@ -732,6 +750,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         }
         }
         if let Some(particle)=tracer.as_mut(){particle.locate(grid,origin,[dx,dz],[planes[0],planes[1]],b,c)?;}
+        if let Some(hulls)=fleet.as_mut(){hulls.locate(grid,origin,[dx,dz],[planes[0],planes[1]],b,c)?;}
         if let Some(p)=bottom.as_mut(){p.locate(&input["collisionGeometry"],&original_coordinates,origin,[dx,dz],columns,b,c)?;}
         grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],
             Some((&crests,&original_coordinates)),b,c)?
@@ -741,7 +760,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     let resolved=drive::resolve(program,input,b,c)?;
     let config=resolved.as_ref().map_or(&input["channel"],|route|&route.config);
     let forces=resolved.as_ref().map(|route|route.schedules.as_slice());
-    let mut water=channel(program,input,config,forces,tracer.as_ref(),bottom.as_ref(),axis,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
+    let mut water=channel(program,input,config,forces,tracer.as_ref(),fleet.as_ref(),bottom.as_ref(),axis,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
     if let Some(route)=resolved{water["clippedForceEvidence"]=route.receipts;}
     if water["state"]=="actual-unclosed-periodic-liquid-trial"{return Ok(water);}
     if let Some(prior_trials)=warm_trial{water["warmCycles"]=json!(prior_trials);}
@@ -763,6 +782,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         if let Some(plan)=&tracer{
             let state=if key==0{plan.entry}else{plan.decode(particle_state)?};
             plan.project(state,&times[key],&mut values,b,c)?;
+        }
+        if let Some(p)=&fleet{
+            let record=if key==0{&Value::Null}else{&source[key-1]["immersedFleet"]};
+            p.project(record,key==0,&times[key],&mut values,b,c)?;
         }
         if let Some(p)=&bottom{let states=if key==0{&water["initialMovingBottomStates"]}else{&source[key-1]["movingBottomStates"]};p.project(states,&mut values,b,c)?;}
         Ok(values)
@@ -878,6 +901,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                 row["integration"]["immersedParticleVisualPath"]=if tracer.as_ref().is_some_and(|p|p.rotor.is_some()){
                     json!("retained actual finite-volume substep drag with analytic inter-key rigid yaw; liquid render heights remain linear")
                 }else{json!("bound source-key chord in native playback; physical substep residence checked separately")};
+            }
+            if fleet.is_some(){
+                row["integration"]["immersedFleetSolvedStates"]=super::copy(&frame["immersedFleet"],b,c)?;
+                row["integration"]["immersedFleetVisualPath"]=json!("native measured hull endpoint projection; source-key chord separately swept; physical pressure trajectory verified inside each disjoint lane");
             }
             if bottom.is_some(){row["integration"]["movingBottomSolvedStates"]=super::copy(&frame["movingBottomStates"],b,c)?;
                 row["integration"]["movingBottomVisualPath"]=json!("source-key chord independently swept; separate hydrostatic pressure substep trajectory");}
@@ -1264,6 +1291,80 @@ mod future_liquid_source_fixtures{
         grant["maximumReciprocalCrossColumnPressureImpulseResidualNewtonSeconds"]=json!(1e-10);
         grant["maximumReciprocalCrossColumnPressureHalfStepSeconds"]=json!(0.0078125);
         grant["maximumReciprocalCrossColumnPressureIterations"]=json!(24);
+        // Two independently measured submerged hulls in different rows
+        // move under opposed physical head gradients in one actual liquid
+        // update, rather than replaying two isolated fluid simulations.
+        let mut fleet_source=pressure.clone();
+        let original=fleet_source["channel"]["immersedParticle"].take();
+        let mut left=original.clone();
+        left["dragKgPerSecond"]=json!(2.);
+        let mut right=left.clone();
+        right["component"]=json!("second-hull");right["cell"]=json!(2);
+        right["residentDisplacedSolid"]["reciprocalCrossColumn"]["cells"]=json!([2,3]);
+        fleet_source["channel"]["immersedFleet"]=json!({"schema":"asterion.native-reciprocal-immersed-fleet/1","hulls":[left,right]});
+        let coord_start=size(&fleet_source["coordinates"]).unwrap();
+        let hull_start=base-9;
+        let old_vertices=array(&fleet_source["collisionGeometry"]["vertices"]).unwrap().len();
+        let first_ids=[ordinal-3,ordinal-2,ordinal-1,ordinal];
+        for i in 0..4{
+            let k=hull_start+3*i;
+            let xyz=[real(&fleet_source["initial"]["coordinates"][k]).unwrap(),
+                real(&fleet_source["initial"]["coordinates"][k+1]).unwrap(),
+                1.+real(&fleet_source["initial"]["coordinates"][k+2]).unwrap()];
+            fleet_source["initial"]["coordinates"].as_array_mut().unwrap().extend(xyz.map(|v|json!(v)));
+            fleet_source["initial"]["velocity"].as_array_mut().unwrap().extend([json!(0.),json!(0.),json!(0.)]);
+            for axis in 0..3{
+                fleet_source["bindings"].as_array_mut().unwrap().push(json!({
+                    "kind":"component","id":"second-hull","vertex":i,"axis":axis,"frame":"world","unit":"m"}));
+            }
+            fleet_source["collisionGeometry"]["vertices"].as_array_mut().unwrap().push(json!({
+                "id":{"component":"second-hull","vertex":i},"source":{"component":"second-hull","vertex":i},
+                "position":(0..3).map(|k|json!({"op":"coordinate","index":coord_start+3*i+k})).collect::<Vec<_>>()}));
+        }
+        let faces=array(&fleet_source["collisionGeometry"]["triangles"]).unwrap()[4..8].to_vec();
+        for (i,face) in faces.iter().enumerate(){
+            let ids=array(&face["vertices"]).unwrap().iter().map(|j|{
+                old_vertices+first_ids.iter().position(|v|*v==size(j).unwrap()).unwrap()
+            }).collect::<Vec<_>>();
+            fleet_source["collisionGeometry"]["triangles"].as_array_mut().unwrap().push(json!({
+                "id":{"component":"second-hull","triangle":i},"source":{"component":"second-hull","triangle":i},
+                "vertices":ids,"thickness":0.}));
+        }
+        fleet_source["coordinates"]=json!(coord_start+12);
+        fleet_source["collisionGeometry"]["sourceBindings"]=fleet_source["bindings"].clone();
+        fleet_source["collisionGeometry"]["surfacePhysics"]["second-hull"]=json!({"domain":"solid","solidRule":"even-odd"});
+        fleet_source["channel"]["initialState"][2][0]=json!(1.125-expected*7./8.);
+        fleet_source["channel"]["initialState"][3][0]=json!(1.-expected/8.);
+        for at in [19,22,25]{fleet_source["initial"]["coordinates"][at]=json!(1.125);}
+        let mut fleet_program=solid_program.clone();
+        fleet_program["fluid"]["immersedParticlePolicy"]["allowConcurrentHydrostaticHulls"]=json!(true);
+        fleet_program["fluid"]["immersedParticlePolicy"]["maximumConcurrentImmersedHulls"]=json!(4);
+        fleet_program["collision"]["maximumPairs"]=json!(128);
+        fleet_program["collision"]["maximumCoverageCells"]=json!(128);
+        let production=animate(&fleet_program,&fleet_source,&mut budget(),&c).unwrap();
+        let report=&production["conservation"];
+        let phases=&report["frames"][1]["immersedFleet"];
+        assert!(real(&phases[0]["state"]["velocityMetresPerSecond"]).unwrap()<0.);
+        assert!(real(&phases[1]["state"]["velocityMetresPerSecond"]).unwrap()>0.);
+        assert!(real(&production["frames"][1]["state"]["coordinates"][coord_start]).unwrap()>0.484375);
+        let fleet_proof=&report["immersedFleetExchange"];
+        let observed=size(&report["verifiedSubsteps"]).unwrap();
+        assert_eq!(size(&fleet_proof["sharedTransportSubsteps"]).unwrap(),observed);
+        for p in array(&fleet_proof["hulls"]).unwrap(){
+            let force=&p["reciprocalCrossColumnExchange"];
+            assert_eq!(size(&force["observedPressureHalfSteps"]).unwrap(),2*observed);
+            assert_eq!(size(&force["observedDragHalfSteps"]).unwrap(),2*observed);
+        }
+        let checkpoint=stage(&fleet_program,&json!({"source":fleet_source,"frontier":null}),&mut budget(),&c).unwrap();
+        let final_stage=stage(&fleet_program,&json!({"source":fleet_source,"frontier":checkpoint["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(final_stage["frame"],production["frames"][1]);
+        assert_eq!(final_stage["conservation"]["frames"],report["frames"]);
+        let mut bad_state=checkpoint["frontier"].clone();
+        bad_state["immersedFleet"][1]["state"]["velocityMetresPerSecond"]=json!(0.0);
+        assert!(stage(&fleet_program,&json!({"source":fleet_source,"frontier":bad_state}),&mut budget(),&c).is_err());
+        let mut bad_support=fleet_source.clone();
+        bad_support["channel"]["immersedFleet"]["hulls"][1]["residentDisplacedSolid"]["reciprocalCrossColumn"]["cells"]=json!([0,1]);
+        assert!(animate(&fleet_program,&bad_support,&mut budget(),&c).unwrap_err().to_string().contains("overlapping swept pressure support"));
         let moved=animate(&solid_program,&pressure,&mut budget(),&c).unwrap();
         let flow=&moved["conservation"];
         let receipt=&flow["immersedParticleExchange"]["reciprocalCrossColumnExchange"];

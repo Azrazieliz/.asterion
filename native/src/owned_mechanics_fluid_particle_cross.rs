@@ -38,8 +38,8 @@ const MODES:[ [&str;6];2]=[
         "asterion.native-reciprocal-cross-column-immersed-solid-exchange/1","maximumSpeedMetresPerSecond","maximumUnresolvedPressureWorkJoules"]
 ];
 impl Cross{
-    pub(in super::super) fn read(record:&Value,policy:&Value,input:&Value,world_axis:usize,vertical:usize,
-        min_clearance:f64,upper:[f64;3],lower:[f64;3],dynamic:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    pub(in super::super) fn read(record:&Value,policy:&Value,input:&Value,owner:&str,world_axis:usize,vertical:usize,
+        min_clearance:f64,upper:[f64;3],lower:[f64;3],dynamic:bool,fleet:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let fields=MODES[usize::from(dynamic)];
         let permission=if dynamic{"allowReciprocalCrossColumn"}else{"allowPrescribedCrossColumn"};
         let speed_limit=if dynamic{"maximumReciprocalCrossColumnSpeedMetresPerSecond"}else{"maximumPrescribedCrossColumnSpeedMetresPerSecond"};
@@ -69,11 +69,16 @@ impl Cross{
             if ids.last().is_some_and(|p|*p>=id){return Err("E_BINDING: original contiguous cross-column lane order".into());}
             ids.push(id);
         }
-        let name=&input["channel"]["immersedParticle"]["component"];let water=&input["channel"]["component"];
-        for v in array(&input["collisionGeometry"]["vertices"])?{
-            b.charge(14,c)?;
-            let actual=&v["source"]["component"];
-            if actual!=name&&actual!=water{return Err("E_SCOPE: prescribed cross-column clearance cannot stand in for other native obstructing geometry".into());}
+        // Whole-fleet disjoint layout validates every authored collision
+        // component once. Retain the single-owner obstruction rejection
+        // for independent single-hull admission.
+        if !fleet{
+            let water=&input["channel"]["component"];
+            for v in array(&input["collisionGeometry"]["vertices"])?{
+                b.charge(14,c)?;
+                let actual=&v["source"]["component"];
+                if actual!=owner&&actual!=water{return Err("E_SCOPE: prescribed cross-column clearance cannot stand in for other native obstructing geometry".into());}
+            }
         }
         Ok(Self{cells:ids,columns:Vec::new(),world_axis,vertical_axis:vertical,speed,volume_error,dynamic,hydrostatic,work_limit,minimum_clearance:min_clearance,
             area:0.,entry_bounds:[0.;2],upper_y:upper[vertical],lower_y:lower[vertical]})
@@ -163,6 +168,29 @@ impl Cross{
     }
     pub(in super::super) fn pressure_split(&self,source:&[Triangle],solid:Range,previous:State,next:State,water:&[[f64;4]],bed:&[f64],
         density:f64,gravity:f64,head_error:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        let mut next_ledger=*ledger;
+        let local=self.pressure_columns(source,solid,previous,next,water,bed,density,gravity,head_error,&mut next_ledger,b,c)?;
+        let result=self.materialize(bed,&local,b,c)?;
+        b.release(bytes(local.len(),8)?);
+        *ledger=next_ledger;
+        Ok(result)
+    }
+    pub(in super::super) fn overlay(&self,bed:&mut [f64],local:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if local.len()!=self.cells.len(){return Err("E_BINDING: exact enrolled submerged pressure column population".into());}
+        for (&cell,&height) in self.cells.iter().zip(local){
+            b.charge(16,c)?;
+            *bed.get_mut(cell).ok_or("E_BINDING: actual submerged hydraulic overlay cell")?=height;
+        }
+        Ok(())
+    }
+    fn materialize(&self,bed:&[f64],local:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        b.reserve(bytes(bed.len(),8)?)?;b.charge(bytes(bed.len(),8)?,c)?;
+        let mut field=bed.to_vec();
+        self.overlay(&mut field,local,b,c)?;
+        Ok(field)
+    }
+    pub(in super::super) fn pressure_columns(&self,source:&[Triangle],solid:Range,previous:State,next:State,water:&[[f64;4]],bed:&[f64],
+        density:f64,gravity:f64,head_error:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         let path=Range::interval(previous.displacement.min(next.displacement),previous.displacement.max(next.displacement));
         self.observe_pressure(source,solid,previous,next,water,bed,density,gravity,head_error,path,None,ledger,b,c)
     }
@@ -226,10 +254,7 @@ impl Cross{
                 ||!updated.absolute_pressure_residual.defined||!updated.spatial_pressure.defined(){
                 return Err("E_EVIDENCE: cumulative submerged-solid pressure work grant exceeded".into());
             }
-            b.reserve(bytes(bed.len(),8)?)?;
-            let mut effective=bed.to_vec();
-            for (&id,&height) in self.cells.iter().zip(&observe.represented_after){effective[id]=height;}
-            Ok::<_,Box<dyn std::error::Error>>((effective,updated))
+            Ok::<_,Box<dyn std::error::Error>>((observe.represented_after,updated))
         })?;
         b.reserve(bytes(occupancy.len(),8)?)?;
         *ledger=updated;
@@ -373,6 +398,10 @@ const KICK_RESULTS:[&str;3]=["liquidDragImpulseNewtonSeconds","hullDragImpulseNe
 pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let particle=&config["immersedParticle"];
     let proof=&conservation["immersedParticleExchange"];
+    bind_body(config,particle,proof,conservation,steps,None,b,c)
+}
+pub(in super::super) fn bind_body(config:&Value,particle:&Value,proof:&Value,conservation:&Value,steps:usize,
+    fleet:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let original=&particle["residentDisplacedSolid"];
     let dynamic=!original[MODES[1][0]].is_null();
     let mode=MODES[usize::from(dynamic)];
@@ -436,9 +465,12 @@ pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mu
             if !recovery.is_null(){return Err("E_BINDING: no original source for claimed hydrostatic recoil".into());}
             e(0.)
         };
-        let entry=State::read(&conservation["initialImmersedParticle"])?;
+        let initial=fleet.map_or(&conservation["initialImmersedParticle"],|i|&conservation["initialImmersedFleet"][i]["state"]);
+        let entry=State::read(initial)?;
         let frames=array(&conservation["frames"])?;
-        let end=State::read(&frames.last().ok_or("E_BINDING: actual terminal hull key")?["immersedParticle"])?;
+        let last=frames.last().ok_or("E_BINDING: actual terminal hull key")?;
+        let terminal=fleet.map_or(&last["immersedParticle"],|i|&last["immersedFleet"][i]["state"]);
+        let end=State::read(terminal)?;
         let endpoint=e(real(&particle["massKg"])?).mul(e(end.velocity).sub(e(entry.velocity)));
         let drag=read_interval(&receipt[KICK_RESULTS[1]])?;
         let _water=read_interval(&receipt[KICK_RESULTS[0]])?;
@@ -465,11 +497,11 @@ pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mu
     let dx=real(&config["cellLengthMetres"])?;
     let dz=real(&config["channelWidthMetres"])?/water_rows as f64;
     let area=Range::exact(dx).mul(Range::exact(dz));
-    let solid=array(&conservation["immersedParticleExchange"]["residentDisplacedSolid"]["actualSolidVolumeCubicMetres"])?;
+    let solid=array(&proof["residentDisplacedSolid"]["actualSolidVolumeCubicMetres"])?;
     if !area.defined||area.low<=0.||solid.len()!=2{return Err("E_BINDING: actual native cross-column original occupied-volume authority".into());}
     let solid=Range::interval(real(&solid[0])?,real(&solid[1])?);
     let allowed=Range::exact(real(&source["maximumPartitionErrorCubicMetres"])?).add(area.mul(Range::exact(
-        real(&config["immersedParticle"]["residentDisplacedSolid"]["maximumEquivalentBedErrorMetres"])?))
+        real(&particle["residentDisplacedSolid"]["maximumEquivalentBedErrorMetres"])?))
         .mul(Range::exact(cells.len() as f64));
     b.with_live_scope(|b|{
         b.reserve(bytes(cells.len(),64)?)?;
@@ -485,10 +517,12 @@ pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mu
             for (i,(before,after)) in base.iter().zip(levels).enumerate(){
                 b.charge(28,c)?;
                 let (before,after)=(real(before)?,real(after)?);
-                if after<before||after!=before&&!covered.contains(&i){
+                if covered.contains(&i){
+                    if after<before{return Err("E_BINDING: actual displaced hull cannot lower original physical bed".into());}
+                    accumulated=accumulated.add(Range::exact(after).sub(Range::exact(before)).mul(area));
+                }else if fleet.is_none()&&after!=before{
                     return Err("E_BINDING: retained actuator column pressures claim unoccupied original physical cells".into());
                 }
-                accumulated=accumulated.add(Range::exact(after).sub(Range::exact(before)).mul(area));
             }
             let residual=accumulated.sub(solid);
             if !allowed.defined||!residual.defined||residual.low< -allowed.low||residual.high>allowed.low{
@@ -500,7 +534,8 @@ pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mu
         for row in array(&conservation["frames"])?{
             let clock=crate::owned_mechanics::cycle::rational(&row["time"])?;
             let wanted=speed*(clock.numerator as f64/clock.denominator as f64);
-            let actual=State::read(&row["immersedParticle"])?;
+            let state=fleet.map_or(&row["immersedParticle"],|i|&row["immersedFleet"][i]["state"]);
+            let actual=State::read(state)?;
             let invalid=if dynamic{actual.velocity.abs()>speed}else{actual.velocity!=speed||actual.displacement!=wanted};
             if invalid{
                 return Err("E_BINDING: retained hull pose violates original motion authority".into());

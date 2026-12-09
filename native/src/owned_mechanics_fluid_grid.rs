@@ -467,10 +467,10 @@ pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
 #[cfg(test)]
 pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
-    solve_with_trial(program,config,clock,bed,periodic,baffles,crests,reference,false,None,None,None,1,b,c)
+    solve_with_trial(program,config,clock,bed,periodic,baffles,crests,reference,false,None,None,None,None,1,b,c)
 }
 pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,
-    one_trial:bool,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,bottom:Option<&bottom::Plan>,vertical_axis:usize,
+    one_trial:bool,forcing:Option<&[drive::Schedule]>,particle:Option<&particle::Plan<'_>>,fleet:Option<&fleet::Fleet<'_>>,bottom:Option<&bottom::Plan>,vertical_axis:usize,
     b:&mut Budget,c:&AtomicBool)->Result<(Value,Vec<Value>,Value)>{
     let grid=&config["grid"];
     if grid["schema"]!="asterion.native-conserved-shallow-liquid-rectangular-grid/1"||
@@ -533,7 +533,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
     loop{
         let before=total_steps;
         let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,
-            energy,momentum,maximum_crest_sweep,tracer_balance,bottom_balance,hydraulic)=b.with_live_scope(|b|->Result<_>{
+            energy,momentum,maximum_crest_sweep,tracer_balance,fleet_balance,bottom_balance,hydraulic)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
@@ -549,6 +549,11 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut tracer_state=particle.map(|plan|plan.entry);
             let mut cross_ledger=particle::cross::Ledger::new();
             let mut rotor_ledger=particle::rotor::Ledger::new();
+            let mut fleet_work=if let Some(plan)=fleet{
+                b.reserve(bytes(plan.plans.len(),4096)?)?;
+                Some((plan.entry(),vec![particle::cross::Ledger::new();plan.plans.len()]))
+            }else{None};
+
             if particle.is_some_and(|p|p.cross.is_some())&&(bottom.is_some()||periodic){
                 return Err("E_BINDING: prescribed immersed lane cannot consume a second moving boundary or a periodic seam".into());
             }
@@ -588,6 +593,11 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }
                     }
                     let remaining=duration-elapsed;
+                    let fleet_step=if let Some(plan)=fleet{
+                        let (step,capped)=plan.clock_and_speeds(remaining,b,c)?;
+                        for axis in 0..2{speed[axis]+=capped[axis];}
+                        step
+                    }else{remaining};
                     let rate=(speed[0]+force_cap[0]*remaining)/dx+(speed[1]+force_cap[1]*remaining)/dz;
                     let particle_step=match (particle,tracer_state){
                         (Some(plan),Some(previous))=>plan.tracer_substep_bound(previous,
@@ -595,7 +605,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         _=>remaining,
                     };
                     let bottom_step=match (bottom,&bottom_state){(Some(p),Some(s))=>p.substep(s,&water,gravity,remaining,b,c)?,_=>remaining};
-                    let dt=(cfl/rate).min(remaining).min(driven_step).min(particle_step).min(bottom_step);
+                    let dt=(cfl/rate).min(remaining).min(driven_step).min(particle_step).min(bottom_step).min(fleet_step);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
                     // The particle is stationary through each split bed
                     // update. Prove the pre-bed limit; during each linear bed
@@ -645,7 +655,11 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             Some((mid,Some(end),effective))
                         }
                     }else{None};
-                    let bed=middle.as_ref().map(|(_,_,heights)|heights.as_slice()).or(actual_beds.as_deref()).unwrap_or(original_bed);
+                    let fleet_middle=if let (Some(plan),Some((states,ledgers)))=(fleet,fleet_work.as_mut()){
+                        plan.half(states,ledgers,&mut water,original_bed,gravity,dt*0.5,false,true,b,c)?
+                    }else{None};
+                    let bed=middle.as_ref().map(|(_,_,heights)|heights.as_slice()).or(fleet_middle.as_deref())
+                        .or(actual_beds.as_deref()).unwrap_or(original_bed);
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
                         let source_end=if dt==remaining{duration}else{elapsed+dt};
                         let amount=scope.sample(i,[elapsed/duration,(source_end/duration).min(1.)],sample,b,c)?;
@@ -798,6 +812,16 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }else{end});
                         Some(effective)
                     }else{None};
+                    if let (Some(plan),Some((states,ledgers)))=(fleet,fleet_work.as_mut()){
+                        plan.half(states,ledgers,&mut updated,original_bed,gravity,dt*0.5,true,false,b,c)?;
+                        for p in &plan.plans{
+                            let route=p.cross.as_ref().ok_or("E_BINDING: original concurrent hull support")?;
+                            for &cell in route.cells(){
+                                b.charge(96,c)?;
+                                primitive(axis(updated[cell],0),gravity,floor)?;primitive(axis(updated[cell],1),gravity,floor)?;
+                            }
+                        }
+                    }
                     if let Some(ledger)=&mut passive_momentum{
                         let (entry,velocity)=passive_entry.ok_or("E_BINDING: exact pre-exchange passive fluid/body state")?;
                         let end=tracer_state.ok_or("E_BINDING: actual terminal passive rigid momentum")?.velocity;
@@ -827,6 +851,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }
                     }
                     if let Some((_,_,mid))=middle{b.release(bytes(mid.len(),8)?);}
+                    if let Some(mid)=fleet_middle{b.release(bytes(mid.len(),8)?);}
                     if let Some(end)=cross_end{b.release(bytes(end.len(),8)?);}
                     std::mem::swap(&mut water,&mut updated);
                     elapsed=if dt==remaining{duration}else{elapsed+dt};
@@ -851,6 +876,13 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             Ok::<_,Box<dyn std::error::Error>>(json!(effective))
                         })?;
                     }
+                }
+                if let (Some(plan),Some((states,_)))=(fleet,&fleet_work){
+                    frame["immersedFleet"]=plan.layout(states,b,c)?;
+                    frame["actualBedLevelsMetres"]=b.with_live_scope(|b|{
+                        let effective=plan.bed(states,&water,bed,gravity,b,c)?;
+                        Ok::<_,Box<dyn std::error::Error>>(json!(effective))
+                    })?;
                 }
                 if let Some(scope)=crests.filter(|scope|!scope.is_empty()){
                     b.reserve(bytes(moving_crests,480)?)?;
@@ -907,6 +939,9 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     }
                     Ok(out)
                 }).transpose()?.unwrap_or(Value::Null),
+                if let (Some(plan),Some((_,ledgers)))=(fleet,&fleet_work){
+                    plan.receipt(ledgers,total_steps-before,b,c)?
+                }else{Value::Null},
                 bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt()))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
@@ -917,7 +952,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
                 "mechanicalEnergy":energy,"independentMomentum":momentum,
-                "immersedParticleExchange":tracer_balance,"movingBottomExchange":bottom_balance,"hydraulicTopology":hydraulic,
+                "immersedParticleExchange":tracer_balance,"immersedFleetExchange":fleet_balance,"movingBottomExchange":bottom_balance,"hydraulicTopology":hydraulic,
                 "publishedVerifiedSubsteps":scope["publishedVerifiedSubsteps"],"discardedWarmVerifiedSubsteps":scope["discardedWarmVerifiedSubsteps"],
                 "aggregateIndependentWarmAndPublishedEvidence":scope["aggregateIndependentWarmAndPublishedEvidence"],
                 "stationaryOriginalBaffleFaces":stationary,"actualPrescribedMovingCrests":moving_crests,

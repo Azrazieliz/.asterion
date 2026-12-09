@@ -192,6 +192,10 @@ impl<'a> Plan<'a>{
             if resume.is_some(){return Err("E_BINDING: unauthored immersed particle frontier".into());}
             return Ok(None);
         }
+        Self::read_record(input,program,record,axis,bindings,positions,velocity,resume,false,b,c).map(Some)
+    }
+    pub(super) fn read_record(input:&'a Value,program:&Value,record:&'a Value,axis:usize,bindings:&[Value],positions:&[f64],
+        velocity:&[f64],resume:Option<Resume<'_>>,fleet:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let policy=&program["fluid"]["immersedParticlePolicy"];
         if policy["schema"]!="asterion.native-two-way-immersed-tracer-policy/1"||input["periodic"]!=false||
             input["channel"]["grid"].is_null()||record["schema"]!="asterion.native-two-way-immersed-tracer/1"||
@@ -277,7 +281,8 @@ impl<'a> Plan<'a>{
         }
         let cell=size(&record["cell"])?;
         let displacement=if !record["residentDisplacedSolid"].is_null(){
-            Some(displacement::Proof::read(&record["residentDisplacedSolid"],policy,input,name,cell,bindings,positions,baseline,b,c)?)
+            Some(displacement::Proof::read(&record["residentDisplacedSolid"],policy,input,name,cell,bindings,positions,baseline,
+                &record["adjacentWetSupport"],b,c)?)
         }else{None};
         let yaw=if yaw_requested{
             let proof=displacement::Yaw::read(yaw_record,policy,input,name,axis,bindings,positions,baseline,b,c)?;
@@ -313,7 +318,7 @@ impl<'a> Plan<'a>{
         }else{None};
         let cross=if cross_requested{
             if yaw.is_some()||pair.is_some(){return Err("E_SCOPE: original cross-column solid cannot combine yaw and tracer drag authority".into());}
-            let cross=cross::Cross::read(cross_record,policy,input,world_axis,axis,minimum_submersion,upper,lower,dynamic,b,c)?;
+            let cross=cross::Cross::read(cross_record,policy,input,name,world_axis,axis,minimum_submersion,upper,lower,dynamic,fleet,b,c)?;
             if dynamic{cross.check_state(entry)?;}
             else{
                 let expected=cross.key_state(&input["times"][0])?;
@@ -323,9 +328,9 @@ impl<'a> Plan<'a>{
             }
             Some(cross)
         }else{None};
-        Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
+        Ok(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
             residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,yaw,rotor,cross,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
-            residence_depth:size(&program["continuous"]["maximumDepth"])?}))
+            residence_depth:size(&program["continuous"]["maximumDepth"])?})
     }
 
     pub(super) fn locate(&mut self,grid:&Value,origin:[f64;2],spacing:[f64;2],axes:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -438,6 +443,13 @@ impl<'a> Plan<'a>{
         let cross=self.cross.as_ref().ok_or("E_BINDING: actual prescribed cross-column initial physical bed")?;
         let (source,volume,error)=self.displacement.as_ref().ok_or("E_BINDING: actual original submerged convex shell volume")?.cross_column_authority();
         cross.initial_beds(source,volume,self.entry,water,bed,self.density,gravity,error,b,c)
+    }
+    pub(super) fn fleet_pressure_columns(&self,state:State,water:&[[f64;4]],bed:&[f64],gravity:f64,half:Option<f64>,
+        ledger:&mut cross::Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Vec<f64>)>{
+        let route=self.cross.as_ref().ok_or("E_BINDING: actual fleet member hydrostatic hull")?;
+        let (surface,volume,error)=self.displacement.as_ref().ok_or("E_BINDING: original fleet member solid geometry")?.cross_column_authority();
+        if let Some(dt)=half{route.hydrostatic_columns(surface,volume,state,water,bed,self.mass,self.density,gravity,error,dt,ledger,b,c)}
+        else{Ok((state,route.pressure_columns(surface,volume,state,state,water,bed,self.density,gravity,error,&mut cross::Ledger::new(),b,c)?))}
     }
     pub(super) fn adjacent_receipt(&self)->Option<Value>{self.pair.as_ref().map(|plan|plan.receipt())}
     pub(super) fn support_cells(&self)->&[usize]{self.pair.as_ref().map_or(std::slice::from_ref(&self.cell),|p|p.cells())}
