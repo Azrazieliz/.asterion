@@ -629,3 +629,40 @@ def test_owned_garment_skin_acquisition_feeds_existing_portable_element_reader()
     _validate_program(res,set())
     assert "exact-portable-garment-skin-and-original-materials" in list(walk(res))
     assert "/rigAcquisition" in list(walk(res))
+
+
+def test_ordinary_signed_depth_bearing_owns_original_radius_and_moved_pose_sources():
+    from copy import deepcopy
+    from asterion.owned.geometry_poisson_native import direct_depth_presets
+
+    profile,base=setup_profile()
+    p=profile["nativeMetricSurface"]["poissonPolicy"]
+    rows=[dict(component=name,surfaceRole=role,depthSources=slots,domain=base["domain"],targetCellSize=.01,
+        targetEdgeLength=.02,connectedComponents=1,genusSum=1 if name=="outer" else 0)
+        for name,role,slots in (("outer","sleeve",[0,1,2]),("inner","shaft",[3,4]))]
+    sha=lambda n:f"{n:064x}"
+    def original(i):
+        return {"namespace":"camera","revision":"original","object":f"camera:pose-{i}",
+                "sha256":sha(i+40),"evidenceRoot":f"authorized-pose-{i}"}
+    def ring(source,component,role):
+        return {"source":source,"sha256":sha(source+1),"component":component,"role":role,"pixels":[[0,0],[1,0],[0,1],[1,1]]}
+    policy={"schema":"asterion.depth-measured-bearing/1","outerComponent":"outer","innerComponent":"inner","joint":"observed-hinge",
+        "registeredSubject":"actual-sleeve-and-pin","registeredRestPoseSha256":sha(90),"orientationGauge":[0,0,1],
+        "maximumMarkerSamples":32,"maximumWorldDepthSigmaMetres":.0001,"maximumRingResidualMetres":.002,
+        "maximumAxisNormalSine":.01,"maximumAxisLineResidualMetres":.002,"minimumFitRingSeparationMetres":.05,
+        "minimumClearanceMetres":.003,"maximumPosePointResidualMetres":.002,"minimumObservedAngleRadians":.05,
+        "maximumReopenedPivotDistanceMetres":.001,"maximumReopenedAxisSine":.004,
+        "rings":[ring(0,"outer","fit"),ring(1,"outer","fit"),ring(2,"outer","heldout"),ring(4,"inner","heldout")],
+        "alternatePose":{"registeredPoseSha256":sha(91),"originals":[original(0),original(1)],"markers":[
+            {"role":role,"reference":{"source":3+i,"sha256":sha(4+i),"pixel":[1,2]},
+             "observed":{"source":i,"sha256":sha(i+40),"pixel":[2,1]}} for i,role in enumerate(("fit","heldout"))]}}
+    authored={"sleeve and shaft":{"scope":{"schema":"asterion.direct-original-depth-construction/1",
+        "frame":"registered","measuredBearing":policy},"solidReconstruction":{"components":rows}}}
+    authorized=["authorized-pose-0","authorized-pose-1"]
+    assert direct_depth_presets(authored,p,authorized)==authored
+    wrong=deepcopy(authored)
+    wrong["sleeve and shaft"]["scope"]["measuredBearing"]["alternatePose"]["markers"][1]["observed"]["sha256"]=sha(2)
+    with pytest.raises(OwnedFault):
+        direct_depth_presets(wrong,p,authorized)
+    with pytest.raises(OwnedFault):
+        direct_depth_presets(authored,p,authorized[:1])

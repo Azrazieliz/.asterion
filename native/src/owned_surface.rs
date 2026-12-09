@@ -12,6 +12,10 @@ use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::atomic::AtomicBool};
 #[path="owned_surface_retained.rs"]mod retained;
 pub(crate) use retained::prepare_retained;
 
+pub(crate) fn fit_radial_observation_circle(points:&[[f64;3]],tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<([f64;3],[f64;3],f64,f64)>{
+    radial_interface::circle(points,tolerance,b,c)
+}
+
 pub(crate) fn verify_radial_interfaces(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     radial_interface::native(asset,requirements,policy,b,c)
 }

@@ -51,6 +51,9 @@ pub(super) fn bind(asset:&Value,requirements:&Value,proof:&Value,policy:&Value,b
             let scope=&row["bindHinge"];
             if scope.is_null(){continue;}
             if row["axisObservation"].is_null(){return Err("E_EVIDENCE: a rig hinge requires a genuinely reconstructed native radial axis".into());}
+            if row["axisObservation"]["schema"]=="asterion.original-depth-bearing-axis/1"{
+                return Err("E_EVIDENCE: measured depth bearings require the original pinned raster recovery path, not a caller axis assertion".into());
+            }
             let label=scope["joint"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact measured hinge joint identity")?;
             let mut selected=None;
             for (i,joint) in base.iter().enumerate(){

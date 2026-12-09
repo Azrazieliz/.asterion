@@ -210,6 +210,98 @@ def depth_slot(maximum_bytes):
         "extensions":[".json"],"required":False,"multiple":True,"maxBytes":maximum_bytes,"nativeRoles":["depth"]}
 
 
+def _validate_measured_bearing(raw, rows, policy, authorized):
+    """Signed original bearing pixels; no authored positions/seams/rig."""
+    def fail():
+        raise OwnedFault("unscoped_original_depth_bearing","Select the exact independent measured rest and alternate bearing captures")
+    def label(value):
+        return isinstance(value,str) and 1<=len(value)<=policy["maximumLabelBytes"]
+    def sha(value):
+        return isinstance(value,str) and len(value)==64 and all(ch in "0123456789abcdef" for ch in value)
+    def positive(value):
+        return type(value) in (float,int) and math.isfinite(value) and value>0
+    def pixel(value):
+        return isinstance(value,list) and len(value)==2 and all(type(n) is int and 0<=n<policy["maximumDepthPixels"] for n in value)
+    metric_bounds={"maximumWorldDepthSigmaMetres","maximumRingResidualMetres","maximumAxisNormalSine","maximumAxisLineResidualMetres",
+        "minimumFitRingSeparationMetres","minimumClearanceMetres","maximumPosePointResidualMetres","minimumObservedAngleRadians",
+        "maximumReopenedPivotDistanceMetres","maximumReopenedAxisSine"}
+    required={"schema","outerComponent","innerComponent","joint","registeredSubject","registeredRestPoseSha256","orientationGauge",
+        "maximumMarkerSamples","rings","alternatePose"}|metric_bounds
+    if (not isinstance(raw,dict) or set(raw)!=required or raw["schema"]!="asterion.depth-measured-bearing/1"
+            or any(not label(raw[k]) for k in ("registeredSubject","outerComponent","innerComponent","joint"))
+            or not sha(raw["registeredRestPoseSha256"]) or not all(positive(raw[k]) for k in metric_bounds)
+            or raw["outerComponent"]==raw["innerComponent"] or raw["joint"]=="bearing-world-fixed"
+            or {raw["outerComponent"],raw["innerComponent"]}!={row["component"] for row in rows}
+            or any(row.get("mode") is not None for row in rows)
+            or not raw["maximumWorldDepthSigmaMetres"]<min(raw["maximumRingResidualMetres"],raw["maximumPosePointResidualMetres"])
+            or max(raw["maximumAxisNormalSine"],raw["maximumReopenedAxisSine"])>=1
+            or raw["minimumObservedAngleRadians"]>=math.pi
+            or type(raw["maximumMarkerSamples"]) is not int or not 15<=raw["maximumMarkerSamples"]<=16384):
+        fail()
+    gauge=raw["orientationGauge"]
+    if (not isinstance(gauge,list) or len(gauge)!=3 or any(type(v) not in (int,float) or not math.isfinite(v) for v in gauge)
+            or not any(gauge)):
+        fail()
+    slots={row["component"]:set(row["depthSources"]) for row in rows}
+    rings=raw["rings"]
+    if not isinstance(rings,list) or not 4<=len(rings)<=16:
+        fail()
+    fitted=0;checked=set();total=0
+    for ring in rings:
+        if (not isinstance(ring,dict) or set(ring)!={"source","sha256","component","role","pixels"}
+                or not isinstance(ring["component"],str) or ring["component"] not in slots or type(ring["source"]) is not int
+                or ring["source"] not in slots[ring["component"]] or not sha(ring["sha256"])
+                or ring["role"] not in ("fit","heldout") or not isinstance(ring["pixels"],list)
+                or len(ring["pixels"])<3 or len(ring["pixels"])>raw["maximumMarkerSamples"] or any(not pixel(p) for p in ring["pixels"])):
+            fail()
+        total+=len(ring["pixels"])
+        if ring["role"]=="fit":
+            if ring["component"]!=raw["outerComponent"]:
+                fail()
+            fitted+=1
+        else:
+            checked.add(ring["component"])
+    if fitted!=2 or len(checked)!=2:
+        fail()
+    alternate=raw["alternatePose"]
+    if (not isinstance(alternate,dict) or set(alternate)!={"registeredPoseSha256","originals","markers"}
+            or not sha(alternate["registeredPoseSha256"]) or alternate["registeredPoseSha256"]==raw["registeredRestPoseSha256"]
+            or not isinstance(alternate["originals"],list) or not 2<=len(alternate["originals"])<=policy["maximumSources"]-len(set().union(*slots.values()))
+            or not isinstance(alternate["markers"],list) or not 2<=len(alternate["markers"])<=64):
+        fail()
+    originals=alternate["originals"]
+    identities=set();hashes=set()
+    for link in originals:
+        if (not isinstance(link,dict) or set(link)-{"lease","lease_epoch","generation","selector"}!=
+                {"namespace","revision","object","sha256","evidenceRoot"} or not sha(link["sha256"]) or link["sha256"] in hashes
+                or not isinstance(link["evidenceRoot"],str) or link["evidenceRoot"] not in authorized
+                or any(not isinstance(link[k],str) or not link[k] for k in ("namespace","revision","object"))
+                or link["revision"]=="self" or not link["object"].startswith(link["namespace"]+":")):
+            fail()
+        pin=tuple(link[i] for i in ("namespace","revision","object"))
+        if pin in identities:
+            fail()
+        identities.add(pin);hashes.add(link["sha256"])
+    fitted=0;used=set()
+    for pair in alternate["markers"]:
+        if not isinstance(pair,dict) or set(pair)!={"role","reference","observed"} or pair["role"] not in ("fit","heldout"):
+            fail()
+        fitted+=pair["role"]=="fit"
+        for field in ("reference","observed"):
+            selected=pair[field]
+            if (not isinstance(selected,dict) or set(selected)!={"source","sha256","pixel"}
+                    or type(selected["source"]) is not int or not sha(selected["sha256"]) or not pixel(selected["pixel"])):
+                fail()
+            if field=="reference" and selected["source"] not in slots[raw["innerComponent"]]:
+                fail()
+            if field=="observed":
+                if not 0<=selected["source"]<len(originals) or selected["sha256"]!=originals[selected["source"]]["sha256"]:
+                    fail()
+                used.add(selected["source"])
+    if fitted!=1 or len(used)!=len(originals) or total+2*len(alternate["markers"])>raw["maximumMarkerSamples"]:
+        fail()
+
+
 def direct_depth_presets(value, policy, authorized=()):
     """Own complete measured-depth requests behind a visual choice."""
     if value is None:
@@ -227,7 +319,7 @@ def direct_depth_presets(value, policy, authorized=()):
         scope=preset["scope"]
         request=preset["solidReconstruction"]
         if (not isinstance(scope,dict) or not {"schema","frame"}<=scope.keys()
-                or set(scope)-{"schema","frame","diagnosticLinearRgb","frameRegistrations"}
+                or set(scope)-{"schema","frame","diagnosticLinearRgb","frameRegistrations","measuredBearing"}
                 or scope["schema"]!="asterion.direct-original-depth-construction/1" or not label(scope["frame"])):
             raise OwnedFault("invalid_resource_profile","A direct depth preset must name its registered metric frame")
         color=scope.get("diagnosticLinearRgb",[.5,.5,.5])
@@ -263,6 +355,8 @@ def direct_depth_presets(value, policy, authorized=()):
                     raise OwnedFault("invalid_resource_profile","Open depth presets require an enrolled fitting topology and independent depth tolerance")
             elif row.get("mode") is not None or not positive(row.get("targetCellSize")) or row["targetCellSize"]>=domain["size"]:
                 raise OwnedFault("invalid_resource_profile","Closed depth presets require a resolved smaller metric cell size")
+        if scope.get("measuredBearing") is not None:
+            _validate_measured_bearing(scope["measuredBearing"],rows,p,set(authorized))
         registrations=scope.get("frameRegistrations")
         if registrations is not None:
             from .geometry_depth_frame_native import validate_frame_registration

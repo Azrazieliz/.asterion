@@ -40,7 +40,7 @@ type WorldKey=[u64;3];
 fn key(p:Point)->WorldKey{p.map(|v|if v==0.{0}else{v.to_bits()})}
 fn point(k:WorldKey)->Point{k.map(f64::from_bits)}
 
-fn circle(points:&[Point],tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<(Point,Point,f64,f64)>{
+pub(super) fn circle(points:&[Point],tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<(Point,Point,f64,f64)>{
     if points.len()<3{return Err("E_EVIDENCE: independently observed native ring needs three noncollinear points".into());}
     let start=points[0];
     let mut along=[0.;3];let mut extent=0f64;
@@ -204,7 +204,12 @@ pub(super) fn observe(interfaces:&Value,components:&[Value],maximum:usize,
         if shaft==bore{return Err("E_BINDING: separately authored inner and outer radial interfaces".into());}
         let origin=vector::<3>(&row["axisOriginMetres"])?;
         let gauge=vector::<3>(&row["axisDirection"])?;
-        let (origin,direction,axis_observation)=if row["axisFromSeamRings"].is_null(){(origin,gauge,Value::Null)}else{
+        let (origin,direction,axis_observation)=if row["axisFromSeamRings"].is_null(){
+            let measured=&row["sourceDepthAxisObservation"];
+            if !measured.is_null()&&(measured["schema"]!="asterion.original-depth-bearing-axis/1"||measured["heldoutUsedForAxisFit"]!=false
+                ||measured["independentOriginalCaptureQualification"]!=true){return Err("E_EVIDENCE: actual admitted original-depth radial axis observation".into());}
+            (origin,gauge,measured.clone())
+        }else{
             let fit=b.with_live_scope(|b|rings(&row["axisFromSeamRings"],gauge,
                 |visit,b|triangles(bore,visit,b),maximum,&mut used,b,c))?;
             b.reserve(crate::native_program::value_bytes(&fit.2,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
