@@ -26,7 +26,7 @@ def poisson_policy(value):
         "absoluteResidualTolerance","maximumFitPotentialRms","maximumHeldoutPotentialRms","minimumConfidence","minimumFacingCosine",
         "maximumRelativeDepthJump","minimumPositiveDepth","minimumDoubleArea","cameraRankTolerance","barycentricTolerance",
         "freeSpaceSigmaMargin","maximumNormalizedSigma","minimumIsovalueSeparation","minimumComponentVolume")
-    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations"}!=set(counts+zero_counts+reals):
+    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations","requireExplicitDepthPartition"}!=set(counts+zero_counts+reals):
         raise OwnedFault("invalid_resource_profile","Solid reconstruction requires the complete actual adaptive, solver, evidence and extraction bounds")
     if any(type(value[k]) is not int or value[k]<=0 for k in counts) or any(type(value[k]) is not int or value[k]<0 for k in zero_counts):
         raise OwnedFault("invalid_resource_profile","Actual screened-Poisson counts must be explicit bounded integers")
@@ -36,6 +36,8 @@ def poisson_policy(value):
         raise OwnedFault("invalid_resource_profile","Adaptive solid resolution, source partition and chosen isovalue must be coherent")
     if value["minimumConfidence"]>1 or value["minimumFacingCosine"]>1 or value["relativeResidualTolerance"]>=1 or value["cameraRankTolerance"]>=1 or value["barycentricTolerance"]>=.01:
         raise OwnedFault("invalid_resource_profile","Actual observation and numerical acceptance domains")
+    if "requireExplicitDepthPartition" in value and type(value["requireExplicitDepthPartition"]) is not bool:
+        raise OwnedFault("invalid_resource_profile","Choose explicit boolean authority for original independent depth partitions")
     if "openTextureRegistrations" in value:
         registrations=value["openTextureRegistrations"]
         if not isinstance(registrations,dict) or len(registrations)>value["maximumComponents"]:

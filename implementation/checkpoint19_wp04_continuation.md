@@ -4590,3 +4590,13 @@ the broadest actual axis excludes only points that cannot meet the
 signed metric bound; every plausible pair still receives the same
 independent uncertainty and ambiguity checks. This applies to both
 complete and partial measured regional comparisons.
+
+### Actual depth originals carry explicit independent training roles
+
+E03's native screened Poisson and learned depth-conditioning paths
+now share an explicit signed original fit/held-out partition when
+enrolled. Reordering captures cannot feed an unseen check into the
+model. Duplicate originals and acquisition work/group/lineage
+shared across roles are rejected, and inferred depth can never count
+as original held-out evidence. Legacy positional portfolios can
+remain readable when the explicit policy was not selected.

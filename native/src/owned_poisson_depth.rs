@@ -10,8 +10,9 @@ pub fn conditioning(sources:&Value,profile:&Value,policy:&Value,b:&mut Budget,c:
     let metadata_bytes=(p.label_bytes as u64).checked_mul(3).and_then(|n|n.checked_add(8192)).and_then(|n|n.checked_mul(p.sources as u64)).ok_or("E_LIMIT: actual bounded depth metadata")?;
     let workspace=(values_per_view as u64).checked_mul(p.sources as u64).and_then(|n|n.checked_mul(160)).and_then(|n|n.checked_add(metadata_bytes)).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: complete source depth conditioning workspace")?;
     let baseline=b.live_bytes;b.reserve(workspace)?;let result=(||->Result<Value>{let mut output=Vec::new();let mut metadata=Vec::new();let mut total=0usize;
+        let (partition,roles)=admitted_depth_partitions(sources,&p,b,c)?;
         for index in 0..p.sources{b.charge(1,c)?;
-            if index>=sources.len()||index%p.holdout_stride==p.holdout_stride-1{
+            if index>=sources.len()||roles[index]{
                 output.push(json!({"active":false}));metadata.push(json!({"index":index,"partition":if index>=sources.len(){"absent"}else{"heldout"}}));continue;
             }
             let source=&sources[index];let v=&source["value"];let hash=digest(&source["sha256"])?;
@@ -42,6 +43,6 @@ pub fn conditioning(sources:&Value,profile:&Value,policy:&Value,b:&mut Budget,c:
                 "normalizationDepth":maximum,"observedPixels":observed,"measurementState":state,"sourceGroup":group,
                 "projectionScope":"source-bin mean depth/sigma/confidence, valid coverage, mean free depth and free coverage; originals remain authoritative"}));
         }
-        Ok(json!({"views":output,"metadata":metadata,"heldoutNumericConditioning":false}))
+        Ok(json!({"views":output,"metadata":metadata,"heldoutNumericConditioning":false,"explicitOriginalDepthPartitions":partition.explicit}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
 }

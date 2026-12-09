@@ -96,3 +96,34 @@ fn actual_depth_raster_features_exclude_heldout_values_before_owned_perception()
     sources[0]["value"]["depth"][0]=json!(1.);
     let changed=conditioning(&sources,&profile,&policy(),&mut budget(),&AtomicBool::new(false))?;assert_ne!(a["views"][0]["pixels"],changed["views"][0]["pixels"]);Ok(())
 }
+
+#[test]
+fn original_depth_partition_does_not_leak_heldout_bytes_into_learned_conditioning(){
+    let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<28);
+    let mut signed_policy=policy();signed_policy["requireExplicitDepthPartition"]=json!(true);
+    let capture=|role:&str,identity:&str,hash:&str|json!({"sha256":hash.repeat(64),"value":{
+        "schema":"asterion.depth-observations/1","sourceGroup":identity,"measurementState":"source-asserted-measured",
+        "depthConvention":"projective-denominator","frame":"registered-metric","width":3,"height":3,
+        "projection":[[1.,0.,1.,0.],[0.,1.,1.,0.],[0.,0.,1.,0.]],"depth":([1.;9]),"sigma":([0.001;9]),
+        "confidence":([1.;9]),"valid":([true;9]),"freeDepth":null,
+        "independentPartition":{"schema":"asterion.depth-independent-partition/1","role":role,"sourceWork":identity,
+            "captureLineage":[identity]}}});
+    let mut fit=capture("fit","actual-fit-work","a");
+    fit["value"]["freeDepth"]=Value::Array(vec![Value::Null;9]);
+    let mut withheld=capture("heldout","actual-heldout-work","b");
+    // A held-out source deliberately has no numeric payload for the
+    // model path. Explicit first-place held-out lineage cannot be fed by
+    // the previous automatic position-based selection.
+    withheld["value"]["depth"]=Value::Null;
+    let mut sources=json!([withheld,fit]);
+    let profile=json!({"extent":[2,2]});
+    let actual=conditioning(&sources,&profile,&signed_policy,&mut b,&c).unwrap();
+    assert_eq!(actual["metadata"][0]["partition"],"heldout");
+    assert_eq!(actual["views"][0]["active"],false);
+    assert_eq!(actual["views"][1]["active"],true);
+    assert_eq!(actual["explicitOriginalDepthPartitions"],true);
+    sources[1]["value"]["independentPartition"]["captureLineage"]=json!(["actual-heldout-work"]);
+    assert!(conditioning(&sources,&profile,&signed_policy,&mut b,&c).unwrap_err().to_string().contains("crosses"));
+    sources[1]["value"]["independentPartition"]=Value::Null;
+    assert!(conditioning(&sources,&profile,&signed_policy,&mut b,&c).unwrap_err().to_string().contains("positional split"));
+}

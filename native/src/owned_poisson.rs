@@ -44,7 +44,7 @@ fn digest(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().al
     iterations:usize,levels:usize,smoothing:usize,coarse_sweeps:usize,label_bytes:usize,holdout_stride:usize,minimum_fit:usize,minimum_heldout:usize,
     iso:f64,screen:f64,support_scale:f64,resolution_sigma:f64,normal_scale:f64,residual:f64,absolute_residual:f64,
     fit_rms:f64,heldout_rms:f64,min_confidence:f64,min_normal:f64,max_depth_jump:f64,min_depth:f64,min_area:f64,
-    rank:f64,barycentric:f64,free_sigma:f64,maximum_sigma:f64,field_separation:f64,minimum_component_volume:f64,
+    rank:f64,barycentric:f64,free_sigma:f64,maximum_sigma:f64,field_separation:f64,minimum_component_volume:f64,explicit_depth_partition:bool,
 }
 impl Policy{
     fn read(v:&Value)->Result<Self>{let p=Self{
@@ -58,7 +58,8 @@ impl Policy{
         residual:positive(&v["relativeResidualTolerance"])?,absolute_residual:positive(&v["absoluteResidualTolerance"])?,fit_rms:positive(&v["maximumFitPotentialRms"])?,heldout_rms:positive(&v["maximumHeldoutPotentialRms"])?,
         min_confidence:positive(&v["minimumConfidence"])?,min_normal:positive(&v["minimumFacingCosine"])?,max_depth_jump:positive(&v["maximumRelativeDepthJump"])?,min_depth:positive(&v["minimumPositiveDepth"])?,min_area:positive(&v["minimumDoubleArea"])?,
         rank:positive(&v["cameraRankTolerance"])?,barycentric:positive(&v["barycentricTolerance"])?,free_sigma:positive(&v["freeSpaceSigmaMargin"])?,maximum_sigma:positive(&v["maximumNormalizedSigma"])?,
-        field_separation:positive(&v["minimumIsovalueSeparation"])?,minimum_component_volume:positive(&v["minimumComponentVolume"])?,};
+        field_separation:positive(&v["minimumIsovalueSeparation"])?,minimum_component_volume:positive(&v["minimumComponentVolume"])?,
+        explicit_depth_partition:v.get("requireExplicitDepthPartition").map(|v|v.as_bool().ok_or("E_SCOPE: typed original depth partition policy")).transpose()?.unwrap_or(false),};
         if [p.sources,p.pixels,p.samples,p.components,p.cells,p.nodes,p.tetrahedra,p.nonzeros,p.stencil,p.vertices,p.faces,p.pairs,p.support,p.free_cells,p.balance,p.iterations,p.levels,p.smoothing,p.coarse_sweeps,p.label_bytes,p.minimum_fit].contains(&0)
             ||p.depth==0||p.depth>20||p.minimum_depth>p.depth||p.holdout_stride<2||p.iso>=1.||p.min_confidence>1.||p.min_normal>1.||p.rank>=1.||p.barycentric>=0.01||p.residual>=1.||p.field_separation>=p.iso{
             return Err("E_TYPE: complete bounded screened Poisson policy".into());}Ok(p)
@@ -88,16 +89,74 @@ fn inverse(a:[Point;3],p:&Policy)->Result<[Point;3]>{let s=a.iter().flat_map(|r|
 }
 fn mul(a:[Point;3],x:Point)->Point{a.map(|r|dot(r,x))}
 
+#[derive(Clone,Copy)]
+struct Partitions{explicit:bool}
+fn original_depth_label<'a>(value:&'a Value,p:&Policy)->Result<&'a str>{
+    value.as_str().filter(|s|!s.is_empty()&&s.len()<=p.label_bytes)
+        .ok_or_else(||"E_EVIDENCE: actual original depth acquisition identities".into())
+}
+fn admit_depth_identity<'a>(declarations:&mut BTreeMap<(u8,&'a str),bool>,kind:u8,identity:&'a str,heldout:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(32,c)?;b.reserve(192)?;
+    if declarations.insert((kind,identity),heldout).is_some_and(|prior|prior!=heldout){
+        return Err("E_EVIDENCE: an original depth work, group or capture lineage crosses the independent partition".into());
+    }
+    Ok(())
+}
+fn admitted_depth_partitions(sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Partitions,Vec<bool>)>{
+    if sources.len()>p.sources{return Err("E_LIMIT: actual original depth capture count".into());}
+    let explicit=p.explicit_depth_partition||sources.iter().any(|row|row["value"].get("independentPartition").is_some());
+    let roles=b.with_live_scope(|b|->Result<Vec<bool>>{
+        b.reserve(u64::try_from(sources.len())?.checked_mul(384).ok_or("E_LIMIT: actual independent depth source roster")?)?;
+        let mut declarations=BTreeMap::<(u8,&str),bool>::new();let mut originals=BTreeSet::new();let mut roles=Vec::new();
+        for (index,row) in sources.iter().enumerate(){
+            b.charge(96,c)?;
+            let source=&row["value"];
+            if source["schema"]!="asterion.depth-observations/1"||!originals.insert(digest(&row["sha256"])?){
+                return Err("E_EVIDENCE: each fitting or heldout depth view must be an actual distinct original".into());
+            }
+            let partition=&source["independentPartition"];
+            let heldout=if explicit{
+                if partition["schema"]!="asterion.depth-independent-partition/1"||partition.as_object().is_none_or(|m|m.len()!=4){
+                    return Err("E_EVIDENCE: no positional split mixed with actual signed original depth partitions".into());
+                }
+                match partition["role"].as_str(){Some("fit")=>false,Some("heldout")=>true,
+                    _=>return Err("E_EVIDENCE: actual original fit or heldout depth role".into())}
+            }else{index%p.holdout_stride==p.holdout_stride-1};
+            if heldout&&source["measurementState"]!="source-asserted-measured"{
+                return Err("E_EVIDENCE: generated or inferred depth cannot be an independent original heldout view".into());
+            }
+            // IDs are scoped by kind and cannot cross the admitted
+            // independent fit/evaluation boundary on any source index.
+            admit_depth_identity(&mut declarations,0,original_depth_label(&source["sourceGroup"],p)?,heldout,b,c)?;
+            if explicit{
+                admit_depth_identity(&mut declarations,1,original_depth_label(&partition["sourceWork"],p)?,heldout,b,c)?;
+                let captures=partition["captureLineage"].as_array().filter(|v|!v.is_empty())
+                    .ok_or("E_EVIDENCE: actual immutable original depth capture lineage")?;
+                let mut unique=BTreeSet::new();
+                for member in captures{
+                    let id=original_depth_label(member,p)?;
+                    if !unique.insert(id){return Err("E_EVIDENCE: original depth capture lineage repeats an identity".into());}
+                    admit_depth_identity(&mut declarations,2,id,heldout,b,c)?;
+                }
+            }
+            roles.push(heldout);
+        }
+        Ok(roles)
+    })?;
+    b.reserve(u64::try_from(roles.capacity())?.checked_add(64).ok_or("E_LIMIT: retained actual depth role catalog")?)?;
+    Ok((Partitions{explicit},roles))
+}
 fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,one_sided_signal:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
     let selected=array(selected)?;let sources=array(sources)?;if selected.is_empty()||selected.len()>p.sources||sources.len()>p.sources{return Err("E_EVIDENCE: bounded original depth source set".into());}
-    let mut used=BTreeSet::new();let mut hashes=BTreeSet::new();let mut groups=BTreeMap::<String,bool>::new();let mut samples=Vec::new();let mut rays=Vec::new();let mut reports=Vec::new();let mut pixels_total=0usize;
+    let (partition,roles)=admitted_depth_partitions(sources,p,b,c)?;
+    let mut used=BTreeSet::new();let mut samples=Vec::new();let mut rays=Vec::new();let mut reports=Vec::new();let mut pixels_total=0usize;
     for id in selected{b.charge(1,c)?;let id=count(id)?;if !used.insert(id){return Err("E_EVIDENCE: duplicate source in a solid fit".into());}
         let source=sources.get(id).ok_or("E_EVIDENCE: selected actual depth source is absent")?;let hash=digest(&source["sha256"])?;
-        if !hashes.insert(hash){return Err("E_EVIDENCE: duplicated original depth bytes cannot count as independent views".into());}
-        let heldout=id%p.holdout_stride==p.holdout_stride-1;let v=&source["value"];
+        let heldout=roles[id];let v=&source["value"];
         if v["schema"]!="asterion.depth-observations/1"||v["depthConvention"]!="projective-denominator"||v["imageOrigin"]!="top-left-pixel-centers"||v["lengthUnit"]!="m"{
             return Err("E_TYPE: actual native depth, camera and coordinate convention".into());}
-        let group=label(&v["sourceGroup"],p)?;if groups.insert(group.clone(),heldout).is_some_and(|old|old!=heldout){return Err("E_EVIDENCE: one asserted acquisition group crosses fit and held-out depth partitions".into());}
+        let group=label(&v["sourceGroup"],p)?;
         let frame=label(&v["frame"],p)?;let state=v["measurementState"].as_str().filter(|s|matches!(*s,"source-asserted-measured"|"owned-inferred")).ok_or("E_TYPE: explicit depth uncertainty and source authority")?;
         if v["calibration"].as_object().is_none_or(|v|v.is_empty()){return Err("E_EVIDENCE: original depth needs its actual stated camera/uncertainty calibration evidence".into());}
         let width=count(&v["width"])?;let height=count(&v["height"])?;let n=width.checked_mul(height).ok_or("E_LIMIT: depth sample image extent")?;
@@ -173,7 +232,8 @@ fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,one_sided_sig
             if samples.len()>p.samples{return Err("E_LIMIT: complete oriented source sample set".into());}
         }}
         reports.push(json!({"source":id,"handle":source["handle"],"resourcePin":source["resourcePin"],"sha256":hash,"sourceGroup":group,"frame":frame,"state":state,
-            "partition":if heldout{"heldout"}else{"fit"},"width":width,"height":height,"orientedSamples":samples.len()-begin,
+            "partition":if heldout{"heldout"}else{"fit"},"explicitOriginalPartition":partition.explicit,
+            "independentCaptureScope":v["independentPartition"],"width":width,"height":height,"orientedSamples":samples.len()-begin,
             "oneSidedMeasuredNormals":asymmetric,"rejected":rejected,
             "camera":v["projection"],"calibrationSource":{"sha256":hash,"pointer":"/calibration"},"sourceAuthority":"asserted original depth/calibration retained; not a canonical fact"}));
     }
