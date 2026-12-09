@@ -15,7 +15,7 @@ pub(crate) use exact_planes::{RationalVertex,RationalPlane};
 #[path="native_geometry_predicates.rs"]mod predicates;
 pub use predicates::{orientation_2d,orientation_3d,midpoint_with_error,distance_upper_add};
 pub(crate) use predicates::EdgeFraction;
-pub(crate) use predicates::{shell_orientation,exact_triangle_weights,planar_inverse_maps_agree};
+pub(crate) use predicates::{shell_orientation,exact_triangle_weights,planar_inverse_maps_agree,planar_material_weights};
 pub(crate) use predicates::{affine_common_plane,common_line_axis,common_plane_shift,exact_affine_enclosure,exact_barycentric_point,exact_metric_plane_crossing,exact_planar_partition,exact_triangle_envelopes,metric_plane_side,exact_radius_distance_order,parallel_envelope,planar_midpoint_domain,singleton_boundary_contact};
 
 pub type Point=[f64;3];

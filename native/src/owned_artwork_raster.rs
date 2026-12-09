@@ -68,7 +68,7 @@ impl Pigment{
         Ok(rgba)
     }
 }
-struct Cell<'a>{points:[Point;3],original:[Point;3],minimum:Point,maximum:Point,ab:Point,ac:Point,area:f64,
+struct Cell<'a>{points:[Point;3],original:[Point;3],minimum:Point,maximum:Point,
     region:&'a str,layer:u64,opacity:f64,flow:Point,pigment:Option<Pigment>,pigment_count:usize}
 struct Field<'a>{cells:Vec<Cell<'a>>,tile_map:Vec<Vec<usize>>,width:usize,height:usize,columns:usize}
 impl<'a> Field<'a>{
@@ -98,7 +98,7 @@ impl<'a> Field<'a>{
             let cell=field.cells.len();
             let minimum=std::array::from_fn(|k|points.iter().map(|p|p[k]).fold(f64::INFINITY,f64::min));
             let maximum=std::array::from_fn(|k|points.iter().map(|p|p[k]).fold(f64::NEG_INFINITY,f64::max));
-            field.cells.push(Cell{points,original,minimum,maximum,ab,ac,area,region,layer,opacity,flow,pigment,pigment_count});
+            field.cells.push(Cell{points,original,minimum,maximum,region,layer,opacity,flow,pigment,pigment_count});
             // One-cell halo is conservative at exact tile boundaries.
             let bounds=|k:usize,size:usize|(bin(minimum[k].floor()-1.,size),bin(maximum[k].ceil()+1.,size));
             let (x,z)=bounds(0,width);let (a,y)=bounds(1,height);
@@ -173,10 +173,7 @@ impl<'a> Field<'a>{
             // Exact axis extrema precede tolerant floating barycentrics,
             // so clipping the bin catalog cannot create a false hole.
             if (0..2).any(|k|p[k]<cell.minimum[k]||p[k]>cell.maximum[k]){continue;}
-            let ap=subtract(p,cell.points[0]);
-            let v=determinant(ap,cell.ac)/cell.area;let w=determinant(cell.ab,ap)/cell.area;
-            let bary=[(1.-v)-w,v,w];
-            if !bary.iter().all(|x|(0. ..=1.).contains(x)){continue;}
+            let Some(bary)=crate::native_geometry::planar_material_weights(p,cell.points,b,c)?else{continue;};
             if let Some((prior,_))=result{
                 if prior.layer>cell.layer{continue;}
                 if prior.layer==cell.layer{

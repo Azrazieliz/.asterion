@@ -729,15 +729,6 @@ def _raster_functions(functions, define, call, plan, policy):
     if channels not in (3, 4):
         raise OwnedFault("invalid_resource_profile", "Native artwork consumes actual RGB or RGBA source pixels")
     xy = List(Z("rem", V("pixel"), C(width)), Z("div", V("pixel"), C(width)))
-    sub = lambda a, b: Call("style.sub", a, b)
-    cross = lambda a, b: A("sub", A("mul", At(a, C(0)), At(b, C(1))), A("mul", At(a, C(1)), At(b, C(0))))
-    barycentric = L([("a", At(V("points"), C(0))), ("b", At(V("points"), C(1))), ("c", At(V("points"), C(2))),
-        ("ab", sub(V("b"), V("a"))), ("ac", sub(V("c"), V("a"))), ("ap", sub(V("point"), V("a"))),
-        ("area", cross(V("ab"), V("ac")))], Require(Q("gt", A("abs", V("area")), C(policy["minimumArea"])),
-            L([("v", A("div", cross(V("ap"), V("ac")), V("area"))), ("w", A("div", cross(V("ab"), V("ap")), V("area")))],
-                List(A("sub", A("sub", C(1.0), V("v")), V("w")), V("v"), V("w"))), "actual-nondegenerate-planar-sampling-cell"))
-    define("barycentric", ["points", "point"], barycentric)
-    define("contains", ["weights"], _all(V("weights"), Both(Q("ge", V("item"), C(0.0)), Q("le", V("item"), C(1.0)))))
     selected_fields = lambda effect: Filter(V("fields"), Both(Q("eq", G(V("item"), "/mapping/region"), G(V("region"), "/id")),
         Q("eq", G(V("item"), "/effect"), C(effect))))
     opacity = L([("members", selected_fields("opacity"))], Require(Either(Q("le", Len(V("members")), C(1)),
@@ -766,8 +757,9 @@ def _raster_functions(functions, define, call, plan, policy):
                     opacity=V("opacity"), flow=V("flow"), pigment=V("pigment"), layer=G(V("region"), "/layer"), face=V("face")),
                 "planar-deformation-preserves-actual-sampling-cell-orientation")), "face")), "region"))
     define("cells", ["artwork", "positions", "fields", "sampleIndex"], cells)
-    hits = Filter(Map(V("cells"), L([("weights", call("barycentric", G(V("cell"), "/points"), V("point")))],
-        R(cell=V("cell"), weights=V("weights"), contains=call("contains", V("weights")))), "cell"), G(V("item"), "/contains"))
+    weights = {"op": "geometry.planar-ray-weights", "points": G(V("cell"), "/points"), "point": V("point")}
+    hits = Filter(Map(V("cells"), L([("weights", weights)],
+        R(cell=V("cell"), weights=V("weights"), contains=Q("ne", V("weights"), C(None)))), "cell"), G(V("item"), "/contains"))
     # Resolve every intersected depth, including those hidden by a nearer
     # surface. A top-only fold made ambiguity depend on cell enumeration.
     define("hit-list", ["cells", "point"], hits)

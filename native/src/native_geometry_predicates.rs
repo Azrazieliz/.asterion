@@ -28,6 +28,48 @@ pub fn orientation_3d(points:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<Orde
     if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite exact spatial coordinates".into());}
     b.reserve(EXACT_SCRATCH)?;let result=orient3(points,&mut Arithmetic{budget:b,cancel:c}).map(|v|sign_order(v.sign()));b.release(EXACT_SCRATCH);result
 }
+/// A directed membership filter with exact binary64 boundary admission.
+/// The returned weights are sampling coordinates, not incidence evidence:
+/// the admission itself uses outward intervals or exact dyadic rationals.
+pub(crate) fn planar_material_weights(point:[f64;2],placed:[[f64;2];3],b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<[f64;3]>>{
+    use crate::owned_mechanics::interval::Range;
+    if point.into_iter().chain(placed.into_iter().flatten()).any(|x|!x.is_finite()){
+        return Err("E_TYPE: finite actual planar material incidence".into());
+    }
+    b.charge(96,c)?;
+    if (0..2).any(|axis|{
+        let lo=placed.iter().map(|q|q[axis]).fold(f64::INFINITY,f64::min);
+        let hi=placed.iter().map(|q|q[axis]).fold(f64::NEG_INFINITY,f64::max);
+        point[axis]<lo||point[axis]>hi
+    }){return Ok(None);}
+    let sub=|a:[f64;2],z:[f64;2]|[0,1].map(|i|Range::exact(a[i]).sub(Range::exact(z[i])));
+    let det=|u:[Range;2],v:[Range;2]|u[0].mul(v[1]).sub(u[1].mul(v[0]));
+    let [a,z,q]=placed;
+    let u=sub(z,a);let v=sub(q,a);let d=sub(point,a);
+    let area=det(u,v);
+    if area.defined&&(area.low>0.||area.high<0.){
+        if let Some(vertex)=placed.iter().position(|q|*q==point){
+            let mut weights=[0.;3];weights[vertex]=1.;return Ok(Some(weights));
+        }
+    }
+    let t=det(d,v).div(area);let u=det(u,d).div(area);
+    let ranges=[Range::exact(1.).sub(t).sub(u),t,u];
+    if ranges.iter().any(|r|r.defined&&(r.high<0.||r.low>1.)){return Ok(None);}
+    if ranges.iter().all(|r|r.defined&&r.low>0.&&r.high<1.){
+        let diff=|a:[f64;2],z:[f64;2]|[a[0]-z[0],a[1]-z[1]];
+        let det=|u:[f64;2],v:[f64;2]|u[0]*v[1]-u[1]*v[0];
+        let u=diff(z,a);let v=diff(q,a);let d=diff(point,a);let area=det(u,v);
+        let x=det(d,v)/area;let y=det(u,d)/area;
+        return Ok(Some([(1.-x)-y,x,y]));
+    }
+    // A real shared edge can round to a negative weight, e.g.
+    // 1 - 0.9 - 0.1. Exact dyadic incidence cannot lose that layer.
+    let lift=|p:[f64;2]|[p[0],p[1],0.];
+    Ok(exact_triangle_weights(lift(point),placed.map(lift),b,c)?.map(|w|
+        w.map(|[lo,hi]|lo+(hi-lo)*0.5)))
+}
+
 /// Compare two actual inverse affine material addresses at the same planar
 /// ray. The source position is a rational combination of the original
 /// triangle and signed flow, not a rounded barycentric interpolation.
