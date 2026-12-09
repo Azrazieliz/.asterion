@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-09 00:08 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint: `ff220ddbd6369b4d55b2699b64d723e1353a18ed`.
+checkpoint before the following source additions: `ff220ddbd6369b4d55b2699b64d723e1353a18ed`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -3436,3 +3436,18 @@ still comes from the stored numerical trajectory. Future source
 distinguishes a lossy large clock, its negative and a small exact
 dyadic case. This is a tighter source proof, not an alternative
 clock format or an empirical dynamics pass.
+
+### Independently measured subregions of mixed Character source facets
+
+Controlled paired acquisition can now extract actual native child
+patches of an otherwise unresolved mixed body/equipment triangle.
+The signed dyadic chart retains individual fit/heldout original
+identities per child and rejects a child upon any opposite-class
+support. The bounded exact affine predicate verifies each output
+vertex in its real parent, and existing-equipment children reopen
+through the ordinary isolated native element operation. The normal
+Character acquisition result retains the child patches and genuine
+unknowns side by side. No parent label, hidden shape, canonical
+mutation or compulsory joining of unsupported boundaries is claimed.
+Future source includes independent original fit/heldout depth
+captures with both roles in the actual same parent facet.

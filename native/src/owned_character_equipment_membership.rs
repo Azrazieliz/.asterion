@@ -11,6 +11,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_independent_body.rs"]mod independent_body;
 #[path="owned_character_body_rig.rs"]mod body_rig;
 #[path="owned_character_independent_body_appearance.rs"]mod independent_body_appearance;
+#[path="owned_character_membership_subfacets.rs"]mod subfacets;
 
 
 fn key(value:&Value)->Result<&str>{
@@ -40,7 +41,7 @@ fn source_pins<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&At
 }
 struct Settings{
     floor:usize,min_fit:usize,min_check:usize,cells:usize,band:usize,
-    shell_error:f64,interval_width:f64,same:f64,differ:f64,max_pixel_error:f64,complementary_pairs:bool,
+    shell_error:f64,interval_width:f64,same:f64,differ:f64,max_pixel_error:f64,complementary_pairs:bool,partial_subfacets:Option<usize>,
 }
 impl Settings{
     fn read(policy:&Value)->Result<Self>{
@@ -51,9 +52,10 @@ impl Settings{
             max_pixel_error:positive(&policy["maximumPixelLocalizationError"])?,
             complementary_pairs:match policy.get("allowComplementaryIndependentPairCoverage"){
                 None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: signed complementary body and equipment coverage")?
-            }};
+            },partial_subfacets:policy.get("maximumMixedFacetSubcells").map(size).transpose()?};
         if !(2..=10).contains(&s.cells)||s.floor>16||s.min_fit>8||s.min_check>8||s.band>256||s.shell_error>0.05||s.interval_width>0.05
-            ||s.same>0.05||s.differ>1.||s.differ<=s.same||s.max_pixel_error>0.499{
+            ||s.same>0.05||s.differ>1.||s.differ<=s.same||s.max_pixel_error>0.499||
+            s.partial_subfacets.is_some_and(|v|v>65_536||!s.cells.is_power_of_two()){
             return Err("E_TYPE: separate bounded calibrated body matching, equipment difference and sampling uncertainty".into());
         }
         Ok(s)
@@ -179,6 +181,7 @@ struct FaceDecision{
     // The class need not be duplicated here: any pair observing both
     // classes anywhere on a facet prevents publication of that facet.
     every_cell:Option<Vec<[u8;2]>>,
+    partial:Option<Vec<subfacets::CellWitness>>,
 }
 fn all_subcells(n:usize)->impl Iterator<Item=usize>{
     (0..n).flat_map(move |i|(0..(n-i)).flat_map(move |j|{
@@ -187,7 +190,7 @@ fn all_subcells(n:usize)->impl Iterator<Item=usize>{
     }))
 }
 impl FaceDecision{
-    fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
         self.contradicted|=vote.counts[CONFLICT]>0;
         for k in [BODY,EQUIPMENT]{
             self.observed[k]|=vote.counts[k]>0;
@@ -204,6 +207,17 @@ impl FaceDecision{
                 }
             }
         }
+        if let Some(ledger)=&mut self.partial{
+            let source=1u16.checked_shl(u32::try_from(source_index)?).ok_or("E_LIMIT: actual paired membership evidence roster")?;
+            for cell in all_subcells(s.cells){
+                b.charge(32,c)?;
+                for role in [BODY,EQUIPMENT]{
+                    let seen=vote.cells[cell][role];
+                    if seen!=0{ledger[cell].observed[role]|=source;}
+                    if seen>=s.floor{ledger[cell].qualified[role][usize::from(heldout)]|=source;}
+                }
+            }
+        }
         Ok(())
     }
     fn restricted_counts(&self,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<[u8;2]>>{
@@ -217,7 +231,7 @@ impl FaceDecision{
     }
 }
 fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&Settings,decision:&mut [FaceDecision],
-    bytes:&mut usize,retain_bare:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Comparison>{
+    bytes:&mut usize,retain_bare:Option<usize>,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<Comparison>{
     let result=b.with_live_scope(|b|->Result<Comparison>{
         b.reserve(u64::try_from(vertices.len())?.checked_mul(96).ok_or("E_LIMIT: actual equipped native-shell projection")?)?;
         let mut points=Vec::new();points.try_reserve_exact(vertices.len())?;
@@ -297,7 +311,7 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
         for (face,vote) in votes{
             b.charge(48,c)?;b.reserve(4096)?;
             let out=decision.get_mut(face).ok_or("E_INTEGRITY: actual paired-state face incidence")?;
-            out.accumulate(&vote,s,pair.heldout,b,c)?;
+            out.accumulate(&vote,s,pair.heldout,source_index,b,c)?;
             let covered_cells=if s.complementary_pairs{
                 b.charge(u64::try_from(cells)?.checked_mul(16).ok_or("E_LIMIT: effective per-pair coverage work")?,c)?;
                 b.reserve(u64::try_from(cells)?.checked_mul(128).ok_or("E_LIMIT: retained exact per-pair covered cells")?)?;
@@ -469,16 +483,24 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
                 .ok_or("E_LIMIT: retained independently witnessed equipment subcell counts")?)?;
             for vote in &mut votes{b.charge(u64::try_from(extent)?,c)?;vote.every_cell=Some(vec![[0;2];extent]);}
         }
+        if s.partial_subfacets.is_some(){
+            let extent=s.cells*s.cells*2;
+            let row=u64::try_from(extent)?.checked_mul(u64::try_from(std::mem::size_of::<subfacets::CellWitness>())?)
+                .and_then(|v|v.checked_add(96)).ok_or("E_LIMIT: retained native controlled subfacet evidence row")?;
+            b.reserve(u64::try_from(triangles.len())?.checked_mul(row).ok_or("E_LIMIT: retained native controlled subfacet evidence")?)?;
+            for vote in &mut votes{b.charge(u64::try_from(extent)?,c)?;vote.partial=Some(vec![subfacets::CellWitness::default();extent]);}
+        }
         let counterpart=if request["reconstructBareBodyCounterpart"]==true{
             Some(bare_counterpart::Settings::read(&policy["bareCounterpart"],&pairs)?)
         }else{None};
         let mut diagnostics=Vec::new();
         let mut bare_clouds=Vec::new();
-        for pair in &pairs{
+        for (source_index,pair) in pairs.iter().enumerate(){
             let retain=counterpart.as_ref().and_then(|v|v.retention_for(pair));
-            let result=compare(pair,vertices,triangles,near,&s,&mut votes,&mut bytes,retain,b,c)?;
+            let result=compare(pair,vertices,triangles,near,&s,&mut votes,&mut bytes,retain,source_index,b,c)?;
             b.reserve(256)?;diagnostics.push(result.receipt);bare_clouds.push(result.bare_rays);
         }
+        let partial=subfacets::construct(&votes,&s,&pairs,vertices,triangles,policy,&request["frame"],b,c)?;
         let mut labels=Vec::new();let mut assignments=Vec::new();let mut resolved=[0usize;2];
         for (face,vote) in votes.into_iter().enumerate(){
             b.charge(32,c)?;
@@ -521,6 +543,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             "scope":"Actual equipped shell facets observed from separately fit and held-out controlled body/equipment depth pairs. Mixed, missing and contradictory evidence remains unresolved. Hidden bare body was not fabricated.",
             "canonicalMutation":false});
         result["faceAssignments"]=Value::Array(assignments);result["regions"]=regions;
+        if !partial.is_null(){result["independentlyMeasuredMixedFacetSubregions"]=partial;}
         result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;result["independentBodyRepresentation"]=body;result["independentBodyRigBinding"]=body_binding;result["independentBodyAppearance"]=appearance;Ok(result)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -549,7 +572,7 @@ mod tests{
             let mut vote=Votes::new(4);vote.counts[EQUIPMENT]=4;
             for cell in cells.iter().skip(batch*2).take(2){vote.cells[*cell][EQUIPMENT]=s.floor;}
             vote.seen_cells[EQUIPMENT]=2;
-            actual.accumulate(&vote,&s,heldout,&mut b,&c).unwrap();
+            actual.accumulate(&vote,&s,heldout,0,&mut b,&c).unwrap();
             let counts=actual.restricted_counts(&s,&mut b,&c).unwrap();
             if !heldout||batch==0{assert!(classification(&actual,&s,counts).0.is_none());}
         }}
@@ -605,7 +628,9 @@ mod tests{
     }
     fn operation(mixed:bool)->(Value,Value,[Value;1]){operation_with_bare_offset(mixed,0.)}
     fn operation_with_bare_offset(mixed:bool,bare_displacement:f64)->(Value,Value,[Value;1]){
-        let captures=[pair(0,false,0.),pair(1,mixed,bare_displacement)];
+        operation_with_captures([pair(0,false,0.),pair(1,mixed,bare_displacement)])
+    }
+    fn operation_with_captures(captures:[Value;2])->(Value,Value,[Value;1]){
         let pins=captures.iter().map(|view| {
             let resource=|role:&str|json!({"sourceRoot":view[role]["nativeDepth"]["sourceRoot"],"captureRoot":view[role]["evidenceRoot"],
                 "sha256":view[role]["nativeDepth"]["sha256"],"encodedBytes":view[role]["nativeDepth"]["encodedBytes"]});
@@ -655,6 +680,25 @@ mod tests{
         assert!(output["faceAssignments"][1]["class"].is_null());
         request["membershipPairs"][1]["bare"]["captureLineage"]=json!(["paired-study-session-0"]);
         assert!(classify_fixture(&request,&policy,&shell).unwrap_err().to_string().contains("must not reuse"));
+    }
+    #[test]
+    fn actual_mixed_facet_yields_separately_witnessed_subfacets_without_completing_the_parent(){
+        let (request,mut policy,shell)=operation_with_captures([pair(0,true,0.),pair(1,true,0.)]);
+        policy["coverageSubdivisions"]=json!(4);
+        policy["maximumMixedFacetSubcells"]=json!(16);
+        let vertices=[[1.25,0.,1.],[1.25,1.,1.],[2.25,0.,1.]];
+        let output=separate(&request,&policy,&shell,&vertices,&[[0,1,2]],&Value::Null,0.001,
+            &mut Budget::new(1<<27,1<<28),&AtomicBool::new(false)).unwrap();
+        assert!(output["faceAssignments"][0]["class"].is_null());
+        let patch=&output["independentlyMeasuredMixedFacetSubregions"];
+        let cells=patch["independentlyWitnessedSubcells"].as_array().unwrap();
+        assert!(cells.iter().any(|v|v["role"]=="body"));
+        assert!(cells.iter().any(|v|v["role"]=="separable-equipment"&&
+            v["nativeIndependentSurfacePatch"]["isolation"]["owner"]=="independent-cloak"));
+        assert!(cells.iter().all(|v|v["fit"][0]["root"]=="paired-study-0"&&v["heldout"][0]["root"]=="paired-study-1"));
+        assert!(patch["unresolvedSubcells"].as_u64().unwrap()>0);
+        assert_eq!(patch["parentFacetRemainsUnresolved"],true);
+        assert_eq!(patch["canonicalMutation"],false);
     }
     fn enable_bare_counterpart(request:&mut Value,policy:&mut Value){
         request["reconstructBareBodyCounterpart"]=json!(true);

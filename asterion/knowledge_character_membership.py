@@ -85,6 +85,11 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         fail("invalid_character_membership", "Leave a real metric uncertainty interval and admit the actual independently measured pair support")
     if complementary:
         policy["allowComplementaryIndependentPairCoverage"]=True
+    if "maximumMixedFacetSubcells" in raw:
+        if policy["coverageSubdivisions"] not in (2, 4, 8):
+            fail("invalid_character_membership", "Exact native mixed-facet subdivision needs a dyadic measured chart")
+        policy["maximumMixedFacetSubcells"]=natural("maximumMixedFacetSubcells",1,65_536)
+
     seen = {*hull_roots, *hull_assets, *[pin["sha256"] for pin in hull_assets.values()], pose, bare, equipped}
     handles = set()
 
