@@ -958,11 +958,11 @@ class NativeIndependentInstrument:
                         payload[side]["reviewArtifacts"] = native_value(artifact_bindings(actual), budget=budget)
                         payload[side]["protectedOwnerReview"] = self.review_source.read(task, side, budget)
             extent = len(canonical(payload))
-            scoped = replace(self.context, budget=budget)
+            scoped = replace(self.context, budget=budget, receipts=[])
             with reserved(budget, extent * 8):
                 result = scoped.invoke_offer(self.offer, {self.request_role: payload})[self.result_role]
                 input_digest = digest(payload)
-            if not isinstance(result, dict) or not scoped.receipts or not scoped.receipts[-1].get("receipt"):
+            if not isinstance(result, dict) or len(scoped.receipts) != 1 or not scoped.receipts[0].get("receipt"):
                 fail("invalid_verifier", "Independent measurement has no actual native invocation receipt")
             if result.get("instrumentRevision", self.revision) != self.revision:
                 fail("invalid_verifier", "Measurement claims a different instrument from its actual pinned invocation")
@@ -988,9 +988,94 @@ class NativeIndependentInstrument:
         return result
 
 
+def validate_frozen_strata(tasks, allocated, declared):
+    """Match the independent allocation of applicable gate/profile/stratum cells.
+
+    Applicability is not inferred from completed tasks. G11 construction
+    modes are distinct even when their profile and stratum names coincide.
+    """
+    def normalize(rows):
+        if not isinstance(rows, (list, tuple)) or not rows:
+            fail("incomplete_validation", "An independent applicable stratum allocation is required")
+        result = {}
+        for row in rows:
+            if not isinstance(row, dict) or set(row) not in (
+                    {"gate", "profile", "stratum", "observables"},
+                    {"gate", "profile", "stratum", "observables", "constructionMode"}):
+                fail("invalid_validation", "Invalid frozen gate stratum allocation")
+            gate, profile, stratum = row["gate"], row["profile"], row["stratum"]
+            mode = row.get("constructionMode")
+            if (not all(isinstance(value, str) and value for value in (gate, profile, stratum))
+                    or gate not in GATES or profile not in PROFILES
+                    or mode is not None and (gate != "G11" or mode not in ("original", "reconstruction"))):
+                fail("invalid_validation", "Frozen gate stratum is outside the controlling scope")
+            names = row["observables"]
+            if (not isinstance(names, (list, tuple)) or not names
+                    or not all(isinstance(name, str) for name in names)
+                    or len(set(names)) != len(names) or not set(names) <= GATE_OBSERVABLES[gate]):
+                fail("invalid_validation", "Frozen stratum contains unknown or repeated observations")
+            key = (gate, profile, stratum, mode)
+            if key in result:
+                fail("invalid_validation", "Frozen gate stratum repeats its independent scope")
+            result[key] = frozenset(names)
+        return result
+
+    required = normalize(allocated)
+    if normalize(declared) != required:
+        fail("evidence_leakage", "Release plan changed the independently allocated applicable strata")
+    observed = {key: set() for key in required}
+    for task in tasks:
+        key = (task["gate"], task["profile"], task["stratum"], task.get("constructionMode"))
+        if key not in required or not set(task["observables"]) <= required[key]:
+            fail("incompatible_validation", "Frozen trial escapes its allocated stratum", task=task["identity"])
+        observed[key].update(task["observables"])
+    missing = [{"gate": key[0], "profile": key[1], "stratum": key[2],
+                "constructionMode": key[3], "observables": sorted(names - observed[key])}
+               for key, names in required.items() if names - observed[key]]
+    if missing:
+        fail("incomplete_validation", "Frozen release allocation omits applicable per-stratum observations", missing=missing)
+    return required
+
+
+def validate_observation_binding(actual, task, binding):
+    """Validate recovered and live observations against the same frozen scope."""
+    if not isinstance(actual, dict) or not actual.get("receipt"):
+        return "actual_independent_observation_missing"
+    fingerprint = actual.get("inputDigest")
+    if (not isinstance(fingerprint, str) or len(fingerprint) != 64
+            or any(ch not in "0123456789abcdef" for ch in fingerprint)):
+        return "actual_independent_input_digest_invalid"
+    if (actual.get("instrumentOwner") != binding["owner"]
+            or actual.get("instrumentRevision") != binding["revision"]
+            or actual.get("kind") != binding["kind"]):
+        return "actual_instrument_does_not_match_frozen_binding"
+    if (actual.get("evidence") != task["evidence"]
+            or actual.get("independent_group") != task["independent_group"]
+            or actual.get("source_role") == "candidate_generated_truth"):
+        return "actual_independent_evidence_scope_changed"
+    if actual["kind"] == "exact":
+        if actual.get("verdict") not in ("true", "false", "unknown"):
+            return "invalid_exact_verdict"
+    elif actual["kind"] == "empirical":
+        if actual.get("stratum") != task["stratum"]:
+            return "actual_independent_stratum_changed"
+        for name in ("baseline_loss", "candidate_loss"):
+            value = actual.get(name)
+            if type(value) not in (int, float):
+                return "actual_independent_loss_invalid"
+            try:
+                if not math.isfinite(float(value)):
+                    return "actual_independent_loss_invalid"
+            except OverflowError:
+                return "actual_independent_loss_invalid"
+    else:
+        return "unclassified_independent_observation"
+    return None
+
+
 class CompleteProductPlan:
     """Freeze scope before acquisition feedback can influence held-out trials."""
-    def __init__(self, plan, *, annex_clauses):
+    def __init__(self, plan, *, annex_clauses, applicable_strata=None):
         from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS, numerical_references
         self.plan = json.loads(canonical(plan))
         plan = self.plan
@@ -1066,6 +1151,7 @@ class CompleteProductPlan:
             if set(REQUIRED_OBSERVATIONS[fixture])-worked_coverage[fixture] or equations[fixture]-equation_coverage[fixture]}
         if missing_worked:
             fail("incomplete_validation","Fixture IDs alone do not provide the complete worked native scenarios and independent equations",missing=missing_worked)
+        validate_frozen_strata(tasks, applicable_strata, plan.get("stratumScope"))
         from .wp08_g17_allocation import validate_g17_plan_tasks
         validate_g17_plan_tasks(tasks, annex_clauses=annex_clauses)
         self.identity = digest(self.plan)
@@ -1084,14 +1170,17 @@ class CompleteProductPlan:
             task = expected[identity]
             if row.get("independent_group") != task["independent_group"] or row.get("evidence") != task["evidence"]:
                 fail("evidence_leakage", "Observed result changed the frozen grouping or source")
+            if any(row.get(field) != task[field] for field in ("gate", "profile", "stratum")):
+                fail("evidence_leakage", "Observed result escaped the frozen gate, derivative or stratum", task=identity)
             observations = row.get("observations", {})
+            if not isinstance(observations, dict) or not set(observations) <= set(task["instruments"]):
+                fail("invalid_evaluation", "Observed result contains an unallocated instrument", task=identity)
             for observable in task["instruments"]:
                 actual = observations.get(observable)
                 binding = task["instruments"][observable]
-                if not actual or not actual.get("receipt") or actual.get("inputDigest") is None:
-                    failures.append({"task": identity, "observable": observable, "reason": "actual_independent_observation_missing"})
-                elif actual.get("instrumentOwner") != binding["owner"] or actual.get("instrumentRevision") != binding["revision"] or actual.get("kind") != binding["kind"]:
-                    failures.append({"task": identity, "observable": observable, "reason": "actual_instrument_does_not_match_frozen_binding"})
+                invalid = validate_observation_binding(actual, task, binding)
+                if invalid is not None:
+                    failures.append({"task": identity, "observable": observable, "reason": invalid})
                 elif actual.get("kind") == "exact" and actual.get("verdict") != "true":
                     failures.append({"task": identity, "observable": observable, "reason": actual.get("verdict", "unknown")})
                 elif actual.get("kind") == "empirical":
