@@ -953,10 +953,35 @@ fn shared_plane_expression(a:&Triangle,z:&Triangle,sources:&[Value],b:&mut Budge
     Ok(matched)
 }
 #[derive(Clone,Copy)]
-struct BoundaryLaw<'a>{id:&'a str,vertex_anchors:Option<(usize,usize)>,anchor_rows:Option<[[f64;3];2]>,sliding_normal:Option<[f64;3]>}
+struct BoundaryLaw<'a>{id:&'a str,vertex_anchors:Option<(usize,usize)>,anchor_rows:Option<[[f64;3];2]>,sliding_normal:Option<[f64;3]>,frictionless_finite_patch:bool}
 fn anchor_row(value:&Value)->Option<[f64;3]>{
     let values=value.as_array().filter(|v|v.len()==3)?;
     Some([values[0].as_f64()?,values[1].as_f64()?,values[2].as_f64()?])
+}
+fn invariant_normal_covector_axes(a:&Triangle,z:&Triangle,source:&[Value],weights:[[f64;3];2],
+    b:&mut Budget,c:&AtomicBool)->Result<[bool;3]>{
+    // Exact barycentric totals are required: otherwise even an identical
+    // normal motion on every corner would rescale the virtual-work load.
+    for row in weights{
+        if row.iter().any(|w|!w.is_finite()||*w<0.)||
+            crate::native_geometry::exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]{
+            return Ok([false;3]);
+        }
+    }
+    let mut axes=[true;3];
+    for (axis,uniform) in axes.iter_mut().enumerate(){for face in [a,z]{
+        let term=&source[face.vertices[0]]["position"][axis];
+        for &vertex in &face.vertices[1..]{
+            let other=&source[vertex]["position"][axis];
+            let work=crate::native_program::value_bytes(other,b.max_bytes,0)?
+                .checked_add(crate::native_program::value_bytes(term,b.max_bytes,0)?)
+                .ok_or("E_LIMIT: actual finite normal covector source")?;
+            b.charge(work,c)?;
+            if term!=other{*uniform=false;break;}
+        }
+        if !*uniform{break;}
+    }}
+    Ok(axes)
 }
 fn exact_cell_anchor_coincidence(a:[Point;3],z:[Point;3],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     // Exact constant enclosures over the entire cell, not a sampled pose.
@@ -1226,9 +1251,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let mut exact_sliding_edge=None;
     let mut exact_collinear_anchor_coincidence=None;
     let mut affine_local_distance=None;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         let mut cell_coplanar_anchor=false;
+        let mut cell_sliding_patch_axis=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1295,6 +1321,37 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }else{None};
                     exact_affine_plane=oblique.is_some();
                     planar_contact=coplanar_contact(a,z,common,oblique,b,c)?;
+                    if zero_thickness&&common_frame.is_none()&&
+                        program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
+                        if let Some(weights)=law.filter(|row|row.frictionless_finite_patch).and_then(|row|row.anchor_rows){
+                            let uniform=if let Some(value)=normal_covector_axes{value}else{
+                                let value=invariant_normal_covector_axes(&triangles[first],&triangles[second],sources,weights,b,c)?;
+                                normal_covector_axes=Some(value);value
+                            };
+                            // Establish the actual world plane over the cell.
+                            // The finite projected contact patch may move; the
+                            // generalized normal covector cannot depend on
+                            // the pressure's location on either source face.
+                            for k in 0..3{
+                                if !uniform[k]{continue;}
+                                let level=world_a[0][k].low;
+                                if !world_a.iter().chain(&world_z).all(|p|p[k].defined&&
+                                    (common[k]||p[k].low==level&&p[k].high==level)){continue;}
+                                let an=cross(subtract(world_a[1],world_a[0]),subtract(world_a[2],world_a[0]));
+                                let zn=cross(subtract(world_z[1],world_z[0]),subtract(world_z[2],world_z[0]));
+                                let opposed=dot(an,zn);
+                                if opposed.defined&&opposed.high<0.&&
+                                    (planar_contact.is_some_and(|(axis,_,_,_)|axis==k)||
+                                     projected_sat_overlap(world_a,world_z,an,zn,b,c)?){
+                                    cell_sliding_patch_axis=Some(k);
+                                    if planar_contact.is_none(){
+                                        planar_contact=Some((k,"strict-open-projected-sat-overlap",0,0));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     if admitted_constraint.is_some()&&planar_contact.is_some()&&zero_thickness{
                         b.charge(96,c)?;
                         let an=cross(subtract(a[1],a[0]),subtract(a[2],a[0]));
@@ -1673,8 +1730,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             if let Some((_,margin))=proof.margin{observed_grazing_margin(margin,path,time,segment,width,program,b,c)?}else{None}
         }else{None};
         // A geometric permission alone is not a finite load seat. Retain
-        // only positive-duration exact focal contact backed by the actual
-        // admitted anchors, never merely a proximity or endpoint event.
+        // only positive-duration exact focal or distributed finite contact,
+        // never merely a proximity or endpoint event.
         let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
             &&!separated&&!thick_overlap&&crossing.is_none(){
             if let Some(law)=law{
@@ -1684,13 +1741,16 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                         "exact-closed-edge-anchors"
                     }else if admitted_point{"exact-isolated-material-corner"}
                     else if cell_coplanar_anchor{"exact-coincident-anchors-on-opposed-faces"}
+                    else if admitted_patch&&cell_sliding_patch_axis.is_some(){"exact-moving-open-patch-with-uniform-normal-covector"}
                     else if admitted_thick&&(exact_envelope.as_ref().is_some_and(|p|p.author_anchors_at_minimum)
                          ||anchor_envelope.is_some()||harmonic_envelope.is_some()
                          ||normalized_envelope.is_some_and(|(p,_,_)|p.margin.is_none())){
                         "exact-finite-thickness-material-minimum"
                     }else{""};
                 if proof.is_empty(){None}else{Some(json!({"constraint":law.id,"actualTriangles":[first,second],
-                    "parameter":[segment.low,segment.high],"kind":proof,"forceNotYetProved":true}))}
+                    "parameter":[segment.low,segment.high],"kind":proof,
+                    "uniformNormalCovectorAxis":cell_sliding_patch_axis,
+                    "pressureDistributionIdentified":false,"forceNotYetProved":true}))}
             }else{None}
         }else{None};
         let contact_patch=planar_contact.map(|(axis,kind,a,z)|json!({"planeAxis":axis,"predicate":kind,
@@ -2009,7 +2069,8 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
                 if let [Some(a),Some(z),Some(w)]=[constant(&normal[0]),constant(&normal[1]),constant(&normal[2])]{Some([a,z,w])}else{None}
             }else{None}
         }else{None};
-        let law=BoundaryLaw{id:identity,vertex_anchors,anchor_rows,sliding_normal};
+        let law=BoundaryLaw{id:identity,vertex_anchors,anchor_rows,sliding_normal,
+            frictionless_finite_patch:binding.is_object()&&constraint["friction"]["coefficient"].as_f64()==Some(0.)};
         admitted.entry((first.min(second),first.max(second))).or_default().push(TimedLaw{law,range});
     }
     if windows.values().any(Option::is_some){return Err("E_SCOPE: an active contact window did not bind an actual authorized geometry/constraint pair".into());}
@@ -2189,8 +2250,8 @@ mod tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:false};
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
         let mut policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
-        let mut lanes=[TimedLaw{law:BoundaryLaw{sliding_normal:None,id:"first-contact-anchor",vertex_anchors:None,anchor_rows:Some([[0.5,0.25,0.25],[0.5,0.25,0.25]])},range:[0.,0.5]},
-            TimedLaw{law:BoundaryLaw{sliding_normal:None,id:"second-contact-anchor",vertex_anchors:None,anchor_rows:Some([[0.5,0.125,0.375],[0.5,0.375,0.125]])},range:[0.5,1.]}];
+        let mut lanes=[TimedLaw{law:BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"first-contact-anchor",vertex_anchors:None,anchor_rows:Some([[0.5,0.25,0.25],[0.5,0.25,0.25]])},range:[0.,0.5]},
+            TimedLaw{law:BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"second-contact-anchor",vertex_anchors:None,anchor_rows:Some([[0.5,0.125,0.375],[0.5,0.375,0.125]])},range:[0.5,1.]}];
         let verified=pair_with_laws(0,1,&triangles,&sources,&path,0.,&program,&policy,&lanes,None,&mut b,&c).unwrap();
         assert_eq!(verified["state"],"proved");
         assert_eq!(verified["authorizedBoundaryLawWindows"][0]["admittedConstraint"],"first-contact-anchor");
@@ -2364,7 +2425,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.35],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"existing-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"existing-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         let proof=&result["intervals"][0];
         assert_eq!(proof["parameter"],json!([0.,1.]));
@@ -2451,7 +2512,7 @@ mod translated_contact_tests{
             current_velocity:&[0.,0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"existing-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"existing-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
         assert_eq!(result["intervals"][0]["coplanarContactWitness"]["exactCommonAffinePlane"],true);
@@ -2474,7 +2535,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.25],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let allowed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"signed-bound-edge",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let allowed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-bound-edge",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(allowed["state"],"proved");
         assert_eq!(allowed["intervals"][0]["classification"],"proved-admitted-moving-edge-contact");
         assert_eq!(allowed["intervals"][0]["parameter"],json!([0.,1.]));
@@ -2518,7 +2579,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.125],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-finite-edge-roots",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-finite-edge-roots",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         let row=&result["intervals"][0];
@@ -2547,7 +2608,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.25],current:&[0.25],current_velocity:&[0.25],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":16,"maximumDepth":5,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:Some([0.,0.,1.]),id:"independent-frictionless-edge-plane",
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:Some([0.,0.,1.]),id:"independent-frictionless-edge-plane",
             vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
@@ -2559,7 +2620,7 @@ mod translated_contact_tests{
         assert_eq!(contact["continuousLoadTransferProved"],false);
         assert!(contact["materialEdgeParameterEnclosures"][0][1].as_f64().unwrap()>=0.625);
         let unauthorized=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,
-            Some(BoundaryLaw{sliding_normal:None,..law}),&mut b,&c).unwrap();
+            Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,..law}),&mut b,&c).unwrap();
         assert!(unauthorized["intervals"].as_array().unwrap().iter().all(|row|row["normalOnlySlidingEdgeContact"].is_null()));
         // Identical start pose, but a later normal displacement cannot
         // inherit the proof from matching anchors at the initial instant.
@@ -2579,7 +2640,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.125});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-skew-thick-contact",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-skew-thick-contact",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(proof["state"],"proved");
         let row=&proof["intervals"][0];
@@ -2613,7 +2674,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[1.],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":300,"maximumExpressionDepth":20});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-rotating-skew-thick",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-rotating-skew-thick",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(proof["state"],"proved");
         let row=&proof["intervals"][0];
@@ -2638,7 +2699,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.2],current_velocity:&[0.2],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":32,"maximumDepth":6,"minimumParameterWidth":0.001,"contactObservationMetres":0.2});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-rotating-thickness-boundary",vertex_anchors:Some((0,3)),anchor_rows:Some([[1.,0.,0.];2])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-rotating-thickness-boundary",vertex_anchors:Some((0,3)),anchor_rows:Some([[1.,0.,0.];2])};
         let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(proof["state"],"proved");
         for row in proof["intervals"].as_array().unwrap(){
@@ -2670,7 +2731,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.125],current:&[0.125],current_velocity:&[0.125],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":32,"maximumDepth":6,"minimumParameterWidth":0.001,"contactObservationMetres":0.2});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-arbitrary-normalized-thickness-support",vertex_anchors:Some((0,3)),anchor_rows:Some([[1.,0.,0.];2])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-arbitrary-normalized-thickness-support",vertex_anchors:Some((0,3)),anchor_rows:Some([[1.,0.,0.];2])};
         let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(proof["state"],"proved");
         for row in proof["intervals"].as_array().unwrap(){
@@ -2726,7 +2787,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.125],current:&[0.125],current_velocity:&[0.125],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":32,"maximumDepth":6,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-normalized-nonharmonic-edge",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-normalized-nonharmonic-edge",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(proof["state"],"proved");
         for row in proof["intervals"].as_array().unwrap(){
@@ -2760,7 +2821,7 @@ mod translated_contact_tests{
         let policy=json!({"maximumIntervals":32,"maximumDepth":6,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
         let weights=[[0.5,0.5,0.];2];
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-rotating-skew-spanning-interiors",vertex_anchors:None,anchor_rows:Some(weights)};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-rotating-skew-spanning-interiors",vertex_anchors:None,anchor_rows:Some(weights)};
         let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(proof["state"],"proved");
         for row in proof["intervals"].as_array().unwrap(){
@@ -2789,7 +2850,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.125],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-thick-moving-edge-offset",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-thick-moving-edge-offset",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         assert_eq!(result["intervals"][0]["classification"],"proved-admitted-thickness-boundary-contact");
@@ -2811,7 +2872,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.25],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let allowed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"signed-bound-point",vertex_anchors:Some((0,0)),anchor_rows:None}),&mut b,&c).unwrap();
+        let allowed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-bound-point",vertex_anchors:Some((0,0)),anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(allowed["state"],"proved");
         assert_eq!(allowed["intervals"][0]["classification"],"proved-admitted-isolated-point-contact");
         assert_eq!(allowed["intervals"][0]["parameter"],json!([0.,1.]));
@@ -2819,12 +2880,12 @@ mod translated_contact_tests{
         let denied=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
         assert_eq!(denied["state"],"unresolved");
         let wrong=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,
-            Some(BoundaryLaw{sliding_normal:None,id:"law-on-other-anchors",vertex_anchors:Some((1,1)),anchor_rows:None}),&mut b,&c).unwrap();
+            Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"law-on-other-anchors",vertex_anchors:Some((1,1)),anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(wrong["state"],"unresolved");
         assert_eq!(exact_vertex_anchor(&json!([0.,1.,0.])),Some(1));
         assert_eq!(exact_vertex_anchor(&json!([0.,1.,1e-14])),None);
         sources[3]["position"][0]=json!({"op":"mul","args":[2.,{"op":"coordinate","index":0}]});
-        let different=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"signed-bound-point",vertex_anchors:Some((0,0)),anchor_rows:None}),&mut b,&c).unwrap();
+        let different=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-bound-point",vertex_anchors:Some((0,0)),anchor_rows:None}),&mut b,&c).unwrap();
         assert!(different["intervals"].as_array().unwrap().iter().all(|cell|cell["isolatedPointContact"].is_null()));
     }
 
@@ -2842,7 +2903,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.125],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":16,"maximumDepth":5,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{sliding_normal:None,id:"signed-vertex-face",vertex_anchors:None,anchor_rows:Some([[1.,0.,0.],[0.25,0.25,0.5]])};
+        let law=BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-vertex-face",vertex_anchors:None,anchor_rows:Some([[1.,0.,0.],[0.25,0.25,0.5]])};
         let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(proof["state"],"proved");
         assert_eq!(proof["intervals"][0]["classification"],"proved-admitted-moving-vertex-open-face-contact");
@@ -2922,7 +2983,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.03125],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"signed-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
         assert_eq!(result["intervals"][0]["parallelThicknessEnvelope"]["scope"],
@@ -2944,7 +3005,7 @@ mod translated_contact_tests{
         let unresolved=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
         assert_eq!(unresolved["state"],"unresolved");
         assert_eq!(unresolved["intervals"][0]["classification"],"proved-unadmitted-thickness-boundary-contact");
-        let supported=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"signed-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let supported=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(supported["state"],"proved");
         let proof=&supported["intervals"][0];
         assert_eq!(proof["parameter"],json!([0.,1.]));
@@ -2952,7 +3013,7 @@ mod translated_contact_tests{
         assert_eq!(proof["surfaceProximity"]["state"],"far"); // zero centre-sheet threshold
         assert_eq!(proof["parallelThicknessEnvelope"]["continuousLoadTransferProved"],false);
         for vertex in &mut sources[3..]{vertex["position"][2]=json!(0.1875);}
-        let overlap=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"signed-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let overlap=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"signed-normal-law",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(overlap["state"],"violating");
         assert_eq!(overlap["intervals"][0]["classification"],"proved-thickness-envelope-overlap");
     }
@@ -2969,12 +3030,12 @@ mod translated_contact_tests{
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
         let denied=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
         assert_eq!(denied["state"],"unresolved");
-        let admitted=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"authorized-cloth-contact",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let admitted=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"authorized-cloth-contact",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(admitted["state"],"proved");
         assert_eq!(admitted["intervals"][0]["classification"],"proved-admitted-opposed-zero-thickness-contact");
         assert_eq!(admitted["intervals"][0]["coplanarContactWitness"]["continuousLoadTransferProved"],false);
         triangles[1].vertices=[3,5,4];
-        let same_orientation=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{sliding_normal:None,id:"authorized-cloth-contact",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
+        let same_orientation=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{frictionless_finite_patch:false,sliding_normal:None,id:"authorized-cloth-contact",vertex_anchors:None,anchor_rows:None}),&mut b,&c).unwrap();
         assert_eq!(same_orientation["state"],"unresolved");
     }
 

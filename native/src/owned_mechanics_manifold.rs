@@ -965,6 +965,8 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                         b.reserve(1024)?;
                         finite_cells.push(json!({"constraint":law.id,"actualTriangles":seat.pair,
                             "sourceParameter":seat.range,"kind":seat.kind,
+                            "uniformNormalCovectorAxis":seat.covector_axis,
+                            "pressureDistributionIdentified":false,
                             "normalLoadNewtons":if proved{load}else{None},
                             "tangentLoadNewtons":if proved{tangent}else{None},
                             "frictionRegime":if proved{friction}else{None}}));
@@ -1029,15 +1031,23 @@ pub(in crate::owned_mechanics) mod tests{
             "forces":[-2.,-5.,-3.]}))
     }
     pub(in crate::owned_mechanics) fn finite_support_fixture(frictional:bool)->(Value,Value){
+        finite_patch_fixture(frictional,false,false)
+    }
+    fn finite_patch_fixture(frictional:bool,sliding:bool,rocking:bool)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
         let q=|index|json!({"op":"coordinate","index":index});
         let mut a=[[0.,0.,0.],[0.,2.,0.],[2.,0.,0.]].map(|p|p.map(constant));
         for v in &mut a{
             v[2]=q(0);
-            if frictional{
+            if frictional||sliding{
                 for k in 0..2{v[k]=expr("add",vec![v[k].clone(),q(k+1)]);}
             }
+        }
+        if rocking{
+            // The retained pose happens to be flat but the authored
+            // normal virtual work varies by corner if the rocking DOF moves.
+            a[2][2]=expr("add",vec![q(0),q(2)]);
         }
         let mut z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
         if frictional{
@@ -1086,9 +1096,9 @@ pub(in crate::owned_mechanics) mod tests{
             "minimumParameterWidth":0.01,"allowBoundSurfaceContact":true,
             "contactLawWindows":[{"constraint":"early-contact","startParameter":0.,"endParameter":0.5},
                 {"constraint":"late-contact","startParameter":0.5,"endParameter":1.}]});
-        if frictional{
+        if frictional||sliding{
             inputs["inverseMass"]=json!({"diagonal":[1.,1.,1.]});
-            inputs["forces"]=json!([-2.,1.,0.]);
+            inputs["forces"]=if frictional{json!([-2.,1.,0.])}else{json!([-2.,0.,0.])};
         }else{
             inputs["inverseMass"]=json!({"diagonal":[1.]});inputs["coordinateUnits"]=json!(["m"]);
             inputs["forceUnits"]=json!(["N"]);inputs["forces"]=json!([-2.]);
@@ -1147,6 +1157,40 @@ pub(in crate::owned_mechanics) mod tests{
         assert_eq!(outside["geometry"]["state"],"proved");
         assert_ne!(outside["continuousManifoldForceBalance"]["state"],"proved");
         assert_eq!(outside["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],false);
+    }
+
+    #[test]
+    fn actual_sliding_open_finite_patch_carries_normal_load_without_fixed_anchor_coincidence(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,inputs)=finite_patch_fixture(false,true,false);
+        // Every original moving anchor is offset from its named support
+        // anchor throughout the clock; the open overlap itself evolves.
+        let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
+        let result=super::super::super::continuous::verify(&program,&inputs,&from,&velocity,&to,&velocity,&mut b,&c).unwrap();
+        assert_eq!(result["state"],"proved");
+        let cells=result["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
+        assert!(!cells.is_empty());
+        for cell in cells{
+            let seat=&cell["actualFiniteLoadSupport"][0];
+            assert_eq!(seat["kind"],"exact-moving-open-patch-with-uniform-normal-covector");
+            assert_eq!(seat["uniformNormalCovectorAxis"],2);
+            assert_eq!(seat["pressureDistributionIdentified"],false);
+            assert!(seat["normalLoadNewtons"][0].as_f64().unwrap()<=2.&&seat["normalLoadNewtons"][1].as_f64().unwrap()>=2.);
+            assert!(seat["tangentLoadNewtons"].is_null());
+        }
+    }
+
+    #[test]
+    fn apparently_flat_slide_cannot_select_an_unproved_rocking_wrench_or_tangential_load(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
+        for (frictional,rocking) in [(false,true),(true,false)]{
+            let (program,mut inputs)=finite_patch_fixture(frictional,true,rocking);
+            if frictional{inputs["forces"][1]=json!(1.5);} // balances an otherwise plausible kinetic friction demand
+            let result=super::super::super::continuous::verify(&program,&inputs,&from,&velocity,&to,&velocity,&mut b,&c).unwrap();
+            assert_ne!(result["state"],"proved");
+            assert_ne!(result["continuousManifoldForceBalance"]["state"],"proved");
+        }
     }
 
     #[test]
