@@ -22416,7 +22416,7 @@
     ]
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "5aa146e5d22dfbada94f0f12181bf76ad755d8d0",
+    "preservedSourceCheckpoint": "07362470f617a7f58a5dd5b02b3b6cbb73c39091",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -22475,6 +22475,46 @@
         "sha": "5aa146e5d22dfbada94f0f12181bf76ad755d8d0",
         "scope": "E04 linear-light pigment continuity recomposes actual retained frames and recovers a directed bounded source color only where identifiable, without claiming clipped samples.",
         "entry": "native/src/owned_animation_material_continuity.rs"
+      },
+      {
+        "sha": "5637fabcf54a5077b1a298696c50b4f9ac1908d7",
+        "scope": "K06/E04 recovers bounded force and friction on actual finite seats and independently checks the active material chart and cone; inactive traction stays zero.",
+        "entry": "native/src/owned_mechanics_manifold.rs"
+      },
+      {
+        "sha": "2dbcf8adf003089f828076b58bc0255194bbff1e",
+        "scope": "E04 suspension preload now binds true authored mesh vertices and signed rest separation; only a verified common vertical line enters this solver.",
+        "entry": "native/src/owned_mechanics_fluid_bottom_links.rs"
+      },
+      {
+        "sha": "e47b6b355f7a563a57670deffc1b34d8efe016a1",
+        "scope": "Native 2D E04 recovers observable intrinsic alpha from actual committed RGBA; the optical inverse uses the recovered interval rather than trusting proposed alpha.",
+        "entry": "native/src/owned_animation_material_continuity.rs"
+      },
+      {
+        "sha": "5ea10a6edc1a9f3c0b70f68b2feef8c116ac5c52",
+        "scope": "K01 follows independently observed alternate poses across actual measured faces and welded inferred seams; interiors without pose evidence remain unresolved.",
+        "entry": "native/src/owned_character_attached_pose.rs"
+      },
+      {
+        "sha": "ce6097467b2638575b8efe1961bdfac55c98fe5e",
+        "scope": "E03 reopened GLB rejects a hidden default morph override on an active node; the actual displayed default must match the certified mesh.",
+        "entry": "native/src/owned_surface_export.rs"
+      },
+      {
+        "sha": "2db11f3f0db5eff0a74bc8d38d37b043308a0546",
+        "scope": "E04 no longer treats local bounded event arithmetic as periodic proof. One supported stationary elastic flight case must establish exact physical closure, whole-flight error and exact retained emission seam.",
+        "entry": "native/src/owned_mechanics_bounded_event.rs"
+      },
+      {
+        "sha": "fba83a1d9e0fa58cb045ddb2e2f9175f4399cce8",
+        "scope": "XPBD projects only the signed finite contact seat for an exact retained clock cell, with inactive warm loads retired and independently verified geometry before convergence. Does not split a straddling step or mix in impacts.",
+        "entry": "native/src/owned_mechanics_timed_projection.rs"
+      },
+      {
+        "sha": "07362470f617a7f58a5dd5b02b3b6cbb73c39091",
+        "scope": "K01 alternate-pose verification now rejects shared original capture ancestors, including a reused ancestor under different evidence, work, and derived-media IDs.",
+        "entry": "native/src/owned_character_attached_pose.rs"
       }
     ],
     "openDefects": [
