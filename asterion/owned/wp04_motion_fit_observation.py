@@ -154,8 +154,28 @@ def observe_motion_acquisition(native,reference,budget):
     sin=(fit_angles[Fraction(1,4)]-fit_angles[Fraction(3,4)])/2.
     steps=native["steps"]
     fit=exact_pointer(steps["reconstruct-motion"]["result"],reference["fitPointer"])
-    if not isinstance(fit,dict) or fit.get("derivative")!="K06" or fit.get("independentlyAccepted") is not False:
+    if (not isinstance(fit,dict) or fit.get("derivative")!="K06" or fit.get("kind")!="periodic-field"
+            or fit.get("independentlyAccepted") is not False):
         fail("D15 reconstruction did not yield an actual unaccepted operative K06 fit")
+    law=fit.get("value")
+    if (not isinstance(law,dict) or law.get("schema")!="asterion.fitted-native-periodic-field/1"
+            or law.get("basis")!="harmonic" or rational(law.get("period"))!=2
+            or law.get("hiddenGeometryAndForces")!="not-inferred-from-periodic-fields-alone"
+            or not isinstance(law.get("offset"),list) or len(law["offset"])!=1
+            or not isinstance(law.get("harmonics"),list) or not law["harmonics"]):
+        fail("D15 actual fitted Motion must retain unknown forces and the original operative periodic law")
+    if abs(finite(law["offset"][0])-bias)>angle_error:
+        fail("D15 fitted position offset disagrees with independently triangulated motion")
+    harmonics={}
+    for term in law["harmonics"]:
+        budget.charge(work=64)
+        if (not isinstance(term,dict) or type(term.get("order")) is not int or term["order"]<=0
+                or term["order"] in harmonics or any(not isinstance(term.get(f),list) or len(term[f])!=1 for f in ("sin","cos"))):
+            fail("D15 actual operative fitted coefficients have invalid scalar hinge scope")
+        harmonics[term["order"]]=(finite(term["sin"][0]),finite(term["cos"][0]))
+    if (1 not in harmonics or abs(harmonics[1][0]-sin)>angle_error or abs(harmonics[1][1]-cos)>angle_error
+            or sum(math.hypot(*term) for n,term in harmonics.items() if n!=1)>angle_error):
+        fail("D15 actual fit contains an unresolved or independently contradicted alias")
     admitted=fit.get("sourceScope")
     if not isinstance(admitted,dict) or not isinstance(admitted.get("sourceRoots"),list) or not set(roots[:2])<=set(admitted["sourceRoots"]):
         fail("D15 native K06 fit does not cite its actual original fitting stereo roots")

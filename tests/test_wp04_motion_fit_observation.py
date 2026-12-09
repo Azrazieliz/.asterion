@@ -36,7 +36,9 @@ def case(defect):
     steps={}
     fit=original_views("fit",[Fraction(i,4) for i in range(5)],0,steps,defect)
     heldout=original_views("heldout",[Fraction(0),Fraction(1,16),Fraction(1)],2,steps,defect)
-    steps["reconstruct-motion"]={"result":{"measured":{"derivative":"K06","independentlyAccepted":False,
+    steps["reconstruct-motion"]={"result":{"measured":{"derivative":"K06","kind":"periodic-field","independentlyAccepted":False,
+        "value":{"schema":"asterion.fitted-native-periodic-field/1","basis":"harmonic","period":[2,1],"offset":[0.],
+            "harmonics":[{"order":1,"sin":[.1],"cos":[0.]}],"hiddenGeometryAndForces":"not-inferred-from-periodic-fields-alone"},
         "sourceScope":{"sourceRoots":[item["sha256"] for item in fit]}}}}
     native={"namespace":"frozen-motion","revision":"heldout-motion-revision"}
     receiver={"namespace":"separate-receiver","revision":"measured-receiver-revision"}
@@ -56,6 +58,8 @@ def case(defect):
     steps["receiver"]={"result":{"hinge":[.30,0.,0.],"tip":[.70,0.,0.]}}
     if defect=="static":
         steps["sample-motion"]["result"]["actual"]["fields"][0]["samples"][1]["value"]=[0.]
+    if defect=="invented-force":
+        steps["reconstruct-motion"]["result"]["measured"]["value"]["hiddenGeometryAndForces"]="fully-identified-from-pixels"
     reference={"fitViews":fit,"heldoutViews":heldout,"frame":{"forward":[1,0,0],"lateral":[0,1,0],"normal":[0,0,1]},
             "maximumBytes":8192,"maximumRayError":.001,"maximumLengthError":.002,"maximumAngleError":.004,
             "maximumPositionError":.002,"maximumVelocityError":.005,"fitPointer":"/measured",
@@ -64,7 +68,7 @@ def case(defect):
     return {"steps":steps,"files":{"motion":native,"receiver":receiver}},reference
 
 
-@pytest.mark.parametrize("defect",(None,"static","alias","reused-work"))
+@pytest.mark.parametrize("defect",(None,"static","alias","reused-work","invented-force"))
 def test_d15_original_stereo_and_actual_native_retarget_reject_aliases_and_leaked_evidence(defect):
     native,truth=case(defect)
     budget=Budget(1<<24,1_000_000,0)
