@@ -313,6 +313,11 @@ fn inverse_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point)->Point{
     if cell.points==cell.original&&cell.flow==[0.;2]{point}
     else{std::array::from_fn(|k|(0..3).map(|i|bary[i]*cell.original[i][k]).sum::<f64>()+cell.flow[k])}
 }
+fn exact_same_material_at(a:&Cell<'_>,z:&Cell<'_>,point:Point,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if a.flow==z.flow&&((a.points==a.original&&z.points==z.original)||
+        (a.points==z.points&&a.original==z.original)){return Ok(true);}
+    crate::native_geometry::planar_inverse_maps_agree(point,[a.points,z.points],[a.original,z.original],[a.flow,z.flow],b,c)
+}
 /// An unchanged ray is already observed as a whole in the original raster.
 /// It need not be reconstructed from invented isolated translucent paint.
 /// Only actual equivalent ordered material coordinates qualify; a moving
@@ -327,7 +332,8 @@ fn unchanged_ray<'r,'a>(original:&'r Field<'a>,posing:&'r Field<'a>,point:Point,
             (Some((a,aw)),Some((z,zw)))=>{
                 if a.region!=z.region||a.layer!=z.layer||a.opacity!=z.opacity||
                     a.pigment.is_some()||z.pigment.is_some()||
-                    inverse_coordinate(a,aw,point)!=inverse_coordinate(z,zw,point){
+                    inverse_coordinate(a,aw,point)!=inverse_coordinate(z,zw,point)||
+                    !exact_same_material_at(a,z,point,b,c)?{
                     return Ok(false);
                 }
                 old=original.visible_under(point,Some(a.layer),b,c)?;
@@ -396,7 +402,10 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
             else{Ok((old,"",None))};
     };
     let pp=inverse_coordinate(cell,bary,p);
-    let same=pp==p&&old_region.is_some_and(|(previous,_)|previous.region==cell.region&&previous.layer==cell.layer);
+    let same=if let Some((previous,_))=old_region{
+        pp==p&&previous.region==cell.region&&previous.layer==cell.layer&&
+            exact_same_material_at(previous,cell,p,b,c)?
+    }else{false};
     if same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
         &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None));}
     if same&&unchanged_ray(original,posing,p,old_region,Some((cell,bary)),b,c)?{

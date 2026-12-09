@@ -854,7 +854,8 @@ def _raster_functions(functions, define, call, plan, policy):
             exact_numeric_equal(G(V("currentLayer"), "/cell/opacity"), G(V("originalLayer"), "/cell/opacity")),
             Q("eq", Len(G(V("currentLayer"), "/cell/pigment")), C(0)),
             Q("eq", Len(G(V("originalLayer"), "/cell/pigment")), C(0)),
-            same_position(V("currentPosition"),V("originalPosition"))))
+            same_position(V("currentPosition"),V("originalPosition")),
+            call("coherent-layer-chart",G(V("originalLayer"),"/cell"),G(V("currentLayer"),"/cell"),V("point"))))
     define("ray-unchanged", ["currentRay", "originalRay", "point"],
         T(Q("eq", Len(V("currentRay")), Len(V("originalRay"))),
             _all(Range(C(0), Len(V("currentRay"))), same_ray_layer), C(False)))
@@ -1100,7 +1101,9 @@ def _raster_functions(functions, define, call, plan, policy):
         pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),
         usesGeneratedBackground=Both(Q("eq",V("isolatedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))
     if layer_policy is not None:
-        material_payload=Merge(material_payload,R(unobservedLayeredBackground=Q("ne",V("learnedBacking"),C(None))))
+        material_payload=Merge(material_payload,R(unobservedLayeredBackground=Both(
+            Q("eq",V("isolatedBacking"),C(None)),
+            Either(Q("ne",V("learnedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))))
     if composite_receipts:
         material_payload=Merge(material_payload,R(pigmentLaws=Map(G(V("hit"),"/cell/pigment"),R(value=G(V("item"),"/value"),units=G(V("item"),"/units"),
                 operator=G(V("item"),"/operator"),boundary=G(V("item"),"/boundary"),composition=G(V("item"),"/composition")))))
