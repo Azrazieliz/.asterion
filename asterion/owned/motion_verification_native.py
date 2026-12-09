@@ -101,8 +101,26 @@ def verification_functions():
             arithmetic("div",at(var("period"),const(0)),at(var("period"),const(1)))),
             get(var("field"),"/nativeDriver/phase",0.0))),
     ],arithmetic("sub",var("turns"),arithmetic("floor",var("turns"))))
-    artwork_field=branch(compare("eq",get(var("field"),"/placement",None),const(None)),field,
+    artwork_effect=get(var("field"),"/effect")
+    appearance_effect=compare("in",artwork_effect,const(["opacity","pigment","flow"]))
+    appearance_cells=filter_(var("cells"),"cell",
+        compare("eq",get(var("cell"),"/region"),get(var("field"),"/mapping/region")))
+    def per_cell(path,units):
+        return observed(map_(var("ownedCells"),"cell",get(var("cell"),path)),const(units),get(var("field"),"/frame"))
+    static_phase=branch(compare("eq",get(var("field"),"/placement",None),const(None)),phase,placed_phase)
+    f["motion.verify.artwork-appearance-state"]=function(["cells","field","phase"],bind([
+        ("ownedCells",require(and_(appearance_effect,compare("gt",length(appearance_cells),const(0))),
+            appearance_cells,"actual-receiving-cells-for-appearance-motion-role"))],
+        merge(record(phase=observed(var("phase"),const("cycle"),get(var("field"),"/frame"))),
+            branch(compare("eq",artwork_effect,const("opacity")),record(opacity=per_cell("/opacity","unit")),
+                branch(compare("eq",artwork_effect,const("pigment")),record(material=per_cell("/pigment","native-pigment-laws")),
+                    record(flow=per_cell("/flow","px")))))))
+    kinematic_field=branch(compare("eq",get(var("field"),"/placement",None),const(None)),field,
         merge(field,record(phase=observed(placed_phase,const("cycle"),get(var("field"),"/frame")))))
+    # Appearance laws own a receiving region and typed cell state, not
+    # arbitrary scalar q indices from an unrelated mechanical region.
+    artwork_field=branch(appearance_effect,call("motion.verify.artwork-appearance-state",var("cells"),var("field"),static_phase),
+        kinematic_field)
     f["motion.verify.artwork-snapshot"]=function(["artwork","sampled","solved","index","appearance","selectedFields","receiver"],bind([
         ("frame",at(get(var("solved"),"/frames"),var("index"))),
         ("state",var("frame")),("time",{"op":"rational","value":at(get(var("sampled"),"/times"),var("index")),"float":True}),

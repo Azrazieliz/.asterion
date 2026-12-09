@@ -104,6 +104,26 @@ class OriginalArtworkLayers(unittest.TestCase):
             request["sources"][0]["observation"]["result"]["fields"][0]["effect"]="force"
             assert self.invoke(program,request,["result"])["result"] is None
 
+            opacity=motion("hair");pigment=motion("ribbon")
+            fade=opacity["observation"]["result"]["fields"][0]
+            wash=pigment["observation"]["result"]["fields"][0]
+            for field,effect,units in ((fade,"opacity","unit"),(wash,"pigment","linear-rgb")):
+                field["effect"]=effect
+                field["units"]=units
+                field["nativeDriver"]["retarget"]={"dimension":1,"valueKind":"scalar","scaleBehavior":"invariant"}
+            wash["nativeDriver"].update(appearanceOperator="multiply",appearanceBoundary="reject")
+            source_flow=motion("hair")
+            source_flow["observation"]["result"]["fields"][0]["effect"]="flow"
+            request["sources"]=[opacity,pigment,source_flow]
+            selected=self.invoke(program,request,["result"])["result"]["correspondences"]
+            assert [r["bindings"][0]["receiverUnits"] for r in selected]==["unit","linear-rgb","px"]
+            assert selected[0]["bindings"][0]["receiverLengthAnchors"]==[]
+            assert len(selected[2]["bindings"][0]["receiverLengthAnchors"])==2
+            # A spatially varying pigment law or undeclared color law is
+            # not silently mapped to a global regional scalar operation.
+            wash["nativeDriver"]["weightKnots"]=[[0.,1.],[1.,0.]]
+            assert self.invoke(program,request,["result"])["result"] is None
+
             # Paint an overlapping owner location, leaving its exact color
             # plausible. Cutout support, not RGB coincidence, determines ownership.
             prepared["ribbon"][0][3]=active[0][3]
@@ -157,3 +177,48 @@ class OriginalArtworkLayers(unittest.TestCase):
             with self.assertRaises(OwnedFault):
                 observed_artwork_layouts(scope,evidence,(1,1,1),4,limits,budget)
             assert budget.reservations==before
+
+    def test_artwork_appearance_closure_reads_its_actual_region_not_q_zero(self):
+        from asterion.owned.artwork_motion_native import _appearance_functions,_raster_functions
+        from asterion.owned.motion_verification_native import verification_functions
+        from asterion.knowledge_providers import C,L,V
+        functions={**style_math(),**verification_functions()}
+        define=lambda name,args,body:functions.update({"artwork."+name:{"parameters":args,"body":body}})
+        call=lambda name,*a:Call("artwork."+name,*a)
+        _appearance_functions(functions,define,call)
+        _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4}},{"minimumArea":.01})
+        operation=L([("cells",call("cells",I("/artwork"),I("/positions"),I("/fields"),C(0)))],
+            R(result=Call("motion.verify.artwork-appearance-state",V("cells"),I("/selected"),C(.25))))
+        available={}
+        pending=[operation]
+        while pending:
+            node=pending.pop()
+            if isinstance(node,dict):
+                if node.get("op")=="call" and node["name"] not in available:
+                    available[node["name"]]=functions[node["name"]]
+                    pending.append(available[node["name"]]["body"])
+                pending.extend(node.values())
+            elif isinstance(node,list):
+                pending.extend(node)
+        program=Program(operation,available)
+        points=[[0.,0.],[2.,0.],[0.,2.],[1.,0.],[3.,0.],[1.,2.]]
+        artwork={"regions":[{"id":key,"role":key,"pointOffset":3*i,"layer":i,
+            "points":[{"position":p} for p in points[3*i:3*i+3]],"opacity":1.,"faces":[[0,1,2]]}
+            for i,key in enumerate(["unrelated under","authorized target"])]}
+        def field(kind,values,**driver):
+            return {"id":kind,"effect":kind,"frame":"measured-image","mapping":{"region":"authorized target"},
+                "units":"px" if kind=="flow" else "linear-rgb" if kind=="pigment" else "unit",
+                "samples":[{"value":values}],"nativeDriver":driver,"source":{"revision":"test-original"}}
+        fade=field("opacity",[.25]);pigment=field("pigment",[.5],appearanceOperator="multiply",appearanceBoundary="reject")
+        flow=field("flow",[.5,-.25])
+        req={"artwork":artwork,"positions":points,"fields":[fade,pigment,flow],"selected":fade}
+        def observe():
+            return self.invoke(program,req,["result"])["result"]
+        got=observe()
+        assert got["opacity"]["value"]==[.25] and "pose" not in got and "velocity" not in got
+        req["selected"]=pigment
+        got=observe()
+        assert got["material"]["value"][0][0]["operator"]=="multiply" and got["material"]["value"][0][0]["value"]==[.5]
+        req["selected"]=flow
+        got=observe()
+        assert got["flow"]["value"]==[[.5,-.25]] and got["phase"]["value"]==.25

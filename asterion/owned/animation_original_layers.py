@@ -572,32 +572,44 @@ def observed_layer_functions(layouts):
     receiver_length=Call("style.norm",Call("style.sub",
         as_point(At(G(V("region"),"/points"),G(At(V("locators"),C(0)),"/index"))),
         as_point(At(G(V("region"),"/points"),G(At(V("locators"),C(1)),"/index")))))
+    units=G(field,"/units")
+    effect=G(field,"/effect")
+    uniform=Q("eq",G(driver,"/weightKnots",C(None)),C(None))
+    scalar_supported=Both(Q("eq",G(retarget,"/dimension"),C(1)),Q("eq",G(retarget,"/valueKind"),C("scalar")),
+        Q("eq",G(retarget,"/scaleBehavior"),C("invariant")),uniform,
+        Either(Both(Q("eq",effect,C("opacity")),
+                    Q("in",units,C(["1","ratio","unit","unitless","opacity","coverage","normalized","normalized-opacity","opacity-factor"]))),
+            Both(Q("eq",effect,C("pigment")),Q("in",units,C(["linear-rgb","srgb-unit"])),
+                Q("in",G(driver,"/appearanceOperator",C(None)),C(["add","multiply"])),
+                Q("in",G(driver,"/appearanceBoundary",C(None)),C(["clamp","reject"])))))
+    vector_supported=Both(Either(Q("eq",effect,C("displacement")),Both(Q("eq",effect,C("flow")),uniform)),
+        Q("eq",units,C("px")),Q("eq",G(retarget,"/dimension"),C(2)),Q("eq",G(retarget,"/valueKind"),C("offset")),
+        Either(Q("eq",G(retarget,"/scaleBehavior"),C("invariant")),
+            Both(Q("eq",G(retarget,"/scaleBehavior"),C("length")),Q("eq",G(retarget,"/quantityKind"),C("length")))))
+    common=R(driver=G(field,"/id"),region=G(V("region"),"/id"),sourceRecord=C(""),sourceRole=role,
+        sourceUnits=units,receiverUnits=units,quantityUnitScale=C(1.),forceUnitScale=C(None),sourceStateLawUnits=C(None),
+        positionUnitScale=C(1.),method=C("basis"),rows=C([]),targetPoints=C([]),evidence=G(V("region"),"/evidence"))
+    scalar=Merge(common,R(sourceOrigin=C(None),receiverOrigin=C(None),sourceLengthAnchors=C([]),receiverLengthAnchors=C([])))
     bind_ready=L([("sourceLength",source_length),("receiverLength",receiver_length)],
         T(Both(Q("gt",V("sourceLength"),C(0.)),Q("gt",V("receiverLength"),C(0.))),
             L([("scale",A("div",V("receiverLength"),V("sourceLength")))],
                 T(Both(Q("ge",V("scale"),At(G(retarget,"/admittedScale"),C(0))),
                        Q("le",V("scale"),At(G(retarget,"/admittedScale"),C(1)))),
-                    R(driver=G(field,"/id"),region=G(V("region"),"/id"),sourceRecord=C(""),sourceRole=role,
-                        sourceUnits=C("px"),receiverUnits=C("px"),quantityUnitScale=C(1.),forceUnitScale=C(None),
-                        sourceStateLawUnits=C(None),positionUnitScale=C(1.),sourceOrigin=locator(C(0)),
-                        receiverOrigin=At(V("locators"),C(0)),sourceLengthAnchors=C([{"kind":"point","index":0},{"kind":"point","index":1}]),
-                        receiverLengthAnchors=V("locators"),method=C("basis"),rows=C([]),targetPoints=C([]),
-                        evidence=G(V("region"),"/evidence")),C(None))),C(None)))
-    binding=L([("regions",regions),("prototypes",prototypes)],
+                    Merge(common,R(sourceOrigin=locator(C(0)),receiverOrigin=At(V("locators"),C(0)),
+                        sourceLengthAnchors=C([{"kind":"point","index":0},{"kind":"point","index":1}]),
+                        receiverLengthAnchors=V("locators"))),C(None))),C(None)))
+    vector=T(Both(Q("eq",G(V("native"),"/units"),C("px")),Q("eq",Len(V("landmarks")),C(1)),
+            Q("eq",Len(G(V("native"),"/points",C([]))),C(2)),
+            all_of(G(V("native"),"/points",C([])),Both(kind(as_point(V("item")),"array"),
+                Q("eq",Len(as_point(V("item"))),C(2)),
+                all_of(as_point(V("item")),kind(V("axis"),"number"),"axis")))),
+        L([("locators",locators)],bind_ready),C(None))
+    binding=L([("regions",regions),("prototypes",prototypes),("scalar",scalar_supported),("vector",vector_supported)],
         T(Both(Q("eq",Len(V("regions")),C(1)),Q("eq",Len(V("prototypes")),C(1)),
-            Q("eq",G(field,"/effect"),C("displacement")),Q("eq",G(field,"/units"),C("px")),
-            Q("eq",G(retarget,"/dimension"),C(2)),Q("eq",G(retarget,"/valueKind"),C("offset")),
-            Either(Q("eq",G(retarget,"/scaleBehavior"),C("invariant")),
-                Both(Q("eq",G(retarget,"/scaleBehavior"),C("length")),Q("eq",G(retarget,"/quantityKind"),C("length")))),
-            Q("eq",G(driver,"/stateLaw",C(None)),C(None))),
+            Either(V("scalar"),V("vector")),Q("eq",units,G(driver,"/units",units)),Q("eq",G(driver,"/stateLaw",C(None)),C(None))),
             L([("region",At(V("regions"),C(0))),("native",G(records,"/native",records)),("landmarks",landmarks)],
-                T(Both(Q("eq",G(V("native"),"/role"),role),Q("eq",G(V("native"),"/frame"),G(driver,"/frame")),
-                    Q("eq",G(V("native"),"/units"),C("px")),Q("eq",Len(V("landmarks")),C(1)),
-                    Q("eq",Len(G(V("native"),"/points",C([]))),C(2)),
-                    all_of(G(V("native"),"/points",C([])),Both(kind(as_point(V("item")),"array"),
-                        Q("eq",Len(as_point(V("item"))),C(2)),
-                        all_of(as_point(V("item")),kind(V("axis"),"number"),"axis")))),
-                    L([("locators",locators)],bind_ready),C(None))),C(None)))
+                T(Both(Q("eq",G(V("native"),"/role"),role),Q("eq",G(V("native"),"/frame"),G(driver,"/frame"))),
+                    T(V("scalar"),scalar,vector),C(None))),C(None)))
     correspondence=L([("observation",At(V("sources"),V("index"))),
         ("bindings",Map(G(V("observation"),"/observation/result/fields"),binding,"field"))],
         T(Both(Q("gt",Len(V("bindings")),C(0)),all_of(V("bindings"),Q("ne",V("item"),C(None)))),
