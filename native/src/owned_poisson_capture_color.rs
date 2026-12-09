@@ -1,9 +1,9 @@
 //! Reconstruct captured linear appearance on the actual editable E03 surface.
 //! Capture colours are observed radiance, not intrinsic reflectance or canon.
-use super::{array,count,dot,inverse,mul,positive,real,vector,Point,Policy};
+use super::{array,count,dot,finite,inverse,mul,positive,real,vector,Point,Policy};
 use crate::{native_geometry::{Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 struct SceneFace{owner:usize,local:[usize;3],points:[Point;3]}
 struct Sample{indices:[usize;3],weights:Point,color:Point}
@@ -36,7 +36,7 @@ impl<'a> Capture<'a>{
         Ok(Some(Self{width,depth,sigma,valid,confidence,rgb,origin,intrinsics,heldout,digest:&original["sha256"]}))
     }
     fn observe(&self,faces:&[SceneFace],owner:usize,tree:&Bvh,p:&Policy,b:&mut Budget,c:&AtomicBool,
-        mut use_sample:impl FnMut(Sample)->Result<()>) -> Result<usize>{
+        mut use_sample:impl FnMut(Sample,&mut Budget)->Result<()>) -> Result<usize>{
         let mut count=0;
         for i in 0..self.rgb.len(){
             b.charge(96,c)?;
@@ -55,7 +55,7 @@ impl<'a> Capture<'a>{
             if face.owner!=owner||!hit.front_facing||hit.parameter_bounds[0]<lower||hit.parameter_bounds[1]>upper{continue;}
             let weights=hit.barycentric;
             if weights.iter().any(|w|!w.is_finite()||*w<0.){continue;}
-            use_sample(Sample{indices:face.local,weights,color})?;
+            use_sample(Sample{indices:face.local,weights,color},b)?;
             count+=1;
         }
         Ok(count)
@@ -121,16 +121,23 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 return Err("E_AUTHORITY: observed RGB-D appearance cannot overwrite the mesh's independent authored material".into());
             }
             let name=mesh["id"].as_str().ok_or("E_TYPE: native RGB-D component identity")?.to_owned();
-            let (colors,observed_vertices,checks)=b.with_live_scope(|b|{
+            let (colors,observed_vertices,checks,fit_iterations,fit_converged)=b.with_live_scope(|b|{
                 let n=array(&mesh["vertices"])?.len();
                 if n==0{return Err("E_EVIDENCE: captured appearance requires an actual editable vertex field".into());}
                 b.reserve(u64::try_from(n)?.checked_mul(384).ok_or("E_LIMIT: calibrated appearance accumulation")?)?;
                 let mut accum=vec![[0.;4];n];
+                let mut normal=vec![BTreeMap::<usize,f64>::new();n];
                 for capture in captures.iter().filter(|v|!v.heldout){
-                    capture.observe(&faces,owner,&tree,&p,b,c,|s|{
-                        for (v,w) in s.indices.into_iter().zip(s.weights){
-                            for k in 0..3{accum[v][k]+=w*s.color[k];}
-                            accum[v][3]+=w;
+                    capture.observe(&faces,owner,&tree,&p,b,c,|s,b|{
+                        for (v,w) in s.indices.into_iter().zip(s.weights).filter(|(_,w)|*w>0.){
+                            b.charge(32,c)?;
+                            for k in 0..3{accum[v][k]=finite(accum[v][k]+w*s.color[k])?;}
+                            accum[v][3]=finite(accum[v][3]+w)?;
+                            for (j,a) in s.indices.into_iter().zip(s.weights).filter(|(_,a)|*a>0.){
+                                if !normal[v].contains_key(&j){b.reserve(112)?;}
+                                let term=normal[v].entry(j).or_insert(0.);
+                                *term=finite(*term+w*a)?;
+                            }
                         }
                         Ok(())
                     })?;
@@ -143,11 +150,36 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                     }else{colors.push([0.5,0.5,0.5,1.]);}
                 }
                 if observed.is_empty(){return Err("E_EVIDENCE: no calibrated RGB-D first hits observe the editable surface".into());}
+                // Solve the actual barycentric observation system in bounded
+                // [0,1] linear colour. The area-weighted field is a numerical
+                // stabilizer only; it never creates coverage for unknown rows.
+                let ridge=f64::EPSILON.sqrt();
+                let mut completed=0usize;let mut converged=false;
+                for _ in 0..p.iterations{
+                    let mut change=0f64;
+                    for &i in &observed{
+                        b.charge(48,c)?;
+                        let diagonal=*normal[i].get(&i).ok_or("E_INVARIANT: captured appearance normal matrix diagonal")?;
+                        let stabilize=ridge*diagonal;
+                        let mut rhs:[f64;3]=std::array::from_fn(|k|accum[i][k]+stabilize*accum[i][k]/accum[i][3]);
+                        for (&j,&term) in &normal[i]{
+                            b.charge(12,c)?;
+                            if j!=i{for k in 0..3{rhs[k]-=term*colors[j][k];}}
+                        }
+                        for (k,term) in rhs.into_iter().enumerate(){
+                            let next=finite(term/(diagonal+stabilize))?.clamp(0.,1.);
+                            change=change.max((next-colors[i][k]).abs());
+                            colors[i][k]=next;
+                        }
+                    }
+                    completed+=1;
+                    if change<=ridge{converged=true;break;}
+                }
                 let mut checks=Vec::new();let mut compared=0usize;
                 for capture in captures.iter().filter(|v|v.heldout){
                     let(mut count,mut square,mut maximum)=(0usize,0f64,0f64);
-                    let hits=capture.observe(&faces,owner,&tree,&p,b,c,|s|{
-                        if s.indices.iter().any(|&v|accum[v][3]==0.){return Ok(());}
+                    let hits=capture.observe(&faces,owner,&tree,&p,b,c,|s,_|{
+                        if s.indices.into_iter().zip(s.weights).any(|(v,w)|w>0.&&accum[v][3]==0.){return Ok(());}
                         let error:[f64;3]=std::array::from_fn(|k|dot(s.weights,s.indices.map(|v|colors[v][k]))-s.color[k]);
                         square+=dot(error,error);maximum=maximum.max(error.into_iter().fold(0f64,|m,v|m.max(v.abs()))); count+=1;
                         Ok(())
@@ -158,14 +190,15 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                         "rmsChannelResidual":if count==0{None}else{Some((square/(3.*count as f64)).sqrt())}}));
                 }
                 if compared==0{return Err("E_EVIDENCE: no independent original covers the fitted RGB-D appearance".into());}
-                Ok((colors,observed,checks))
+                Ok((colors,observed,checks,completed,converged))
             })?;
             let returned=u64::try_from(colors.len())?.checked_mul(264).and_then(|n|n.checked_add(u64::try_from(checks.len()).ok()?.checked_mul(768)?))
                 .ok_or("E_LIMIT: simultaneously retained editable appearance and original checks")?;
             b.reserve(returned)?;
             diagnostics.push(json!({"component":&name,"authority":"captured-linear-radiance-not-intrinsic-reflectance",
                 "initialFitObservedVertexIndices":observed_vertices,"initialFitUnobservedVertexCount":colors.len()-observed_vertices.len(),
-                "unknownDisplayColor":[0.5,0.5,0.5,1.], "heldoutViews":checks,"heldoutUsedForFit":false,
+                "unknownDisplayColor":[0.5,0.5,0.5,1.], "heldoutViews":checks,
+                "fitMethod":"box-constrained-barycentric-original-view-least-squares","fitIterations":fit_iterations,"fitConverged":fit_converged,"heldoutUsedForFit":false,
                 "originalFitSha256":captures.iter().filter(|v|!v.heldout).map(|v|v.digest).collect::<Vec<_>>(),
                 "empiricalAcceptance":"pending"}));
             mesh["colors"]=json!(colors);
