@@ -105,10 +105,15 @@ impl Cross{
         for &id in &self.cells{
             b.charge(40,c)?;
             let index=[id%cols,id/cols];
+            // Evaluate a shared face from its canonical half-index on
+            // both sides; do not independently round center +/- dx/2.
             let extent=std::array::from_fn(|i|{
-                let center=origin[i]+index[i]as f64*spacing[i];
-                [center-0.5*spacing[i],center+0.5*spacing[i]]
+                let k=index[i] as f64;
+                [origin[i]+(k-0.5)*spacing[i],origin[i]+(k+0.5)*spacing[i]]
             });
+            if extent.iter().any(|r|!r[0].is_finite()||!r[1].is_finite()||r[0]>=r[1]){
+                return Err("E_EVIDENCE: independently located nondegenerate cross-column world faces".into());
+            }
             if extent[other][0]>=lower[axes[other]]||extent[other][1]<=upper[axes[other]]||
                 self.columns.last().is_some_and(|p|p.extents[lane][1]!=extent[lane][0]){
                 return Err("E_EVIDENCE: independently observed solid transverse clearance or exact lane interface".into());
@@ -449,6 +454,15 @@ pub(in super::super) fn merge(before:&mut Value,after:&Value)->Result<()>{
 #[cfg(test)]
 mod reciprocal_fixture{
     use super::*;
+    #[test]
+    fn nondyadic_native_spacing_gives_both_cells_one_shared_face(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let mut route=Cross{dynamic:true,cells:vec![1,2],columns:Vec::new(),world_axis:0,speed:5.,
+            volume_error:1e-10,work_limit:1.,minimum_clearance:0.1,area:0.,entry_bounds:[0.;2],upper_y:1.,lower_y:0.};
+        route.locate(1,[0.,0.],[0.1,1.],[0,2],[4,2],[0.09,0.,0.],[0.11,1.,0.1],&mut b,&c).unwrap();
+        assert_eq!(route.columns[0].extents[0][1].to_bits(),route.columns[1].extents[0][0].to_bits());
+    }
+
     #[test]
     fn exact_clipped_tetra_weights_drive_and_recoil_against_two_opposed_wet_columns(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
