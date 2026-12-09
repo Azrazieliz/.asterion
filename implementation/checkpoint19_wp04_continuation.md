@@ -4139,3 +4139,8 @@ the signed grant rejects the actual state. Directional impulse and
 residual evidence survive staged recovery. Future fixtures exercise
 real solver streams, the restart path and a mutated output. This
 does not claim moving-solid feedback or arbitrary free-surface flow.
+
+The observer also optionally enforces a cumulative absolute momentum
+residual limit. Opposite signed errors cannot cancel across frames
+or reset when a native stage resumes; an authored fixture deliberately
+splits two opposite errors that individually fit the signed limits.

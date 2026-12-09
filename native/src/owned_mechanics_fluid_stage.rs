@@ -104,6 +104,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         return Err("E_SCOPE: original authored nonperiodic liquid clock and complete source forcing".into());
     }
     let plan=super::super::integration::journal_digest(program,source,b,c)?;
+    let axes=if source["channel"]["grid"].is_null(){1}else{2};
     let (step,used)=if prior.is_null(){(0,0)}else{
         let step=size(&prior["sourceStep"])?;
         let used=size(&prior["verifiedSubsteps"])?;
@@ -115,6 +116,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
             prior["conservation"]["frames"][step-1]["time"]!=prior["clock"]{
             return Err("E_BINDING: stale or incomplete original native liquid checkpoint".into());
         }
+        momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
         (step,used)
     };
     let bound=size(&program["fluid"]["maximumSubsteps"])?;
@@ -142,6 +144,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     let mut conservation=if step==0{win}else{
         merge_conservation(super::super::copy(&prior["conservation"],b,c)?,win,step,b,c)?
     };
+    momentum::bind_receipt(&conservation["independentMomentum"],&source["channel"],axes,total,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);
     conservation["substepCheckpointGranularity"]=json!("atomic finite-volume interval between consecutive original source keys");
@@ -208,6 +211,9 @@ mod future_source_window_fixtures{
         let restart=json!({"source":source,"frontier":first["frontier"]});
         assert!(run(&restart,&c).is_err());
         c.store(false,std::sync::atomic::Ordering::Relaxed);
+        let mut miscounted=restart.clone();
+        miscounted["frontier"]["conservation"]["independentMomentum"]["observedSubsteps"]=json!(0);
+        assert!(run(&miscounted,&c).unwrap_err().to_string().contains("substep frontier"));
         let final_stage=run(&restart,&c).unwrap();
         assert_eq!(final_stage["complete"],true);
         let whole=animate(&program,&source,&mut make_budget(),&c).unwrap();

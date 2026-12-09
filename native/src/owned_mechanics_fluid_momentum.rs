@@ -13,19 +13,26 @@ pub(super) struct Domain<'a>{
     pub spacing:[f64;2],pub wrapped:bool,pub gravity:f64,pub drag:f64,
 }
 pub(super) struct Ledger{
-    allowance:f64,axes:usize,steps:u64,residual:[f64;2],boundary:[Range;2],drag:[Range;2],drive:[Range;2],change:[Range;2],
+    allowance:f64,total_allowance:Option<f64>,axes:usize,steps:u64,residual:[f64;2],
+    absolute_residual:[Range;2],boundary:[Range;2],drag:[Range;2],drive:[Range;2],change:[Range;2],
 }
 fn interval_json(v:Range)->[f64;2]{[v.low,v.high]}
 fn scalar(v:f64)->Range{Range::exact(v)}
 impl Ledger{
     pub(super) fn read(config:&Value,axes:usize)->Result<Option<Self>>{
         let Some(v)=config.get("momentumVerification")else{return Ok(None)};
-        if v["schema"]!=POLICY||v.as_object().is_none_or(|m|m.len()!=2)||!(1..=2).contains(&axes){
+        if v["schema"]!=POLICY||v.as_object().is_none_or(|m|m.keys().any(|k|
+            !matches!(k.as_str(),"schema"|"maximumMomentumResidualPerDensityPerSubstep"|"maximumCumulativeAbsoluteResidualPerDensity")))
+            ||!(1..=2).contains(&axes){
             return Err("E_SCOPE: exact signed independent shallow-liquid momentum policy".into());
         }
         let allowance=real(&v["maximumMomentumResidualPerDensityPerSubstep"])?;
-        if allowance<=0.{return Err("E_SCOPE: positive actual shallow-liquid momentum residual".into());}
-        Ok(Some(Self{allowance,axes,steps:0,residual:[0.;2],boundary:[scalar(0.);2],drag:[scalar(0.);2],
+        let total_allowance=v.get("maximumCumulativeAbsoluteResidualPerDensity").map(real).transpose()?;
+        if allowance<=0.||total_allowance.is_some_and(|v|v<=0.){
+            return Err("E_SCOPE: positive actual shallow-liquid momentum residual".into());
+        }
+        Ok(Some(Self{allowance,total_allowance,axes,steps:0,residual:[0.;2],absolute_residual:[scalar(0.);2],
+            boundary:[scalar(0.);2],drag:[scalar(0.);2],
             drive:[scalar(0.);2],change:[scalar(0.);2]}))
     }
     pub(super) fn observe<const N:usize>(&mut self,before:&[[f64;N]],after:&[[f64;N]],domain:&Domain<'_>,dt:f64,
@@ -58,7 +65,13 @@ impl Ledger{
             if !residual.defined||residual.low< -self.allowance||residual.high>self.allowance{
                 return Err("E_EVIDENCE: actual shallow-liquid momentum does not balance independently reconstructed boundary, drag and drive forces".into());
             }
-            self.residual[k]=self.residual[k].max(residual.low.abs().max(residual.high.abs()));
+            let magnitude=residual.low.abs().max(residual.high.abs());
+            let minimum=if residual.low<=0.&&residual.high>=0.{0.}else{residual.low.abs().min(residual.high.abs())};
+            self.residual[k]=self.residual[k].max(magnitude);
+            self.absolute_residual[k]=self.absolute_residual[k].add(Range::interval(minimum,magnitude));
+            if !self.absolute_residual[k].defined||self.total_allowance.is_some_and(|bound|self.absolute_residual[k].high>bound){
+                return Err("E_EVIDENCE: independently accumulated absolute liquid momentum error exceeds its signed budget".into());
+            }
             let applied_drag=advected.mul(decay.sub(scalar(1.)));
             self.boundary[k]=self.boundary[k].add(net);
             self.drag[k]=self.drag[k].add(applied_drag);
@@ -74,6 +87,8 @@ impl Ledger{
     pub(super) fn receipt(self)->Value{
         json!({"schema":RECEIPT,"units":"m4/s per liquid density","axes":self.axes,"observedSubsteps":self.steps,
             "allowedResidualPerDensityPerSubstep":self.allowance,"maximumObservedResidualPerDensity":self.residual[..self.axes],
+            "allowedCumulativeAbsoluteResidualPerDensity":self.total_allowance,
+            "cumulativeAbsoluteResidualPerDensity":self.absolute_residual[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>(),
             "boundaryAndBedImpulsePerDensity":self.boundary[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>(),
             "dragImpulsePerDensity":self.drag[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>(),
             "bodyDriveImpulsePerDensity":self.drive[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>(),
@@ -161,10 +176,44 @@ fn spatial_boundary<const N:usize>(states:&[[f64;N]],d:&Domain<'_>,axis:usize,b:
     if !summed.defined{return Err("E_NUMERIC: independently reconstructed actual liquid momentum boundary".into());}
     Ok(summed)
 }
+pub(super) fn bind_receipt(receipt:&Value,config:&Value,axes:usize,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let Some(policy)=Ledger::read(config,axes)?else{
+        return if receipt.is_null(){Ok(())}else{Err("E_BINDING: unexpected prior liquid momentum receipt".into())};
+    };
+    if receipt["schema"]!=RECEIPT||receipt["observedSubsteps"].as_u64()!=Some(u64::try_from(steps)?)
+        ||receipt["axes"].as_u64()!=Some(u64::try_from(axes)?)
+        ||receipt["allowedResidualPerDensityPerSubstep"].as_f64()!=Some(policy.allowance)
+        ||receipt["allowedCumulativeAbsoluteResidualPerDensity"].as_f64()!=policy.total_allowance{
+        return Err("E_BINDING: prior liquid momentum receipt disagrees with the independently observed substep frontier or policy".into());
+    }
+    let bounded_rows=|key:&str|->Result<&Vec<Value>>{
+        receipt[key].as_array().filter(|v|v.len()==axes).ok_or_else(||"E_BINDING: full independent liquid momentum axis evidence".into())
+    };
+    for maximum in bounded_rows("maximumObservedResidualPerDensity")?{
+        b.charge(24,c)?;
+        let value=real(maximum)?;
+        if value<0.||value>policy.allowance{return Err("E_EVIDENCE: retained liquid momentum residual outside its original grant".into());}
+    }
+    for key in ["boundaryAndBedImpulsePerDensity","dragImpulsePerDensity","bodyDriveImpulsePerDensity",
+        "observedMomentumChangePerDensity","cumulativeAbsoluteResidualPerDensity"]{
+        for row in bounded_rows(key)?{
+            b.charge(64,c)?;
+            let row=row.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: retained directed liquid momentum envelope")?;
+            let low=real(&row[0])?;let high=real(&row[1])?;
+            if low>high||key=="cumulativeAbsoluteResidualPerDensity"&&
+                (low<0.||policy.total_allowance.is_some_and(|bound|high>bound)){
+                return Err("E_EVIDENCE: invalid retained directed liquid momentum envelope".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn merge(first:&mut Value,last:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if first.is_null()&&last.is_null(){return Ok(());}
     if first["schema"]!=RECEIPT||last["schema"]!=RECEIPT||first["axes"]!=last["axes"]
-        ||first["allowedResidualPerDensityPerSubstep"]!=last["allowedResidualPerDensityPerSubstep"]{
+        ||first["allowedResidualPerDensityPerSubstep"]!=last["allowedResidualPerDensityPerSubstep"]
+        ||first["allowedCumulativeAbsoluteResidualPerDensity"]!=last["allowedCumulativeAbsoluteResidualPerDensity"]{
         return Err("E_BINDING: unchanged independent liquid momentum scope on resumption".into());
     }
     let axes=super::size(&first["axes"])?;
@@ -172,6 +221,8 @@ pub(super) fn merge(first:&mut Value,last:&Value,b:&mut Budget,c:&AtomicBool)->R
     let first_count=first["observedSubsteps"].as_u64().ok_or("E_BINDING: prior liquid momentum work receipt")?;
     let last_count=last["observedSubsteps"].as_u64().ok_or("E_BINDING: next liquid momentum work receipt")?;
     first["observedSubsteps"]=json!(first_count.checked_add(last_count).ok_or("E_LIMIT: aggregate independent liquid momentum work")?);
+    let cumulative_allowance=if first["allowedCumulativeAbsoluteResidualPerDensity"].is_null(){None}
+        else{Some(real(&first["allowedCumulativeAbsoluteResidualPerDensity"])?)};
     for i in 0..axes{
         b.charge(256,c)?;
         let residual="maximumObservedResidualPerDensity";
@@ -180,13 +231,19 @@ pub(super) fn merge(first:&mut Value,last:&Value,b:&mut Budget,c:&AtomicBool)->R
             return Err("E_EVIDENCE: retained independent liquid momentum residual exceeds signed grant".into());
         }
         first[residual][i]=json!(upper);
-        for name in ["boundaryAndBedImpulsePerDensity","dragImpulsePerDensity","bodyDriveImpulsePerDensity","observedMomentumChangePerDensity"]{
+        for name in ["boundaryAndBedImpulsePerDensity","dragImpulsePerDensity","bodyDriveImpulsePerDensity",
+            "observedMomentumChangePerDensity","cumulativeAbsoluteResidualPerDensity"]{
             let interval=|v:&Value|->Result<Range>{
                 let v=v.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual directed liquid momentum receipt")?;
                 Ok(Range::interval(real(&v[0])?,real(&v[1])?))
             };
             let sum=interval(&first[name][i])?.add(interval(&last[name][i])?);
-            if !sum.defined{return Err("E_BINDING: bounded cumulative independent liquid momentum receipt".into());}
+            if !sum.defined||name=="cumulativeAbsoluteResidualPerDensity"&&sum.low<0.{
+                return Err("E_BINDING: bounded cumulative independent liquid momentum receipt".into());
+            }
+            if name=="cumulativeAbsoluteResidualPerDensity"&&cumulative_allowance.is_some_and(|bound|sum.high>bound){
+                return Err("E_EVIDENCE: resumed independent liquid momentum exceeds the cumulative absolute residual allowance".into());
+            }
             first[name][i]=json!(interval_json(sum));
         }
     }
@@ -196,6 +253,22 @@ pub(super) fn merge(first:&mut Value,last:&Value,b:&mut Budget,c:&AtomicBool)->R
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn restarting_cannot_reset_the_cumulative_absolute_momentum_budget(){
+        let policy=json!({"momentumVerification":{"schema":POLICY,"maximumMomentumResidualPerDensityPerSubstep":0.01,
+            "maximumCumulativeAbsoluteResidualPerDensity":0.012}});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let domain=Domain{bed:&[0.;3],barriers:None,rows:1,columns:3,spacing:[1.,1.],wrapped:true,gravity:8.,drag:0.};
+        let before=[[0.5,0.,0.];3];
+        let mut positive=before;positive[0][1]=0.008;
+        let bound=Ledger::read(&policy,1).unwrap().unwrap();
+        let mut first=bound;
+        first.observe(&before,&positive,&domain,0.25,[0.,0.],&mut b,&c).unwrap();
+        let mut later=Ledger::read(&policy,1).unwrap().unwrap();
+        later.observe(&positive,&before,&domain,0.25,[0.,0.],&mut b,&c).unwrap();
+        assert!(merge(&mut first.receipt(),&later.receipt(),&mut b,&c).unwrap_err().to_string().contains("cumulative absolute"));
+    }
+
     #[test]
     fn independently_computes_known_periodic_two_axis_drive_and_rejects_altered_actual_state(){
         let policy=json!({"momentumVerification":{"schema":POLICY,"maximumMomentumResidualPerDensityPerSubstep":1e-10}});
