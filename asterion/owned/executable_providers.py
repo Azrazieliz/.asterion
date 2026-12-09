@@ -244,6 +244,8 @@ class ExecutableNativeConstructor:
                 defaults["nativeSurfaceCorrection"]=None
                 defaults["surfaceConstruction"]=None
                 defaults["solidReconstruction"]=None
+                defaults["directDepthConstruction"]=None
+                defaults["directDepthPreset"]="auto"
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
@@ -1403,7 +1405,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema
-                from .geometry_poisson_native import poisson_policy,solid_schema
+                from .geometry_poisson_native import direct_depth_presets,poisson_policy,solid_schema
                 from .geometry_skin_native import skin_policy
                 plan["kind"]="native-editable-surface"
                 references=profile["references"]
@@ -1414,6 +1416,10 @@ class ExecutableNativeConstructor:
                     raise OwnedFault("unavailable_calibration","3D correspondence/camera calibration refers to unavailable authorized evidence")
                 preparation=surface_policy(profile["surface_preparation"])
                 solid=poisson_policy(profile["solid_reconstruction"])
+                direct_depth=direct_depth_presets(profile.get("direct_depth_presets"),solid)
+                if direct_depth:
+                    controls.append({"id":"directDepthPreset","label":"Measured-depth reconstruction","type":"choice","default":"auto",
+                        "options":[{"value":"auto","label":"From reference or direction"}]+[{"value":key,"label":key} for key in direct_depth]})
                 rig=skin_policy(profile["rig_acquisition"])
                 depth_conditioning=profile["depth_conditioning"]
                 depth_extent=depth_conditioning.get("extent") if isinstance(depth_conditioning,dict) else None
@@ -1421,7 +1427,8 @@ class ExecutableNativeConstructor:
                     raise OwnedFault("invalid_resource_profile","Actual depth perception requires its bounded acquired raster extent")
                 depth_count=math.prod(math.ceil(n/(2**len(spec.codec_widths))) for n in depth_extent)
                 plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition,surface_preparation=preparation,
-                    solid_reconstruction=solid,depth_conditioning=depth_conditioning,depth_context_count=depth_count,
+                    solid_reconstruction=solid,direct_depth_presets=direct_depth,
+                    depth_conditioning=depth_conditioning,depth_context_count=depth_count,
                     rig_acquisition=rig,surface_limits=deepcopy(profile["surface_limits"]))
                 native_entries["reference_decode"]=codec(prefix+"reference-image","image",kernel="media.decode",
                     conditioningExtent=[reference_extent[1],reference_extent[0]],conditioningChannels=spec.input_channels)
@@ -1812,7 +1819,7 @@ class ExecutableNativeConstructor:
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
-                    "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
+                    "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E03","E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     from ..knowledge_providers import artist_development_contract

@@ -5,7 +5,7 @@ import math
 from .contracts import OwnedFault
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,filter_,concat,merge,require,function
 from .production_native import arithmetic,integer,length,native_invocation,native_result,uuid_functions,value_functions,resource_functions
-from .construction_native import native_functions,range_,flat,and_
+from .construction_native import native_functions,range_,flat,and_,or_
 
 
 def surface_program(namespace,plan,operations):
@@ -49,9 +49,53 @@ def surface_program(namespace,plan,operations):
     scope_operation=lambda proposal, point_support=None: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
         scope=scope,proposal=proposal,ownedRigFitPolicy=const(rig_policy),surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid","subtract-contained-solid","boolean-rectilinear-solid","boolean-planar-solid"])),get(prior,"/surfaceRequirements",None),const(None)),
         rigRequirements=branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid","subtract-contained-solid","boolean-rectilinear-solid","boolean-planar-solid"])),get(prior,"/rigRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
+    direct=var("direct_depth_scope")
+    direct_active=compare("ne",direct,const(None))
+    skip_proposal=or_(var("non_position_edit"),direct_active)
+    diagnostic_color=get(direct,"/diagnosticLinearRgb",[.5,.5,.5])
+    explicit_depth_request=var("explicit_depth_request")
+    # A depth reconstruction has a named material slot for the real atlas
+    # and renderer, but never pretends a neutral diagnostic is acquired appearance.
+    depth_seed=function(["scope","components"],record(frame=get(var("scope"),"/frame"),lengthUnit=const("m"),
+        joints=const([]),materials=array(record(id=const("unmeasured-diagnostic-surface"),
+            base_color=concat(get(var("scope"),"/diagnosticLinearRgb",[.5,.5,.5]),const([1.])),
+            metallic=const(0.),roughness=const(1.))),
+        components=map_(var("components"),"row",record(id=get(var("row"),"/component"),material=const(0),
+            joint_indices=const([]),weights=const([]))),
+        surfaceConstruction=record(components=map_(var("components"),"row",record(component=get(var("row"),"/component"),
+            protectedVertices=const([]),featureEdges=const([])))),
+        extras=const({"appearanceProvenance":"neutral diagnostic, not acquired reflectance"})))
+    functions["solid.direct-depth-seed"]=depth_seed
     values=[
+        ("depth_preset_id",get(inputs,"/directDepthPreset",None)),
+        ("depth_preset",branch(compare("in",var("depth_preset_id"),const([None,"auto"])),const(None),
+            at(const(plan.get("direct_depth_presets",{})),var("depth_preset_id")))),
+        ("explicit_depth_request",branch(compare("eq",var("depth_preset"),const(None)),
+            get(inputs,"/solidReconstruction",None),get(var("depth_preset"),"/solidReconstruction"))),
+        ("direct_depth_scope",branch(compare("eq",var("depth_preset"),const(None)),
+            get(inputs,"/directDepthConstruction",None),get(var("depth_preset"),"/scope"))),
         ("edit_scope",get(inputs,"/nativeSurfaceCorrection",None)),
         ("prior_surface",branch(compare("eq",scope,const(None)),const(None),call("surface.edit.source",scope))),
+        ("direct_depth_admission",require(branch(direct_active,and_(
+            const(solid_policy.get("requireExplicitDepthPartition") is True and solid_policy["minimumHeldoutSamples"]>0
+                and solid_policy.get("maximumClosedHeldoutFirstHitSigma") is not None),
+            compare("eq",get(direct,"/schema"),const("asterion.direct-original-depth-construction/1")),
+            compare("ne",explicit_depth_request,const(None)),
+            compare("gt",length(get(explicit_depth_request,"/components",[])),const(0)),
+            branch(compare("ne",var("depth_preset"),const(None)),and_(
+                compare("eq",get(inputs,"/directDepthConstruction",None),const(None)),
+                compare("eq",get(inputs,"/solidReconstruction",None),const(None))),const(True)),
+            compare("gt",length(get(inputs,"/nativeInputs/depth",[])),const(0)),
+            compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),
+            compare("eq",length(get(inputs,"/nativeInputs/geometry",[])),const(0)),
+            compare("eq",length(get(inputs,"/referenceCameras",[])),const(0)),
+            compare("eq",scope,const(None)),compare("eq",get(inputs,"/nativeConstruction",None),const(None)),
+            compare("eq",get(inputs,"/surfaceFit",None),const(None)),compare("eq",get(inputs,"/surfaceConstruction",None),const(None)),
+            compare("eq",get(inputs,"/rigAcquisition",None),const(None)),
+            compare("eq",length(diagnostic_color),const(3)),
+            compare("eq",length(filter_(diagnostic_color,"channel",and_(
+                compare("ge",var("channel"),const(0.)),compare("le",var("channel"),const(1.))))),const(3))),
+            const(True)),const(True),"direct-depth-needs-exact-registered-originals-without-competing-surface-authorities")),
         ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid","subtract-contained-solid","boolean-rectilinear-solid","boolean-planar-solid"])))),
         ("geometric_edit",and_(edited,compare("eq",var("non_position_edit"),const(False)))),
         ("non_position_source_scope",require(branch(var("non_position_edit"),
@@ -62,38 +106,42 @@ def surface_program(namespace,plan,operations):
             compare("eq",length(get(inputs,"/nativeInputs/depth",[])),const(0)),compare("eq",get(inputs,"/solidReconstruction",None),const(None)),
             compare("eq",get(inputs,"/surfaceConstruction",None),const(None)),compare("eq",get(inputs,"/rigAcquisition",None),const(None))),const(True)),
             const(True),"surface-fit-correction-cannot-replace-topology-rig-or-source-geometry")),
-        ("encoded",branch(var("non_position_edit"),const(None),
+        ("encoded",branch(skip_proposal,const(None),
             get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result"))),
-        ("imported_geometry",branch(var("non_position_edit"),const(None),
+        ("imported_geometry",branch(skip_proposal,const(None),
             call("geometry.import",get(inputs,"/nativeInputs/geometry",[]),get(inputs,"/sourcePose")))),
         ("depth_sources",branch(var("non_position_edit"),const([]),call("solid.depth-sources",get(inputs,"/nativeInputs/depth",[])))),
-        ("depth_features",branch(var("non_position_edit"),const(None),
+        ("depth_features",branch(skip_proposal,const(None),
             {"op":"geometry.depth-features","sources":var("depth_sources"),"profile":const(plan["depth_conditioning"]),"policy":const(solid_policy)})),
-        ("depth_context",branch(var("non_position_edit"),const(None),call("solid.encode-depth",var("depth_features")))),
+        ("depth_context",branch(skip_proposal,const(None),call("solid.encode-depth",var("depth_features")))),
         ("handles",get(inputs,"/nativeInputs/source",[])),
         ("view_count",require(compare("le",length(var("handles")),const(views)),length(var("handles")),"complete-multiview-resource-profile-required")),
         ("calibration_count",require(and_(compare("le",length(get(inputs,"/referenceCameras",[])),var("view_count")),
             {"op":"or","items":[compare("eq",length(get(inputs,"/referenceCameras",[])),const(0)),compare("eq",length(get(inputs,"/referenceCameras",[])),var("view_count"))]}),const(True),"every-calibrated-source-has-one-actual-camera")),
-        ("construction_context",branch(var("non_position_edit"),record(retained=get(prior,"/nativeConstruction",None)),
+        ("construction_context",branch(direct_active,record(retained=direct),
+            branch(var("non_position_edit"),record(retained=get(prior,"/nativeConstruction",None)),
             call("construction.context",record(nativeConstruction=get(inputs,"/nativeConstruction",None),referenceCameras=get(inputs,"/referenceCameras",[]),
-                sourcePins=var("handles"),sourceGeometry=var("imported_geometry"),sourceDepth=get(var("depth_features"),"/metadata")),get(var("encoded"),"/context"),get(var("encoded"),"/mask")))),
-        ("references",branch(var("non_position_edit"),const([]),
+                sourcePins=var("handles"),sourceGeometry=var("imported_geometry"),sourceDepth=get(var("depth_features"),"/metadata")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))))),
+        ("references",branch(skip_proposal,const([]),
             map_(range_(const(views)),"view",branch(compare("lt",var("view"),var("view_count")),conditioned,absent)))),
-        ("context",branch(var("non_position_edit"),const(None),
+        ("context",branch(skip_proposal,const(None),
             record(shape=const([1,native_count+views*count+depth_count,width]),values=concat(get(var("construction_context"),"/context/values"),
                 flat(map_(var("references"),"reference",get(var("reference"),"/values"))),get(var("depth_context"),"/values"))))),
-        ("mask",branch(var("non_position_edit"),const(None),
+        ("mask",branch(skip_proposal,const(None),
             record(shape=const([1,1,1,native_count+views*count+depth_count]),values=concat(get(var("construction_context"),"/mask/values"),
                 flat(map_(var("references"),"reference",get(var("reference"),"/mask"))),get(var("depth_context"),"/mask"))))),
-        ("selected",branch(edited,record(value=get(prior,"/asset"),tokens=const([])),bind([
+        ("selected",branch(edited,record(value=get(prior,"/asset"),tokens=const([])),
+            branch(direct_active,record(value=call("solid.direct-depth-seed",direct,get(explicit_depth_request,"/components")),tokens=const([])),bind([
             ("decoded",get(native_invocation(namespace,entries["structure"],record(context_tensor=var("context"),context_mask=var("mask"))),"/result")),
-        ],call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic"))))),
+        ],call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic")))))),
         ("proposed_asset",get(var("selected"),"/value")),
-        ("solid_request",branch(edited,const(None),branch(compare("eq",get(inputs,"/solidReconstruction",None),const(None)),
-            get(var("proposed_asset"),"/solidReconstruction",None),get(inputs,"/solidReconstruction")))),
+        ("solid_request",branch(edited,const(None),branch(compare("eq",explicit_depth_request,const(None)),
+            get(var("proposed_asset"),"/solidReconstruction",None),explicit_depth_request))),
         ("solid_scope",require(branch(compare("gt",length(var("depth_sources")),const(0)),compare("ne",var("solid_request"),const(None)),const(True)),const(True),"selected-depth-requires-an-actual-supported-solid-reconstruction-scope")),
         ("solid_reconstruction",branch(compare("eq",var("solid_request"),const(None)),const(None),
             {"op":"geometry.reconstruct-solid","asset":var("proposed_asset"),"request":var("solid_request"),"sources":var("depth_sources"),"policy":const(solid_policy)})),
+        ("direct_depth_complete",require(branch(direct_active,compare("eq",length(get(var("solid_reconstruction"),"/unconsumedDepthSources")),const(0)),
+            const(True)),const(True),"direct-depth-reconstruction-must-consume-every-selected-original")),
         ("proposed_asset",branch(compare("eq",var("solid_reconstruction"),const(None)),var("proposed_asset"),require(compare("eq",get(var("solid_reconstruction"),"/state"),const("reconstructed")),get(var("solid_reconstruction"),"/asset"),"actual-explicit-screened-poisson-surface-required"))),
         ("reference_acquisition",branch(compare("eq",var("view_count"),const(0)),const(None),bind([
             ("asset_context",call("construction.context",record(nativeConstruction=var("proposed_asset"),sourcePins=var("handles")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
@@ -219,9 +267,11 @@ def surface_program(namespace,plan,operations):
         surfaceSourceAsset=var("rigged_asset"),surfacePreparation=var("surface_preparation"),surfaceRequirements=var("surface_requirements"),exportVerification=var("export_verification"),
         rigAcquisition=var("rig_acquisition"),rigRequirements=var("rig_requirements"),postRetopologyRigVerification=var("rig_verification"),
         solidReconstruction=var("solid_reconstruction"),depthSources=var("depth_sources"),
+        directOriginalDepthConstruction=direct_active,learnedProposalUsed=compare("eq",or_(edited,direct_active),const(False)),
         openDepthEvidence=var("open_depth_evidence"),
         importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     body=bind(values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),
         independentGeometryVerification=const("pending"))),
-        construction=construction,encoded=var("encoded_output"),format_="glb",medium="media:mesh"))
+        construction=construction,encoded=var("encoded_output"),format_="glb",medium="media:mesh",
+        acquisition_state=branch(direct_active,const("original_depth_reconstructed_candidate"),const("trained_candidate"))))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}

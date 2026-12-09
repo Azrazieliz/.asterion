@@ -90,3 +90,19 @@ def test_unknown_topology_is_discovered_and_candidate_reopens_without_a_fit():
     grant["candidate"]["revision"]="self"
     with pytest.raises(OwnedFault,match="immutable"):
         install_metric_surface(Enrollment(),profile,roots)
+
+
+def test_direct_depth_choice_is_an_original_bound_typed_scope():
+    from asterion.owned.geometry_poisson_native import direct_depth_presets
+    profile, scope = setup_profile()
+    policy=profile["nativeMetricSurface"]["poissonPolicy"]
+    choice={"registered anatomy":{"scope":{"schema":"asterion.direct-original-depth-construction/1","frame":"registered"},
+        "solidReconstruction":{"components":[{k:scope[k] for k in ("component","surfaceRole","domain","targetCellSize",
+            "targetEdgeLength","connectedComponents")}]}}}
+    row=choice["registered anatomy"]["solidReconstruction"]["components"][0]
+    row["depthSources"]=[0,1]
+    result=direct_depth_presets(choice,policy)
+    assert result["registered anatomy"]["solidReconstruction"]["components"][0]["domain"]["size"]==2.
+    row["depthSources"]=[0,0]
+    with pytest.raises(OwnedFault,match="distinct enrolled original"):
+        direct_depth_presets(choice,policy)

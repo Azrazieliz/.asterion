@@ -4687,3 +4687,16 @@ actual expression, finite-contact binding, relative-velocity or
 impulse acceptance paths. Singular domains and unrepresentable inward
 event clocks remain unresolved. Regarded source fixtures include both
 positive and negative normalization and a pole inside the flight.
+
+### E03 measured depth reconstruction is directly callable from visual controls
+
+A signed E03 resource profile can enroll named metric depth presets in
+the existing Laboratory operation. Selecting one and providing its
+authorized original depth sources bypasses text conditioning, learned
+depth features and learned shape proposal. The existing native solver,
+closed or open surface preparation, independent final export checker,
+and conventional GLB path remain active. No competing shape, material
+or rig source is silently accepted and all selected originals are
+consumed. A neutral diagnostic material is marked unmeasured, not
+asserted as actual subject appearance. Learned generation and ordinary
+correction remain separate and unchanged when no measured preset is selected.

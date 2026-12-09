@@ -80,7 +80,7 @@ def install_metric_surface(assembly, character, authorized):
         fail(fault,"Enroll captures for the exact Character identity and canonical form")
     scopes=source.get("scopes")
     total_budget=source.get("maximumEncodedBytesPerOperation")
-    if (not isinstance(scopes,dict) or not 0<len(scopes)<=p["maximumComponents"]
+    if (not isinstance(scopes,dict) or not scopes
             or type(total_budget) is not int or not 0<total_budget<=2**63-1):
         fail(fault,"Declare bounded metric construction scopes and aggregate original bytes")
     prepared={}

@@ -114,3 +114,59 @@ def poisson_functions(namespace,plan,entries):
 def depth_slot(maximum_bytes):
     return {"id":"depth","label":"Original calibrated depth observations","acceptedMimeTypes":["application/json"],
         "extensions":[".json"],"required":False,"multiple":True,"maxBytes":maximum_bytes,"nativeRoles":["depth"]}
+
+
+def direct_depth_presets(value, policy):
+    """Own complete measured-depth requests behind a visual choice."""
+    if value is None:
+        return {}
+    p=poisson_policy(policy)
+    if (not isinstance(value,dict) or not value
+            or not p.get("requireExplicitDepthPartition") or not p["minimumHeldoutSamples"]
+            or p.get("maximumClosedHeldoutFirstHitSigma") is None):
+        raise OwnedFault("invalid_resource_profile","Direct depth presets require independent original capture and emitted first-hit verification")
+    def label(v):
+        return isinstance(v,str) and 0<len(v)<=p["maximumLabelBytes"]
+    for key,preset in value.items():
+        if not label(key) or key=="auto" or not isinstance(preset,dict) or set(preset)!={"scope","solidReconstruction"}:
+            raise OwnedFault("invalid_resource_profile","Choose distinct labelled direct depth presets")
+        scope=preset["scope"]
+        request=preset["solidReconstruction"]
+        if (not isinstance(scope,dict) or not {"schema","frame"}<=scope.keys()
+                or set(scope)-{"schema","frame","diagnosticLinearRgb"}
+                or scope["schema"]!="asterion.direct-original-depth-construction/1" or not label(scope["frame"])):
+            raise OwnedFault("invalid_resource_profile","A direct depth preset must name its registered metric frame")
+        color=scope.get("diagnosticLinearRgb",[.5,.5,.5])
+        if not isinstance(color,list) or len(color)!=3 or any(type(v) not in (int,float) or not 0<=v<=1 for v in color):
+            raise OwnedFault("invalid_resource_profile","A neutral diagnostic material needs finite normalized linear RGB")
+        rows=request.get("components") if isinstance(request,dict) and set(request)=={"components"} else None
+        if not isinstance(rows,list) or not 0<len(rows)<=p["maximumComponents"]:
+            raise OwnedFault("invalid_resource_profile","A direct depth preset needs bounded component requests")
+        seen=set()
+        for row in rows:
+            if not isinstance(row,dict) or not label(row.get("component")) or not label(row.get("surfaceRole")) or row["component"] in seen:
+                raise OwnedFault("invalid_resource_profile","Name exact distinct locally reconstructed components and their roles")
+            seen.add(row["component"])
+            sources=row.get("depthSources")
+            if (not isinstance(sources,list) or not 2<=len(sources)<=p["maximumSources"]
+                    or any(type(v) is not int or not 0<=v<p["maximumSources"] for v in sources) or len(set(sources))!=len(sources)):
+                raise OwnedFault("invalid_resource_profile","Select distinct enrolled original capture slots")
+            finite=lambda n:type(n) in (int,float) and math.isfinite(n)
+            positive=lambda n:finite(n) and n>0
+            domain=row.get("domain")
+            components=row.get("connectedComponents")
+            genus=row.get("genusSum")
+            if (not isinstance(domain,dict) or set(domain)!={"origin","size"}
+                    or not isinstance(domain["origin"],list) or len(domain["origin"])!=3 or not all(map(finite,domain["origin"]))
+                    or not positive(domain["size"]) or not positive(row.get("targetEdgeLength"))
+                    or components is not None and (type(components) is not int or components<=0)
+                    or genus is not None and (type(genus) is not int or genus<0)):
+                raise OwnedFault("invalid_resource_profile","Use a calibrated three-axis domain and bounded target metric edge length")
+            if row.get("mode")=="open-depth-patch":
+                if (type(row.get("boundaryLoops")) is not int or row["boundaryLoops"]<1 or type(components) is not int
+                        or type(row.get("topologySource")) is not int or row["topologySource"] not in row.get("depthSources",[])
+                        or not positive(row.get("maximumPatchEdgeMetres")) or not positive(row.get("maximumHeldoutRayErrorSigma"))):
+                    raise OwnedFault("invalid_resource_profile","Open depth presets require an enrolled fitting topology and independent depth tolerance")
+            elif row.get("mode") is not None or not positive(row.get("targetCellSize")) or row["targetCellSize"]>=domain["size"]:
+                raise OwnedFault("invalid_resource_profile","Closed depth presets require a resolved smaller metric cell size")
+    return deepcopy(value)
