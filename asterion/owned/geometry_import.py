@@ -50,13 +50,47 @@ def original_scene_edit_policy(profile, preparation):
         "maximumAccessorValues":n//4,"maximumChangedGeometryPairs":preparation["maximumPairChecks"]}
 
 
+def proved_editable_source_reader(maximum):
+    """Read each scoped original page once, after signed extent admission."""
+    from .production_native import integer, scoped_request
+    handle,pin,index=var("handle"),var("pin"),var("page_index")
+    size,start,end=var("original_size"),var("start"),var("end")
+    page_bytes=const(1<<20)
+    def query(operation,**fields):
+        return {"op":"native.query","request":scoped_request(handle,operation=const(operation),
+            id=get(handle,"/object"),**fields)}
+    page=var("page")
+    fetch=bind([
+        ("start",integer("mul",index,page_bytes)),
+        ("end",branch(compare("lt",integer("add",start,page_bytes),size),integer("add",start,page_bytes),size)),
+        ("page",query("readResource",start=start,end=end)),
+    ],require(and_(compare("eq",get(page,"/namespace"),get(pin,"/namespace")),
+        compare("eq",get(page,"/revision"),get(pin,"/revision")),compare("eq",get(page,"/resource"),get(pin,"/object")),
+        compare("eq",get(page,"/sha256"),get(pin,"/sha256")),compare("eq",get(page,"/start"),start),
+        compare("eq",get(page,"/end"),end),compare("eq",{"op":"bytes.length","bytes":get(page,"/bytes")},integer("sub",end,start))),
+        get(page,"/bytes"),"exact-authorized-original-geometry-page"))
+    reply,info=var("reply"),var("info")
+    return function(["handle"],bind([
+        ("reply",query("resourceInfo")),("info",get(reply,"/info")),
+        ("original_size",require(and_(compare("ge",get(info,"/size"),const(28)),compare("le",get(info,"/size"),const(maximum))),
+            get(info,"/size"),"bounded-signed-editable-original-source-extent")),
+        ("pin",require(and_(compare("eq",get(reply,"/namespace"),get(handle,"/namespace")),compare("ne",get(reply,"/revision"),const("self")),
+            branch(compare("eq",get(handle,"/revision"),const("self")),const(True),compare("eq",get(reply,"/revision"),get(handle,"/revision")))),
+            record(namespace=get(reply,"/namespace"),revision=get(reply,"/revision"),object=get(handle,"/object"),sha256=get(info,"/sha256")),
+            "resolved-exact-original-geometry-resource")),
+        ("page_count",integer("div",integer("add",size,const((1<<20)-1)),page_bytes)),
+        ("bytes",{"op":"bytes.concat","parts":map_(range_(var("page_count")),"page_index",fetch)}),
+    ],record(bytes=var("bytes"),resourcePin=pin)))
+
+
 def imported_scene_edit_program(namespace,plan,operations):
-    from .production_native import native_result, resource_functions, uuid_functions, value_functions
+    from .production_native import native_result, uuid_functions, value_functions
     inputs={"op":"input","path":""}
     handles=get(inputs,"/nativeInputs/geometry",[])
     source=var("source")
     edit=var("edit")
-    functions={**uuid_functions(),**value_functions(),**resource_functions()}
+    policy=plan["original_scene_edit"]
+    functions={**uuid_functions(),**value_functions(),"read_editable_original":proved_editable_source_reader(policy["maximumSourceBytes"])}
     original_plan=record(schema=const("asterion.e03-edit-original-glb/1"),scene=get(inputs,"/scene",None),
         edits=get(inputs,"/edits",[]))
     result=bind([
@@ -64,10 +98,10 @@ def imported_scene_edit_program(namespace,plan,operations):
             compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),
             compare("eq",length(get(inputs,"/nativeInputs/depth",[])),const(0))),
             handles,"exactly-one-original-geometry-without-a-competing-source"),const(0))),
-        ("raw",call("read_animation_original",source)),
+        ("raw",call("read_editable_original",source)),
         ("edit",{"op":"geometry.edit-original-glb","bytes":get(var("raw"),"/bytes"),
             "sourceSha256":get(var("raw"),"/resourcePin/sha256"),"request":original_plan,
-            "policy":const(plan["original_scene_edit"])}),
+            "policy":const(policy)}),
     ],native_result("E03",namespace,plan,payload=record(nativeStateRetained=const(True),
         originalSceneGraph=get(edit,"/activeGraph"),scene=get(edit,"/scene"),source=get(edit,"/originalSha256"),revisedScene=get(edit,"/editedSha256"),
         originalRepresentationRetained=const(True),articulationAuthority=get(edit,"/catalogue/skins"),opticalAuthority=get(edit,"/reopenedNativeOpticalTracks")),

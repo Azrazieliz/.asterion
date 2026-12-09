@@ -1283,7 +1283,12 @@ impl Machine<'_,'_,'_>{
                 }
             }
             "bytes.concat"=>{
-                let arguments=self.arguments(e,scope,depth)?;
+                let arguments=if let Some(parts)=e.get("parts"){
+                    if e.get("args").is_some(){return Err("E_TYPE: choose fixed native byte arguments or one ordered page collection".into());}
+                    match self.eval(parts,scope,depth+1)?{
+                        Value::Array(values)=>values,_=>return Err("E_TYPE: native byte page collection".into()),
+                    }
+                }else{self.arguments(e,scope,depth)?};
                 let mut length=0usize;
                 for argument in &arguments{
                     let values=if argument.as_object().is_some_and(|object|object.len()==1&&object.contains_key("nativeBytes")){
@@ -1295,10 +1300,19 @@ impl Machine<'_,'_,'_>{
                     .ok_or("E_RESOURCE_EXHAUSTED: native byte concatenation memory")?)?;
                 self.account_memory_work()?;self.budget.charge(length as u64,0)?;
                 let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;
-                for argument in &arguments{
-                    let values=if argument.is_object(){list(&argument["nativeBytes"])?}else{list(argument)?};
-                    for chunk in values.chunks(65536){self.budget.check()?;
-                        for value in chunk{bytes.push(json!(u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?));}
+                for argument in arguments{
+                    let values=match argument{
+                        Value::Array(values)=>values,
+                        Value::Object(mut wrapper)=>match wrapper.remove("nativeBytes"){
+                            Some(Value::Array(values)) if wrapper.is_empty()=>values,
+                            _=>return Err("E_TYPE: exact native byte page wrapper".into()),
+                        },
+                        _=>return Err("E_TYPE: native byte page".into()),
+                    };
+                    for (index,value) in values.into_iter().enumerate(){
+                        if index%65536==0{self.budget.check()?;}
+                        u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?;
+                        bytes.push(value);
                     }
                 }
                 let mut wrapper=serde_json::Map::new();wrapper.insert("nativeBytes".into(),Value::Array(bytes));Value::Object(wrapper)
@@ -1514,6 +1528,18 @@ mod tests{
         execute(source,input,&mut budget,&mut native)
     }
     fn limits()->operative::Limits{operative::Limits{work:50_000_000,memory_bytes:8<<20,..Default::default()}}
+    #[test]
+    fn native_pages_join_once_in_actual_order_without_bypassing_octet_admission()->Result<()>{
+        let stop=AtomicBool::new(false);
+        let join=program(json!({"op":"bytes.concat","parts":{"op":"input"}}));
+        assert_eq!(run(&join,&json!([{"nativeBytes":[0,17]},[],[255,10]]),limits(),&stop)?,
+            json!({"nativeBytes":[0,17,255,10]}));
+        assert!(run(&join,&json!([{"nativeBytes":[1],"other":0}]),limits(),&stop).is_err());
+        assert!(run(&join,&json!([[1],[256]]),limits(),&stop).is_err());
+        let bad=program(json!({"op":"bytes.concat","parts":{"op":"input"},"args":[]}));
+        assert!(run(&bad,&json!([[0]]),limits(),&stop).is_err());
+        Ok(())
+    }
     #[test]
     fn interrupted_native_subcall_charges_its_observed_work_not_its_ceiling(){
         let source=program(json!({"op":"native.query","request":{"op":"const","value":{}}}));
