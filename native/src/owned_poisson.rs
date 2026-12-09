@@ -18,7 +18,8 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_depth.rs"]mod depth;
 #[path="owned_poisson_open_patch.rs"]mod open_patch;
 pub use depth::conditioning;
-pub(crate) use open_patch::observe_reopened as observe_reopened_open_depth;
+pub(crate) use open_patch::{observe_reopened as observe_reopened_open_depth,
+    observe_reopened_texture as observe_reopened_open_depth_texture};
 #[cfg(test)]#[path="owned_poisson_tests.rs"]mod tests;
 type Point=[f64;3];
 fn array(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual Poisson evidence array".into())}
@@ -220,17 +221,23 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                     original["morph_targets"].as_array().is_some_and(|v|!v.is_empty()){
                     return Err("E_SCOPE: open topology reconstruction cannot silently replace old face/deformation ownership".into());
                 }
+                let mut retained_appearance=None;
                 if !original["material"].is_null(){
-                    let material=array(&asset["materials"])?.get(count(&original["material"])?)
+                    let material_index=count(&original["material"])?;
+                    let material=array(&asset["materials"])?.get(material_index)
                         .ok_or("E_SCOPE: actual open-surface original material")?;
                     let needs_transfer=|v:&Value|["texture_rgba","baseTexture","nativeTexture","normalTexture",
                         "metallicRoughnessTexture","occlusionTexture","emissiveTexture"].iter().any(|key|!v[*key].is_null())
                         ||!v["pbrMetallicRoughness"]["baseColorTexture"].is_null()||!v["pbrMetallicRoughness"]["metallicRoughnessTexture"].is_null();
                     if needs_transfer(material)||needs_transfer(&material["gltf"]){
-                        return Err("E_SCOPE: open topology material needs actual texture reprojection rather than old UV authority".into());
+                        let registration=policy["openTextureRegistrations"].get(component.as_str())
+                            .ok_or("E_SCOPE: open topology material needs an explicitly registered original texture rather than old UV authority")?;
+                        let primary=array(sources)?.get(count(&row["topologySource"])?)
+                            .ok_or("E_BINDING: actual primary for original texture registration")?;
+                        retained_appearance=Some(open_patch::registered_primary_texture(registration,&component,material_index,material,primary,b,c)?);
                     }
                 }
-                let actual=open_patch::surface(&evidence,sources,domain,original,row,&role,&remaining,b,c)?;
+                let actual=open_patch::surface(&evidence,sources,domain,original,row,&role,&remaining,retained_appearance,b,c)?;
                 (actual,json!({"method":"registered-open-depth-patch","fitTopologyView":row["topologySource"]}))
             }else{
                 let target=positive(&row["targetCellSize"])?/domain.size;
@@ -248,9 +255,11 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             remaining.samples=remaining.samples.checked_sub(evidence.samples.len().max(evidence.rays.len())).ok_or("E_LIMIT: retained depth evidence rows")?;
             remaining.vertices=remaining.vertices.checked_sub(array(&extracted["component"]["vertices"])?.len()).ok_or("E_LIMIT: retained explicit depth surface vertices")?;
             remaining.faces=remaining.faces.checked_sub(array(&extracted["component"]["triangles"])?.len()).ok_or("E_LIMIT: retained explicit depth surface faces")?;
+            let keep_registered_uv=open&&!extracted["exportEvidence"]["registeredSourceAppearance"].is_null();
             let requirements=json!({"component":component,"faceLabels":vec![role.clone();array(&extracted["component"]["triangles"])?.len()],
                 "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],"connectedComponents":row["connectedComponents"],
-                "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},"genusSum":row["genusSum"],"uvMode":"recover"});
+                "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},"genusSum":row["genusSum"],
+                "uvMode":if keep_registered_uv{"preserve"}else{"recover"}});
             // Both measured open sheets and volumetric components can be
             // large. Transfer the original produced JSON trees, not copies
             // held concurrently with the original extraction workspace.

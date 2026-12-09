@@ -10,9 +10,10 @@ fn equal_numbers(actual:&Value,expected:&Value,tolerance:f64,b:&mut Budget,c:&At
         for(a,z)in actual.iter().zip(expected){equal_numbers(a,z,tolerance,b,c)?;}
     }else if (number(actual)?-number(expected)?).abs()>tolerance{return Err("E_EXPORT: actual decoded numeric value exceeds its declared conversion error".into());}Ok(())
 }
-fn compare_texture_bytes(texture:&Value,image:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn compare_texture_bytes(texture:&Value,image:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    use sha2::{Digest,Sha256};
     let state=b.live_bytes;
-    let result=(||->Result<()>{
+    let result=(||->Result<String>{
         // This is the HWC byte contract the owned GLB encoder admits. The
         // independent decoder compares actual PNG pixels, not codec metadata.
         let shape=texture["shape"].as_array().filter(|v|v.len()==3).ok_or("E_EXPORT: exact native HWC texture shape")?;
@@ -44,9 +45,15 @@ fn compare_texture_bytes(texture:&Value,image:&Value,b:&mut Budget,c:&AtomicBool
             if channels==1{native[1]=native[0];native[2]=native[0];}
             if native.as_slice()!=actual{return Err("E_EXPORT: decoded material texels differ from actual native authority".into());}
         }
-        Ok(())
+        let mut hash=Sha256::new();
+        for chunk in rgba.as_raw().chunks(65536){
+            b.charge(u64::try_from(chunk.len())?,c)?;hash.update(chunk);
+        }
+        Ok(format!("{:x}",hash.finalize()))
     })();
-    b.live_bytes=state;result
+    b.live_bytes=state;
+    if result.is_ok(){b.reserve(128)?;}
+    result
 }
 
 pub(super) fn verify_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -82,6 +89,8 @@ pub(super) fn verify_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&A
         if &document[key]!=expected{return Err("E_EXPORT: original texture sampler or appearance extension was changed".into());}
     }
     let mut next=0usize;
+    b.reserve(bytes(materials.len(),std::mem::size_of::<Option<String>>())?)?;
+    let mut native_rgba=Vec::new();native_rgba.try_reserve_exact(materials.len())?;
     for (original,got) in materials.iter().zip(actual){
         let size=crate::native_program::value_bytes(&original["gltf"],b.max_bytes,0)?;
         let transient=size.checked_add(4096).ok_or("E_LIMIT: material comparison workspace")?;
@@ -95,12 +104,12 @@ pub(super) fn verify_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&A
             let (texture,image)=(inherited_textures+next,inherited_images+next);next+=1;
             wanted["pbrMetallicRoughness"]["baseColorTexture"]=json!({"index":texture});
             if textures[texture]!=json!({"source":image}){return Err("E_EXPORT: actual native diffuse texture binding changed".into());}
-            compare_texture_bytes(native,&images[image],b,c)?;
-        }
+            native_rgba.push(Some(compare_texture_bytes(native,&images[image],b,c)?));
+        }else{native_rgba.push(None);}
         if &wanted!=got{return Err("E_EXPORT: actual material factors, channels or retained property record changed".into());}
         drop(wanted);b.release(transient);
     }
-    Ok(json!({"materialCount":materials.len(),"originalImageByteDigests":inherited_images,"nativeTexturesDecodedAndCompared":additional,
+    Ok(json!({"materialCount":materials.len(),"originalImageByteDigests":inherited_images,"nativeTexturesDecodedAndCompared":additional,"decodedNativeRgbaSha256ByMaterial":native_rgba,
         "scope":"material factors, embedded source dependencies and native diffuse pixels; no scene lighting or perceptual equivalence claim"}))
 }
 
@@ -547,7 +556,13 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 let vertices=mesh.vertices.iter().map(|vertex|vertex.position).collect::<Vec<_>>();
                 let faces=mesh.faces.iter().map(|face|face.vertices).collect::<Vec<_>>();
                 let result=crate::owned_poisson::observe_reopened_open_depth(row,&vertices,&faces,b,c);
-                drop((vertices,faces));b.release(extra);result?
+                drop((vertices,faces));b.release(extra);
+                let mut result=result?;
+                if let Some(texture)=crate::owned_poisson::observe_reopened_open_depth_texture(row,component,&part["uv"],
+                    &material_observation["decodedNativeRgbaSha256ByMaterial"],uv_error,b,c)?{
+                    result["registeredOriginalAppearance"]=texture;
+                }
+                result
             }else{Value::Null};
             let trim_observation=if trim_pending&&component["id"]==trim["component"]{
                 let mut proof=crate::owned_surface_edit::verify_reopened_trim(trim,component,positions,&indices,b,c)?;

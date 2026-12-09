@@ -114,8 +114,66 @@ fn fitting_depth(original:Point,primary:&Sample,origin:Point,views:&[FitView<'_>
     Ok(Some((result,enrolled,finite(sigma)?)))
 }
 
+pub(super) fn registered_primary_texture(registration:&Value,component:&str,material_index:usize,material:&Value,primary:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use sha2::{Digest,Sha256};
+    if registration["schema"]!="asterion.native-depth-aligned-rgba/1"||registration["component"].as_str()!=Some(component)
+        ||count(&registration["materialIndex"])?!=material_index||registration["coordinateConvention"]!="top-left-source-texel-centres"
+        ||registration["depthSourceSha256"]!=primary["sha256"]||primary["resourcePin"]["sha256"]!=primary["sha256"]{
+        return Err("E_EVIDENCE: exact independently enrolled material and primary depth registration".into());
+    }
+    digest(&registration["depthSourceSha256"])?;
+    let expected=digest(&registration["textureRgbaSha256"])?;
+    let original=&primary["value"];
+    if original["measurementState"]!="source-asserted-measured"{
+        return Err("E_EVIDENCE: registered texture needs the original measured depth camera".into());
+    }
+    let width=count(&original["width"])?;let height=count(&original["height"])?;
+    for key in ["baseTexture","nativeTexture","normalTexture","metallicRoughnessTexture","occlusionTexture","emissiveTexture"]{
+        if !material[key].is_null(){return Err("E_SCOPE: unsupported additional original texture atlas during depth reprojection".into());}
+    }
+    let gltf=&material["gltf"];
+    for key in ["normalTexture","occlusionTexture","emissiveTexture","extensions"]{
+        if !gltf[key].is_null(){return Err("E_SCOPE: additional original glTF material maps have no depth registration".into());}
+    }
+    if !gltf["pbrMetallicRoughness"]["baseColorTexture"].is_null()||!gltf["pbrMetallicRoughness"]["metallicRoughnessTexture"].is_null(){
+        return Err("E_SCOPE: no reconstruction may reinterpret an unregistered original atlas".into());
+    }
+    let texture=&material["texture_rgba"];
+    if texture.as_object().is_none_or(|row|row.keys().any(|key|!matches!(key.as_str(),"shape"|"values"|"dtype")))
+        ||!texture["dtype"].is_null()&&texture["dtype"]!="u8"{
+        return Err("E_SCOPE: the retained material must sample its exact native u8 base atlas with the original default coordinates".into());
+    }
+    let shape=array(&texture["shape"])?;
+    if shape.len()!=3||count(&shape[0])?!=height||count(&shape[1])?!=width||count(&shape[2])?!=4{
+        return Err("E_BINDING: actual native RGBA texture extent does not match its exact original depth registration".into());
+    }
+    let len=width.checked_mul(height).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: enrolled native material RGBA extent")?;
+    let values=array(&texture["values"])?;
+    if values.len()!=len{return Err("E_BINDING: exact original source texture byte count".into());}
+    let source_hash=b.with_live_scope(|b|->Result<String>{
+        b.reserve(8192)?;
+        let mut hash=Sha256::new();let mut scratch=[0u8;4096];
+        for chunk in values.chunks(scratch.len()){
+            b.charge(u64::try_from(chunk.len())?.checked_mul(4).ok_or("E_LIMIT: actual enrolled color byte work")?,c)?;
+            for (i,value) in chunk.iter().enumerate(){
+                let byte=real(value)?;
+                if !(0. ..=255.).contains(&byte)||byte.fract()!=0.{return Err("E_TYPE: exact original u8 atlas sample".into());}
+                scratch[i]=byte as u8;
+            }
+            hash.update(&scratch[..chunk.len()]);
+        }
+        Ok(format!("{:x}",hash.finalize()))
+    })?;
+    if source_hash!=expected{return Err("E_INTEGRITY: native color bytes differ from the signed original depth-appearance registration".into());}
+    b.reserve(4096)?;
+    Ok(json!({"schema":"asterion.native-depth-aligned-rgba/1","depthSourceSha256":registration["depthSourceSha256"],
+        "textureRgbaSha256":source_hash,"coordinateConvention":"top-left-source-texel-centres",
+        "extent":[width,height],"materialIndex":material_index,"textureCalibrationMutated":false}))
+}
+
 pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
-    role:&str,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    role:&str,p:&Policy,appearance:Option<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let primary=count(&request["topologySource"])?;
     let maximum_edge=positive(&request["maximumPatchEdgeMetres"])?;
@@ -336,15 +394,29 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     let held=bvh.resident_bytes();drop(bvh);b.release(held);
     let(pairs,checks,no_coverage,boundary_only,max_error,samples,free,non_measured_free)=verdict?;
     let measured_free=free.len();
-    let uv=fit_pixels.iter().map(|pixel|[(*pixel%width)as f64/(width-1)as f64,(*pixel/width)as f64/(height-1)as f64]).collect::<Vec<_>>();
+    let mut uv=Vec::new();uv.try_reserve_exact(fit_pixels.len())?;
+    let mut texel_error=0f64;
+    for pixel in &fit_pixels{
+        b.charge(32,c)?;
+        let (x,y)=((*pixel%width)as f64,(*pixel/width)as f64);
+        if appearance.is_some(){
+            let coordinate=[(x+0.5)/width as f64,(y+0.5)/height as f64];
+            let error=[width as f64,height as f64].into_iter().zip(coordinate).zip([x+0.5,y+0.5])
+                .map(|((extent,uv),center)|(extent*f64::from(uv as f32)-center).abs()).fold(0f64,f64::max);
+            if !error.is_finite()||error>=0.5{return Err("E_RANGE: conventional UV projection leaves the independently registered original texel".into());}
+            texel_error=texel_error.max(error);uv.push(coordinate);
+        }else{uv.push([x/(width-1)as f64,y/(height-1)as f64]);}
+    }
     let component=json!({"id":original["id"],"vertices":vertices,"triangles":faces,"normals":normals,"uv":uv,
         "material":original["material"],"weights":[],"joint_indices":[],"faceLabels":vec![role;checks.len()],
         "reconstructionEvidence":{"schema":"asterion.open-depth-sheet-kept-observations/1","fittingView":primary,
-            "fitMeasurementAuthority":fit_state,"fitPixels":fit_pixels,"multiViewPerVertex":multi_view_support,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
+            "fitMeasurementAuthority":fit_state,"maximumPortableUvProjectionErrorTexels":appearance.is_some().then_some(texel_error),
+            "registeredOriginalAppearance":appearance,"fitPixels":fit_pixels,"multiViewPerVertex":multi_view_support,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
             "faceIndexSpace":"original world patch; subsequent sourceFaces preserve lineage",
             "canonicalFact":false,"unobservedRegionAuthority":"not constructed by this open depth operation"}});
     Ok(json!({"component":component,"exportEvidence":{"component":original["id"],"maximumHeldoutRayErrorSigma":max_sigma,
             "minimumFacingCosine":p.min_normal,"heldout":samples,"free":free,
+            "registeredSourceAppearance":appearance.as_ref().map(|source|json!({"registration":source,"fitPixels":fit_pixels})),
             "pinnedCaptures":evidence.reports.iter().map(|report|json!({"source":report["source"],"partition":report["partition"],
                 "resourcePin":report["resourcePin"],"measurementState":report["state"]})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"threeCornerObservedCells":triangular_cells,
@@ -355,6 +427,64 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         "eachTriangleIndependentlyObserved":true,"freeSpaceRayChecks":measured_free,
         "freeSpaceHypothesesNotUsedForIndependentProof":non_measured_free,
         "maximumHeldoutRayErrorSigma":max_error,"independentAcceptance":"pending"}}))
+}
+
+pub(crate) fn observe_reopened_texture(witness:&Value,component:&Value,decoded_uv:&Value,decoded_material_hashes:&Value,tolerance:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let source=&witness["registeredSourceAppearance"];
+    if source.is_null(){return Ok(None);}
+    let registration=&source["registration"];
+    if registration["schema"]!="asterion.native-depth-aligned-rgba/1"||registration["coordinateConvention"]!="top-left-source-texel-centres"
+        ||registration["materialIndex"]!=component["material"]||component["uvMode"]!="preserved"||!tolerance.is_finite()||tolerance<0.{
+        return Err("E_EXPORT: exact enrolled original color atlas scope did not survive preparation".into());
+    }
+    digest(&registration["depthSourceSha256"])?;
+    let registered_hash=digest(&registration["textureRgbaSha256"])?;
+    let material=count(&registration["materialIndex"])?;
+    if decoded_material_hashes.get(material).and_then(Value::as_str)!=Some(registered_hash){
+        return Err("E_EXPORT: independently decoded material does not match original registered RGBA bytes".into());
+    }
+    let extent=array(&registration["extent"])?;
+    if extent.len()!=2{return Err("E_BINDING: original atlas extent".into());}
+    let width=count(&extent[0])?;let height=count(&extent[1])?;
+    let pixels=width.checked_mul(height).filter(|v|*v>0).ok_or("E_LIMIT: actual original registered texture extent")?;
+    let source_pixels=array(&source["fitPixels"])?;
+    let actual=array(decoded_uv)?;let ancestry=array(&component["sourceVertexWeights"])?;
+    if actual.len()!=ancestry.len(){return Err("E_EXPORT: registered appearance ancestry does not cover decoded UVs".into());}
+    for (uv,origins) in actual.iter().zip(ancestry){
+        let actual=vector::<2>(uv)?;
+        let weights=array(origins)?;
+        if weights.is_empty(){return Err("E_BINDING: independently bound original texture vertex ancestry".into());}
+        let mut expected=[Range::exact(0.);2];let mut sum=Range::exact(0.);
+        for row in weights{
+            b.charge(48,c)?;
+            let row=array(row)?;
+            if row.len()!=2{return Err("E_BINDING: actual planar original source-weight record".into());}
+            let index=count(&row[0])?;
+            let pixel=count(source_pixels.get(index).ok_or("E_BINDING: original registered source pixel index")?)?;
+            if pixel>=pixels{return Err("E_BINDING: original registered pixel falls outside its enrolled image".into());}
+            let weight=real(&row[1])?;
+            if !(0. ..=1.).contains(&weight){return Err("E_BINDING: actual nonnegative native appearance source weights".into());}
+            let weight=Range::exact(weight);sum=sum.add(weight);
+            for (k,(at,extent)) in [(pixel%width,width),(pixel/width,height)].into_iter().enumerate(){
+                let normalized=Range::exact(at as f64).add(Range::exact(0.5)).div(Range::exact(extent as f64));
+                expected[k]=expected[k].add(weight.mul(normalized));
+            }
+        }
+        if !sum.defined||sum.low<1.-1e-8||sum.high>1.+1e-8{
+            return Err("E_EXPORT: registered texture source weights no longer partition unity".into());
+        }
+        for i in 0..2{
+            let error=Range::exact(actual[i]).sub(expected[i]);
+            if !error.defined||error.low< -tolerance||error.high>tolerance{
+                return Err("E_EXPORT: decoded native texture coordinate departed from its exact original source pixel blend".into());
+            }
+        }
+    }
+    b.reserve(2048)?;
+    Ok(Some(json!({"state":"independently-rebound-original-registered-texture-coordinates",
+        "decodedVertices":actual.len(),"textureRgbaSha256":registration["textureRgbaSha256"],
+        "materialIndex":registration["materialIndex"],"coordinateScope":"source-texel-centres-with-independently-checked-topology-ancestry"})))
 }
 
 // Deliberately replay the original admitted independent rays against the
@@ -446,6 +576,32 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
 mod tests{
     use super::*;
     #[test]
+    fn original_open_depth_color_binding_checks_exact_coenrolled_rgba_bytes(){
+        use sha2::{Digest,Sha256};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let depth="c".repeat(64);let colors=[96u8;36];
+        let primary=json!({"sha256":depth,"resourcePin":{"sha256":depth},"value":{"measurementState":"source-asserted-measured","width":3,"height":3}});
+        let registration=json!({"schema":"asterion.native-depth-aligned-rgba/1","component":"sheet","materialIndex":0,
+            "coordinateConvention":"top-left-source-texel-centres","depthSourceSha256":depth,"textureRgbaSha256":format!("{:x}",Sha256::digest(colors))});
+        let mut material=json!({"texture_rgba":{"shape":[3,3,4],"values":colors.to_vec()}});
+        assert_eq!(registered_primary_texture(&registration,"sheet",0,&material,&primary,&mut b,&c).unwrap()["extent"],json!([3,3]));
+        material["texture_rgba"]["values"][0]=json!(95);
+        assert!(registered_primary_texture(&registration,"sheet",0,&material,&primary,&mut b,&c).is_err());
+    }
+    #[test]
+    fn decoded_open_sheet_must_preserve_the_actual_registered_original_pixel_blend(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let witness=json!({"registeredSourceAppearance":{"registration":{
+            "schema":"asterion.native-depth-aligned-rgba/1","coordinateConvention":"top-left-source-texel-centres",
+            "materialIndex":0,"depthSourceSha256":"a".repeat(64),"textureRgbaSha256":"b".repeat(64),
+            "extent":[4,4]},"fitPixels":[0,2]}});
+        let component=json!({"material":0,"uvMode":"preserved","sourceVertexWeights":[[[0,0.5],[1,0.5]]]});
+        let actual_bytes=json!(["b".repeat(64)]);
+        assert!(observe_reopened_texture(&witness,&component,&json!([[0.375,0.125]]),&actual_bytes,1e-6,&mut b,&c).unwrap().is_some());
+        assert!(observe_reopened_texture(&witness,&component,&json!([[0.625,0.125]]),&actual_bytes,1e-6,&mut b,&c).is_err());
+        assert!(observe_reopened_texture(&witness,&component,&json!([[0.375,0.125]]),&json!(["e".repeat(64)]),1e-6,&mut b,&c).is_err());
+    }
+    #[test]
     fn actual_distinct_fitting_view_adjusts_the_primary_depth_but_not_to_unrelated_geometry(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
         let sample=|point|Sample{point,pixel:0,source:1,heldout:false,normal:[0.,0.,-1.],area:0.01,sigma:0.01,weight:1.};
@@ -478,15 +634,15 @@ mod tests{
         let request=json!({"topologySource":0,"maximumPatchEdgeMetres":0.5,"maximumHeldoutRayErrorSigma":2.,"boundaryLoops":1});
         let p=Policy::read(&super::super::tests::policy()).unwrap();
         let domain=Domain{origin:[0.,0.,0.],size:1.};let prior=json!({"id":"cloth","material":null});
-        let result=surface(&evidence,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).unwrap();
+        let result=surface(&evidence,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).unwrap();
         assert_eq!(result["report"]["boundaryEdges"],4);
         assert_eq!(result["component"]["triangles"].as_array().unwrap().len(),2);
         assert_eq!(result["report"]["eachTriangleIndependentlyObserved"],true);
         let mut partial=Evidence{samples:evidence.samples.clone(),rays:evidence.rays.clone(),reports:evidence.reports.clone()};
         partial.samples.retain(|sample|sample.heldout||sample.pixel!=4);
-        assert!(surface(&partial,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
+        assert!(surface(&partial,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());
         let mut enrolled=request.clone();enrolled["allowTriangularObservedCells"]=json!(true);
-        let triangle=surface(&partial,&sources,domain,&prior,&enrolled,"fabric",&p,&mut b,&c).unwrap();
+        let triangle=surface(&partial,&sources,domain,&prior,&enrolled,"fabric",&p,None,&mut b,&c).unwrap();
         assert_eq!(triangle["report"]["threeCornerObservedCells"],1);
         assert_eq!(triangle["component"]["triangles"].as_array().unwrap().len(),1);
         assert!(!triangle["component"]["reconstructionEvidence"]["fitPixels"].as_array().unwrap().contains(&json!(4)));
@@ -502,9 +658,9 @@ mod tests{
         let mut edge_only=evidence.samples[..4].to_vec();
         edge_only.push(sample([0.3,0.3,0.5],7,1,true));
         let shared_edge_only=Evidence{samples:edge_only,rays:Vec::new(),reports:evidence.reports.clone()};
-        assert!(surface(&shared_edge_only,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
+        assert!(surface(&shared_edge_only,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());
         evidence.samples[4].point[2]=0.58;
-        assert!(surface(&evidence,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
+        assert!(surface(&evidence,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());
     }
 }
 

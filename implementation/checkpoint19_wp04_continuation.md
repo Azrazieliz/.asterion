@@ -3928,3 +3928,22 @@ landmarks does not inflate that count: shared original bytes, work
 and capture lineage form the same group, including transitively
 related evidence. The rotated geometry fit still sees only the
 actual measured fit boundary.
+
+### Open-sheet E03 appearance from an actual co-registered original atlas
+
+The native reconstruction no longer has to discard the existing
+material when its actual inline RGBA pixels are separately and
+exactly enrolled with the measured original primary depth camera.
+It binds the unmodified byte digest, dimensions, actual material
+index and default texel convention before mapping new surface
+vertices to original texel centres. A portable coordinate must
+remain in the independently registered texel. Extra unregistered
+maps, arbitrary projective atlas reconstruction and newer
+shading models are not inferred.
+
+Prepared topology explicitly preserves the registered appearance
+coordinates rather than recovering an unrelated atlas. Conventional
+reopening independently checks the decoded original RGBA digest and
+derives the expected per-vertex filter coordinates from original
+texels and retained native topology ancestry, including remeshed
+vertices. This does not assert different renderer lighting parity.

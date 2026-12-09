@@ -26,7 +26,7 @@ def poisson_policy(value):
         "absoluteResidualTolerance","maximumFitPotentialRms","maximumHeldoutPotentialRms","minimumConfidence","minimumFacingCosine",
         "maximumRelativeDepthJump","minimumPositiveDepth","minimumDoubleArea","cameraRankTolerance","barycentricTolerance",
         "freeSpaceSigmaMargin","maximumNormalizedSigma","minimumIsovalueSeparation","minimumComponentVolume")
-    if not isinstance(value,dict) or set(value)!=set(counts+zero_counts+reals):
+    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations"}!=set(counts+zero_counts+reals):
         raise OwnedFault("invalid_resource_profile","Solid reconstruction requires the complete actual adaptive, solver, evidence and extraction bounds")
     if any(type(value[k]) is not int or value[k]<=0 for k in counts) or any(type(value[k]) is not int or value[k]<0 for k in zero_counts):
         raise OwnedFault("invalid_resource_profile","Actual screened-Poisson counts must be explicit bounded integers")
@@ -36,6 +36,18 @@ def poisson_policy(value):
         raise OwnedFault("invalid_resource_profile","Adaptive solid resolution, source partition and chosen isovalue must be coherent")
     if value["minimumConfidence"]>1 or value["minimumFacingCosine"]>1 or value["relativeResidualTolerance"]>=1 or value["cameraRankTolerance"]>=1 or value["barycentricTolerance"]>=.01:
         raise OwnedFault("invalid_resource_profile","Actual observation and numerical acceptance domains")
+    if "openTextureRegistrations" in value:
+        registrations=value["openTextureRegistrations"]
+        if not isinstance(registrations,dict) or len(registrations)>value["maximumComponents"]:
+            raise OwnedFault("invalid_resource_profile","Original registered open textures require bounded actual component scope")
+        for component,spec in registrations.items():
+            if (not isinstance(component,str) or not 0<len(component)<=value["maximumLabelBytes"] or
+                not isinstance(spec,dict) or spec.get("schema")!="asterion.native-depth-aligned-rgba/1" or
+                spec.get("component")!=component or type(spec.get("materialIndex")) is not int or spec["materialIndex"]<0 or
+                spec.get("coordinateConvention")!="top-left-source-texel-centres" or any(
+                    not isinstance(spec.get(key),str) or len(spec[key])!=64 or any(byte not in "0123456789abcdef" for byte in spec[key])
+                    for key in ("depthSourceSha256","textureRgbaSha256"))):
+                raise OwnedFault("invalid_resource_profile","Pin the actual original depth camera and its registered RGBA bytes")
     return deepcopy(value)
 
 
