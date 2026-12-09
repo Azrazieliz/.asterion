@@ -32,6 +32,17 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
         for pin in owner_sources{
             b.charge(16,c)?;b.reserve(128)?;occupied.insert(key(pin)?);
         }
+        let observed_body=body["bodySurface"]=="retained-independently-verified-open-metric-surface";
+        if observed_body{
+            if body["actualIndependentRestDepthReplay"]["state"]!="verified-reopened-open-depth-surface"||
+                rig["retainedGeometryCoverage"]["observedOpenPatchOnly"]!=true||
+                rig["retainedGeometryCoverage"]["wholeCharacterCoverageCertified"]!=false{
+                return Err("E_EVIDENCE: independently measured element skin requires exact observed Character rest coverage".into());
+            }
+            let geometry=body["originalOpenGeometryCapturePins"].as_array().filter(|v|!v.is_empty())
+                .ok_or("E_EVIDENCE: independent observed body original cohort for garment admission")?;
+            for pin in geometry{b.charge(16,c)?;b.reserve(128)?;occupied.insert(key(pin)?);}
+        }
         // A renamed capture must not enter this independent fit under the
         // same exact mesh or already-used original evidence/appearance role.
         occupied.insert(key(&element["evidenceRoot"])?);
@@ -126,13 +137,17 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
             b.reserve(u64::try_from(weighted.len())?)?;
             let direct=weighted.iter().map(Option::is_some).collect::<Vec<_>>();
             let measured=rigid_region::fit(regional,&points,faces,&poses,&mut weighted,&s,&mut remaining,b,c)?;
-            return partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,Some((&direct,&measured)),b,c);
+            let mut output=partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,Some((&direct,&measured)),b,c)?;
+            output["receivingRigObservedSurfaceOnly"]=json!(observed_body);
+            return Ok(output);
         }
         if weighted.iter().any(Option::is_none){
             if policy["partialSurface"].is_null(){
                 return Err("E_EVIDENCE: observed garment cannot acquire one unqualified or underdetermined local skin vertex".into());
             }
-            return partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,None,b,c);
+            let mut output=partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,None,b,c)?;
+            output["receivingRigObservedSurfaceOnly"]=json!(observed_body);
+            return Ok(output);
         }
         let weighted=weighted.into_iter().map(|row|row.ok_or("E_INTEGRITY: checked complete garment skin support"))
             .collect::<std::result::Result<Vec<_>,_>>()?;
@@ -171,6 +186,7 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
         Ok(json!({"state":"independently-observed-portable-element-skin","native":isolated,
             "originalRestElementDigest":rest_digest,"bodyRigCatalogDigest":policy["bodyRigCatalogDigest"],"bodyGeometryDigest":policy["bodyGeometryDigest"],
             "originalElementPoseEvidence":provenance,"ordinaryNativeSkinVerification":witness["witness"],
+            "receivingRigObservedSurfaceOnly":observed_body,
             "maximumFitPositionResidualWithUncertaintyMetres":weighted.iter().fold(0f64,|m,v|m.max(v.max_fit)),
             "maximumHeldoutPositionResidualWithUncertaintyMetres":weighted.iter().fold(0f64,|m,v|m.max(v.max_check)),
             "bodyGeometryIncluded":false,"receiverTrainingRequired":false,"wholeBodyCollisionQualified":false,

@@ -409,14 +409,21 @@ def measured_element_skin_function(specs):
          Require(Q("eq",G(value,"/evidenceRoot"),G(source,"/root")),value,"exact-frozen-garment-pose-root")),"source")
     native=G(fitted,"/native")
     partial=optional_get(fitted,"/partialNative",None)
-    return {"parameters":["element","body"],"body":L([("selected",matches)],T(Q("eq",Len(V("selected")),C(0)),V("element"),
-        L([("chosen",At(Require(Q("eq",Len(V("selected")),C(1)),V("selected"),"one-independent-skin-policy-per-retained-element"),C(0))),
+    complete=Q("eq",G(fitted,"/state"),C("independently-observed-portable-element-skin"))
+    ready=Q("eq",optional_get(body,"/state",None),C("exact-body-rig-bound-to-independently-measured-alternate-poses"))
+    fit=L([("chosen",At(Require(Q("eq",Len(V("selected")),C(1)),V("selected"),"one-independent-skin-policy-per-retained-element"),C(0))),
            ("fitted",{"op":"geometry.bind-character-element-rig","element":V("element"),"body":body,
                "records":read_all,"policy":G(chosen,"/policy")})],
         Merge(V("element"),R(native=native,rigAcquisition=Merge(fitted,R(native=C(None),partialNative=C(None))),
+            originalUnriggedRestNative=T(complete,G(V("element"),"/native"),C(None)),
+            originalUnriggedRestSelectable=T(complete,G(V("element"),"/e04Selectable"),C(False)),
             observedArticulationNative=partial,
             observedArticulationSelectable=T(Q("eq",partial,C(None)),C(False),native_element_selectable(partial,C(False))),
-            e04Selectable=native_element_selectable(native,C(False)))))))}
+            e04Selectable=T(complete,native_element_selectable(native,C(False)),G(V("element"),"/e04Selectable")))))
+    return {"parameters":["element","body"],"body":L([("selected",matches)],T(Q("eq",Len(V("selected")),C(0)),V("element"),
+        T(ready,fit,Merge(V("element"),R(rigAcquisition=R(
+            state=C("unresolved-receiving-Character-rig-not-independently-supported"),
+            originalRestPreserved=C(True),wholeBodyCollisionQualified=C(False),canonicalMutation=C(False)))))))}
 
 
 def element_acquisition_function():
@@ -466,16 +473,19 @@ def portable_element_program():
         ("catalog",G(At(Require(Both(Q("eq",G(V("profile"),"/complete"),C(True)),
             Q("eq",Len(G(V("profile"),"/records")),C(1))),G(V("profile"),"/records"),"actual-K01-measured-element-catalog"),C(0)),"/value")),
         ("choice",Filter(V("catalog"),Q("eq",G(V("item"),"/element"),I("/element")))),
-        ("selected",At(Require(Both(Q("in",I("/dimension"),C(["2d","3d","3d-articulated-observed"])),Q("eq",Len(V("choice")),C(1))),
+        ("selected",At(Require(Both(Q("in",I("/dimension"),C(["2d","3d","3d-articulated-observed","3d-rest-original"])),Q("eq",Len(V("choice")),C(1))),
             V("choice"),"exact-independent-measured-element-selection"),C(0))),
         ("planar",Q("eq",I("/dimension"),C("2d"))),
+        ("originalRest",Q("eq",I("/dimension"),C("3d-rest-original"))),
         ("observedArticulation",Q("eq",I("/dimension"),C("3d-articulated-observed"))),
         ("representation",T(V("planar"),Require(Q("eq",G(V("selected"),"/independent2DAcquired"),C(True)),
             G(V("selected"),"/illustration/object"),"independent-element-illustration-not-available"),
             T(V("observedArticulation"),Require(Both(Q("ne",optional_get(V("selected"),"/observedArticulation",None),C(None)),
                 Q("eq",G(V("selected"),"/rigAcquisition/state"),C("independently-observed-partial-element-skin"))),
                 G(V("selected"),"/observedArticulation/object"),"explicitly-selected-independently-observed-element-skin-subregion"),
-                G(V("selected"),"/object")))),
+                T(V("originalRest"),Require(Q("ne",optional_get(V("selected"),"/originalUnriggedRest",None),C(None)),
+                    G(V("selected"),"/originalUnriggedRest/object"),"separately-admitted-original-unrigged-element-rest"),
+                    G(V("selected"),"/object"))))),
         ("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
             id=V("representation"),pointer=C("/payload"))}),
         ("original",G(At(Require(Both(Q("eq",G(V("page"),"/complete"),C(True)),
@@ -498,6 +508,14 @@ def portable_element_program():
                 G(V("selected"),"/rigAcquisition/observedSurfaceScope/originalCorrespondenceDigest"))),
             C(True),"exact-signed-independently-observed-partial-element-skin"),C(True))),
         ("exactAcquisition",T(V("planar"),C(True),T(V("observedArticulation"),V("observedAcquisition"),
+            T(V("originalRest"),Require(Both(
+                Q("eq",G(V("selected"),"/originalUnriggedRest/nativeDigest"),
+                    {"op":"digest","domain":"K01-independent-isolated-element-rig-rest/v1","value":V("original")}),
+                Q("eq",G(V("selected"),"/rigAcquisition/originalRestElementDigest"),
+                    G(V("selected"),"/originalUnriggedRest/nativeDigest")),
+                Q("eq",Len(G(V("original"),"/weights",C([]))),C(0)),
+                Q("eq",Len(G(V("original"),"/joint_indices",C([]))),C(0))),C(True),
+                "exact-independent-element-unrigged-rest-buffer-and-original-topology"),
             T(Q("ne",optional_get(V("selected"),"/rigGeometryDigest",None),C(None)),
             Require(Q("eq",G(V("selected"),"/rigGeometryDigest"),
                 {"op":"digest","domain":"K01-creator-controlled-element-rigged-native/v1",
@@ -505,7 +523,7 @@ def portable_element_program():
             T(Q("ne",optional_get(V("selected"),"/geometryDigest",None),C(None)),
                 Require(Q("eq",G(V("selected"),"/geometryDigest"),
                     {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":Obj(Filter(Entries(V("original")),Q("ne",At(V("item"),C(0)),C("semanticBindings"))))}),
-                    C(True),"exact-portable-native-equipment-from-controlled-originals"),C(True)))))),
+                    C(True),"exact-portable-native-equipment-from-controlled-originals"),C(True))))))),
         ("native",T(V("planar"),Require(Q("eq",G(V("selected"),"/illustration/nativeDigest"),
             {"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":V("original")}),
             V("original"),"actual-verified-element-illustration-content-identity"),
@@ -517,11 +535,15 @@ def portable_element_program():
             R(semanticBindings=optional_get(V("original"),"/semanticBindings",[])),
             T(V("observedArticulation"),R(originalArticulationCorrespondence=V("observedCorrespondence")),C({})))),
             source=Merge(R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),
-            object=V("representation"),originalBitmapProvenance=T(V("planar"),
+            object=V("representation"),originalElementEvidenceRoot=optional_get(V("selected"),"/originalEvidenceRoot",None),
+            originalElementCandidateDigest=optional_get(V("selected"),"/originalCandidateDigest",None),
+            originalBitmapProvenance=T(V("planar"),
                 optional_get(V("selected"),"/illustration/originalBitmapProvenance",[]),C([]))),
             T(V("observedArticulation"),R(originalElementObject=G(V("selected"),"/object"),
                 originalRestElementDigest=G(V("observedCorrespondence"),"/originalRestElementDigest")),C({}))),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
             spatiallySelectable=T(V("planar"),C(False),T(V("observedArticulation"),
-                G(V("selected"),"/observedArticulation/spatiallySelectable"),G(V("selected"),"/e04Selectable"))),
-            rigAcquisition=T(V("planar"),C(None),optional_get(V("selected"),"/rigAcquisition",None))),
+                G(V("selected"),"/observedArticulation/spatiallySelectable"),
+                T(V("originalRest"),G(V("selected"),"/originalUnriggedRest/spatiallySelectable"),G(V("selected"),"/e04Selectable")))),
+            rigAcquisition=T(Both(Q("eq",V("planar"),C(False)),Q("eq",V("originalRest"),C(False))),
+                optional_get(V("selected"),"/rigAcquisition",None),C(None))),
             "actual-independent-measured-K01-element-reopened-without-body")))

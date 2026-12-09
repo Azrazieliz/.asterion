@@ -1117,6 +1117,18 @@ mod tests{
         assert_eq!(measured["native"]["isolation"]["bodyGeometryIncluded"],false);
         assert_eq!(measured["native"]["joint_indices"],json!([[0,1],[0,1],[0,1]]));
         assert_eq!(measured["heldoutUsedForFitting"],false);
+        let mut observed=actual.clone();
+        observed["bodySurface"]=json!("retained-independently-verified-open-metric-surface");
+        observed["actualIndependentRestDepthReplay"]=json!({"state":"verified-reopened-open-depth-surface"});
+        observed["nativeRiggedBody"]["retainedGeometryCoverage"]=json!({"observedOpenPatchOnly":true,
+            "wholeCharacterCoverageCertified":false});
+        observed["originalOpenGeometryCapturePins"]=json!(["exact-original-open-body-fit-work","exact-original-open-body-heldout-work"]);
+        let attached=acquire_element_skin(&source,&observed,&json!(rows),&authority,&mut b,&c).unwrap();
+        assert_eq!(attached["receivingRigObservedSurfaceOnly"],true);
+        assert_eq!(attached["native"]["faceOwnership"],source["native"]["faceOwnership"]);
+        assert_eq!(attached["originalElementPoseEvidence"][2]["partition"],"heldout");
+        let mut renamed=rows.clone();renamed[2]["sourceWork"]=json!("exact-original-open-body-heldout-work");
+        assert!(acquire_element_skin(&source,&observed,&json!(renamed),&authority,&mut b,&c).unwrap_err().to_string().contains("overlap"));
         // The same ordinary E09 rig fitter may preserve the complete
         // original coat while binding only the independently seen panel.
         let mut partial_raw=raw.clone();

@@ -137,6 +137,10 @@ pub(super) fn bind_metric_body(candidate:&Value,request:&Value,policy:&Value,b:&
         output["bodySurface"]=json!(if open{"retained-independently-verified-open-metric-surface"}
             else{"retained-independently-verified-metric-surface"});
         output["geometryMutated"]=json!(false);
+        if open{
+            b.reserve(u64::try_from(occupied.len())?.checked_mul(384).ok_or("E_LIMIT: portable original Character coverage disjointness")?)?;
+            output["originalOpenGeometryCapturePins"]=json!(occupied);
+        }
         if open&&output["state"]=="exact-body-rig-bound-to-independently-measured-alternate-poses"{
             let target=positive(&candidate["targetEdgeLengthMetres"])?;
             let positions=array(&representation["vertices"])?.len();

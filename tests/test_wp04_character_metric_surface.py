@@ -907,3 +907,19 @@ def test_e09_observed_character_enrolls_complementary_fit_charts_without_a_force
         scope["observedPatch"]["complementaryFittingOriginalRoots"] = invalid
         with pytest.raises(OwnedFault):
             prepare_metric_surface(source, "CH000123", "base", roots)
+
+
+def test_measured_garment_does_not_depend_on_successful_body_rig_and_retains_separate_rest():
+    from asterion.owned.creator_character_elements import measured_element_skin_function, portable_element_program
+    from asterion.owned.motion_native import retained_character_element_functions
+
+    producer = measured_element_skin_function([])
+    reader = portable_element_program()
+    receiver = retained_character_element_functions()["motion.resolve-character-supplement"]
+    assert "unresolved-receiving-Character-rig-not-independently-supported" in list(walk(producer))
+    assert "geometry.bind-character-element-rig" in list(walk(producer))
+    assert "/originalUnriggedRest/nativeDigest" in list(walk(reader))
+    assert "3d-rest-original" in list(walk(reader))
+    assert "3d-rest-original" in list(walk(receiver))
+    assert "/originalElementPoseEvidence" in list(walk(receiver))
+    assert "/receivingRigObservedSurfaceOnly" in list(walk(receiver))

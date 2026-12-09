@@ -1098,6 +1098,7 @@ def character_scene_supplement_function(limits):
         independentAdditionalComponentIds=column(var("appended"),"/id"),
         independentCharacterElementSource=get(supplement,"/source",None),originalIsolation=get(supplement,"/sourceIsolation",None),
         originalArticulationCorrespondence=get(supplement,"/originalArticulationCorrespondence",None),
+        measuredElementPoseProvenance=get(supplement,"/measuredElementPoseProvenance",None),
         existingMaterialSlotsUnchanged=const(True),canonicalMutation=const(False))
     composed=bind([
         ("localMaterials",get(supplement,"/materials")),
@@ -1184,6 +1185,25 @@ def retained_character_element_functions():
     handle=var("elementHandle")
     actual=var("consumed")
     source=get(actual,"/source")
+    acquired_skin=get(actual,"/rigAcquisition",None)
+    used_measured_skin=and_(compare("eq",var("elementOperation"),const("character.element.measured")),
+        compare("gt",length(get(native,"/weights",[])),const(0)))
+    garment_poses=get(acquired_skin,"/originalElementPoseEvidence",[])
+    pose_count=lambda role:length(filter_(garment_poses,"receivedPose",
+        compare("eq",get(var("receivedPose"),"/partition"),const(role))))
+    original_pose_authority=and_(
+        compare("eq",get(source,"/revision"),get(basis,"/revision")),
+        compare("eq",get(acquired_skin,"/bodyGeometryDigest"),get(basis,"/bindingGeometryDigest")),
+        compare("eq",get(acquired_skin,"/bodyRigCatalogDigest"),get(basis,"/rigCatalogDigest")),
+        compare("eq",get(acquired_skin,"/heldoutUsedForFitting"),const(False)),
+        compare("eq",get(acquired_skin,"/canonicalMutation"),const(False)),
+        compare("eq",get(acquired_skin,"/receivingRigObservedSurfaceOnly",False),get(basis,"/observedSurfaceRigOnly",False)),
+        compare("ge",pose_count("fit"),const(2)),compare("ge",pose_count("heldout"),const(1)),
+        compare("eq",integer("add",pose_count("fit"),pose_count("heldout")),length(garment_poses)),
+        all_(garment_poses,"receivedPose",and_(
+            compare("eq",length(get(var("receivedPose"),"/sourceMediaSha256")),const(64)),
+            compare("eq",length(get(var("receivedPose"),"/controlDigest")),const(64)),
+            compare("eq",length(get(var("receivedPose"),"/registeredPoseSha256")),const(64)))))
     provider_inputs=record(element=get(selection,"/element"),dimension=var("requestedElementRepresentation"))
     element_contract_request=branch(compare("eq",var("elementOperation"),const("character.element.measured")),
         record(expectedProfile=const("K01"),expectedRequiredContract=const(element_contract())),record(expectedProfile=const("K01")))
@@ -1199,8 +1219,8 @@ def retained_character_element_functions():
                 compare("eq",get(selection,"/bindingGeometryDigest"),get(basis,"/bindingGeometryDigest"))),
                 const(True),"exact-owner-K01-element-and-receiving-body-source")),
             ("requestedElementRepresentation",require(compare("in",get(selection,"/dimension","3d"),
-                const(["3d","3d-articulated-observed"])),get(selection,"/dimension","3d"),
-                "explicit-complete-element-or-measured-articulation-region")),
+                const(["3d","3d-articulated-observed","3d-rest-original"])),get(selection,"/dimension","3d"),
+                "explicit-complete-element-observed-articulation-or-unchanged-original-rest")),
             ("profile",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
                 id=get(handle,"/object"),pointer=concat(const("/payload/operations/"),var("elementOperation")))}),
             ("binding",get(at(require(and_(get(var("profile"),"/complete"),compare("eq",length(get(var("profile"),"/records")),const(1))),
@@ -1214,6 +1234,15 @@ def retained_character_element_functions():
                 compare("eq",get(actual,"/bodyRequired"),const(False)),
                 compare("eq",get(actual,"/receiverTrainingRequired"),const(False)),
                 compare("eq",get(actual,"/canonicalMutation"),const(False)),
+                branch(used_measured_skin,and_(original_pose_authority,branch(
+                    compare("eq",var("requestedElementRepresentation"),const("3d-articulated-observed")),
+                    compare("eq",get(acquired_skin,"/state"),const("independently-observed-partial-element-skin")),
+                    compare("eq",get(acquired_skin,"/state"),const("independently-observed-portable-element-skin")))),const(True)),
+                branch(compare("eq",var("requestedElementRepresentation"),const("3d-rest-original")),and_(
+                    compare("eq",var("elementOperation"),const("character.element.measured")),
+                    compare("eq",length(get(native,"/weights",[])),const(0)),
+                    compare("eq",length(get(native,"/joint_indices",[])),const(0)),
+                    compare("eq",acquired_skin,const(None))),const(True)),
                 branch(compare("eq",var("requestedElementRepresentation"),const("3d-articulated-observed")),and_(
                     compare("eq",var("elementOperation"),const("character.element.measured")),
                     compare("eq",get(source,"/revision"),get(basis,"/revision")),
@@ -1241,7 +1270,14 @@ def retained_character_element_functions():
                 frame=get(native,"/frame"),units=const("m"),space=const("rig-bind-world"),
                 components=array(component),materials=material_catalog,
                 source=source,sourceIsolation=get(native,"/isolation"),
-                originalArticulationCorrespondence=get(native,"/originalArticulationCorrespondence",None))),
+                originalArticulationCorrespondence=get(native,"/originalArticulationCorrespondence",None),
+                measuredElementPoseProvenance=branch(used_measured_skin,
+                    record(bodyGeometryDigest=get(acquired_skin,"/bodyGeometryDigest"),
+                        bodyRigCatalogDigest=get(acquired_skin,"/bodyRigCatalogDigest"),
+                        receivingRigObservedSurfaceOnly=get(acquired_skin,"/receivingRigObservedSurfaceOnly",False),
+                        originalRestElementDigest=get(acquired_skin,"/originalRestElementDigest"),
+                        originalElementPoseEvidence=garment_poses,heldoutUsedForFitting=const(False),
+                        wholeBodyCollisionQualified=const(False)),const(None)))),
         ],call("motion.compose-character-supplement",character,var("supplement"))),
         call("motion.compose-character-supplement",character,selection)))
     return functions
@@ -1253,8 +1289,10 @@ def character_element_selection_set_function(maximum):
     catalog=get(selection,"/elements",[])
     source_digest=get(base,"/nativeCharacterSource/bindingGeometryDigest")
     entry=var("selectedElement")
+    owners=map_(catalog,"selectedElement",record(namespace=get(entry,"/handle/namespace"),element=get(entry,"/element")))
     admitted=and_(compare("eq",get(selection,"/bindingGeometryDigest"),source_digest),
         compare("gt",length(catalog),const(0)),compare("le",length(catalog),const(maximum)),
+        compare("eq",length(owners),length({"op":"unique","value":owners})),
         all_(catalog,"selectedElement",and_(compare("eq",get(entry,"/schema"),
             const("asterion.e04-k01-native-element-selection/1")),
             compare("eq",get(entry,"/bindingGeometryDigest"),source_digest))))

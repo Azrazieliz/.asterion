@@ -232,6 +232,8 @@ def _measured_element_export(inputs,contract):
     roots=concat(
         array(record(table=const("mechanisms"),id=element_mechanism),record(table=const("objects"),id=var("profile_id"))),
         map_(var("metric_element_keys"),"item",record(table=const("objects"),id=at(var("ids"),get(var("item"),"/key")))),
+        map_(var("metric_element_unrigged_rest"),"item",record(table=const("objects"),
+            id=at(var("ids"),concat(get(var("item"),"/key"),const(":original-unrigged-rest"))))),
         map_(var("metric_element_observed_articulation"),"item",record(table=const("objects"),
             id=at(var("ids"),concat(get(var("item"),"/key"),const(":observed-articulation"))))),
     )
@@ -375,6 +377,8 @@ def full_file_program(namespace, plan, operations):
             ("metric_elements_available",compare("gt",length(var("metric_element_keys")),const(0))),
             ("metric_illustrations",filter_(var("metric_element_keys"),"item",
                 compare("eq",get(var("item"),"/independent2DAcquired"),const(True)))),
+            ("metric_element_unrigged_rest",filter_(var("metric_element_keys"),"item",
+                compare("ne",get(var("item"),"/originalUnriggedRestNative",None),const(None)))),
             ("metric_element_observed_articulation",filter_(var("metric_element_keys"),"item",
                 compare("ne",get(var("item"),"/observedArticulationNative",None),const(None)))),
             ("metric_scene",branch(var("metric_fit_available"),
@@ -412,6 +416,9 @@ def full_file_program(namespace, plan, operations):
                     array(record(key=var("metric_scene_role"),type=const("native:representation"),payload=var("metric_scene"))),const([])),
                     map_(var("metric_element_keys"),"item",record(key=get(var("item"),"/key"),
                         type=const("native:representation"),payload=native_element(var("item")))),
+                    map_(var("metric_element_unrigged_rest"),"item",record(
+                        key=concat(get(var("item"),"/key"),const(":original-unrigged-rest")),
+                        type=const("native:representation"),payload=get(var("item"),"/originalUnriggedRestNative"))),
                     map_(var("metric_element_observed_articulation"),"item",record(
                         key=concat(get(var("item"),"/key"),const(":observed-articulation")),type=const("native:representation"),
                         payload=observed_native(var("item")))),
@@ -480,6 +487,11 @@ def full_file_program(namespace, plan, operations):
                                     const("independently-observed-portable-element-skin")),
                                     {"op":"digest","domain":"K01-creator-controlled-element-rigged-native/v1",
                                      "value":merge(get(var("item"),"/native"),record(semanticBindings=const(None)))},const(None)),
+                                originalUnriggedRest=branch(compare("ne",get(var("item"),"/originalUnriggedRestNative",None),const(None)),
+                                    record(object=metric_element_ref(var("item"),":original-unrigged-rest"),
+                                        nativeDigest={"op":"digest","domain":"K01-independent-isolated-element-rig-rest/v1",
+                                            "value":get(var("item"),"/originalUnriggedRestNative")},
+                                        spatiallySelectable=get(var("item"),"/originalUnriggedRestSelectable")),const(None)),
                                 observedArticulation=branch(compare("ne",get(var("item"),"/observedArticulationNative",None),const(None)),
                                     record(object=metric_element_ref(var("item"),":observed-articulation"),
                                         nativeDigest={"op":"digest","domain":"K01-independent-observed-element-articulation/v1",
