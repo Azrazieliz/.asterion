@@ -166,6 +166,20 @@ def mechanical_schema(limits):
         "maximumProtectedVelocityResidual":positive,"parameterEvidence":arr(label,limits["evidence"],1),
         "bodyOffsetKinematics":{"enum":["centre-sheets-only","normal-offset-body-material-sheet"]},
     })
+    schema["properties"]["centroidalSupportControl"]=object_schema({
+        "schema":{"const":"asterion.native-centroidal-finite-support-control/1"},
+        "massPoints":arr(object_schema({"component":label,"vertex":{**integer_,"maximum":limits["vertices"]-1},
+            "kilograms":positive,"parameterEvidence":arr(label,limits["evidence"],1)}),limits["coordinates"]//3,1),
+        "supportConstraints":arr(label,limits["constraints"],2),
+        "centreOfMassWorldCorridorMetres":arr(vector(2),3,3),"momentReferenceWorldMetres":vector(3),
+        "upWorldAxis":{"enum":[0,1,2]},"upSign":{"enum":[-1,1]},
+        "minimumDistinctActiveSupports":{**integer_,"minimum":2,"maximum":limits["constraints"]},
+        "minimumNormalForcePerSupportNewtons":positive,"minimumHorizontalSupportSeparationMetres":positive,
+        "maximumForceResidualNewtons":positive,"maximumMomentResidualNewtonMetres":positive,
+        "maximumRelativeMassMismatch":{**positive,"exclusiveMaximum":1},
+        "maximumCells":{**integer_,"minimum":1},"maximumDepth":{**integer_,"minimum":1,"maximum":53},
+        "minimumParameterWidth":{**positive,"maximum":1},"controlEvidence":arr(label,limits["evidence"],1),
+    })
     schema["properties"]["viscousMetric"]={"oneOf":[{"type":"null"},object_schema({
         "schema":{"const":"asterion.native-mixed-inertial-viscous-metric/1"},
         "diagonalMassKg":arr(nonnegative,limits["coordinates"],1),
@@ -599,6 +613,13 @@ def realization_functions(namespace,plan,entries):
         ("swept_material",get(var("materials"),"/sweptBodyContacts",None)),
         ("geometry",branch(compare("gt",length(get(var("swept_material"),"/profiles",[])),const(0)),
             merge(var("geometry"),record(sweptBodyContacts=var("swept_material"))),var("geometry"))),
+        ("centroidal_control",get(motion,"/centroidalSupportControl",None)),
+        ("geometry",branch(compare("eq",var("centroidal_control"),const(None)),var("geometry"),
+            require(and_(const(continuous_config.get("allowMeasuredCentroidalSupportControl") is True
+                    and (continuous_config.get("forceBalance") or {}).get("requireFiniteLoadSupportWindows") is True),
+                compare("eq",get(motion,"/liquidChannel",None),const(None))),
+                merge(var("geometry"),record(centroidalSupportControl=var("centroidal_control"))),
+                "measured-body-balance-requires-authorized-exact-finite-support-force-control"))),
         ("motion",merge(motion,record(collisionGeometry=var("geometry"),attachedMaterialCompilation=var("materials")))),
         ("receiver",branch(compare("eq",length(var("sources")),const(0)),const(None),call("motion.receiver-state",var("scene"),motion,
             record(producer=record(namespace=const(namespace),revision={"op":"input","path":"/revision"},operation=const(plan["operation"])),

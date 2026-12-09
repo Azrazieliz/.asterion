@@ -224,6 +224,11 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let reactions=if include_frames{super::reactions::observe(program,inputs,&path,start,geometry.as_ref(),b,c)?}else{None};
     all_proved&=reactions.as_ref().is_none_or(|value|value["state"]=="proved");
     any_violating|=reactions.as_ref().is_some_and(|value|value["state"]=="violating");
+    let centroidal=if include_frames{
+        super::centroidal_support::observe(program,inputs,&path,start,geometry.as_ref(),reactions.as_ref(),b,c)?
+    }else{None};
+    all_proved&=centroidal.as_ref().is_none_or(|value|value["state"]=="proved");
+    any_violating|=centroidal.as_ref().is_some_and(|value|value["state"]=="violating");
     let friction=if include_frames{super::friction::verify_frame_path(program,inputs,previous,previous_velocity,current,current_velocity,b,c)?}else{None};
     all_proved&=friction.as_ref().is_none_or(|value|value["state"]=="proved");any_violating|=friction.as_ref().is_some_and(|value|value["state"]=="violating");
     let units=copy(&inputs["coordinateUnits"],b,c)?;let source_clock=inputs.get("clock").map(|value|copy(value,b,c)).transpose()?;
@@ -243,6 +248,7 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let force_key=if manifold{"continuousManifoldForceBalance"}else{"continuousAxisForceBalance"};
     output.insert(force_key.into(),reactions.unwrap_or(Value::Null));
     if manifold{output.insert("continuousAxisForceBalance".into(),Value::Null);}
+    if let Some(centroidal)=centroidal{output.insert("centroidalSupportControl".into(),centroidal);}
     output.insert("jointEnvelopes".into(),joints.unwrap_or(Value::Null));Ok(result)
 }
 

@@ -54,22 +54,32 @@ impl<'a> Source<'a>{
         }
         let [a,z]=weights;
         let coefficients=[a[0],a[1],a[2],-z[0],-z[1],-z[2]];
-        let common=|points:Values,b:&mut Budget|->Result<bool>{
+        // A coordinate fixed throughout the actual retained phase need
+        // not be fixed at zero. Fold exact stationary source terms into
+        // the literal basis before deciding coincidence. Do not replace
+        // a varying expression with a sampled or approximately stationary
+        // value, or round a nonrepresentable weighted coefficient.
+        let n=self.terms.len().checked_add(VERTICES).ok_or("E_LIMIT: focal stationary source basis")?;
+        b.with_live_scope(|b|{
+            b.reserve(super::super::bytes(n,16)?)?;
+            let mut constant=Vec::new();let mut values=Vec::new();
+            constant.try_reserve_exact(n)?;values.try_reserve_exact(n)?;
             for axis in 0..3{
-                if exact_affine_enclosure(&coefficients,&points.map(|v|v[axis]),0.,b,c)?!=[0.,0.]{
-                    return Ok(false);
+                constant.clear();values.clear();
+                constant.extend(coefficients);values.extend(self.constant.map(|point|point[axis]));
+                for (term,points,_) in &self.terms{
+                    let basis=exact_affine_enclosure(&coefficients,&points.map(|v|v[axis]),0.,b,c)?;
+                    if basis==[0.,0.]{continue;}
+                    let observed=interval::evaluate(term,state,program,b,c)?;
+                    if !observed.defined||observed.low!=observed.high{return Ok(false);}
+                    if observed.low==0.{continue;}
+                    if basis[0]!=basis[1]{return Ok(false);}
+                    constant.push(basis[0]);values.push(observed.low);
                 }
+                if exact_affine_enclosure(&constant,&values,0.,b,c)?!=[0.,0.]{return Ok(false);}
             }
             Ok(true)
-        };
-        if !common(self.constant,b)?{return Ok(false);}
-        for (term,points,_) in &self.terms{
-            if !common(*points,b)?{
-                let value=interval::evaluate(term,state,program,b,c)?;
-                if !value.defined||value.low!=0.||value.high!=0.{return Ok(false);}
-            }
-        }
-        Ok(true)
+        })
     }
 
     /// Reconstruct the exact affine map into the actual support face's
