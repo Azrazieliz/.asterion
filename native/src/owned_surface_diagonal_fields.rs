@@ -131,6 +131,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut common_skins=0usize;
     let mut relative_skins=0usize;
     let mut relative_spans=0usize;
+    let mut composed_tracks=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -184,9 +185,12 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
         if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for relative diagonal skin proof")?;
-            let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,b,c)?;
+            let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,track,b,c)?;
             relative_skins=relative_skins.checked_add(1).ok_or("E_LIMIT: decoded relative diagonal skin domains")?;
             relative_spans=relative_spans.checked_add(spans).ok_or("E_LIMIT: decoded relative diagonal skin spans")?;
+            if !array(&decoded["morphTargets"])?.is_empty(){
+                composed_tracks=composed_tracks.checked_add(1).ok_or("E_LIMIT: decoded relative skin and morph compositions")?;
+            }
         }else if record["commonAffineLinearSkin"]==true&&record["relativeAffineLinearSkin"].is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for common-affine diagonal skin proof")?;
             diagonal_skin::reopen(native,glb,decoded,quad,b,c)?;
@@ -210,7 +214,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedDirectedBindSpaceMorphSubdivisionCells":morph_cells,
         "actualDecodedCommonAffineLinearSkinDomains":common_skins,
         "actualDecodedRelativeAffineLinearSkinDomains":relative_skins,"actualDecodedRelativeLinearSkinContinuousSpans":relative_spans,
-        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry/shading fields for admitted relative translations"}),domains))
+        "actualDecodedRelativeSkinAndPositionMorphCompositions":composed_tracks,
+        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and fixed direction fields for admitted shared-clock relative translations and position morphs"}),domains))
 }
 
 #[cfg(test)]
