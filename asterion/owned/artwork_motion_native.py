@@ -256,19 +256,14 @@ def artwork_functions(namespace, plan, entries):
         call("solve-with-targets",G(prepared,"/artwork"),G(prepared,"/sampled"),
             active_controls,G(prepared,"/edit"),earlier_controls)))
     if "artwork_static_contact" in entries:
-        # Only the invariant original static rows cross the native boundary.
-        # A frame-specific hard Motion field is not silently turned into a
-        # static contact: its between-frame law has its own source observer.
-        static_rows = lambda frame: Filter(G(frame, "/constraints"), Either(
-            Q("ne", G(V("item"), "/source/contact", C(None)), C(None)),
-            Q("ne", G(V("item"), "/source/anchor", C(None)), C(None))))
-        define("continuous-contacts", ["frames", "times"], L([
-            ("rows", static_rows(At(V("frames"), C(0)))),
-            ("bound", Require(_all(V("frames"), Q("eq", static_rows(V("frame")), V("rows")), "frame"),
-                C(True), "invariant-actual-planar-contact-row-across-each-solved-frame")),
+        # The independent observer consumes original topology and anchors,
+        # not the QP solver's effective coefficients or sampled residuals.
+        define("continuous-contacts", ["artwork", "frames", "times"], L([
+            ("regions", Map(G(V("artwork"),"/regions"), R(id=G(V("region"),"/id"),anchors=G(V("region"),"/anchors"),
+                positions=Map(G(V("region"),"/points"),G(V("item"),"/position"))), "region")),
             ("phase", Map(V("frames"), R(coordinates=G(V("item"),"/coordinates"), velocity=G(V("item"),"/velocity"))))],
             G(native_invocation(namespace,entries["artwork_static_contact"],
-                R(times=V("times"),frames=V("phase"),constraints=V("rows"))),"/result")))
+                R(times=V("times"),frames=V("phase"),regions=V("regions"),contacts=G(V("artwork"),"/contacts"))),"/result")))
     if "artwork_observe" in entries:
         # The QP path has already produced real positions and velocities. Its
         # source-owned flux/event equations are measured on those exact paths,
@@ -578,11 +573,11 @@ def _coupled_functions(functions, define, call, policy):
         ("targets",call("correction-targets", V("artwork"), V("sampled"),V("controls"),V("edit"),V("priorControls"))),
         ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame-with-targets", V("artwork"), G(V("sampled"), "/fields"),
             V("sampleIndex"), V("targets")), "sampleIndex")),
-    ],call("finish-frames",V("sampled"),V("frames"),V("targets"))))
-    define("finish-frames",["sampled","frames","targets"],L([
+    ],call("finish-frames",V("artwork"),V("sampled"),V("frames"),V("targets"))))
+    define("finish-frames",["artwork","sampled","frames","targets"],L([
         ("extent",Require(Both(Q("gt",Len(V("frames")),C(1)),Q("eq",Len(V("frames")),Len(G(V("sampled"),"/times")))),
             C(True),"actual-global-planar-solved-frame-and-clock-coverage")),
-        ("continuous", call("continuous-contacts", V("frames"), G(V("sampled"), "/times"))),
+        ("continuous", call("continuous-contacts", V("artwork"), V("frames"), G(V("sampled"), "/times"))),
         ("first", At(V("frames"), C(0))), ("last", At(V("frames"), Z("sub", Len(V("frames")), C(1)))),
         ("positionError", norm(Call("style.sub", G(V("first"), "/coordinates"), G(V("last"), "/coordinates")))),
         ("velocityError", norm(Call("style.sub", G(V("first"), "/velocity"), G(V("last"), "/velocity"))))],
@@ -627,7 +622,7 @@ def _continuous_contact_functions(functions, define, call, policy):
         ("dt", _rational(V("end"), offset=_rational(V("start"), scale=C(-1)), floating=True)), ("rows", rows),
         ("obligations", Map(V("rows"), checked, "row"))],
         R(start=V("start"), end=V("end"), obligations=V("obligations"), passed=_all(V("obligations"), G(V("item"), "/passed"))))
-    define("continuous-contacts", ["frames", "times"], L([
+    define("continuous-contacts", ["artwork", "frames", "times"], L([
         ("intervals", Map(Range(C(0), Z("sub", Len(V("frames")), C(1))), interval, "index"))],
         R(intervals=V("intervals"), passed=_all(V("intervals"), G(V("item"), "/passed")),
             comparison=C("actual-cubic-path-polynomial-extrema-including-interior"), tolerance=C(policy["contactTolerance"]),

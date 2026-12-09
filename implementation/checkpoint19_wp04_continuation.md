@@ -3740,3 +3740,10 @@ cannot yield a passing proof. The compact native call carries one
 authoritative row identity with only the required phase state per frame.
 Time-varying Motion contact remains a separate source-law observation.
 Old already-issued packages retain their existing signed implementation.
+
+The observer now reconstructs each sparse attachment and halfspace
+directly from the original native region order, exact coordinates,
+weighted participants and offsets. It receives no solver coefficient
+rows or residuals. Both one-shot and recovered frame production pass
+the original region catalog to the same independent observer,
+including safe rejection of an invalid original point reference.

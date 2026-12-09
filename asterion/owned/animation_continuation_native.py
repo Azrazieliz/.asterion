@@ -460,7 +460,7 @@ def window_program(namespace, plan, entries, functions):
         ("index",Len(V("frontier"))),
         ("clocks",G(V("pending"),"/sampled/times"))],
         T(Q("eq",V("index"),Len(V("clocks"))),L([
-            ("solved",Call("artwork.finish-frames",G(V("pending"),"/sampled"),V("frontier"),G(state,"/targets")))],
+            ("solved",Call("artwork.finish-frames",G(V("pending"),"/artwork"),G(V("pending"),"/sampled"),V("frontier"),G(state,"/targets")))],
             commit_planar_solve(V("solved"))),
             L([("frame",Call("artwork.frame-with-targets",G(V("pending"),"/artwork"),G(V("pending"),"/sampled/fields"),V("index"),G(state,"/targets")))],
                 Merge(state,R(solveFrames=Concat(V("frontier"),List(V("frame"))),

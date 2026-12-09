@@ -596,7 +596,7 @@ class ExecutableNativeConstructor:
                                        "artworkContactTolerancePixels":artwork["numerics"]["contactTolerance"]},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_static_contact"],
-                                ["times","frames","constraints"],["intervals","passed","tolerance","comparison","scope",
+                                ["times","frames","regions","contacts"],["intervals","passed","tolerance","comparison","scope",
                                 "sampledPredicateSubstitution","physicalModelValidity"])})
                         native_entries["artwork_force_window"]=prefix+"observe-planar-force-window"
                         codecs.append({"operation":native_entries["artwork_force_window"],
