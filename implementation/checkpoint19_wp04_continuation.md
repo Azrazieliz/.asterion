@@ -5291,3 +5291,9 @@ with a directed alternating enclosure rather than cancellation in
 1-exp(-x). A source fixture distinguishes a valid turnaround from a
 cell-wall overshoot with safe endpoints. This does not claim that a
 crossing solver or exact nonlinear visual substep export exists.
+
+Direct and staged E04 source now reject an authored tracer recovery
+override. Only the native stage adapter can pass an admitted, typed,
+borrowed recovery witness after checking the original frontier,
+component and retained physical exchange ledger. Both source entry
+points have a future forged-input regression fixture; no execution.

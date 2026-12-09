@@ -555,12 +555,13 @@ fn verify_material_incidence(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    animate_window(program,input,None,b,c)
+    animate_window_with_trial(program,input,None,None,None,b,c)
 }
-fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    animate_window_with_trial(program,input,reference,None,b,c)
-}
-fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,
+    tracer_resume:Option<particle::Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if input.get("immersedParticleContinuation").is_some(){
+        return Err("E_PERMISSION: authored source cannot provide a native tracer recovery state".into());
+    }
     if warm_trial.is_some()&&input["periodic"]!=true{return Err("E_SCOPE: actual periodic liquid trial requires original periodic authority".into());}
     if input["trajectory"]["interpolation"]!="linear"||input["collidingNativeSurface"]!=true||
         program["continuous"].is_null()||program["collision"].is_null(){
@@ -578,7 +579,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         return Err("E_BINDING: actual independently verified world-axis liquid binding domain".into());
     }
     let crests=crest::Crests::read(input,bindings,&original_coordinates,axis,b,c)?;
-    let mut tracer=particle::Plan::read(input,program,axis,bindings,&original_coordinates,&original_velocity,b,c)?;
+    let mut tracer=particle::Plan::read(input,program,axis,bindings,&original_coordinates,&original_velocity,tracer_resume,b,c)?;
     if cycle::rational(&times[0])?.numerator==0{crests.initialize_velocity(times,&original_velocity,b,c)?;}
     let mut seen=std::collections::BTreeMap::<usize,u8>::new();
     let mut vertical=std::collections::BTreeSet::new();
@@ -868,6 +869,12 @@ mod future_liquid_source_fixtures{
             "continuous":{"maximumIntervals":48,"maximumDepth":8,"minimumParameterWidth":0.003,"scaledTolerance":0.},
             "collision":{"maximumVertices":24,"maximumTriangles":12,"maximumPairs":64,"leafTriangles":4,
                 "maximumCoverageCells":48,"maximumDepth":8,"maximumIntervals":48,"minimumParameterWidth":0.003}});
+        let mut forge=source.clone();
+        forge["immersedParticleContinuation"]=json!({"state":{"velocityMetresPerSecond":123.},
+            "component":"tracer","originalCoordinates":source["initial"]["coordinates"]});
+        assert!(animate(&program,&forge,&mut budget(),&c).unwrap_err().to_string().contains("authored source"));
+        assert!(stage(&program,&json!({"source":forge,"frontier":null}),&mut budget(),&c)
+            .unwrap_err().to_string().contains("authored source"));
         let whole=animate(&program,&source,&mut budget(),&c).unwrap();
         let first=&whole["conservation"]["frames"][0];
         let moving=particle::State::read(&first["immersedParticle"]).unwrap();

@@ -176,7 +176,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
                 *coordinates.get_mut(coordinate).ok_or("E_BINDING: actual periodic liquid prepared surface coordinate")?=json!(elevation);
             }
         }
-        animate_window_with_trial(&actual_program,&actual,Some(&config["initialState"]),Some(attempts),b,c)
+        animate_window_with_trial(&actual_program,&actual,Some(&config["initialState"]),Some(attempts),None,b,c)
     })?;
     let retained=super::super::held(&solved,b,c)?;b.reserve(retained)?;
     let unclosed=solved["state"]=="actual-unclosed-periodic-liquid-trial";
@@ -208,6 +208,9 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
 
 pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&inputs["source"];
+    if source.get("immersedParticleContinuation").is_some(){
+        return Err("E_PERMISSION: authored source cannot provide a native tracer recovery state".into());
+    }
     if source["periodic"]==true{return periodic_stage(program,inputs,b,c);}
     let prior=&inputs["frontier"];
     let times=array(&source["times"])?;
@@ -270,14 +273,15 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         if step!=0{
             actual["channel"]["initialState"]=super::super::copy(&prior["conservation"]["frames"][step-1]["state"],b,c)?;
             actual["initial"]=super::super::copy(&prior["state"],b,c)?;
-            if !source["channel"]["immersedParticle"].is_null(){
-                actual["immersedParticleContinuation"]=json!({
-                    "state":super::super::copy(&prior["immersedParticle"],b,c)?,
-                    "component":source["channel"]["immersedParticle"]["component"],
-                    "originalCoordinates":super::super::copy(&source["initial"]["coordinates"],b,c)?});
-            }
         }
-        animate_window(&actual_program,&actual,Some(&source["channel"]["initialState"]),b,c)
+        let tracer_resume=if step!=0&&!source["channel"]["immersedParticle"].is_null(){
+            Some(particle::Resume{
+                state:particle::State::read(&prior["immersedParticle"])?,
+                name:source["channel"]["immersedParticle"]["component"].as_str().ok_or("E_BINDING: actual traced body identity")?,
+                original_coordinates:array(&source["initial"]["coordinates"])?,
+            })
+        }else{None};
+        animate_window_with_trial(&actual_program,&actual,Some(&source["channel"]["initialState"]),None,tracer_resume,b,c)
     })?;
     let retained=super::super::held(&solved,b,c)?;b.reserve(retained)?;
     let win=solved["conservation"].take();

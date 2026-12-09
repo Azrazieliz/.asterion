@@ -75,6 +75,12 @@ impl State{
     pub(super) fn read(record:&Value)->Result<Self>{Ok(Self{displacement:real(&record["signedDisplacementMetres"])?,
         velocity:real(&record["velocityMetresPerSecond"])?})}
 }
+/// The private native stage adapter supplies this borrowed recovery
+/// witness only after validating the exact original frontier. It is
+/// deliberately not decoded from any authored animation source field.
+pub(super) struct Resume<'a>{
+    pub name:&'a str,pub state:State,pub original_coordinates:&'a [Value],
+}
 pub(super) struct Plan<'a>{
     pub name:&'a str,pub cell:usize,pub lane:usize,pub world_axis:usize,pub entry:State,
     pub coordinates:Vec<(usize,f64)>,
@@ -83,10 +89,10 @@ pub(super) struct Plan<'a>{
 }
 impl<'a> Plan<'a>{
     pub(super) fn read(input:&'a Value,program:&Value,axis:usize,bindings:&[Value],positions:&[f64],velocity:&[f64],
-        b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        resume:Option<Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let record=&input["channel"]["immersedParticle"];
         if record.is_null(){
-            if !input["immersedParticleContinuation"].is_null(){return Err("E_BINDING: unauthored immersed particle frontier".into());}
+            if resume.is_some(){return Err("E_BINDING: unauthored immersed particle frontier".into());}
             return Ok(None);
         }
         let policy=&program["fluid"]["immersedParticlePolicy"];
@@ -111,16 +117,14 @@ impl<'a> Plan<'a>{
             drag>real(&policy["maximumDragKgPerSecond"])?{
             return Err("E_SCOPE: actual positive bounded mass, density, coupling and independent residual grants".into());
         }
-        let resumed=&input["immersedParticleContinuation"];
-        let baseline=if resumed.is_null(){None}else{
-            if resumed["component"]!=name{return Err("E_BINDING: exact authenticated immersed particle stage identity".into());}
-            Some(array(&resumed["originalCoordinates"])?)
-        };
-        if baseline.is_some_and(|v|v.len()!=positions.len()){return Err("E_BINDING: original immersed tracer native coordinate plane".into());}
+        let baseline=resume.as_ref().map(|row|row.original_coordinates);
+        if resume.as_ref().is_some_and(|row|row.name!=name||row.original_coordinates.len()!=positions.len()){
+            return Err("E_BINDING: exact authenticated immersed tracer source identity and coordinate domain".into());
+        }
         let mut lower=[f64::INFINITY;3];let mut upper=[f64::NEG_INFINITY;3];
         let mut coordinates=Vec::new();let mut vertices=std::collections::BTreeMap::<usize,u8>::new();
         let mut initial_speed=None;
-        let mut entry=if resumed.is_null(){State{displacement:0.,velocity:0.}}else{State::read(&resumed["state"])?};
+        let mut entry=resume.map_or(State{displacement:0.,velocity:0.},|row|row.state);
         for (i,binding) in bindings.iter().enumerate(){
             b.charge(32,c)?;
             if binding["id"]!=name{continue;}
