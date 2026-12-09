@@ -166,6 +166,72 @@ fn pose_vertex(rest:Box3,ids:&Value,weights:&Value,bank:&[Matrix],maximum:usize,
     }
     Ok(result)
 }
+type DirectedMatrix=[[Range;4];4];
+pub(super) fn directed_transform(matrix:&DirectedMatrix,point:Box3)->Box3{
+    std::array::from_fn(|i|(0..3).fold(matrix[i][3],|a,k|a.add(matrix[i][k].mul(point[k]))))
+}
+struct SkinPoint{rest:Box3,support:Vec<(usize,f64)>}
+impl SkinPoint{
+    fn read(rest:Box3,ids:&Value,weights:&Value,maximum:usize,tolerance:f64,joints:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let ids=array(ids)?;let weights=array(weights)?;
+        if ids.is_empty()||ids.len()!=weights.len()||ids.len()>maximum{return Err("E_RIG: bounded retained articulated vertex influence extent".into());}
+        b.reserve(u64::try_from(ids.len())?.checked_mul(32).and_then(|n|n.checked_add(160)).ok_or("E_LIMIT: retained articulated skin incidence")?)?;
+        let mut support=Vec::new();support.try_reserve_exact(ids.len())?;
+        let mut total=Range::exact(0.);
+        for (id,weight) in ids.iter().zip(weights){
+            b.charge(64,c)?;
+            let id=count(id)?;
+            let w=weight.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v)).ok_or("E_RIG: actual retained articulated skin weight")?;
+            if id>=joints||support.iter().any(|&(i,_)|i==id){return Err("E_RIG: unique actual articulated vertex joint incidence".into());}
+            total=total.add(Range::exact(w));support.push((id,w));
+        }
+        if !total.defined||total.low<1.-tolerance||total.high>1.+tolerance{
+            return Err("E_RIG: retained articulated skin partition".into());
+        }
+        Ok(Self{rest,support})
+    }
+    fn project(&self,bank:&[DirectedMatrix],b:&mut Budget,c:&AtomicBool)->Result<Box3>{
+        let mut point=[Range::exact(0.);3];
+        for &(id,w) in &self.support{
+            b.charge(192,c)?;
+            let matrix=bank.get(id).ok_or("E_RIG: actual articulated skin matrix incidence")?;
+            let transformed=directed_transform(matrix,self.rest);
+            for k in 0..3{point[k]=point[k].add(transformed[k].mul(Range::exact(w)));}
+        }
+        Ok(point)
+    }
+}
+/// Retain the actual rest-geometry enclosures, not the two posed meshes.
+/// Independently verified timed measurements and all interval cells reuse
+/// the same original native joint hierarchy and skin influence roster.
+pub(super) struct ArticulatedBody{
+    pub(super) path:owned_skin::RetainedJointPath,
+    points:Vec<SkinPoint>,
+}
+impl ArticulatedBody{
+    pub(super) fn project_bank(&self,bank:&[DirectedMatrix],b:&mut Budget,c:&AtomicBool)->Result<Vec<Box3>>{
+        b.reserve(u64::try_from(self.points.len())?.checked_mul(96).ok_or("E_LIMIT: actual articulated body vertex projection")?)?;
+        let mut output=Vec::new();output.try_reserve_exact(self.points.len())?;
+        for vertex in &self.points{output.push(vertex.project(bank,b,c)?);}
+        Ok(output)
+    }
+    pub(super) fn project(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Vec<Box3>>{
+        let output=b.with_live_scope(|b|{
+            let bank=self.path.bank(u,b,c)?;
+            self.project_bank(&bank,b,c)
+        })?;
+        b.reserve(u64::try_from(output.len())?.checked_mul(96).ok_or("E_LIMIT: retained articulated body projection")?)?;
+        Ok(output)
+    }
+}
+fn endpoint_agreement(first:Box3,last:Box3,tolerance:f64,worst:&mut f64)->bool{
+    first.into_iter().zip(last).all(|(a,z)|{
+        let difference=a.sub(z);
+        let upper=difference.low.abs().max(difference.high.abs());
+        if !difference.defined||upper>tolerance{return false;}
+        *worst=worst.max(upper);true
+    })
+}
 pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let p=&grant["rigPoseReadback"];
@@ -235,11 +301,29 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             return Err("E_EVIDENCE: combined rig fit and heldout must be distinct actual posed transforms".into());
         }
         let max_error=positive(&p["maximumCoordinateErrorMetres"])?;
+        let mut articulated=None;
         let supported=if let Some(segment)=&segment{
-            segment.admit_native_bank(&fit_pose["joints"],&held_pose["joints"],&poses[0],&poses[1],max_error,
-                positive(&policy["matrixTolerance"])?,b,c)?
+            if segment.is_articulated(){
+                let path=owned_skin::RetainedJointPath::read(rig,fit_pose,held_pose,policy,b,c)?;
+                let matched=path.matches_endpoints(&poses[0],&poses[1],positive(&policy["matrixTolerance"])?,b,c)?;
+                if matched{articulated=Some(ArticulatedBody{path,points:Vec::new()});}
+                matched
+            }else{
+                segment.admit_native_bank(&fit_pose["joints"],&held_pose["joints"],&poses[0],&poses[1],max_error,
+                    positive(&policy["matrixTolerance"])?,b,c)?
+            }
         }else{false};
         let segment_readback=segment.as_ref().filter(|_|supported);
+        let mut timed_banks=Vec::new();
+        let mut endpoint_banks=None;
+        if let (Some(body),Some(segment))=(&articulated,segment_readback){
+            b.reserve(u64::try_from(segment.samples.len())?.checked_mul(96).ok_or("E_LIMIT: actual articulated timed bank roster")?)?;
+            timed_banks.try_reserve_exact(segment.samples.len())?;
+            for sample in segment.samples{
+                timed_banks.push(body.path.bank(segment.parameter(sample)?,b,c)?);
+            }
+            endpoint_banks=Some([body.path.bank(Range::exact(0.),b,c)?,body.path.bank(Range::exact(1.),b,c)?]);
+        }
         let equipment=request["verifyAttachedBodyEquipment"]==true;
         if let Some(segment)=segment_readback{
             for sample in segment.samples{
@@ -353,13 +437,30 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                 if segment_readback.is_some()||equipment{starts.push(fit_position);}
                 if let Some(segment)=segment_readback{
                     b.charge(640,c)?;
-                    if !segment.equivalent_endpoint(fit_position,posed,max_error,&mut endpoint_error){
-                        timed_disagreement=Some("unresolved-rigid-sweep-differs-from-retained-skinned-endpoint");
-                    }
-                    for &(alpha,observations,seams) in &timed{
+                    let vertex=if let Some(body)=articulated.as_mut(){
+                        let point=SkinPoint::read(rest_vertex,&joints[k],&weights[k],maximum,unity,poses[0].len(),b,c)?;
+                        let banks=endpoint_banks.as_ref().ok_or("E_INTEGRITY: independently rebound articulated endpoint banks")?;
+                        let first=point.project(&banks[0],b,c)?;
+                        let last=point.project(&banks[1],b,c)?;
+                        if !endpoint_agreement(first,fit_position,max_error,&mut endpoint_error)||
+                            !endpoint_agreement(last,posed,max_error,&mut endpoint_error){
+                            timed_disagreement=Some("unresolved-articulated-sweep-differs-from-retained-skinned-endpoint");
+                        }
+                        body.points.push(point);
+                        body.points.last()
+                    }else{
+                        if !segment.equivalent_endpoint(fit_position,posed,max_error,&mut endpoint_error){
+                            timed_disagreement=Some("unresolved-rigid-sweep-differs-from-retained-skinned-endpoint");
+                        }
+                        None
+                    };
+                    for (probe,&(alpha,observations,seams)) in timed.iter().enumerate(){
                         b.charge(if segment.is_rigid(){768}else{160},c)?;
                         if timed_disagreement.is_some(){break;}
-                        let predicted=segment.pose(fit_position,posed,alpha);
+                        let predicted=if let Some(vertex)=vertex{
+                            let bank=timed_banks.get(probe).ok_or("E_INTEGRITY: actual timed articulated bank incidence")?;
+                            vertex.project(bank,b,c)?
+                        }else{segment.pose(fit_position,posed,alpha)};
                         if !compare(predicted,&observations[k],max_error,&mut timed_worst)?{
                             timed_disagreement=Some("unresolved-withheld-timed-combined-rig-vertex");break;
                         }
@@ -402,13 +503,16 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             Some(_) if !supported=>unresolved("unresolved-enrolled-path-incompatible-with-retained-joint-matrices"),
             Some(segment)=>match timed_disagreement{
                 Some(reason)=>unresolved(reason),
-                None=>segment.finish(&starts,&all,&all_faces,&output,timed_worst,timed_seams,endpoint_error,b,c)?,
+                None=>if let Some(body)=&articulated{
+                    segment.finish_projected(all.len(),&all_faces,&output,0,max_pairs,timed_worst,timed_seams,endpoint_error,
+                        |u,b|body.project(u,b,c),b,c)?
+                }else{segment.finish(&starts,&all,&all_faces,&output,timed_worst,timed_seams,endpoint_error,b,c)?},
             },
         };
         let equipment_verification=if equipment{
             let supported_sweep=segment_readback.filter(|_|sweep["continuousShellProof"]==true);
             let result=carried_equipment::verify(request,grant,rig,&poses,&geometry,&source_authority,&starts,&all,&all_faces,
-                supported_sweep,b,c)?;
+                supported_sweep,articulated.as_ref(),b,c)?;
             b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             result
         }else{Value::Null};
