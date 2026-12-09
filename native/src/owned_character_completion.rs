@@ -728,6 +728,47 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         "maximumIndependentEquationResidual":if appearance_ready{Some(appearance_worst)}else{None},
         "heldout":checked_appearance,"canonicalMutation":false});
     out["uncertainty"]=json!({"observedResidualToleranceMetres":residual_limit,"heldoutScope":"separate exact source; not a confidence guarantee for occluded interiors"});
+    // Store the exact target scope and original observation identities with
+    // the reusable independent completion. A later body assembly can fetch
+    // this immutable result and bind its chart without treating inferred
+    // vertices as measured anatomy or using its withheld evidence as new fit.
+    if let Some(strict)=occlusion_scope{
+        let originals=request["vertices"].as_array().into_iter().flatten()
+            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|key|request.get(key)))
+            .chain(request["textureCaptures"].as_array().into_iter().flatten())
+            .filter(|v|!v.is_null());
+        let mut sources=Vec::new();
+        for original in originals{
+            b.charge(32,c)?;
+            let mut row=serde_json::Map::new();
+            for key in ["evidence","evidenceRoot","sourceWork","sourceMediaSha256","captureLineage"]{
+                if let Some(value)=original.get(key).filter(|v|!v.is_null()){
+                    let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained completion capture authority")?)?;
+                    row.insert(key.into(),value.clone());
+                }
+            }
+            // Native media receipts can carry their own original identities.
+            for channel in ["nativeDepth","nativeColor","nativeMask"]{
+                if let Some(media)=original.get(channel){
+                    let pins=json!({"sourceRoot":media["sourceRoot"],"sha256":media["sha256"]});
+                    let bytes=crate::native_program::value_bytes(&pins,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(bytes.checked_add(96).ok_or("E_LIMIT: retained completion media authority")?)?;
+                    row.insert(channel.into(),pins);
+                }
+            }
+            if !row.is_empty(){
+                b.reserve(64)?;
+                sources.push(Value::Object(row));
+            }
+        }
+        b.reserve(2048)?;
+        out["retainedCompletionScope"]=json!({"schema":"asterion.character-retained-hidden-completion-scope/1",
+            "characterForm":strict["characterForm"],"component":strict["component"],
+            "registeredTargetStateSha256":strict["registeredStateSha256"],"frame":request["frame"],"units":"m",
+            "sourceCaptureAuthority":sources,"epistemic":"inferred-supported-candidate",
+            "heldoutUsedForFitting":false,"canonicalMutation":false});
+    }
     if let Some(grant)=attachment.filter(|_|attach){
         let candidate=crate::owned_character_hull::attach_hidden_completion(&out,request,grant,b,c)?;
         out["independentBodyCompletionCandidate"]=candidate;
