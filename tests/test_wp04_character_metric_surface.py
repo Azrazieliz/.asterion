@@ -447,3 +447,21 @@ def test_k01_source_bound_topology_family_does_not_preselect_genus():
     scope["genusSum"]=0
     with pytest.raises(OwnedFault,match="Do not assert a topology"):
         install_metric_surface(Enrollment(),profile,roots)
+
+
+def test_metric_shell_readback_binds_actual_retained_geometry_and_does_not_refit():
+    from asterion.knowledge_providers import _validate_program
+    profile,_=setup_profile()
+    profile["nativeMetricSurface"]["retained"]={"body":{
+        "schema":"asterion.character-retained-metric-surface/1","evidenceRoot":"measured-result",
+        "candidateDigest":"c"*64,"candidate":{"namespace":"character","revision":"pinned","object":"character:body"}}}
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,{"fit-root","check-root","measured-result"})
+    program=assembly.programs["character.surface.read-metric-shell"]
+    _validate_program(program,set())
+    nodes=list(walk(program))
+    assert "character.surface.read-metric-solid" in nodes
+    assert "/request/shellBindingDigest" in nodes
+    assert "/reconstructionEvidence/separateMeasuredShells" in nodes
+    assert "/localTriangles" in nodes and "/vertexIndices" in nodes
+    assert not any(isinstance(n,dict) and n.get("op")=="geometry.reconstruct-solid" for n in nodes)

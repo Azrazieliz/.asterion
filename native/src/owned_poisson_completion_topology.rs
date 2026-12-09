@@ -1,10 +1,13 @@
 //! Compare complete alternate hidden patch topologies at an exact fitted shell.
 //! Measured triangles keep their actual positions and source-face correspondence.
 use super::*;
+use crate::native_geometry::ShellLocation;
 
+struct Shell{faces:Vec<usize>,minimum:Point,maximum:Point,normalized_volume:f64}
 struct Mesh{
     vertices:Vec<Point>, faces:Vec<[usize;3]>, face_sources:Vec<Option<usize>>,
     normals:Vec<Point>, topology:[usize;3], pairs:usize, volume:f64,normalized_volume:f64,
+    shells:Vec<Shell>,face_shells:Vec<usize>,
 }
 
 fn request_digest(component:&Value,frame:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
@@ -52,6 +55,95 @@ fn boundary(faces:impl Iterator<Item=[usize;3]>,b:&mut Budget,c:&AtomicBool)->Re
     })
 }
 
+fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<(Vec<Shell>,Vec<usize>)>>{
+    let capacity=u64::try_from(points.len())?.checked_mul(32)
+        .and_then(|v|v.checked_add(u64::try_from(faces.len()).ok()?.checked_mul(96)?))
+        .ok_or("E_LIMIT: separate solid incidence workspace")?;
+    b.reserve(capacity)?;
+    let mut parent=(0..points.len()).collect::<Vec<_>>();
+    let mut rank=vec![0u8;points.len()];
+    fn root(parent:&mut [usize],mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+        while parent[i]!=i{b.charge(4,c)?;parent[i]=parent[parent[i]];i=parent[i];}
+        Ok(i)
+    }
+    for &[a,z,q] in faces{
+        b.charge(16,c)?;
+        for other in [z,q]{
+            let mut r=root(&mut parent,a,b,c)?;let mut s=root(&mut parent,other,b,c)?;
+            if r==s{continue;}
+            if rank[r]<rank[s]{std::mem::swap(&mut r,&mut s);}
+            parent[s]=r;
+            if rank[r]==rank[s]{rank[r]=rank[r].checked_add(1).ok_or("E_LIMIT: solid incidence rank")?;}
+        }
+    }
+    let mut roots=BTreeMap::new();let mut shells=Vec::<Shell>::new();let mut face_shells=Vec::with_capacity(faces.len());
+    for (i,&f) in faces.iter().enumerate(){
+        b.charge(48,c)?;
+        let r=root(&mut parent,f[0],b,c)?;
+        let shell=*roots.entry(r).or_insert_with(||{
+            let id=shells.len();
+            shells.push(Shell{faces:vec![],minimum:points[f[0]],maximum:points[f[0]],normalized_volume:0.});
+            id
+        });
+        let s=&mut shells[shell];
+        // Tetrahedral volume from a point belonging to this exact closed shell
+        // avoids cancellation with unrelated exterior coordinates or shell size.
+        let anchor=points[faces[s.faces.first().copied().unwrap_or(i)][0]];
+        let v=f.map(|index|scale(sub(points[index],anchor),1./domain.size));
+        s.normalized_volume=finite(s.normalized_volume+dot(v[0],cross(v[1],v[2]))/6.)?;
+        for vertex in f{
+            for axis in 0..3{
+                s.minimum[axis]=s.minimum[axis].min(points[vertex][axis]);
+                s.maximum[axis]=s.maximum[axis].max(points[vertex][axis]);
+            }
+        }
+        s.faces.push(i);face_shells.push(shell);
+    }
+    if shells.len()!=expected{return Err("E_TOPOLOGY: independently derived separate solid count differs".into());}
+    if shells.iter().any(|s|s.normalized_volume<p.minimum_component_volume){return Ok(None);}
+    // The full BVH already ruled out inter-shell contact/crossing. One
+    // certified outside point per pair then rules out nested material shells.
+    // Box separations are exact comparisons of copied original coordinates.
+    const RAYS:[Point;6]=[[1.,0.4375,0.3125],[0.25,1.,-0.1875],[-0.625,0.375,1.],
+        [-1.,0.1875,-0.3125],[0.3125,-1.,0.5625],[0.1875,0.625,-1.]];
+    for (i,s) in shells.iter().enumerate(){
+        let mut hierarchy=None;
+        for (j,other) in shells.iter().enumerate(){
+            b.charge(24,c)?;
+            if j==i||(0..3).any(|axis|s.maximum[axis]<other.minimum[axis]||other.maximum[axis]<s.minimum[axis]){continue;}
+            if hierarchy.is_none(){
+                hierarchy=Some(Bvh::build(s.faces.len(),8,|f|Ok(faces[s.faces[f]].map(|v|points[v])),b,c)?);
+            }
+            let h=hierarchy.as_ref().ok_or("E_INVARIANT: independent shell nesting hierarchy")?;
+            if h.strict_shell_location(points[faces[other.faces[0]][0]],&RAYS,b,c)?.0!=ShellLocation::Outside{
+                return Ok(None);
+            }
+        }
+        if let Some(h)=hierarchy{b.release(h.resident_bytes());}
+    }
+    Ok(Some((shells,face_shells)))
+}
+
+fn shell_capture_sources(h:&Bvh,mesh:&Mesh,base:&Evidence,domain:Domain,limit:f64,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<Vec<(BTreeSet<usize>,BTreeSet<usize>)>>>{
+    b.reserve(u64::try_from(mesh.shells.len())?.checked_mul(160).ok_or("E_LIMIT: separate shell evidence banks")?)?;
+    let mut sources=vec![(BTreeSet::new(),BTreeSet::new());mesh.shells.len()];
+    for sample in &base.samples{
+        b.charge(16,c)?;
+        let Some(camera)=sample.depth_camera else{continue};
+        let point=domain.world(sample.point)?;
+        let sigma=finite(sample.sigma*domain.size)?;
+        if let DepthHit::Exact{hit,..}=checked_depth_hit(h,camera,point,sigma,limit,b,c)?{
+            if !hit.barycentric_bounds.iter().all(|axis|axis[0]>0.)||mesh.face_sources[hit.index].is_none(){continue;}
+            let shell=mesh.face_shells[hit.index];
+            let entry=if sample.heldout{&mut sources[shell].1}else{&mut sources[shell].0};
+            if !entry.contains(&sample.source){b.reserve(112)?;entry.insert(sample.source);}
+        }
+    }
+    if sources.iter().any(|(fit,heldout)|fit.is_empty()||heldout.is_empty()){Ok(None)}else{Ok(Some(sources))}
+}
+
 fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:&BTreeSet<usize>,permitted:&BTreeSet<usize>,
     seam:&BTreeMap<[usize;2],i8>,domain:Domain,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
     let extra=array(&row["newVerticesMetres"])?;
@@ -93,9 +185,7 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
     let topology=match crate::owned_surface_edit::inspect_closed_topology(&incidence,b,c){
         Ok(x)=>x,Err(e) if e.to_string().starts_with("E_TOPOLOGY:")=>return Ok(None),Err(e)=>return Err(e)
     };
-    // Negative nested shells and separate solids require independent material
-    // nesting proof, never the positive volume of an unrelated outer shell.
-    if topology[0]!=1||topology[1]!=0{return Ok(None);}
+    if topology[0]==0||topology[1]!=0{return Ok(None);}
     let mut occupied=vec![false;vertices];
     for face in &incidence{b.charge(12,c)?;for &v in face{occupied[v]=true;}}
     if occupied[base_points.len()..].iter().any(|used|!*used){return Ok(None);}
@@ -107,16 +197,13 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
     }
     for f in &mut incidence{b.charge(12,c)?;*f=f.map(|i|remap[i]);}
     let mut normals=vec![[0.;3];compact.len()];
-    let mut volume=0.;
     for f in &incidence{
         b.charge(64,c)?;
         let corners=f.map(|i|domain.local(compact[i]));
         let n=cross(sub(corners[1],corners[0]),sub(corners[2],corners[0]));
         if finite(norm(n))?<=p.min_area{return Ok(None);}
-        volume=finite(volume+dot(corners[0],cross(corners[1],corners[2]))/6.)?;
         for &i in f{normals[i]=add(normals[i],n);}
     }
-    if volume<p.minimum_component_volume{return Ok(None);}
     for n in &mut normals{
         b.charge(16,c)?;
         let length=finite(norm(*n))?;
@@ -126,7 +213,9 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
     let (pairs,hits)=mesh.surface_intersections(&incidence,p.pairs,1,b,c)?;
     b.release(mesh.resident_bytes());drop(mesh);
     if !hits.is_empty(){return Ok(None);}
-    Ok(Some(Mesh{vertices:compact,faces:incidence,face_sources:origin,normals,topology,pairs,
+    let Some((shells,face_shells))=connected_shells(&compact,&incidence,domain,topology[0],p,b,c)? else{return Ok(None);};
+    let volume=shells.iter().map(|s|s.normalized_volume).sum::<f64>();
+    Ok(Some(Mesh{vertices:compact,faces:incidence,face_sources:origin,normals,topology,pairs,shells,face_shells,
         volume:finite(volume*domain.size*domain.size*domain.size)?,normalized_volume:volume}))
 }
 
@@ -176,15 +265,20 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
             b.reserve(u64::try_from(id.len())?.checked_mul(4).and_then(|n|n.checked_add(768)).ok_or("E_LIMIT: retained topology outcome")?)?;
             if !seen.insert(id.clone()){return Err("E_SCOPE: duplicate topology candidate identity".into());}
             let prior=b.live_bytes;
-            let candidate=(||->Result<Option<(Mesh,Value,Value)>>{
+            let candidate=(||->Result<Option<(Mesh,Value,Value,Value)>>{
                 let Some(mesh)=proposed(row,&base_points,&base_faces,&replacement,&permitted,&seam,domain,p,b,c)? else{return Ok(None);};
                 let h=Bvh::build(mesh.faces.len(),8,|i|Ok(mesh.faces[i].map(|v|mesh.vertices[v])),b,c)?;
                 let Some(common)=original_checks(&h,Some(&reference),Some(&mesh.face_sources),base,domain,limit,b,c)? else{return Ok(None);};
+                let support=if mesh.shells.len()>1{
+                    let Some(sources)=shell_capture_sources(&h,&mesh,base,domain,limit,b,c)?else{return Ok(None);};
+                    json!(sources.into_iter().map(|(fit,heldout)|json!({"fitOriginalSourceIndices":fit,
+                        "heldoutOriginalSourceIndices":heldout})).collect::<Vec<_>>())
+                }else{Value::Null};
                 let extra=original_checks(&h,None,None,selection,domain,limit,b,c)?.unwrap_or(Value::Null);
-                Ok(Some((mesh,common,extra)))
+                Ok(Some((mesh,common,extra,support)))
             })();
             b.live_bytes=prior;
-            let Some((mesh,common,extra))=candidate? else{
+            let Some((mesh,common,extra,support))=candidate? else{
                 outcomes.push(json!({"id":id,"state":"incompatible-topology-or-base-originals"}));continue;};
             let topology=mesh.topology;
             valid_topologies.insert(topology);
@@ -195,21 +289,23 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                 accepted+=1;
                 if accepted==1{
                     let n=u64::try_from(mesh.vertices.len())?.checked_mul(64)
-                        .and_then(|x|x.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(64)?))
+                        .and_then(|x|x.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(96)?))
+                        .and_then(|x|x.checked_add(u64::try_from(mesh.shells.len()).ok()?.checked_mul(144)?))
                         .ok_or("E_LIMIT: retained exact topology candidate")?;
                     let available=b.max_bytes.saturating_sub(b.live_bytes);
                     let original_bytes=crate::native_program::value_bytes(&common,available,0)?
                         .checked_add(crate::native_program::value_bytes(&extra,available,0)?)
+                        .and_then(|n|n.checked_add(crate::native_program::value_bytes(&support,available,0).ok()?))
                         .ok_or("E_LIMIT: retained original witness")?;
                     let residency=n.checked_add(original_bytes).ok_or("E_LIMIT: retained topology winner")?;
-                    b.reserve(residency)?;winner=Some((id,mesh,common,extra,residency));
-                }else if let Some((_,_,_,_,bytes))=winner.take(){b.release(bytes);}
+                    b.reserve(residency)?;winner=Some((id,mesh,common,extra,support,residency));
+                }else if let Some((_,_,_,_,_,bytes))=winner.take(){b.release(bytes);}
             }else{rejected_topologies.insert(topology);}
         }
-        let distinguish=winner.as_ref().is_some_and(|(_,mesh,_,_,_)|rejected_topologies.iter().any(|z|*z!=mesh.topology));
+        let distinguish=winner.as_ref().is_some_and(|(_,mesh,_,_,_,_)|rejected_topologies.iter().any(|z|*z!=mesh.topology));
         let selected=if distinguish{
-            let (id,mesh,mut common,mut extra,_)=winner.ok_or("E_INVARIANT: directly distinguished hidden topology")?;
-            install(extracted,mesh,&id,b,c)?;
+            let (id,mesh,mut common,mut extra,support,_)=winner.ok_or("E_INVARIANT: directly distinguished hidden topology")?;
+            install(extracted,mesh,&id,&baseline,support,b,c)?;
             let rays=array(&extra["originalHeldoutRays"])?.len();
             common["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: actual base depth witnesses")?
                 .append(extra["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: actual selecting depth witnesses")?);
@@ -229,7 +325,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
     })
 }
 
-fn install(extracted:&mut Value,mesh:Mesh,id:&str,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn install(extracted:&mut Value,mesh:Mesh,id:&str,baseline:&str,support:Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let component=&mut extracted["component"];
     let v=u64::try_from(mesh.vertices.len())?;let f=u64::try_from(mesh.faces.len())?;
     b.reserve(v.checked_mul(512).and_then(|n|n.checked_add(f.checked_mul(448)?))
@@ -262,6 +358,35 @@ fn install(extracted:&mut Value,mesh:Mesh,id:&str,b:&mut Budget,c:&AtomicBool)->
     evidence["originalFittedFaceAncestry"]=json!(mesh.face_sources);
     evidence["faceIndexSpace"]=json!("selected explicit surface faces; baseline finite-element samples retain original cell scope");
     evidence["unobservedRegionAuthority"]=json!("selected bounded topology hypothesis; not canonical anatomy");
+    if mesh.shells.len()>1{
+        let mut separated=Vec::new();
+        for (ordinal,shell) in mesh.shells.iter().enumerate(){
+            b.charge(64,c)?;
+            let workspace=u64::try_from(shell.faces.len())?.checked_mul(864).ok_or("E_LIMIT: separately usable native shell layout")?;
+            b.reserve(workspace)?;
+            let mut lookup=BTreeMap::new();let mut vertices=Vec::new();
+            let mut triangles=Vec::new();let mut fitted=Vec::new();
+            for &f in &shell.faces{
+                b.charge(48,c)?;
+                let mut local=[0;3];
+                for (i,&v) in mesh.faces[f].iter().enumerate(){
+                    local[i]=*lookup.entry(v).or_insert_with(||{let at=vertices.len();vertices.push(v);at});
+                }
+                triangles.push(local);
+                if evidence["faceState"][f]=="measured-first-hit-fit"{
+                    let prior=mesh.face_sources[f].ok_or("E_INTEGRITY: each measured shell anchor must retain exact earlier incidence")?;
+                    fitted.push(prior);
+                }
+            }
+            if fitted.is_empty(){return Err("E_EVIDENCE: a separate shell has no retained measured fitting anchors".into());}
+            let anchor=json!({"baseBindingGeometryDigest":baseline,"retainedSourceFaces":fitted});
+            let shell_id=crate::operative::digest("K01-measured-solid-component-ancestry/v1",&anchor)?;
+            separated.push(json!({"shellBindingDigest":shell_id,"ancestry":anchor,"vertexIndices":vertices,
+                "faceIndices":shell.faces,"localTriangles":triangles,"originalPartitions":support[ordinal],
+                "canonicalMutation":false,"independentlyCheckedDisjoint":true}));
+        }
+        evidence["separateMeasuredShells"]=json!(separated);
+    }
     let scope=component["faceLabels"].as_array().and_then(|rows|rows.first()).and_then(Value::as_str)
         .ok_or("E_INVARIANT: signed solid component role")?.to_owned();
     component["faceLabels"]=json!(vec![scope;mesh.faces.len()]);
@@ -280,6 +405,38 @@ fn install(extracted:&mut Value,mesh:Mesh,id:&str,b:&mut Budget,c:&AtomicBool)->
 #[cfg(test)]
 mod future_distinct_topology_fixtures{
     use super::*;
+    #[test]
+    fn separate_positive_shells_need_separate_original_partitions_and_cannot_hide_nesting()->Result<()>{
+        fn tetra(origin:Point,size:f64)->[Point;4]{
+            [origin,add(origin,[size,0.,0.]),add(origin,[0.,size,0.]),add(origin,[0.,0.,size])]
+        }
+        let mut points=tetra([0.1,0.1,0.2],0.25).to_vec();
+        points.extend(tetra([0.55,0.1,0.2],0.25));
+        let faces=vec![[0,2,1],[0,1,3],[0,3,2],[1,2,3],[4,6,5],[4,5,7],[4,7,6],[5,6,7]];
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut p=Policy::read(&tests::policy())?;p.minimum_component_volume=1e-8;
+        let domain=Domain{origin:[0.;3],size:1.};
+        let (shells,face_shells)=connected_shells(&points,&faces,domain,2,&p,&mut b,&c)?
+            .ok_or("E_FIXTURE: two independently separated shells")?;
+        assert_eq!(face_shells,[0,0,0,0,1,1,1,1]);
+        let mesh=Mesh{vertices:points,faces:faces.clone(),face_sources:(0..8).map(Some).collect(),
+            normals:vec![],topology:[2,0,0],pairs:0,volume:0.,normalized_volume:0.,shells,face_shells};
+        let h=Bvh::build(faces.len(),8,|f|Ok(faces[f].map(|i|mesh.vertices[i])),&mut b,&c)?;
+        let ray=|x,source,heldout|Sample{source,heldout,pixel:7,point:[x,0.14,0.2],
+            depth_camera:Some([x,0.14,-1.]),sigma:0.0001,normal:[0.,0.,-1.],area:1.,weight:1.};
+        let mut base=Evidence{samples:vec![ray(0.13,0,false),ray(0.13,1,true),ray(0.58,2,false)],rays:vec![],reports:vec![]};
+        assert!(shell_capture_sources(&h,&mesh,&base,domain,3.,&mut b,&c)?.is_none());
+        base.samples.push(ray(0.58,3,true));
+        let sources=shell_capture_sources(&h,&mesh,&base,domain,3.,&mut b,&c)?
+            .ok_or("E_FIXTURE: shell-wise independent original support")?;
+        assert_eq!(sources[0],(BTreeSet::from([0]),BTreeSet::from([1])));
+        assert_eq!(sources[1],(BTreeSet::from([2]),BTreeSet::from([3])));
+        let mut nested=tetra([0.1,0.1,0.1],0.7).to_vec();
+        nested.extend(tetra([0.24,0.23,0.22],0.09));
+        assert!(connected_shells(&nested,&faces,domain,2,&p,&mut b,&c)?.is_none());
+        Ok(())
+    }
+
     #[test]
     fn original_visible_clearance_can_distinguish_tunnel_from_closed_alternative()->Result<()>{
         let points=[[0.2,0.2,0.2],[0.8,0.2,0.2],[0.8,0.8,0.2],[0.2,0.8,0.2],

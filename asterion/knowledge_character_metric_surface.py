@@ -82,6 +82,39 @@ def install_retained_metric_surfaces(assembly, retained, prepared, authorized):
         ordinary_contract("character","surface-read-metric-solid",["request"],
             ["state","scope","representation","source","constructiveEvidence","validationEvidence",
                 "rigBindingGeometryDigest","receiverTrainingRequired","canonicalMutation"]))
+    install_retained_metric_shell_reader(assembly)
+
+
+def install_retained_metric_shell_reader(assembly):
+    """Reuse a measured disconnected solid from exact retained data, never refit it."""
+    op=assembly.operation("character.surface.read-metric-solid")
+    parent=V("parent")
+    representation=G(parent,"/representation")
+    wanted=I("/request/shellBindingDigest")
+    shell=V("shell")
+    native=Program(L([
+        ("parent",G(native_invocation(assembly.namespace,op,R(request=R(scope=I("/request/scope")))),"/result")),
+        ("matches",Filter(G(representation,"/reconstructionEvidence/separateMeasuredShells",C([])),
+            Q("eq",G(V("item"),"/shellBindingDigest"),wanted))),
+        ("shell",At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),
+            "one-exact-retained-independently-measured-solid-shell"),C(0))),
+        ("bound",Require(Both(Q("eq",G(shell,"/canonicalMutation"),C(False)),
+            Q("eq",G(shell,"/independentlyCheckedDisjoint"),C(True))),C(True),
+            "signed-original-supported-disjoint-shell")),
+    ],R(state=C("retained-independently-measured-disjoint-solid"),scope=G(parent,"/scope"),
+        geometry=R(frame=G(representation,"/frame"),units=G(representation,"/units"),
+            vertices=Map(G(shell,"/vertexIndices"),At(G(representation,"/vertices"),V("item"))),
+            triangles=G(shell,"/localTriangles"),
+            normals=Map(G(shell,"/vertexIndices"),At(G(representation,"/normals"),V("item"))),
+            originalSurfaceFaceIndices=G(shell,"/faceIndices")),
+        source=G(parent,"/source"),originalPartitions=G(shell,"/originalPartitions"),
+        shellBindingDigest=G(shell,"/shellBindingDigest"),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+    assembly.program("character.surface.read-metric-shell",native,
+        ordinary_contract("character","surface-read-metric-shell",["request"],
+            ["state","scope","geometry","source","originalPartitions","shellBindingDigest",
+                "receiverTrainingRequired","canonicalMutation"]),
+        dependencies=[{"table":"mechanisms","id":op}])
 
 
 def install_metric_rig(assembly, scopes, prepared, retained, authorized):
