@@ -48,6 +48,7 @@ _RECIPES = {
         ("opening", "animation", _STUDY, ("solve",)),
         ("closing", "animation", _STUDY, ("solve",)),
         ("inside", "animation", _STUDY, ("solve",)),
+        ("wrist", "animation", _PRODUCE, ("character", "breathing", "wind")),
         ("adverse", "animation", _PRODUCE, ("breathing", "wind", "conflicting")),
     ),
     "D08": (
