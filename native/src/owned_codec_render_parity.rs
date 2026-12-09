@@ -7,6 +7,7 @@ use serde_json::json;
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet},cmp::Ordering,sync::atomic::AtomicBool};
 
 #[path="owned_codec_surface_render_parity.rs"]mod surface;
+#[path="owned_codec_production_camera_observation.rs"]mod camera_observation;
 pub(crate) use surface::observe_surface;
 
 struct Limits{
@@ -326,7 +327,12 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
     let start=time(&samples[0])?;let last=time(&samples[samples.len()-1])?;
     if start!=(0,1)||last!=duration{return Err("E_CLOCK: signed native comparison samples must include exact origin and duration".into());}
     let comparison=b.with_live_scope(|b|->Result<_>{
-        b.reserve(u64::try_from(samples.len())?.checked_mul(1024).ok_or("E_LIMIT: retained parity comparison receipts")?)?;
+        let mut camera_check=policy.get("productionCameraObservation").map(|raw|camera_observation::Observation::read(raw,b,c)).transpose()?;
+        if camera_check.is_some()&&cameras["dolly"].is_null(){
+            return Err("E_EVIDENCE: signed moving production camera check needs the actual authored camera track".into());
+        }
+        let receipt_bytes=if camera_check.is_some(){8192}else{1024};
+        b.reserve(u64::try_from(samples.len())?.checked_mul(receipt_bytes).ok_or("E_LIMIT: retained parity comparison receipts")?)?;
         let raw=u64::try_from(bytes.len())?;
         b.reserve(raw)?;
         let pool=u64::try_from(profile.budget.decoded_bytes)?.min(b.max_bytes.saturating_sub(b.live_bytes));
@@ -396,16 +402,33 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),reopened.front_fragment_opacity(),&profile,
                     owners.as_ref().map(|(a,z)|(a,z)),b,c)
             })?;
+            if let Some(observer)=&mut camera_check{
+                if reference.metadata["cameraDollyObservation"]["state"]!="exact-authored-clock-camera-transform-sampled"||
+                    asset.describe()["portableProductionCamera"]["cameraDolly"].is_null(){
+                    return Err("E_EVIDENCE: both renderers must actually sample their authored and reopened camera tracks".into());
+                }
+                let camera=observer.compare(&reference.metadata["view"]["camera"],&actual_view["camera"],&profile,b,c)?;
+                receipt["matched"]=json!(receipt["matched"]==true&&camera["matched"]==true);
+                receipt["productionCameraObservation"]=camera;
+            }
             all&=receipt["matched"]==true;
             receipt["sourceClock"]=clock.clone();receipt["reopenedClockSecondsBinary32"]=json!(projected);
             receipt["clockDisplacementUpperSeconds"]=json!(displacement);records.push(receipt);
         }
-        Ok(json!({"state":if all{"sampled-native-and-reopened-conventional-raster-parity"}else{"observed-conventional-raster-disagreement"},
+        let camera_result=camera_check.as_ref().map(camera_observation::Observation::motion);
+        if let Some((matched,_))=camera_result{all&=matched;}
+        let mut report=json!({"state":if all{"sampled-native-and-reopened-conventional-raster-parity"}else{"observed-conventional-raster-disagreement"},
             "width":profile.width,"height":profile.height,"samples":records,"requiredForAlternate":profile.require_all,
             "actualOriginalCameraAndLightsReopened":true,"foregroundNamedComponentAgreementRequired":profile.require_component,"sharedInspectionBackground":cameras["background"],
             "allAuthoredStepBoundariesAndPrecedingCellsSampled":policy.get("maximumStepParitySamples").is_some(),
             "scope":"same owned raster comparison of independently decoded GLB and original native scene at signed source samples with independently bounded presentation clock displacement",
-            "crossViewerEquivalence":false,"continuousPixelEquivalence":false,"shadowOrIlluminationEquivalence":false}))
+            "crossViewerEquivalence":false,"continuousPixelEquivalence":false,"shadowOrIlluminationEquivalence":false});
+        if let Some((matched,motion))=camera_result{
+            report["productionCameraCalibrationObservation"]=json!({"motionMatched":matched,
+                "maximumJointCalibrationPointMotionPixels":motion,
+                "scope":"independent metric calibration of the effective production cameras at the signed sample clocks"});
+        }
+        Ok(report)
     });
     let comparison=match comparison{
         Ok(value)=>value,
@@ -537,6 +560,41 @@ mod future_raster_parity_source{
         assert_eq!(stepped_observation["allAuthoredStepBoundariesAndPrecedingCellsSampled"],true);
         assert_eq!(stepped_observation["samples"][2]["sourceClock"],m);
         assert_eq!(stepped_observation["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        // Observe actual changing position, quaternion orientation and lens
+        // through separate authored and binary GLB sampling paths. The
+        // calibration anchors are independent fixed world-space references.
+        let mut moving=source.clone();
+        let delta=f64::from(0.043619387f32);let w=f64::from(0.99904823f32);
+        moving["explicitNativeViewCamera"]["dolly"]=json!({"schema":"asterion.native-camera-transform-track/1",
+            "times":[a,z],"positions":[[0.,0.,3.],[0.25,0.,3.]],"orientations":[[0.,0.,0.,1.],[0.,0.,delta,w]],
+            "verticalFovDegrees":[55.,60.],"interpolation":"linear"});
+        let mut camera_policy=policy.clone();
+        camera_policy["productionCameraObservation"]=json!({"schema":"asterion.production-camera-projection-observation/1",
+            "worldCalibrationPointsMetres":[[-0.5,-0.5,0.],[0.5,-0.5,0.],[0.,0.5,0.],[0.25,0.25,0.25],[0.,0.,3.01]],
+            "maximumEyeDisplacementMetres":0.00001,"maximumAxisChordError":0.00001,"maximumClipPlaneDisplacementMetres":0.00001,
+            "maximumVerticalFieldErrorDegrees":0.0001,"maximumOrthographicHeightDisplacementMetres":0.00001,
+            "maximumAnchorDisplacementPixels":0.001,"maximumAnchorDepthDisplacementMetres":0.00001,
+            "minimumObservedMotionPixels":0.25,"minimumJointVisibleAnchorPoints":4});
+        let (moved_bytes,_)=super::super::glb(&moving,&mut b,&c).unwrap();
+        let moving_checked=observe(&moving,&moved_bytes,&camera_policy,&mut b,&c).unwrap();
+        assert_eq!(moving_checked["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        assert_eq!(moving_checked["productionCameraCalibrationObservation"]["motionMatched"],true);
+        assert_eq!(moving_checked["samples"][1]["productionCameraObservation"]["sourceEffectiveCamera"]["verticalFovDegrees"],57.5);
+        assert_eq!(moving_checked["samples"][1]["productionCameraObservation"]["jointVisibleCalibrationPoints"],4);
+        let mut another_camera=moving.clone();
+        another_camera["explicitNativeViewCamera"]["camera"]["far"]=json!(10.003);
+        let (another_bytes,_)=super::super::glb(&another_camera,&mut b,&c).unwrap();
+        let wrong_camera=observe(&moving,&another_bytes,&camera_policy,&mut b,&c).unwrap();
+        assert_eq!(wrong_camera["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(wrong_camera["samples"][1]["coverageMismatchPixels"],0);
+        assert_eq!(wrong_camera["samples"][1]["maximumRgbaChannelError8Bit"],0);
+        assert!(wrong_camera["samples"][1]["productionCameraObservation"]["maximumClipPlaneDisplacementMetres"]
+            .as_f64().is_some_and(|delta|delta>0.001));
+        assert_eq!(wrong_camera["samples"][1]["productionCameraObservation"]["matched"],false);
+        camera_policy["productionCameraObservation"]["worldCalibrationPointsMetres"][3][2]=json!(0.);
+        let planar=observe(&moving,&moved_bytes,&camera_policy,&mut b,&c).unwrap();
+        assert_eq!(planar["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(planar["samples"][0]["productionCameraObservation"]["containsNoncoplanarJointVisibleCalibrationPoints"],false);
         let mut mismatched=source;
         mismatched["materials"][0]["base_color"]=json!([1.,0.,0.,1.]);
         let report=observe(&mismatched,&portable,&policy,&mut b,&c).unwrap();
