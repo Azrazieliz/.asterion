@@ -265,10 +265,13 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
     scalar_keys={"schema","centreMetres","wallDirection","fullOffsetRadiusMetres",
         "fixedRimRadiusMetres","offsetsMetres","selectionOriginalRoots"}
     vector_keys={"schema","supports","alternatives","maximumDisplacementMetres","selectionOriginalRoots"}
+    harmonic_keys={"schema","centreMetres","fullOffsetRadiusMetres","fixedRimRadiusMetres",
+        "maximumDisplacementMetres","maximumIterations","selectionOriginalRoots"}
     topology_keys={"schema","baseBindingGeometryDigest","replaceFaces","alternatives","selectionOriginalRoots"}
     if not isinstance(raw,dict):
         fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
     schemas={"asterion.character-hidden-metric-displacement-families/1":vector_keys,
+        "asterion.character-hidden-metric-harmonic-families/1":harmonic_keys,
         "asterion.character-hidden-metric-topology-families/1":topology_keys,
         "asterion.character-hidden-metric-cavity-families/1":topology_keys,
         "asterion.character-hidden-metric-laminar-families/1":topology_keys,
@@ -339,6 +342,13 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
             alternatives.append({"id":row["id"],"newVerticesMetres":points,"triangles":deepcopy(row["triangles"])})
         return {"schema":topology_schemas[schema],"baseBindingGeometryDigest":pin,
             "replaceFaces":indices[:],"alternatives":alternatives,"selectionDepthSources":depth_indices}
+    if schema=="asterion.character-hidden-metric-harmonic-families/1":
+        maximum=scalar(raw["maximumDisplacementMetres"])
+        iterations=raw["maximumIterations"]
+        if not depth_indices or not 0.<maximum or type(iterations) is not int or not 1<=iterations<2**63:
+            fail(fault,"Generated hidden continuation needs a physical displacement grant, bounded work and original held-out selection")
+        return {"schema":"asterion.hidden-solid-harmonic-families/1",**support(raw),
+            "maximumDisplacementMetres":maximum,"maximumIterations":iterations,"selectionDepthSources":depth_indices}
     if schema=="asterion.character-hidden-metric-displacement-families/1":
         rows,variants=raw["supports"],raw["alternatives"]
         maximum=scalar(raw["maximumDisplacementMetres"])

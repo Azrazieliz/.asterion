@@ -3,6 +3,7 @@
 //! checked separately; an ordering or smaller displacement never selects it.
 use super::*;
 use sha2::{Digest,Sha256};
+const HARMONIC_FAMILY:&str="asterion.hidden-solid-harmonic-families/1";
 const LOCAL_VECTOR_FAMILY:&str="asterion.hidden-solid-displacement-families/1";
 const HIDDEN_TOPOLOGY_FAMILY:&str="asterion.hidden-solid-topology-families/1";
 const HIDDEN_CAVITY_FAMILY:&str="asterion.hidden-solid-cavity-families/1";
@@ -10,13 +11,14 @@ const HIDDEN_LAMINAR_FAMILY:&str="asterion.hidden-solid-laminar-families/1";
 pub(super) const SHELL_RAYS:[Point;6]=[[1.,0.4375,0.3125],[0.25,1.,-0.1875],[-0.625,0.375,1.],
     [-1.,0.1875,-0.3125],[0.3125,-1.,0.5625],[0.1875,0.625,-1.]];
 #[path="owned_poisson_completion_topology.rs"]mod topology;
+#[path="owned_poisson_completion_harmonic.rs"]mod harmonic;
 
 pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],h:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     topology::observe_reopened_laminar(spec,triangles,h,b,c)
 }
 
 pub(super) fn resolved(study:&Value)->bool{
-    if study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"||
+    if study["mode"]=="generated-harmonic-hidden-continuation"||study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"||
         study["mode"]=="local-hidden-topology-patches-with-fixed-measured-faces"{
         !study["selectedCandidate"].is_null()
     }else{!study["selectedOffsetMetres"].is_null()}
@@ -27,11 +29,14 @@ use extract::{checked_depth_hit,DepthHit};
 pub(super) fn split(
     evidence:&mut Evidence,spec:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Evidence>{
-    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY&&spec["schema"]!=HIDDEN_LAMINAR_FAMILY)
+    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HARMONIC_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY&&spec["schema"]!=HIDDEN_LAMINAR_FAMILY)
         ||p.closed_heldout_first_hit_sigma.is_none(){
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
     let indices=array(&spec["selectionDepthSources"])?;
+    if spec["schema"]==HARMONIC_FAMILY&&indices.is_empty(){
+        return Err("E_EVIDENCE: generated hidden continuation requires separate original selection evidence".into());
+    }
     if (spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY)&&indices.len()<2{
         return Err("E_EVIDENCE: enclosed void comparison requires two separately enrolled selecting originals".into());
     }
@@ -193,8 +198,9 @@ impl Support{
         Ok(u*u*(3.-2.*u))
     }
 }
-enum Association{Offset(f64),Family(String)}
+enum Association{Offset(f64),Family(String),Generated(usize)}
 enum Family{
+    Harmonic(harmonic::Continuation),
     Scalar{support:Support,axis:Point},
     Vector{influence:Vec<Vec<(usize,f64)>>,support_count:usize,maximum:f64},
 }
@@ -252,7 +258,25 @@ pub(super) fn apply(
         let states=array(&component["reconstructionEvidence"]["faceState"])?;
         if states.len()!=face_rows.len(){return Err("E_INVARIANT: actual fitted face provenance".into());}
         let vector_mode=spec["schema"]==LOCAL_VECTOR_FAMILY;
-        let variants=array(if vector_mode{&spec["alternatives"]}else{&spec["offsetsMetres"]})?;
+        let generated=spec["schema"]==HARMONIC_FAMILY;
+        let schedule;
+        let variants:&[Value]=if generated{
+            if spec.as_object().is_none_or(|v|v.len()!=7)||selection.samples.is_empty()&&selection.rays.is_empty(){
+                return Err("E_EVIDENCE: signed local harmonic support and independent original selection".into());
+            }
+            let maximum=count(&spec["maximumIterations"])?;
+            if maximum==0{return Err("E_RANGE: positive bounded hidden continuation iteration count".into());}
+            let mut rows=vec![json!(0)];
+            let mut step=1usize;
+            while step<maximum{
+                b.charge(8,c)?;b.reserve(64)?;
+                rows.push(json!(step));
+                step=step.checked_mul(2).unwrap_or(maximum);
+            }
+            b.reserve(128)?;rows.push(json!(maximum));
+            schedule=rows;
+            &schedule[..]
+        }else{array(if vector_mode{&spec["alternatives"]}else{&spec["offsetsMetres"]})?};
         if variants.len()<2{return Err("E_SCOPE: distinct alternate hidden geometries".into());}
         let count_of=|n:usize| -> Result<u64> {Ok(u64::try_from(n)?)};
         let observed=base_evidence.samples.len().checked_add(selection.samples.len()).ok_or("E_LIMIT: actual combined hidden-completion observations")?;
@@ -274,7 +298,18 @@ pub(super) fn apply(
             if state!="constructed-completion"{for &v in &face{anchored[v]=true;}}
             faces.push(face);
         }
-        let family=if vector_mode{Family::vector(spec,&baseline,&anchored,domain,b,c)?}else{
+        let mut family=if generated{
+            // The producer only consumes actual native mesh geometry and its
+            // witnessed fitting-face mask. The selecting captures are not
+            // inputs to this finite search, and never move the mesh.
+            let Some(producer)=harmonic::Continuation::prepare(spec,&baseline,&faces,&anchored,domain,b,c)?else{
+                return Ok(json!({"mode":"generated-harmonic-hidden-continuation","selectedCandidate":null,
+                    "compatibleCount":0,"selectionAuthority":"unresolved","canonicalFact":false,
+                    "reason":"no-active-hidden-region-with-connected-measured-boundary","recipe":spec,
+                    "selectionCaptures":selection.reports,"candidateAlternatives":[]}));
+            };
+            Family::Harmonic(producer)
+        }else if vector_mode{Family::vector(spec,&baseline,&anchored,domain,b,c)?}else{
             let support=Support{centre:vector(&spec["centreMetres"])?,inner:positive(&spec["fullOffsetRadiusMetres"])?,
                 outer:positive(&spec["fixedRimRadiusMetres"])?};
             let direction=vector(&spec["wallDirection"])?;
@@ -304,10 +339,15 @@ pub(super) fn apply(
         let mut seen_shapes=BTreeSet::new();
         let mut outcomes=Vec::new();
         let mut winner=None;
-        let mut accepted=0usize;let mut unresolved_count=0usize;
+        let mut accepted=0usize;let mut unresolved_count=0usize;let mut generated_rejected=0usize;
         for row in variants{
             b.charge(48,c)?;
-            let (id,raw_vectors)=match &family{
+            let (id,raw_vectors)=match &mut family{
+                Family::Harmonic(producer)=>{
+                    let iteration=count(row)?;
+                    producer.advance(iteration,&baseline,b,c)?;
+                    (Association::Generated(iteration),None)
+                },
                 Family::Scalar{..}=>{
                     let amount=real(row)?;
                     if !offsets.insert(if amount==0.{0}else{amount.to_bits()}){
@@ -328,6 +368,7 @@ pub(super) fn apply(
                     (Association::Family(name),Some(values))
                 }
             };
+            let mut distinct=true;
             let candidate=b.with_live_scope(|b|->Result<Option<(Geometry,OriginalCheck,OriginalCheck)>>{
                 let mut vectors=Vec::new();
                 if let Some(raw)=raw_vectors{
@@ -347,6 +388,7 @@ pub(super) fn apply(
                 for (index,point) in baseline.iter().enumerate(){
                     b.charge(32,c)?;
                     let v=match (&family,&id){
+                        (Family::Harmonic(producer),Association::Generated(_))=>producer.point(index),
                         (Family::Scalar{axis,..},Association::Offset(amount))=>{
                             let w=weights[index];
                             if w==0.||*amount==0.{*point}else{add(*point,scale(*axis,*amount*w))}
@@ -366,7 +408,7 @@ pub(super) fn apply(
                     };
                     changed|=v!=*point;
                     if v!=*point&&domain.local(v).iter().any(|v|!v.is_finite()||*v<=0.||*v>=1.){in_domain=false;}
-                    if vector_mode{
+                    if vector_mode||generated{
                         for x in v{hash.update((if x==0.{0}else{x.to_bits()}).to_le_bytes());}
                     }
                     vertices.push(v);
@@ -377,10 +419,11 @@ pub(super) fn apply(
                     return Err("E_RESOLUTION: authored local displacement cancels or rounds to unchanged geometry".into());
                 }
                 if !in_domain{return Ok(None);}
-                if vector_mode{
+                if vector_mode||generated{
                     let mut key=[0u8;32];
                     key.copy_from_slice(&hash.finalize());
                     if !seen_shapes.insert(key){
+                        if generated{distinct=false;return Ok(None);}
                         return Err("E_RESOLUTION: separate hidden hypotheses realize identical actual vertices".into());
                     }
                 }
@@ -392,16 +435,22 @@ pub(super) fn apply(
                 Ok(Some((mesh,common,followup)))
             })?;
             let mut receipt=match &id{Association::Offset(amount)=>json!({"offsetMetres":amount}),
-                Association::Family(name)=>json!({"id":name})};
+                Association::Family(name)=>json!({"id":name}),
+                Association::Generated(iteration)=>json!({"id":format!("harmonic:{iteration}"),"iterations":iteration})};
             b.reserve(384)?;
             let Some((mesh,common,followup))=candidate else{
-                receipt["state"]=json!("incompatible-topology-or-base-originals");outcomes.push(receipt);continue;
+                receipt["state"]=json!(if distinct{"incompatible-topology-or-base-originals"}else{"duplicate-realized-geometry"});
+                outcomes.push(receipt);continue;
             };
             receipt["checkedPairCount"]=json!(mesh.pairs);
             receipt["worldSignedVolume"]=json!(mesh.volume);
             match (common,followup){
-                (_,OriginalCheck::Contradicted)|(OriginalCheck::Contradicted,_)=>{
+                (baseline,OriginalCheck::Contradicted)=>{
+                    if generated&&matches!(baseline,OriginalCheck::Compatible(_)){generated_rejected+=1;}
                     receipt["state"]=json!("incompatible-selection-originals");
+                }
+                (OriginalCheck::Contradicted,_)=>{
+                    receipt["state"]=json!("incompatible-base-originals");
                 }
                 (OriginalCheck::Unresolved,_)|(_,OriginalCheck::Unresolved)=>{
                     unresolved_count+=1;
@@ -418,7 +467,7 @@ pub(super) fn apply(
             }
             outcomes.push(receipt);
         }
-        if assumption.is_none()&&unresolved_count!=0{winner=None;}
+        if assumption.is_none()&&(unresolved_count!=0||generated&&generated_rejected==0){winner=None;}
         if assumption.is_some()&&winner.is_none(){
             return Err("E_UNACCEPTED: declared design alternative is outside the actual compatible completion family".into());
         }
@@ -429,6 +478,7 @@ pub(super) fn apply(
             match &id{
                 Association::Offset(amount)=>{original.insert("hiddenCompletionOffsetMetres".into(),json!(amount));}
                 Association::Family(name)=>{original.insert("hiddenCompletionCandidate".into(),json!(name));}
+                Association::Generated(iteration)=>{original.insert("hiddenCompletionCandidate".into(),json!(format!("harmonic:{iteration}")));}
             }
             original.get_mut("reconstructionEvidence").ok_or("E_INVARIANT: actual completion face provenance")?["unobservedRegionAuthority"]=json!(if assumption.is_some(){"declared design assumption; not recovered original geometry"}
                     else{"selected bounded hypothesis; non-observed geometry is not a canonical fact"});
@@ -452,7 +502,13 @@ pub(super) fn apply(
             "selectionAuthority":if unresolved{"unresolved"}else if assumption.is_some(){"explicit-design-assumption"}else if selection.samples.is_empty()&&selection.rays.is_empty(){"unique-under-original-base-and-geometry-constraints"}else{"bounded-original-selection-comparison"},
             "comparisonScope":"explicit candidate family only; compatible does not establish original ground truth",
             "canonicalFact":false});
-        if vector_mode{
+        if let Family::Harmonic(producer)=&family{
+            study["mode"]=json!("generated-harmonic-hidden-continuation");
+            study["selectedCandidate"]=json!(match unique{Some(Association::Generated(iteration))=>Some(format!("harmonic:{iteration}")),_=>None});
+            study["candidateAlternatives"]=json!(outcomes);
+            study["producer"]=producer.report();
+            study["originallyContradictedAlternatives"]=json!(generated_rejected);
+        }else if vector_mode{
             study["mode"]=json!("local-vector-hidden-displacement-with-fixed-measured-faces");
             study["selectedCandidate"]=json!(match unique{Some(Association::Family(name))=>Some(name),_=>None});
             study["candidateAlternatives"]=json!(outcomes);
@@ -554,6 +610,48 @@ mod future_hidden_completion_fixtures{
         let selected=apply(&mut kept,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
         assert_eq!(selected["selectedOffsetMetres"],0.125);
         assert_eq!(selected["unresolvedOriginalComparisons"],0);
+        Ok(())
+    }
+
+    #[test]
+    fn actual_measured_collar_and_separate_original_select_a_generated_shape()->Result<()>{
+        let mut original=rectilinear_solid();
+        original["component"]["vertices"]=json!([[0.25,0.25,0.25],[0.75,0.25,0.25],[0.75,0.75,0.25],[0.25,0.75,0.25],
+            [0.25,0.25,0.75],[0.75,0.25,0.75],[0.75,0.75,0.75],[0.25,0.75,0.75]]);
+        let spec=json!({"schema":HARMONIC_FAMILY,"centreMetres":[0.5,0.5,0.75],
+            "fullOffsetRadiusMetres":0.375,"fixedRimRadiusMetres":0.5,"maximumDisplacementMetres":0.3,
+            "maximumIterations":1,"selectionDepthSources":[2]});
+        let domain=Domain{origin:[0.;3],size:1.};
+        let base=Evidence{samples:vec![depth(0,false,[0.375,0.5,-0.5],[0.375,0.5,0.25]),
+            depth(1,true,[0.375,0.5,-0.5],[0.375,0.5,0.25])],rays:vec![],reports:vec![]};
+        // The analytic point at the diagonal midpoint has z=0.65: its two
+        // diagonal endpoints each see two fixed lower and three upper
+        // neighbours. Do not query a proposed mesh to construct this original.
+        let mut observed=depth(2,true,[0.5,0.5,1.5],[0.5,0.5,0.65]);
+        observed.sigma=0.001;
+        let mut selection=Evidence{samples:vec![observed],rays:vec![],reports:vec![]};
+        let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(1.);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let mut actual=original.clone();
+        let selected=apply(&mut actual,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
+        assert_eq!(selected["selectedCandidate"],"harmonic:1");
+        assert_eq!(selected["originallyContradictedAlternatives"],1);
+        assert_eq!(selected["producer"]["selectionOriginalsUsedForProposal"],false);
+        assert_eq!(selected["canonicalFact"],false);
+        assert_eq!(array(&actual["component"]["vertices"])?[..4],array(&original["component"]["vertices"])?[..4]);
+        assert_ne!(actual["component"]["vertices"],original["component"]["vertices"]);
+        // Too broad an original certifies both alternatives, not authority to
+        // rank them by greater smoothness or by native iteration count.
+        selection.samples[0].sigma=0.2;
+        let mut ambiguous=original.clone();
+        let study=apply(&mut ambiguous,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
+        assert_eq!(study["compatibleCount"],2);assert!(!resolved(&study));assert_eq!(ambiguous,original);
+        let mut without_collar=original.clone();
+        without_collar["component"]["reconstructionEvidence"]["faceState"]=json!(vec!["constructed-completion";12]);
+        let before=without_collar.clone();
+        let study=apply(&mut without_collar,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
+        assert_eq!(study["reason"],"no-active-hidden-region-with-connected-measured-boundary");
+        assert_eq!(without_collar,before);
         Ok(())
     }
 

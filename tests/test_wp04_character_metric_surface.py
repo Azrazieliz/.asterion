@@ -486,3 +486,22 @@ def test_nested_metric_candidates_require_two_selecting_originals_and_a_separate
     with pytest.raises(OwnedFault,match="leave an independent base held-out"):
         prepare_metric_hidden_completions({**enrolled,"selectionOriginalRoots":["check","inside-a","inside-b"]},
             originals,[0.,0.,0.],1.,128)
+
+
+def test_k01_harmonic_hypotheses_admit_only_actual_independent_selection_roots():
+    from asterion.knowledge_character_metric_surface import prepare_metric_hidden_completions
+
+    originals=[{"evidenceRoot":"fit","role":"fit"},{"evidenceRoot":"base","role":"heldout"},
+        {"evidenceRoot":"select","role":"heldout"}]
+    enrolled={"schema":"asterion.character-hidden-metric-harmonic-families/1","centreMetres":[0.5,0.5,0.75],
+        "fullOffsetRadiusMetres":0.375,"fixedRimRadiusMetres":0.5,"maximumDisplacementMetres":0.3,
+        "maximumIterations":1,"selectionOriginalRoots":["select"]}
+    wire=prepare_metric_hidden_completions(enrolled,originals,[0.,0.,0.],1.,128)
+    assert wire["schema"]=="asterion.hidden-solid-harmonic-families/1"
+    assert wire["selectionDepthSources"]==[2]
+    assert not ({"alternatives","designAssumption","vectorsMetres"}&set(wire))
+    for invalid in [{"selectionOriginalRoots":[]},{"selectionOriginalRoots":["fit"]},
+        {"selectionOriginalRoots":["base","select"]},{"maximumIterations":True},{"maximumDisplacementMetres":0.},
+        {"alternatives":[{"id":"forced"}]}]:
+        with pytest.raises(Exception,match="(?i)(enroll|selection|hidden continuation)"):
+            prepare_metric_hidden_completions({**enrolled,**invalid},originals,[0.,0.,0.],1.,128)
