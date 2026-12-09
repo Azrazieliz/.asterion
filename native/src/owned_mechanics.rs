@@ -129,6 +129,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
         }else if optional(inputs,"discoverContactImpact").is_some(){
             affine_impact::stage(program,inputs,budget,cancel)
         }else{integration::stage(program,inputs,budget,cancel)},
+        Some("observe-original-finite-contact-bracket")=>affine_impact::observe_finite_bracket(program,inputs,budget,cancel),
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("conserved-liquid-channel")=>fluid::animate(program,inputs,budget,cancel),
         Some("conserved-liquid-channel-stage")=>fluid::stage(program,inputs,budget,cancel),

@@ -811,6 +811,21 @@ class ExecutableNativeConstructor:
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["spatial_events"],["requirements","timeline","geometry","certified","view","viewport","appearance"],
                                 ["complete","sequences","scope","contactLoadOrGraspProved","rasterVisibilityProved","empiricalAcceptance"],nullable=["view","appearance"])})
+                        if spatial["mechanics"]["continuous"].get("allowVariableContactNormalization") is True:
+                            native_entries["finite_contact_bracket"]=prefix+"observe-original-finite-contact-bracket"
+                            axes=["state","time","dt","damping","forces","forceExpressions","coordinateUnits","forceUnits",
+                                  "inverseMass","constraints","controlReceipts","collisionGeometry","clock","discoverContactImpact"]
+                            report=["schema","state","sourceWindow","constraint","first","second","physicalRootLowerAbsolute",
+                                    "physicalRootUpperAbsolute","physicalRootPolynomialDegree","completeIsolatingDepth","visitedIsolationCells",
+                                    "earlierInwardRootsExcludedInSignedRelation","originalFaceAreaStrictlyPositive",
+                                    "originalMaterialAnchorsAndFiniteSupportingPlaneProvedAtIsolatedRoot","eventKey",
+                                    "pointClockEqualityClaimed","impulseProved","trajectoryModified"]
+                            codecs.append({"operation":native_entries["finite_contact_bracket"],"program":{
+                                **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                "operation":"observe-original-finite-contact-bracket"},
+                                "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["finite_contact_bracket"],axes,report,
+                                    nullable=["forceExpressions","controlReceipts","eventKey"])})
                         native_entries["spatial_render"]=prefix+"spatial-render"
                         codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
                             "collisionGeometryInput":"collisionGeometry","collisionPositionPolicy":{

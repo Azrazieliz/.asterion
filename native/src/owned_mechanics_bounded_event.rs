@@ -1306,3 +1306,6 @@ mod deferred{
     }
 
 }
+
+#[path="owned_mechanics_contact_bracket.rs"]mod finite_bracket;
+pub(in super::super) use finite_bracket::observe as observe_finite_bracket;

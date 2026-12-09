@@ -17,6 +17,7 @@ pub(super) fn dyadic_scaled(value:f64)->BigInt{
 }
 #[path="owned_mechanics_bounded_event.rs"]mod bounded_event;
 pub(super) use bounded_event::verify_cycle as verify_bounded_cycle;
+pub(super) use bounded_event::observe_finite_bracket;
 type Quadratic=[BigInt;3];
 type Polynomial=[BigInt;7];
 fn degree<const N:usize>(p:&[BigInt;N])->usize{p.iter().rposition(|v|v.sign()!=Sign::NoSign).unwrap_or(0)}
