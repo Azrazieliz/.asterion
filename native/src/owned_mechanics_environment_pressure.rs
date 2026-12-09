@@ -4,6 +4,8 @@
 //! independently conserved perturbation energy. This is not a nonlinear
 //! gas, shock, combustion or turbulence model.
 use super::{bytes,cycle,interval::{self,Range},real,size,Budget,Result};
+use crate::operative::contracts::Rational;
+use num_bigint::BigUint;
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_environment_impedance.rs"]mod impedance;
@@ -28,9 +30,46 @@ struct Panel<'a>{
     coords:Vec<usize>,
 }
 struct Limits{max_steps:usize,step:f64,fraction:f64,mach:f64,residual:f64,cumulative:f64,law_error:f64}
+const REPLAY:&str="asterion.native-acoustic-diaphragm-midpoint-replay/1";
+struct Replay{max_segments:usize,position:f64,speed:f64}
 struct Plan<'a>{
     cells:Vec<Cell>,faces:Vec<Face>,outlets:Vec<Boundary>,panels:Vec<Panel<'a>>,sources:Vec<Port>,
-    screens:Vec<impedance::Screen<'a>>,volume:f64,limits:Limits,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
+    screens:Vec<impedance::Screen<'a>>,volume:f64,limits:Limits,replay:Option<Replay>,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
+}
+impl Replay{
+    fn read(trajectory:&Value,auth:&Value)->Result<Option<Self>>{
+        match trajectory["interpolation"].as_str(){
+            Some("linear")=>Ok(None),
+            Some("cubic-hermite") if auth["schema"]==REPLAY=>{
+                let max_segments=size(&auth["maximumSegments"])?;
+                if max_segments==0{return Err("E_LIMIT: actual signed acoustic replay segment capacity".into());}
+                Ok(Some(Self{max_segments,position:positive(&auth["maximumMidpointPositionDefectMetres"])?,
+                    speed:positive(&auth["maximumMidpointSpeedDefectMetresPerSecond"])?}))
+            }
+            _=>Err("E_SCOPE: actual linear display keys or independently bounded signed diaphragm midpoint replay".into()),
+        }
+    }
+}
+fn partition(first:Rational,last:Rational,i:usize,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(15,c)?;
+    if i==0||i==n{return Ok(json!(if i==0{first}else{last}));}
+    // All operands are bounded to the existing rational key domain and the
+    // signed substep count. Intermediate products may exceed 128 bits even
+    // when the reduced result requires only a few bits.
+    b.with_live_scope(|b|{
+        b.reserve(1024)?;
+        let na=BigUint::from(u64::try_from(first.numerator)?);
+        let nz=BigUint::from(u64::try_from(last.numerator)?);
+        let da=BigUint::from(first.denominator);let dz=BigUint::from(last.denominator);
+        let num=na*&dz*BigUint::from(n-i)+nz*&da*BigUint::from(i);
+        let den=da*dz*BigUint::from(n);
+        let mut x=num.clone();let mut y=den.clone();
+        while y!=BigUint::default(){b.charge(24,c)?;let r=&x%&y;x=y;y=r;}
+        let (a,z)=(num/&x,den/x);
+        if a.bits()>63||z.bits()>64{return Err("E_CLOCK: actual acoustic half-key cannot use the native rational clock wire".into());}
+        Ok(json!(Rational::new(a.to_u64_digits().first().copied().unwrap_or_default() as i64,
+            z.to_u64_digits().first().copied().ok_or("E_CLOCK: acoustic half-key denominator")?)?))
+    })
 }
 struct State{press:Vec<f64>,speed:Vec<f64>,panels:Vec<[f64;2]>}
 impl State{
@@ -123,11 +162,12 @@ impl<'a> Plan<'a>{
         }
         if value["schema"]!=SCHEMA||auth["schema"]!=SCHEMA||
             value.as_object().is_none_or(|r|r.len()!=14+r.contains_key("passiveInteriorScreens") as usize)||
-            source["periodic"]!=false||source["trajectory"]["interpolation"]!="linear"||
+            source["periodic"]!=false||
             source["collidingNativeSurface"]!=true||program["continuous"].is_null()||program["collision"].is_null()||
             (!clipped.is_null()&&!clipped.as_array().is_some_and(Vec::is_empty)){
             return Err("E_SCOPE: signed nonperiodic native environment pressure geometry; no unowned applied force fields or competing contact authority".into());
         }
+        let replay=Replay::read(&source["trajectory"],&auth["midpointReplayPolicy"])?;
         let max_steps=size(&auth["maximumSubsteps"])?;
         let maximum_size=size(&auth["maximumCells"])?;
         let step=positive(&value["maximumSubstepSeconds"])?;
@@ -292,7 +332,7 @@ impl<'a> Plan<'a>{
         }}
         let source_speed=super::super::vector(&value["initialInteriorFaceVelocityMetresPerSecond"],faces.len(),b)?;
         let initial=State{press,speed:source_speed,panels:vec![[0.;2];panels.len()]};
-        let plan=Self{cells,faces,outlets,panels,sources,screens,volume,limits,times,collision,rest,initial};
+        let plan=Self{cells,faces,outlets,panels,sources,screens,volume,limits,replay,times,collision,rest,initial};
         plan.check(&plan.initial,b,c)?;Ok(plan)
     }
     fn check(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -510,24 +550,60 @@ impl<'a> Plan<'a>{
         if !raw.is_finite()||raw<1.||raw>self.limits.max_steps.saturating_sub(ledger.count)as f64{
             return Err("E_LIMIT: shared bounded acoustic clock requires more signed execution substeps".into());
         }
-        let ticks=raw as usize;let dt=duration/ticks as f64*0.5;
+        let ticks=raw as usize;
+        let mut dt=duration/ticks as f64*0.5;
+        let mut emitted=Vec::new();let mut last=Value::Null;let mut previous_clock=Value::Null;
+        let schedule=if let Some(replay)=&self.replay{
+            let pieces=ticks.checked_mul(2).ok_or("E_LIMIT: actual acoustic replay subdivisions")?;
+            if ledger.count.checked_mul(2).and_then(|n|n.checked_add(pieces)).is_none_or(|n|n>replay.max_segments){
+                return Err("E_LIMIT: complete acoustic midpoint playback exceeds signed retained segment scope".into());
+            }
+            let first=cycle::rational(&self.times[step])?;let end=cycle::rational(&self.times[step+1])?;
+            let next=partition(first,end,1,pieces,b,c)?;
+            (_,dt)=cycle::clock_projection(&self.times[step],&next)?;
+            b.reserve(bytes(pieces,48)?)?;emitted.try_reserve_exact(pieces)?;
+            last=super::super::copy(previous,b,c)?;
+            previous_clock=super::super::copy(&self.times[step],b,c)?;
+            Some((first,end,pieces))
+        }else{None};
         if !dt.is_finite()||dt<=0.||2.*dt>self.limits.step*(1.+8.*f64::EPSILON){
             return Err("E_CLOCK: finite environmental wave resolution clock".into());
         }
-        for _ in 0..ticks{
+        for tick in 0..ticks{
             ledger.count=ledger.count.checked_add(1).ok_or("E_LIMIT: actual pressure wave substep count")?;
             for x in &self.sources{self.drive(s,x,step,dt,ledger,b,c)?;}
             for x in &self.outlets{self.absorb(s,x,dt,ledger,b,c)?;}
             for i in 0..self.panels.len(){self.diaphragm(s,i,dt,ledger,b,c)?;}
             for i in 0..self.faces.len(){self.face(s,i,dt,ledger,b,c)?;}
             self.check(s,b,c)?;
+            if let Some((first,end,pieces))=schedule{
+                let next=partition(first,end,tick*2+1,pieces,b,c)?;
+                let piece=self.midpoint_frame(s,&last,program,&previous_clock,&next,dt,b,c)?;
+                last=super::super::copy(&piece["state"],b,c)?;
+                previous_clock=next;emitted.push(piece);
+            }
             for i in (0..self.faces.len()).rev(){self.face(s,i,dt,ledger,b,c)?;}
             for i in (0..self.panels.len()).rev(){self.diaphragm(s,i,dt,ledger,b,c)?;}
             for x in self.outlets.iter().rev(){self.absorb(s,x,dt,ledger,b,c)?;}
             for x in self.sources.iter().rev(){self.drive(s,x,step,dt,ledger,b,c)?;}
             self.check(s,b,c)?;
+            if let Some((first,end,pieces))=schedule{
+                let next=partition(first,end,tick*2+2,pieces,b,c)?;
+                let piece=self.midpoint_frame(s,&last,program,&previous_clock,&next,dt,b,c)?;
+                last=super::super::copy(&piece["state"],b,c)?;
+                previous_clock=next;emitted.push(piece);
+            }
         }
-        let (_,phase)=self.surface_frame(s,previous,program,time,duration,step,b,c)?;
+        let phase=if schedule.is_some(){
+            if previous_clock!=self.times[step+1]||emitted.is_empty(){
+                return Err("E_CLOCK: complete signed original acoustic midpoint playback clock".into());
+            }
+            b.reserve(512)?;
+            json!({"state":last,"converged":true,"segmentFrames":emitted,
+                "integration":{"method":"native-3d-small-signal-pressure-and-reciprocal-diaphragm","startTime":time,"dt":duration,
+                    "sourceClock":{"start":self.times[step],"end":self.times[step+1],"units":"s"},
+                    "independentlyVerifiedMidpointSegments":ticks*2}})
+        }else{self.surface_frame(s,previous,program,time,duration,step,b,c)?.1};
         let frame=json!({"time":self.times[step+1],"pressureState":s.wire(),"mechanicalState":phase["state"]});
         let held=super::super::held(&frame,b,c)?;b.reserve(held)?;
         Ok((phase,frame))
@@ -543,6 +619,61 @@ impl<'a> Plan<'a>{
             }
         }
         Ok(coords)
+    }
+    fn presentation_velocity(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        b.reserve(bytes(self.rest.len(),8)?)?;
+        let mut velocity=vec![0.;self.rest.len()];
+        for (i,panel) in self.panels.iter().enumerate(){
+            for &k in &panel.coords{
+                b.charge(20,c)?;
+                velocity[k]=panel.orientation*s.panels[i][1];
+            }
+        }
+        Ok(velocity)
+    }
+    fn midpoint_frame(&self,s:&State,previous:&Value,program:&Value,first:&Value,last:&Value,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let n=self.rest.len();let replay=self.replay.as_ref().ok_or("E_PERMISSION: actual original acoustic midpoint playback authority")?;
+        let (time,actual_dt)=cycle::clock_projection(first,last)?;
+        if actual_dt!=dt||time+dt<=time{
+            return Err("E_CLOCK: acoustic half-key duration differs from actual numerical operator interval".into());
+        }
+        let retained=b.with_live_scope(|b|{
+            let end=self.presentation(s,b,c)?;let velocity=self.presentation_velocity(s,b,c)?;
+            let start=super::super::vector(&previous["coordinates"],n,b)?;
+            let start_velocity=super::super::vector(&previous["velocity"],n,b)?;
+            let mut maximum_position=0.0f64;let mut maximum_speed=0.0f64;
+            for (((q0,q1),v0),v1) in start.iter().zip(&end).zip(&start_velocity).zip(&velocity){
+                b.charge(148,c)?;
+                if q0==q1&&*v0==0.&&*v1==0.{continue;}
+                let defect=e(*q1).sub(e(*q0)).sub(e(dt).mul(e(*v0).add(e(*v1))).mul(e(0.5)));
+                // Hermite differs from the exact constant-acceleration
+                // midpoint trajectory only by (3u²−2u³)*defect. Its
+                // derivative in real time is at most 1.5*|defect|/dt.
+                let speed=defect.mul(e(1.5)).div(e(dt));
+                if !inside(defect,replay.position)||!inside(speed,replay.speed){
+                    return Err("E_EVIDENCE: original Hermite trajectory exceeds signed midpoint position/speed defect".into());
+                }
+                maximum_position=maximum_position.max(abs(defect));maximum_speed=maximum_speed.max(abs(speed));
+            }
+            b.reserve(bytes(n,192)?)?;
+            let clock=json!({"start":first,"end":last,"units":"s"});
+            let settings=json!({"trajectory":{"interpolation":"cubic-hermite"},"constraints":[],
+                "coordinateUnits":vec!["m";n],"collisionGeometry":super::super::copy(self.collision,b,c)?,
+                "time":time,"dt":dt,"clock":clock});
+            let proof=super::super::continuous::verify_basis(program,&settings,&start,&start_velocity,&end,&velocity,b,c)?;
+            if proof["state"]!="proved"||proof["geometry"]["coverageComplete"]!=true{
+                return Err("E_EVIDENCE: actual cubic acoustic diaphragm sweep fails independent original geometry".into());
+            }
+            Ok(json!({"state":{"coordinates":end,"velocity":velocity},"converged":true,
+                "integration":{"method":"native-acoustic-diaphragm-midpoint-half-step","startTime":time,"dt":dt,"sourceClock":clock,
+                    "initialContactImpact":null,"acousticMidpointReplay":{"schema":REPLAY,
+                    "observedPositionDefectMetres":maximum_position,"observedSpeedDefectMetresPerSecond":maximum_speed,
+                    "scope":"continuous diaphragm midpoint approximation, not a simultaneous analytic acoustic field"}},
+                "continuousVerification":proof}))
+        })?;
+        let held=super::super::held(&retained,b,c)?;
+        b.reserve(held)?;
+        Ok(retained)
     }
     fn surface_frame(&self,s:&State,previous:&Value,program:&Value,time:f64,dt:f64,step:usize,b:&mut Budget,c:&AtomicBool)
         ->Result<(Vec<f64>,Value)>{
@@ -658,6 +789,11 @@ fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,frames:Vec<Value>,b:&mut Budge
     if !topology.is_null(){observation["reciprocalInteriorDiaphragms"]=topology;}
     let screens=p.screen_topology(b,c)?;
     if !screens.is_null(){observation["passiveInteriorScreenTopology"]=screens;}
+    if p.replay.is_some(){
+        observation["acousticReplay"]=json!({"schema":REPLAY,"geometrySegments":proof.count.checked_mul(2)
+            .ok_or("E_LIMIT: actual completed pressure replay count")?,"continuousGeometryClaim":"verified-native-cubic-midpoint-sweeps",
+            "pressureFieldClaim":"operator-split samples, not simultaneous exact continuous solution"});
+    }
     Ok(observation)
 }
 pub(super) fn animate(program:&Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -700,6 +836,17 @@ pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Re
         if p.presentation(&s,b,c)?!=phase{return Err("E_BINDING: recovered pressure-driven diaphragm does not match its exact native visual key".into());}
         let proof=Ledger::read(&retained["mechanicalEnergy"],&p)?;
         if proof.count<i||size(&retained["verifiedSubsteps"])?!=proof.count{return Err("E_CLOCK: actual cumulative environmental pressure work clock".into());}
+        if let Some(policy)=&p.replay{
+            let actual_velocity=super::super::vector(&prior["state"]["velocity"],p.rest.len(),b)?;
+            let local=&retained["acousticReplay"];
+            let segments=proof.count.checked_mul(2).ok_or("E_LIMIT: recovered acoustic midpoint replay segment count")?;
+            if p.presentation_velocity(&s,b,c)?!=actual_velocity||local["schema"]!=REPLAY||segments>policy.max_segments||
+                size(&local["geometrySegments"])?!=segments{
+                return Err("E_BINDING: recovered acoustic phase no longer matches the actual native cubic terminal tangent or clock".into());
+            }
+        }else if !retained["acousticReplay"].is_null(){
+            return Err("E_BINDING: recovered linear pressure plan cannot substitute midpoint playback authority".into());
+        }
         confirm(&p,&s,proof,b,c)?;
         let copied=frames.iter().map(|r|super::super::copy(r,b,c)).collect::<Result<Vec<_>>>()?;
         (i,s,proof,copied,super::super::copy(&prior["state"],b,c)?)
@@ -722,7 +869,6 @@ mod authored_fixtures{
     use super::*;
     fn source()->Value{
         let p=[[2.,0.,0.],[2.,1.,0.],[2.,1.,1.],[2.,0.,1.]];
-        let t=|n|json!({"numerator":n,"denominator":8});
         let mut bindings=Vec::new();let mut vertices=Vec::new();
         for v in 0..4{
             for a in 0..3{bindings.push(json!({"kind":"component","id":"membrane","vertex":v,"axis":a,"unit":"m","frame":"world"}));}
@@ -742,7 +888,8 @@ mod authored_fixtures{
                     "initialInteriorFaceVelocityMetresPerSecond":[0],"maximumSubstepSeconds":0.03125,
                     "maximumLocalEnergyResidualJoules":1e-12,"maximumCumulativeEnergyResidualJoules":1e-10,
                     "maximumLocalDimensionlessLawResidual":1e-12},
-                "times":[t(0),t(1),t(2)],"trajectory":{"interpolation":"linear"},"periodic":false,"collidingNativeSurface":true,
+                "times":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":8},{"numerator":1,"denominator":4}],
+                "trajectory":{"interpolation":"linear"},"periodic":false,"collidingNativeSurface":true,
                 "coordinates":12,"bindings":bindings,"initial":{"coordinates":p.into_iter().flatten().collect::<Vec<_>>(),
                     "velocity":vec![0.;12],"multipliers":[]},
                 "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
@@ -784,6 +931,48 @@ mod authored_fixtures{
         gap["channel"]["initialInteriorFaceVelocityMetresPerSecond"]=json!([]);
         let blocked=animate(&program,&gap,&mut b,&c).unwrap();
         assert_eq!(real(&blocked["frames"][1]["state"]["coordinates"][0]).unwrap(),2.);
+    }
+    #[test]
+    fn original_midpoint_half_keys_replay_actual_pressure_tangents_before_and_after_resume(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<30);
+        let mut source=source();
+        source["trajectory"]["interpolation"]=json!("cubic-hermite");
+        assert!(super::super::animate(&grant(),&source,&mut b,&c).is_err());
+        let mut program=grant();
+        program["fluid"]["environmentPressurePolicy"]["midpointReplayPolicy"]=json!({"schema":REPLAY,"maximumSegments":32,
+            "maximumMidpointPositionDefectMetres":1e-12,"maximumMidpointSpeedDefectMetresPerSecond":1e-10});
+        let ordinary=super::super::animate(&program,&source,&mut b,&c).unwrap();
+        let pieces=ordinary["frames"][0]["segmentFrames"].as_array().unwrap();
+        assert_eq!(pieces.len(),8);
+        assert_eq!(pieces[0]["integration"]["sourceClock"]["end"],json!({"numerator":1,"denominator":64}));
+        let mut start=&source["initial"];let mut found_non_chord=false;
+        for outer in ordinary["frames"].as_array().unwrap(){
+            for piece in outer["segmentFrames"].as_array().unwrap(){
+                let path=&piece["continuousVerification"]["path"];
+                assert_eq!(path["kind"],"cubic-hermite-coordinate");
+                let dt=real(&piece["integration"]["dt"]).unwrap();
+                let n=|s:&Value,key:&str|real(&s[key][0]).unwrap();
+                let end=&piece["state"];
+                let dx=n(end,"coordinates")-n(start,"coordinates");
+                let v0=n(start,"velocity");let v1=n(end,"velocity");
+                assert!((dx-dt*(v0+v1)/2.).abs()<1e-13);
+                found_non_chord|=(v1-dx/dt).abs()>1e-8;
+                start=end;
+            }
+        }
+        assert!(found_non_chord);
+        assert_eq!(ordinary["conservation"]["acousticReplay"]["geometrySegments"],16);
+        let paused=super::super::stage(&program,&json!({"source":source,"frontier":null}),&mut b,&c).unwrap();
+        let resumed=super::super::stage(&program,&json!({"source":source,"frontier":paused["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(resumed["frame"],ordinary["frames"][1]);
+        assert_eq!(resumed["conservation"],ordinary["conservation"]);
+        let mut corrupt=paused["frontier"].clone();
+        corrupt["state"]["velocity"][0]=json!(0.01);
+        let substituted=corrupt["state"].clone();
+        corrupt["conservation"]["frames"][0]["mechanicalState"]=substituted;
+        assert!(super::super::stage(&program,&json!({"source":source,"frontier":corrupt}),&mut b,&c).is_err());
+        program["fluid"]["environmentPressurePolicy"]["midpointReplayPolicy"]["maximumSegments"]=json!(7);
+        assert!(super::super::animate(&program,&source,&mut b,&c).is_err());
     }
 
     #[test]
