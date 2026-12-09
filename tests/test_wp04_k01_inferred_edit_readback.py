@@ -210,3 +210,89 @@ def _run_saved_adjustment(library,case,k01,e03,truth,captures,budget,root,starts
         with pytest.raises(Fault,match="signed-original-bound-adjustment"):
             counterfeit={**portable,"candidateDigest":original["source"]["candidateDigest"]}
             invoke(receiver,call,{**inputs,"nativeEditableCharacterScene":counterfeit})
+
+
+def test_future_ordinary_e03_exports_bounded_higher_order_actual_signed_adjusted_character():
+    from asterion.knowledge_character_edit_publication import PORTABLE_EXPORT
+    from asterion.owned.wp04_k01_portable_projection_observation import observe_portable_character
+    selected=os.environ.get("ASTERION_WP04_K01_E03_PORTABLE_DIFFUSE_CASE")
+    if not selected:
+        raise OwnedFault("unacquired_acceptance_case","Enroll signed original-bound adjusted K01 and direct E03/standalone diffuse conformance case")
+    case=json.loads(Path(selected).read_text(encoding="utf-8"))
+    assert case["schema"]=="asterion.wp04.signed-e03-character-diffuse-view/1"
+    assert {"product_execution","independent_evaluation","private_fixture_construction"}<=set(case["phaseGrants"])
+    k01,e03,evaluator=(case["files"][r] for r in ("character","geometry","evaluator"))
+    assert len({f["namespace"] for f in (k01,e03,evaluator)})==3
+    budget=Budget(**case["observationBudget"])
+    max_package=case["maximumClosureBytes"]
+    pins=[package_pin(f,budget,max_package) for f in (k01,e03,evaluator)]
+    library=NativeLibrary(case["nativeLibrary"])
+    grant=case["clipAuthority"]
+    approved=case["conformance"]
+    with library.open(evaluator["path"],**{**evaluator["options"],"revision":evaluator["revision"],"edit":False}) as authority:
+        truth=read(authority,case["independentObservation"])
+        assert truth["schema"]=="asterion.wp04.heldout-signed-e03-diffuse-projection-truth/1"
+        assert truth["protectedIndependent"] and truth["characterRevision"]==k01["revision"] and truth["receiverRevision"]==e03["revision"]
+    paths={r:truth[r] for r in ("nativeEditableCharacterScene","nativeCharacterPortableView")}
+    assert paths["nativeEditableCharacterScene"]["operation"]==READ and paths["nativeCharacterPortableView"]["operation"]==PORTABLE_EXPORT
+    with library.open(k01["path"],**{**k01["options"],"revision":k01["revision"]}) as owner:
+        body=invoke(owner,READ,{"request":{"candidateDigest":truth["candidateDigest"]}})
+        core=body["asset"]
+        assert body["source"]["candidateDigest"]==truth["candidateDigest"]
+        assert body["bindingGeometryDigest"]==truth["geometryDigest"]
+        assert body["attachmentCorrespondenceDigest"]==truth["attachmentDigest"]
+        assert core["geometryProvenance"]["originalObservationsReverified"] is False
+        now=k01["options"]["observedTime"]
+        assert now==e03["options"]["observedTime"] and now<grant["expires"]<=now+3600
+        issued=owner.request({"method":"clipIssue","caller":e03["namespace"],"lease":{
+            "id":grant["id"],"namespace":k01["namespace"],"revision":k01["revision"],"caller":e03["namespace"],"issuer":k01["namespace"],
+            "purpose":truth["purpose"],"operations":["query","invoke"],"selectors":[{"object":v["mechanism"],"path":""} for v in paths.values()],
+            "effects":[],"not_before":now,"expires":grant["expires"],"cost":grant["cost"],"retention":["local","export"],
+            "delegate":False,"epoch":0,"parent":None}})
+    options={**e03["options"],"revision":e03["revision"],"compute":True,"edit":False,
+        "dependencies":[{"path":f["path"],"revision":f["revision"]} for f in (k01,evaluator)]}
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-e03-character-export-") as tmp, library.open(
+            e03["path"],**options) as receiver:
+        joined=receiver.request({"method":"clipAttach","namespace":k01["namespace"],"revision":k01["revision"],
+            "manifestChunk":pins[0][0],"policy":{"title":"Exact frozen Character","purpose":truth["purpose"],"activeLease":grant["id"],
+                "leases":[{"lease":issued["lease"],"proof":issued["proof"]}],"bindings":{}}})
+        route={k:joined[k] for k in ("namespace","revision","lease","lease_epoch","generation")}
+        assert route["namespace"]==k01["namespace"] and route["revision"]==k01["revision"]
+        production={"method":"derivativeAction","operation":"prepare","object":truth["productionCard"],"action":"produce"}
+        def offers():
+            response=receiver.request(production)
+            return {row["id"]:row["offers"] for row in response["actionPrompt"]["cooperationSlots"]}
+        assert not any(offers()[key] for key in paths), "Unsigned cooperation must not substitute for independent conformance"
+        for i,(key,path) in enumerate(paths.items()):
+            journal=Path(tmp)/str(i);journal.mkdir(mode=0o700)
+            result=receiver.request({"method":"nativeConformance","operation":"evaluate","executionAuthorized":True,
+                "evaluationGrant":True,"object":truth["productionCard"],"slot":key,"source":{**route,"operation":path["operation"]},
+                "suite":path["suite"],"attach":True,"journal":str(journal),"evaluator":{"namespace":evaluator["namespace"],
+                    "revision":evaluator["revision"],"signingKeyFile":approved["signingKeyFile"]},**approved["limits"]})
+            assert result["complete"] and result["receiverParametersModified"] is False and result["canonicalPublication"] is False
+        controls=deepcopy(truth["ordinaryInputs"])
+        assert not set(paths)&set(controls)
+        bound={}
+        available=offers()
+        for key,path in paths.items():
+            entry,=(o for o in available[key] if o["operation"]==path["operation"] and o["mechanism"]==path["mechanism"])
+            assert entry["profile"]=="K01" and entry["binding"]["sourceRevision"]==k01["revision"]
+            bound[key]={field:entry[field] for field in (*route,"operation","binding")}
+        result=receiver.request({**production,"operation":"invoke","inputs":{**controls,**bound}})
+        native=read(receiver,result["construction"])
+        proof=native["exportVerification"]
+        assert proof["state"]=="verified-independent-source-face-projection"
+        assert proof["nativeEditableStateRetained"] and proof["conventionalMeshEqualsNativeEditableTopology"] is False
+        assert proof["source"]["candidateDigest"]==truth["candidateDigest"]
+        assert native["receiverTrainingRequired"] is False and native["surfaceSourceAsset"]["components"]==core["components"]
+        assert native["asset"]["materials"]==native["surfaceSourceAsset"]["materials"]==core["materials"]
+        artifact,=result["artifacts"]
+        produced=receiver.request({"method":"nativeExport","object":result["outputs"][0]["object"],"format":"glb"})
+        resource=produced["resource"]
+        assert resource==artifact["resource"] and produced["mime"]=="model/gltf-binary"
+        data=load_binary(receiver,{"resource":resource,"revision":e03["revision"]},proof["sourceSha256"],case["maximumGlbBytes"],budget)
+        witness=observe_portable_character(data,core,proof["scope"],truth["displayLimits"],budget)
+        assert witness["higherOrderFaces"]>=truth["minimumHigherOrderFaces"]>0
+        assert witness["observedActualColors"]>0 and native["empiricalAcceptance"]=="pending"
+        assert receiver.request({"method":"capabilities"})["revision"]==e03["revision"]
+    assert [package_pin(f,budget,max_package) for f in (k01,e03,evaluator)]==pins
