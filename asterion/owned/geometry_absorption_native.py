@@ -15,7 +15,9 @@ def measured_absorption_program(namespace, plan):
          resourcePin=V("pin"), sha256=G(V("pin"), "/sha256"), bytes=G(V("raw"), "/bytes")))
     thin = plan["kind"] == "native-measured-thin-sheet"
     conductor = plan["kind"] == "native-measured-uv-conductor"
-    original_slot = "conductorOriginals" if conductor else "sheetOriginals" if thin else "absorptionOriginals"
+    affine = plan["kind"] == "native-measured-affine-absorption"
+    original_slot = ("conductorOriginals" if conductor else "sheetOriginals" if thin else
+                     "affineAbsorptionOriginals" if affine else "absorptionOriginals")
     if thin:
         production = native_result("E03", namespace, plan,
             payload=Merge(V("asset"), R(nativeStateRetained=C(True), conventionalExportAvailable=C(True))),
@@ -24,6 +26,14 @@ def measured_absorption_program(namespace, plan):
                 exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
             encoded=G(V("measured"), "/encoded"), format_="glb", medium="media:mesh",
             acquisition_state=C("measured_portable_straight_alpha_sheet_candidate"))
+    elif affine:
+        production = native_result("E03", namespace, plan,
+            payload=Merge(V("asset"), R(nativeStateRetained=C(True), conventionalExportAvailable=C(False))),
+            construction=R(asset=V("asset"), surfaceProducer=C(plan["operation"]),
+                measuredNativeAffineAbsorption=V("proof"),
+                conventionalExport=R(state=C("unavailable"), reason=G(V("proof"), "/conventionalReadback")),
+                exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
+            medium="media:mesh", acquisition_state=C("measured_native_affine_absorption_candidate"))
     elif conductor:
         production = native_result("E03", namespace, plan,
             payload=Merge(V("asset"), R(nativeStateRetained=C(True), conventionalExportAvailable=C(False))),
@@ -41,9 +51,10 @@ def measured_absorption_program(namespace, plan):
                 conventionalExport=R(state=C("unavailable"), reason=G(V("proof"), "/conventionalReadback")),
                 exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
             medium="media:mesh", acquisition_state=C("measured_original_transparent_absorption_candidate"))
-    choice = {"op": "geometry.acquire-uv-conductor" if conductor else "geometry.acquire-thin-sheet" if thin else "geometry.acquire-volume-absorption",
+    choice = {"op": "geometry.acquire-uv-conductor" if conductor else "geometry.acquire-thin-sheet" if thin else
+              "geometry.acquire-volume-affine" if affine else "geometry.acquire-volume-absorption",
               "asset": G(V("source"), "/scene"), "sources": V("originals")}
-    if not thin and not conductor:
+    if not thin and not conductor and not affine:
         choice.update(component=C(None), policy=C(None))
     body = L([
         ("source", Call("retained-scene.read", G(inputs, "/" + INPUT), G(inputs, "/" + OBJECT, C(None)))),

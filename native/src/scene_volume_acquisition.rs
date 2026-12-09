@@ -4,6 +4,8 @@
 use super::{check,hash,json,volume_absorption,NativeAsset,NativeView,RenderBudget,Result,Value};
 use crate::{native_geometry::{Point,Ray},owned_inference::Budget,owned_mechanics::interval::{log_range,Range}};
 use std::{cell::Cell,collections::BTreeSet,sync::atomic::AtomicBool};
+#[path="scene_volume_affine_acquisition.rs"]mod affine;
+pub(crate) use affine::acquire as acquire_affine;
 
 fn rows(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: complete measured optical source rows".into())}
 fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_EVIDENCE: finite measured optical scalar".into())}
@@ -110,11 +112,14 @@ pub(super) fn parse_original(raw:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Va
     })
 }
 fn prepare(component:&Value,coefficient:Point,policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<volume_absorption::Volumes>{
+    prepare_material(component,material(coefficient),policy.volume,b,c)
+}
+fn prepare_material(component:&Value,law:Value,policy:volume_absorption::Policy,b:&mut Budget,c:&AtomicBool)->Result<volume_absorption::Volumes>{
     let bytes=crate::native_program::value_bytes(component,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes.checked_mul(2).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: retained editable calibration shell")?)?;
     b.charge(bytes.div_ceil(8)+1,c)?;
     let mut isolated=component.clone();isolated["material"]=json!(0);
-    let native=json!({"joints":[],"materials":[material(coefficient)],"components":[isolated]});
+    let native=json!({"joints":[],"materials":[law],"components":[isolated]});
     let mut render=RenderBudget::default();
     render.decoded_bytes=render.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
     render.fragment_work=render.fragment_work.min(b.max_work.saturating_sub(b.work));
@@ -124,7 +129,7 @@ fn prepare(component:&Value,coefficient:Point,policy:&Policy,b:&mut Budget,c:&At
     let loaded=loaded?;
     b.reserve(loaded.resident_bytes()?)?;
     let view=NativeView::default();
-    volume_absorption::Volumes::prepare(&loaded.asset,&view,Some(policy.volume),b,c)?.ok_or_else(||"E_BINDING: actual absorbing closed volume was not constructed".into())
+    volume_absorption::Volumes::prepare(&loaded.asset,&view,Some(policy),b,c)?.ok_or_else(||"E_BINDING: actual absorbing closed volume was not constructed".into())
 }
 fn extent(measured:Measurement,scene:&volume_absorption::Volumes,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.with_live_scope(|b|{

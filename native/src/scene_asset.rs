@@ -1968,6 +1968,36 @@ impl NativeAsset{
             description["measuredNativeVolumePreview"]=json!({"ambient":preview["ambient"],"directional":preview["directional"],
                 "exposure":preview["exposure"],"toneMap":preview["toneMap"],"directionalShadow":shadow.value()});
         }
+        if let Some(measured)=value.pointer("/extras/asterionMeasuredAffineAbsorption"){
+            if description.get("measuredNativeVolumePreview").is_some(){
+                return Err("E_CONFLICT: native viewport cannot silently substitute one measured absorbing law for another".into());
+            }
+            let id=measured["component"].as_str().ok_or("E_BINDING: actual measured affine recipient shell identity")?;
+            let law=&measured["actualNativeVolumeAbsorption"];
+            let base=vector3(&law["inverseMetresLinearRGB"])?;
+            let origin=vector3(&law["originWorldMetres"])?;
+            let g=law["gradientInverseSquareMetresLinearRGB"].as_array().filter(|v|v.len()==3)
+                .ok_or("E_BINDING: complete measured affine volume gradient")?;
+            let gradients=[vector3(&g[0])?,vector3(&g[1])?,vector3(&g[2])?];
+            let mut shells=parts.iter().zip(&instances).filter(|(part,_)|part["id"].as_str()==Some(id));
+            let (_,shell)=shells.next().ok_or("E_BINDING: measured affine absorber is absent from native inspection")?;
+            if measured["schema"]!="asterion.observed-native-affine-absorption/1"||measured["worldChordMomentRank"]!=4||
+                measured["heldoutUsedForFitting"]!=false||measured["exactGeometryPathUsedByRenderer"]!=true||
+                law["schema"]!="asterion.native-world-affine-absorption-coefficient/1"||shells.next().is_some()||
+                shell.geometry.triangles.iter().enumerate().any(|(face,_)|
+                    materials[shell.face_material(face)].volume_absorption!=Some(volume_absorption::Law::Affine{base,origin,gradients})){
+                return Err("E_BINDING: measured native affine preview needs the actual observed material on its exact shell".into());
+            }
+            let light=&measured["renderLighting"];NativeLighting::from_value(light)?;
+            let shadow=directional_shadow::Policy::read(&light["directionalShadow"])?;
+            if light["directionalShadow"]["volumeAbsorption"]!=measured["nativeVolumePolicy"]||
+                light["directionalShadow"]["attenuateCameraBackground"]!=true||
+                measured["nativeVolumePolicy"]["schema"]!="asterion.native-posed-affine-absorption/1"{
+                return Err("E_BINDING: measured affine preview changed its calibrated world chord policy".into());
+            }
+            description["measuredNativeVolumePreview"]=json!({"ambient":light["ambient"],"directional":light["directional"],
+                "exposure":light["exposure"],"toneMap":light["toneMap"],"directionalShadow":shadow.value()});
+        }
         if let Some(measured)=value.pointer("/extras/asterionMeasuredDirectionalConductor"){
             let target=measured["component"].as_str().ok_or("E_BINDING: measured conductor component")?;
             let mut instances_matching=parts.iter().zip(&instances).filter(|(part,_)|part["id"].as_str()==Some(target));

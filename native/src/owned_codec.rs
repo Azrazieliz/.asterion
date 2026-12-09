@@ -712,6 +712,9 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     if !mesh["extras"]["asterionMeasuredDirectionalConductor"].is_null(){
         return Err(mechanical_glb::Unavailable("the fitted native world-UV conductor and independent optical measure have no verified standard GLB equivalent").into());
     }
+    if !mesh["extras"]["asterionMeasuredAffineAbsorption"].is_null(){
+        return Err(mechanical_glb::Unavailable("measured spatially affine attenuation across real world chords has no verified standard GLB equivalent").into());
+    }
     if !mesh["extras"]["asterionMeasuredAbsorption"].is_null(){
         return Err(mechanical_glb::Unavailable("measured native optical paths have no exact ordinary GLB alternate; preserve the native absorbing material").into());
     }

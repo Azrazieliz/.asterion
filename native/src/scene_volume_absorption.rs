@@ -323,6 +323,25 @@ impl Path{
         }
         Ok(total)
     }
+    /// Independent actual metric chord and its first world moments. These
+    /// are design-matrix observations, not chosen material coefficients.
+    pub(super) fn measured_moments(&self,detector:f64,origin:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<[Range;4]>{
+        let length=self.measured_extent(detector,b,c)?;
+        let mut total=[length,Range::exact(0.),Range::exact(0.),Range::exact(0.)];
+        for segment in &self.segments{
+            b.charge(384,c)?;
+            let l=segment.end.sub(segment.start).mul(self.metric);
+            let centre=segment.start.add(segment.end).mul(Range::exact(0.5));
+            for (axis,&origin) in origin.iter().enumerate(){
+                let coordinate=Range::exact(self.ray.origin[axis]).sub(Range::exact(origin))
+                    .add(Range::exact(self.ray.direction[axis]).mul(centre));
+                total[axis+1]=total[axis+1].add(l.mul(coordinate));
+            }
+        }
+        if total.iter().any(|v|!v.defined){return Err("E_UNIDENTIFIED: finite original world optical path moments".into());}
+        Ok(total)
+    }
+
     pub(super) fn at(&self,parameter:Option<[f64;2]>,b:&mut Budget,c:&AtomicBool)->Result<V3>{
         let mut depth=[Range::exact(0.);3];
         for segment in &self.segments{
