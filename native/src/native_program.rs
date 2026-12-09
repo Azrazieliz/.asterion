@@ -106,6 +106,18 @@ fn rational(value:&Value,memory:&mut Memory)->Result<contracts::Rational>{
     else{denominator=10u128.checked_pow(power.unsigned_abs()).ok_or("E_NUMERIC: rational denominator")?;}
     reduce_rational(numerator,denominator)
 }
+// The owned temporal law only needs the fractional exact ratio; reducing
+// a centuries-long clock to binary64 first can erase an entire local phase.
+fn rational_fractional_ratio(time:contracts::Rational,period:contracts::Rational)->Result<f64>{
+    if period.numerator<=0{return Err("E_TYPE: rational phase period is not positive".into());}
+    let numerator=i128::from(time.numerator)*i128::from(period.denominator);
+    let denominator=i128::from(time.denominator)*i128::from(period.numerator);
+    let remainder=numerator.rem_euclid(denominator);
+    let phase=remainder as f64/denominator as f64;
+    // Rounding near one must not cross into a different cycle segment.
+    Ok(if phase>=1.{f64::from_bits(1f64.to_bits()-1)}else{phase})
+}
+
 fn reduce_rational(numerator:i128,denominator:u128)->Result<contracts::Rational>{
     if denominator==0{return Err("E_NUMERIC: zero rational denominator".into());}
     if numerator==0{return contracts::Rational::new(0,1);}
@@ -502,6 +514,13 @@ impl Machine<'_,'_,'_>{
             }
             "rational"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;let value=rational(&value,&mut self.memory)?;
+                if let Some(period)=e.get("phasePeriod"){
+                    if e.get("scale").is_some()||e.get("offset").is_some()||e["float"]!=true{
+                        return Err("E_TYPE: exact wrapped rational phase has one typed conversion and no affine pretransform".into());
+                    }
+                    let actual=self.eval(period,scope,depth+1)?;
+                    return finite(rational_fractional_ratio(value,rational(&actual,&mut self.memory)?)?);
+                }
                 let scale=if let Some(scale)=e.get("scale"){let scale=self.eval(scale,scope,depth+1)?;rational(&scale,&mut self.memory)?}else{contracts::Rational::new(1,1)?};
                 let offset=if let Some(offset)=e.get("offset"){let offset=self.eval(offset,scope,depth+1)?;rational(&offset,&mut self.memory)?}else{contracts::Rational::new(0,1)?};
                 let product=reduce_rational(i128::from(value.numerator)*i128::from(scale.numerator),u128::from(value.denominator)*u128::from(scale.denominator))?;
@@ -1634,5 +1653,23 @@ mod tests{
         let source=program(json!({"op":"digest","domain":"owned-test","value":{"op":"input"}}));
         assert_eq!(run(&source,&value,limits(),&AtomicBool::new(false))?,operative::digest("owned-test",&value)?);
         assert_eq!(reduce_rational(0,u128::MAX)?.denominator,1);assert_eq!(reduce_rational(0,u128::MAX)?.numerator,0);Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod exact_motion_phase_source_fixtures{
+    use super::*;
+    #[test]fn exact_retained_motion_phase_survives_large_and_negative_clocks()->Result<()>{
+        use contracts::Rational;
+        let period=Rational::new(1,1)?;
+        let large=Rational::new(9_007_199_254_740_993,4)?;
+        assert_eq!(rational_fractional_ratio(large,period)?,0.25);
+        assert_eq!(rational_fractional_ratio(Rational::new(-1,4)?,period)?,0.75);
+        assert_eq!(rational_fractional_ratio(Rational::new(i64::MAX,1)?,period)?,0.0);
+        let extreme=Rational::new(-1,u64::MAX)?;
+        assert!(rational_fractional_ratio(extreme,period)?<1.);
+        assert!(rational_fractional_ratio(large,Rational::new(-1,1)?).is_err());
+        Ok(())
     }
 }

@@ -1988,14 +1988,25 @@ def motion_program_functions():
         Require(Both(Q("gt", V("dimensions"), C(0)), Q("eq", Len(Filter(V("controls"), Q("eq", Len(V("item")), V("dimensions")))), Len(V("controls")))),
             R(value=Map(Range(C(0), V("dimensions")), cubic_value, "dimension"),
               derivative=Map(Range(C(0), V("dimensions")), cubic_velocity, "dimension")), "native-periodic-control-shape")), "native-periodic-control-count"))
+    functions["motion.field-by-phase"] = {"parameters":["driver","duration","phase"],
+        "body":T(Q("eq", G(V("driver"), "/basis"), C("harmonic")), harmonic,
+              T(Q("eq", G(V("driver"), "/basis"), C("periodic-cubic")), cubic,
+                Require(C(False), C(None), "unsupported-owned-motion-basis")))}
     functions["motion.field"] = {"parameters": ["driver", "time"], "body": L([
         ("period", Call("motion.period", G(V("driver"), "/period"))),
         ("duration", A("div", At(V("period"), C(0)), At(V("period"), C(1)))),
         ("cycle", A("add", A("div", V("time"), V("duration")), G(V("driver"), "/phase", C(0.0)))),
         ("phase", A("sub", V("cycle"), A("floor", V("cycle"))))],
-        T(Q("eq", G(V("driver"), "/basis"), C("harmonic")), harmonic,
-          T(Q("eq", G(V("driver"), "/basis"), C("periodic-cubic")), cubic,
-            Require(C(False), C(None), "unsupported-owned-motion-basis"))))}
+        Call("motion.field-by-phase",V("driver"),V("duration"),V("phase")))}
+    phase_period=R(numerator=At(V("period"),C(0)),denominator=At(V("period"),C(1)))
+    functions["motion.field-rational"] = {"parameters":["driver","time"],"body":L([
+        ("period", Call("motion.period", G(V("driver"), "/period"))),
+        ("duration", {"op":"rational","value":phase_period,"float":True}),
+        ("durationPhase", {"op":"rational","value":V("time"),"phasePeriod":phase_period,"float":True}),
+        ("phaseOffset", G(V("driver"),"/phase",C(0.0))),
+        ("cycle",A("add",V("durationPhase"),A("sub",V("phaseOffset"),A("floor",V("phaseOffset"))))),
+        ("phase",A("sub",V("cycle"),A("floor",V("cycle"))))],
+        Call("motion.field-by-phase",V("driver"),V("duration"),V("phase")))}
     functions["motion.channel"] = {"parameters": ["driver", "channel"], "body": Fold(
         Range(C(0), Len(G(V("driver"), "/channels"))), C(-1), T(Q("eq", At(G(V("driver"), "/channels"), V("item")), V("channel")), V("item"), V("acc")))}
     functions["motion.dft"] = {"parameters": ["values", "frequency"], "body": R(
