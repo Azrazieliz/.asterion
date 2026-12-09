@@ -251,7 +251,8 @@ class ExecutableNativeConstructor:
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
-                defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng", nativeAnimationCorrection=None, playback="auto")
+                defaults.update(instruction="",nativeArtwork=None,motionSources=[],outputFormat="apng",
+                    nativeAnimationCorrection=None,playback="auto")
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None,voiceLyrics=[])
             elif item.derivative=="E06":
@@ -392,7 +393,9 @@ class ExecutableNativeConstructor:
                         plan["contract"]=contract(operation,["instruction","seed","revision",*planar_defaults],
                             ["artifacts","objects","outputs","construction","state"],nullable=planar_defaults)
                         gif=gif_policy(profile["gif"])
-                        controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]},format_control()]
+                        duration_control={"id":"duration","label":"Duration","type":"number","minimum":0.001,
+                            "units":"seconds","default":profile["duration"]}
+                        controls=[duration_control,format_control()]
                         from .animation_exports import playback_control, stream_format_control
                         controls.append(playback_control())
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
@@ -625,7 +628,7 @@ class ExecutableNativeConstructor:
                                 "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                                     "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
                                     "multiple":True,"required":False}],
-                                "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
+                                "parameterControls":[duration_control,{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
                                     "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control()],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         from .artwork_motion_native import artwork_schema
@@ -2067,7 +2070,8 @@ class ExecutableNativeConstructor:
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
-                    "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E03","E05","E06") else defaults,
+                    "parameterControls":production_controls,"inputDefaults":planar_defaults if item.derivative=="E04"
+                        else {**defaults,"instruction":""} if item.derivative in ("E03","E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
                 if (item.derivative=="E03" and plan["solid_reconstruction"].get("requireExplicitDepthPartition")
                         and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None):
