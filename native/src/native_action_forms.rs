@@ -475,6 +475,9 @@ impl NativeSession{
         let mut result=self.derivative_invoke(&invocation,b,cancel)?;
         result["actionResult"]=json!({"context":context,"operation":operation,
             "canonicalPublication":result["operationalMemory"]["publication"]["published"]==true,"operativeContentChanged":false});
+        if let Some(offer)=self.native_scene_save_offer(&result){
+            b.charge(64,0)?;result["nativeSceneSaveOffer"]=offer;
+        }
         b.output(&result)?;Ok(result)
     }
     pub(super) fn derivative_invoke(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{

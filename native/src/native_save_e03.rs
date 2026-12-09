@@ -16,6 +16,34 @@ fn record(owner:&str,id:&str,kind:&str,payload:Value)->Value{
 }
 
 impl NativeSession{
+    pub(super) fn native_scene_save_offer(&self,result:&Value)->Option<Value>{
+        if !self.edit||self.signing.is_none()||self.output_only||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(3))||
+            result["namespace"]!=self.source.namespace()||result["revision"]!=self.source.revision(){return None;}
+        let outputs=result["outputs"].as_array().filter(|rows|rows.len()==1)?;
+        let id=outputs[0]["object"].as_str()?;
+        let item=self.generated.get(id)?;
+        let body=&item["payload"];
+        if item["type"]!="media:mesh"||body["consumption"]!=json!([]){return None;}
+        self.retained_output_right(id,body,"local").ok()?;
+        self.retained_output_right(id,body,"export").ok()?;
+        let resource=body["resource"].as_str()?;
+        let construction=body["construction"].as_str()?;
+        let (artifact,_)=self.retained_local_e03_media(resource).ok()?;
+        let constructed=self.generated.get(construction)?;
+        let payload=&constructed["payload"];
+        if constructed["type"]!="owned:E03-construction"||payload["consumption"]!=json!([])||
+            artifact["construction"]!=construction||payload["exportVerification"]["state"]!="verified-structure"||
+            payload["exportVerification"]["sourceSha256"]!=artifact["sha256"]||payload["asset"]["lengthUnit"]!="m"||
+            payload["asset"]["components"].as_array().is_none_or(Vec::is_empty)||
+            !self.source.reader.manifest().manifest.exports.contains_key(payload["surfaceProducer"].as_str()?){
+            return None;
+        }
+        let exports=body["exports"].as_array().filter(|rows|rows.len()==1)?;
+        if exports[0]["format"]!="glb"||exports[0]["resource"]!=resource{return None;}
+        Some(json!({"object":id,"namespace":self.source.namespace(),"revision":self.source.revision()}))
+    }
+
     fn retained_local_e03_media(&self,id:&str)->Result<(&Value,&NativeBuffer)>{
         let row=self.generated.get(id).ok_or("E_REFERENT: actual locally retained geometry artifact")?;
         let payload=&row["payload"];
