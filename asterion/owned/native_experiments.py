@@ -615,6 +615,63 @@ class NativeExperimentSession:
                 raise
         return Artifact(identity, "image/png", fingerprint, len(raw), self.files[role].namespace, self.revisions[role], path=str(path))
 
+    def _capture_native_artifact(self, role, step, artifacts, earlier, deadline):
+        """Read actual live native bytes before a later step closes that session.
+
+        Use the same independent extent/hash verifier as the final observer.
+        Capture files are host-owned, content-addressed, and never selected by
+        a candidate. Even a preexisting capture requires a fresh native read.
+        """
+        if set(step) != {"id", "kind", "file", "artifact"}:
+            fail("invalid_experiment", "Native capture cannot alter an observed artifact descriptor")
+        identity = step["artifact"]
+        artifact = artifacts.get(identity)
+        if artifact is None or artifact.resource is None:
+            fail("invalid_artifact", "Capture requires a preceding live native resource")
+        matching = [prior.get("file", self.primary) for prior in earlier
+                    for export in prior.get("artifacts", ()) if export["id"] == identity]
+        matching.extend(prior.get("file", self.primary) for prior in earlier
+                        for group in prior.get("artifactSets", ()) if artifact_set_contains(group, identity))
+        if matching != [role]:
+            fail("permission_denied", "Capture must use the exact original native granting session")
+        if self.capture_root is None:
+            fail("unavailable_output", "The host did not grant protected capture storage")
+        source = ActualArtifacts(sessions={(artifact.namespace, artifact.revision):
+                                            MeteredExperimentResources(self, role, deadline)})
+        path = self.capture_root / ("native-observed-" + artifact.sha256)
+        retained = replace(artifact, resource=None, grant=None, path=str(path))
+        try:
+            descriptor = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                                 0o600, dir_fd=self._capture_directory)
+        except FileExistsError:
+            # Never mistake an existing blob for evidence of the present run.
+            for block in source.blocks(artifact, self.budget):
+                if time.monotonic() >= deadline:
+                    fail("resource_exhausted", "Actual native capture exceeded the frozen wall grant")
+            for block in ActualArtifacts(roots=[self.capture_root]).blocks(retained, self.budget):
+                if time.monotonic() >= deadline:
+                    fail("resource_exhausted", "Retained capture verification exceeded the frozen wall grant")
+        else:
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    for block in source.blocks(artifact, self.budget):
+                        if time.monotonic() >= deadline:
+                            fail("resource_exhausted", "Actual native capture exceeded the frozen wall grant")
+                        self.budget.charge(work=len(block), output=len(block))
+                        stream.write(block)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(self._capture_directory)
+            except BaseException:
+                try:
+                    os.unlink(path.name, dir_fd=self._capture_directory)
+                except FileNotFoundError:
+                    pass
+                raise
+        return retained, {"artifact": identity, "sha256": retained.sha256, "size": retained.size,
+                          "mediaType": retained.media_type, "namespace": retained.namespace,
+                          "revision": retained.revision, "resource": artifact.resource}
+
     def _created_package(self, role, step, results, deadline):
         """Read an actual admitted Creator result and its physical destination.
         The producer's result selects only its signed identity, never a path.
@@ -1318,6 +1375,17 @@ class NativeExperimentSession:
                         result = interface_count_observation(step, results, self.budget)
                         observation = {"operation": "independent_interface_counts", "file": role,
                                        "actualNativeResults": True}
+                    elif kind == "selectClarification":
+                        from .wp09_shared_trials import select_clarification
+                        result = select_clarification(step, results, self.budget)
+                        observation = {"operation": "independent_actual_clarification_selection", "file": role}
+                    elif kind == "captureNativeArtifact":
+                        artifact, result = self._capture_native_artifact(role, step, artifacts,
+                            [prior for prior in steps if prior["id"] in results], deadline)
+                        artifacts[artifact.identity] = artifact
+                        owner.claim(artifacts)
+                        observation = {"operation": "independent_native_byte_capture", "file": role,
+                                       "implementation": "asterion.actual-artifact-reader/1"}
                     elif kind == "captureCreatedPackage":
                         identity = step.get("artifact")
                         if not isinstance(identity,str) or not identity or identity in artifacts:
