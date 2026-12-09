@@ -1707,6 +1707,72 @@ mod tests{
         assert!(attach_hidden_completion(&completed,&tampered,&grant,&mut b,&c).is_err());
     }
     #[test]
+    fn separately_retained_inference_records_keep_independent_chart_authority_in_one_body(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let pose="a".repeat(64);let cfg="b".repeat(64);let target="c".repeat(64);
+        let measured_part=|id:&str,offset:f64|json!({"id":id,
+            "vertices":[[offset,0.,0.],[offset+1.,0.,0.],[offset,1.,0.],[offset,0.,1.]],
+            "triangles":[[0,2,1],[0,1,3],[0,3,2]]});
+        let native=json!({"schema":"asterion.character-independent-observed-body-mesh/1","characterForm":"form",
+            "frame":"world","units":"m","space":"world","deformation":"final","registeredPoseSha256":pose,
+            "bareConfigurationSha256":cfg,"materials":[],"components":[measured_part("a",0.),measured_part("b",3.)]});
+        let measured=json!({"schema":"asterion.character-independent-observed-body-composition/1","state":"native-independent-partial-body-available",
+            "canonicalMutation":false,"isIndependentOfEquipmentGeometry":true,"rigOrMaterialsInferred":false,"newBoundaryCaps":false,
+            "nativeBody":native,"conflicts":[],"facesExcludedForExactCrossDomainFindings":0,
+            "partSourceEvidence":[{"component":"a","sourceFaceIndices":[3,4,5],"sourceVertexIndices":[0,1,2,3]},
+                {"component":"b","sourceFaceIndices":[6,7,8],"sourceVertexIndices":[4,5,6,7]}]});
+        let digest=super::super::body_rig::digest("K01-retained-measured-body-composition/v1",&measured,&mut b,&c).unwrap();
+        let completion=|offset:f64,rgb:Point|json!({"state":"inferred-supported-candidate","canonicalMutation":false,
+            "targetOcclusionVerification":{"state":"independently-observed-target-foreground-over-supported-patch-interior"},
+            "representation":{"frame":"world","units":"m","vertices":[[offset+1.,0.,0.],[offset,1.,0.],[offset,0.,1.]],
+                "faces":[[0,1,2]],"observedBoundary":[true,true,true],"directlyMeasuredOrAnchored":[true,true,true],
+                "uv":[[0.,0.],[1.,0.],[0.,1.]],"appearance":{"schema":"asterion.character-surface-appearance/1",
+                    "kind":"vertex-diffuse-albedo","colorSpace":"linear-srgb","interpolation":"barycentric",
+                    "inferredVerticesNeverObserved":true,"valuePerVertex":[rgb,rgb,rgb]}}});
+        let primary=completion(0.,[1.,0.,0.]);let mut prior=completion(3.,[0.,0.,1.]);
+        prior["retainedCompletionScope"]=json!({"schema":"asterion.character-retained-hidden-completion-scope/1",
+            "epistemic":"inferred-supported-candidate","characterForm":"form","component":"body","frame":"world","units":"m",
+            "registeredTargetStateSha256":target,"heldoutUsedForFitting":false,"canonicalMutation":false,
+            "sourceCaptureAuthority":[{"evidenceRoot":"other-chart-original","sourceWork":"other-capture",
+                "sourceMediaSha256":"d".repeat(64),"captureLineage":["other-original-ancestor"]}]});
+        let prior_digest=super::super::body_rig::digest("K01-retained-independent-hidden-completion/v1",&prior,&mut b,&c).unwrap();
+        let grant=json!({"schema":"asterion.character-hidden-body-attachment-policy/1","bodySurface":"unstitched-independently-observed",
+            "component":"body","characterForm":"form","registeredPoseSha256":pose,"bareConfigurationSha256":cfg,
+            "registeredTargetStateSha256":target,"candidateDigest":digest,"evidenceRoot":"original-rest-body",
+            "priorHiddenCompletions":[{"evidenceRoot":"prior-chart","completionDigest":prior_digest}],
+            "geometry":{"maximumSourceParts":8,"maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,
+                "maximumSeamEdges":64,"maximumVerificationPairs":4096}});
+        let mut req=json!({"frame":"world","component":"body","includePriorHiddenCompletions":true,
+            "inspectAttachedBodyRigBinding":true,"retainedBodyAttachment":{"component":"body","evidenceRoot":"original-rest-body",
+                "candidate":measured,"priorHiddenCompletions":[prior]}});
+        let actual=attach_hidden_completion(&primary,&req,&grant,&mut b,&c).unwrap();
+        assert_eq!(actual["allComponentsTopologicallyClosed"],true);
+        assert_eq!(actual["inferredPatchSources"].as_array().unwrap().len(),2);
+        assert_eq!(actual["wholeBodyCoverageCertified"],false);
+        assert_eq!(actual["inferredPatchSources"][1]["retainedOriginal"]["completionDigest"],prior_digest);
+        let mut samples=Vec::new();
+        for map in actual["sourceMaps"].as_array().unwrap(){
+            for (face,row) in map["faceSources"].as_array().unwrap().iter().enumerate(){
+                if row["sourceKind"]=="inferred-hidden-patch"{
+                    samples.push(json!({"component":map["component"],"face":face,"barycentric":[0.25,0.25,0.5]}));
+                }
+            }
+        }
+        assert_eq!(samples.len(),2);
+        req["attachedBodySamples"]=json!(samples);
+        let sampled=attach_hidden_completion(&primary,&req,&grant,&mut b,&c).unwrap();
+        for row in sampled["attachedBodySamples"].as_array().unwrap(){
+            let expected=if row["sourcePatchIndex"]==2{[1.,0.,0.]}else{[0.,0.,1.]};
+            for (v,w) in row["linearDiffuseBounds"].as_array().unwrap().iter().zip(expected){
+                assert!(v[0].as_f64().unwrap()<=w&&w<=v[1].as_f64().unwrap());
+            }
+        }
+        let aliased=json!({"sourceWork":"other-capture","captureLineage":["fresh"],"sourceMediaSha256":"e".repeat(64)});
+        assert!(super::attached_rig::overlaps_capture(&aliased,prior_completion_captures(&req).next().unwrap(),&mut b,&c).unwrap());
+        req["retainedBodyAttachment"]["priorHiddenCompletions"][0]["representation"]["vertices"][0]=json!([4.1,0.,0.]);
+        assert!(attach_hidden_completion(&primary,&req,&grant,&mut b,&c).is_err());
+    }
+    #[test]
     fn registered_noncoincident_seam_needs_actual_collar_and_independent_interior_checks(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
         let pose="a".repeat(64);let configuration="b".repeat(64);let target="c".repeat(64);
