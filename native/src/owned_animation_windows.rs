@@ -4,6 +4,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 #[path="owned_animation_feature_track.rs"]mod feature_track;
 #[path="owned_animation_material_continuity.rs"]mod material_continuity;
+#[path="owned_animation_learned_layers.rs"]mod learned_layers;
 
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact animation window count")?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: actual finite animation window sample".into())}
@@ -669,12 +670,22 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let material_workspace=material_policy.map(|policy|material_continuity::workspace(policy,material_samples,prior_material,b)).transpose()?.unwrap_or(0);
     let feature_policy=program.get("committedFeatureTracking");
     let feature_workspace=feature_policy.map(|policy|feature_track::workspace(policy,channels,append,b)).transpose()?.unwrap_or(0);
+    let layer_policy=program.get("learnedLayerCompletion");
+    let layer_packet=&input["learnedLayerProbes"];
+    let prior_layer=&previous["committedLearnedLayerFrontier"];
+    if layer_policy.is_none()&&(!layer_packet.is_null()||!prior_layer.is_null()){
+        return Err("E_SCOPE: learned layer probes require signed temporal calibration".into());
+    }
+    let layer_shape=[channels,frames,overlap,width,height];
+    let layer_workspace=layer_policy.map(|policy|learned_layers::workspace(policy,layer_packet,prior_layer,layer_shape,b))
+        .transpose()?.unwrap_or(0);
     let staging=retain_count.checked_add(anchor_count).and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(append.checked_mul(8192)?))
         .and_then(|n|n.checked_add(per_frame)).and_then(|n|n.checked_add(appearance_scratch))
         .and_then(|n|n.checked_add(replay_scratch)).and_then(|n|n.checked_add(index_scratch))
         .ok_or("E_LIMIT: live codec, native tail, exact replay and appearance composite space")?;
     let reserved=u64::try_from(staging)?.checked_add(feature_workspace).and_then(|v|v.checked_add(material_workspace))
-        .ok_or("E_LIMIT: simultaneous feature, material observation and native window staging")?;
+        .and_then(|v|v.checked_add(layer_workspace))
+        .ok_or("E_LIMIT: simultaneous feature, material and learned-overlap observation and native window staging")?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
     let result=(||->Result<Value>{
@@ -714,6 +725,9 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         material_continuity::observe(policy,material_samples,prior_material,proposal,&input["originalArtworkPixels"],
             [channels,frames,width,height],[offset,skip,append],b)?
     }else{(Value::Null,Value::Null)};
+    let (layer_frontier,layer_observation)=if let Some(policy)=layer_policy{
+        learned_layers::observe(policy,layer_packet,prior_layer,layer_shape,[offset,skip,append,total],b)?
+    }else{(Value::Null,Value::Null)};
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     let (feature_frontier,feature_observation)=if let Some(policy)=feature_policy{
         feature_track::observe(policy,proposal,&previous["committedFeatureFrontier"],[channels,frames,width,height],[offset,skip,append],b)?
@@ -725,6 +739,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     if !feature_observation.is_null(){native_window["committedLocalFeatureObservation"]=feature_observation;}
     if !sequence_observation.is_null(){native_window["committedSequenceObservation"]=sequence_observation;}
     if !material_observation.is_null(){native_window["committedMaterialContinuityObservation"]=material_observation;}
+    if !layer_observation.is_null(){native_window["committedLearnedLayerOverlap"]=layer_observation;}
     let mut retained=Vec::new();if !deferred{retained.try_reserve_exact(append)?;}
     for (out,frame) in (skip..if deferred{skip}else{skip+append}).enumerate(){
         let mut rgba=vec![0u8;product(&[plane,4])?];
@@ -755,6 +770,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         record["values"]=Value::Array(values);
         if !feature_frontier.is_null(){record["committedFeatureFrontier"]=feature_frontier;}
         if !material_frontier.is_null(){record["committedMaterialFrontier"]=material_frontier;}
+        if !layer_frontier.is_null(){record["committedLearnedLayerFrontier"]=layer_frontier;}
         record
     };
     let anchor=if anchor_count==0{Value::Null}else{

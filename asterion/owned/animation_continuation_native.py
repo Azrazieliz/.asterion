@@ -183,6 +183,8 @@ def pin_material_charts(policy,actual,authorized):
 
     material=policy.get("revealedMaterialContinuity",{})
     used_calibrations=[row["independentCalibration"] for key in ("isolatedBackings","coordinateCharts") for row in material.get(key,())]
+    if "learnedLayerCompletion" in policy:
+        used_calibrations.append(policy["learnedLayerCompletion"]["independentCalibration"])
     roots={pin["evidenceRoot"] for pin in used_calibrations}
     media={pin["mediaSha256"] for pin in used_calibrations}
     for ray in material.get("heldOutRayTraces",()):
@@ -302,10 +304,20 @@ def animation_window_policy(value, extent, factor):
             _check_held_out_rays(material["heldOutRayTraces"],extent,value["maximumFrames"],material["maximumBackedLayersPerRay"])
     if "learnedLayerCompletion" in out:
         layer=out["learnedLayerCompletion"]
-        if (not isinstance(layer,dict) or set(layer)!={"schema","maximumRegions","independentCalibration"}
+        if (not isinstance(layer,dict) or set(layer)!={"schema","maximumRegions","overlapProbePixels",
+                    "maximumLayerOverlapRms","maximumLayerOverlapAbsolute","independentCalibration"}
                 or layer["schema"]!="asterion.native-planar-learned-layer-policy/1"
                 or type(layer["maximumRegions"]) is not int or not 1<=layer["maximumRegions"]<=64):
             raise OwnedFault("invalid_planar_layer_completion","Layer completion requires an explicit owner-bounded real region population")
+        _,height,width=extent
+        pixels=layer["overlapProbePixels"]
+        if (not isinstance(pixels,list) or not 1<=len(pixels)<=1024
+                or any(not isinstance(p,list) or len(p)!=2 or any(type(v) is not int for v in p)
+                    or not 0<=p[0]<width or not 0<=p[1]<height for p in pixels)
+                or pixels!=[list(p) for p in sorted({tuple(p) for p in pixels},key=lambda p:(p[1],p[0]))]
+                or any(type(layer[k]) not in (int,float) or not math.isfinite(layer[k]) or not 0<=layer[k]<=2
+                    for k in ("maximumLayerOverlapRms","maximumLayerOverlapAbsolute"))):
+            raise OwnedFault("invalid_planar_layer_completion","Layer overlap needs independently calibrated bounds and ordered probe pixels")
         pin=layer["independentCalibration"]
         if (not isinstance(pin,dict) or set(pin)!={"evidenceRoot","revision","mediaSha256","partition"}
                 or pin["partition"]!="protected-independent" or not _material_digest(pin["mediaSha256"])
@@ -824,6 +836,17 @@ def window_program(namespace, plan, entries, functions):
                 "exact-authorized-original-layer-population-and-learned-context")),
             ("sourceLatent",G(invoke("source_codec",R(media=G(state,"/artwork/pixels"))),"/outputs/latent")),
         ],R(schema=C("asterion.native-planar-learned-layer-bank/1"),regions=Map(V("regions"),layer_calls,"region"))))
+    if learned_layer_policy is not None:
+        probe_pixels=[y*width+x for x,y in learned_layer_policy["overlapProbePixels"]]
+        nprobe=len(probe_pixels)
+        element=V("probeElement")
+        offset=Z("add",Z("mul",Z("div",element,C(nprobe)),C(area)),
+                 At(C(probe_pixels),Z("rem",element,C(nprobe))))
+        per_region=R(region=G(V("member"),"/region"),layer=G(V("member"),"/layer"),
+            conditionDigest=G(V("member"),"/conditionDigest"),
+            samples=Map(Range(C(0),C(channels*frames*nprobe)),At(G(V("member"),"/media/values"),offset),"probeElement"))
+        define("sample-layer-probes",["completion","origin"],R(schema=C("asterion.native-planar-learned-layer-probes/1"),
+            firstFrame=V("origin"),regions=Map(G(V("completion"),"/layerBank/regions"),per_region,"member")))
     projected=V("projected")
     define("frame-artifact",["projected","captured","scope","construction"],L([
         ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",
@@ -904,6 +927,8 @@ def window_program(namespace, plan, entries, functions):
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"),frameDelay=G(state,"/delay"),
             latent=V("latent"),correction=V("correction"),
+            learnedLayerProbes=T(has_motion,call("sample-layer-probes",V("frameCompletion"),V("origin")),C(None))
+                if learned_layer_policy is not None else C(None),
             artworkMaterialSamples=T(Both(has_motion,C("revealedMaterialContinuity" in policy)),
                 Require(Q("ne",G(V("rendered"),"/materialSamples",C(None)),C(None)),
                     G(V("rendered"),"/materialSamples"),"actual-enrolled-complete-material-correspondence-roster"),C(None)),
@@ -943,6 +968,8 @@ def window_program(namespace, plan, entries, functions):
                 R(committedLocalFeatureObservation=G(V("native"),"/committedLocalFeatureObservation"))),
             T(Q("eq",G(V("native"),"/committedMaterialContinuityObservation",C(None)),C(None)),R(),
                 R(committedMaterialContinuityObservation=G(V("native"),"/committedMaterialContinuityObservation"))),
+            T(Q("eq",G(V("native"),"/committedLearnedLayerOverlap",C(None)),C(None)),R(),
+                R(committedLearnedLayerOverlap=G(V("native"),"/committedLearnedLayerOverlap"))),
             T(Q("eq",G(V("native"),"/committedSequenceObservation",C(None)),C(None)),R(),
                 R(committedSequenceObservation=G(V("native"),"/committedSequenceObservation"))))),
         ("projection",T(progressive,Require(Both(Q("eq",Len(V("outputs")),C(0)),
