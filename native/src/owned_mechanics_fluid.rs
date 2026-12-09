@@ -456,7 +456,16 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     let initial_targets=values(&initial_state,b)?;
     for frame in &mut frames{frame["targets"]=values(&frame["state"],b)?;}
     let mut materials=dye_material_channels(config,&initial_state,&frames,clock,b,c)?;
-    let mut wetness=wetness_material_channels(config,&initial_state,&frames,clock,b,c)?;
+    let (mut wetness,wet_topology)=if !config["wetTopology"].is_null(){
+        super::wet_topology::produce(input,&initial_state,&frames,clock,b,c)?
+    }else{(wetness_material_channels(config,&initial_state,&frames,clock,b,c)?,Value::Null)};
+    if periodic&&!wet_topology.is_null(){
+        let keys=array(&wet_topology["keys"])?;
+        if keys.len()<2||keys[0]["activeFaces"]!=keys[keys.len()-1]["activeFaces"]||
+            keys[0]["activeFaces"]!=keys[keys.len()-2]["activeFaces"]{
+            return Err("E_EVIDENCE: actual sampled wet subcomplex is not closed across the periodic step seam".into());
+        }
+    }
     if materials.is_null(){materials=wetness;}
     else if !wetness.is_null(){
         let Value::Array(mut channels)=wetness["channels"].take()else{return Err("E_BINDING: actual wetness curves".into())};
@@ -472,6 +481,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
         "wetnessObservation":"step-values-at-declared-render-clock; no unsampled dry-front pixel claim","geometryMutated":false});
     let Value::Object(fields)=evidence else{return Err("E_INTEGRITY: actual independent liquid evidence")};
     for (key,value) in fields{result[key.as_str()]=value;}
+    if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
     Ok(result)
 }
 

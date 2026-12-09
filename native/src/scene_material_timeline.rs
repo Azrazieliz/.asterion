@@ -404,7 +404,44 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         }
     }
     if base.materials.len()!=posed.materials.len(){return Err("E_BINDING: posed material slot count changed".into());}
-    Ok(json!({"state":"observed-agreement","sampleSeconds":time,"clockCell":[&times[cell],&times[end]],"channels":result,
+    let wet=&timeline["closure"]["conservation"]["wetTopology"];
+    let topology=if wet.is_null(){Value::Null}else{
+        let name=wet["component"].as_str().ok_or("E_BINDING: actual wet surface name")?;
+        let mut selected=None;
+        for (i,part) in bindings.iter().enumerate(){
+            b.charge(32,c)?;
+            if part["id"]==name&&selected.replace((i,part)).is_some(){return Err("E_BINDING: ambiguous wet surface instance".into());}
+        }
+        let (index,part)=selected.ok_or("E_BINDING: missing actual wet surface instance")?;
+        let old=base.instances.get(index).ok_or("E_BINDING: actual base wet surface")?;
+        let new=posed.instances.get(index).filter(|v|v.node==old.node&&v.primitive==old.primitive)
+            .ok_or("E_BINDING: actual posed wet surface")?;
+        let faces=&new.geometry.triangles;
+        b.charge(u64::try_from(faces.len())?.checked_mul(64).ok_or("E_LIMIT: wet face incidence work")?,c)?;
+        if &old.geometry.triangles!=faces{return Err("E_BINDING: actual wet index domain changed".into());}
+        let source_faces=part["faceMaterials"].as_array().filter(|v|v.len()==faces.len()).ok_or("E_BINDING: actual wet source face catalog")?;
+        b.reserve(u64::try_from(faces.len())?.checked_mul(64).ok_or("E_LIMIT: independent wet face mask scratch")?)?;
+        let mut source_slots=Vec::new();let mut visible=Vec::new();
+        for (i,face) in faces.iter().enumerate(){
+            b.charge(128,c)?;
+            let source=usize::try_from(source_faces[i].as_u64().ok_or("E_BINDING: source wet material index")?)?;
+            let old_slot=old.face_material(i);let new_slot=new.face_material(i);
+            let original=base.materials.get(old_slot).ok_or("E_BINDING: original wet material")?;
+            let actual=posed.materials.get(new_slot).ok_or("E_BINDING: actual wet material")?;
+            let cutoff=original.mask.filter(|v|v.is_finite()&&*v>0.&&*v<=1.).ok_or("E_SCOPE: wet faces require opaque admitted MASK cutoff")?;
+            if old_slot!=new_slot||original.blend||actual.blend||original.base[3]!=1.||actual.base[3]!=1.||
+                original.base_texture.is_some()||actual.base_texture.is_some()||
+                !slots.contains_key(&(new_slot,Property::Visibility))||
+                [old,new].iter().any(|instance|instance.geometry.colors.as_ref().is_some_and(|colors|
+                    face.iter().any(|v|colors.get(*v as usize).is_none_or(|color|color[3]!=1.)))){
+                return Err("E_SCOPE: wet subcomplex requires full-alpha faces with actual exclusive visibility controls".into());
+            }
+            if actual.mask!=Some(cutoff)&&actual.mask!=Some(2.){return Err("E_EVIDENCE: actual wet visibility is not binary".into());}
+            source_slots.push(source);visible.push(actual.mask==Some(cutoff));
+        }
+        crate::owned_mechanics::wet_topology::observe(native,name,faces,&source_slots,&visible,cell,b,c)?
+    };
+    Ok(json!({"state":"observed-agreement","wetTopology":topology,"sampleSeconds":time,"clockCell":[&times[cell],&times[end]],"channels":result,
         "closedValueAndDerivative":seam,"scope":"actual-posed-renderer-material-factors-and-unchanged-off-track-factors",
         "renderedVisibilityEveryFactorProved":false,"continuousRasterTrajectoryProved":false}))
 }

@@ -71,6 +71,21 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         return Err("E_CLOCK: native liquid window cannot skip or duplicate an actual key".into());
     }
     old.push(super::super::copy(&end,b,c)?);
+    let topology=&mut before["wetTopology"];let next_topology=&mut win["wetTopology"];
+    if topology.is_null()!=next_topology.is_null(){return Err("E_BINDING: resumed wet subcomplex presence changed".into());}
+    if !topology.is_null(){
+        for field in ["schema","component","rows","columns","verticalAxis","maximumBoundaryEdgesPerKey",
+            "sourceCellVertices","sourceHeightCoordinates","sourceFaceCells","sourceFaceMaterials","interpolation",
+            "scope","wholePhysicalCellCoverageProved","continuousWetFrontProved"]{
+            let retained=super::super::held(&topology[field],b,c)?;b.charge(retained,c)?;
+            if topology[field]!=next_topology[field]{return Err("E_BINDING: resumed wet subcomplex incidence changed".into());}
+        }
+        let prior=topology["keys"].as_array_mut().filter(|v|v.len()==step+1).ok_or("E_CLOCK: retained wet subcomplex key extent")?;
+        let next=next_topology["keys"].as_array_mut().filter(|v|v.len()==2).ok_or("E_CLOCK: resumed wet subcomplex window extent")?;
+        let retained=super::super::held(&next[0],b,c)?;b.charge(retained,c)?;
+        if prior.last()!=Some(&next[0])||next[1]["time"]!=end{return Err("E_BINDING: resumed wet topology differs at the shared boundary".into());}
+        prior.push(next[1].take());
+    }
     let win_drive=win["clippedForceEvidence"].take();
     if before["clippedForceEvidence"].is_null()!=win_drive.is_null(){return Err("E_BINDING: resumed clipped-force liquid coverage changed".into());}
     if !win_drive.is_null(){

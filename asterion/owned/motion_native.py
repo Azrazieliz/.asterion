@@ -185,6 +185,9 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-periodic-liquid-material-policy/1"},
         "maximumColorDifference":{**nonnegative,"maximum":1},"maximumColorRateDifferencePerSecond":nonnegative})
     schema["properties"]["liquidChannel"]["properties"]["allowDryCells"]={"type":"boolean"}
+    schema["properties"]["liquidChannel"]["properties"]["wetTopology"]=object_schema({
+        "schema":{"const":"asterion.native-wet-triangle-complex/1"},
+        "maximumBoundaryEdgesPerKey":{**integer_,"minimum":1}})
     schema["properties"]["liquidChannel"]["properties"]["wetnessMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_}),limits["coordinates"])
     schema["properties"]["liquidChannel"]["properties"]["maximumWarmCycles"]=integer_

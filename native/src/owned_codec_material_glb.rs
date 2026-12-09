@@ -3,7 +3,7 @@
 //! mechanical scene or imply that another renderer matches its pixels.
 use super::{glb_times,mechanical_glb,number,padded,Budget,Result,Value};
 use serde_json::json;
-use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 const EXT:&str="KHR_animation_pointer";
 fn unsupported(reason:&'static str)->Box<dyn std::error::Error>{Box::new(mechanical_glb::Unavailable(reason))}
@@ -315,6 +315,71 @@ fn f32_at(bytes:&[u8],n:usize)->f32{
 /// Read actual pointers and samples back from final bytes. Native smooth C1
 /// interpolation is a cubic with zero tangents, so coefficients of the
 /// actual Hermite and native Bernstein bases agree apart from key rounding.
+// Read the actual binary index accessor of each one-face wet primitive.
+// The preceding mechanical readback already verifies shared vertex domains.
+fn wet_triangle(doc:&Value,raw:&[u8],primitive:&Value,b:&mut Budget,c:&AtomicBool)->Result<[u32;3]>{
+    if primitive["mode"].as_u64().unwrap_or(4)!=4||!primitive["attributes"]["COLOR_0"].is_null(){
+        return Err("E_SCOPE: portable wet complex requires triangles without an extra vertex-alpha field".into());
+    }
+    let accessor=rows(&doc["accessors"])?.get(index(&primitive["indices"])?).ok_or("E_EXPORT: wet index accessor")?;
+    if accessor["type"]!="SCALAR"||accessor["count"]!=3||!accessor["sparse"].is_null()||accessor["normalized"]==true{
+        return Err("E_EXPORT: actual wet primitive is not exactly one indexed triangle".into());
+    }
+    let width=match accessor["componentType"].as_u64(){Some(5121)=>1,Some(5123)=>2,Some(5125)=>4,_=>return Err("E_EXPORT: actual wet index format".into())};
+    let view=rows(&doc["bufferViews"])?.get(index(&accessor["bufferView"])?).ok_or("E_EXPORT: wet index view")?;
+    if view["buffer"]!=0||!view["byteStride"].is_null(){return Err("E_EXPORT: actual packed wet index view".into());}
+    let offset=|v:&Value|if v.is_null(){Ok(0usize)}else{index(v)};
+    let local=offset(&accessor["byteOffset"])?;let count=3*width;
+    if local.checked_add(count).is_none_or(|end|end>index(&view["byteLength"]).unwrap_or(0)){return Err("E_EXPORT: wet index view range".into());}
+    let start=offset(&view["byteOffset"])?.checked_add(local).ok_or("E_LIMIT: wet index offset")?;
+    let data=raw.get(start..start.checked_add(count).ok_or("E_LIMIT: wet index extent")?).ok_or("E_EXPORT: wet index buffer range")?;
+    b.charge(128,c)?;
+    let mut face=[0u32;3];
+    for (i,chunk) in data.chunks_exact(width).enumerate(){
+        let mut bytes=[0u8;4];bytes[..width].copy_from_slice(chunk);face[i]=u32::from_le_bytes(bytes);
+    }
+    Ok(face)
+}
+fn verify_wet_complex(source:&Value,doc:&Value,raw:&[u8],mesh:usize,curves:&BTreeMap<usize,(usize,Vec<bool>)>,keys:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let wet=&source["timeline"]["closure"]["conservation"]["wetTopology"];
+    let name=wet["component"].as_str().ok_or("E_BINDING: actual wet component name")?;
+    let parts=source["parts"].as_array().or_else(||source["components"].as_array()).ok_or("E_BINDING: actual portable wet source parts")?;
+    let mut found=None;
+    for part in parts{b.charge(32,c)?;if part["id"]==name&&found.replace(part).is_some(){return Err("E_BINDING: ambiguous actual wet component".into());}}
+    let part=found.ok_or("E_BINDING: missing actual wet component")?;
+    let source_slots=rows(&part["faceMaterials"])?;
+    let primitives=rows(&doc["meshes"][mesh]["primitives"])?;
+    let n=source_slots.len();
+    if n==0||curves.len()!=n||primitives.len()!=n{return Err("E_EXPORT: actual wet primitive count differs from source face universe".into());}
+    b.reserve(u64::try_from(n)?.checked_mul(256).ok_or("E_LIMIT: actual wet index incidence")?)?;
+    let mut by_slot=BTreeMap::new();let mut materials=Vec::new();
+    for (i,source_slot) in source_slots.iter().enumerate(){
+        b.charge(32,c)?;
+        let material=index(source_slot)?;
+        let (slot,values)=curves.get(&material).ok_or("E_EXPORT: missing wet primitive visibility curve")?;
+        if values.len()!=keys||by_slot.insert(*slot,i).is_some(){return Err("E_EXPORT: duplicate or incomplete wet primitive visibility".into());}
+        materials.push(material);
+    }
+    let mut actual=vec![None;n];
+    for primitive in primitives{
+        b.charge(32,c)?;
+        let ordinal=*by_slot.get(&index(&primitive["material"])?).ok_or("E_EXPORT: unexpected actual wet primitive material")?;
+        let face=wet_triangle(doc,raw,primitive,b,c)?;
+        if actual[ordinal].replace(face).is_some(){return Err("E_EXPORT: duplicated actual wet triangle".into());}
+    }
+    let faces=actual.into_iter().collect::<Option<Vec<_>>>().ok_or("E_EXPORT: missing actual wet triangle")?;
+    for key in 0..keys{
+        b.with_live_scope(|b|->Result<()>{
+            b.reserve(u64::try_from(n)?.checked_mul(8).ok_or("E_LIMIT: actual portable wet mask key")?)?;
+            let mut visible=Vec::new();visible.try_reserve_exact(n)?;
+            for material in &materials{b.charge(16,c)?;visible.push(curves[material].1[key]);}
+            crate::owned_mechanics::wet_topology::observe(source,name,&faces,&materials,&visible,key,b,c)?;
+            Ok(())
+        })?;
+    }
+    Ok(keys)
+}
+
 fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let blob=parsed(finished)?;
     let raw=blob.bin.as_deref().ok_or("E_EXPORT: actual animated material buffer")?;
@@ -343,6 +408,8 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
             return Err("E_EXPORT: actual material animation appended unexpected accessors or ranges".into());
         }
     }
+    let wet=&source["timeline"]["closure"]["conservation"]["wetTopology"];
+    let mut wet_curves=BTreeMap::<usize,(usize,Vec<bool>)>::new();let mut wet_mesh=None;
     let mut max_error=0f64;
     let mut claimed=BTreeSet::new();
     let mut copies=Slots::new();
@@ -384,6 +451,22 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
         let (strength,_)=material_factor(field,material)?;
         let values=rows(&expected["values"])?;
         group.check_keys(key.len())?;
+        if !wet.is_null()&&expected["component"]==wet["component"]&&field==Factor::Visibility{
+            let cutoff=material["alphaCutoff"].as_f64().unwrap_or(0.5);
+            let pbr=&material["pbrMetallicRoughness"];
+            if slots!=1||width!=1||mode!="STEP"||material["alphaMode"]!="MASK"||!(cutoff>0.&&cutoff<=1.)||
+                !pbr["baseColorTexture"].is_null()||(!pbr["baseColorFactor"].is_null()&&pbr["baseColorFactor"][3].as_f64()!=Some(1.)){
+                return Err("E_SCOPE: wet GLB faces need opaque admitted MASK material".into());
+            }
+            b.reserve(u64::try_from(key.len())?.checked_mul(8).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: actual wet pointer samples")?)?;
+            let mut observed=Vec::new();observed.try_reserve_exact(key.len())?;
+            for j in 0..key.len(){b.charge(16,c)?;let v=f32_at(output,j);
+                if v!=2.&&v!=cutoff as f32{return Err("E_EVIDENCE: actual portable wet mask is not binary".into());}
+                observed.push(v!=2.);
+            }
+            if wet_mesh.replace(final_incidence.mesh).is_some_and(|m|m!=final_incidence.mesh)||
+                wet_curves.insert(source_slot,(slot,observed)).is_some(){return Err("E_BINDING: divergent wet portable material incidence".into());}
+        }
         let mut previous=None;
         for (j,clock_key) in key.iter().enumerate(){
             let time=f32_at(clock,j);
@@ -440,6 +523,9 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
             }
         }
     }
+    let wet_verified=if wet.is_null(){0}else{
+        verify_wet_complex(source,&doc,raw,wet_mesh.ok_or("E_EXPORT: no actual wet visibility mesh")?,&wet_curves,key.len(),b,c)?
+    };
     // Eliminate only independently expected scoped copies. Every exact
     // index partition must still agree after reversing that material remap.
     for (mesh,source,slot) in expected_splits{
@@ -476,13 +562,16 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     Ok(json!({"requiredExtension":EXT,"actualChannels":input.len(),"exactClock":true,
         "decodedFullIntervalAbsoluteFactorErrorBound":if max_error==0.{0.}else{f64::from_bits(max_error.to_bits()+1)},
         "preservedVerifiedMechanicalScene":true,"independentlyScopedMaterialCopies":copies.len(),
-        "foreignRendererLightingOrPixelsVerified":false}))
+        "wetTopologyVerifiedKeys":wet_verified,"foreignRendererLightingOrPixelsVerified":false}))
 }
 
 pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let timeline=&source["timeline"];
     let tracks=rows(&timeline["materialChannels"]["channels"])?;
     if !tracks.iter().any(|row|row["interpolation"]=="harmonic-periodic"){return extend_linear(source,core,b,c);}
+    if !timeline["closure"]["conservation"]["wetTopology"].is_null(){
+        return Err(unsupported("wet subcomplex requires the actual non-harmonic material source authority"));
+    }
     let limit=harmonic_policy(policy)?;
     let result=b.with_live_scope(|b|->Result<_>{
         use crate::owned_mechanics::interval::Range;
