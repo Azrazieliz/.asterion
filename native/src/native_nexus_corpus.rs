@@ -128,6 +128,46 @@ fn add_original_requirement(result:&mut serde_json::Map<String,Value>,key:&str,
     Ok(())
 }
 
+/// Renewing a shared object must never use its first aliased occurrence to
+/// authorize a later expired or differently scoped construction grant.
+fn admit_live_original_occurrences<'a>(configuration:&'a Value,requirement:&Value,now:u64,b:&mut Budget<'_>)->Result<&'a str>{
+    let primary=operative::field(requirement,"corpus")?;
+    let ordinal=requirement["ordinal"].as_u64().ok_or("E_TYPE: exact original occurrence ordinal")?;
+    let root=declaration(configuration,primary)?;
+    let purpose=transport_purpose(&root["source"])?;
+    if requirement.get("transportPurpose").is_some_and(|v|v!=purpose)||
+        requirement.get("rightsReceipt").is_some_and(|v|v!=&root["rightsReceipt"]){
+        return Err("E_AUTHORITY: frozen original occurrence grant has changed".into());
+    }
+    let check=|name:&str,index:u64,b:&mut Budget<'_>|->Result<()>{
+        b.branch()?;
+        let source=declaration(configuration,name)?;
+        if source["count"].as_u64().is_none_or(|n|index>=n)||
+            source["notBefore"].as_u64().is_none_or(|time|time>now)||
+            source["expires"].as_u64().is_none_or(|time|time<=now)||
+            source["rightsReceipt"]!=root["rightsReceipt"]||transport_purpose(&source["source"])?!=purpose{
+            return Err("E_PERMISSION: every original capture occurrence must retain its live construction authority".into());
+        }
+        Ok(())
+    };
+    if let Some(value)=requirement.get("occurrences"){
+        let rows=value.as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact original occurrence roster")?;
+        let mut seen=BTreeSet::new();
+        for row in rows{
+            let name=operative::field(row,"corpus")?;
+            let index=row["ordinal"].as_u64().ok_or("E_TYPE: exact original occurrence ordinal")?;
+            check(name,index,b)?;
+            if !seen.insert((name,index)){return Err("E_INTEGRITY: duplicate exact original occurrence".into());}
+        }
+        if !seen.contains(&(primary,ordinal)){
+            return Err("E_INTEGRITY: canonical original occurrence is missing from its retained roster".into());
+        }
+    }else{
+        check(primary,ordinal,b)?; // Legacy singleton window.
+    }
+    Ok(purpose)
+}
+
 impl NativeSession{
     pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
         let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
@@ -193,9 +233,10 @@ impl NativeSession{
     pub(super) fn nexus_bind_original(&mut self,work:&Work,configuration:&Value,state:&mut Value,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if state["requiredOriginalsPhase"]!=state["phase"]||state["requiredOriginalsStep"]!=state["acquisitionCheckpoint"]["step"]{return Err("E_STALE: exact source window must be selected for the current acquisition checkpoint".into());}
         let key=operative::field(q,"key")?;let required=state["requiredOriginals"].get(key).cloned().ok_or("E_PERMISSION: original source is outside the actual next curriculum window")?;
-        let declared=declaration(configuration,operative::field(&required,"corpus")?)?;
-        let transport=transport_purpose(&declared["source"])?;
-        if required.get("transportPurpose").is_some_and(|v|v!=transport)||crate::native_session::input::immutable_nexus_receipt(&q["sourceReceipt"])?!=required["pin"]||q["sourceReceipt"]["purpose"]!=transport{return Err("E_AUTHORITY: actual renewed Nexus original grant retargeted frozen evidence".into());}
+        let current=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let transport=admit_live_original_occurrences(configuration,&required,current,b)?;
+        if crate::native_session::input::immutable_nexus_receipt(&q["sourceReceipt"])?!=required["pin"]||
+            q["sourceReceipt"]["purpose"]!=transport{return Err("E_AUTHORITY: actual renewed Nexus original grant retargeted frozen evidence".into());}
         let maximum=configuration["maximumOriginalCacheBytes"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: explicit bounded active-source cache grant")?;
         let maximum_work=configuration["maximumOriginalReadWork"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: finite actual original read-work allowance")?;
         let identity=&required["nativeIdentity"];let namespace=NamespaceId::from_str(operative::field(identity,"namespace")?)?;let object=SemanticId::from_str(operative::field(identity,"object")?)?;let metadata=SemanticId::from_str(operative::field(identity,"metadata")?)?;
@@ -218,6 +259,7 @@ impl NativeSession{
     }
     pub(super) fn nexus_runtime_configuration(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let required=self.nexus_needed(configuration,state,b,cancel)?;
         let current=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();for(key,pin)in required.as_object().ok_or("E_TYPE: exact live source window")?{
+            admit_live_original_occurrences(configuration,pin,current,b)?;
             let captured=&state["capturedOriginals"][key];if captured["pin"]!=pin["pin"]||captured["nativeIdentity"]!=pin["nativeIdentity"]||captured["expires"].as_u64().is_none_or(|v|v<=current){return Err("E_PENDING: acquire or renew the exact Nexus source window before native continuation".into());}
             self.source_at(operative::field(&captured["handle"],"namespace")?,operative::field(&captured["handle"],"revision")?)?;
         }
@@ -267,6 +309,20 @@ mod future_source_and_recovery_cases{
             assert!(add_original_requirement(&mut window,key,foreign,&mut b).is_err());
         }
         assert_eq!(window[key]["pin"],a["pin"]);
+    }
+    #[test]fn renewed_shared_original_never_inherits_a_live_grant_for_an_expired_alias(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let mut grant=declared();grant["notBefore"]=json!(0);grant["expires"]=json!(100);
+        let mut configuration=json!({"corpora":{"a":grant,"b":grant}});
+        let required=json!({"corpus":"a","ordinal":0,"transportPurpose":"train_owned_candidate",
+            "rightsReceipt":grant["rightsReceipt"],"occurrences":[{"corpus":"a","ordinal":0},{"corpus":"b","ordinal":0}]});
+        assert_eq!(admit_live_original_occurrences(&configuration,&required,20,&mut b).unwrap(),"train_owned_candidate");
+        configuration["corpora"]["b"]["expires"]=json!(20);
+        assert!(admit_live_original_occurrences(&configuration,&required,20,&mut b).is_err());
+        configuration["corpora"]["b"]=grant;
+        configuration["corpora"]["b"]["rightsReceipt"]=json!("different-owner-grant");
+        assert!(admit_live_original_occurrences(&configuration,&required,20,&mut b).is_err());
     }
     #[test]fn renewable_grant_fields_do_not_change_actual_native_source_identity(){
         let declaration=declared();let pin=asset_receipt(&declaration["source"],&asset()).unwrap();let mut original=pin.clone();original["expiresAtEpochMs"]=json!(1000);original["grant"]=json!("first-grant");original["uri"]=json!("content://fixture/first");
