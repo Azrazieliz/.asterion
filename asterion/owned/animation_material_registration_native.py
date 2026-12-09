@@ -38,12 +38,18 @@ def _pin(record):
     return {"evidenceRoot":root,"revision":revision,"mediaSha256":digest}
 
 
-def _anchors(row, observed, target, budget):
-    x,y,w,h=observed
-    if w<2 or h<2:
-        _fail("Rotation needs an actual two-dimensional observed patch")
-    tx,ty,tw,th=target
-    inside=lambda p,rect:rect[0]<=p[0]<rect[0]+rect[2] and rect[1]<=p[1]<rect[1]+rect[3]
+def _corners(rect):
+    x,y,w,h=rect
+    return {(x,y),(x+w-1,y),(x,y+h-1),(x+w-1,y+h-1)}
+
+
+def _inside(point,rect):
+    return rect[0]<=point[0]<rect[0]+rect[2] and rect[1]<=point[1]<rect[1]+rect[3]
+
+
+def _landmark_pairs(row,observed,target,budget,*,inverse=False):
+    if min(*observed[2:],*target[2:])<2:
+        _fail("Planar registration needs an actual two-dimensional observed patch")
     anchors=row.get("landmarks")
     if not isinstance(anchors,list) or not 4<=len(anchors)<=64:
         _fail("Lossless registration needs bounded independent fit and check landmarks")
@@ -53,19 +59,23 @@ def _anchors(row, observed, target, budget):
         if (not isinstance(anchor,dict) or set(anchor)!={"id","capture","target","partition"}
                 or not isinstance(anchor["id"],str) or not 0<len(anchor["id"].encode("utf-8"))<=256
                 or anchor["id"] in names or not _point(anchor["capture"]) or not _point(anchor["target"])
-                or not inside(anchor["capture"],observed) or not inside(anchor["target"],target)
+                or not _inside(anchor["capture"],observed) or not _inside(anchor["target"],target)
                 or tuple(anchor["capture"]) in seen or tuple(anchor["target"]) in seen_target
                 or anchor["partition"] not in ("fit","check")):
             _fail("Landmarks must identify distinct exact source and target lattice positions")
         at=tuple(anchor["capture"]); expected=tuple(anchor["target"])
-        (fit if anchor["partition"]=="fit" else checks).append((at,expected))
+        (fit if anchor["partition"]=="fit" else checks).append((expected,at) if inverse else (at,expected))
         names.add(anchor["id"]); seen.add(at); seen_target.add(expected)
-    # The complete accepted rectangle is witnessed, not a crop extrapolated
-    # outside the support of measured landmarks. At least one of its corners
-    # has to be in the reserved check set and cannot fit any candidate.
-    corners={(x,y),(x+w-1,y),(x,y+h-1),(x+w-1,y+h-1)}
-    if len(fit)<3 or not (corners&{a for a,_ in checks}) or corners-seen:
+    # No extrapolation beyond actual witnessed chart corners. The reserved
+    # corner is independently checked and not used to fit any coefficient.
+    corners=_corners(target if inverse else observed)
+    if len(fit)<3 or not (corners&{a for a,_ in checks}) or corners-(seen_target if inverse else seen):
         _fail("Original patch lacks full corner coverage and an independent corner check")
+    return fit,checks
+
+
+def _anchors(row, observed, target, budget):
+    fit,checks=_landmark_pairs(row,observed,target,budget)
     a=fit[0][0]
     b=fit[1][0]
     if not any((b[0]-a[0])*(c[1]-a[1])!=(b[1]-a[1])*(c[0]-a[0]) for c,_ in fit[2:]):
@@ -83,10 +93,40 @@ def _anchors(row, observed, target, budget):
         _fail("Original registration is inconsistent or geometrically ambiguous")
     axes,sign,offset=found[0]
     convert=lambda p:tuple(offset[i]+sign[i]*p[axes[i]] for i in range(2))
-    t_corners={(tx,ty),(tx+tw-1,ty),(tx,ty+th-1),(tx+tw-1,ty+th-1)}
-    if {convert(p) for p in corners}!=t_corners or any(convert(p)!=q for p,q in checks):
+    if {convert(p) for p in _corners(observed)}!=_corners(target) or any(convert(p)!=q for p,q in checks):
         _fail("Reserved direct landmarks contradict the fitted original tile or its exact extent")
     return convert
+
+
+def _affine_capture_sampler(row,observed,target,budget):
+    """Fit exact integer target→capture positions, never interpolated texels."""
+    fit,checks=_landmark_pairs(row,observed,target,budget,inverse=True)
+    (a,image_a),(b,image_b)=fit[:2]
+    bx,by=b[0]-a[0],b[1]-a[1]
+    third=next(((c,m) for c,m in fit[2:] if bx*(c[1]-a[1])!=by*(c[0]-a[0])),None)
+    if third is None:
+        _fail("Collinear observations cannot fit an affine chart registration")
+    c,image_c=third
+    cx,cy=c[0]-a[0],c[1]-a[1]
+    determinant=bx*cy-by*cx
+    matrix=[]; offset=[]
+    for i in range(2):
+        u,v=image_b[i]-image_a[i],image_c[i]-image_a[i]
+        m0,n0=divmod(u*cy-v*by,determinant)
+        m1,n1=divmod(bx*v-cx*u,determinant)
+        shift=image_a[i]-m0*a[0]-m1*a[1]
+        if n0 or n1 or any(not -(2**31)<=v<2**31 for v in (m0,m1,shift)):
+            _fail("Affine evidence does not land on the exact measured capture lattice")
+        matrix.append([m0,m1]);offset.append(shift)
+    if matrix[0][0]*matrix[1][1]==matrix[0][1]*matrix[1][0]:
+        _fail("Singular affine capture mapping cannot preserve distinct texels")
+    sample=lambda p:tuple(m[0]*p[0]+m[1]*p[1]+delta for m,delta in zip(matrix,offset,strict=True))
+    budget.charge(work=16*(len(fit)+len(checks)))
+    if any(sample(p)!=q for p,q in fit) or any(sample(p)!=q for p,q in checks):
+        _fail("Affine fit contradicts a measured original or reserved registration witness")
+    if any(not _inside(sample(p),observed) for p in _corners(target)):
+        _fail("At least one affine patch corner would extrapolate into unseen material")
+    return sample,{"matrix":matrix,"offset":offset,"captureBounds":observed,"maximumResamplingError":0}
 
 
 def _rect(value):
@@ -154,11 +194,17 @@ def _read_capture(record,maximum_bytes,maximum_pixels,budget):
 def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, maximum_pixels, maximum_samples, budget):
     native=calibration.get("native",{})
     witness=native.get("isolatedMaterialLatticeCalibration")
+    affine=isinstance(witness,dict) and witness.get("schema")=="asterion.native-isolated-material-lattice-calibration/2"
+    fields={"schema","derivative","partition","observationKind","captureOriginal",
+        "artworkSha256","backingId","region","frontRegion","originalOccluder","captureRect","sourceRect",
+        "landmarks","channels","sampling"}
+    if affine:
+        fields.add("maximumResamplingError")
     if (calibration.get("mime")!="application/asterion-native+json" or not isinstance(witness,dict)
-            or set(witness)!={"schema","derivative","partition","observationKind","captureOriginal",
-                "artworkSha256","backingId","region","frontRegion","originalOccluder","captureRect","sourceRect",
-                "landmarks","channels","sampling"}
-            or witness["schema"]!="asterion.native-isolated-material-lattice-calibration/1" or witness["derivative"]!="E04"
+            or set(witness)!=fields
+            or witness["schema"] not in ("asterion.native-isolated-material-lattice-calibration/1",
+                "asterion.native-isolated-material-lattice-calibration/2") or witness["derivative"]!="E04"
+            or affine and (type(witness["maximumResamplingError"]) is not int or witness["maximumResamplingError"]!=0)
             or witness["partition"]!="protected-independent" or witness["observationKind"]!="direct-isolated-srgb-layer-original"
             or not _digest(witness["artworkSha256"]) or not _rect(witness["captureRect"]) or not _rect(witness["sourceRect"])
             or witness["channels"] not in (3,4) or type(witness["channels"]) is not int):
@@ -175,9 +221,14 @@ def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, ma
     cx,cy,cw,ch=witness["captureRect"]
     channels=witness["channels"]
     samples=sw*sh*channels
-    if samples>maximum_samples or cw*ch!=sw*sh:
+    if samples>maximum_samples or not affine and cw*ch!=sw*sh:
         _fail("Registered capture does not fit the complete measured sample budget")
-    transform=_anchors(witness,witness["captureRect"],witness["sourceRect"],budget)
+    provenance=_pin(calibration)
+    if affine:
+        transform,lattice=_affine_capture_sampler(witness,witness["captureRect"],witness["sourceRect"],budget)
+        provenance["sourceLattice"]=lattice
+    else:
+        transform=_anchors(witness,witness["captureRect"],witness["sourceRect"],budget)
     pixels,retained=_read_capture(record,maximum_bytes,maximum_pixels,budget)
     output=0
     try:
@@ -187,12 +238,18 @@ def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, ma
         output=samples*40
         values=[None]*samples
         plane=sw*sh
-        for y in range(cy,cy+ch):
+        x0,y0,w,h=(sx,sy,sw,sh) if affine else (cx,cy,cw,ch)
+        for y in range(y0,y0+h):
             budget.charge(work=1)
-            for x in range(cx,cx+cw):
-                tx,ty=transform((x,y))
+            for x in range(x0,x0+w):
+                first,second=transform((x,y))
+                tx,ty=x,y
+                px,py=first,second
+                if not affine:
+                    tx,ty=first,second
+                    px,py=x,y
                 index=(ty-sy)*sw+(tx-sx)
-                original=pixels[y,x]
+                original=pixels[py,px]
                 if channels==3 and int(original[3])!=255:
                     _fail("An observed transparent source cannot be turned into opaque RGB paint")
                 for c in range(channels):
@@ -200,7 +257,7 @@ def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, ma
         return {**{k:witness[k] for k in ("backingId","region","frontRegion","originalOccluder","artworkSha256",
                                         "sourceRect","channels","sampling")},"samples":values,
                 "independentCalibration":{**cap,"partition":"protected-independent",
-                                          "registrationCalibration":_pin(calibration)}}
+                                          "registrationCalibration":provenance}}
     except BaseException:
         if output:
             budget.release(output)

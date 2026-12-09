@@ -89,7 +89,11 @@ def _check_isolated_backings(rows,extent,limit,subpixel=False):
         registration=pin.get("registrationCalibration") if isinstance(pin,dict) else None
         if registration is not None:
             keys.add("registrationCalibration")
-            if (not isinstance(registration,dict) or set(registration)!={"evidenceRoot","mediaSha256","revision"}
+            fields={"evidenceRoot","mediaSha256","revision"}
+            if isinstance(registration,dict) and "sourceLattice" in registration:
+                fields.add("sourceLattice")
+                _check_affine_registration(registration["sourceLattice"],rect)
+            if (not isinstance(registration,dict) or set(registration)!=fields
                     or not _material_digest(registration["mediaSha256"])
                     or registration["mediaSha256"] in (pin.get("mediaSha256"),row["artworkSha256"])
                     or any(not isinstance(registration[k],str) or not registration[k] or registration[k]=="self"
@@ -100,6 +104,25 @@ def _check_isolated_backings(rows,extent,limit,subpixel=False):
                 or pin["mediaSha256"]==row["artworkSha256"]
                 or any(not isinstance(pin[k],str) or not pin[k] or pin[k]=="self" for k in ("revision","evidenceRoot"))):
             raise OwnedFault("unacquired_layer_backings","A separately observed layer cannot treat the animated composite as its direct evidence")
+
+
+def _check_affine_registration(lattice,rect):
+    fields={"matrix","offset","captureBounds","maximumResamplingError"}
+    if (not isinstance(lattice,dict) or set(lattice)!=fields
+            or type(lattice["maximumResamplingError"]) is not int or lattice["maximumResamplingError"]!=0):
+        raise OwnedFault("invalid_layer_backings","Exact registration cannot relabel uncertain resampling as an observed original")
+    matrix,offset,crop=(lattice[key] for key in ("matrix","offset","captureBounds"))
+    integral=lambda row,n:isinstance(row,list) and len(row)==n and all(type(v) is int and -(2**31)<=v<2**31 for v in row)
+    if (not isinstance(matrix,list) or len(matrix)!=2 or not all(integral(row,2) for row in matrix)
+            or not integral(offset,2) or not integral(crop,4) or min(crop)<0 or min(crop[2:])==0
+            or matrix[0][0]*matrix[1][1]==matrix[0][1]*matrix[1][0]):
+        raise OwnedFault("invalid_layer_backings","Exact original affine registration must preserve distinct measured texels")
+    x,y,w,h=rect
+    for px,py in ((x,y),(x+w-1,y),(x,y+h-1),(x+w-1,y+h-1)):
+        for i in range(2):
+            position=matrix[i][0]*px+matrix[i][1]*py+offset[i]
+            if not crop[i]<=position<crop[i]+crop[i+2]:
+                raise OwnedFault("invalid_layer_backings","An affine registered corner leaves the actually measured capture")
 
 
 def _check_registered_backing_consensus(material):

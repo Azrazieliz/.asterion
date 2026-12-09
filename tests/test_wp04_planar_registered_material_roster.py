@@ -148,3 +148,61 @@ class PlanarRegisteredMaterialRoster(unittest.TestCase):
             original.write_bytes(png[:-1]+b"0")
             with self.assertRaises(OwnedFault):
                 enroll()
+
+    def test_exact_affine_registration_keeps_only_measured_sheared_and_strided_texels(self):
+        from hashlib import sha256
+        from pathlib import Path
+        import struct
+        from tempfile import TemporaryDirectory
+        import zlib
+
+        from asterion.owned.contracts import Budget
+
+        def chunk(name, body):
+            return struct.pack(">I",len(body))+name+body+struct.pack(">I",zlib.crc32(name+body))
+
+        values=[[(x+y*6,x*2+y*7,200-x-y*4,255) for x in range(6)] for y in range(5)]
+        scanlines=b"".join(b"\0"+bytes(v for pixel in row for v in pixel) for row in values)
+        png=(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",6,5,8,6,0,0,0))+
+             chunk(b"IDAT",zlib.compress(scanlines))+chunk(b"IEND",b""))
+        raw_digest=sha256(png).hexdigest()
+        self.profile["registeredMaterialRoster"].update(schema="asterion.native-registered-material-roster/2",
+            maximumOriginalBytes=4096,maximumCapturePixels=64)
+        marker=lambda i,p,q,partition:{"id":i,"target":p,"capture":q,"partition":partition}
+        registration={"schema":"asterion.native-isolated-material-lattice-calibration/2",
+            "derivative":"E04","partition":"protected-independent","observationKind":"direct-isolated-srgb-layer-original",
+            "captureOriginal":{"evidenceRoot":"raw","revision":"exact-capture-revision","mediaSha256":raw_digest},
+            "artworkSha256":self.target,"backingId":"sheared-observation","region":"rear","frontRegion":"ribbon","originalOccluder":"mask",
+            "sourceRect":[1,1,3,2],"captureRect":[0,0,6,5],"channels":4,"sampling":self.backing["sampling"],
+            "maximumResamplingError":0,"landmarks":[marker("a",[1,1],[1,1],"fit"),marker("b",[3,1],[3,1],"fit"),
+                         marker("c",[1,2],[2,3],"fit"),marker("d",[3,2],[4,3],"check")]}
+        auth=["raw","measurements","eval"]
+        self.records["measurements"]={"root":"measurements","mime":"application/asterion-native+json",
+            **self.record("f",{"isolatedMaterialLatticeCalibration":registration})}
+        with TemporaryDirectory() as path:
+            original=Path(path)/"layer.png"
+            original.write_bytes(png)
+            self.records["raw"]={"root":"raw","sha256":raw_digest,"source":{"revision":"exact-capture-revision"},
+                "path":str(original),"mime":"image/png","bytes":len(png)}
+            def enroll():
+                budget=Budget(1<<20,1<<20,1<<20)
+                cache={}
+                policy=animation_window_policy(self.profile,(2,3,4),1,actual=self.records,authorized=auth,
+                    budget=budget,registrations=cache)
+                pin_material_charts(policy,self.records,auth,registrations=cache)
+                return policy["revealedMaterialContinuity"]["isolatedBackings"][0],budget
+            tile,budget=enroll()
+            target=[values[y][x] for x,y in [(1,1),(2,1),(3,1),(2,3),(3,3),(4,3)]]
+            assert tile["samples"]==[v/127.5-1. for plane in zip(*target,strict=True) for v in plane]
+            pin=tile["independentCalibration"]["registrationCalibration"]["sourceLattice"]
+            assert pin=={"matrix":[[1,1],[0,2]],"offset":[-1,-1],
+                         "captureBounds":[0,0,6,5],"maximumResamplingError":0}
+            assert budget.reservations==len(tile["samples"])*40
+            registration["landmarks"][-1]["capture"]=[5,3]
+            with self.assertRaises(OwnedFault):
+                enroll()
+            registration["landmarks"][1]["capture"]=[4,1]
+            # This otherwise aligned image has a between-texel interior;
+            # exact source evidence cannot certify a synthesized sample.
+            with self.assertRaises(OwnedFault):
+                enroll()

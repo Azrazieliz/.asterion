@@ -340,6 +340,42 @@ impl Backing<'_>{
         Ok(observed)
     }
 }
+fn check_registered_source_lattice(value:&Value,rect:[usize;4],b:&mut Budget<'_>)->Result<()>{
+    b.charge(192,0)?;
+    let fields=value.as_object().ok_or("E_BINDING: exact source lattice registration")?;
+    if fields.len()!=4||value["maximumResamplingError"].as_i64()!=Some(0){
+        return Err("E_BINDING: unmeasured resampling cannot be admitted as a direct original".into());
+    }
+    let signed=|v:&Value|->Result<i128>{
+        let v=v.as_i64().and_then(|v|i32::try_from(v).ok()).ok_or("E_BINDING: bounded integral affine registration")?;
+        Ok(i128::from(v))
+    };
+    let pair=|row:&Value|->Result<[i128;2]>{
+        let row=row.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: two coordinates in affine source map")?;
+        Ok([signed(&row[0])?,signed(&row[1])?])
+    };
+    let rows=value["matrix"].as_array().filter(|r|r.len()==2).ok_or("E_BINDING: 2D integral affine source map")?;
+    let matrix=[pair(&rows[0])?,pair(&rows[1])?];
+    let offset=pair(&value["offset"])?;
+    if matrix[0][0]*matrix[1][1]==matrix[0][1]*matrix[1][0]{
+        return Err("E_BINDING: singular capture lattice is not an isolated observation".into());
+    }
+    let crop=value["captureBounds"].as_array().filter(|r|r.len()==4).ok_or("E_BINDING: admitted capture extent")?;
+    let crop=[signed(&crop[0])?,signed(&crop[1])?,signed(&crop[2])?,signed(&crop[3])?];
+    if crop[0]<0||crop[1]<0||crop[2]<=0||crop[3]<=0{
+        return Err("E_BINDING: exact affine source crop does not have positive observed area".into());
+    }
+    let [x,y,w,h]=rect.map(|v|v as i128);
+    for p in [[x,y],[x+w-1,y],[x,y+h-1],[x+w-1,y+h-1]]{
+        for i in 0..2{
+            let original=matrix[i][0]*p[0]+matrix[i][1]*p[1]+offset[i];
+            if original<crop[i]||original>=crop[i]+crop[i+2]{
+                return Err("E_BINDING: affine source correspondence leaves the pinned observed rectangle".into());
+            }
+        }
+    }
+    Ok(())
+}
 fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpixel:bool,allow_registration:bool,
     consensus:Option<BackingConsensus>,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
     let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
@@ -362,7 +398,8 @@ fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpi
             b.charge(96,0)?;
             let side_root=label(&registration["evidenceRoot"])?;
             let side_digest=digest(&registration["mediaSha256"])?;
-            if !allow_registration||registration.as_object().is_none_or(|pin|pin.len()!=3)||side_root=="self"
+            let lattice=registration.get("sourceLattice");
+            if !allow_registration||registration.as_object().is_none_or(|pin|pin.len()!=3+usize::from(lattice.is_some()))||side_root=="self"
                 ||side_root==root||side_digest==media||side_digest==artwork||label(&registration["revision"])?=="self"{
                 return Err("E_BINDING: separate immutable source registration calibration for raw planar backing".into());
             }
@@ -379,6 +416,9 @@ fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpi
         if rect[2]==0||rect[3]==0||rect[0].checked_add(rect[2]).is_none_or(|r|r>width)
             ||rect[1].checked_add(rect[3]).is_none_or(|r|r>height)||!matches!(channels,3|4){
             return Err("E_BINDING: measured original layer rectangle and channels".into());
+        }
+        if let Some(lattice)=registration.and_then(|pin|pin.get("sourceLattice")){
+            check_registered_source_lattice(lattice,rect,b)?;
         }
         let samples=row["samples"].as_array().filter(|v|product(&[rect[2],rect[3],channels]).is_ok_and(|n|n==v.len()))
             .ok_or("E_BINDING: exact native source sample extent for isolated layer")?;
@@ -2094,6 +2134,24 @@ mod cross_occluder_material_source_fixtures{
 mod mixed_original_backing_source_fixtures{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn exact_affine_source_contract_checks_all_corners_and_never_admits_resampling(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let mut lattice=json!({"matrix":[[1,1],[0,2]],"offset":[-1,-1],
+            "captureBounds":[0,0,6,5],"maximumResamplingError":0});
+        assert!(check_registered_source_lattice(&lattice,[1,1,3,2],&mut b).is_ok());
+        lattice["captureBounds"]=json!([0,0,4,5]);
+        assert!(check_registered_source_lattice(&lattice,[1,1,3,2],&mut b).is_err());
+        lattice["captureBounds"]=json!([0,0,6,5]);
+        lattice["maximumResamplingError"]=json!(0.01);
+        assert!(check_registered_source_lattice(&lattice,[1,1,3,2],&mut b).is_err());
+        lattice["maximumResamplingError"]=json!(0);
+        lattice["matrix"]=json!([[1,1],[2,2]]);
+        assert!(check_registered_source_lattice(&lattice,[1,1,3,2],&mut b).is_err());
+    }
 
     #[test]
     fn registered_consensus_reopens_each_original_tap_and_preserves_a_measured_color(){
