@@ -7,6 +7,7 @@ use crate::owned_mechanics::interval::{sqrt_range,Range};
 use serde_json::json;
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 const MIN_NATIVE_ROUGHNESS:f64=0.04;
+#[path="owned_poisson_colored_gloss.rs"]mod colored;
 
 #[derive(Clone,Copy)]
 enum Emitter{
@@ -123,7 +124,7 @@ impl<'a> Observation<'a>{
 struct IorSettings{indices:[f64;2],fresnel:Range,width:f64}
 struct Settings{
     samples:usize,boxes:usize,min_per_view:usize,min_views:usize,
-    sigma:f64,width:f64,leaf:f64,cosine_span:f64,edge_margin:f64,independent_light_cosine:f64,ior:Option<IorSettings>,
+    sigma:f64,width:f64,leaf:f64,cosine_span:f64,edge_margin:f64,independent_light_cosine:f64,ior:Option<IorSettings>,colored:Option<colored::Policy>,
 }
 impl Settings {
     fn read(value:&Value)->Result<Self>{
@@ -137,6 +138,7 @@ impl Settings {
             leaf:positive(&value["fitIntervalResolution"])?,cosine_span:positive(&value["minimumFitHalfAngleCosineSpan"])?,
             edge_margin:positive(&value["minimumInteriorBarycentricWeight"])?,
             independent_light_cosine:1.-positive(&value["minimumHeldoutLightDirectionCosineDeficit"])?,
+            colored:value.get("fitColoredSpecular").filter(|v|!v.is_null()).map(colored::Policy::read).transpose()?,
             ior:value.get("fitDielectricIor").filter(|v|!v.is_null()).map(|v|->Result<IorSettings>{
                 let indices=[positive(&v["minimum"])?,positive(&v["maximum"])?];
                 let width=positive(&v["maximumCompatibleWidth"])?;
@@ -148,6 +150,9 @@ impl Settings {
                 Ok(IorSettings{indices,fresnel:f0,width})
             }).transpose()?,
         };
+        if out.ior.is_some()&&out.colored.is_some(){
+            return Err("E_AUTHORITY: colored Fresnel fit requires a separately established ordinary dielectric IOR and roughness".into());
+        }
         if out.samples<1||out.boxes<2||out.min_per_view<1||out.min_views<2||out.sigma>10.||out.width>0.5||
             out.leaf<2f64.powi(-28)||out.leaf>out.width*0.25||out.cosine_span>=1.||out.edge_margin>=1./3.||!(0. ..1.).contains(&out.independent_light_cosine){
             return Err("E_AUTHORITY: bounded roughness identification and independent angular evidence policy".into());
@@ -251,7 +256,7 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
     }
     let target=Range::interval(lower.max(0.),upper);
     let certified_target=Range::interval(certified_lower.max(0.),certified_upper);
-    if settings.ior.is_none()&&(!target.defined||!certified_target.defined){
+    if settings.ior.is_none()&&settings.colored.is_none()&&(!target.defined||!certified_target.defined){
         return Err("E_UNACCEPTED: original angular data disagrees with one shared passive fixed-Fresnel dielectric lobe".into());
     }
     Ok(Some(Row{ndl,ndv,ndh,target,certified_target,grazing,spectral}))
@@ -450,7 +455,14 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
                 return Err("E_EVIDENCE: held-out lobe observation repeats a fitted lamp direction within signed calibration tolerance".into());
             }
         }}
-        let (portable,compatible,portable_ior,ior_compatible,boxes)=if let Some(ior)=&settings.ior{
+        let colored_fit=if let Some(p)=settings.colored{
+            let got=colored::fit(&fit_rows,p,settings.boxes,settings.leaf,b,c)?
+                .ok_or("E_UNACCEPTED: independently metered fit lamps do not identify the four standard colored Fresnel coefficients")?;
+            Some((p,got))
+        }else{None};
+        let (portable,compatible,portable_ior,ior_compatible,boxes)=if let Some((p,fit))=colored_fit{
+            (p.roughness,[p.roughness;2],Some(p.ior),None,fit.boxes)
+        }else if let Some(ior)=&settings.ior{
             let Some((r,n,r_range,n_range,boxes))=isolate_material(&fit_rows,&settings,ior,b,c)? else{
                 return Err("E_UNACCEPTED: separate original angular evidence does not jointly identify dielectric index and roughness".into());
             };
@@ -461,7 +473,8 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             };
             (f64::from(candidate as f32),compatible,None,None,boxes)
         };
-        let observed_at=|row:Row|if let Some(ior)=portable_ior{admits_material(row,portable,ior)}else{
+        let observed_at=|row:Row|if let Some((policy,fit))=colored_fit{colored::confirms(row,policy,fit)}
+        else if let Some(ior)=portable_ior{admits_material(row,portable,ior)}else{
             admits(profile(Range::exact(portable),row),row.certified_target)
         };
         let mut heldout_receipts=Vec::new();
@@ -483,10 +496,13 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             "fitIntervalsVisited":boxes,"fitViews":fit_captures,"heldoutViews":heldout_receipts,"lastFitHalfAngleCosineRange":[minimum,maximum],
             "dielectricIor":portable_ior,"fitCompatibleDielectricIorEnclosure":ior_compatible,
             "dielectricNormalIncidenceFresnel":portable_ior.map(|n|((n-1.)/(n+1.)).powi(2)).unwrap_or(0.04),
-            "fitsDielectricIndex":portable_ior.is_some(),"observedDiffuseDomain":if atlas.is_some(){"qualified-actual-texture-texels"}else{"qualified-actual-vertex-field"},
+            "fitsDielectricIndex":settings.ior.is_some(),
+            "standardSpecular":colored_fit.map(|(_,fit)|json!({"specularFactor":fit.strength,"specularColorFactor":fit.color})),
+            "compatibleSpecularFresnelCoefficients":colored_fit.map(|(_,fit)|fit.enclosure),
+            "observedDiffuseDomain":if atlas.is_some(){"qualified-actual-texture-texels"}else{"qualified-actual-vertex-field"},
             "maximumRadianceResidualSigma":settings.sigma,"heldoutUsedForFit":false,
             "fitObservedSceneFaceOrdinals":fit_face_support,"heldoutObservedSceneFaceOrdinals":heldout_face_support,
             "explicitAssumption":"one shared isotropic lobe on this editable material component; recorded measured strata do not prove constant angular response on unobserved faces",
-            "scope":"common isotropic dielectric material with pre-fitted linear diffuse and measured directional, point or spot illumination; no anisotropy, arbitrary specular color or empirical competence claim"}))
+            "scope":"common isotropic dielectric material with pre-fitted linear diffuse and measured directional, point or spot illumination; optional identified standard colored Fresnel with independently pinned roughness/IOR; no anisotropy or empirical competence claim"}))
     })
 }

@@ -6,7 +6,7 @@ use super::{array,atlas,count,dot,finite,positive,vector,Budget,Bvh,Capture,Poin
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
-struct Material{tint:Point,roughness:f64,ior:f64}
+struct Material{tint:Point,roughness:f64,ior:f64,specular:Option<(f64,Point)>}
 enum Diffuse{Vertex(Vec<Point>),Atlas{data:atlas::Atlas,face_base:usize}}
 impl Diffuse{
     fn color(&self,s:&Sample)->Option<Point>{match self{
@@ -40,7 +40,14 @@ fn actual_optical(material:&Value,known_atlas:bool)->Result<Material>{
     if !(0. ..=1.).contains(&roughness)||ior<1.{
         return Err("E_EXPORT: actual decoded angular material outside the controlled measurable profile".into());
     }
-    Ok(Material{tint:[factor[0],factor[1],factor[2]],roughness:roughness.max(0.04),ior})
+    let specular=material.pointer("/extensions/KHR_materials_specular").map(|value|->Result<_>{
+        if value.as_object().is_none_or(|v|v.len()!=2){return Err("E_EXPORT: calibrated colored lobe has only its actual authored factor and tint".into());}
+        let strength=scalar_default(&value["specularFactor"],-1.)?;
+        let rgb:Point=vector(&value["specularColorFactor"])?;
+        if !(0. ..=1.).contains(&strength)||rgb.iter().any(|v|*v<0.){return Err("E_EXPORT: passive actual portable colored Fresnel".into());}
+        Ok((strength,rgb))
+    }).transpose()?;
+    Ok(Material{tint:[factor[0],factor[1],factor[2]],roughness:roughness.max(0.04),ior,specular})
 }
 
 fn read_atlas(decoded:&Value,material:&Value,part:&Value,component:&Value,proof:&Value,
@@ -113,14 +120,20 @@ fn prediction(normal:Point,outgoing:Point,to_light:Point,incident:Point,material
     let h=unit(std::array::from_fn(|i|v[i]+l[i]))?;
     let nh=dot(n,h).clamp(0.,1.);let vh=dot(v,h).clamp(0.,1.);
     let optical=((material.ior-1.)/(material.ior+1.)).powi(2);
-    let fresnel=optical+(1.-optical)*(1.-vh).powi(5);
+    let grazing=(1.-vh).powi(5);
+    let fresnel=if let Some((strength,color))=material.specular{
+        color.map(|tint|strength*((1.-grazing)*(optical*tint).min(1.)+grazing))
+    }else{[optical+(1.-optical)*grazing;3]};
+    let reflected_flux=fresnel.into_iter().fold(0.,f64::max);
     let r4=material.roughness.powi(4);
     let d=r4/(std::f64::consts::PI*((1.-nh*nh)+r4*nh*nh).powi(2)).max(1e-8);
     let k=(1.+material.roughness).powi(2)/8.;
     let visible=(ni/(ni*(1.-k)+k))*(no/(no*(1.-k)+k));
-    let reflected=fresnel*d*visible/(4.*ni*no).max(1e-8);
     let mut result=[0.;3];
-    for i in 0..3{result[i]=finite(incident[i]*ni*((1.-fresnel)*material.tint[i]*base[i]/std::f64::consts::PI+reflected))?;}
+    for i in 0..3{
+        let reflected=fresnel[i]*d*visible/(4.*ni*no).max(1e-8);
+        result[i]=finite(incident[i]*ni*((1.-reflected_flux)*material.tint[i]*base[i]/std::f64::consts::PI+reflected))?;
+    }
     Ok(result)
 }
 fn measure(s:&Sample,obs:&super::gloss::Observation<'_>,attr:&Attr,faces:&[SceneFace],tree:&Bvh,margin:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
@@ -209,6 +222,9 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
             let actual=&decoded["document"]["materials"][count(&part["material"])?];
             let has_gloss=!proof["directionalGloss"].is_null();
             let known_atlas=!proof["uvTexture"].is_null();
+            if has_gloss&&actual["extensions"]["KHR_materials_specular"]!=proof["directionalGloss"]["standardSpecular"]{
+                return Err("E_EXPORT: reopened colored dielectric shader no longer matches the admitted original fit".into());
+            }
             let material=if has_gloss{Some(actual_optical(actual,known_atlas)?)}else{None};
             b.reserve(u64::try_from(positions.len())?.checked_mul(96).ok_or("E_LIMIT: actual decoded optical arrays")?)?;
             let normals=if has_gloss{
