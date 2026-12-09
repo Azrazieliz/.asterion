@@ -30,6 +30,17 @@ _QUERY = ("nativeQuery", "query")
 _PRODUCE = ("nativeInvoke", "derivativeInvoke", "nativeTask", "derivativeTask", "derivativeAction")
 _STUDY = ("nativeInvoke", "derivativeInvoke")
 _RECIPES = {
+    "D05": (
+        ("character", "character", _QUERY, ()),
+        ("breathing", "breathing", _QUERY, ()),
+        ("wind", "wind", _QUERY, ()),
+        ("conflicting", "conflicting", _QUERY, ()),
+        ("solve", "animation", _PRODUCE, ("character", "breathing", "wind")),
+        ("opening", "animation", _STUDY, ("solve",)),
+        ("closing", "animation", _STUDY, ("solve",)),
+        ("inside", "animation", _STUDY, ("solve",)),
+        ("adverse", "animation", _PRODUCE, ("breathing", "wind", "conflicting")),
+    ),
     "D08": (
         ("before", "character", _QUERY, ()),
         ("mirror", "character", ("nativeStagePatch",), ("before",)),
@@ -84,8 +95,9 @@ _RECIPES = {
         ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
     ),
 }
-_PRIMARY = {"D08": "character", "D09": "surface", "D10": "animation", "D15": "motion", "D19": "animation", "D24": "animation"}
+_PRIMARY = {"D05":"animation", "D08": "character", "D09": "surface", "D10": "animation", "D15": "motion", "D19": "animation", "D24": "animation"}
 _FIXED = {
+    "D05": ("character", "breathing", "wind", "conflicting", "animation"),
     "D08": (),
     "D09": ("original", "surface"),
     "D10": ("breathing", "wind", "animation", "art-style"),
@@ -100,6 +112,7 @@ _VIDEO = ("video/mp4", "video/quicktime", "video/webm")
 _GLB = ("model/gltf-binary",)
 # Actual named artifacts, from the actual step specified, independently read.
 _OUTPUTS = {
+    "D05": {},
     "D08": {},
     "D09": {"constructed-glb": ("construct", _GLB), "reconstructed-glb": ("reconstruct", _GLB)},
     "D10": {"apng": ("apng", _APNG), "ugoira": ("ugoira", _UGOIRA), "video": ("video", _VIDEO)},
@@ -198,8 +211,17 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                 fail("D08 needs the actual native rejection of the staged mirrored correction")
             if fixture == "D09" and stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
                 fail("D09 must actually reject the independently specified under-clearance candidate before export")
-            if fixture == "D19" and stage == "adverse" and index == len(rows)-1 and not row.get("expectedError"):
-                fail("D19 needs an actual independently selected incompatibility rejection")
+            if fixture in {"D05","D19"} and stage == "adverse" and index == len(rows)-1 and not row.get("expectedError"):
+                fail("Worked incompatible Motion needs an actual independently selected rejection", fixture=fixture)
+            d05_clocks = {"opening": Fraction(0), "closing": Fraction(6), "inside": Fraction(3,2)}
+            if fixture == "D05" and stage in d05_clocks and index == len(rows)-1:
+                inputs = request.get("inputs",request.get("params",{}).get("inputs",{}))
+                view = inputs.get("view",{}) if isinstance(inputs,dict) else {}
+                clock = d05_clocks[stage]
+                if (not isinstance(view,dict) or view.get("loopAnimation") is not False
+                        or type(view.get("time")) not in (int,float) or view["time"] != float(clock)
+                        or rational(view.get("cameraSourceTime")) != clock):
+                    fail("D05 actual renderer must explicitly observe independently selected native source time without loop aliasing", stage=stage)
             identity = stage if index == len(rows)-1 else f"{stage}:{index}"
             refs = _references(request, available)
             # Retain dependencies across multi-step task workflows, including
@@ -287,7 +309,7 @@ def validate_worked_request(request, frozen):
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
-    profiles = {"D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D24": "E04"}
+    profiles = {"D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D24": "E04"}
     if fixture not in frozen.get("fixtures", ()) or frozen.get("profile") != profiles[fixture]:
         fail("Worked scenario is not allocated to the actual derivative/fixture", fixture=fixture)
     if (compiled["experiment"] != request.get("experiments", {}).get("candidate")
@@ -994,6 +1016,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
     """
     if fixture not in _RECIPES:
         fail("Unknown WP04 worked trace", fixture=fixture)
+    if fixture == "D05":
+        from .wp04_shared_motion_observation import observe_shared_motion
+        return observe_shared_motion(native_state,(truth or {}).get("wp04SharedMotion"),budget)
     if fixture == "D08":
         steps = native_state["steps"]
         before = steps["prior-closure"]["result"]
