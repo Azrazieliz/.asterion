@@ -51,15 +51,16 @@ pub(crate) fn portable_harmonic_keys(raw:&Value,duration:&Value,times:&[f32],b:&
     Ok(result)
 }
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Color,Emissive,Opacity,Visibility,Metallic,Roughness,Ior,SpecularStrength,SpecularColor,BaseUvOffset,NormalMapScale,OcclusionMapStrength,VolumeDensity}
+enum Property{Color,Emissive,Opacity,Visibility,Metallic,Roughness,Ior,SpecularStrength,SpecularColor,CoatWeight,CoatRoughness,BaseUvOffset,NormalMapScale,OcclusionMapStrength,VolumeDensity}
 impl Property{
-    const ALL:[Self;13]=[Self::Color,Self::Emissive,Self::Opacity,Self::Visibility,Self::Metallic,Self::Roughness,Self::Ior,Self::SpecularStrength,Self::SpecularColor,Self::BaseUvOffset,
+    const ALL:[Self;15]=[Self::Color,Self::Emissive,Self::Opacity,Self::Visibility,Self::Metallic,Self::Roughness,Self::Ior,Self::SpecularStrength,Self::SpecularColor,Self::CoatWeight,Self::CoatRoughness,Self::BaseUvOffset,
         Self::NormalMapScale,Self::OcclusionMapStrength,Self::VolumeDensity];
     fn parse(value:&Value)->Result<Self>{match value.as_str(){
         Some("base-color-linear-rgb")=>Ok(Self::Color),Some("emissive-linear-rgb")=>Ok(Self::Emissive),
         Some("blend-opacity")=>Ok(Self::Opacity),Some("surface-visibility")=>Ok(Self::Visibility),Some("metallic-factor")=>Ok(Self::Metallic),
         Some("roughness-factor")=>Ok(Self::Roughness),Some("dielectric-ior")=>Ok(Self::Ior),Some("base-color-uv-offset")=>Ok(Self::BaseUvOffset),
         Some("specular-strength")=>Ok(Self::SpecularStrength),Some("specular-linear-rgb")=>Ok(Self::SpecularColor),
+        Some("clearcoat-strength")=>Ok(Self::CoatWeight),Some("clearcoat-roughness")=>Ok(Self::CoatRoughness),
         Some("normal-map-scale")=>Ok(Self::NormalMapScale),Some("occlusion-map-strength")=>Ok(Self::OcclusionMapStrength),
         Some("volume-density-scale")=>Ok(Self::VolumeDensity),
         _=>Err("E_UNSUPPORTED: typed native material property".into()),
@@ -72,6 +73,7 @@ impl Property{
         Self::Visibility=>!material.blend&&material.mask.is_some_and(|cut|cut.is_finite()&&cut>=0.),
         Self::Emissive|Self::Metallic|Self::Roughness=>!material.unlit,
         Self::SpecularStrength|Self::SpecularColor=>!material.unlit&&material.specular.is_some(),
+        Self::CoatWeight|Self::CoatRoughness=>!material.unlit&&material.clearcoat.is_some(),
         Self::Ior=>!material.unlit&&material.dielectric_ior>=1.&&material.diffuse_reflectance.is_none()&&
             material.mirror_reflectance.is_none()&&material.rough_conductor.is_none()&&material.volume_absorption.is_none(),
         Self::Color=>true,Self::BaseUvOffset=>material.base_texture.is_some(),
@@ -83,6 +85,7 @@ impl Property{
         Self::Color=>material.base[k],Self::Emissive=>material.emissive[k],Self::Opacity=>material.base[3],Self::Visibility=>material.mask?,
         Self::Metallic=>material.metallic,Self::Roughness=>material.roughness,Self::Ior=>material.dielectric_ior,
         Self::SpecularStrength=>material.specular.as_ref()?.strength,Self::SpecularColor=>material.specular.as_ref()?.color[k],
+        Self::CoatWeight=>material.clearcoat.as_ref()?.weight,Self::CoatRoughness=>material.clearcoat.as_ref()?.roughness,
         Self::BaseUvOffset=>material.base_texture.as_ref()?.transform[k][2],
         Self::NormalMapScale=>material.normal_texture.as_ref()?.1,
         Self::OcclusionMapStrength=>material.occlusion_texture.as_ref()?.1,
@@ -94,6 +97,8 @@ impl Property{
         Self::Metallic=>material.metallic=value,Self::Roughness=>material.roughness=value,
         Self::SpecularStrength=>material.specular.as_mut().ok_or("E_BINDING: native timed specular weight")?.strength=value,
         Self::SpecularColor=>material.specular.as_mut().ok_or("E_BINDING: native timed specular color")?.color[k]=value,
+        Self::CoatWeight=>material.clearcoat.as_mut().ok_or("E_BINDING: native timed clearcoat layer weight")?.weight=value,
+        Self::CoatRoughness=>material.clearcoat.as_mut().ok_or("E_BINDING: native timed clearcoat roughness")?.roughness=value,
         Self::Ior=>{
             if value<1.{return Err("E_RANGE: static legacy Fresnel mode cannot occur on a timed dielectric lane".into());}
             material.dielectric_f0=super::dielectric_fresnel(value)?;material.dielectric_ior=value;
@@ -116,6 +121,8 @@ impl Property{
         Self::Ior=>"ordinary-dielectric-index-before-Fresnel-normal-incidence-and-metallic-mixing",
         Self::SpecularStrength=>"ordinary-dielectric-F0-and-grazing-weight-before-linear-alpha-map",
         Self::SpecularColor=>"ordinary-dielectric-F0-tint-before-srgb-RGB-map-and-Fresnel-diffuse-conservation",
+        Self::CoatWeight=>"actual-independent-layer-weight-before-red-texture-and-coat-Fresnel",
+        Self::CoatRoughness=>"actual-independent-microfacet-width-before-green-texture-and-coat-normal",
         Self::BaseUvOffset=>"base-sampler-absolute-UV-offset-before-wrap-and-filter",
         Self::NormalMapScale=>"actual-normal-map-tangent-space-axis-scale-before-normalization",
         Self::OcclusionMapStrength=>"actual-occlusion-map-strength-on-ambient-and-hemisphere-light",
@@ -422,6 +429,12 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             ||!sampler_preserved(old.occlusion_texture.as_ref().map(|(t,_)|t),new.occlusion_texture.as_ref().map(|(t,_)|t),false)
             ||!sampler_preserved(old.specular.as_ref().and_then(|v|v.strength_map.as_ref()),new.specular.as_ref().and_then(|v|v.strength_map.as_ref()),false)
             ||!sampler_preserved(old.specular.as_ref().and_then(|v|v.color_map.as_ref()),new.specular.as_ref().and_then(|v|v.color_map.as_ref()),false)
+            ||!sampler_preserved(old.clearcoat.as_ref().and_then(|v|v.weight_map.as_ref()),new.clearcoat.as_ref().and_then(|v|v.weight_map.as_ref()),false)
+            ||!sampler_preserved(old.clearcoat.as_ref().and_then(|v|v.roughness_map.as_ref()),new.clearcoat.as_ref().and_then(|v|v.roughness_map.as_ref()),false)
+            ||!sampler_preserved(old.clearcoat.as_ref().and_then(|v|v.normal.as_ref()).map(|(t,_)|t),
+                new.clearcoat.as_ref().and_then(|v|v.normal.as_ref()).map(|(t,_)|t),false)
+            ||old.clearcoat.as_ref().and_then(|v|v.normal.as_ref()).map(|(_,n)|n.to_bits())!=
+                new.clearcoat.as_ref().and_then(|v|v.normal.as_ref()).map(|(_,n)|n.to_bits())
             ||(!slots.contains_key(&(i,Property::Visibility))&&old.mask.map(f32::to_bits)!=new.mask.map(f32::to_bits))
             ||(!slots.contains_key(&(i,Property::Ior))&&old.dielectric_f0.to_bits()!=new.dielectric_f0.to_bits())
             ||old.blend!=new.blend||old.unlit!=new.unlit||old.double_sided!=new.double_sided||old.volume_absorption!=new.volume_absorption{

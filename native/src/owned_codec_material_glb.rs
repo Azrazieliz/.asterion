@@ -10,13 +10,15 @@ fn unsupported(reason:&'static str)->Box<dyn std::error::Error>{Box::new(mechani
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_EXPORT: conventional material animation index")?)?)}
 fn rows(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_EXPORT: conventional material animation extent".into())}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Factor{Metallic,Roughness,Ior,SpecularStrength,SpecularColor,Color,Opacity,Visibility,Emissive,UvOffset,NormalMapScale,OcclusionMapStrength}
+enum Factor{Metallic,Roughness,Ior,SpecularStrength,SpecularColor,CoatWeight,CoatRoughness,Color,Opacity,Visibility,Emissive,UvOffset,NormalMapScale,OcclusionMapStrength}
 impl Factor{
     fn suffix(self)->&'static str{match self{
         Self::Metallic=>"/pbrMetallicRoughness/metallicFactor",Self::Roughness=>"/pbrMetallicRoughness/roughnessFactor",
         Self::Ior=>"/extensions/KHR_materials_ior/ior",
         Self::SpecularStrength=>"/extensions/KHR_materials_specular/specularFactor",
         Self::SpecularColor=>"/extensions/KHR_materials_specular/specularColorFactor",
+        Self::CoatWeight=>"/extensions/KHR_materials_clearcoat/clearcoatFactor",
+        Self::CoatRoughness=>"/extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor",
         Self::Color|Self::Opacity=>"/pbrMetallicRoughness/baseColorFactor",
         // The glTF Object Model targets baseColorFactor as a whole
         // float4, not individual vector components. The independent
@@ -29,6 +31,7 @@ impl Factor{
     }}
     fn width(self)->usize{match self{Self::Color|Self::Opacity=>4,Self::Emissive|Self::SpecularColor=>3,Self::UvOffset=>2,_=>1}}
     fn is_specular(self)->bool{matches!(self,Self::SpecularStrength|Self::SpecularColor)}
+    fn is_clearcoat(self)->bool{matches!(self,Self::CoatWeight|Self::CoatRoughness)}
     fn ty(self)->&'static str{match self.width(){4=>"VEC4",3=>"VEC3",2=>"VEC2",_=>"SCALAR"}}
 }
 fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
@@ -42,6 +45,7 @@ fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
     let factor=match row["property"].as_str(){
         Some("metallic-factor")=>Factor::Metallic,Some("roughness-factor")=>Factor::Roughness,Some("dielectric-ior")=>Factor::Ior,
         Some("specular-strength")=>Factor::SpecularStrength,Some("specular-linear-rgb")=>Factor::SpecularColor,
+        Some("clearcoat-strength")=>Factor::CoatWeight,Some("clearcoat-roughness")=>Factor::CoatRoughness,
         Some("base-color-linear-rgb")=>Factor::Color,Some("blend-opacity")=>Factor::Opacity,Some("surface-visibility")=>Factor::Visibility,
         Some("emissive-linear-rgb")=>Factor::Emissive,Some("base-color-uv-offset")=>Factor::UvOffset,
         Some("normal-map-scale")=>Factor::NormalMapScale,Some("occlusion-map-strength")=>Factor::OcclusionMapStrength,
@@ -86,11 +90,14 @@ pub(super) fn check_profile(source:&Value,policy:&Value,b:&mut Budget,c:&AtomicB
 }
 fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     let unlit=!material["extensions"]["KHR_materials_unlit"].is_null();
-    if (matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Ior|Factor::Emissive|Factor::NormalMapScale|Factor::OcclusionMapStrength)||factor.is_specular())&&unlit{
+    if (matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Ior|Factor::Emissive|Factor::NormalMapScale|Factor::OcclusionMapStrength)||factor.is_specular()||factor.is_clearcoat())&&unlit{
         return Err(unsupported("the material curve needs an actual lit renderer path"));
     }
     if factor.is_specular()&&!material["extensions"]["KHR_materials_specular"].is_object(){
         return Err(unsupported("the native specular curve requires its actual authored standard material response"));
+    }
+    if factor.is_clearcoat()&&!material["extensions"]["KHR_materials_clearcoat"].is_object(){
+        return Err(unsupported("the native coat curve needs an actual authored standard coating layer"));
     }
     if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Color|Factor::Opacity)
         &&!material["pbrMetallicRoughness"].is_object(){
@@ -231,6 +238,13 @@ fn extension_list(base:&Value,track:&Value,field:&str)->Result<Value>{
             return Err(unsupported("the actual authored standard specular response is not declared in the portable asset"));
         }
         if !list.iter().any(|v|v==specular){list.push(json!(specular));}
+    }
+    if rows(&track["channels"])?.iter().any(|row|matches!(row["property"].as_str(),Some("clearcoat-strength"|"clearcoat-roughness"))){
+        let coat="KHR_materials_clearcoat";
+        if !base["extensionsUsed"].as_array().is_some_and(|v|v.iter().any(|v|v==coat)){
+            return Err(unsupported("the actually authored clearcoat layer is absent from the portable extension catalog"));
+        }
+        if !list.iter().any(|v|v==coat){list.push(json!(coat));}
     }
     Ok(Value::Array(list))
 }
@@ -826,19 +840,24 @@ mod fixtures{
         let source=json!({"joints":[],"components":[{"id":"surface","material":0,
             "vertices":[[-1,-1,0],[1,-1,0],[0,1,0]],"triangles":[[0,1,2]]}],
             "materials":[{"id":"glaze","baseColor":[0,0,0,1],"doubleSided":true,
-                "extensions":{"KHR_materials_specular":{"specularFactor":0,"specularColorFactor":[2,0,0]}}}],
+                "extensions":{"KHR_materials_specular":{"specularFactor":0,"specularColorFactor":[2,0,0]},
+                    "KHR_materials_clearcoat":{"clearcoatFactor":0.25,"clearcoatRoughnessFactor":0.75}}}],
             "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,
                 "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
                     {"component":"surface","material":0,"property":"specular-strength","interpolation":"linear","values":[[0],[1]]},
-                    {"component":"surface","material":0,"property":"specular-linear-rgb","interpolation":"smooth-c1","values":[[2,0,0],[0,0,1]]}]}}});
+                    {"component":"surface","material":0,"property":"specular-linear-rgb","interpolation":"smooth-c1","values":[[2,0,0],[0,0,1]]},
+                    {"component":"surface","material":0,"property":"clearcoat-strength","interpolation":"linear","values":[[0.25],[0.75]]},
+                    {"component":"surface","material":0,"property":"clearcoat-roughness","interpolation":"smooth-c1","values":[[0.75],[0.25]]}]}}});
         let (encoded,proof)=super::super::glb(&source,&mut b,&c)?;
-        assert_eq!(proof["materialFactorCurveObservation"]["actualChannels"],2);
+        assert_eq!(proof["materialFactorCurveObservation"]["actualChannels"],4);
         let budget=RenderBudget::default();
         let reopened=NativeAsset::load(&encoded,&Value::Null,json!({}),&budget,&c)?;
         let mut view=NativeView::default();view.animation=Some(0);view.loop_animation=false;view.time=0.5;
         let observed=reopened.render(64,64,&view,&budget,&c)?.material_at(0,0,0)?;
         assert_eq!(observed["standardSpecular"]["strength"],0.5);
         assert_eq!(observed["standardSpecular"]["linearColor"],json!([1.,0.,0.5]));
+        assert_eq!(observed["standardClearcoat"]["weight"],0.5);
+        assert_eq!(observed["standardClearcoat"]["roughness"],0.5);
         Ok(())
     }
     #[test]
