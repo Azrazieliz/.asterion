@@ -161,6 +161,55 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertTrue(self.evaluate("artwork.tap-observed", {**inputs,
             "originalCells": [lower, {**front, "opacity": 1.}]}))
 
+    def observed_stack_fixture(self):
+        # Three disjoint original footprints become one ordered output ray.
+        # Each original material is separately visible and the output pixel
+        # itself contains a different original background observation.
+        originals, moved = [], []
+        positions = [(0.,0.), (2.,0.), (0.,2.)]
+        output_triangle = [[2.,2.],[3.,2.],[2.,3.]]
+        for layer, ((x,y),opacity) in enumerate(zip(positions,[1.,.5,.25])):
+            points = [[x,y],[x+1.,y],[x,y+1.]]
+            cell = {**self.raster_cell("layer-"+str(layer),layer), "points":points, "original":points}
+            originals.append(cell)
+            moved.append({**cell,"points":output_triangle,"opacity":opacity})
+        rgba = [[-1.,-1.,-1.,1.] for _ in range(16)]
+        rgba[0],rgba[2],rgba[8] = [1.,-1.,-1.,1.],[-1.,-1.,1.,1.],[-1.,1.,-1.,1.]
+        source = {"pixels":{"shape":[1,4,4,4],"values":[pixel[ch] for ch in range(4) for pixel in rgba]},
+            "locality":{"editable":[True]*16}}
+        return originals,moved,source
+
+    def test_native_raster_reconstructs_overlapping_originally_separate_layers(self):
+        originals,moved,source=self.observed_stack_fixture()
+        completion={"shape":[1,4,4,4,4],"values":[.9]*256}
+        result=self.evaluate("artwork.sample-pixel",{"cells":list(reversed(moved)),
+            "originalCells":originals,"source":source,"completion":completion,"completionIndex":0,"pixel":10})
+        # Independent over equation: opaque red, 1/2 blue, then 1/4 green.
+        self.assertEqual(result["values"],[-.25,-.5,-.25,1.])
+        self.assertFalse(result["inferred"])
+        self.assertIsNone(result["revealedMaterial"])
+        self.assertEqual([layer["region"] for layer in result["observedLayerComposition"]],
+            ["layer-0","layer-1","layer-2"])
+        self.assertEqual([layer["coverage"] for layer in result["observedLayerComposition"]],[1.,.5,.25])
+
+    def test_unobserved_transmitting_layer_never_becomes_source_observed(self):
+        originals,moved,source=self.observed_stack_fixture()
+        point=[2.,2.]
+        def compose(cells,original_cells):
+            current=self.evaluate("artwork.ordered-hits",{"cells":cells,"point":point})
+            original=self.evaluate("artwork.ordered-hits",{"cells":original_cells,"point":point})
+            return self.evaluate("artwork.compose-observed-ray",{"currentRay":current,"originalRay":original,
+                "originalCells":original_cells,"source":source,"point":point,"background":[-1.,-1.,-1.,1.]})
+        absent=originals[:2]
+        self.assertIsNone(compose(moved,absent))
+        mixed=deepcopy(originals)
+        mixed[2]["opacity"]=.5
+        self.assertIsNone(compose(moved,mixed))
+        # A known opaque nearest layer makes unknown rear material irrelevant.
+        result=compose([*moved[:2],{**moved[2],"opacity":1.}],originals[2:])
+        self.assertEqual(result["values"],[-1.,1.,-1.,1.])
+        self.assertEqual([layer["region"] for layer in result["layers"]],["layer-2"])
+
     def test_source_pigment_addition_combines_before_one_declared_clamp(self):
         law = {"value": [2.], "units": "srgb-unit", "operator": "add", "boundary": "clamp", "composition": "additive"}
         result = self.evaluate("artwork.pigment", {"pixels": [0., 0., 0., .25], "laws": [law, {**law, "value": [-2.]}]})
