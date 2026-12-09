@@ -305,6 +305,7 @@ def test_future_signed_k04_styles_ordinary_e03_and_saves_independently_editable_
             prompt=session.request(form)["actionPrompt"]
             assert prompt["contract"]["inputs"]["styleSource"]
             slot,=(s for s in prompt["cooperationSlots"] if s["id"]=="styleSource")
+            assert (slot["operation"],slot["requiredProfile"])==("style.apply","K04")
             return slot["offers"]
         assert not style_offers()
         limits=case["conformanceLimits"]
@@ -316,8 +317,10 @@ def test_future_signed_k04_styles_ordinary_e03_and_saves_independently_editable_
             "evaluator":{"namespace":evaluator["namespace"],"revision":evaluator["revision"],
                 "signingKeyFile":case["evaluatorSigningKeyFile"]},"attach":True,**limits})
         assert verdict["complete"] and verdict["generalQualityAcceptance"] is False
+        assert verdict["canonicalPublication"] is False and verdict["receiverParametersModified"] is False
         offer,=style_offers()
         assert offer["mechanism"]==before["style"]["mechanism"] and offer["profile"]=="K04"
+        assert offer["binding"]==verdict["usableBinding"]
         conformance=verdict["binding"]["witness"]
         assert offer["binding"]["sourceRevision"]==conformance["source_revision"]==files["style"]["revision"]
         assert offer["binding"]["requirement"]==conformance["requirement"]

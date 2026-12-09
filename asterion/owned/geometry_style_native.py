@@ -12,7 +12,7 @@ def style_contract():
 
 def style_slot():
     return {"id":"styleSource","label":"3D-compatible Art Style","semanticRole":"asterion:style/native",
-        "multiple":False,"required":False,"requiredContract":style_contract()}
+        "multiple":False,"required":False,"operation":"style.apply","requiredProfile":"K04","requiredContract":style_contract()}
 
 
 def style_functions(namespace, preparation):

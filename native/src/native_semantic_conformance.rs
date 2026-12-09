@@ -114,6 +114,11 @@ impl NativeSession{
         let operation=operative::field(selected,"operation")?;
         if namespace==self.source.namespace()||slot["operation"].as_str().is_some_and(|expected|expected!=operation){return Err("E_SCOPE: independent source export and exact declared operation".into());}
         let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
+        if let Some(expected)=slot["requiredProfile"].as_str(){
+            if !source.reader.manifest().manifest.profile.is_some_and(|profile|profile.to_string()==expected){
+                return Err("E_SCOPE: actual signed source derivative differs from the receiver cooperation slot".into());
+            }
+        }
         let(mechanism,offer)=self.conformance_contract(&source,operation,b)?;
         let(router,_router_memory)=self.host_router(q,b,cancel.clone())?;
         let policy_extent=router.foreign_policy_extent(namespace,revision,b.limits.memory_bytes)?;

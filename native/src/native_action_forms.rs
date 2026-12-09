@@ -206,6 +206,8 @@ impl NativeSession{
             let related=declaration.get("requiredRelatedContracts").filter(|value|!value.is_null()).map(|value|value.as_object().ok_or("E_TYPE: related cooperation requirements")).transpose()?;
             let mut selected=Vec::new();
             for primary in available.iter().filter(|offer|offer["semanticRole"]==role&&
+                declaration["operation"].as_str().is_none_or(|name|offer["operation"]==name)&&
+                declaration["requiredProfile"].as_str().is_none_or(|profile|offer["profile"]==profile)&&
                 fingerprint.as_ref().is_none_or(|required|offer["binding"]["requirement"]==*required)&&
                 (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query")))){
                 let mut offer=primary.clone();let mut complete=true;
