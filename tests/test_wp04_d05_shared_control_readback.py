@@ -190,6 +190,8 @@ def test_d05_real_character_body_cloth_and_two_motion_files_keep_one_coupled_nat
             balance=row["integration"]["independentViscousContinuousBalance"]
             assert balance["wholeIntervalCovered"] is True
             assert any(item["coordinate"]==extension and item["completePartition"] for item in balance["actualCoordinateReports"])
+            root_reaction=balance["independentlyReconstructedEquality"]
+            assert root_reaction["constraint"]==frozen["rootConstraintId"] and root_reaction["forcePivotCoordinate"]==root
             stroke=[]
             for vertices in parts:
                 columns=[controls(expr,old["coordinates"],old["velocity"],new["coordinates"],new["velocity"],end-first)

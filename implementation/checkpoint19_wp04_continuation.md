@@ -5439,3 +5439,12 @@ gap. A converged endpoint no longer passes this profile when an
 opening velocity makes the actual continuous trajectory wrong.
 General continuously loaded mixed contact and integration error
 certification remain separate source work.
+
+The mixed continuous observer can also reconstruct one explicitly
+authorized hard, frictionless equality reaction from a well-conditioned
+pivot's actual trajectory and signed original forces. The same
+interval reaction must explain every selected degree of freedom;
+the actual equality residual and force cap are separately checked.
+No solver multiplier or unproved load is substituted. This is a
+limited exact-authority reaction scope, not generalized unilateral
+mixed contact or arbitrary simultaneous load reconstruction.
