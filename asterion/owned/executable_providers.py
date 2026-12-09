@@ -402,14 +402,17 @@ class ExecutableNativeConstructor:
                             observed_layers=observed_artwork_layouts(assets["artwork_layer_acquisition"],actual,
                                 extent,spec.input_channels,artwork["limits"],budget)
                         timed_controls=free_controls(observed_layers,artwork)
-                        planar_defaults={**defaults,PLANAR_PLACEMENTS:[],FREE_ACTIONS:[],**free_defaults()}
+                        axis_overlap_control={"id":"motionOverlapMode","label":"Overlapping Motion","type":"choice","default":"source",
+                            "options":[{"value":"source","label":"Keep each Motion’s composition"},
+                                {"value":"disjoint-axes","label":"Combine independent horizontal and vertical moves"}]}
+                        planar_defaults={**defaults,PLANAR_PLACEMENTS:[],FREE_ACTIONS:[],**free_defaults(),"motionOverlapMode":"source"}
                         plan["input_defaults"]=planar_defaults
                         plan["contract"]=contract(operation,["instruction","seed","revision",*planar_defaults],
                             ["artifacts","objects","outputs","construction","state"],nullable=planar_defaults)
                         gif=gif_policy(profile["gif"])
                         duration_control={"id":"duration","label":"Duration","type":"number","minimum":0.001,
                             "units":"seconds","default":profile["duration"]}
-                        controls=[duration_control,format_control(),*timed_controls]
+                        controls=[duration_control,format_control(),axis_overlap_control,*timed_controls]
                         from .animation_exports import playback_control, stream_format_control
                         controls.append(playback_control())
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
@@ -752,7 +755,8 @@ class ExecutableNativeConstructor:
                                     "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
                                     "multiple":True,"required":False}],
                                 "parameterControls":[duration_control,{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),*timed_controls,*temporal_flow_controls],
+                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),
+                                    axis_overlap_control,*timed_controls,*temporal_flow_controls],
                                 "typedPlanarActions":free_schema(artwork),"inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         from .artwork_motion_native import artwork_schema
                         artwork_context_count=math.prod(profile["latent_shape"][-2:])

@@ -355,6 +355,9 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
     clipped=Call("artwork.sample-clock",V("artwork"),V("receiver"),V("sources"),duration,count,G(inputs,"/"+PORT,C([])))
     combined=L([("clips",clipped)],Merge(V("clips"),R(fields=Concat(G(V("clips"),"/fields"),G(V("originalActions"),"/fields")),
         authoredPlayback=G(V("originalActions"),"/authoredPlayback"))))
+    overlap_mode=G(inputs,"/motionOverlapMode",C("source"))
+    raw_sampled=T(Q("eq",V("originalActions"),C(None)),clipped,
+        T(Q("eq",Len(V("sources")),C(0)),V("originalActions"),combined))
     return L([("sources", Call("artwork.sources", G(inputs, "/motionSources", C([])))),
         ("sourceRequired", Require(Q("ne", V("source_state"), C(None)), C(True), "actual-source-artwork-for-native-animation")),
         ("proposal", T(Q("eq", G(inputs, "/nativeArtwork", C(None)), C(None)), proposal, G(inputs, "/nativeArtwork"))),
@@ -365,13 +368,16 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
             Call("artwork.free.timeline",V("artwork"),V("actions"),duration,count),C(None))),
         ("placementScope",Require(Either(Q("gt",Len(V("sources")),C(0)),Q("eq",Len(G(inputs,"/"+PORT,C([]))),C(0))),
             C(True),"a-native-Motion-placement-still-requires-a-live-clip")),
-        ("sampled",T(Q("eq",V("originalActions"),C(None)),clipped,
-            T(Q("eq",Len(V("sources")),C(0)),V("originalActions"),combined))),
+        ("rawSampled",raw_sampled),
+        ("sampled",Merge(V("rawSampled"),R(motionOverlapMode=overlap_mode,
+            fields=Call("artwork.admit-joint-axis-fields",G(V("rawSampled"),"/fields"),overlap_mode)))),
         ("edit", G(inputs, "/nativeAnimationCorrection", C(None))),
         ("controls", G(V("edit"), "/kinematicTargets", C([]))),
         ("physical", Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
+        ("overlapScope",Require(T(Q("eq",overlap_mode,C("disjoint-axes")),Q("eq",V("physical"),C(False)),C(True)),
+            C(True),"receiver-disjoint-axis-composition-is-kinematic-not-a-change-to-signed-physical-actuation")),
         ("authoredScope",Require(T(Q("ne",V("originalActions"),C(None)),Q("eq",V("physical"),C(False)),C(True)),
             C(True),"owner-timed-knot-kinematics-are-not-undeclared-physical-actuation")),
     ],R(artwork=V("artwork"),receiver=V("receiver"),sources=V("sources"),sampled=V("sampled"),physical=V("physical"),
@@ -509,6 +515,32 @@ def _coupled_functions(functions, define, call, policy):
         Require(Both(Q("ge", Len(V("knots")), C(2)), _all(Range(C(0), Z("sub", Len(V("knots")), C(1))),
             Q("gt", At(At(V("knots"), Z("add", V("item"), C(1))), C(0)), At(At(V("knots"), V("item")), C(0))))),
             weight, "ordered-actual-Motion-spatial-weight-knots"))))
+    # Coefficients belong to the *retargeted* operative law, not the donor
+    # axes. An exact zero component everywhere in a harmonic/cyclic cubic law
+    # cannot supply a competing coordinate constraint between sampled knots.
+    signed_driver=V("driver")
+    exact_zero=lambda value: Q("le",A("abs",value),C(0.))
+    harmonic_offset=G(signed_driver,"/offset",C([]))
+    terms=G(signed_driver,"/harmonics",C(None))
+    controls=G(signed_driver,"/controls",C([]))
+    d=V("dimension")
+    actual_terms=G({"op":"match","value":terms,"pattern":{"$var":"terms","$type":"array"}},"/matched")
+    harmonic=T(actual_terms,Map(Range(C(0),Len(harmonic_offset)),Both(exact_zero(At(harmonic_offset,d)),
+        _all(terms,Both(exact_zero(At(G(V("item"),"/sin"),d)),exact_zero(At(G(V("item"),"/cos"),d))))),"dimension"),C([]))
+    cubic=T(Q("ge",Len(controls),C(4)),Map(Range(C(0),Len(At(controls,C(0)))),
+        _all(controls,exact_zero(At(V("item"),d))),"dimension"),C([]))
+    define("signed-inactive-displacement-axes",["driver"],T(Q("eq",G(signed_driver,"/stateLaw",C(None)),C(None)),
+        T(Q("eq",G(signed_driver,"/basis",C(None)),C("harmonic")),harmonic,
+            T(Q("eq",G(signed_driver,"/basis",C(None)),C("periodic-cubic")),cubic,C([]))),C([])))
+    injected_keys=C(["receiverDisjointAxes","zeroSignedDisplacementComponents"])
+    keep_original=Q("eq",Q("in",At(V("entry"),C(0)),injected_keys),C(False))
+    cleared=Obj(Filter(Entries(V("item")),keep_original,"entry"))
+    annotated=Merge(V("item"),R(receiverDisjointAxes=C(True),
+        zeroSignedDisplacementComponents=T(Q("eq",G(V("item"),"/effect"),C("displacement")),
+            Call("artwork.signed-inactive-displacement-axes",G(V("item"),"/nativeDriver")),C([]))))
+    admitted_fields=Map(V("fields"),T(Q("eq",V("mode"),C("source")),cleared,annotated))
+    define("admit-joint-axis-fields",["fields","mode"],Require(Q("in",V("mode"),C(["source","disjoint-axes"])),
+        admitted_fields,"actual-selected-planar-Motion-overlap-policy"))
     native_driver = G(V("field"), "/nativeDriver")
     targets = T(Q("eq", G(native_driver, "/retarget/valueKind"), C("regional-offset")),
         Map(G(V("field"), "/transfer/targetLocators"), Require(Q("eq", G(V("item"), "/kind"), C("point")), G(V("item"), "/index"), "actual-transferred-artwork-point")),
@@ -517,6 +549,15 @@ def _coupled_functions(functions, define, call, policy):
     component = lambda field: T(Q("eq", Len(G(V("sample"), "/" + field)), C(2)), At(G(V("sample"), "/" + field), V("axis")),
         Require(Q("eq", Len(G(V("sample"), "/" + field)), Z("mul", Len(V("targets")), C(2))),
             At(G(V("sample"), "/" + field), Z("add", Z("mul", V("targetIndex"), C(2)), V("axis"))), "actual-planar-Motion-sample-extent"))
+    inactive=G(V("field"),"/zeroSignedDisplacementComponents",C([]))
+    axis=V("axis")
+    mask_index=T(Q("eq",Len(inactive),C(2)),axis,Z("add",Z("mul",V("targetIndex"),C(2)),axis))
+    proven_inactive=T(Both(Q("eq",Len(inactive),Len(G(V("sample"),"/value"))),
+        Either(Q("eq",Len(inactive),C(2)),Q("eq",Len(inactive),Z("mul",Len(V("targets")),C(2))))),
+        At(inactive,mask_index),C(False))
+    check_inactive=L([("proved",proven_inactive)],Require(T(V("proved"),Both(
+        exact_zero(At(V("position"),axis)),exact_zero(At(V("velocity"),axis))),C(True)),
+        Either(exact_zero(V("weight")),V("proved")),"actual-signed-zero-kinematic-axis-must-agree-with-position-and-velocity"))
     goal = L([("target", At(V("targets"), V("targetIndex"))), ("point", At(G(V("region"), "/points"), V("target"))),
         ("weight", call("weight", native_driver, G(point, "/coordinate"))),
         ("position", Map(C([0, 1]), component("value"), "axis")), ("velocity", Map(C([0, 1]), component("derivative"), "axis"))],
@@ -524,6 +565,8 @@ def _coupled_functions(functions, define, call, policy):
             value=T(Q("eq", G(V("field"), "/effect"), C("displacement")), Call("style.scale", V("position"), V("weight")), V("position")),
             velocity=T(Q("eq", G(V("field"), "/effect"), C("displacement")), Call("style.scale", V("velocity"), V("weight")), V("velocity")),
             combination=G(native_driver, "/composition", C("exclusive")),
+            inactiveReceiverAxes=T(Both(G(V("field"),"/receiverDisjointAxes",C(False)),
+                Q("eq",G(V("field"),"/effect"),C("displacement"))),Map(C([0,1]),check_inactive,"axis"),C([False,False])),
             objectiveWeight=T(Q("eq", G(V("field"), "/effect"), C("soft-trajectory")), G(native_driver, "/stiffness"), C(policy["goalWeight"])),
             source=Merge(R(pin=G(V("field"), "/source"), driver=G(V("field"), "/id")),
                 T(Q("eq",G(V("field"),"/placementId",C(None)),C(None)),R(),
@@ -572,7 +615,8 @@ def _coupled_functions(functions, define, call, policy):
     _continuous_contact_functions(functions, define, call, policy)
     coordinate_goals = Filter(V("goals"), Both(Q("eq", G(V("item"), "/point"), Z("div", V("coordinate"), C(2))),
         Q("ne", G(V("item"), "/effect"), C("hard-contact"))))
-    addends = Filter(V("members"), Q("eq", G(V("item"), "/effect"), C("displacement")))
+    addends = Filter(V("members"), Both(Q("eq", G(V("item"), "/effect"), C("displacement")),
+        Q("eq",At(G(V("item"),"/inactiveReceiverAxes",C([False,False])),V("axis")),C(False))))
     soft = Filter(V("members"), Q("eq", G(V("item"), "/effect"), C("soft-trajectory")))
     offsets = lambda key: _sum(Map(V("addends"), At(G(V("item"), "/" + key), V("axis"))))
     objectives = L([("members", coordinate_goals), ("axis", Z("rem", V("coordinate"), C(2))),

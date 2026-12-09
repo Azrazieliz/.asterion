@@ -77,6 +77,44 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertAlmostEqual(value["velocity"][0], 2.)
         self.assertAlmostEqual(value["velocity"][1], 2.)
 
+    def test_two_exclusive_motion_files_share_a_point_on_proven_disjoint_coordinates(self):
+        originals={"pointCount":3,"frame":"retargeted-flat-pixels","regions":[{"id":"shared-cloth",
+            "pointOffset":0,"anchors":[0],"points":[{"position":[0.,0.],"coordinate":0.},
+                {"position":[1.,0.],"coordinate":.5},{"position":[0.,3.],"coordinate":1.}]}],"contacts":[]}
+        def drive(name,value,velocity,coefficient):
+            return {"id":name,"source":{"namespace":name,"revision":"signed-original-r1","object":name+":motion"},
+                "effect":"displacement","units":"px","frame":"retargeted-flat-pixels",
+                "mapping":{"region":"shared-cloth","targetPoints":[1]},
+                "nativeDriver":{"basis":"harmonic","composition":"exclusive","offset":value,
+                    "harmonics":[{"order":1,"sin":coefficient,"cos":[0.,0.]}]},
+                "samples":[{"value":value,"derivative":velocity}]}
+        horizontal=drive("horizontal-sway",[1.,0.],[.5,0.],[.5,0.])
+        vertical=drive("vertical-lift",[0.,2.],[0.,.75],[0.,.75])
+        functions=reachable_functions("artwork.frame-with-targets")
+        functions.update(reachable_functions("artwork.admit-joint-axis-fields"))
+        body=R(result=Call("artwork.frame-with-targets",I("/artwork"),
+            Call("artwork.admit-joint-axis-fields",I("/fields"),I("/mode")),C(0),C([])))
+        def solve(fields,mode="disjoint-axes"):
+            return self.invoke(Program(body,functions),{"artwork":originals,"fields":fields,"mode":mode},["result"])["result"]
+        forward=solve([horizontal,vertical])
+        reverse=solve([vertical,horizontal])
+        self.assertEqual(forward["points"],reverse["points"])
+        self.assertEqual(forward["velocity"],reverse["velocity"])
+        self.assertEqual(forward["points"][1],[2.,2.])
+        self.assertEqual(forward["velocity"][2:4],[.5,.75])
+        with self.assertRaisesRegex(Exception,"overlapping-planar-displacements"):
+            solve([horizontal,vertical],"source")
+        # Sampled zero cannot prove a continuous channel idle: this axis
+        # carries an actual nonzero harmonic despite the returned knot value.
+        changing=deepcopy(vertical)
+        changing["nativeDriver"]["harmonics"][0]["sin"][0]=.1
+        with self.assertRaisesRegex(Exception,"overlapping-planar-displacements"):
+            solve([horizontal,changing])
+        contradicting=deepcopy(vertical)
+        contradicting["samples"][0]["derivative"][0]=.1
+        with self.assertRaisesRegex(Exception,"actual-signed-zero-kinematic-axis"):
+            solve([horizontal,contradicting])
+
     def test_directed_contact_and_contradictory_hard_sources_stay_explicit(self):
         objectives = [{"weight": 1., "right": -2., "velocity": 0.}]
         wall = {"id": "wall", "coefficients": [1.], "right": 0., "velocity": 0., "kind": "halfspace", "source": {"contact": "wall"}}

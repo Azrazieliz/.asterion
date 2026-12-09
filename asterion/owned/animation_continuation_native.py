@@ -797,7 +797,7 @@ def window_program(namespace, plan, entries, functions):
             "actual-native-appearance-protection-mask"))))
     exact_planes_supported=bool(not phased and learned_layer_policy is None and
         any(row["observedRenderPlanes"] for row in plan.get("observedArtworkLayers",())))
-    define("prior-sequence",["edit","total","delay","artwork","currentEditable","liveMotion","submittedActions","ownerRevision"],L([
+    define("prior-sequence",["edit","total","delay","artwork","currentEditable","liveMotion","submittedActions","ownerRevision","overlapMode"],L([
         ("history",Call("animation.source-state",V("edit"))),
         ("authoredActions",G(V("history"),"/ownerPlanarActions",C([]))),
         ("hasMotion",Either(V("liveMotion"),Q("gt",Len(V("authoredActions")),C(0)))),
@@ -807,6 +807,7 @@ def window_program(namespace, plan, entries, functions):
         ("shape",Require(Both(Q("eq",G(V("history"),"/schema"),C("asterion.native-planar-animation-source/1")),
             Q("eq",G(V("history"),"/operation"),C(plan["operation"])),
             Q("eq",G(V("history"),"/motionBound"),V("hasMotion")),
+            Q("eq",G(V("history"),"/motionOverlapMode",C("source")),V("overlapMode")),
             Q("eq",V("hasMotion"),Q("gt",Len(G(V("edit"),"/kinematicTargets",C([]))),C(0))),
             T(V("hasMotion"),Either(Q("eq",G(V("history"),"/replayableFromLatent",C(True)),C(True)),
                 Both(C(exact_planes_supported),Q("ne",G(V("history"),"/originalRecomposition",C(None)),C(None)))),C(True)),
@@ -1079,7 +1080,7 @@ def window_program(namespace, plan, entries, functions):
         ("currentEditable",call("appearance-permissions",V("artwork"),G(defer,"/nativeProtection",C(None)))),
         ("predecessor",T(Q("eq",V("edit"),C(None)),C(None),
             call("prior-sequence",V("edit"),V("total"),V("time"),V("artwork"),V("currentEditable"),
-                V("liveMotion"),V("submittedActions"),G(defer,"/revision")))),
+                V("liveMotion"),V("submittedActions"),G(defer,"/revision"),G(defer,"/motionOverlapMode",C("source"))))),
         ("authoredActions",T(Q("eq",parent,C(None)),V("submittedActions"),G(parent,"/authoredActions"))),
         ("hasMotion",Either(V("liveMotion"),Q("gt",Len(V("authoredActions")),C(0)))),
         ("basisEditable",T(Q("eq",parent,C(None)),G(V("artwork"),"/locality/editable",C(None)),G(parent,"/basisEditable"))),
@@ -1488,6 +1489,7 @@ def window_program(namespace, plan, entries, functions):
                 originalRecomposition=G(state,"/originalRecomposition",C(None)),
                 ownerPlanarActions=G(state,"/ownerPlanarActions",C([])),
                 nativeWindows=G(state,"/nativeWindows"),kinematicControls=G(motion,"/kinematicControls",C([])),
+                motionOverlapMode=G(defer,"/motionOverlapMode",C("source")),
                 correction=T(Q("eq",G(state,"/predecessor"),C(None)),C(None),R(source=G(state,"/predecessor/source"),
                     firstFrame=G(state,"/edit/firstFrame"),lastFrameExclusive=G(state,"/edit/lastFrameExclusive"),
                     regionDigest={"op":"digest","domain":"owned-planar-correction-region/v1","value":G(state,"/edit/region")},
