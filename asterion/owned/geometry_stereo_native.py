@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 
-from ..knowledge_providers import At,Both,C,Call,Filter,G,I,L,Len,Map,Merge,Program,Q,R,Require,T,V
+from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Require,T,V
 from .contracts import OwnedFault
 from .geometry_surface_native import surface_policy
 from .production_native import native_invocation,native_result,resource_functions,scoped_request,uuid_functions
@@ -187,7 +187,16 @@ def stereo_program(namespace, plan, operations):
     prepared_component=At(G(prepared_asset,"/components"),C(0))
     labels=G(prepared_component,"/faceLabels")
     regions_observed=Q("ne",G(prepared_component,"/reconstructionEvidence/semanticAttachments",C(None)),C(None))
+    fitting_originals=Concat(List(archived(G(scope,"/left")),archived(G(scope,"/right"))),
+        Map(G(scope,"/supportViews",C([])),archived(G(V("item"),"/original"))))
+    fitting_digests=Concat(G(scope,"/schemaData/sourceSha256"),Map(G(scope,"/supportViews",C([])),G(V("item"),"/sha256")))
+    seed_pin=G(scope,"/registrationDepth",C(None))
     observed_holdout=L([
+        ("distinct",Require(Both(T(Q("in",archived(heldout),fitting_originals),C(False),C(True)),
+            T(Q("in",G(scope,"/independentDepthSha256"),fitting_digests),C(False),C(True)),
+            T(Q("eq",seed_pin,C(None)),C(True),Both(Q("ne",archived(heldout),archived(seed_pin)),
+                Q("ne",G(scope,"/independentDepthSha256"),G(scope,"/registrationDepthSha256"))))),
+            C(True),"held-out depth must not duplicate any fitting original by pin or byte digest")),
         ("pin",resource("independentDepth",G(scope,"/independentDepthSha256"),["application/json"])),
         ("depth",invoke("depth_decode",bytes=G(V("pin"),"/bytes"))),
     ],R(depth=Require(Both(Q("eq",G(V("depth"),"/sourceSha256"),G(scope,"/independentDepthSha256")),
@@ -249,11 +258,10 @@ def stereo_program(namespace, plan, operations):
         ("support",Require(Both(Q("le",Len(support),C(cap["maximumSupportViews"]-1)),
             Q("ge",Len(support),C(cap["minimumCoherentSources"]-1))),support,"actual bounded signed calibrated support-view census")),
         ("support_reads",Map(V("support"),support_read,"view")),
-        ("holdout",T(Q("eq",heldout,C(None)),R(depth=C(None),pin=C(None)),observed_holdout)),
         ("registration",T(Q("eq",G(scope,"/schemaData/rightDepthTransfer",C(None)),C(None)),
             R(data=C(None),pin=C(None)),registration)),
         ("fit",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
-            calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"),registrationDepth=G(V("registration"),"/data"),
+            calibration=G(scope,"/schemaData"),heldout=C(None),registrationDepth=G(V("registration"),"/data"),
             supportViews=Map(V("support_reads"),R(bytes=G(V("item"),"/bytes"),sha256=G(V("item"),"/sha256"),
                 projection=G(V("item"),"/projection"),surveyedCamera=G(V("item"),"/surveyedCamera"),transferCamera=G(V("item"),"/transferCamera"),
                 measuredLens=G(V("item"),"/measuredLens"),projectionRaster=G(V("item"),"/projectionRaster"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
@@ -270,14 +278,17 @@ def stereo_program(namespace, plan, operations):
         ("requirements",G(V("prepared"),"/requirements")),
         ("encoded",invoke("export",media=V("asset"))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),
-        ("pins",R(calibration=archived(settings),left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
-            heldout=G(V("holdout"),"/pin"),registrationDepth=G(V("registration"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")),captureLineage=G(scope,"/captureLineage"))),
         ("binding",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),
             Q("eq",G(fitted,"/sourceSha256"),source_hashes),Q("eq",G(fitted,"/supportSourceSha256"),Map(V("support_reads"),G(V("item"),"/sha256")))),C(True),"actual original pair and independently reopened conventional stereo")),
         ("proof",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":requirement,
             "policy":preparation,"openDepthEvidence":C(None),"closedDepthEvidence":C(None),"trimPlane":C(None)}),
         ("observed",Require(Q("eq",G(V("proof"),"/state"),C("verified-structure")),V("proof"),
             "real editable stereo geometry and mesh UVs must reopen conventionally")),
+        # Request the exact evaluation original only after preparation,
+        # conventional encoding and independent structural verification.
+        ("holdout",T(Q("eq",heldout,C(None)),R(depth=C(None),pin=C(None)),observed_holdout)),
+        ("pins",R(calibration=archived(settings),left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
+            heldout=G(V("holdout"),"/pin"),registrationDepth=G(V("registration"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")),captureLineage=G(scope,"/captureLineage"))),
         ("heldoutReopen",L([("readback",invoke("stereo_reopen",decoded=V("decoded"),authored=V("asset"),heldout=G(V("holdout"),"/depth")))],
             Require(Both(G(V("readback"),"/usedActualActiveScene"),
                 Q("eq",G(V("readback"),"/reopenedGlbSha256"),G(V("encoded"),"/sha256"))),
@@ -287,7 +298,7 @@ def stereo_program(namespace, plan, operations):
         construction=R(asset=V("asset"),surfaceSourceAsset=V("initial"),surfaceProducer=C(plan["operation"]),
             surfacePreparation=V("prepared"),surfaceRequirements=requirement,exportVerification=V("observed"),
             rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),stereoEvidence=V("pins"),cameraCalibration=G(fitted,"/cameraCalibration"),
-            independentlyMeasuredDepth=G(fitted,"/independentDepthObservation"),independentReopenedDepth=V("heldoutReopen"),
+            independentlyMeasuredDepth=G(V("heldoutReopen"),"/nativeDepthObservation"),independentReopenedDepth=V("heldoutReopen"),
             directOriginalDepthConstruction=C(False),learnedProposalUsed=C(False),
             depthSources=C([]),epistemic=C("derived from calibrated color; unknown regions remain open"),
             empiricalAcceptance=C("pending")),

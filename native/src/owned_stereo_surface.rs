@@ -927,6 +927,48 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
     b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(result)
 }
 
+fn observe_prepared_native(authored:&Value,source:&Value,held:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if held.is_null(){
+        return Ok(json!({"state":"missing-independent-original-depth","heldoutUsedForFitting":false,
+            "actualVisibleDepthCount":0,"hitCount":0,"maximumErrorSigma":null}));
+    }
+    if authored["lengthUnit"]!="m"||authored["frame"].as_str().is_none_or(str::is_empty)||
+        held["schema"]!="asterion.depth-observations/1"||held["measurementState"]!="source-asserted-measured"||
+        held["frame"]!=authored["frame"]||held["depthConvention"]!="projective-denominator"||
+        held["imageOrigin"]!="top-left-pixel-centers"||held["lengthUnit"]!="m"||
+        held["independentPartition"]["role"]!="heldout"||
+        ["transform","flatNodeMatrix","nodeTransform","parentComponent"].iter().any(|key|!source[*key].is_null()){
+        return Err("E_EVIDENCE: independent metric depth belongs to the actual static prepared native stereo frame".into());
+    }
+    b.with_live_scope(|b|{
+        let mv=cap(limits,"maximumVertices")?;
+        let mf=cap(limits,"maximumTriangles")?;
+        let positions=source["vertices"].as_array().filter(|v|!v.is_empty()&&v.len()<=mv)
+            .ok_or("E_LIMIT: actual prepared stereo vertices for native held-out replay")?;
+        let indices=source["triangles"].as_array().filter(|v|!v.is_empty()&&v.len()<=mf)
+            .ok_or("E_LIMIT: actual prepared stereo triangles for native held-out replay")?;
+        let extent=positions.len().checked_add(indices.len()).and_then(|n|n.checked_mul(32))
+            .ok_or("E_LIMIT: prepared stereo ray workspace")?;
+        b.reserve(u64::try_from(extent)?)?;
+        let mut points=Vec::new();points.try_reserve_exact(positions.len())?;
+        for point in positions{b.charge(32,c)?;points.push(finite_row::<3>(point)?);}
+        let mut faces=Vec::new();faces.try_reserve_exact(indices.len())?;
+        for indices in indices{
+            b.charge(32,c)?;
+            let raw=indices.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual prepared oriented triangle")?;
+            let mut f=[0usize;3];
+            for (dst,index) in f.iter_mut().zip(raw){
+                *dst=usize::try_from(index.as_u64().ok_or("E_TYPE: native prepared vertex index")?)?;
+                if *dst>=points.len(){return Err("E_GEOMETRY: prepared native triangle index outside its source surface".into());}
+            }
+            faces.push(f);
+        }
+        let mut witness=observe_independent(&points,&faces,held,limits,b,c)?;
+        witness["preparedNativeSurface"]=json!(true);
+        Ok(witness)
+    })
+}
+
 /// Replay the original held-out metric witness on the independently decoded
 /// conventional active scene, not on the fitter's own point roster.
 pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -950,6 +992,9 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
         let mut vertices=Vec::new();let mut faces=Vec::new();
         let source=authored["components"].as_array().filter(|v|v.len()==1)
             .map(|v|&v[0]).ok_or("E_EXPORT: exactly one actual authored stereo surface")?;
+        // Reobserve the exact prepared editable native mesh, then release
+        // its ray workspace before traversing the actual conventional mesh.
+        let native_witness=observe_prepared_native(authored,source,&inputs["heldout"],limits,b,c)?;
         let source_colors=source["colors"].as_array();
         let scoped_labels=&source["reconstructionEvidence"]["semanticAttachments"];
         let labels_in_glb=&document["extras"]["asterionStereoObservedRegions"];
@@ -1032,6 +1077,7 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
             let declared=document["materials"].as_array().and_then(|v|v.first()).ok_or("E_EXPORT: actual stereo display material")?;
             if !declared["extensions"]["KHR_materials_unlit"].is_object(){return Err("E_EXPORT: observed stereo display color reinterpreted as reflectance".into());}
         }
+        checked["nativeDepthObservation"]=native_witness;
         checked["displayColorAccessorObserved"]=json!(seen_colors);
         checked["reopenedGlbSha256"]=decoded["sourceSha256"].clone();
         checked["usedActualActiveScene"]=json!(true);
@@ -1311,6 +1357,36 @@ mod future_calibrated_fixture{
         let mut reordered=decoded;
         reordered["parts"][0]["indices"]=json!([0,2,1]);
         assert!(observed(reordered,&asset).is_err());
+    }
+
+    #[test]
+    fn separately_reopens_prepared_native_surface_and_conventional_surface_against_original_depth(){
+        let native=json!({"frame":"metric-source","lengthUnit":"m","joints":[],
+            "materials":[{"id":"diagnostic","base_color":[0.5,0.5,0.5,1.],"metallic":0.0,"roughness":1.0}],
+            "components":[{"id":"observed-patch","vertices":[[-1.,-1.,2.],[1.,-1.,2.],[0.,1.,2.]],
+                "triangles":[[0,1,2]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.5,1.]],
+                "material":0}]});
+        let original=json!({"schema":"asterion.depth-observations/1","measurementState":"source-asserted-measured",
+            "frame":"metric-source","lengthUnit":"m","depthConvention":"projective-denominator","imageOrigin":"top-left-pixel-centers",
+            "independentPartition":{"role":"heldout"},"projection":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]],
+            "width":1,"height":1,"depth":[2.0],"sigma":[0.05],"valid":[true]});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let c=AtomicBool::new(false);
+        let reopen=|source:&Value|{
+            let mut b=Budget::new(1<<24,1<<28);
+            let encoded=crate::owned_codec::encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+            crate::owned_codec::decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap()
+        };
+        let observed=|decoded:Value,source:&Value|observe_export(&json!({"decoded":decoded,"authored":source,"heldout":original}),
+            &settings(),&mut Budget::new(1<<24,1<<28),&c);
+        let actual=observed(reopen(&native),&native).unwrap();
+        assert_eq!(actual["hitCount"],1);
+        assert_eq!(actual["nativeDepthObservation"]["hitCount"],1);
+        assert_eq!(actual["nativeDepthObservation"]["preparedNativeSurface"],true);
+        let mut shifted=native.clone();
+        for p in shifted["components"][0]["vertices"].as_array_mut().unwrap(){p[2]=json!(2.5);}
+        assert!(observed(reopen(&native),&shifted).is_err());
+        assert!(observed(reopen(&shifted),&native).is_err());
     }
 
     #[test]

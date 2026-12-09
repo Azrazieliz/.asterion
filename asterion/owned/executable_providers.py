@@ -1918,7 +1918,7 @@ class ExecutableNativeConstructor:
                         "stereo":enrollment["policy"]},"kernel":"media.decode","max_input_bytes":maximum_input,
                         "contract":contract(replay,["decoded","authored","heldout"],
                             ["state","actualVisibleDepthCount","hitCount","maximumErrorSigma","heldoutUsedForFitting",
-                             "reopenedGlbSha256","usedActualActiveScene","displayColorAccessorObserved"],
+                             "reopenedGlbSha256","usedActualActiveScene","displayColorAccessorObserved","nativeDepthObservation"],
                             nullable=["heldout","maximumErrorSigma"])})
                     stereo="produce/calibrated-stereo/"+label
                     plans.append({**base,"operation":stereo,"kind":"native-editable-stereo-surface","stereo":enrollment,
