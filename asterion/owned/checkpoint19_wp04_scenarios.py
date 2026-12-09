@@ -369,6 +369,67 @@ def _d10_observe_highlight(records, reference, budget):
     return {"surfaceRole": reference["surfaceRole"], "track": reference["track"], "samples": observations}
 
 
+def _d24_point(frame, point, budget):
+    width, height, rgba = frame["width"], frame["height"], frame["rgba"]
+    if (not isinstance(point, list) or len(point) != 2 or any(type(v) is not int for v in point)
+            or not 0 <= point[0] < width or not 0 <= point[1] < height or len(rgba) != width*height*4):
+        fail("D24 independent feature point falls outside actual decoded RGBA")
+    index = point[1]*width + point[0]
+    budget.charge(work=4)
+    return index, tuple(rgba[index*4:index*4+4])
+
+
+def _d24_observe_motion_probes(plate, frames, mask, reference, budget):
+    """Distinguish both independently localized Motion phases from arbitrary edits."""
+    if len(frames) != 120 or len(mask) != plate["width"]*plate["height"]:
+        fail("D24 motion probes require the actual six-second frame roster and full edit mask")
+    if not isinstance(reference, dict) or set(reference) != {"hair", "ribbon", "reveal"}:
+        fail("D24 requires independently frozen feature rays for both Motion files and disocclusion")
+    observed = {}
+    # Positive then negative peak (native frame k represents k/20 seconds).
+    phases = {"hair": ((10, 6), (30, -6)), "ribbon": ((15, 4), (45, -4))}
+    for role, samples in phases.items():
+        row = reference[role]
+        if (not isinstance(row, dict) or set(row) != {"anchor", "tip", "axis", "anchorRgba", "tipRgba"}
+                or not isinstance(row["axis"], list) or len(row["axis"]) != 2
+                or any(type(v) not in (int, float) or not -1 <= v <= 1 for v in row["axis"])
+                or not math.isclose(math.hypot(*row["axis"]), 1., rel_tol=0., abs_tol=1e-12)):
+            fail("D24 invalid independently frozen motion-feature coordinate frame", role=role)
+        anchor_i, anchor_ink = _d24_point(plate, row["anchor"], budget)
+        tip_i, tip_ink = _d24_point(plate, row["tip"], budget)
+        if (anchor_i == tip_i or not mask[tip_i] or not isinstance(row["anchorRgba"], list)
+                or not isinstance(row["tipRgba"], list)
+                or any(type(v) is not int for v in row["anchorRgba"] + row["tipRgba"])
+                or list(anchor_ink) != row["anchorRgba"] or list(tip_ink) != row["tipRgba"]
+                or not anchor_ink[3] or not tip_ink[3]):
+            fail("D24 selected actual plate does not match independently recorded feature evidence", role=role)
+        for k, shift in ((0, 0), *samples):
+            destination = [v + round(shift*axis) for v, axis in zip(row["tip"], row["axis"], strict=True)]
+            index, ink = _d24_point(frames[k], destination, budget)
+            if (not mask[index] or ink != tip_ink
+                    or _d24_point(frames[k], row["anchor"], budget)[1] != anchor_ink):
+                fail("D24 actual decoded feature travel or fixed attachment differs", role=role, frame=k)
+            if shift and _d24_point(plate, destination, budget)[1] == tip_ink:
+                fail("D24 independently frozen feature ray cannot distinguish static and moved paint", role=role, frame=k)
+        observed[role] = {"sampledTipExcursionsPixels": [[index, shift] for index, shift in samples],
+                          "actualFixedAnchorAtSamples": True}
+    reveal = reference["reveal"]
+    if (not isinstance(reveal, dict) or set(reveal) != {"frame", "point", "occludedRgba"}
+            or type(reveal["frame"]) is not int or not 0 < reveal["frame"] < len(frames)
+            or not isinstance(reveal["occludedRgba"], list)
+            or any(type(v) is not int for v in reveal["occludedRgba"])):
+        fail("D24 disocclusion requires a separately frozen source occlusion ray")
+    index, occluded = _d24_point(plate, reveal["point"], budget)
+    _, revealed = _d24_point(frames[reveal["frame"]], reveal["point"], budget)
+    if (not mask[index] or list(occluded) != reveal["occludedRgba"]
+            or _d24_point(frames[0], reveal["point"], budget)[1] != occluded
+            or not revealed[3] or revealed == occluded):
+        fail("D24 actual decoded outputs did not reveal new paint on the independent occlusion ray")
+    observed["reveal"] = {"actualFrame": reveal["frame"], "point": list(reveal["point"]),
+                          "originalRgba": list(occluded), "revealedRgba": list(revealed)}
+    return observed
+
+
 def _mask(frame, extent, budget):
     width, height = extent
     if (frame["width"], frame["height"]) != extent or len(frame["rgba"]) != width*height*4:
@@ -632,7 +693,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             differing += a["rgba"] != edited["rgba"]
         if not differing:
             fail("D24 decoded animation contains no actual temporal movement")
+        motion_probes = _d24_observe_motion_probes(edited, apng, motion, (truth or {}).get("wp04FlatMotionProbes"), budget)
     return {"plate_extent_pixels": list(extent), "protected_pixel_rgba": protected,
             "period_frame_count": [6, 120], "frame_milliseconds": [50]*len(apng),
             "localEdit": edit_check, "actualFramesDifferingFromAcceptedPlate": differing,
-            "decodedApngUgoiraPixelEquality": True, "actualProtectedPixelsPreserved": True}
+            "decodedApngUgoiraPixelEquality": True, "actualProtectedPixelsPreserved": True,
+            "actualSampledMotionProbes": motion_probes}

@@ -136,3 +136,60 @@ def test_d10_painted_track_rejects_bad_actual_bytes_or_indeterminate_truth(subst
         rows[2]["rgba"] = rows[0]["rgba"]
     with pytest.raises(OwnedFault):
         _d10_observe_highlight(records, truth, Budget(1 << 20, 1000, 0))
+
+
+def _d24_flat_motion_observation_fixture():
+    width, height = 15, 3
+    blank, anchor, hair, ribbon, cover, uncovered = (bytes(color) for color in (
+        [2,3,5,255], [6,7,9,255], [176,151,87,255], [32,85,195,255], [65,38,201,255], [32,15,170,255]))
+
+    def frame(hair_x, ribbon_x, reveal=False):
+        data = bytearray(blank*(width*height))
+        def put(x, y, color):
+            start = 4*(y*width+x)
+            data[start:start+4] = color
+        put(0,0,anchor)
+        put(0,1,anchor)
+        put(hair_x,0,hair)
+        put(ribbon_x,1,ribbon)
+        put(5,2,uncovered if reveal else cover)
+        return {"width": width, "height": height, "rgba": bytes(data)}
+
+    plate = frame(7,7)
+    frames = [frame({10:13,30:1}.get(k,7), {15:11,45:3}.get(k,7), k==15) for k in range(120)]
+    mask = bytearray([255]*(width*height))
+    truth = {"hair":{"anchor":[0,0], "tip":[7,0], "axis":[1,0], "anchorRgba":list(anchor), "tipRgba":list(hair)},
+             "ribbon":{"anchor":[0,1], "tip":[7,1], "axis":[1,0], "anchorRgba":list(anchor), "tipRgba":list(ribbon)},
+             "reveal":{"frame":15, "point":[5,2], "occludedRgba":list(cover)}}
+    return plate,frames,mask,truth
+
+
+def test_d24_actual_export_distinguishes_both_motion_files_and_disocclusion():
+    from asterion.owned.checkpoint19_wp04_scenarios import _d24_observe_motion_probes
+    from asterion.owned.contracts import Budget
+    plate,frames,mask,truth = _d24_flat_motion_observation_fixture()
+    seen = _d24_observe_motion_probes(plate,frames,mask,truth,Budget(1<<20,1000,0))
+    assert seen["hair"]["sampledTipExcursionsPixels"] == [[10,6],[30,-6]]
+    assert seen["ribbon"]["sampledTipExcursionsPixels"] == [[15,4],[45,-4]]
+    assert seen["reveal"]["actualFrame"] == 15
+
+
+@pytest.mark.parametrize("substitution", ("missing_hair", "missing_ribbon", "missing_reveal", "unaffected_mask"))
+def test_d24_any_animation_is_not_evidence_for_both_motions_and_revealed_paint(substitution):
+    from asterion.owned.checkpoint19_wp04_scenarios import _d24_observe_motion_probes
+    from asterion.owned.contracts import Budget
+    plate,frames,mask,truth = _d24_flat_motion_observation_fixture()
+    if substitution == "missing_hair":
+        frames[10] = frames[0]
+    elif substitution == "missing_ribbon":
+        frames[45] = frames[0]
+    elif substitution == "missing_reveal":
+        pixels = bytearray(frames[15]["rgba"])
+        x,y = truth["reveal"]["point"]
+        offset = 4*(y*frames[15]["width"] + x)
+        pixels[offset:offset+4] = bytes(truth["reveal"]["occludedRgba"])
+        frames[15] = {**frames[15], "rgba":bytes(pixels)}
+    else:
+        mask[13] = 0
+    with pytest.raises(OwnedFault):
+        _d24_observe_motion_probes(plate,frames,mask,truth,Budget(1<<20,1000,0))
