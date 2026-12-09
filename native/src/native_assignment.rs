@@ -158,6 +158,32 @@ pub(crate) fn sum_display(values:&Value,r:&SumRequirements,b:&Budget<'_>)->Resul
     let(value,lower,upper)=if total.negative{(-value,-upper,-lower)}else{(value,lower,upper)};
     Ok(Sum{value,lower,upper,negative:total.negative,mantissa:total.hex(r.words),exponent:r.origin})
 }
+/// A short binary64 reduction with the same exact display rounding as
+/// numeric.sum. Native callers admit this fixed stack scratch and work.
+pub(crate) fn sum_three_display(values:[f64;3])->Result<f64>{
+    let mut atoms=[(false,Atom{mantissa:0,exponent:0});3];
+    let mut origin=i32::MAX;
+    let mut highest=i32::MIN;
+    for (atom,value) in atoms.iter_mut().zip(values){
+        *atom=signed_atom(&Value::from(value))?;
+        let n=atom.1;
+        if n.mantissa!=0{
+            origin=origin.min(n.exponent);
+            highest=highest.max(n.exponent+63-n.mantissa.leading_zeros()as i32);
+        }
+    }
+    if origin==i32::MAX{return Ok(0.);}
+    let words=(usize::try_from(highest-origin+1)?+4).div_ceil(64).max(1);
+    if words>WORDS{return Err("E_NUMERIC: exact binary64 triple extent".into());}
+    let mut accum=Wide::ZERO;
+    for(negative,atom) in atoms{
+        let term=Wide::from_atom(atom,origin)?;
+        accum=accum.add(if negative{term.negate(words)}else{term},words)?;
+    }
+    let magnitude=if accum.negative{accum.negate(words)}else{accum};
+    let (value,_,_)=magnitude.display(origin,words)?;
+    Ok(if accum.negative{-value}else{value})
+}
 pub(crate) fn compare_sums(left:&Value,right:&Value,r:&SumRequirements,b:&Budget<'_>)->Result<i32>{
     // Comparison never rounds through binary64 and remains available even if
     // a mathematically finite sum exceeds the binary64 display range.

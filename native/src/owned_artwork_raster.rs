@@ -759,6 +759,24 @@ fn untouched_pose(pose:&Field<'_>,original:&Field<'_>,b:&mut Budget,c:&AtomicBoo
         &&a.pigment.is_none()&&z.pigment.is_none()&&a.pigment_count==z.pigment_count))
 }
 
+fn compositor_chart_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+    if cell.points==cell.original&&cell.flow==[0.;2]{return Ok(point);}
+    // Match the exact numeric.sum display used by the enrolled term
+    // renderer, then perform its separate final flow addition. A native
+    // left-to-right rounded sum can address a different original boundary.
+    b.with_live_scope(|b|{
+        b.reserve(8192)?;
+        b.charge(6144,c)?;
+        let mut result=[0.;2];
+        for i in 0..2{
+            let products=std::array::from_fn(|j|bary[j]*cell.original[j][i]);
+            result[i]=crate::native_program::assignment::sum_three_display(products)?+cell.flow[i];
+            if !result[i].is_finite(){return Err("E_NUMERIC: actual material source address".into());}
+        }
+        Ok(result)
+    })
+}
+
 /// Candidate preparation for the ordinary enrolled layer compositor. This
 /// reuses the same exact-chart analytic solver and does not render a second
 /// image or displace any observed, registered, or protected paint.
@@ -815,11 +833,18 @@ pub(crate) fn prepare_chart_candidates(program:&Value,input:&Value,b:&mut Budget
                         return Err("E_LIMIT: local paint preparation exceeds the admitted actual material ray layers".into());
                     }
                     before=Some(cell.layer);
-                    let material=inverse_coordinate(cell,bary,point);
-                    let (direct,_)=shaped_source(&original,&source,material,cell,b,c)?;
+                    let initial=inverse_coordinate(cell,bary,point);
+                    let (direct,_)=shaped_source(&original,&source,initial,cell,b,c)?;
                     if let Some(value)=direct{
                         if cell.opacity*signed_alpha(value,channels)==1.{break;}
                         continue;
+                    }
+                    let material=compositor_chart_coordinate(cell,bary,point,b,c)?;
+                    if material!=initial{
+                        if let (Some(value),_)=shaped_source(&original,&source,material,cell,b,c)?{
+                            if cell.opacity*signed_alpha(value,channels)==1.{break;}
+                            continue;
+                        }
                     }
                     // Without original chart support this operation has
                     // nothing to infer. Never use a different area's RGB.
@@ -998,6 +1023,15 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
 #[cfg(test)]
 mod future_indexed_artwork_raster_fixtures{
     use super::*;
+    #[test]
+    fn short_exact_chart_sum_does_not_change_symbolic_source_address_on_cancellation(){
+        let reduction=crate::native_program::assignment::sum_three_display;
+        assert_eq!(reduction([1.e16,1.,-1.e16]).unwrap(),1.);
+        assert_eq!(reduction([1.,2f64.powi(-53),0.]).unwrap(),1.);
+        assert_eq!(reduction([1.,2f64.powi(-52),2f64.powi(-53)]).unwrap(),1.+2f64.powi(-51));
+        assert_eq!(reduction([-1.e16,-1.,1.e16]).unwrap(),-1.);
+    }
+
     #[test]
     fn native_hidden_material_is_continued_in_its_own_original_chart_not_from_occluder_or_scene_fallback(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
