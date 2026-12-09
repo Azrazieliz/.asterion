@@ -104,11 +104,11 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
 struct Contact<'a>{id:&'a str,restitution:f64,equation:&'a Value,constraint:&'a Value,binding:&'a Value,gradient:expression::SparseGradient,
     direction:Vec<(usize,f64)>,inverse_mass:f64,rate:f64}
 
-fn solve_frictional_manifold<'a>(contacts:&[Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
+fn solve_frictional_block<'a>(contacts:&[&Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>)>{
     let maximum=size(&program["frictionSolve"]["maximumIterations"])?;
     let n=original.velocity.len();
-    if maximum==0||contacts.len()<2||contacts.len()>8{return Err("E_SCOPE: actual bounded simultaneous Coulomb contact grant".into());}
+    if maximum==0||contacts.is_empty()||contacts.len()>8{return Err("E_SCOPE: actual bounded simultaneous Coulomb contact grant".into());}
     b.reserve(bytes(n,64)?.checked_add(bytes(contacts.len(),1024)?)
         .and_then(|v|v.checked_add(bytes(n.checked_mul(contacts.len())?,8).ok()?))
         .ok_or("E_LIMIT: actual moving tangent manifold worksets")?)?;
@@ -154,6 +154,37 @@ fn solve_frictional_manifold<'a>(contacts:&[Contact<'a>],metric:&Metric,original
     Err("E_UNIDENTIFIED: simultaneous Coulomb active set did not resolve under the actual bounded coupled work grant".into())
 }
 
+#[path="owned_mechanics_impact_components.rs"]mod impact_components;
+fn solve_frictional_manifold<'a>(contacts:&[Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
+    exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool,
+)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>,Vec<Vec<usize>>)>{
+    let groups=impact_components::calibrated(contacts,metric,original.coordinates.len(),exact_clock,program,b,c)?;
+    let n=original.velocity.len();
+    b.reserve(bytes(n,64)?.checked_add(bytes(contacts.len(),4096)?).ok_or("E_LIMIT: retained disjoint impulse block results")?)?;
+    let mut impulses=vec![0.;contacts.len()];
+    let mut tangents=(0..contacts.len()).map(|_|None).collect::<Vec<_>>();
+    let mut after=original.velocity.to_vec();
+    for group in &groups{
+        let (loads,tangent,velocity)=b.with_live_scope(|b|{
+            b.reserve(bytes(group.len(),32)?)?;
+            let active=group.iter().map(|&i|&contacts[i]).collect::<Vec<_>>();
+            solve_frictional_block(&active,metric,original,tolerance,program,b,c)
+        })?;
+        for((i,load),actual)in group.iter().copied().zip(loads).zip(tangent){
+            impulses[i]=load;tangents[i]=actual;
+        }
+        for (i,speed) in velocity.into_iter().enumerate(){
+            b.charge(12,c)?;
+            if speed==original.velocity[i]{continue;}
+            if after[i]!=original.velocity[i]{
+                return Err("E_INTEGRITY: independently partitioned normal/tangent blocks changed one unrestricted coordinate twice".into());
+            }
+            after[i]=speed;
+        }
+    }
+    Ok((impulses,tangents,after,groups))
+}
+
 pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
     let Some(law)=optional(inputs,"initialContactImpact")else{return Ok(None);};
     let result=b.with_live_scope(|b|->Result<_>{
@@ -182,7 +213,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             return Err("E_SCOPE: independently admitted Cartesian momentum impact".into());
         }
         let requests=if single{std::slice::from_ref(law)}else{
-            law["contacts"].as_array().filter(|v|v.len()>=2&&(!coulomb_manifold||v.len()<=8)).map(Vec::as_slice)
+            law["contacts"].as_array().filter(|v|v.len()>=2).map(Vec::as_slice)
                 .ok_or("E_LIMIT: actual bounded simultaneous impact contact set")?
         };
         let original=expression::State{coordinates:position,velocity,time:Some(time)};
@@ -232,8 +263,10 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             }
         }
         let mut after=velocity.to_vec();
+        let mut impact_groups=Value::Null;
         let (impulses,tangential)=if coulomb_manifold{
-            let (loads,tangents,actual)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,program,b,c)?;
+            let (loads,tangents,actual,groups)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,exact_clock,program,b,c)?;
+            impact_groups=json!(groups.iter().map(|members|members.iter().map(|&i|verified[i].id).collect::<Vec<_>>()).collect::<Vec<_>>());
             after=actual;
             (loads,tangents)
         }else if coulomb_single{
@@ -363,7 +396,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             ("maximumMomentumResidualNewtonSeconds",json!(maximum)),("materialRelativeWorkBoundsJoules",json!([dissipated.low,dissipated.high])),
             ("workBalance",energy_balance),
             ("exactOriginalFiniteSheetContact",json!(true)),("trajectoryStartsWithPostImpactState",json!(true)),
-            ("coulombTangentialImpulse",tangent_receipt),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
+            ("coulombTangentialImpulse",tangent_receipt),("independentCoulombSupportBlocks",impact_groups),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
             output.insert(key.into(),value);
         }
         Ok((after,receipt))
@@ -380,14 +413,17 @@ mod fixtures{
         restitution_fixture_with_barrier(coulomb,json!({"op":"constant","value":0.}))
     }
     fn restitution_fixture_with_barrier(coulomb:bool,altitude:Value)->(Value,Value){
+        restitution_fixture_with_offset(coulomb,altitude,0.)
+    }
+    fn restitution_fixture_with_offset(coulomb:bool,altitude:Value,x_origin:f64)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
-        let a=[[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]].map(|p|{
+        let a=[[x_origin,0.,1.],[x_origin+2.,0.,1.],[x_origin,2.,1.]].map(|p|{
             let point=|axis:usize|if coulomb{expr("add",vec![constant(p[axis]),json!({"op":"coordinate","index":axis+1})])}
                 else{constant(p[axis])};
             [point(0),point(1),json!({"op":"coordinate","index":0})]
         });
-        let z=[[0.,0.],[2.,0.],[0.,2.]].map(|p|[constant(p[0]),constant(p[1]),altitude.clone()]);
+        let z=[[x_origin,0.],[x_origin+2.,0.],[x_origin,2.]].map(|p|[constant(p[0]),constant(p[1]),altitude.clone()]);
         let weights=[0.25,0.25,0.5];
         let anchor=|face:&[[Value;3];3],k:usize|expr("add",(0..3).map(|i|expr("mul",vec![constant(weights[i]),face[i][k].clone()])).collect());
         let edge=|i:usize,k:usize|expr("sub",vec![z[i][k].clone(),z[0][k].clone()]);
@@ -442,6 +478,65 @@ mod fixtures{
         }
         (inputs,program)
     }
+    fn rebind_fixture_graph(value:&mut Value,block:usize){
+        match value{
+            Value::Array(rows)=>{for row in rows{rebind_fixture_graph(row,block);}},
+            Value::Object(map)=>{
+                if map.get("op").and_then(Value::as_str)==Some("coordinate"){
+                    let old=map["index"].as_u64().unwrap();
+                    map.insert("index".into(),json!(old+3*block as u64));
+                }
+                if let Some(key)=map.get_mut("component"){
+                    *key=json!(format!("{}:{block}",key.as_str().unwrap()));
+                }
+                for v in map.values_mut(){rebind_fixture_graph(v,block);}
+            },
+            _=>{},
+        }
+    }
+
+    #[test]
+    fn nine_disjoint_finite_coulomb_impacts_use_actual_local_normal_and_tangent_blocks()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let(mut input,mut program)=restitution_fixture(true);
+        let(mut constraints,mut vertices,mut triangles,mut requests)=(vec![],vec![],vec![],vec![]);
+        for i in 0..9{
+            let(mut block,_)=restitution_fixture_with_offset(true,json!({"op":"constant","value":0.}),i as f64*6.);
+            rebind_fixture_graph(&mut block,i);
+            let name=format!("impact:{i}");
+            block["constraints"][0]["id"]=json!(name);
+            constraints.push(block["constraints"][0].clone());
+            requests.push(json!({"constraint":name,"restitution":0.5}));
+            for(j,row)in block["collisionGeometry"]["vertices"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("vertex:{i}:{j}"));vertices.push(row);
+            }
+            for(j,row)in block["collisionGeometry"]["triangles"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("triangle:{i}:{j}"));
+                row["vertices"]=json!((0..3).map(|k|6*i+3*j+k).collect::<Vec<_>>());triangles.push(row);
+            }
+        }
+        input["collisionGeometry"]["vertices"]=Value::Array(vertices);
+        input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        input["constraints"]=Value::Array(constraints);
+        input["coordinateUnits"]=json!(vec!["m";27]);input["forceUnits"]=json!(vec!["N";27]);
+        input["inverseMass"]["diagonal"]=json!(vec![0.5;27]);
+        input["initialContactImpact"]=json!({"schema":"asterion.native-initial-coulomb-impact-manifold/1","contacts":requests,
+            "maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8});
+        program["collision"]["maximumVertices"]=json!(64);
+        program["collision"]["maximumTriangles"]=json!(32);
+        let position=[1.,0.,0.].repeat(9);
+        let velocity=[-1.,2.,0.].repeat(9);
+        let (after,proof)=apply(&input,&program,&position,&velocity,&mut b,&c)?.unwrap();
+        for row in after.chunks_exact(3){
+            assert!((row[0]-0.5).abs()<1e-8&&(row[1]-1.625).abs()<1e-8&&row[2]==0.);
+        }
+        let groups=proof["independentCoulombSupportBlocks"].as_array().unwrap();
+        assert_eq!(groups.len(),9);
+        assert!(groups.iter().all(|block|block.as_array().unwrap().len()==1));
+        assert_eq!(proof["coupledContacts"].as_array().unwrap().len(),9);
+        Ok(())
+    }
+
     #[test]
     fn moving_original_boundary_uses_its_own_exact_clock_and_material_relative_speed(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<30);

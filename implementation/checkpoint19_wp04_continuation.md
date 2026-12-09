@@ -5656,3 +5656,15 @@ future 12-contact authored fixture includes inactive contacts, fully
 coupled positive pivots, a nonunique counterexample and exhausted work.
 This is source-only; it does not resolve general mixed/frictional impacts
 or algebraic clocks that are not admitted by the exact source representation.
+
+E04 now additionally partitions larger simultaneous Coulomb sets only
+where actual signed normal/tangent expression incidence proves disjoint
+movable coordinates under an independently appropriate diagonal inverse
+mass. Shared positional dependencies join the same block even where a
+rounded gradient is zero. Every block goes through the actual material
+solver; declared independence is rechecked against emitted velocity
+updates and all existing whole-manifold momentum, restitution and tangent
+observers. The authored nine-pair fixture places distinct finite material
+triangles at separate world locations, compares analytic normal/tangent
+speeds, and has not run. Dense nonlocal or genuinely larger connected
+Coulomb systems remain explicitly unresolved, not silently separated.

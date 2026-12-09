@@ -91,6 +91,7 @@ impl Metric{
             Kind::MassDense{values,..}=>{b.reserve(bytes(velocity.len(),8)?)?;let mut result=Vec::new();result.try_reserve_exact(velocity.len())?;for row in values.chunks_exact(self.length){b.charge(self.length as u64,c)?;result.push(dot(row,velocity)?);}Ok(result)},
         }
     }
+    pub(super) fn coordinate_diagonal(&self)->bool{matches!(&self.kind,Kind::InverseDiagonal(_))}
     pub fn fixed(&self,index:usize)->bool{matches!(&self.kind,Kind::InverseDiagonal(values) if values[index]==0.)}
     /// Local cloth constraints retain local work under a diagonal metric. A
     /// genuinely coupled dense metric uses its actual nonlocal response.

@@ -1,0 +1,84 @@
+//! Independent Coulomb support blocks derived from authored normal and
+//! material-tangent coordinate incidence, not the number of scene objects.
+use super::{bytes,position_only,size,Budget,Contact,Metric,Result,Value};
+use std::{collections::BTreeMap,sync::atomic::AtomicBool};
+
+struct Components{parent:Vec<usize>,rank:Vec<u8>}
+impl Components{
+    fn root(&mut self,mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+        while self.parent[i]!=i{
+            b.charge(12,c)?;
+            self.parent[i]=self.parent[self.parent[i]];
+            i=self.parent[i];
+        }
+        Ok(i)
+    }
+    fn join(&mut self,a:usize,z:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let (mut a,mut z)=(self.root(a,b,c)?,self.root(z,b,c)?);
+        if a==z{return Ok(());}
+        if self.rank[a]<self.rank[z]{std::mem::swap(&mut a,&mut z);}
+        self.parent[z]=a;
+        if self.rank[a]==self.rank[z]{
+            self.rank[a]=self.rank[a].checked_add(1).ok_or("E_LIMIT: independent contact component rank")?;
+        }
+        Ok(())
+    }
+}
+fn coordinates(root:&Value,maximum:usize,mut visit:impl FnMut(usize,&mut Budget)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn walk(e:&Value,n:usize,visit:&mut impl FnMut(usize,&mut Budget)->Result<()>,
+        b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(12,c)?;
+        if e["op"]=="coordinate"{
+            let i=size(&e["index"])?;
+            if i>=n{return Err("E_BINDING: exact enrolled Coulomb contact coordinate domain".into());}
+            visit(i,b)?;
+        }
+        if let Some(children)=e["args"].as_array(){for child in children{walk(child,n,visit,b,c)?;}}
+        Ok(())
+    }
+    walk(root,maximum,&mut visit,b,c)
+}
+pub(super) fn calibrated(contacts:&[Contact<'_>],metric:&Metric,n:usize,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Vec<Vec<usize>>>{
+    if contacts.len()<=8{
+        b.reserve(bytes(contacts.len(),64)?)?;
+        return Ok(vec![(0..contacts.len()).collect()]);
+    }
+    if !metric.coordinate_diagonal(){
+        return Err("E_UNIDENTIFIED: larger Coulomb support cannot assume independent response under a coupled mass inverse".into());
+    }
+    let result=b.with_live_scope(|b|{
+        b.reserve(bytes(contacts.len(),256)?.checked_add(bytes(n,64)?).ok_or("E_LIMIT: actual initial contact component catalog")?)?;
+        let mut graphs=Components{parent:(0..contacts.len()).collect(),rank:vec![0;contacts.len()]};
+        let mut seen=BTreeMap::<usize,usize>::new();
+        for(i,row)in contacts.iter().enumerate(){
+            let tangent=row.constraint["friction"]["expressions"].as_array().filter(|x|x.len()==2)
+                .ok_or("E_BINDING: both physical material tangent expressions")?;
+            for e in [row.equation,&tangent[0],&tangent[1]]{
+                // Structural incidence, including a derivative that happens
+                // to round to zero, cannot falsely separate contact support.
+                position_only(e,exact_clock,program,b,c)?;
+                coordinates(e,n,|index,b|{
+                    if !metric.fixed(index){
+                        if let Some(other)=seen.insert(index,i){graphs.join(i,other,b,c)?;}
+                    }
+                    Ok(())
+                },b,c)?;
+            }
+        }
+        let mut groups=BTreeMap::<usize,Vec<usize>>::new();
+        for i in 0..contacts.len(){
+            b.charge(32,c)?;
+            let group=groups.entry(graphs.root(i,b,c)?).or_default();
+            if group.len()>=8{
+                return Err("E_UNIDENTIFIED: actual coupled Coulomb support exceeds its independently admitted block solver".into());
+            }
+            group.push(i);
+        }
+        let mut groups=groups.into_values().collect::<Vec<_>>();
+        groups.sort_unstable_by_key(|v|v[0]);
+        Ok(groups)
+    })?;
+    b.reserve(bytes(contacts.len(),128)?)?;
+    Ok(result)
+}
