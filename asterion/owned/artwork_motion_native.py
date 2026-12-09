@@ -219,6 +219,8 @@ def artwork_functions(namespace, plan, entries):
         shape=Concat(C([1,policy["channels"]]),List(V("frames")),C(plan["extent"][-2:])),
         values=C(None),authority=C("complete-original-material-no-completion")))
 
+    from .artwork_free_actions import functions as free_action_functions
+    functions.update(free_action_functions(policy))
     _schedule_functions(functions, define, call, policy)
     _coupled_functions(functions, define, call, numerical)
     _appearance_functions(functions, define, call)
@@ -347,18 +349,30 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
     if plan.get("observedArtworkLayers"):
         proposal=L([("originalLayout",Call("artwork.observed-original-layout",V("source_state"),V("sources")))],
             T(Q("ne",V("originalLayout"),C(None)),V("originalLayout"),proposal))
+    duration=G(inputs,"/duration")
+    count=G(inputs,"/frameCount",C(plan["artwork_profile"]["frames"]))
+    clipped=Call("artwork.sample-clock",V("artwork"),V("receiver"),V("sources"),duration,count,G(inputs,"/"+PORT,C([])))
+    combined=L([("clips",clipped)],Merge(V("clips"),R(fields=Concat(G(V("clips"),"/fields"),G(V("originalActions"),"/fields")),
+        authoredPlayback=G(V("originalActions"),"/authoredPlayback"))))
     return L([("sources", Call("artwork.sources", G(inputs, "/motionSources", C([])))),
-        ("sourceRequired", Require(Q("ne", V("source_state"), C(None)), C(True), "actual-source-artwork-for-direct-Motion-consumption")),
+        ("sourceRequired", Require(Q("ne", V("source_state"), C(None)), C(True), "actual-source-artwork-for-native-animation")),
         ("proposal", T(Q("eq", G(inputs, "/nativeArtwork", C(None)), C(None)), proposal, G(inputs, "/nativeArtwork"))),
         ("artwork", Call("artwork.admit", V("proposal"), V("source_state"), V("sources"))),
         ("receiver", Call("artwork.receiver", V("artwork"), V("source_state"), V("sources"))),
-        ("sampled", Call("artwork.sample-clock", V("artwork"), V("receiver"), V("sources"), G(inputs, "/duration"),
-            G(inputs, "/frameCount", C(plan["artwork_profile"]["frames"])),G(inputs,"/"+PORT,C([])))),
+        ("actions",Call("artwork.free.request",inputs,count)),
+        ("originalActions",T(Q("gt",Len(V("actions")),C(0)),
+            Call("artwork.free.timeline",V("artwork"),V("actions"),duration,count),C(None))),
+        ("placementScope",Require(Either(Q("gt",Len(V("sources")),C(0)),Q("eq",Len(G(inputs,"/"+PORT,C([]))),C(0))),
+            C(True),"a-native-Motion-placement-still-requires-a-live-clip")),
+        ("sampled",T(Q("eq",V("originalActions"),C(None)),clipped,
+            T(Q("eq",Len(V("sources")),C(0)),V("originalActions"),combined))),
         ("edit", G(inputs, "/nativeAnimationCorrection", C(None))),
         ("controls", G(V("edit"), "/kinematicTargets", C([]))),
         ("physical", Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
+        ("authoredScope",Require(T(Q("ne",V("originalActions"),C(None)),Q("eq",V("physical"),C(False)),C(True)),
+            C(True),"owner-timed-knot-kinematics-are-not-undeclared-physical-actuation")),
     ],R(artwork=V("artwork"),receiver=V("receiver"),sources=V("sources"),sampled=V("sampled"),physical=V("physical"),
         sourceSha256=G(V("source_state"),"/sourceSha256"),
         controls=V("controls"),edit=V("edit"),priorControls=prior_controls,priorAnimation=prior_animation))
@@ -624,19 +638,40 @@ def _coupled_functions(functions, define, call, policy):
         ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame-with-targets", V("artwork"), G(V("sampled"), "/fields"),
             V("sampleIndex"), V("targets")), "sampleIndex")),
     ],call("finish-frames",V("artwork"),V("sampled"),V("frames"),V("targets"))))
+    authored_goal=Q("eq",G(V("item"),"/source/pin/kind",C(None)),C("receiver-owned-authored-planar-action"))
+    owner_points=Filter(G(V("frame"),"/goals"),authored_goal)
+    goal_points={"op":"unique","value":Map(owner_points,G(V("item"),"/point"))}
+    def actual_delta(point,axis):
+        members=Filter(owner_points,Q("eq",G(V("item"),"/point"),point))
+        requested=_sum(Map(members,At(G(V("item"),"/value"),axis)))
+        displayed=A("sub",At(At(G(V("frame"),"/points"),point),axis),At(At(V("rest"),point),axis))
+        return A("abs",A("sub",displayed,requested))
+    per_point=Fold(goal_points,C(0.),A("max",V("acc"),actual_delta(V("point"),C(0)),actual_delta(V("point"),C(1))),"point")
+    define("observe-authored-goal",["frames","rest"],R(
+        maximumConstrainedPixelDifference=Fold(Map(V("frames"),per_point,"frame"),C(0.),A("max",V("acc"),V("item"))),
+        constraintsPreserved=C(True),observation=C("actual-solved-coordinate-minus-unconstrained-authored-goal"),
+        estimatesPhysicalParameters=C(False)))
     define("finish-frames",["artwork","sampled","frames","targets"],L([
         ("extent",Require(Both(Q("gt",Len(V("frames")),C(1)),Q("eq",Len(V("frames")),Len(G(V("sampled"),"/times")))),
             C(True),"actual-global-planar-solved-frame-and-clock-coverage")),
         ("continuous", call("continuous-contacts", V("artwork"), V("frames"), G(V("sampled"), "/times"))),
         ("first", At(V("frames"), C(0))), ("last", At(V("frames"), Z("sub", Len(V("frames")), C(1)))),
         ("positionError", norm(Call("style.sub", G(V("first"), "/coordinates"), G(V("last"), "/coordinates")))),
-        ("velocityError", norm(Call("style.sub", G(V("first"), "/velocity"), G(V("last"), "/velocity"))))],
+        ("velocityError", norm(Call("style.sub", G(V("first"), "/velocity"), G(V("last"), "/velocity")))),
+        ("closedSeam",Both(Q("le",V("positionError"),C(policy["seamTolerance"])),Q("le",V("velocityError"),C(policy["seamTolerance"])))),
+        ("authoredOpen",Both(Q("eq",Len(G(V("sampled"),"/calls")),C(0)),
+            Q("eq",G(V("sampled"),"/authoredPlayback/schema",C(None)),C("asterion.native-e04-owner-action-timeline/1")),
+            Q("eq",G(V("sampled"),"/authoredPlayback/proposedClosedEnd",C(True)),C(False))))],
         R(frames=V("frames"), kinematicControls=V("targets"), positionSeam=V("positionError"), velocitySeam=V("velocityError"),
-            converged=Both(_all(V("frames"), G(V("item"), "/converged")), G(V("continuous"), "/passed"), Q("le", V("positionError"), C(policy["seamTolerance"])),
-                Q("le", V("velocityError"), C(policy["seamTolerance"]))),
+            sourceClosedSeam=V("closedSeam"),authoredOpenPath=V("authoredOpen"),
+            converged=Both(_all(V("frames"), G(V("item"), "/converged")), G(V("continuous"), "/passed"),
+                Either(V("closedSeam"),V("authoredOpen"))),
             sourceClock=G(V("sampled"), "/times"), endpointIsObservation=C(True), continuousContacts=V("continuous"),
+            authoredGoalObservation=T(Q("eq",G(V("sampled"),"/authoredPlayback",C(None)),C(None)),C(None),
+                call("observe-authored-goal",V("frames"),call("rest",V("artwork")))),
             trajectory=C("cubic-hermite-from-actual-solved-native-positions-and-velocities"),
-            sourceLawBetweenFrameFidelity=C("requires-independent-Motion-obligation-check"),
+            sourceLawBetweenFrameFidelity=T(Q("eq",G(V("sampled"),"/authoredPlayback",C(None)),C(None)),
+                C("requires-independent-Motion-obligation-check"),C("owner-action-cubic-clock; actual constrained solve and retained contact proof")),
             physicalModelInferred=C(False), empiricalAcceptance=C("required"))))
 
 

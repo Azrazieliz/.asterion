@@ -323,6 +323,7 @@ def visual_program(profile, namespace, plan, operations):
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
     if profile == "E04":
+        from .artwork_free_actions import PORT as FREE_ACTIONS
         from .artwork_motion_native import artwork_functions, prepare_artwork
         from .motion_verification_native import verification_functions
         if not {"artwork_source", "artwork_plan", "artwork_cycle", "artwork_observe"} <= entries.keys():
@@ -385,9 +386,21 @@ def visual_program(profile, namespace, plan, operations):
            ("time_edit", get(inputs,"/nativeAnimationCorrection",None)),
            ("prior_animation",branch(compare("eq",var("time_edit"),const(None)),const(None),call("animation.source-state",var("time_edit")))),
            ("short_kinematic",compare("gt",length(get(var("time_edit"),"/kinematicTargets",[])),const(0))),
+           ("submitted_free_actions",call("artwork.free.request",inputs,const(frames))),
+           ("prior_free_actions",get(var("prior_animation"),"/ownerPlanarActions",[])),
+           ("free_actions",branch(var("short_kinematic"),
+                branch(compare("gt",length(var("prior_free_actions")),const(0)),
+                    require(or_(compare("eq",length(var("submitted_free_actions")),const(0)),
+                        compare("eq",var("submitted_free_actions"),var("prior_free_actions"))),
+                        var("prior_free_actions"),"retain-the-signed-owner-action-timeline-through-selective-correction"),
+                    require(compare("eq",length(var("submitted_free_actions")),const(0)),const([]),
+                        "correction-cannot-replace-the-archived-live-Motion-with-a-different-timeline")),
+                var("submitted_free_actions"))),
+           ("has_native_artwork",or_(compare("gt",length(get(inputs,"/motionSources",[])),const(0)),
+                compare("gt",length(var("free_actions")),const(0)))),
            ("prior_animation_artwork",branch(var("short_kinematic"),require(and_(get(var("prior_animation"),"/motionBound"),
-                compare("gt",length(get(inputs,"/motionSources",[])),const(0))),
-                call("animation.source-artwork",var("time_edit")),"short-kinematic-edit-requires-pinned-native-Motion-and-live-source-clips"),const(None))),
+                var("has_native_artwork")),
+                call("animation.source-artwork",var("time_edit")),"short-kinematic-edit-requires-pinned-native-motion-authority"),const(None))),
            ("prior_physical_state",branch(compare("eq",var("prior_animation"),const(None)),const(None),record(
                 schema=get(var("prior_animation"),"/schema"),operation=get(var("prior_animation"),"/operation"),
                 motionBound=get(var("prior_animation"),"/motionBound"),motionBoundary=get(var("prior_animation"),"/motionBoundary",None),
@@ -419,8 +432,9 @@ def visual_program(profile, namespace, plan, operations):
            ("short_source_authority",branch(compare("eq",var("time_edit"),const(None)),const(True),
                 require(compare("eq",get(var("prior_animation"),"/sourceBinding",None),var("short_source_binding")),
                     const(True),"short-correction-requires-the-signed-original-artwork-or-standalone-basis"))),
-           ("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
-                prepare_artwork(namespace, plan, entries, inputs,get(var("prior_animation"),"/kinematicControls",[]),
+           ("artwork_motion", branch(var("has_native_artwork"),
+                prepare_artwork(namespace, plan, entries, merge(inputs,record(**{FREE_ACTIONS:var("free_actions")})),
+                    get(var("prior_animation"),"/kinematicControls",[]),
                     var("prior_physical_state"),var("prior_animation_artwork")), const(None))),
            ("artwork_source", branch(var("short_kinematic"),merge(var("source_state"),record(
                 locality=merge(get(var("source_state"),"/locality"),record(editable=var("prior_basis_editable"))))),var("source_state"))),
@@ -513,6 +527,7 @@ def visual_program(profile, namespace, plan, operations):
             compare("eq",same_frame("start"),same_frame("end")))
         boundary = branch(compare("eq",var("artwork_render"),const(None)),const(False),
             and_(call("artwork.placed-physical-seam",var("artwork_motion")),
+                 get(var("artwork_motion"),"/solved/sourceClosedSeam",True),
                  compare("eq",get(var("artwork_render"),"/inspection/start/inferredPixels"),const(0)),
                  compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0)),
                  same_raster))
@@ -543,6 +558,7 @@ def visual_program(profile, namespace, plan, operations):
                 media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
                 motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),sourceBinding=var("short_source_binding"),
                 originalRecomposition=var("verified_original_recomposition"),
+                ownerPlanarActions=var("free_actions"),
                 kinematicControls=get(var("artwork_motion"),"/kinematicControls",[]),
                 physicalCorrection=get(var("artwork_motion"),"/solved/physicalCorrection",None),
                 basisEditable=get(var("artwork_source"),"/locality/editable",None),

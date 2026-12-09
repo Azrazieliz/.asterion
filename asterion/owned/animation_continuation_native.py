@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Filter, Fold, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z)
 from .artwork_motion_native import artwork_plan
+from .artwork_free_actions import PORT as FREE_ACTIONS
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result, scoped_request
 from .visual_tiling_native import _request
@@ -781,8 +782,13 @@ def window_program(namespace, plan, entries, functions):
             "actual-native-appearance-protection-mask"))))
     exact_planes_supported=bool(not phased and learned_layer_policy is None and
         any(row["observedRenderPlanes"] for row in plan.get("observedArtworkLayers",())))
-    define("prior-sequence",["edit","total","delay","artwork","currentEditable","hasMotion","ownerRevision"],L([
+    define("prior-sequence",["edit","total","delay","artwork","currentEditable","liveMotion","submittedActions","ownerRevision"],L([
         ("history",Call("animation.source-state",V("edit"))),
+        ("authoredActions",G(V("history"),"/ownerPlanarActions",C([]))),
+        ("hasMotion",Either(V("liveMotion"),Q("gt",Len(V("authoredActions")),C(0)))),
+        ("authoredReplay",Require(Either(Q("eq",Len(V("submittedActions")),C(0)),
+            Q("eq",V("submittedActions"),V("authoredActions"))),C(True),
+            "keep-the-signed-owner-action-timeline-through-selective-window-correction")),
         ("shape",Require(Both(Q("eq",G(V("history"),"/schema"),C("asterion.native-planar-animation-source/1")),
             Q("eq",G(V("history"),"/operation"),C(plan["operation"])),
             Q("eq",G(V("history"),"/motionBound"),V("hasMotion")),
@@ -843,6 +849,7 @@ def window_program(namespace, plan, entries, functions):
         physicalLoads=G(V("motion"),"/solved/physicalCorrection/loads",C(None)),artwork=G(V("motion"),"/artwork",C(None)),
         kinematicControls=G(V("history"),"/kinematicControls",C([])),basisEditable=V("basisEditable"),
         learnedLayerCompletion=V("previousLayerCompletion"),originalRecomposition=V("originalRecomposition"),
+        authoredActions=V("authoredActions"),
         editable=Map(Range(C(0),C(area)),Both(At(V("earlierEditable"),V("item")),
             At(V("currentEditable"),V("item")))),windows=V("windows"),replayableFromLatent=V("replayLatent"))))
 
@@ -1039,19 +1046,26 @@ def window_program(namespace, plan, entries, functions):
             R(pixels=G(V("decoded"),"/pixels"),sha256=G(V("decoded"),"/sourceSha256"),locality=V("locality"),source=V("handle"),
                 handle=V("handle"),resourcePin=V("resourcePin"),sourceSha256=G(V("decoded"),"/sourceSha256"))))),
         ("edit",G(defer,"/nativeAnimationCorrection",C(None))),
-        ("hasMotion",Q("gt",Len(G(defer,"/motionSources",C([]))),C(0))),
-        ("placedMotionSources",Require(T(V("hasMotion"),C(True),
+        ("liveMotion",Q("gt",Len(G(defer,"/motionSources",C([]))),C(0))),
+        ("submittedActions",Call("artwork.free.request",defer,V("total"))),
+        ("authoredPhaseScope",Require(T(C(phased),Q("eq",Len(V("submittedActions")),C(0)),C(True)),
+            C(True),"standalone-acquired-phase-cannot-substitute-owner-authored-clock-controls")),
+        ("placedMotionSources",Require(T(V("liveMotion"),C(True),
             Q("eq",Len(G(defer,"/nativeMotionPlacements",C([]))),C(0))),C(True),
             "every-planar-Motion-placement-needs-a-live-selected-source")),
         ("currentEditable",call("appearance-permissions",V("artwork"),G(defer,"/nativeProtection",C(None)))),
         ("predecessor",T(Q("eq",V("edit"),C(None)),C(None),
-            call("prior-sequence",V("edit"),V("total"),V("time"),V("artwork"),V("currentEditable"),V("hasMotion"),G(defer,"/revision")))),
+            call("prior-sequence",V("edit"),V("total"),V("time"),V("artwork"),V("currentEditable"),
+                V("liveMotion"),V("submittedActions"),G(defer,"/revision")))),
+        ("authoredActions",T(Q("eq",parent,C(None)),V("submittedActions"),G(parent,"/authoredActions"))),
+        ("hasMotion",Either(V("liveMotion"),Q("gt",Len(V("authoredActions")),C(0)))),
         ("basisEditable",T(Q("eq",parent,C(None)),G(V("artwork"),"/locality/editable",C(None)),G(parent,"/basisEditable"))),
-        ("pendingMotion",T(Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),C(None),L([
-            ("source_state",Require(Q("ne",V("artwork"),C(None)),V("artwork"),"actual-source-artwork-for-long-Motion-consumption")),
+        ("pendingMotion",T(V("hasMotion"),L([
+            ("source_state",Require(Q("ne",V("artwork"),C(None)),V("artwork"),"actual-source-artwork-for-long-native-animation")),
             ("original_encoded",V("encoded")),
-            ("motionRequest",T(Q("eq",parent,C(None)),defer,Merge(defer,R(nativeArtwork=G(parent,"/artwork"))))),
-        ],artwork_plan(namespace,plan,entries,V("motionRequest"),G(parent,"/kinematicControls",C([])))))),
+            ("request",Merge(defer,R(**{FREE_ACTIONS:V("authoredActions")}))),
+            ("motionRequest",T(Q("eq",parent,C(None)),V("request"),Merge(V("request"),R(nativeArtwork=G(parent,"/artwork"))))),
+        ],artwork_plan(namespace,plan,entries,V("motionRequest"),G(parent,"/kinematicControls",C([])))),C(None))),
         ("availableOriginalRecomposition",T(Both(V("hasMotion"),C(exact_planes_supported)),
             Call("artwork.original-recomposition",V("artwork"),G(V("pendingMotion"),"/artwork")),C(None))),
         ("originalRecomposition",T(Q("eq",parent,C(None)),V("availableOriginalRecomposition"),
@@ -1078,7 +1092,7 @@ def window_program(namespace, plan, entries, functions):
                 G(V("pendingMotion"),"/receiver"),C(None)),C(None))),
     ],R(schema=state_schema,total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
-        originalRecomposition=V("originalRecomposition"),
+        originalRecomposition=V("originalRecomposition"),ownerPlanarActions=V("authoredActions"),
         learnedLayerCompletion=T(Both(V("hasMotion"),C(learned_layer_policy is not None)),
             T(Q("ne",parent,C(None)),G(parent,"/learnedLayerCompletion"),
                 R(schema=C("asterion.native-planar-layer-source/1"),sourceSha256=G(V("artwork"),"/sourceSha256"),
@@ -1435,6 +1449,7 @@ def window_program(namespace, plan, entries, functions):
                 basisEditable=G(state,"/basisEditable"),editable=T(corrected,G(state,"/predecessor/editable"),G(state,"/currentEditable")),
                 replayableFromLatent=Both(Q("eq",composed,C(False)),Q("eq",exact_planes,C(False))),
                 originalRecomposition=G(state,"/originalRecomposition",C(None)),
+                ownerPlanarActions=G(state,"/ownerPlanarActions",C([])),
                 nativeWindows=G(state,"/nativeWindows"),kinematicControls=G(motion,"/kinematicControls",C([])),
                 correction=T(Q("eq",G(state,"/predecessor"),C(None)),C(None),R(source=G(state,"/predecessor/source"),
                     firstFrame=G(state,"/edit/firstFrame"),lastFrameExclusive=G(state,"/edit/lastFrameExclusive"),

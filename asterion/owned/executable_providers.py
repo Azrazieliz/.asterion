@@ -387,15 +387,23 @@ class ExecutableNativeConstructor:
                         from .animation_exports import format_control, gif_policy, ugoira_clock_policy
                         plan["ugoira_clock"]=ugoira_clock_policy(profile.get("ugoira_clock","exact"))
                         from .artwork_motion_placement_native import PORT as PLANAR_PLACEMENTS
+                        from .artwork_free_actions import PORT as FREE_ACTIONS, control_defaults as free_defaults, controls as free_controls, schema as free_schema
                         from .motion_verification_native import related_verifier
-                        planar_defaults={**defaults,PLANAR_PLACEMENTS:[]}
+                        artwork=profile["artwork"]
+                        observed_layers=[]
+                        if "artwork_layer_acquisition" in assets:
+                            from .animation_original_layers import observed_artwork_layouts
+                            observed_layers=observed_artwork_layouts(assets["artwork_layer_acquisition"],actual,
+                                extent,spec.input_channels,artwork["limits"],budget)
+                        timed_controls=free_controls(observed_layers,artwork)
+                        planar_defaults={**defaults,PLANAR_PLACEMENTS:[],FREE_ACTIONS:[],**free_defaults()}
                         plan["input_defaults"]=planar_defaults
                         plan["contract"]=contract(operation,["instruction","seed","revision",*planar_defaults],
                             ["artifacts","objects","outputs","construction","state"],nullable=planar_defaults)
                         gif=gif_policy(profile["gif"])
                         duration_control={"id":"duration","label":"Duration","type":"number","minimum":0.001,
                             "units":"seconds","default":profile["duration"]}
-                        controls=[duration_control,format_control()]
+                        controls=[duration_control,format_control(),*timed_controls]
                         from .animation_exports import playback_control, stream_format_control
                         controls.append(playback_control())
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
@@ -629,10 +637,9 @@ class ExecutableNativeConstructor:
                                     "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
                                     "multiple":True,"required":False}],
                                 "parameterControls":[duration_control,{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control()],
-                                "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
+                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),*timed_controls],
+                                "typedPlanarActions":free_schema(artwork),"inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         from .artwork_motion_native import artwork_schema
-                        artwork=profile["artwork"]
                         artwork_context_count=math.prod(profile["latent_shape"][-2:])
                         native_entries["artwork_source"]=tensor(prefix+"artwork-source","animation.source.context",
                             {"media":[1,spec.input_channels,*extent[-2:]]},outputs=["context"])
@@ -680,11 +687,6 @@ class ExecutableNativeConstructor:
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_observe"],["previous","current","time","dt","clock","trajectory","controlReceipts"],["observations"])})
-                        observed_layers=[]
-                        if "artwork_layer_acquisition" in assets:
-                            from .animation_original_layers import observed_artwork_layouts
-                            observed_layers=observed_artwork_layouts(assets["artwork_layer_acquisition"],actual,
-                                extent,spec.input_channels,artwork["limits"],budget)
                         plane_sources=[{"artworkSha256":row["artworkSha256"],"authoritySha256":row["sourceAuthority"]["mediaSha256"],
                                         "planes":row["observedRenderPlanes"]}
                                        for row in observed_layers if row["observedRenderPlanes"]]
@@ -2082,6 +2084,7 @@ class ExecutableNativeConstructor:
                     **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
                     "parameterControls":production_controls,"inputDefaults":planar_defaults if item.derivative=="E04"
                         else {**defaults,"instruction":""} if item.derivative in ("E03","E05","E06") else defaults,
+                    **({"typedPlanarActions":free_schema(artwork)} if item.derivative=="E04" else {}),
                     "nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E03":
                     from .geometry_import import original_scene_edit_policy
