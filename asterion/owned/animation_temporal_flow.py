@@ -28,7 +28,7 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
     for row in rows:
         budget.charge(1)
         keys={"schema","id","label","conditioningSha256","original","frameCount","frameDelay","witnesses"}
-        if not isinstance(row,dict) or set(row)!=keys or row["schema"]!=SCHEMA or not label(row["id"]) or row["id"]=="none" or not label(row["label"]):
+        if not isinstance(row,dict) or set(row) not in (keys,keys|{"reappearingPaint"}) or row["schema"]!=SCHEMA or not label(row["id"]) or row["id"]=="none" or not label(row["label"]):
             raise OwnedFault("invalid_planar_temporal_flow","Typed original temporal evidence registration is required")
         digest=row["conditioningSha256"];count=row["frameCount"];delay=row["frameDelay"]
         if not sha(digest) or type(count) is not int or not 2<=count<=maximum_frames or not isinstance(delay,dict) or set(delay)!={"numerator","denominator"} or any(type(n) is not int or not 0<n<2**53 for n in delay.values()) or gcd(delay["numerator"],delay["denominator"])!=1:
@@ -41,6 +41,29 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
         if ("resource" in pin and not label(resource) or "track" in pin and
                 (type(track_index) is not int or not 0<=track_index<2**32)):
             raise OwnedFault("invalid_planar_temporal_flow","Exact original capture resource and optional track identity are required")
+        paint=row.get("reappearingPaint")
+        if "reappearingPaint" in row:
+            if resource is None or not isinstance(paint,list) or not 1<=len(paint)<=64:
+                raise OwnedFault("unacquired_planar_temporal_flow","Reappearing pigment must have bounded exact independently readable source video")
+            seen_ids=set();last_address=None
+            for probe in paint:
+                budget.charge(4)
+                if (not isinstance(probe,dict) or set(probe)!={"id","region","originalOccluder","hiddenFrame","frame","pixelIndex",
+                        "originalPixel","minimumOriginalColorChange","maximumVisibleRgbaError"}
+                        or any(not label(probe[k]) or len(probe[k].encode())>256 for k in ("id","region","originalOccluder"))
+                        or probe["region"]==probe["originalOccluder"] or probe["id"] in seen_ids
+                        or any(type(probe[k]) is not int for k in ("hiddenFrame","frame","pixelIndex","minimumOriginalColorChange","maximumVisibleRgbaError"))
+                        or not 0<=probe["hiddenFrame"]<probe["frame"]<count or not 0<=probe["pixelIndex"]<width*height
+                        or not 0<=probe["maximumVisibleRgbaError"]<=32
+                        or not probe["maximumVisibleRgbaError"]<probe["minimumOriginalColorChange"]<=255
+                        or not isinstance(probe["originalPixel"],list) or len(probe["originalPixel"])!=2
+                        or any(type(x) is not int for x in probe["originalPixel"])
+                        or not 0<=probe["originalPixel"][0]<width or not 0<=probe["originalPixel"][1]<height):
+                    raise OwnedFault("invalid_planar_temporal_flow","Distinct actual original reappearance colors require signed region, occluder, ray and exact clock")
+                address=(probe["frame"],probe["pixelIndex"])
+                if last_address is not None and address<=last_address:
+                    raise OwnedFault("invalid_planar_temporal_flow","Reappearance pixels need distinct sorted retained frame addresses")
+                seen_ids.add(probe["id"]);last_address=address
         root=pin["evidenceRoot"]
         admitted=actual.get(root)
         owner=admitted.get("source") if isinstance(admitted,dict) else None
@@ -52,7 +75,8 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
                 or calibration.get("derivative")!="E04" or calibration.get("width")!=width or calibration.get("height")!=height
                 or calibration.get("sourceSha256")!=pin["mediaSha256"]
                 or calibration.get("originalResource")!=(None if resource is None else {"object":resource,"track":track_index})
-                or calibration.get("comparison")!={key:row[key] for key in ("conditioningSha256","frameCount","frameDelay","witnesses")}):
+                or calibration.get("comparison")!={key:row[key] for key in
+                    ("conditioningSha256","frameCount","frameDelay","witnesses","reappearingPaint") if key in row}):
             raise OwnedFault("unacquired_planar_temporal_flow","No actually authorized held-out original binds the precise signed temporal witness set")
         if row["id"] in draft_ids or (digest,count,delay["numerator"],delay["denominator"],pin["mediaSha256"]) in tested_inputs:
             raise OwnedFault("invalid_planar_temporal_flow","Distinct native temporal comparison identities are required")
@@ -87,7 +111,7 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
         if observation_key in observation_digests:
             raise OwnedFault("invalid_planar_temporal_flow","A renamed witness does not become separate observed motion evidence")
         observation_digests.add(observation_key)
-        estimated+=8192+sum(1024+len(w["role"].encode("utf-8")) for w in witnesses)
+        estimated+=8192+sum(1024+len(w["role"].encode("utf-8")) for w in witnesses)+8192*len(paint or ())
         checked.append(row)
     budget.charge(work=len(checked),reserve=estimated)
     try:

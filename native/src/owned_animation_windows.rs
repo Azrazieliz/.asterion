@@ -5,6 +5,7 @@ use sha2::{Digest,Sha256};
 #[path="owned_animation_feature_track.rs"]mod feature_track;
 #[path="owned_animation_temporal_flow.rs"]
 mod temporal_flow;
+#[path="owned_animation_reappearance.rs"]mod reappearance;
 #[path="owned_animation_material_continuity.rs"]mod material_continuity;
 #[path="owned_animation_learned_layers.rs"]mod learned_layers;
 
@@ -733,7 +734,9 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     if flow.is_some()&&feature_policy.is_none(){
         return Err("E_BINDING: original temporal qualification needs actual committed raster feature observations".into());}
 
-    let feature_workspace=feature_policy.map(|policy|feature_track::workspace(policy,channels,append,b)).transpose()?.unwrap_or(0);
+    let feature_workspace=feature_policy.map(|policy|feature_track::workspace(policy,channels,append,b)).transpose()?.unwrap_or(0)
+        .checked_add(flow.map(reappearance::occupancy).transpose()?.unwrap_or(0))
+        .ok_or("E_LIMIT: simultaneous actual original reappearance and feature observations")?;
     let layer_policy=program.get("learnedLayerCompletion");
     let layer_packet=&input["learnedLayerProbes"];
     let prior_layer=&previous["committedLearnedLayerFrontier"];
@@ -803,11 +806,14 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let (feature_frontier,feature_observation)=if let Some(policy)=feature_policy{
         feature_track::observe_with_flow(policy,flow,proposal,&previous["committedFeatureFrontier"],[channels,frames,width,height],[offset,skip,append],b)?
     }else{(Value::Null,Value::Null)};
+    let reappearing_paint=reappearance::observe(flow,input,proposal,[channels,frames,width,height],
+        [offset,skip,append,total],b)?;
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
     // writes only small serialized ranges from the already live proposal.
     let mut native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),exact,deferred,binding,namespace,revision,b)?;
     if !feature_observation.is_null(){native_window["committedLocalFeatureObservation"]=feature_observation;}
+    if !reappearing_paint.is_null(){native_window["committedOriginalReappearanceObservation"]=reappearing_paint;}
     if !sequence_observation.is_null(){native_window["committedSequenceObservation"]=sequence_observation;}
     if !material_observation.is_null(){native_window["committedMaterialContinuityObservation"]=material_observation;}
     if !layer_observation.is_null(){native_window["committedLearnedLayerOverlap"]=layer_observation;}
@@ -1032,21 +1038,24 @@ pub(crate) fn observe_original_temporal_capture(program:&Value,request:&Value,li
                 .ok_or("E_LIMIT: combined original decode and planar matching work")?;
             Ok(())
         };
+        numeric.reserve(reappearance::occupancy(row)?)?;
         let mut preflight=scoped(numeric,numeric.max_bytes.saturating_sub(numeric.live_bytes));
         let setup=(||->Result<_>{
             let flow=temporal_flow::selected(program.get("heldOutTemporalFlow"),Some(tracks),&selection,&Value::Null,frames,0,&mut preflight)?
                 .ok_or("E_EVIDENCE: actual independent original temporal witness")?;
             let witnesses=flow["witnesses"].as_array().ok_or("E_EVIDENCE: actual signed temporal witnesses")?;
-            let mut end=0usize;
-            for witness in witnesses{preflight.charge(1,0)?;end=end.max(count(&witness["toFrame"])?);}
+            let appearance=reappearance::Original::read(flow,[width,height,frames],&mut preflight)?;
+            let mut feature_end=0usize;
+            for witness in witnesses{preflight.charge(1,0)?;feature_end=feature_end.max(count(&witness["toFrame"])?);}
+            let prefix=feature_end.max(appearance.end_frame()).checked_add(1).ok_or("E_LIMIT: temporal source prefix clock")?;
             // One stored frontier, one replacement frontier, receipt and the
             // current match workspace are simultaneously alive.
             let workspace=feature_track::workspace(tracks,4,1,&mut preflight)?.checked_mul(3)
                 .ok_or("E_LIMIT: simultaneously live original feature frontiers")?;
-            Ok((flow,witnesses.len(),end.checked_add(1).ok_or("E_LIMIT: temporal source prefix clock")?,workspace))
+            Ok((flow,witnesses.len(),prefix,feature_end,workspace,appearance))
         })();
         settle(numeric,&preflight)?;
-        let (flow,expected,prefix,workspace)=setup?;
+        let (flow,expected,prefix,feature_end,workspace,mut appearance)=setup?;
         numeric.reserve(workspace)?;
         let bytes=crate::owned_codec::checked_source_bytes(request,numeric,c)?;
         let mut observed=0u64;let mut reacquired=0u64;let mut visited=0usize;let mut frontier=Value::Null;
@@ -1056,15 +1065,20 @@ pub(crate) fn observe_original_temporal_capture(program:&Value,request:&Value,li
                     return Err("E_BINDING: actual packet-decoded original feature clock or oriented raster extent".into());
                 }
                 let mut local=scoped(scope,workspace);
-                let matched=feature_track::observe_original_frame(tracks,flow,frame,rgba,&frontier,&mut local);
+                let matched=appearance.visit(frame,rgba,&mut local).and_then(|()|{
+                    if frame>feature_end{return Ok(None);}
+                    feature_track::observe_original_frame(tracks,flow,frame,rgba,&frontier,&mut local).map(Some)
+                });
                 settle(scope,&local)?;
-                let (next,receipt)=matched?;
-                let result=&receipt["heldOutTemporalFlow"];
-                let local_observed=result["observedTransitions"].as_u64().ok_or("E_EVIDENCE: independently observed original transition count")?;
-                let local_recovered=result["observedReacquisitionIntervals"].as_u64().ok_or("E_EVIDENCE: genuinely reacquired observed endpoints")?;
-                observed=observed.checked_add(local_observed).ok_or("E_LIMIT: checked original temporal transitions")?;
-                reacquired=reacquired.checked_add(local_recovered).ok_or("E_LIMIT: checked original temporal reacquisitions")?;
-                frontier=next;visited=visited.checked_add(1).ok_or("E_LIMIT: verified original prefix clock")?;
+                if let Some((next,receipt))=matched?{
+                    let result=&receipt["heldOutTemporalFlow"];
+                    let local_observed=result["observedTransitions"].as_u64().ok_or("E_EVIDENCE: independently observed original transition count")?;
+                    let local_recovered=result["observedReacquisitionIntervals"].as_u64().ok_or("E_EVIDENCE: genuinely reacquired observed endpoints")?;
+                    observed=observed.checked_add(local_observed).ok_or("E_LIMIT: checked original temporal transitions")?;
+                    reacquired=reacquired.checked_add(local_recovered).ok_or("E_LIMIT: checked original temporal reacquisitions")?;
+                    frontier=next;
+                }
+                visited=visited.checked_add(1).ok_or("E_LIMIT: verified original prefix clock")?;
                 Ok(())
             };
             crate::owned_video::visit_packet_raster_prefix(program,request,&bytes,prefix,frames,[n,d],&mut visit,numeric,c)?
@@ -1089,6 +1103,7 @@ pub(crate) fn observe_original_temporal_capture(program:&Value,request:&Value,li
             "actualSourceEndpointObservation":{"id":id,"original":row["original"],"conditioningSha256":row["conditioningSha256"],
                 "expectedTransitions":expected,"observedTransitions":observed,"observedReacquisitionIntervals":reacquired},
             "pixelRepresentation":media["pixelRepresentation"],"hiddenTrajectoryProved":false,
+            "reappearingPaint":appearance.finish()?,
             "sourceEndpointAuthorityCreated":false,"empiricalGateQualified":false});
         Ok(proof)
     })

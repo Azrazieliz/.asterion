@@ -754,7 +754,9 @@ def window_program(namespace, plan, entries, functions):
     declared_flow=G(defer,"/temporalFlowWitness",C("none"))
     flow_choice=T(Either(Q("eq",declared_flow,C("none")),Q("eq",declared_flow,C(None))),C(None),declared_flow)
     flow_preflight=C([] if phased else [{**{k:row[k] for k in ("id","conditioningSha256","frameCount","frameDelay","original")},
-            "transitionCount":len(row["witnesses"])} for row in policy.get("heldOutTemporalFlow",[])])
+            "transitionCount":len(row["witnesses"]),
+            "reappearanceAddresses":[{key:p[key] for key in ("frame","pixelIndex")} for p in row.get("reappearingPaint",())]}
+        for row in policy.get("heldOutTemporalFlow",[])])
     from .animation_temporal_flow import observation_expression
     flow_enrollment=V("flowEnrollment")
     flow_resource=G(flow_enrollment,"/original/resource",C(None))
@@ -1114,6 +1116,7 @@ def window_program(namespace, plan, entries, functions):
     ],R(schema=state_schema,total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
         temporalFlowWitness=V("flowWitness"),temporalFlowReadback=V("flowReadback"),
+        reappearanceAddresses=G(flow_enrollment,"/reappearanceAddresses",C([])),
         originalRecomposition=V("originalRecomposition"),ownerPlanarActions=V("authoredActions"),
         learnedLayerCompletion=T(Both(V("hasMotion"),C(learned_layer_policy is not None)),
             T(Q("ne",parent,C(None)),G(parent,"/learnedLayerCompletion"),
@@ -1303,7 +1306,8 @@ def window_program(namespace, plan, entries, functions):
             Q("gt",Z("add",V("origin"),C(frames)),G(state,"/edit/firstFrame"))),C(True))),
         ("renderSource",T(Q("eq",G(state,"/artwork"),C(None)),C(None),Merge(G(state,"/artwork"),
             R(locality=Merge(G(state,"/artwork/locality"),R(editable=G(state,"/basisEditable"))),
-              materialClock=R(totalFrames=G(state,"/total"),frameDelay=G(state,"/delay")))))),
+              materialClock=R(totalFrames=G(state,"/total"),frameDelay=G(state,"/delay")),
+              reappearanceProbes=G(state,"/reappearanceAddresses",C([])))))),
         ("priorLatent",T(Both(V("correcting"),Q("eq",exact_planes,C(False)),
             Q("eq",Both(V("replaySigned"),V("editIntersectsProposal")),C(False))),
             call("retained-window-latent",parent,V("parentWindow"),V("origin")),C(None))),
@@ -1358,6 +1362,13 @@ def window_program(namespace, plan, entries, functions):
             offset=G(state,"/offset"),totalFrames=G(state,"/total"),frameDelay=G(state,"/delay"),
             latent=V("latent"),correction=V("correction"),
             temporalFlowWitness=G(state,"/temporalFlowWitness",C(None)),conditioningSha256=G(state,"/artwork/sourceSha256",C(None)),
+            originalReappearanceReadback=T(Q("gt",Len(G(state,"/reappearanceAddresses",C([]))),C(0)),
+                G(state,"/temporalFlowReadback"),C(None)),
+            artworkReappearanceFrames=T(Q("gt",Len(G(state,"/reappearanceAddresses",C([]))),C(0)),
+                Map(Filter(G(V("rendered"),"/frameProvenance",C([])),Both(
+                    Q("ge",G(V("item"),"/frame"),G(state,"/offset")),
+                    Q("lt",G(V("item"),"/frame"),G(state,"/total")))),
+                    R(frame=G(V("item"),"/frame"),reappearanceProbes=G(V("item"),"/reappearanceProbes",C([])))),C(None)),
             originalRecomposition=G(state,"/originalRecomposition",C(None)),
             originalRecompositionFrames=T(exact_planes,G(V("rendered"),"/frameProvenance"),C(None)),
             learnedLayerProbes=T(has_motion,call("sample-layer-probes",V("frameCompletion"),V("origin")),C(None))
@@ -1400,6 +1411,8 @@ def window_program(namespace, plan, entries, functions):
             T(Q("eq",V("retainedArtworkProvenance"),C(None)),R(),R(artworkFrameProvenance=V("retainedArtworkProvenance"))),
             T(Q("eq",G(V("native"),"/committedLocalFeatureObservation",C(None)),C(None)),R(),
                 R(committedLocalFeatureObservation=G(V("native"),"/committedLocalFeatureObservation"))),
+            T(Q("eq",G(V("native"),"/committedOriginalReappearanceObservation",C(None)),C(None)),R(),
+                R(committedOriginalReappearanceObservation=G(V("native"),"/committedOriginalReappearanceObservation"))),
             T(Q("eq",G(V("native"),"/committedMaterialContinuityObservation",C(None)),C(None)),R(),
                 R(committedMaterialContinuityObservation=G(V("native"),"/committedMaterialContinuityObservation"))),
             T(Q("eq",G(V("native"),"/committedLearnedLayerOverlap",C(None)),C(None)),R(),
@@ -1492,6 +1505,7 @@ def window_program(namespace, plan, entries, functions):
     flow_readback=G(state,"/temporalFlowReadback",C(None))
     retained_flow_source=G(flow_readback,"/sourcePin",C(None))
     flow_receipts=G(V("item"),"/committedLocalFeatureObservation/heldOutTemporalFlow",C(None))
+    paint_receipts=G(V("item"),"/committedOriginalReappearanceObservation",C(None))
     define("finish",["state","captured","taskContext"],L([
         ("temporalRelease",T(Q("eq",flow_id,C(None)),C(None),L([
             ("flowPins",Filter(flow_preflight,Q("eq",G(V("item"),"/id"),flow_id))),
@@ -1518,6 +1532,17 @@ def window_program(namespace, plan, entries, functions):
                 Q("eq",G(flow_receipts,"/original",C(None)),G(V("flowPin"),"/original")),
                 Q("eq",G(flow_receipts,"/conditioningSha256",C(None)),G(V("flowPin"),"/conditioningSha256")),
                 Q("eq",G(flow_receipts,"/expectedTransitions",C(None)),G(flow_receipts,"/observedTransitions",C(None)))))),
+            ("reappearingPaintRelease",T(Q("eq",Len(G(V("flowPin"),"/reappearanceAddresses")),C(0)),C(None),L([
+                ("paintWindows",Filter(V("allWindows"),Both(Q("eq",G(paint_receipts,"/witnessId",C(None)),flow_id),
+                    Q("eq",G(paint_receipts,"/sourceSha256",C(None)),G(V("flowPin"),"/original/mediaSha256")),
+                    Q("eq",G(paint_receipts,"/grantsUnseenAppearanceAuthority",C(None)),C(False))))),
+                ("paintChecks",Fold(V("paintWindows"),C([]),Concat(V("acc"),G(paint_receipts,"/verified")))),
+            ],Require(Both(Q("eq",Len(V("paintWindows")),Len(V("allWindows"))),
+                Q("eq",Map(V("paintChecks"),R(frame=G(V("item"),"/frame"),pixelIndex=G(V("item"),"/pixelIndex"))),
+                    G(V("flowPin"),"/reappearanceAddresses"))),
+                R(independentOriginalSha256=G(V("flowPin"),"/original/mediaSha256"),
+                    actualVerifiedReappearances=V("paintChecks"),unseenMaterialRecovered=C(False),canonicalAuthorityCreated=C(False)),
+                "entire-independently-read-original-visible-paint-roster-must-match-real-retained-pixels")))),
             ("transitionCounts",Map(V("sameWitness"),G(flow_receipts,"/observedTransitions"))),
             ("transitionComparison",{"op":"numeric.compare-sums","left":V("transitionCounts"),
                 "right":List(G(V("flowPin"),"/transitionCount"))}),
@@ -1525,7 +1550,7 @@ def window_program(namespace, plan, entries, functions):
                 Q("eq",V("transitionComparison"),C(0))),
             R(id=flow_id,original=G(V("flowPin"),"/original"),conditioningSha256=G(V("flowPin"),"/conditioningSha256"),
                 observedTransitions=G(V("flowPin"),"/transitionCount"),observedWindows=Len(V("sameWitness")),
-                originalCaptureReadback=V("rawCaptureRelease"),
+                originalCaptureReadback=V("rawCaptureRelease"),reappearingPaint=V("reappearingPaintRelease"),
                 sourceEvidenceKind=T(V("hasRawCapture"),C("raw-pixels-reobserved"),C("legacy-signed-calibration-only")),
                 scope=C("exact signed sparse original local displacement across all retained windows; not empirical qualification")),
             "all-enrolled-original-transitions-covered-by-the-actual-signed-native-windows")))),

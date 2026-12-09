@@ -1200,6 +1200,19 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
         }
     };
     let source=Media::read(&input["source"]["pixels"],[1,channels,1,height,width],true)?;
+    let mut requested=BTreeMap::<usize,std::collections::BTreeSet<usize>>::new();
+    if !input["source"]["reappearanceProbes"].is_null(){
+        let probes=array(&input["source"]["reappearanceProbes"])?;
+        if probes.len()>64{return Err("E_LIMIT: bounded independently nominated reveal addresses".into());}
+        reserve(b,probes.len(),4096)?;
+        for probe in probes{
+            b.charge(16,c)?;
+            let frame=qty(&probe["frame"])?;let pixel=qty(&probe["pixelIndex"])?;
+            if pixel>=plane||!requested.entry(frame).or_default().insert(pixel){
+                return Err("E_BINDING: distinct native artwork reappearance addresses".into());
+            }
+        }
+    }
     let editable=array(&input["source"]["locality"]["editable"])?;
     if editable.len()!=plane{return Err("E_BINDING: complete actual original-pixel permissions".into());}
     let total=extent(extent(channels,encoded)?,plane)?;
@@ -1240,7 +1253,8 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
             let mut inferred=0usize;let mut unveiled=0usize;let mut first=None;let mut first_unveiled=None;
             let mut revealed_count=0usize;let mut source_chart_pixels=0usize;let mut noncollinear_pixels=0usize;
             let mut repeated_pattern_pixels=0usize;
-            let mut distinguish=BTreeMap::new();
+            let mut distinguish=BTreeMap::new();let mut reappearance_probes=Vec::new();
+            let requested=requested.get(&(origin+f));
             for y in 0..height{for x in 0..width{
                 let i=y*width+x;
                 let (rgba,reason,reveal,local)=if untouched{
@@ -1265,6 +1279,13 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 }
                 if let Some(reveal)=reveal.filter(|_|allowed){
                     revealed_count+=1;b.charge(32,c)?;
+                    if let Some(set)=requested{
+                        b.charge(16,c)?;
+                        if set.contains(&i){
+                            reserve(b,1,4096)?;
+                            reappearance_probes.push(reveal.receipt(i));
+                        }
+                    }
                     if let std::collections::btree_map::Entry::Vacant(entry)=distinguish.entry((reveal.region,reveal.occluder)){
                         let capacity=reveal.region.len().checked_add(reveal.occluder.len()).and_then(|v|v.checked_add(2048))
                             .ok_or("E_LIMIT: actual revealed material evidence")?;
@@ -1287,6 +1308,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "inferredPixels":inferred,"protectedConflicts":0,"firstInferred":first.map(|(i,reason)|json!({"pixelIndex":i,"reason":reason})),
                 "firstNewlyUncovered":first_unveiled,"newlyUncoveredPixels":unveiled,"completionIsCanonicalObservation":false,
                 "firstRevealedMaterial":first_revealed,"revealedMaterialWitnesses":witnesses,"newlyRevealedMaterialPixels":revealed_count,
+                "reappearanceProbes":reappearance_probes,
                 "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1",
                 "separatelyConditionedLayerCandidates":completion.layers.len(),
                 "independentlyObservedOriginalRenderPlanes":planes.iter().filter(|(_,plane)|plane.inverse.is_none()).map(|((region,layer),plane)|

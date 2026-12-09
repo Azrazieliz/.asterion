@@ -248,7 +248,8 @@ def artwork_functions(namespace, plan, entries):
             ("posedCells",Map(Range(V("origin"),V("last")),time_cells,"poseTime")),
         ],G(native_invocation(namespace,entries["artwork_raster"],R(source=R(pixels=G(V("source"),"/pixels"),
             locality=R(editable=G(V("source"),"/locality/editable")),sourceSha256=G(V("source"),"/sourceSha256"),
-            originalLayerAuthority=G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None))),
+            originalLayerAuthority=G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None)),
+            reappearanceProbes=G(V("source"),"/reappearanceProbes",C([]))),
             completion=V("completion"),originalCells=V("originCells"),frames=V("posedCells"),origin=V("origin"),emitMedia=V("emitMedia"))),"/result")))
         define("render-window",["artwork","sampled","solved","source","completion","origin"],L([
             ("remaining",Z("sub",G(V("sampled"),"/frameCount"),V("origin"))),
@@ -1601,9 +1602,14 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         paint_probes={"registeredPaintProbes":Map(C(probes),proof,"pixelIndex")}
     else:
         paint_probes={}
-    define("frame-provenance",["frame","index"],L([
+    define("frame-provenance",["frame","index","reappearanceRequests"],L([
         ("witnesses",witnesses),
+        ("reappearance",Map(Filter(V("reappearanceRequests"),Q("eq",G(V("item"),"/frame"),V("index"))),
+            L([("address",G(V("item"),"/pixelIndex")),
+                ("actual",G(At(G(V("frame"),"/pixels"),V("address")),"/revealedMaterial",C(None)))],
+                T(Q("ne",V("actual"),C(None)),Merge(V("actual"),R(pixelIndex=V("address"))),C(None))))),
     ],R(schema=C("asterion.native-artwork-frame-provenance/1"),frame=V("index"),
+        reappearanceProbes=Filter(V("reappearance"),Q("ne",V("item"),C(None))),
         inferredPixels=G(V("frame"),"/inferredPixels"),protectedConflicts=G(V("frame"),"/protectedConflicts"),
         firstInferred=G(V("witnesses"),"/first"),firstNewlyUncovered=G(V("witnesses"),"/newlyUncovered"),
         newlyUncoveredPixels=G(V("witnesses"),"/newlyUncoveredCount"),
@@ -1711,7 +1717,8 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         ("values", window_values),
     ], R(media=R(shape=C([1, channels, frames, height, width]), values=V("values")),
         inspection=At(V("measured"), C(0)), inferredPixels=_sum(Map(V("measured"), G(V("item"), "/inferredPixels"))),
-        frameProvenance=Map(Range(C(0),V("real")),call("frame-provenance",At(V("measured"),V("item")),Z("add",V("origin"),V("item")))),
+        frameProvenance=Map(Range(C(0),V("real")),call("frame-provenance",At(V("measured"),V("item")),Z("add",V("origin"),V("item")),
+            G(V("source"),"/reappearanceProbes",C([])))),
         materialSamples=material_samples)))
     define("render-terminal", ["artwork", "sampled", "solved", "source", "completion"], L([
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
