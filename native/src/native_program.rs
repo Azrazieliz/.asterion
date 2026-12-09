@@ -203,7 +203,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"geometry.same-planar-material"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -710,6 +710,30 @@ impl Machine<'_,'_,'_>{
                 self.memory.reserve((assignment.columns.len()as u64).checked_mul(VALUE_BYTES).and_then(|n|n.checked_add(3*MAP_BASE+10*MAP_ENTRY+2048)).ok_or("E_LIMIT: assignment output memory")?)?;
                 json!({"columns":assignment.columns,"cost":assignment.cost,"lowerBound":assignment.lower,"upperBound":assignment.upper,
                     "exactCost":{"mantissaHex":assignment.mantissa,"binaryExponent":assignment.exponent},"tieOrder":"ascending columns with stable augmenting predecessors"})
+            }
+            "geometry.same-planar-material"=>{
+                let point=self.eval(&e["point"],scope,depth+1)?;
+                let first=self.eval(&e["first"],scope,depth+1)?;
+                let second=self.eval(&e["second"],scope,depth+1)?;
+                fn coord(value:&Value)->Result<[f64;2]>{
+                    let row=list(value)?;
+                    if row.len()!=2{return Err("E_TYPE: actual planar material coordinate".into());}
+                    Ok([numeric(&row[0])?,numeric(&row[1])?])
+                }
+                fn chart(row:&Value,key:&str)->Result<[[f64;2];3]>{
+                    let tri=list(&row[key])?;
+                    if tri.len()!=3{return Err("E_TYPE: actual planar affine material chart".into());}
+                    Ok([coord(&tri[0])?,coord(&tri[1])?,coord(&tri[2])?])
+                }
+                let point=coord(&point)?;
+                let placed=[chart(&first,"points")?,chart(&second,"points")?];
+                let original=[chart(&first,"original")?,chart(&second,"original")?];
+                let flow=[coord(&first["flow"])?,coord(&second["flow"])?];
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact planar material chart scratch")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let agreement=crate::native_geometry::planar_inverse_maps_agree(point,placed,original,flow,&mut numerical,self.budget.cancellation());
+                json!(self.finish_numerical(&numerical,agreement)?)
             }
             "geometry.fit-affine"=>{
                 let fit=self.eval(&e["fit"],scope,depth+1)?;
@@ -1448,6 +1472,20 @@ mod tests{
         let before=input.clone();let result=run(&source,&input,limits(),&AtomicBool::new(false))?;
         assert_eq!(result[0]["triangle"],input["triangles"][0]["id"]);assert_eq!(result[0]["parameter"],0.5);assert_eq!(input,before);
         let mut bounded=limits();bounded.memory_bytes=1<<20;assert!(run(&source,&input,bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn exact_planar_material_instruction_proves_shared_edge_without_rounding_disagreement()->Result<()>{
+        let source=program(json!({"op":"geometry.same-planar-material",
+            "point":{"op":"input","path":"/point"},"first":{"op":"input","path":"/first"},
+            "second":{"op":"input","path":"/second"}}));
+        let c=AtomicBool::new(false);
+        let mut input=json!({"point":[1,2],"first":{"points":[[0,0],[3,0],[0,3]],
+            "original":[[1,0],[4,0],[1,3]],"flow":[0,0]},
+            "second":{"points":[[3,0],[3,3],[0,3]],"original":[[4,0],[4,3],[1,3]],"flow":[0,0]}});
+        assert_eq!(run(&source,&input,limits(),&c)?,true);
+        input["second"]["flow"]=json!([f64::from_bits(1),0]);
+        assert_eq!(run(&source,&input,limits(),&c)?,false);
+        Ok(())
     }
     #[test]
     fn canonical_grouping_preserves_row_order_and_wide_typed_keys()->Result<()>{

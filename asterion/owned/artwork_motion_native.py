@@ -771,13 +771,24 @@ def _raster_functions(functions, define, call, plan, policy):
     # Resolve every intersected depth, including those hidden by a nearer
     # surface. A top-only fold made ambiguity depend on cell enumeration.
     define("hit-list", ["cells", "point"], hits)
+    # The material-policy raster must not arbitrarily select the first
+    # incident facet. Distinct projected facets may share a seam only if
+    # their actual affine material addresses on that ray agree exactly.
+    a, z = V("first"), V("second")
+    same_fields = lambda *fields: Both(*(Q("eq", G(a, "/" + field), G(z, "/" + field)) for field in fields))
+    identical_map = Both(same_fields("flow"), Either(same_fields("points", "original"),
+        Both(Q("eq", G(a, "/points"), G(a, "/original")), Q("eq", G(z, "/points"), G(z, "/original")))))
+    define("coherent-layer-chart", ["first", "second", "point"],
+        T(same_fields("region", "layer", "opacity", "pigment"),
+            T(identical_map, C(True), {"op": "geometry.same-planar-material", "first": a, "second": z, "point": V("point")}),
+            C(False)))
     depth_hits = Filter(V("hits"), Q("eq", G(V("item"), "/cell/layer"), V("depth")))
     define("ordered-hits", ["cells", "point"], L([
         ("hits", call("hit-list", V("cells"), V("point"))),
         ("depths", {"op":"unique","order":"numeric","value":Map(V("hits"),G(V("item"),"/cell/layer"))})],
         Map(V("depths"), L([("atDepth", depth_hits), ("first", At(V("atDepth"), C(0)))],
-            Require(_all(V("atDepth"), Q("eq", G(V("item"), "/cell/region"), G(V("first"), "/cell/region"))),
-                V("first"), "explicit-order-for-overlapping-planar-regions")), "depth")))
+            Require(_all(V("atDepth"), call("coherent-layer-chart", G(V("first"), "/cell"), G(V("item"), "/cell"), V("point"))),
+                V("first"), "explicit-owner-order-and-one-material-address-per-layer-and-ray")), "depth")))
     def nearest(ray):
         return T(Q("gt", Len(ray), C(0)), At(ray, Z("sub", Len(ray), C(1))), C(None))
     define("hit", ["cells", "point"], L([("ray", call("ordered-hits", V("cells"), V("point")))], nearest(V("ray"))))
@@ -1022,7 +1033,7 @@ def _raster_functions(functions, define, call, plan, policy):
             layer_indices={"op":"unique","order":"numeric","value":Map(V("candidateHits"),G(V("item"),"/cell/layer"))}
             at_layer=L([("hitsAtLayer",Filter(V("candidateHits"),Q("eq",G(V("item"),"/cell/layer"),V("depth")))),
                 ("firstAtLayer",At(V("hitsAtLayer"),C(0)))],
-                T(_all(V("hitsAtLayer"),Q("eq",G(V("item"),"/cell/region"),G(V("firstAtLayer"),"/cell/region"))),
+                T(_all(V("hitsAtLayer"),call("coherent-layer-chart",G(V("firstAtLayer"),"/cell"),G(V("item"),"/cell"),V("point"))),
                     call("isolated-backed-layer",V("front"),V("firstAtLayer"),V("cells"),V("originalCells"),V("source"),V("point")),C(None)))
             lower_layers=Map(V("depths"),at_layer,"depth")
             coverage=lambda rgba: A("div",A("add",At(rgba,C(3)),C(1.)),C(2.)) if channels==4 else G(V("item"),"/proof/surfaceOpacity")
