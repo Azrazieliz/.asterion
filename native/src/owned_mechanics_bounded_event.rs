@@ -210,11 +210,11 @@ fn exact_source_accelerations(interval:&Value,start:Rational,mass:&[f64],forces:
 
 fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[bool],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
     let n=coordinates.len();
-    let mut probe=vec![0.;n];let zero=vec![0.;n];
+    let zero=vec![0.;n];
     let state=expression::State{coordinates,velocity:&zero,time:None};
     let (gap,gradient)=expression::sparse(equation,state,program,b,c)?;
     if gap!=0.||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
-        return Err("E_EVIDENCE: exact-root contact has no actual stationary active normal".into());
+        return Err("E_EVIDENCE: exact-root contact has no actual active position normal".into());
     }
     let mut actual=vec![0.;n];
     for &(i,value) in &gradient.coordinates{
@@ -222,9 +222,8 @@ fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[
     }
     let gradient_bytes=gradient.bytes()?;drop(gradient);b.release(gradient_bytes);
     b.with_live_scope(|b|->Result<()>{
-        let mut visited=0;
-        let stationary=rational_gap(equation,&json!({"coordinates":coordinates,"velocity":zero}),&zero,&[],[1,1],None,limits,0,0,&mut visited,b,c)?;
-        if stationary.numerators[0].sign()!=Sign::NoSign{return Err("E_EVIDENCE: physical root geometry is not exactly active".into());}
+        let at_root=exact_root_chart::jet(equation,coordinates,None,limits,b,c)?;
+        if at_root.numerators[0].sign()!=Sign::NoSign{return Err("E_EVIDENCE: physical root geometry is not exactly active".into());}
         Ok(())
     })?;
     let dyadic=BigInt::from(1u8)<<1074usize;
@@ -234,16 +233,13 @@ fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[
             if actual[i]!=0.{return Err("E_EVIDENCE: geometry-independent coordinate has an unexpected impulse direction".into());}
             continue;
         }
-        probe[i]=1.;
         b.with_live_scope(|b|->Result<()>{
-            let mut visited=0;
-            let source=rational_gap(equation,&json!({"coordinates":coordinates,"velocity":probe}),&zero,&[],[1,1],None,limits,6,0,&mut visited,b,c)?;
+            let source=exact_root_chart::jet(equation,coordinates,Some(i),limits,b,c)?;
             if dyadic_scaled(actual[i])*&source.denominator!=&source.numerators[1]*&dyadic{
                 return Err("E_UNIDENTIFIED: actual physical-root normal derivative is not exactly represented".into());
             }
             Ok(())
         })?;
-        probe[i]=0.;
     }
     Ok(actual)
 }
@@ -409,7 +405,7 @@ impl Event{
             optional(interval,"massMatrix").is_some()||optional(interval,"viscousMetric").is_some()||
             (jerk.is_empty()&&optional(interval,"forceExpressions").is_some())||
             (!jerk.is_empty()&&(jerk.len()!=n||program["continuous"]["allowAffineTimeForceIntegration"]!=true)){
-            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and stationary frictionless finite barriers".into());
+            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and position-only frictionless finite barriers".into());
         }
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
         let q0=vector(&preview["coordinates"],b)?;
@@ -425,10 +421,15 @@ impl Event{
         let end=cycle::rational(&interval["clock"]["end"])?;
         exact_source_accelerations(interval,start,&masses,&forces,accel,jerk,limits,b,c)?;
         let mut visited=0;
-        let p=along_jets(equations[0],preview,accel,jerk,[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
+        let normalized=program["continuous"]["allowVariableContactNormalization"]==true;
+        let p=if normalized{
+            normalized_contact_polynomial(equations[0],preview,accel,jerk,[&interval["clock"]["start"],&interval["clock"]["end"]],
+                start,limits,grant,b,c)?
+        }else{along_jets(equations[0],preview,accel,jerk,[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?};
         let (lower,upper,depth,cells)=root_bracket(start,end,&p,grant,b,c)?;
         let (clock,time_error)=key(&lower,&upper,start,end,&policy,b,c)?;
         let absolute_start=fraction(start);
+        let bracket=(lower.clone(),upper.clone());
         let lo=ratio(&subtract(&lower,&absolute_start))?;
         let hi=ratio(&subtract(&upper,&absolute_start))?;
         let actual_t=Range::interval(lo.low,hi.high);
@@ -453,9 +454,12 @@ impl Event{
                 let cubic=ex(slope).div(ex(6.));
                 ex(q0[i]).add(t.mul(ex(v0[i]).add(t.mul(half_acceleration.add(t.mul(cubic))))))
             };
-            let exact_q=if dependent[i]{Some(exact_contact_coordinate(q0[i],v0[i],accel[i],slope,&p,b,c)?)}else{None};
+            let occupied=q_law(actual_t);
+            let exact_q=if dependent[i]{
+                Some(exact_root_chart::coordinate(q0[i],v0[i],accel[i],slope,&p,&bracket,&absolute_start,occupied,b,c)?)
+            }else{None};
             let admitted_q=exact_q.unwrap_or(q);
-            let physical_q=exact_q.map(ex).unwrap_or_else(||q_law(actual_t));
+            let physical_q=exact_q.map(ex).unwrap_or(occupied);
             let physical_v=ex(v0[i]).add(actual_t.mul(ex(accel[i]).add(ex(0.5).mul(ex(slope)).mul(actual_t))));
             add_error(&mut position_error,ex(admitted_q).sub(q_law(numerical_time)),policy.position,"full-state execution-key position correction")?;
             add_error(&mut physical_position_error,ex(admitted_q).sub(physical_q),policy.position,"full-state physical-root position error")?;
@@ -502,6 +506,7 @@ impl Event{
             "physicalRoot":{"lower":wire(&lower),"upper":wire(&upper),"relativeGapPolynomial":p.iter().map(|x|x.to_string()).collect::<Vec<_>>(),
                 "origin":interval["clock"]["start"],"partitionDepth":depth,"isolationCellsVisited":cells,
                 "earlierInwardRootsExcluded":true,"strictlyInward":true,"exactSpatialContactCoordinate":scalar_position,
+                "originalMovingNormalizerAdmitted":normalized,"originalActiveNormalDifferentiatedExactly":true,
                 "exactGeometryCoordinates":true_geometry,"actualPositionEnclosureEachCoordinate":positions,
                 "effectiveInverseMassEnclosure":effective_inverse,"exactNormalDerivative":g,
                 "actualImpulseEnclosureNewtonSeconds":ideal_lambda,"coupledPhysicalContactProofs":proof.contacts,
@@ -517,7 +522,7 @@ impl Event{
             "physicalForceLaw":if jerk.is_empty(){"exact-constant-diagonal-force"}else{"exact-authored-affine-time-diagonal-force"},
             "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":true,
-            "scope":"multi-coordinate stationary finite frictionless contact; exact coupled active support and local full-state event errors, not a global accumulated trajectory bound",
+            "scope":"multi-coordinate position-driven finite frictionless contact; exact coupled active support and local full-state event errors, not a global accumulated trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
     pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -985,7 +990,8 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
 #[cfg(test)]
 mod deferred{
     use super::*;
-    fn coupled_fixture()->(Value,Value){
+    fn coupled_fixture()->(Value,Value){finite_fixture(false)}
+    fn finite_fixture(deforming:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let k=|v:f64|json!({"op":"constant","value":v});
         let q=|i:usize|json!({"op":"coordinate","index":i});
@@ -993,8 +999,12 @@ mod deferred{
         // Both actual horizontal triangles translate in x. The upper one
         // also falls in z. At t=sqrt(1/2), x=0 and z=1 exactly; an unrelated
         // third coordinate remains moving and is independently bounded.
-        let first=xy.map(|p|[e("add",vec![k(p[0]),q(0)]),k(p[1]),q(1)]);
-        let second=xy.map(|p|[e("add",vec![k(p[0]),q(0)]),k(p[1]),k(0.)]);
+        let x=|base:f64|if deforming{e("mul",vec![k(base),e("add",vec![k(1.),q(0)])])}
+            else{e("add",vec![k(base),q(0)])};
+        let altitude=if deforming{e("sub",vec![q(1),k(1.)])}else{q(1)};
+        let first=xy.map(|p|[x(p[0]),k(p[1]),altitude.clone()]);
+        let second=xy.map(|p|[x(p[0]),k(p[1]),k(0.)]);
+        let offset=k(if deforming{0.}else{-1.});
         let weights=[0.25,0.25,0.5];
         let anchor=|face:&[[Value;3];3],j:usize|e("add",(0..3).map(|i|
             e("mul",vec![k(weights[i]),face[i][j].clone()])).collect());
@@ -1006,17 +1016,17 @@ mod deferred{
         let norm=e("sqrt",vec![e("add",cross.iter().map(|value|e("mul",vec![value.clone(),value.clone()])).collect())]);
         let normal=cross.iter().map(|value|e("div",vec![value.clone(),norm.clone()])).collect::<Vec<_>>();
         let displacement=(0..3).map(|j|e("sub",vec![anchor(&first,j),anchor(&second,j)])).collect::<Vec<_>>();
-        let gap=e("add",vec![e("add",(0..3).map(|i|e("mul",vec![normal[i].clone(),displacement[i].clone()])).collect()),k(-1.)]);
+        let gap=e("add",vec![e("add",(0..3).map(|i|e("mul",vec![normal[i].clone(),displacement[i].clone()])).collect()),offset.clone()]);
         let tangent=[[k(1.),k(0.),k(0.)],[k(0.),k(1.),k(0.)]];
         let tangent_equations=tangent.iter().map(|direction|e("add",(0..3).map(|i|
             e("mul",vec![direction[i].clone(),displacement[i].clone()])).collect())).collect::<Vec<_>>();
         let a=json!({"component":"upper","triangle":0});let z=json!({"component":"lower","triangle":0});
         let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
             "vertices":first.iter().chain(&second).enumerate().map(|(i,p)|json!({"id":format!("vertex-{i}"),"position":p})).collect::<Vec<_>>(),
-            "triangles":[{"id":"upper-triangle","source":a,"vertices":[0,1,2],"thickness":0.25},
-                         {"id":"lower-triangle","source":z,"vertices":[3,4,5],"thickness":0.75}]});
+            "triangles":[{"id":"upper-triangle","source":a,"vertices":[0,1,2],"thickness":if deforming{0.}else{0.25}},
+                         {"id":"lower-triangle","source":z,"vertices":[3,4,5],"thickness":if deforming{0.}else{0.75}}]});
         let input=json!({"constraints":[{"id":"boundary","kind":"nonnegative","unit":"m","compliance":0.,
-            "expression":gap,"residualScale":1.,"friction":{"coefficient":0.,"normalOffset":k(-1.),
+            "expression":gap,"residualScale":1.,"friction":{"coefficient":0.,"normalOffset":offset,
                 "normalVector":normal,"relativeDisplacement":displacement,"basisVectors":tangent,"expressions":tangent_equations,
                 "basis":"orthonormal-material-displacement","unit":"m","frame":"world-contact-tangents",
                 "compliance":0.,"residualScale":1.,"multiplierScale":1.,
@@ -1079,6 +1089,41 @@ mod deferred{
         assert!(error.to_string().contains("nonconstant coordinate at the physical root"));
         Ok(())
     }
+    #[test]
+    fn original_deforming_face_algebraic_height_is_applied_and_reopened()->Result<()>{
+        let (input,mut program)=finite_fixture(true);
+        program["continuous"]["allowVariableContactNormalization"]=json!(true);
+        program["frictionSolve"]["basisTolerance"]=json!(0.01);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
+        let output=super::super::super::execute(&program,&input,&mut b,&c)?;
+        let cells=output["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual original changing-area impact cells")?;
+        let root=&cells[0]["integration"]["boundedInwardEvent"]["physicalRoot"];
+        assert_eq!(root["originalMovingNormalizerAdmitted"],true);
+        assert_eq!(root["exactGeometryCoordinates"],json!([0.,1.,null]));
+        assert_eq!(root["exactNormalDerivative"],json!([0.,1.,0.]));
+        assert_ne!(root["relativeGapPolynomial"][4],"0");
+        assert_eq!(cells[0]["integration"]["boundedInwardEvent"]["representativeImpulse"],
+            cells[1]["integration"]["initialContactImpact"]);
+        assert!(cells.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
+        program["continuous"]["allowVariableContactNormalization"]=json!(false);
+        assert!(super::super::super::execute(&program,&input,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn original_local_normal_derivative_includes_real_moving_normalizer()->Result<()>{
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let q=json!({"op":"coordinate","index":0});
+        // 2/sqrt(4+q) - 1, evaluated at q=0: gap 0, slope -1/8.
+        let eq=e("sub",vec![e("div",vec![json!(2),e("sqrt",vec![e("add",vec![json!(4),q])])]),json!(1)]);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let proved=exact_root_chart::jet(&eq,&[0.],Some(0),[32,128],&mut b,&c)?;
+        assert_eq!(proved.numerators[0],BigInt::from(0));
+        assert_eq!(proved.numerators[1],BigInt::from(-1));
+        assert_eq!(proved.denominator,BigInt::from(8));
+        Ok(())
+    }
+
     fn repeating_fixture()->(Value,Value){
         fn scalarize(v:&mut Value){
             if v["op"]=="coordinate"{
@@ -1365,4 +1410,5 @@ mod deferred{
 
 #[path="owned_mechanics_contact_bracket.rs"]mod finite_bracket;
 #[path="owned_mechanics_bounded_impulse.rs"]mod physical_impulse;
+#[path="owned_mechanics_exact_root_chart.rs"]mod exact_root_chart;
 pub(in super::super) use finite_bracket::observe as observe_finite_bracket;
