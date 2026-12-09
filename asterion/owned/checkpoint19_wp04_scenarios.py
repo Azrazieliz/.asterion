@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from fractions import Fraction
+import math
 
 from .contracts import OwnedFault
 from .conformance import protected_pixels, rational, reserved
@@ -195,6 +196,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if _GLB == media_types:
             for field in ("maximumNodes", "maximumVertices", "maximumTriangles", "maximumPoses", "maximumTexturePixels"):
                 _positive(reader.get(field), field)
+            if reader.get("includeGeometry") is not True:
+                fail("D09 must retain actual independently decoded posed positions and triangle incidence", output=identity)
             poses = reader.get("poses")
             if not isinstance(poses, list) or len(poses) < 2 or not any(pose.get("overrides") for pose in poses if isinstance(pose, dict)):
                 fail("D09 requires actual independently edited/reimported joint poses", output=identity)
@@ -305,7 +308,139 @@ def _mask(frame, extent, budget):
     return result
 
 
-def observe_worked_scenario(fixture, native_state, records, budget):
+def _vector(value):
+    if not isinstance(value, (list, tuple)) or len(value) != 3 or any(type(v) not in (int,float) or not math.isfinite(v) for v in value):
+        fail("Independent D09 metric frame must use finite three-dimensional coordinates")
+    return tuple(map(float,value))
+
+
+def _dot(a,b):
+    return sum(x*y for x,y in zip(a,b,strict=True))
+
+
+def _sub(a,b):
+    return tuple(x-y for x,y in zip(a,b,strict=True))
+
+
+def _cross(a,b):
+    return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+
+
+def _unit(a):
+    length=math.hypot(*a)
+    if not math.isfinite(length) or length<=0:
+        fail("Independent D09 metric axis is degenerate")
+    return tuple(x/length for x in a)
+
+
+def _number(value, name, *, positive=False):
+    if type(value) not in (int,float) or not math.isfinite(value) or positive and value<=0:
+        fail("D09 requires actual finite independently frozen metric parameters", field=name)
+    return float(value)
+
+
+def _component(decoded, pose, name, budget):
+    if not isinstance(name,str) or not name:
+        fail("D09 requires an independently named component")
+    document=decoded["document"]
+    active={row["node"] for row in pose["primitives"]}
+    matches=[i for i in active if document["nodes"][i].get("name")==name]
+    if len(matches)!=1:
+        fail("Independently decoded active geometry does not identify a unique required part", component=name)
+    rows=[row for row in pose["primitives"] if row["node"]==matches[0]]
+    if not rows:
+        fail("D09 actual component has no decoded primitives", component=name)
+    for row in rows:
+        budget.charge(work=1)
+        if row.get("mode")!=4 or not isinstance(row.get("actualPositions"),list) or not isinstance(row.get("actualIndices"),list):
+            fail("D09 actual triangle geometry not retained by the independent reader")
+        if not row["actualIndices"] or len(row["actualIndices"])%3 or any(type(i) is not int or not 0<=i<len(row["actualPositions"]) for i in row["actualIndices"]):
+            fail("D09 actual decoded triangle incidence is invalid")
+        budget.charge(work=len(row["actualIndices"]))
+    return matches[0],rows
+
+
+def _projected_triangle_distance(points):
+    def cross(a,b): return a[0]*b[1]-a[1]*b[0]
+    a,b,c=points
+    edges=((a,b),(b,c),(c,a))
+    area=cross(_sub(b,a),_sub(c,a))
+    signs=[cross(_sub(v,u),tuple(-x for x in u)) for u,v in edges]
+    if area!=0 and (all(x>=0 for x in signs) if area>0 else all(x<=0 for x in signs)):
+        return 0.
+    distance=math.inf
+    for u,v in edges:
+        delta=_sub(v,u); denominator=_dot(delta,delta)
+        t=max(0.,min(1.,-_dot(u,delta)/denominator)) if denominator else 0.
+        distance=min(distance,math.hypot(*(x+t*y for x,y in zip(u,delta,strict=True))))
+    return distance
+
+
+def _radial_clearance(decoded, pose, truth, budget):
+    outer,outer_rows=_component(decoded,pose,truth["outerComponent"],budget)
+    inner,inner_rows=_component(decoded,pose,truth["innerComponent"],budget)
+    if outer==inner:
+        fail("D09 actual pin and eyelet are not independently editable parts")
+    axis=_unit(_vector(truth["axisDirection"])); origin=_vector(truth["axisOriginMetres"])
+    helper=tuple(float(i==min(range(3),key=lambda j:abs(axis[j]))) for i in range(3))
+    u=_unit(_cross(axis,helper)); v=_cross(axis,u)
+    def project(p):
+        displacement=_sub(_vector(p),origin)
+        return _dot(displacement,u),_dot(displacement,v)
+    outer_radius=math.inf; inner_radius=0.
+    for row in outer_rows:
+        positions,indices=row["actualPositions"],row["actualIndices"]
+        for i in range(0,len(indices),3):
+            budget.charge(work=128)
+            outer_radius=min(outer_radius,_projected_triangle_distance([project(positions[j]) for j in indices[i:i+3]]))
+    for row in inner_rows:
+        for index in row["actualIndices"]:
+            budget.charge(work=48)
+            inner_radius=max(inner_radius,math.hypot(*project(row["actualPositions"][index])))
+    minimum=_number(truth["minimumRadialClearanceMetres"],"minimumRadialClearanceMetres",positive=True)
+    clearance=outer_radius-inner_radius
+    if minimum<0.003 or not math.isfinite(clearance) or clearance<minimum:
+        fail("D09 actual re-imported triangle clearance is below the controlling .003m minimum", clearance=clearance)
+    return clearance
+
+
+def _hinge_edit(decoded, before, after, truth, budget):
+    if before["scene"]!=after["scene"] or not after["independentEditApplied"] or before["independentEditApplied"]:
+        fail("D09 needs an actual independently edited pose of the same active scene")
+    axis=_unit(_vector(truth["independentWorldAxis"])); origin=_vector(truth["independentWorldAxisOriginMetres"])
+    angle=_number(truth["editRadians"],"editRadians")
+    tolerance=_number(truth["maximumDecodedPoseErrorMetres"],"maximumDecodedPoseErrorMetres",positive=True)
+    minimum=_number(truth["minimumRealPinMovementMetres"],"minimumRealPinMovementMetres",positive=True)
+    if angle==0:
+        fail("D09 independent edit must actually move the retained joint")
+    co,si=math.cos(angle),math.sin(angle)
+    maximum_error=maximum_movement=0.
+    for role, name in (("fixed",truth["fixedComponent"]),("moving",truth["pinComponent"])):
+        old_id,old=_component(decoded,before,name,budget)
+        new_id,new=_component(decoded,after,name,budget)
+        if old_id!=new_id or len(old)!=len(new):
+            fail("D09 edit replaced the active native component")
+        for a,b in zip(old,new,strict=True):
+            if a["primitive"]!=b["primitive"] or a["actualIndices"]!=b["actualIndices"] or len(a["actualPositions"])!=len(b["actualPositions"]):
+                fail("D09 edit changed the original native topology")
+            budget.charge(work=len(a["actualIndices"]))
+            for p,q in zip(a["actualPositions"],b["actualPositions"],strict=True):
+                budget.charge(work=96)
+                if role=="fixed":
+                    if p!=q:
+                        fail("D09 independent hinge edit moved the protected plate")
+                    continue
+                displacement=_sub(_vector(p),origin); orthogonal=_cross(axis,displacement)
+                along=_dot(axis,displacement)*(1-co)
+                expected=tuple(origin[k]+co*displacement[k]+si*orthogonal[k]+along*axis[k] for k in range(3))
+                error=math.hypot(*_sub(q,expected))
+                maximum_error=max(maximum_error,error); maximum_movement=max(maximum_movement,math.hypot(*_sub(p,q)))
+    if maximum_error>tolerance or maximum_movement<minimum:
+        fail("D09 actual independent edit does not articulate the correct retained region")
+    return {"maximumDecodedPoseErrorMetres":maximum_error,"actualPinMovementMetres":maximum_movement,"protectedPlateUnchanged":True}
+
+
+def observe_worked_scenario(fixture, native_state, records, budget, *, truth=None):
     """Supplement separately owned evaluation with actual-byte observations.
 
     This observer cannot return product acceptance. Independent semantic,
@@ -344,7 +479,19 @@ def observe_worked_scenario(fixture, native_state, records, budget):
             if decoded.get("decoder") != "asterion.independent-glb/1" or not isinstance(poses, list) or len(poses) < 2:
                 fail("Worked geometry needs independently decoded and edited native GLB poses", output=name)
             observed[name] = {"sha256": artifact["sha256"], "decodedPoseCount": len(poses)}
-        return {"geometry": observed}
+        # The producer never receives these independently frozen component
+        # selectors/axis/thresholds. Actual posed geometry comes from GLB
+        # accessors, transforms and skinning, not its stated dimensions.
+        reference = (truth or {}).get("wp04Geometry")
+        if not isinstance(reference,dict) or not isinstance(reference.get("clearance"),dict) or not isinstance(reference.get("hinge"),dict):
+            fail("D09 requires separately frozen actual geometry and hinge intervention truth")
+        constructed=records["constructed-glb"]["decoded"]
+        reconstructed=records["reconstructed-glb"]["decoded"]
+        if len(constructed["poses"])<1 or constructed["poses"][0]["independentEditApplied"]:
+            fail("D09 original radial clearance needs the independently reopened unedited asset")
+        clearance=_radial_clearance(constructed,constructed["poses"][0],reference["clearance"],budget)
+        hinge=_hinge_edit(reconstructed,reconstructed["poses"][0],reconstructed["poses"][1],reference["hinge"],budget)
+        return {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge}
     if fixture == "D10":
         clock = {}
         for name in ("apng", "ugoira", "video"):
