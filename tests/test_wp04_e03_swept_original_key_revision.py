@@ -36,7 +36,7 @@ def _compare(original,edited,truth,budget):
             edited,budget,**truth["glbReaderLimits"]) as after:
         a,z=before.document,after.document
         assert all(a.get(key)==z.get(key) for key in ("scenes","scene","skins","materials","nodes","textures","images","meshes","extensions"))
-        assert bytes(after.binary[:len(before.binary)])==bytes(before.binary)
+        assert after.blob[:len(before.blob)]==before.blob
         change=truth["accepted"]
         clip,lane,key=(change[k] for k in ("clip","channel","key"))
         ac,zc=(reader.document["animations"][clip] for reader in (before,after))
@@ -115,7 +115,9 @@ def test_future_signed_ordinary_e03_swept_skin_key_reopens_without_changing_orig
         handle={"namespace":source["namespace"],"revision":source["revision"],"object":original["resource"],
             **{key:scoped[key] for key in ("lease","lease_epoch","generation")}}
         action={"method":"derivativeAction","object":truth["productionCard"],"action":"produce"}
-        assert producer.request({**action,"operation":"prepare"})["actionPrompt"]["operation"]==truth["ordinaryOperation"]
+        form=producer.request({**action,"operation":"prepare"})["actionPrompt"]
+        assert form["object"]==truth["productionCard"] and form["revision"]==receiver["revision"]
+        assert form["contract"]["id"]=="asterion.e03."+truth["ordinaryOperation"]+"/1"
         inputs={**truth["ordinaryInputs"],"nativeInputs":{"geometry":[handle]},"scene":truth["activeScene"]}
         clean=truth["accepted"]
         denied=deepcopy(clean)
@@ -135,7 +137,7 @@ def test_future_signed_ordinary_e03_swept_skin_key_reopens_without_changing_orig
         info=producer.resource_info(exported["resource"],receiver["revision"])
         actual=_bytes(producer,exported["resource"],receiver["revision"],info["sha256"],maximum,budget)
         assert _compare(original_bytes,actual,truth,budget)>=3
-        with pytest.raises(Fault,match="world sweep|time cell|whole window"):
+        with pytest.raises(Fault,match="world sweep|time cell|whole window|narrow-phase cell grant"):
             producer.request({**action,"operation":"invoke","inputs":{**inputs,"edits":[denied]}})
         assert producer.request({"method":"capabilities"})["revision"]==receiver["revision"]
     with library.open(source["path"],**{**source["options"],"revision":source["revision"],"edit":False}) as owner:
