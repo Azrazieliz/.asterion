@@ -238,8 +238,9 @@ def install_surface_completion(assembly, character, authorized):
             fail("invalid_character_surface_completion", "Select the actual enrolled metric sparse geometry solver")
         policy["geometryLinearSolver"] = source["geometryLinearSolver"]
     if "geometryChartOperator" in source:
-        if source["geometryChartOperator"] != "positive-cotangent":
-            fail("invalid_character_surface_completion", "Select the actual enrolled positive cotangent chart operator")
+        if (source["geometryChartOperator"] not in ("positive-cotangent","finite-element-cotangent")
+                or source["geometryChartOperator"]=="finite-element-cotangent" and policy.get("geometryLinearSolver")!="metric-pcg"):
+            fail("invalid_character_surface_completion", "Select a cotangent chart operator compatible with its actual independent solver")
         policy["geometryChartOperator"] = source["geometryChartOperator"]
     appearance=("maximumAppearanceEquationError","maximumHeldoutAppearanceError")
     if any(key in source for key in appearance):

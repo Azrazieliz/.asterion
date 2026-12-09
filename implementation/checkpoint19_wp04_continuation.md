@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 03:08 UTC)
+## Current source continuation (2026-12-09 03:28 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the following source additions: `bea6884398cb0112cd168a9aa58f820948763e6d`.
+checkpoint before the following source additions: `1d8f71970472c817a6585a3147666e07b6bbbe70`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -4760,3 +4760,15 @@ retain only a neutral diagnostic. A separately pinned combined scene
 can clip directly into the existing E04 Character source slot, without
 GLB conversion, geometry changes or receiver training. Existing local
 attachment and conventional scene sources remain separate and usable.
+
+
+### Real non-Delaunay hidden charts admit actual finite-element extension
+
+K01 can opt into the exact original-chart finite-element cotangents
+under the existing bounded sparse solver. Obtuse triangles no longer
+force positive-edge substitution for this profile. Original directed
+coefficient ranges independently recheck the solved field, while
+separate measured hidden geometry, held-out and intersection checks
+still gate the candidate. The future affine-obtuse fixture exercises
+a genuinely negative edge term and does not establish general
+unobserved topology.

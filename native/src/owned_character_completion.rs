@@ -46,7 +46,8 @@ fn harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary:&BTree
 /// Symmetric positive metric chart extension using the actual sparse
 /// Dirichlet operator. No held-out or uncovered point is used as a target.
 fn sparse_harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary:&BTreeSet<usize>,
-    adjacency:&[BTreeMap<usize,f64>],maximum:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    adjacency:&[BTreeMap<usize,f64>],source_weights:Option<&[BTreeMap<usize,crate::owned_mechanics::interval::Range>]>,
+    maximum:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     b.with_live_scope(|b|{
         let count=moving.len();
         let work=values.len().checked_mul(std::mem::size_of::<usize>()).and_then(|v|v.checked_add(count.checked_mul(8*7)?))
@@ -65,8 +66,8 @@ fn sparse_harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary
             local[index]=row;
             let mut sum=0.;
             for (&neighbor,&weight) in &adjacency[index]{
-                if !weight.is_finite()||weight<=0.||adjacency[neighbor].get(&index)!=Some(&weight){
-                    return Err("E_INVARIANT: actual metric patch operator is not symmetric and positive".into());
+                if !weight.is_finite()||source_weights.is_none()&&weight<=0.||adjacency[neighbor].get(&index)!=Some(&weight){
+                    return Err("E_INVARIANT: actual metric patch operator is not its admitted symmetric chart law".into());
                 }
                 sum+=weight;
             }
@@ -132,12 +133,16 @@ fn sparse_harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary
             let mut errors=[Range::exact(0.);N];
             for (&neighbor,&weight) in &adjacency[index]{
                 b.charge(u64::try_from(N)?.saturating_mul(24).saturating_add(16),c)?;
-                let w=Range::exact(weight);den=den.add(w);
+                let w=if let Some(source)=source_weights{
+                    *source[index].get(&neighbor).ok_or("E_INVARIANT: exact original signed cotangent coefficient enclosure")?
+                }else{Range::exact(weight)};
+                den=den.add(w);
                 for axis in 0..N{
                     if values[neighbor][axis]==values[index][axis]{continue;}
                     errors[axis]=errors[axis].add(w.mul(Range::exact(values[neighbor][axis]).sub(Range::exact(values[index][axis]))));
                 }
             }
+            if !den.defined||den.low<=0.{return Ok(None);}
             let norm_squared=errors.into_iter().fold(Range::exact(0.),|bound,error|bound.add(error.div(den).square()));
             let length=sqrt_range(norm_squared,b,c)?;
             if !length.defined{return Ok(None);}
@@ -146,8 +151,12 @@ fn sparse_harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary
         Ok((worst<=tolerance).then_some(worst))
     })
 }
-fn positive_cotangent_operator(chart:&[[f64;2]],faces:&[[usize;3]],locked:&[bool],
-    b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<BTreeMap<usize,f64>>>>{
+type ChartWeights=Vec<BTreeMap<usize,f64>>;
+type ChartEnclosures=Vec<BTreeMap<usize,crate::owned_mechanics::interval::Range>>;
+type CotangentOperator=(ChartWeights,Option<ChartEnclosures>);
+
+fn cotangent_operator(chart:&[[f64;2]],faces:&[[usize;3]],locked:&[bool],fem:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<CotangentOperator>>{
     use crate::owned_mechanics::interval::Range;
     let mut weights=BTreeMap::<[usize;2],(Range,usize)>::new();
     let edge=|a:usize,z:usize|-> [Range;2]{
@@ -170,19 +179,24 @@ fn positive_cotangent_operator(chart:&[[f64;2]],faces:&[[usize;3]],locked:&[bool
             if value.1>2{return Ok(None);}
         }
     }
-    b.reserve(u64::try_from(chart.len())?.checked_mul(32).ok_or("E_LIMIT: cotangent chart rows")?)?;
+    b.reserve(u64::try_from(chart.len())?.checked_mul(if fem{64}else{32}).ok_or("E_LIMIT: cotangent chart rows")?)?;
     let mut result=vec![BTreeMap::new();chart.len()];
+    let mut source=fem.then(||vec![BTreeMap::new();chart.len()]);
     for ([x,y],(value,_)) in weights{
         b.charge(32,c)?;
-        if !value.defined||value.low<=0.{return Ok(None);}
-        // The signed policy requests this symmetric positive scope. The
-        // midpoint is a numerical coefficient selected from its directed
-        // original-chart enclosure, not from fitted or held-out geometry.
-        let weight=value.low+(value.high-value.low)*0.5;
-        if !weight.is_finite()||weight<=0.{return Ok(None);}
+        if !value.defined||!fem&&value.low<=0.{return Ok(None);}
+        // Finite-element energy is assembled over the actual triangles.
+        // An obtuse analytic edge term can be negative even though the
+        // anchored reduced operator has positive total energy. The source
+        // enclosure is kept for the independent residual calculation.
+        let weight=value.low*0.5+value.high*0.5;
+        if !weight.is_finite()||!fem&&weight<=0.{return Ok(None);}
         b.reserve(192)?;result[x].insert(y,weight);result[y].insert(x,weight);
+        if let Some(source)=source.as_mut(){
+            b.reserve(256)?;source[x].insert(y,value);source[y].insert(x,value);
+        }
     }
-    Ok(Some(result))
+    Ok(Some((result,source)))
 }
 fn diffuse_albedo(v:&Value)->Result<[f64;3]>{
     let value=tuple::<3>(&v["rgb"])?;
@@ -269,10 +283,11 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         Some(value) if value=="metric-pcg"=>true,
         Some(_)=>return Err("E_SCOPE: exact enrolled Character geometry linear solver".into()),
     };
-    let cotangent=match policy.get("geometryChartOperator"){
-        None=>false,
-        Some(value) if value=="positive-cotangent"=>true,
-        Some(_)=>return Err("E_SCOPE: exact enrolled Character metric chart operator".into()),
+    let (cotangent,fem)=match policy.get("geometryChartOperator"){
+        None=>(false,false),
+        Some(value) if value=="positive-cotangent"=>(true,false),
+        Some(value) if value=="finite-element-cotangent"&&sparse=>(true,true),
+        Some(_)=>return Err("E_SCOPE: exact enrolled Character metric chart operator and compatible solver".into()),
     };
     let residual_limit=positive(policy,"maximumEquationErrorMetres")?;
     let heldout_limit=positive(policy,"maximumHeldoutErrorMetres")?;
@@ -429,15 +444,17 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         }
     }
     let geometry_operator=if cotangent{
-        let Some(rows)=b.with_live_scope(|b|positive_cotangent_operator(&chart,&incidence,&locked,b,c))?else{
-            return Ok(pending("original-chart-does-not-prove-the-requested-positive-cotangent-operator",Value::Null));
+        let Some((rows,source))=b.with_live_scope(|b|cotangent_operator(&chart,&incidence,&locked,fem,b,c))?else{
+            return Ok(pending("original-chart-does-not-prove-the-requested-cotangent-operator",Value::Null));
         };
         let edges=rows.iter().try_fold(0usize,|n,row|n.checked_add(row.len()).ok_or("E_LIMIT: retained native cotangent incidence"))?;
-        b.reserve(u64::try_from(rows.capacity())?.checked_mul(32).and_then(|v|v.checked_add(u64::try_from(edges).ok()?.checked_mul(96)?))
+        b.reserve(u64::try_from(rows.capacity())?.checked_mul(if fem{64}else{32})
+            .and_then(|v|v.checked_add(u64::try_from(edges).ok()?.checked_mul(if fem{224}else{96})?))
             .ok_or("E_LIMIT: retained native cotangent rows")?)?;
-        Some(rows)
+        Some((rows,source))
     }else{None};
-    let geometry_operator=geometry_operator.as_deref().unwrap_or(&adjacency);
+    let source_weights=geometry_operator.as_ref().and_then(|v|v.1.as_deref());
+    let geometry_operator=geometry_operator.as_ref().map_or(adjacency.as_slice(),|v|v.0.as_slice());
     let rigid_registration=if let (Some(prior),Some(model))=(&mut prior,policy["shapeReference"].get("rigidAlignment").filter(|v|!v.is_null())){
         let original_capture_groups=registration::independent_sources(check.keys().map(|&i|&vertices[i]),b,c)?;
         let result=b.with_live_scope(|b|registration::align(model,&mut prior.positions,&positions,&outer,&check,original_capture_groups,b,c))?;
@@ -489,7 +506,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         // the independently observed check rows never become Dirichlet anchors.
         moving.sort_unstable();
         let residual=if sparse{
-            sparse_harmonic(&mut positions,&moving,&boundary,geometry_operator,max_steps,residual_limit,b,c)?
+            sparse_harmonic(&mut positions,&moving,&boundary,geometry_operator,source_weights,max_steps,residual_limit,b,c)?
         }else{harmonic(&mut positions,&moving,&boundary,geometry_operator,max_steps,residual_limit,b,c)?};
         let Some(error)=residual else{
             return Ok(pending("bounded-surface-equation-defect",json!({"start":start})));
@@ -583,7 +600,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let mut out=json!({"state":"inferred-supported-candidate","method":if prior.is_some(){"observed-native-differential-with-bounded-Dirichlet-registration"}else{"positive-metric-chart-Dirichlet-extension"},
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
         "nativeGeometryEquation":{"solver":if sparse{"metric-pcg"}else{"metric-ordered-relaxation"},
-            "operator":if cotangent{"positive-cotangent-from-original-metric-chart"}else{"symmetric-inverse-chart-edge-length"},
+            "operator":if fem{"unmodified-cotangent-finite-elements-on-original-chart"}else if cotangent{"positive-cotangent-from-original-metric-chart"}else{"symmetric-inverse-chart-edge-length"},
             "maximumReevaluatedResidualMetres":geometry_residual,
             "residualArithmetic":if sparse{"directed-independent-original-metric-equations"}else{"actual-numerical-equation-replay"},
             "heldoutUsedForFitting":false},
@@ -620,11 +637,29 @@ mod tests{
         let chart=[[0.,0.],[3.,0.],[3.,2.],[0.,2.],[1.125,0.875]];
         let faces=[[0,1,4],[1,2,4],[2,3,4],[3,0,4]];
         let locked=[true,true,true,true,false];
-        let operator=positive_cotangent_operator(&chart,&faces,&locked,&mut b,&c).unwrap().unwrap();
+        let (operator,_)=cotangent_operator(&chart,&faces,&locked,false,&mut b,&c).unwrap().unwrap();
         let mut values=chart.map(|[x,y]|[2.*x+3.*y+1.]);values[4]=[100.];
-        let result=sparse_harmonic(&mut values,&[4],&BTreeSet::from([0,1,2,3]),&operator,4,1e-8,&mut b,&c).unwrap();
+        let result=sparse_harmonic(&mut values,&[4],&BTreeSet::from([0,1,2,3]),&operator,None,4,1e-8,&mut b,&c).unwrap();
         assert!(result.is_some());
         assert!((values[4][0]-5.875).abs()<1e-8);
+    }
+
+    #[test]
+    fn obtuse_chart_keeps_signed_finite_element_energy_and_reproduces_the_affine_field()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<25);
+        let chart=[[2.,0.],[1.,0.2],[-1.,0.],[1.,-0.2],[0.,0.]];
+        let faces=[[0,1,4],[1,2,4],[2,3,4],[3,0,4]];
+        let boundary=[true,true,true,true,false];
+        assert!(cotangent_operator(&chart,&faces,&boundary,false,&mut b,&c)?.is_none());
+        let (matrix,source)=cotangent_operator(&chart,&faces,&boundary,true,&mut b,&c)?.unwrap();
+        assert!(matrix[4][&0]<0.);
+        assert!(source.as_ref().unwrap()[4][&0].high<0.);
+        let mut values=chart.map(|p|[0.7+2.*p[0]-3.*p[1]]);
+        values[4]=[0.];
+        let checked=sparse_harmonic(&mut values,&[4],&BTreeSet::from([0,1,2,3]),&matrix,source.as_deref(),
+            3,1e-9,&mut b,&c)?;
+        assert!(checked.is_some());assert!((values[4][0]-0.7).abs()<1e-9);
+        Ok(())
     }
 
     #[test]
@@ -633,7 +668,7 @@ mod tests{
         let mut values=[[0.],[123.],[456.],[3.]];
         let adjacency=[BTreeMap::from([(1,1.)]),BTreeMap::from([(0,1.),(2,1.)]),
             BTreeMap::from([(1,1.),(3,1.)]),BTreeMap::from([(2,1.)])];
-        let result=sparse_harmonic(&mut values,&[1,2],&BTreeSet::from([0,3]),&adjacency,2,1e-9,&mut b,&c).unwrap().unwrap();
+        let result=sparse_harmonic(&mut values,&[1,2],&BTreeSet::from([0,3]),&adjacency,None,2,1e-9,&mut b,&c).unwrap().unwrap();
         assert!(result<1e-9);
         assert_eq!(values,[[0.],[1.],[2.],[3.]]);
         assert_eq!(b.live_bytes,0);
