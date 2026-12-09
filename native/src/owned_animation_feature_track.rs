@@ -242,12 +242,16 @@ pub(super) fn observe(
             (None,t.seed,skip+1)
         };
         let entering=last;
+        let mut first_committed=(offset==0).then_some(last);
+        let mut second_committed=None;
         let mut worst=0f64;
         let mut smallest=f64::INFINITY;
         for frame in from..skip+append{
             let (point,error,gap)=select(&raster,frame,&t,&anchor,older,last,b)?;
             checked_occupancy(&mut occupied,frame,point)?;
             older=Some(last);last=point;
+            if first_committed.is_none(){first_committed=Some(point);}
+            else if second_committed.is_none(){second_committed=Some(point);}
             worst=worst.max(error.high);
             if let Some(gap)=gap{smallest=smallest.min(gap);}
         }
@@ -255,6 +259,7 @@ pub(super) fn observe(
             "pixelSubdivisions":t.subdivisions,"olderLattice":older,"lastLattice":last}));
         receipts.push(json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,
             "pixelSubdivisions":t.subdivisions,"enteringLattice":entering,"lastLattice":last,
+            "penultimateLattice":older,"firstCommittedLattice":first_committed,"secondCommittedLattice":second_committed,
             "enteringPixel":entering.map(|n|n as f64/t.subdivisions as f64),
             "lastPixel":last.map(|n|n as f64/t.subdivisions as f64),"maximumMeanSquaredErrorUpper":worst,
             "minimumDistinctCandidateSeparationLower":smallest.is_finite().then_some(smallest)}));
@@ -264,6 +269,44 @@ pub(super) fn observe(
         "firstFrame":offset,"frameCount":append,"features":receipts,
         "reading":"actual published raster continuity over an exact dyadic position lattice with directed bilinear image reads",
         "canonicalIdentityProved":false,"crossOcclusionRecoveryProved":false})))
+}
+
+pub(super) fn observe_phase_cut(policy:&Value,values:&[Value],request:&Value,shape:[usize;4],start:usize,period:usize,
+    b:&mut Budget<'_>)->Result<Value>{
+    b.charge(96,0)?;
+    let first=&request["first"];
+    let last=&request["last"];
+    if count(&first["firstFrame"])?!=0||count(&first["frameCount"])?<2
+        ||count(&last["firstFrame"])?.checked_add(count(&last["frameCount"])? )!=Some(period)
+        ||count(&request["period"])?!=period{
+        return Err("E_BINDING: actual first and final committed feature windows of one native period".into());
+    }
+    let extent=workspace(policy,shape[0],2,b)?;
+    if extent.checked_add(8192).is_none_or(|v|v>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: simultaneous feature cut and original raster observation".into());
+    }
+    let rows=last["features"].as_array().ok_or("E_BINDING: actual terminal raster feature roster")?;
+    let beginning=first["features"].as_array().filter(|v|v.len()==rows.len()).ok_or("E_BINDING: actual first raster feature roster")?;
+    let frontier=json!({"schema":"asterion.native-committed-feature-frontier/2","nextFrame":period,"features":rows.iter().map(|row|{
+        json!({"role":row["role"],"feature":row["feature"],"independentCalibration":row["independentCalibration"],
+            "pixelSubdivisions":row["pixelSubdivisions"],"olderLattice":row["penultimateLattice"],"lastLattice":row["lastLattice"]})
+    }).collect::<Vec<_>>()});
+    let (_,actual)=observe(policy,values,&frontier,shape,[period,start,2],b)?;
+    let actual=actual["features"].as_array().filter(|v|v.len()==beginning.len()).ok_or("E_INTEGRITY: actual readback of cut features")?;
+    let mut matched=Vec::new();
+    let mut complete=true;
+    for (begin,decoded) in beginning.iter().zip(actual){
+        b.charge(128,0)?;
+        let same_identity=["role","feature","independentCalibration","pixelSubdivisions"].into_iter().all(|field|begin[field]==decoded[field]);
+        let close=begin["firstCommittedLattice"]==decoded["firstCommittedLattice"]&&begin["secondCommittedLattice"]==decoded["secondCommittedLattice"];
+        let exact=same_identity&&close&&!begin["secondCommittedLattice"].is_null();
+        complete&=exact;
+        matched.push(json!({"role":begin["role"],"actualCutPosition":decoded["firstCommittedLattice"],
+            "independentlyReadNextPosition":decoded["secondCommittedLattice"],"actualPublishedCorrespondenceMatches":exact}));
+    }
+    Ok(json!({"schema":"asterion.native-raster-feature-cut-observation/1","passed":complete,"periodFrames":period,
+        "comparedEntrySamples":2,"usesActualTerminalTrajectory":true,"features":matched,
+        "continuousTrajectoryProved":false,"conventionalRepeatAuthorized":false}))
 }
 
 #[cfg(test)]
@@ -342,6 +385,29 @@ mod future_local_feature_fixtures{
         assert_eq!(frontier["features"][0]["lastLattice"],json!([16,18]));
         assert_eq!(reading["features"][0]["lastPixel"],json!([4.,4.5]));
         assert!(reading["features"][0]["maximumMeanSquaredErrorUpper"].as_f64().unwrap()<1e-24);
+        Ok(())
+    }
+
+
+    #[test]
+    fn actual_alternate_cut_must_recover_the_same_measured_feature_over_two_entry_samples()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:10_000_000,memory_bytes:1<<24,read_bytes:1<<22,
+            output_bytes:1<<22,depth:64,branches:10_000},&cancel);
+        let p=policy();
+        let start=generated(&[3,4],None);
+        let (frontier,first)=observe(&p,&start,&Value::Null,[1,2,15,9],[0,0,2],&mut b)?;
+        let end=generated(&[4,3],None);
+        let (_,last)=observe(&p,&end,&frontier,[1,2,15,9],[2,0,2],&mut b)?;
+        let req=json!({"first":first,"last":last,"period":4});
+        let separate=generated(&[4,3,3,4],None);
+        let accepted=observe_phase_cut(&p,&separate,&req,[1,4,15,9],2,4,&mut b)?;
+        assert_eq!(accepted["passed"],true);
+        assert_eq!(accepted["comparedEntrySamples"],2);
+        let shifted=generated(&[4,3,4,5],None);
+        let invalid=observe_phase_cut(&p,&shifted,&req,[1,4,15,9],2,4,&mut b)?;
+        assert_eq!(invalid["passed"],false);
+        assert_eq!(invalid["conventionalRepeatAuthorized"],false);
         Ok(())
     }
 

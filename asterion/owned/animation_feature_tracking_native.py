@@ -80,3 +80,28 @@ def pin_feature_tracks(rows, actual, authorized, channels):
                 or not isinstance(calibration.get("features"),list) or measurement not in calibration["features"]):
             raise OwnedFault("unacquired_planar_feature_tracking", "No authorized independent original calibrates the exact stated feature limits",
                              feature=row["feature"])
+
+
+def phase_feature_enrollment(raw, phase, lift, actual, extent, channels, bounds):
+    fields={"schema","evidence","periodFrames","phaseRevision","liftRevision","tracks"}
+    if (not isinstance(raw,dict) or set(raw)!=fields or raw["schema"]!="asterion.native-phase-zero-feature-calibration/1"
+            or raw["phaseRevision"]!=phase["revision"] or raw["liftRevision"]!=lift["lift"]["revision"]):
+        raise OwnedFault("unacquired_planar_phase_tracking", "Phase-zero feature enrollment needs the actual signed phase and lift revisions")
+    minimum,maximum,factor,first_window=bounds
+    period=raw["periodFrames"]
+    if (type(period) is not int or not minimum<=period<=maximum or period%factor!=0 or factor<2 or first_window<2):
+        raise OwnedFault("invalid_planar_phase_tracking", "The actual phase cadence must support two independently checked cut samples")
+    roots=raw["evidence"]
+    if (not isinstance(roots,list) or not roots or any(not isinstance(root,str) or root not in actual for root in roots)
+            or len(set(roots))!=len(roots) or set(roots)&set(lift["fittingEvidence"])):
+        raise OwnedFault("unacquired_planar_phase_tracking", "Phase samples need original independent evidence, disjoint from learned phase fitting")
+    tracks=checked_feature_tracks(raw["tracks"],extent)
+    pin_feature_tracks(tracks,actual,roots,channels)
+    for row in tracks:
+        pin=row["independentCalibration"]
+        record=actual[pin["evidenceRoot"]]["native"]["rasterFeatureCalibration"]
+        if (record.get("phaseLiftRevision")!=raw["liftRevision"] or record.get("phaseRevision")!=raw["phaseRevision"]
+                or record.get("periodFrames")!=period or record.get("originFrame")!=0):
+            raise OwnedFault("unacquired_planar_phase_tracking", "Feature calibration must describe the actual admitted phase-zero sample")
+    return {"periodFrames":period,"phaseRevision":raw["phaseRevision"],"liftRevision":raw["liftRevision"],
+            "evidence":list(roots),"tracks":tracks}

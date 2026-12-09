@@ -5771,3 +5771,17 @@ records the actual contributing original faces and corner memberships.
 The authored flipped-diagonal fixture accepts the exactly compatible
 reference and rejects the same remeshing across a measured fold.
 No fixture execution or broader Character completion is asserted.
+
+### Standalone phased E04 uses independently enrolled original feature anchors
+
+A separately calibrated phase-zero profile can now use the same native
+feature observer in a phase-conditioned window task. Enrollment pins
+actual independent raster evidence to the exact phase/lift revisions and
+cadence, disjoint from phase fitting. The alternate terminal context
+advances the actual last two retained feature centres onto the exact
+phase cut and one following sample, comparing them to the published
+first two frames. Matching whole-raster bands alone cannot hide a shifted
+semantic feature. Tracking is optional where no such originals were
+authorized; it does not authorize repeat, generalize to hidden features
+or claim continuous cross-cut geometry. The authored shifted-feature
+counterexample has not run.

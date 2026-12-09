@@ -126,8 +126,15 @@ pub(crate) fn phase_bands(program:&Value,inputs:&Value,b:&mut Budget<'_>)->Resul
                 Ok(json!({"sampleCount":samples,"rms":rms,"maximum":max,
                     "passed":rms<=maximum_rms&&max<=maximum_sample}))
             };
-            Ok(json!({"band":null,"preTerminal":compare(&request["exit"],previous,b)?,
-                "postTerminal":compare(&request["entry"],start,b)?}))
+            let mut post=compare(&request["entry"],start,b)?;
+            if let Some(policy)=program.get("committedFeatureTracking"){
+                let period=count(&program["featureTrackingPeriodFrames"])?;
+                let proof=feature_track::observe_phase_cut(policy,values,&request["featureCut"],
+                    [channels,frames,width,height],start,period,b)?;
+                post["passed"]=json!(post["passed"]==true&&proof["passed"]==true);
+                post["sampledFeatureCut"]=proof;
+            }
+            Ok(json!({"band":null,"preTerminal":compare(&request["exit"],previous,b)?,"postTerminal":post}))
         },
         _=>Err("E_TYPE: supported actual phase-band observation action".into()),
     }
@@ -515,6 +522,11 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         return Err("E_TYPE: animation window does not bind the actual enrolled model extent".into());
     }
     let offset=count(&input["offset"])?;let total=count(&input["totalFrames"])?;
+    if let Some(enrolled)=program.get("featureTrackingPeriodFrames"){
+        if count(enrolled)?!=total||program["cyclicFirstWindow"]!=true{
+            return Err("E_BINDING: phase feature calibration and retained native period must agree exactly".into());
+        }
+    }
     let deferred=match input.get("deferFrameProjection"){None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: explicit durable frame projection switch")?};
     let phase=program["cyclicFirstWindow"]==true;
     let transition_limits=match (program.get("maximumOverlapTransitionRms"),program.get("maximumOverlapTransitionAbsolute")){

@@ -543,21 +543,30 @@ class ExecutableNativeConstructor:
                                     # sides of the actual cut from a different temporal context.
                                     if minimum<=maximum and terminal_lead+factor<=extent[0] and extent[0]-overlap>=factor:
                                         phase_retainer=prefix+"retain-phase-animation-window"
+                                        calibrated_phase_features=None
+                                        phase_window_policy={k:v for k,v in window_policy.items() if k!="committedFeatureTracking"}
+                                        if "animation_phase_feature_tracking" in assets:
+                                            from .animation_feature_tracking_native import phase_feature_enrollment
+                                            calibrated_phase_features=phase_feature_enrollment(assets["animation_phase_feature_tracking"],phase,lift,
+                                                actual,extent,spec.input_channels,(minimum,maximum,factor,extent[0]-overlap))
+                                            phase_window_policy["committedFeatureTracking"]=calibrated_phase_features["tracks"]
+                                            phase_window_policy["featureTrackingPeriodFrames"]=calibrated_phase_features["periodFrames"]
                                         codecs.append({**window_codec,"operation":phase_retainer,
                                             "program":{**{k:v for k,v in window_codec["program"].items() if k!="committedFeatureTracking"},
-                                                "cyclicFirstWindow":True},
+                                                **phase_window_policy,"cyclicFirstWindow":True},
                                             "contract":contract(phase_retainer,["media"],["nextIndex","nativeTail","anchor","retained",
                                                 "overlapObservation","nativeWindow","correctionObservation"],
                                                 nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])})
                                         phase_bands=prefix+"observe-planar-phase-bands"
                                         codecs.append({"operation":phase_bands,"program":{"schema":"asterion.codec/1","format":"png","input":"request",
                                             "layout":"animation-phase-bands","channels":spec.input_channels,"windowFrames":extent[0],
-                                            "height":extent[1],"width":extent[2],"probeFrames":factor,**window_policy},
+                                            "height":extent[1],"width":extent[2],"probeFrames":factor,**phase_window_policy},
                                             "kernel":"media.encode","max_input_bytes":maximum_input,
                                             "contract":contract(phase_bands,["request"],["band","preTerminal","postTerminal"],
                                                 nullable=["band","preTerminal","postTerminal"])})
                                         phase_long={"window":phase_window,"retainer":phase_retainer,"terminalLead":terminal_lead,
-                                            "bands":phase_bands,"minimumFrames":minimum,"maximumFrames":maximum}
+                                            "bands":phase_bands,"minimumFrames":minimum,"maximumFrames":maximum,
+                                            "calibratedFeatures":calibrated_phase_features}
                             # Original seam acquisition has a separate signed
                             # policy/evidence contract. Temporal overlap's
                             # quality policy cannot silently authorize repeat.
@@ -676,7 +685,9 @@ class ExecutableNativeConstructor:
                                     "mode":"deterministic","input_defaults":{"time":None},
                                     "contract":contract(phase_replay,["source","mode","time"],PHASE_REPLAY_OUTPUTS,nullable=["time","raster"])})
                                 phase_task="produce/planar-phase-conditioned-animation-task/"+label
-                                phase_defaults={**long_defaults,"playback":"once","frameCount":phase_long["minimumFrames"]}
+                                calibrated_features=phase_long["calibratedFeatures"]
+                                phase_defaults={**long_defaults,"playback":"once","frameCount":phase_long["minimumFrames"] if calibrated_features is None
+                                    else calibrated_features["periodFrames"]}
                                 if "animation_phase_learned_subframes" in assets:
                                     from .animation_phase_subframe_native import OUTPUTS as LEARNED_SUBFRAME_OUTPUTS, subframe_enrollment
                                     subframe=subframe_enrollment(assets["animation_phase_learned_subframes"],actual,phase,window_policy)

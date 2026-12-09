@@ -59,6 +59,7 @@ def window_program(namespace, plan, entries, functions):
     area=width*height
     latent=plan["latent_shape"];overlap=policy["overlapFrames"]
     phase_plan=plan.get("phase_candidate",{})
+    feature_enrollment=phase_plan.get("calibratedFeatures")
     terminal_lead=phase_plan.get("terminalLead",0)
     if phased and (terminal_lead==overlap or terminal_lead<factor or terminal_lead+factor>frames
                    or terminal_lead%factor or frames-overlap<factor):
@@ -288,7 +289,10 @@ def window_program(namespace, plan, entries, functions):
             Q("eq",At(G(V("sample"),"/phase/frameResidues"),Z("div",V("lead"),C(factor))),C(0))),
             C(True),"same-signed-phase-operator-and-actually-different-boundary-context")),
         ("measurement",phase_bands(R(action=C("compare-cut"),media=G(V("sample"),"/media"),start=V("lead"),
-            entry=G(state,"/phaseEntry"),exit=G(state,"/phaseExit")))),
+            entry=G(state,"/phaseEntry"),exit=G(state,"/phaseExit"),
+            featureCut=R(period=G(state,"/total"),
+                first=G(At(V("native"),C(0)),"/committedLocalFeatureObservation"),
+                last=G(V("last"),"/committedLocalFeatureObservation")) if feature_enrollment is not None else C(None)))),
         ("before",G(V("measurement"),"/preTerminal")),
         ("after",G(V("measurement"),"/postTerminal")),
         ("receipt",R(schema=C("asterion.planar-sampled-cyclic-cut-observation/1"),
@@ -299,7 +303,9 @@ def window_program(namespace, plan, entries, functions):
             terminalTime={"op":"rational","value":G(state,"/delay"),"scale":G(state,"/total")},
             entryWindow=G(At(V("native"),C(0)),"/sampleDigest"),
             exitWindow=G(V("last"),"/sampleDigest"),
-            preTerminalComparison=V("before"),postTerminalComparison=V("after"),continuousDecodedVisibleStateProved=C(False),
+            preTerminalComparison=V("before"),postTerminalComparison=V("after"),
+            independentPhaseFeatureEnrollment=C({k:v for k,v in feature_enrollment.items() if k!="tracks"} if feature_enrollment is not None else None),
+            sampledSemanticFeatureCut=G(V("after"),"/sampledFeatureCut",C(None)),continuousDecodedVisibleStateProved=C(False),
             productionRepeatAuthorized=C(False))),
     ],Merge(state,R(phaseSeam=V("receipt"),phaseEntry=C(None),phaseExit=C(None),
         mechanicalFailure=T(Both(G(V("before"),"/passed"),G(V("after"),"/passed")),C(None),
@@ -309,6 +315,7 @@ def window_program(namespace, plan, entries, functions):
         ("phaseAdmission",T(C(phased),Require(Both(
             Q("ge",G(defer,"/frameCount"),C(phase_plan.get("minimumFrames",0))),
             Q("le",G(defer,"/frameCount"),C(phase_plan.get("maximumFrames",0))),
+            Q("eq",G(defer,"/frameCount"),C(feature_enrollment["periodFrames"])) if feature_enrollment is not None else C(True),
             Q("eq",Z("rem",G(defer,"/frameCount"),C(factor)),C(0)),
             Q("eq",Len(G(defer,"/nativeInputs/source",C([]))),C(0)),Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),
             Q("eq",Len(G(defer,"/nativeMotionPlacements",C([]))),C(0)),
