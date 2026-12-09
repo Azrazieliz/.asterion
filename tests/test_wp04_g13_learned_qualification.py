@@ -36,16 +36,16 @@ def test_independent_owned_graph_observer_rejects_connected_but_unused_weight():
         _outputs_use_owned_parameters(adverse,budget,allocation)
 
 
-@pytest.mark.parametrize("profile",["E03","E04"])
-def test_future_actual_g13_learned_native_product_against_independent_originals(profile):
-    path=os.environ.get("ASTERION_WP04_G13_"+profile+"_COHORT")
+@pytest.mark.parametrize(("profile","case_name"),[("E03","E03"),("E04","E04"),("E04","E04_MOTION")])
+def test_future_actual_g13_learned_native_product_against_independent_originals(profile,case_name):
+    path=os.environ.get("ASTERION_WP04_G13_"+case_name+"_COHORT")
     if not path:
         raise OwnedFault("unacquired_acceptance_case",
             "Independently enroll the actual ordinary trained producer, protected original cohort, "
             "exact instrument contract and (for E04) unfamiliar separately signed K06.")
     case=json.loads(Path(path).read_text(encoding="utf-8"))
     grants=frozenset(case.get("phaseGrants",()))
-    required={"producer","original"}|({"motion"} if profile=="E04" else set())
+    required={"producer","original"}|({"motion"} if case_name=="E04_MOTION" else set())
     if (case.get("schema")!="asterion.wp04.g13-native-production-cohort/1"
             or not {"product_execution","independent_evaluation"}<=grants
             or set(case["files"])!=required or case["recipe"]["binding"]["profile"]!=profile):

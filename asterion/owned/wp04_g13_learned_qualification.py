@@ -18,7 +18,8 @@ from .wp04_g13_learned_closure import _digest, fail
 SCHEMA="asterion.wp04.g13-learned-domain-production/1"
 OUTPUT="wp04-g13-learned-production"
 _COMMON=("owned_programs","actual_parameters","authorized_lineage","portable_inference","receiver_unchanged","breadth")
-OBSERVABLES={"E03":(*_COMMON,"all_unclipped_domains"),"E04":(*_COMMON,"new_compatible_knowledge")}
+def _observables(binding):
+    return (*_COMMON,"new_compatible_knowledge" if "motion" in binding["sources"] else "all_unclipped_domains")
 ROLE_MAP={"E03":{"structure"},"E04":{"spatial_scene","spatial_plan"}}
 ID=re.compile(r"[a-zA-Z0-9._-]{1,120}")
 
@@ -31,8 +32,9 @@ def _positive(value,limit=2**31):
     return type(value) is int and 0<value<=limit
 
 
-def _metric(profile,key):
-    return f"G13/{profile}/ordinary-learned-domain/{key}"
+def _metric(binding,key):
+    style="compatible-motion" if "motion" in binding["sources"] else "unclipped"
+    return f"G13/{binding['profile']}/ordinary-learned-domain/{style}/{key}"
 
 
 def _reference(step,pointer):
@@ -44,8 +46,10 @@ def _request(binding):
         fail("one exact protected ordinary E03 or E04 cohort definition is required")
     profile=binding["profile"]
     sources,learned,inputs,policy,codec=(binding[k] for k in ("sources","learned","inputs","policy","codec"))
-    if (profile not in ROLE_MAP or not isinstance(sources,dict) or set(sources)!={"producer","original"}|({"motion"} if profile=="E04" else set())):
-        fail("producer and original must have separate owners, and E04 needs independently authored Motion")
+    if (profile not in ROLE_MAP or not isinstance(sources,dict)
+            or set(sources) not in ([{"producer","original"}] if profile=="E03" else
+                                   [{"producer","original"},{"producer","original","motion"}])):
+        fail("producer, original and any independently authored E04 Motion must have separate native owners")
     for role,source in sources.items():
         fields=set(PINS)|({"operation","mechanism"} if role=="producer" else {"captures"} if role=="original" else
             {"object","lease","operation","mechanism","drivers","verificationOperation","verificationMechanism"})
@@ -137,7 +141,7 @@ def _request(binding):
     readers={"producer-output":reader}
     actual=deepcopy(inputs)
     actual["revision"]=producer["revision"]
-    if profile=="E04":
+    if "motion" in sources:
         motion=sources["motion"]
         attach=binding["attachment"]
         if (not isinstance(attach,dict) or set(attach)!={"method","namespace","revision","manifestChunk","policy"}
@@ -157,10 +161,13 @@ def _request(binding):
         actual.update(outputFormat="apng",playback="once",motionSources=[{**pin,"operation":motion["operation"],"drivers":motion["drivers"],
             "object":_reference("motion-object","/records/0/id"),"verification":{**pin,"operation":motion["verificationOperation"]}}])
     elif binding["attachment"] is not None:
-        fail("unclipped E03 acceptance cannot attach uploaded geometry or target truth")
+        fail("unclipped acceptance cannot attach uploaded production inputs or target truth")
+    elif profile=="E04":
+        actual.update(outputFormat="apng",playback="once")
     for identity,item in sorted(captures.items()):
+        extra={"rays"} if profile=="E03" else {"provenance"}
         if (not isinstance(identity,str) or not identity.startswith("original-") or not ID.fullmatch(identity)
-                or not isinstance(item,dict) or set(item)!={"object","resource","sha256","maximumBytes","maximumPixels"}|({"rays"} if profile=="E03" else set())
+                or not isinstance(item,dict) or set(item)!={"object","resource","sha256","maximumBytes","maximumPixels"}|extra
                 or not _digest(item["sha256"]) or item["sha256"] in seen or any(not _positive(item[k]) for k in ("maximumBytes","maximumPixels"))
                 or any(not _identity(item[k],sources["original"]["namespace"]) for k in ("object","resource"))):
             fail("each original conventional resource needs an exact distinct authenticated record and extent")
@@ -175,6 +182,18 @@ def _request(binding):
                         or tuple(probe["pixel"]) in pixels):
                     fail("held-out camera witnesses must address independently assigned actual surface roles")
                 pixels.add(tuple(probe["pixel"]))
+        else:
+            sidecar=item["provenance"]
+            if (not isinstance(sidecar,dict) or set(sidecar)!={"object","resource","sha256","maximumBytes"}
+                    or not _digest(sidecar["sha256"]) or sidecar["sha256"] in seen or not _positive(sidecar["maximumBytes"],1<<20)
+                    or any(not _identity(sidecar[k],sources["original"]["namespace"]) for k in ("object","resource"))):
+                fail("held-out APNG needs its independently owned measured original capture partition, not a crop borrowed from training")
+            seen.add(sidecar["sha256"])
+            id_sidecar="evidence:"+identity
+            steps.append({"id":id_sidecar,"kind":"request","file":"original","request":{"method":"nativeQuery",
+                "kind":"objects","operation":"get","id":sidecar["object"],"limit":1},
+                "artifacts":[{"id":id_sidecar,"pointer":"/records/0/payload"}]})
+            readers[id_sidecar]={"mediaTypes":["application/json"],"maximumBytes":sidecar["maximumBytes"]}
         steps.append({"id":identity,"kind":"request","file":"original","request":{"method":"nativeQuery",
             "kind":"objects","operation":"get","id":item["object"],"limit":1},
             "artifacts":[{"id":identity,"pointer":"/records/0/payload"}]})
@@ -216,13 +235,16 @@ def compile_g13_learned_qualification(*,binding,owner_policy,max_input_bytes):
     if profile=="E03":
         tests["all_unclipped_domains"]=[check("/actualEditableGeometryObserved","equal",literal=True),
                                         check("/actualWorstCalibratedError","less-or-equal",truth="/maximumError")]
-    else:
+    elif "motion" in binding["sources"]:
         admission["unfamiliarMotionRevision"]=binding["sources"]["motion"]["revision"]
         tests["new_compatible_knowledge"]=[check("/actualUnfamiliarMotionRevision","equal",truth="/unfamiliarMotionRevision"),
                                             check("/actualWorstCalibratedError","less-or-equal",truth="/maximumError")]
+    else:
+        tests["all_unclipped_domains"]=[check("/actualUnclippedTimeline","equal",literal=True),
+                                        check("/actualWorstCalibratedError","less-or-equal",truth="/maximumError")]
     instruments=[]
-    for key in OBSERVABLES[profile]:
-        metric=_metric(profile,key)
+    for key in _observables(binding):
+        metric=_metric(binding,key)
         descriptor={"operation":"evaluation.measure/"+metric,"export_policy":deepcopy(owner_policy),
                     "max_input_bytes":max_input_bytes,"specification":{
                         "schema":"asterion.independent-measurement/1","metric":metric,"measure":"assertions","kind":"exact",
@@ -251,14 +273,15 @@ def validate_g13_learned_request(request,frozen,truth):
 
 def seal_g13_learned_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
     from .wp04_instrument_enrollment import seal_verified_wp04_request
-    profile=compiled["request"]["wp04G13Learned"]["profile"]
+    binding=compiled["request"]["wp04G13Learned"]
+    profile=binding["profile"]
     if (compiled.get("schema")!=SCHEMA or not evidence or
             not all(isinstance(v,str) and v for v in (identity,independent_group,stratum))
-            or set(instruments)!={_metric(profile,key) for key in OBSERVABLES[profile]}):
+            or set(instruments)!={_metric(binding,key) for key in _observables(binding)}):
         fail("exact independently signed G13 instruments and frozen source cohort are required")
     assignments={}
-    for key in OBSERVABLES[profile]:
-        name=_metric(profile,key)
+    for key in _observables(binding):
+        name=_metric(binding,key)
         entry=instruments[name]
         if not isinstance(entry,NativeIndependentInstrument) or entry.metric!=name:
             fail("ordinary G13 independent metric belongs to another operative authority")
@@ -266,16 +289,17 @@ def seal_g13_learned_task(compiled,*,identity,evidence,independent_group,stratum
     task={"identity":identity,"evidence":evidence,"independent_group":independent_group,"stratum":stratum,"profile":profile,
           "request":seal_verified_wp04_request(compiled,instruments,budget),"truth":compiled["truth"]}
     row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
-    row.update(gate="G13",fixtures=[],observables=list(OBSERVABLES[profile]),instruments=assignments,annexClauses=list(annex_clauses),
+    row.update(gate="G13",fixtures=[],observables=list(_observables(binding)),instruments=assignments,annexClauses=list(annex_clauses),
                requestDigest=observed_fingerprint(task["request"],budget),truthDigest=observed_fingerprint(task["truth"],budget))
     return row,task
 
 
 def g13_learned_measurement_input(task,frozen,observed):
     profile=task["profile"]
+    binding=task["request"]["wp04G13Learned"]
     if (task["request"].get("wp04Qualification")!=SCHEMA or frozen.get("profile")!=profile or frozen.get("gate")!="G13"
-            or frozen.get("fixtures")!=[] or set(frozen.get("observables",()))!=set(OBSERVABLES[profile])
-            or any(frozen["instruments"].get(key,{}).get("identity")!=_metric(profile,key) for key in OBSERVABLES[profile])
+            or frozen.get("fixtures")!=[] or set(frozen.get("observables",()))!=set(_observables(binding))
+            or any(frozen["instruments"].get(key,{}).get("identity")!=_metric(binding,key) for key in _observables(binding))
             or any(row["kind"]!="exact" for row in frozen["instruments"].values())):
         fail("limited G13 operative observations are not complete G13 or D26 acceptance")
     source=observed.conventional.get(OUTPUT)

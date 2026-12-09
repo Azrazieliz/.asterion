@@ -17,10 +17,10 @@ CONSTRUCTION="/result/objects/1/payload"
 def _identity(native,records,binding,source,identity):
     row=records.get(identity,{})
     role=binding["sources"][source]
-    if (row.get("sha256")!=role["captures"][identity]["sha256"]
-            or any(row.get(k)!=role[k] for k in PINS[:2])):
+    item=(role["captures"][identity[len("evidence:"):]]["provenance"] if identity.startswith("evidence:")
+          else role["captures"][identity])
+    if (row.get("sha256")!=item["sha256"] or any(row.get(k)!=role[k] for k in PINS[:2])):
         fail("independent conventional readback differs from the preregistered exact original")
-    item=role["captures"][identity]
     signed=native["steps"][identity]["result"]
     if (exact_pointer(signed,"/records/0/id")!=item["object"]
             or exact_pointer(signed,"/records/0/payload/resource")!=item["resource"]):
@@ -151,7 +151,7 @@ def _timed_centres(decoded,markers,minimum,maximum,budget):
     return clock,out
 
 
-def observe_heldout_motion(native,records,binding,construction,budget):
+def observe_heldout_motion(native,records,binding,construction,budget,training_evidence):
     policy=binding["policy"]
     output=records["producer-output"]
     mark={rational(row["time"]):row["markers"] for row in policy["phases"]}
@@ -159,6 +159,54 @@ def observe_heldout_motion(native,records,binding,construction,budget):
     history=construction["mechanicalResult"]
     if not history.get("converged") or not history.get("definitions") or len(construction["samples"])!=len(output["decoded"]["frames"]):
         fail("actual learned temporal proposal must solve and render the complete native sequence")
+    if "motion" in binding["sources"]:
+        motion_identity=_ordinary_motion_clip(native,binding,construction,history,candidate,budget)
+    else:
+        if (construction.get("sourcePins")!=[] or construction.get("motionVerification",{}).get("sources")!=[]
+                or any(phase.get("controlReceipts")!=[] for phase in history["definitions"])):
+            fail("unclipped E04 unexpectedly depends on acquired external Motion controls")
+        motion_identity={"actualUnclippedTimeline":True}
+    error=Fraction(0)
+    variation=Fraction(0)
+    signed_roots=set()
+    source_groups=set()
+    for identity in binding["sources"]["original"]["captures"]:
+        reference=_identity(native,records,binding,"original",identity)
+        provenance=_identity(native,records,binding,"original","evidence:"+identity)["decoded"]["value"]
+        roots=provenance.get("evidenceRoots")
+        lineage=provenance.get("captureLineage")
+        if (not isinstance(provenance,dict) or provenance.get("schema")!="asterion.wp04.original-temporal-capture/1"
+                or provenance.get("mediaSha256")!=reference["sha256"] or provenance.get("measurementState")!="source-asserted-measured"
+                or provenance.get("partition")!="heldout" or not provenance.get("calibration")
+                or not isinstance(roots,list) or not roots or any(r not in policy["heldOutEvidenceRoots"] for r in roots)
+                or training_evidence.intersection(roots) or not isinstance(lineage,list) or not lineage
+                or any(not isinstance(member,str) or not member for member in lineage)
+                or not isinstance(provenance.get("sourceWork"),str) or not provenance["sourceWork"]
+                or source_groups.intersection([provenance["sourceWork"],*lineage])):
+            fail("actual APNG reference lacks separately signed, disjoint measured original lineage")
+        signed_roots.update(roots)
+        source_groups.update([provenance["sourceWork"],*lineage])
+        if reference["sha256"]==output["sha256"]:
+            fail("rendered bytes cannot supply their own independent held-out observation")
+        duration,marks=_timed_centres(reference["decoded"],mark,policy["minimumFrames"],policy["maximumFrames"],budget)
+        if duration!=candidate:
+            fail("ordinary temporal sample and actual independent source do not share the exact complete duration")
+        first=marks[min(marks)]
+        for phase,bodies in marks.items():
+            for observed,wanted,initial in zip(actual[phase],bodies,first,strict=True):
+                budget.charge(work=256)
+                error=max(error,dot(tuple(a-b for a,b in zip(observed,wanted)),tuple(a-b for a,b in zip(observed,wanted))))
+                variation=max(variation,dot(tuple(a-b for a,b in zip(wanted,initial)),tuple(a-b for a,b in zip(wanted,initial))))
+    if signed_roots!=set(policy["heldOutEvidenceRoots"]):
+        fail("actual measured APNG authority disagrees with the frozen held-out evidence groups")
+    if variation<Fraction(policy["minimumTravelPixels"])**2:
+        fail("original held-out phases must exhibit actual differentiated movement")
+    return {"actualHeldOutObservations":len(mark)*len(next(iter(mark.values()))),
+            "actualWorstCalibratedError":math.sqrt(float(error)),"actualCandidateComplexity":len(output["decoded"]["frames"]),
+            **motion_identity}
+
+
+def _ordinary_motion_clip(native,binding,construction,history,candidate,budget):
     motion=binding["sources"]["motion"]
     got=native["steps"]["attach-motion"]["result"]
     producer=binding["sources"]["producer"]
@@ -194,26 +242,7 @@ def observe_heldout_motion(native,records,binding,construction,budget):
             or receipt.get("mechanism")!=motion["verificationMechanism"]
             or receipt["result"].get("complete") is not True or receipt["result"].get("localCoherent") is not True):
         fail("actual K06 verifier did not re-observe its unfamiliar receiver sequence")
-    error=Fraction(0)
-    variation=Fraction(0)
-    for identity in binding["sources"]["original"]["captures"]:
-        reference=_identity(native,records,binding,"original",identity)
-        if reference["sha256"]==output["sha256"]:
-            fail("rendered bytes cannot supply their own independent held-out observation")
-        duration,marks=_timed_centres(reference["decoded"],mark,policy["minimumFrames"],policy["maximumFrames"],budget)
-        if duration!=candidate:
-            fail("ordinary temporal sample and actual independent source do not share the exact complete duration")
-        first=marks[min(marks)]
-        for phase,bodies in marks.items():
-            for observed,wanted,initial in zip(actual[phase],bodies,first,strict=True):
-                budget.charge(work=256)
-                error=max(error,dot(tuple(a-b for a,b in zip(observed,wanted)),tuple(a-b for a,b in zip(observed,wanted))))
-                variation=max(variation,dot(tuple(a-b for a,b in zip(wanted,initial)),tuple(a-b for a,b in zip(wanted,initial))))
-    if variation<Fraction(policy["minimumTravelPixels"])**2:
-        fail("original held-out phases must exhibit actual differentiated movement")
-    return {"actualHeldOutObservations":len(mark)*len(next(iter(mark.values()))),
-            "actualWorstCalibratedError":math.sqrt(float(error)),"actualCandidateComplexity":len(output["decoded"]["frames"]),
-            "actualUnfamiliarMotionRevision":got["revision"]}
+    return {"actualUnfamiliarMotionRevision":got["revision"]}
 
 
 def observe_learned_production(native,records,binding,budget):
@@ -258,7 +287,7 @@ def observe_learned_production(native,records,binding,budget):
     else:
         if not construction.get("mechanicalPlan") or construction.get("exportFormat")!="apng":
             fail("ordinary learned E04 must retain both operative native plan and actual temporal result")
-        measured=observe_heldout_motion(native,records,binding,construction,budget)
+        measured=observe_heldout_motion(native,records,binding,construction,budget,total_acquired)
     return {**measured,**audit,"actualImmutableScope":{role:{k:v[k] for k in PINS} for role,v in before.items()},
             "actualLearnerRoles":sorted(audit["actualLearnedPrograms"]),
             "actualIndependentCaptureCount":len(binding["sources"]["original"]["captures"]),
