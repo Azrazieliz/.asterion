@@ -790,7 +790,33 @@ impl Journal{
 /// an old binding to read or promote buffers under a fresh task context.
 #[derive(Clone)]
 pub struct TaskReadBinding{root:PathBuf,policy:Policy,task:String,checkpoint:String,stage:u64,fence:u64,claim:String,artifacts:Arc<BTreeMap<String,Artifact>>,outputs:Arc<stream::OutputSet>}
+fn spatial_liquid_matches_checkpoint(continuation:&Value,inputs:&Value)->bool{
+    let spatial=&continuation["spatial"];
+    continuation["schema"]=="asterion.spatial-render-continuation/1"&&
+        spatial["schema"]=="asterion.spatial-solve-state/3"&&
+        spatial["liquidSource"].is_object()&&inputs["source"]==spatial["liquidSource"]&&
+        spatial.get("liquidFrontier").is_some_and(|prior|inputs.get("frontier")==Some(prior))
+}
+
 impl TaskReadBinding{
+    /// A valid executing task alone does not grant authority to submit a
+    /// caller-constructed mechanical frontier. The solver consumes the
+    /// source and exact frontier admitted in the current owner's journal.
+    pub(crate) fn require_spatial_liquid_input(&self,inputs:&Value,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<()>{
+        if !self.owned_by(namespace,revision){return Err("E_PERMISSION: liquid restart requires the actual producing task owner".into());}
+        let journal=Journal::open(&self.root,self.policy.clone(),false,b)?;
+        let current=self.live(&journal)?;
+        let prior=checkpoint(&journal.db,&current,&self.policy,b)?;
+        let retained=prior.resident_bytes()?.checked_add(DB_RESERVATION).filter(|n|*n<=b.limits.memory_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact retained liquid frontier binding workset")?;
+        b.charge(retained.div_ceil(16)+1,0)?;
+        if !spatial_liquid_matches_checkpoint(&prior.continuation,inputs){
+            return Err("E_PERMISSION: liquid source or frontier differs from the current authenticated task checkpoint".into());
+        }
+        self.live(&journal)?;
+        Ok(())
+    }
+
     pub fn for_call(root:PathBuf,policy:Policy,call:&StageCall)->Self{
         Self::for_call_slice(root,policy,call,&call.resources.limits())
     }
@@ -952,5 +978,28 @@ mod attempt_accounting_fixtures{
         assert_eq!(unknown["scope"],"unobserved");assert!(unknown["work"].is_null());assert_eq!(unknown["reservation"]["work"],1000);
         let(pin,checkpoint)=journal.historical_checkpoint(&initial.id,None,&mut b)?;
         assert_eq!(pin,initial.checkpoint);assert!(checkpoint.artifacts.is_empty());Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod future_spatial_liquid_context_fixtures{
+    use super::*;
+    #[test]
+    fn exact_current_liquid_source_and_frontier_are_both_required_even_for_an_active_task(){
+        let source=json!({"channel":{"component":"water","immersedParticle":{"component":"measured-tracer"}}});
+        let frontier=json!({"immersedParticle":{"velocityMetresPerSecond":0.1},"sourceStep":1});
+        let continuation=json!({"schema":"asterion.spatial-render-continuation/1",
+            "spatial":{"schema":"asterion.spatial-solve-state/3","liquidSource":source,"liquidFrontier":frontier}});
+        let actual=json!({"source":source,"frontier":frontier});
+        assert!(spatial_liquid_matches_checkpoint(&continuation,&actual));
+        let mut substituted=actual.clone();substituted["frontier"]["immersedParticle"]["velocityMetresPerSecond"]=json!(2.);
+        assert!(!spatial_liquid_matches_checkpoint(&continuation,&substituted));
+        let mut substituted=actual.clone();substituted["source"]["channel"]["component"]=json!("replacement");
+        assert!(!spatial_liquid_matches_checkpoint(&continuation,&substituted));
+        let mut opening=continuation.clone();opening["spatial"]["liquidFrontier"]=Value::Null;
+        assert!(!spatial_liquid_matches_checkpoint(&opening,&actual));
+        assert!(spatial_liquid_matches_checkpoint(&opening,&json!({"source":source,"frontier":null})));
+        assert!(!spatial_liquid_matches_checkpoint(&opening,&json!({"source":source})));
     }
 }

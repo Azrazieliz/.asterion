@@ -5332,3 +5332,11 @@ values. Too-coarse cadence or absent authority leaves the alternate
 unavailable, never changes native harmonic evaluation. This is a
 bounded portable factor approximation, not an exact harmonic spline
 or foreign renderer pixel-equivalence claim.
+
+Native E04 rolling liquid stages now compare both the source and
+the complete resumed frontier to the producing owner's current,
+fenced durable task checkpoint before the solver is admitted. Task
+presence by itself cannot authorize material or physical state
+injection. Comparison, journal reads and native work share the
+parent resource grant, and an independently authored source fixture
+covers substituted states, altered source and opening/resume mixups.

@@ -121,12 +121,20 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["program"]!=program_id{return Err("E_PERMISSION: substitution of owned program".into());}
     let record=source.record("objects",program_id,budget)?.ok_or("E_INCOMPLETE: owned native program")?;
     let program=record.get("payload").ok_or("E_TYPE: owned program payload")?;
-    let remaining=budget.limits.work.saturating_sub(budget.work);
     let request_memory=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
     let resident=crate::native_program::value_bytes(&mechanism,budget.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&record,budget.limits.memory_bytes,0)?)
         .and_then(|bytes|bytes.checked_add(request_memory))
         .ok_or("E_RESOURCE_EXHAUSTED: owned program metadata memory")?;
     let compute_memory=budget.limits.memory_bytes.checked_sub(resident).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: owned kernel live memory")?;
+    if q["kernel"]=="mechanics.program"&&program["operation"]=="conserved-liquid-channel-stage"{
+        let task=task.ok_or("E_PERMISSION: a liquid replay frontier requires the authenticated native task journal")?;
+        let memory=budget.limits.memory_bytes;
+        budget.limits.memory_bytes=compute_memory;
+        let result=task.require_spatial_liquid_input(&q["inputs"],source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;
+        result?;
+    }
+    let remaining=budget.limits.work.saturating_sub(budget.work);
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
     let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:Cell::new(budget.limits.read_bytes.saturating_sub(budget.read_bytes)),reads:budget.read_meter()};
     let cancelled=budget.cancellation();
@@ -328,9 +336,6 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["kernel"]=="mechanics.program"{
         if program["operation"]=="periodic-cycle-stage"&&task.is_none(){
             return Err("E_PERMISSION: a period replay frontier requires the authenticated native task journal".into());
-        }
-        if program["operation"]=="conserved-liquid-channel-stage"&&task.is_none(){
-            return Err("E_PERMISSION: a liquid replay frontier requires the authenticated native task journal".into());
         }
         let value=crate::owned_mechanics::execute(program,&q["inputs"],&mut numeric,cancelled)?;
         return Ok(value);
