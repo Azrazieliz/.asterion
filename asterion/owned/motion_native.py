@@ -133,6 +133,19 @@ def mechanical_schema(limits):
         "steps":arr(step,limits["steps"],1),"duration":time,"periodic":{"type":"boolean"},"view":view,
         "parameterEvidence":arr(label,limits["evidence"]),"uncertainty":nonnegative,"unresolved":arr(label,limits["evidence"]),
         **cooperation_schema(limits)})
+    # Owned constitutive parameters and authorized original material
+    # attachments; do not require the author to invent per-coordinate roots
+    # for cloth or driven hair strips.
+    schema["properties"]["deformableSurfaces"]=arr(object_schema({
+        "schema":{"const":"asterion.native-attached-deformable-surface/1"},
+        "component":label,"materialKind":{"enum":["fabric","hair-ribbon"]},
+        "warpCompliance":nonnegative,"weftCompliance":nonnegative,"shearCompliance":nonnegative,
+        "bendCompliance":nonnegative,"strainTolerance":nonnegative,"bendToleranceRadians":nonnegative,
+        "attachmentToleranceMetres":nonnegative,"maximumRestAttachmentMismatchMetres":nonnegative,
+        "parameterEvidence":arr(label,limits["evidence"],1),
+        "attachments":arr(object_schema({"vertex":{**integer_,"maximum":limits["vertices"]-1},
+            "support":anchor,"normalClearanceMetres":positive}),limits["vertices"],1),
+    }),limits["surface_components"],1)
     schema["properties"]["viscousMetric"]={"oneOf":[{"type":"null"},object_schema({
         "schema":{"const":"asterion.native-mixed-inertial-viscous-metric/1"},
         "diagonalMassKg":arr(nonnegative,limits["coordinates"],1),
@@ -480,10 +493,13 @@ def realization_functions(namespace,plan,entries):
         forceExpressions=get(var("fields"),"/forceExpressions"),potentialExpression=var("potential"),coordinateUnits=map_(get(motion,"/bindings"),"binding",get(binding,"/unit")),
         inverseMass=get(motion,"/inverseMass"),massMatrix=var("metric"),stateScale=get(motion,"/stateScale"),forceScale=get(motion,"/forceScale"),
         forceUnits=get(motion,"/forceUnits"),
-        constraints=bind([("all",concat(concat(var("constraints"),get(var("fields"),"/constraints")),var("action_constraints")))],
-            require(branch(compare("eq",length(var("action_constraints")),const(0)),const(True),
-                compare("le",length(var("all")),const(plan["spatial_profile"]["mechanical_limits"]["constraints"]))),
-                var("all"),"actual-native-mechanical-and-action-constraint-grant")),
+        constraints=bind([("material_rows",branch(compare("eq",get(motion,"/attachedMaterialCompilation",None),const(None)),
+                const([]),get(motion,"/attachedMaterialCompilation/constraints"))),
+            ("all",concat(concat(concat(var("constraints"),get(var("fields"),"/constraints")),var("action_constraints")),var("material_rows")))],
+            require(branch(and_(compare("eq",length(var("action_constraints")),const(0)),compare("eq",length(var("material_rows")),const(0))),
+                const(True),and_(compare("le",length(var("all")),const(plan["spatial_profile"]["mechanical_limits"]["constraints"])),
+                    compare("eq",length({"op":"unique","value":map_(var("all"),"row",get(var("row"),"/id"))}),length(var("all"))))),
+                var("all"),"actual-native-mechanical-material-and-action-constraint-grant")),
         controlReceipts=var("controls"),trajectory=get(motion,"/trajectory"),collisionGeometry=get(motion,"/collisionGeometry"),
         clock=record(start=var("previous_time"),end=time,units=const("s")),
         **({"viscousMetric":get(motion,"/viscousMetric",None)} if allows_viscous else {}))))
@@ -497,8 +513,22 @@ def realization_functions(namespace,plan,entries):
         converged=and_(get(var("acc"),"/converged"),get(var("updated"),"/converged")))))
     periodic=get(native_invocation(namespace,entries["mechanical_cycle"],record(initial=initial,stateScale=get(motion,"/stateScale"),
         fixed=get(motion,"/fixed"),steps=var("definitions"))),"/result")
+    mechanics=plan["spatial_profile"]["mechanics"]
+    material_limits=("maximumExpressionDepth","maximumExpressionNodes")
+    material_policy={**{key:mechanics.get(key) for key in material_limits},
+        "maximumConstraints":plan["spatial_profile"]["mechanical_limits"]["constraints"]}
+    material_plan={"op":"geometry.assemble-attached-material","scene":var("scene"),"geometry":var("geometry"),
+        "unboundRestGeometry":call("surface.geometry",var("scene"),merge(motion,record(bindings=const([])))),
+        "profiles":var("material_profiles"),"policy":const(material_policy)}
     functions["motion.prepare-receiver"] = function(["scene","motion","sources"],bind([
-        ("geometry",call("surface.geometry",var("scene"),motion)),("motion",merge(motion,record(collisionGeometry=var("geometry")))),
+        ("geometry",call("surface.geometry",var("scene"),motion)),
+        ("material_profiles",get(motion,"/deformableSurfaces",[])),
+        ("materials",branch(compare("eq",length(var("material_profiles")),const(0)),const(None),
+            require(and_(const(isinstance(mechanics.get("collision"),dict) and isinstance(mechanics.get("continuous"),dict)
+                    and all(type(mechanics.get(k)) is int and mechanics[k]>0 for k in material_limits)),
+                compare("eq",get(motion,"/liquidChannel",None),const(None))),
+                material_plan,"actual-deformable-surface-requires-original-continuous-collision-and-an-independent-solid-solver"))),
+        ("motion",merge(motion,record(collisionGeometry=var("geometry"),attachedMaterialCompilation=var("materials")))),
         ("receiver",branch(compare("eq",length(var("sources")),const(0)),const(None),call("motion.receiver-state",var("scene"),motion,
             record(producer=record(namespace=const(namespace),revision={"op":"input","path":"/revision"},operation=const(plan["operation"])),
                 sourcePins=map_(var("sources"),"source",get(var("source"),"/pin"))),var("geometry")))),
