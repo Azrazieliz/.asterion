@@ -181,7 +181,7 @@ def stereo_program(namespace, plan, operations):
             Require(Q("eq",G(read,"/resourcePin/sha256"),V("expected")),read,"actual calibrated stereo immutable original"))}
     def resource(name, digest, mime):
         return Call("stereo.read-original",G(scope,"/"+name),digest,C(mime))
-    fitted=V("fit")
+    fitted=G(V("fitting"),"/measured")
     requirement=V("requirements")
     prepared_asset=V("preparedAsset")
     prepared_component=At(G(prepared_asset,"/components"),C(0))
@@ -241,6 +241,26 @@ def stereo_program(namespace, plan, operations):
         projection=G(view,"/projection",C(None)),surveyedCamera=G(view,"/surveyedCamera",C(None)),transferCamera=G(view,"/transferCamera",C(None)),
         measuredLens=G(view,"/measuredLens",C(None)),projectionRaster=G(view,"/projectionRaster",C(None)),extent=G(view,"/extent"),depthRangeMetres=G(view,"/depthRangeMetres")))
 
+    fitting=L([
+        ("left",resource("left",At(source_hashes,C(0)),["image/png","image/jpeg","image/webp"])),
+        ("right",resource("right",At(source_hashes,C(1)),["image/png","image/jpeg","image/webp"])),
+        ("support",Require(Both(Q("le",Len(support),C(cap["maximumSupportViews"]-1)),
+            Q("ge",Len(support),C(cap["minimumCoherentSources"]-1))),support,"actual bounded signed calibrated support-view census")),
+        ("support_reads",Map(V("support"),support_read,"view")),
+        ("registration",T(Q("eq",G(scope,"/schemaData/rightDepthTransfer",C(None)),C(None)),
+            R(data=C(None),pin=C(None)),registration)),
+        ("measured",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
+            calibration=G(scope,"/schemaData"),heldout=C(None),registrationDepth=G(V("registration"),"/data"),
+            supportViews=Map(V("support_reads"),R(bytes=G(V("item"),"/bytes"),sha256=G(V("item"),"/sha256"),
+                projection=G(V("item"),"/projection"),surveyedCamera=G(V("item"),"/surveyedCamera"),transferCamera=G(V("item"),"/transferCamera"),
+                measuredLens=G(V("item"),"/measuredLens"),projectionRaster=G(V("item"),"/projectionRaster"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
+        ("binding",Require(Both(Q("eq",G(V("measured"),"/sourceSha256"),source_hashes),
+            Q("eq",G(V("measured"),"/supportSourceSha256"),Map(V("support_reads"),G(V("item"),"/sha256")))),
+            C(True),"fitted geometry came from the exact selected original pair and support roster")),
+    ],R(measured=V("measured"),pins=R(
+        left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
+        registrationDepth=G(V("registration"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")))))
+
     body=L([
         ("setting",At(C(collections),Require(Q("in",I("/capture"),C(list(collections))),I("/capture"),
             "selected calibrated stereo collection belongs to this E03 file"))),
@@ -253,18 +273,7 @@ def stereo_program(namespace, plan, operations):
             Q("gt",Len(G(V("row"),"/value/sourceWork")),C(0)),Q("gt",Len(G(V("row"),"/value/captureLineage")),C(0)),
             Q("ne",archived(G(V("row"),"/value/left")),archived(G(V("row"),"/value/right")))),
             G(V("row"),"/value"),"stereo originals, calibration, and source lineage belong to the same signed collection")),
-        ("left",resource("left",At(source_hashes,C(0)),["image/png","image/jpeg","image/webp"])),
-        ("right",resource("right",At(source_hashes,C(1)),["image/png","image/jpeg","image/webp"])),
-        ("support",Require(Both(Q("le",Len(support),C(cap["maximumSupportViews"]-1)),
-            Q("ge",Len(support),C(cap["minimumCoherentSources"]-1))),support,"actual bounded signed calibrated support-view census")),
-        ("support_reads",Map(V("support"),support_read,"view")),
-        ("registration",T(Q("eq",G(scope,"/schemaData/rightDepthTransfer",C(None)),C(None)),
-            R(data=C(None),pin=C(None)),registration)),
-        ("fit",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
-            calibration=G(scope,"/schemaData"),heldout=C(None),registrationDepth=G(V("registration"),"/data"),
-            supportViews=Map(V("support_reads"),R(bytes=G(V("item"),"/bytes"),sha256=G(V("item"),"/sha256"),
-                projection=G(V("item"),"/projection"),surveyedCamera=G(V("item"),"/surveyedCamera"),transferCamera=G(V("item"),"/transferCamera"),
-                measuredLens=G(V("item"),"/measuredLens"),projectionRaster=G(V("item"),"/projectionRaster"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
+        ("fitting",fitting),
         ("requirements",R(components=Map(G(fitted,"/components"),R(component=G(V("item"),"/id"),
             protectedVertices=C([]),featureEdges=C([]))))),
         ("initial",asset),
@@ -278,21 +287,24 @@ def stereo_program(namespace, plan, operations):
         ("requirements",G(V("prepared"),"/requirements")),
         ("encoded",invoke("export",media=V("asset"))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),
-        ("binding",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),
-            Q("eq",G(fitted,"/sourceSha256"),source_hashes),Q("eq",G(fitted,"/supportSourceSha256"),Map(V("support_reads"),G(V("item"),"/sha256")))),C(True),"actual original pair and independently reopened conventional stereo")),
+        ("binding",Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),
+            C(True),"independent decoder must observe the exact emitted stereo GLB")),
         ("proof",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":requirement,
             "policy":preparation,"openDepthEvidence":C(None),"closedDepthEvidence":C(None),"trimPlane":C(None)}),
         ("observed",Require(Q("eq",G(V("proof"),"/state"),C("verified-structure")),V("proof"),
             "real editable stereo geometry and mesh UVs must reopen conventionally")),
         # Request the exact evaluation original only after preparation,
         # conventional encoding and independent structural verification.
-        ("holdout",T(Q("eq",heldout,C(None)),R(depth=C(None),pin=C(None)),observed_holdout)),
-        ("pins",R(calibration=archived(settings),left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
-            heldout=G(V("holdout"),"/pin"),registrationDepth=G(V("registration"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")),captureLineage=G(scope,"/captureLineage"))),
-        ("heldoutReopen",L([("readback",invoke("stereo_reopen",decoded=V("decoded"),authored=V("asset"),heldout=G(V("holdout"),"/depth")))],
-            Require(Both(G(V("readback"),"/usedActualActiveScene"),
+        ("evaluation",L([
+            ("holdout",T(Q("eq",heldout,C(None)),R(depth=C(None),pin=C(None)),observed_holdout)),
+            ("readback",invoke("stereo_reopen",decoded=V("decoded"),authored=V("asset"),heldout=G(V("holdout"),"/depth"))),
+            ("observed",Require(Both(G(V("readback"),"/usedActualActiveScene"),
                 Q("eq",G(V("readback"),"/reopenedGlbSha256"),G(V("encoded"),"/sha256"))),
-                V("readback"),"original presentation and independent depth must survive conventional reopening when present"))),
+                V("readback"),"original presentation and independent depth must survive conventional reopening when present"))
+        ],R(observed=V("observed"),pin=G(V("holdout"),"/pin")))),
+        ("heldoutReopen",G(V("evaluation"),"/observed")),
+        ("pins",Merge(G(V("fitting"),"/pins"),R(calibration=archived(settings),heldout=G(V("evaluation"),"/pin"),
+            captureLineage=G(scope,"/captureLineage")))),
     ],native_result("E03",namespace,plan,payload=Merge(V("asset"),R(nativeStateRetained=C(True),
             reconstructionStatus=C("calibrated-stereo-visible-surface"),independentGeometryVerification=C("pending-qualification"))),
         construction=R(asset=V("asset"),surfaceSourceAsset=V("initial"),surfaceProducer=C(plan["operation"]),
