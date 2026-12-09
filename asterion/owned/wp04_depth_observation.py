@@ -230,3 +230,75 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
             "maximumHeldoutResidualSigma":float(worst),"maximumFitResidualSigma":float(worst_fit),
             "originalDepthCaptureCount":len(seen)}
+
+
+def observe_hidden_alternatives(native,reference,captures,budget):
+    """Distinguish a real provisional shape from a selected bounded alternative."""
+    fields={"provisionalStep","provisional","resolved","component"}
+    if not isinstance(reference,dict) or set(reference)!=fields or not isinstance(captures,list):
+        fail("D09 hidden geometry needs an independently frozen provisional and resolved comparison")
+    step=reference["provisionalStep"]
+    if not isinstance(step,str) or not step.startswith("reconstruct:"):
+        fail("D09 hidden comparison must select the actual earlier provisional reconstruction")
+    provisional=exact_pointer(native["steps"][step]["result"],reference["provisional"])
+    resolved=exact_pointer(native["steps"]["reconstruct"]["result"],reference["resolved"])
+    component=reference["component"]
+    if (not isinstance(component,str) or not component or not isinstance(provisional,dict)
+            or provisional.get("exportAvailable") is not False
+            or provisional.get("reconstructionStatus")!="provisional-hidden-completion"):
+        fail("D09 unresolved alternative was not retained as an actual provisional non-exportable native result")
+    def select(data):
+        studies=data.get("hiddenCompletionStudies") if isinstance(data,dict) else None
+        if not isinstance(studies,list) or not studies:
+            fail("D09 actual reconstruction has no native hidden-completion study")
+        match=None
+        for row in studies:
+            budget.charge(work=8)
+            if isinstance(row,dict) and row.get("component")==component:
+                if match is not None:
+                    fail("D09 actual hidden-completion study is ambiguous for the frozen editable component")
+                match=row.get("study")
+        if (not isinstance(match,dict) or match.get("mode")!="local-hidden-wall-offset-with-fixed-measured-faces"
+                or match.get("canonicalFact") is not False):
+            fail("D09 actual hidden candidate must remain a bounded noncanonical reconstruction")
+        return match
+    old,new=map(select,(provisional,resolved))
+    if (old.get("selectionAuthority")!="unresolved" or old.get("selectedOffsetMetres") is not None
+            or old.get("selectionCaptures")!=[]
+            or new.get("selectionAuthority")!="bounded-original-selection-comparison"):
+        fail("D09 original candidate was selected before actual independent interior observations were admitted")
+    def offsets(study):
+        entries=study.get("candidateOffsets")
+        if not isinstance(entries,list) or len(entries)<2:
+            fail("D09 native study did not retain multiple actual hidden alternatives")
+        result={}
+        for row in entries:
+            budget.charge(work=16)
+            if not isinstance(row,dict):
+                fail("D09 actual candidate offset is malformed")
+            offset=number(row.get("offsetMetres"))
+            if offset in result or row.get("state") not in {"compatible","incompatible-topology-or-base-originals","incompatible-selection-originals"}:
+                fail("D09 native study has duplicate or malformed hidden hypotheses")
+            result[offset]=row["state"]
+        return result
+    old_offsets,new_offsets=map(offsets,(old,new))
+    before={n for n,s in old_offsets.items() if s=="compatible"}
+    after={n for n,s in new_offsets.items() if s=="compatible"}
+    if (old_offsets.keys()!=new_offsets.keys() or len(before)!=old.get("compatibleCount") or len(before)<2
+            or len(after)!=new.get("compatibleCount") or len(after)!=1
+            or not after<before or number(new.get("selectedOffsetMetres")) not in after):
+        fail("D09 actual held-out interior did not resolve exactly one member of the same original candidate family")
+    verified={row["sha256"] for row in captures if row.get("role")=="heldout"}
+    selection=new.get("selectionCaptures")
+    if not isinstance(selection,list) or not selection:
+        fail("D09 resolved hidden geometry has no actual held-out interior capture")
+    pins=set()
+    for item in selection:
+        budget.charge(work=32)
+        pin=item.get("sha256") if isinstance(item,dict) else None
+        if not isinstance(pin,str) or pin not in verified or pin in pins or item.get("partition")!="heldout":
+            fail("D09 selected interior original did not participate in independent conventional depth replay")
+        pins.add(pin)
+    return {"actualCompatibleBefore":len(before),"actualCompatibleAfter":len(after),
+            "selectedBoundedOffsetMetres":float(next(iter(after))),"heldoutInteriorCaptureCount":len(pins),
+            "unobservedGeometryPromotedToCanonical":False}

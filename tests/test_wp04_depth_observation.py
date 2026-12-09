@@ -57,3 +57,26 @@ def test_d09_rejects_relabelled_shifted_or_unobserved_original_support(defect):
         original["steps"]["depth"]["result"]["bytes"][0]=0
     with pytest.raises(OwnedFault):
         observe_depth_reconstruction(original,decoded,truth,Budget(1<<28,12_000_000,0))
+
+
+def test_d09_original_depth_cannot_be_substituted_to_force_a_hidden_alternative():
+    from asterion.owned.wp04_depth_observation import observe_hidden_alternatives
+    data={"mode":"local-hidden-wall-offset-with-fixed-measured-faces","canonicalFact":False,
+          "selectionAuthority":"unresolved","selectedOffsetMetres":None,"selectionCaptures":[],
+          "compatibleCount":2,"candidateOffsets":[{"offsetMetres":.04,"state":"compatible"},{"offsetMetres":.07,"state":"compatible"}]}
+    pending={"exportAvailable":False,"reconstructionStatus":"provisional-hidden-completion",
+             "hiddenCompletionStudies":[{"component":"eyelet","study":data}]}
+    resolved={"hiddenCompletionStudies":deepcopy(pending["hiddenCompletionStudies"])}
+    study=resolved["hiddenCompletionStudies"][0]["study"]
+    study.update(selectionAuthority="bounded-original-selection-comparison",selectedOffsetMetres=.04,compatibleCount=1,
+                 selectionCaptures=[{"sha256":"held-out-pin","partition":"heldout"}])
+    study["candidateOffsets"][1]["state"]="incompatible-selection-originals"
+    native={"steps":{"reconstruct:0":{"result":{"geometry":pending}},"reconstruct":{"result":{"geometry":resolved}}}}
+    reference={"provisionalStep":"reconstruct:0","provisional":"/geometry","resolved":"/geometry","component":"eyelet"}
+    sources=[{"role":"heldout","sha256":"held-out-pin"}]
+    result=observe_hidden_alternatives(native,reference,sources,Budget(1<<20,10_000,0))
+    assert result["actualCompatibleBefore"]==2 and result["actualCompatibleAfter"]==1
+    assert result["unobservedGeometryPromotedToCanonical"] is False
+    study["selectionCaptures"][0]["sha256"]="unseen"
+    with pytest.raises(OwnedFault):
+        observe_hidden_alternatives(native,reference,sources,Budget(1<<20,10_000,0))
