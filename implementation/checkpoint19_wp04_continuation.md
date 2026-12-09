@@ -5040,3 +5040,14 @@ spends the shared total. Per-slot retained dye/wetness evidence remains
 metered. The authored larger grid fixture checks tracer transfer and
 volume conservation and rejects its intentionally undersized cell grant.
 This does not authorize solving unmodeled 3D or moving-body hydraulics.
+
+Native nonhybrid periodic Motion can select a signed matrix-free
+Newton--Krylov correction. The solver uses a bounded restarted bank
+and actual centered phase-map evaluations in the declared units;
+it re-evaluates the complete candidate direction before ordinary
+nonlinear line search. It never constructs the full phase Jacobian
+or marks a projected Krylov residual as a periodic result. The same
+independent coupled final replay still checks geometry, force and
+state; staged work spends its actual signed residual grant. Future
+fixtures compare a known coupled linear correction, rank loss and the
+actual D10 steady-garment clock against the existing dense result.

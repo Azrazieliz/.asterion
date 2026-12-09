@@ -69,6 +69,7 @@ pub(super) fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b
 #[path="owned_mechanics_rotation_seam.rs"]mod rotation_seam;
 #[path="owned_mechanics_multiple_shooting.rs"]mod multiple_shooting;
 #[path="owned_mechanics_hybrid_pattern.rs"]mod hybrid_pattern;
+#[path="owned_mechanics_matrix_free.rs"]mod matrix_free;
 
 struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>,hybrid:bool,windings:rotation_seam::Windings<'a>}
 impl Schedule<'_>{
@@ -369,6 +370,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         }
     }
     let allow_boundary=multiple_shooting::allowed(settings)?&&!hybrid;
+    let krylov=matrix_free::Policy::read(settings)?;
+    if hybrid&&krylov.is_some(){return Err("E_SCOPE: a smooth matrix-free derivative cannot replace exact hybrid event replay".into());}
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
@@ -380,7 +383,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         let rows=frontier["trace"].as_array().filter(|v|v.len()<=iterations&&(hybrid||!v.is_empty()||
             trial_steps.is_some()&&!frontier["newton"].is_null()&&!finalize))
             .ok_or("E_TYPE: bounded periodic iteration history")?;
-        if !frontier["newton"].is_null()&&(finalize||trial_steps.is_none()||!frontier["replay"].is_null()){
+        if !frontier["newton"].is_null()&&(finalize||trial_steps.is_none()||krylov.is_some()||!frontier["replay"].is_null()){
             return Err("E_SCOPE: unfinished native Newton checkpoint cannot masquerade as final replay".into());
         }
         if rows.len()==iterations&&!finalize{return Err("E_SCOPE: periodic iteration grant exhausted".into());}
@@ -420,37 +423,58 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             "trace":[],
             "finalize":true,"hybridReplayBinding":replay_binding,"replay":null},"solution":null}));
     }
-    if staged&&!finalize{
+    if staged&&!finalize&&krylov.is_none(){
         if let Some(step_limit)=trial_steps{
             return newton_journal::stage(&schedule,&initial,&mut trace,settings,step_limit,&inputs["frontier"]["newton"],b,c);
         }
     }
     let from=trace.len();
     let until=if hybrid{from}else if !staged{iterations}else if finalize{from}else{(from+1).min(iterations)};
-    let matrix_count=variables.checked_mul(variables).ok_or("E_LIMIT: periodic Jacobian extent")?;
     for iteration in from..until{let before=b.live_bytes;
         let updated=(||->Result<Option<Vec<f64>>>{
-            let error=schedule.residual(&initial,b,c)?;let maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);trace.push((iteration,maximum));if maximum<=tolerance{return Ok(None);}
-            b.reserve(bytes(matrix_count,8)?)?;let mut jacobian=vec![0.;matrix_count];
-            for column in 0..variables{b.charge(variables as u64,c)?;let temporary=b.live_bytes;
-                let derivative=(||->Result<Vec<f64>>>{
-                    let delta=difference*scale[column].max(initial[column].abs());if !delta.is_finite()||delta<=0.||initial[column]+delta==initial[column]||initial[column]-delta==initial[column]{return Err("E_NUMERIC: periodic difference step cannot resolve the actual state".into());}
-                    b.reserve(bytes(variables,24)?)?;let mut high=initial.clone();let mut low=initial.clone();high[column]+=delta;low[column]-=delta;
-                    if !high[column].is_finite()||!low[column].is_finite(){return Err("E_NUMERIC: periodic difference state overflow".into());}
-                    let plus=schedule.residual(&high,b,c)?;let minus=schedule.residual(&low,b,c)?;let mut result=Vec::new();result.try_reserve_exact(variables)?;
-                    for row in 0..variables{b.charge(2,c)?;let value=(plus[row]-minus[row])/(2.*delta);if !value.is_finite(){return Err("E_NUMERIC: actual periodic Jacobian entry".into());}result.push(value);}Ok(result)
-                })()?;
-                for(row,value)in derivative.iter().copied().enumerate(){jacobian[row*variables+column]=value;}drop(derivative);b.live_bytes=temporary;
-            }
-            b.reserve(bytes(variables,8)?)?;let mut change=error.iter().map(|value|-value).collect::<Vec<_>>();
-            if let Err(error)=eliminate(&mut jacobian,&mut change,variables,pivot,b,c){
-                if allow_boundary&&error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){return Ok(None);}
-                return Err(error);
-            }
+            let mut remaining=if staged&&krylov.is_some(){trial_steps.map(|steps|steps/schedule.steps.len())}else{None};
+            let mut evaluate=|candidate:&[f64],b:&mut Budget|->Result<Option<Vec<f64>>>{
+                if let Some(count)=&mut remaining{
+                    if *count==0{return Err("E_LIMIT: signed residual budget cannot complete this matrix-free stage".into());}
+                    *count-=1;
+                }
+                schedule.residual(candidate,b,c).map(Some)
+            };
+            let Some(error)=evaluate(&initial,b)?else{
+                return Err("E_LIMIT: signed matrix-free phase stage must admit at least one actual complete residual replay".into());
+            };
+            let maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
+            trace.push((iteration,maximum));if maximum<=tolerance{return Ok(None);}
+            let change=if let Some(policy)=&krylov{
+                let Some(change)=matrix_free::correction(policy,&initial,&scale,&error,difference,pivot,&mut evaluate,b,c)?else{
+                    return Ok(None);
+                };
+                change
+            }else{
+                let matrix_count=variables.checked_mul(variables).ok_or("E_LIMIT: periodic Jacobian extent")?;
+                b.reserve(bytes(matrix_count,8)?)?;let mut jacobian=vec![0.;matrix_count];
+                for column in 0..variables{b.charge(variables as u64,c)?;let temporary=b.live_bytes;
+                    let derivative=(||->Result<Vec<f64>>>{
+                        let delta=difference*scale[column].max(initial[column].abs());if !delta.is_finite()||delta<=0.||initial[column]+delta==initial[column]||initial[column]-delta==initial[column]{return Err("E_NUMERIC: periodic difference step cannot resolve the actual state".into());}
+                        b.reserve(bytes(variables,24)?)?;let mut high=initial.clone();let mut low=initial.clone();high[column]+=delta;low[column]-=delta;
+                        if !high[column].is_finite()||!low[column].is_finite(){return Err("E_NUMERIC: periodic difference state overflow".into());}
+                        let plus=schedule.residual(&high,b,c)?;let minus=schedule.residual(&low,b,c)?;let mut result=Vec::new();result.try_reserve_exact(variables)?;
+                        for row in 0..variables{b.charge(2,c)?;let value=(plus[row]-minus[row])/(2.*delta);if !value.is_finite(){return Err("E_NUMERIC: actual periodic Jacobian entry".into());}result.push(value);}Ok(result)
+                    })()?;
+                    for(row,value)in derivative.iter().copied().enumerate(){jacobian[row*variables+column]=value;}drop(derivative);b.live_bytes=temporary;
+                }
+                b.reserve(bytes(variables,8)?)?;let mut change=error.iter().map(|value|-value).collect::<Vec<_>>();
+                if let Err(error)=eliminate(&mut jacobian,&mut change,variables,pivot,b,c){
+                    if allow_boundary&&error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){return Ok(None);}
+                    return Err(error);
+                }
+                change
+            };
             b.charge(variables as u64,c)?;let previous=dot(&error,&error)?;let mut fraction=1.;
             for _ in 0..searches{b.charge(1,c)?;let temporary=b.live_bytes;
                 let proposal=(||->Result<_>{b.reserve(bytes(variables,8)?)?;let proposal=initial.iter().zip(&change).map(|(value,change)|value+fraction*change).collect::<Vec<_>>();if proposal.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: periodic candidate state overflow".into());}
-                    let candidate=schedule.residual(&proposal,b,c)?;b.charge(variables as u64,c)?;Ok((proposal,dot(&candidate,&candidate)?))})();
+                    let candidate=evaluate(&proposal,b)?.ok_or("E_LIMIT: actual signed staged residual budget exhausted before line-search verification")?;
+                    b.charge(variables as u64,c)?;Ok((proposal,dot(&candidate,&candidate)?))})();
                 b.live_bytes=temporary;let(proposal,error)=proposal?;if error<previous{b.reserve(bytes(proposal.capacity(),8)?)?;return Ok(Some(proposal));}drop(proposal);fraction*=0.5;
             }Ok(None)
         })()?;
@@ -593,7 +617,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         "converged":converged,"maximumScaledClosureResidual":maximum,"scaledClosureResidual":closure,
         "maximumScaledShootingResidual":shooting_maximum,"scaledShootingResidual":error,
         "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledShootingResidual":maximum})).collect::<Vec<_>>(),"frames":history,
-        "method":if hybrid{"exact-hybrid-cycle-replay"}else if boundary_receipt.is_null(){"nonlinear-periodic-shooting"}else{"bounded-multiple-shooting-then-actual-coupled-replay"},
+        "method":if hybrid{"exact-hybrid-cycle-replay"}else if !boundary_receipt.is_null(){"bounded-multiple-shooting-then-actual-coupled-replay"}
+            else if krylov.is_some(){"matrix-free-periodic-shooting"}else{"nonlinear-periodic-shooting"},
         "endpointBlending":false,"empiricalAcceptance":"pending",
         "forceVerification":{"state":if force_complete{"converged"}else{"unresolved"},"scope":"every-retained-actual-substep","integrationTruncationErrorBounded":false},
         "continuousVerification":{"schema":"asterion.mechanical-cycle-continuous-verification/1","state":continuous_state,
@@ -673,6 +698,18 @@ mod future_d10_garment_replay{
         let cold=integration::step(&program,&transient,&mut budget,&cancel)?;
         assert!((real(&cold["state"]["coordinates"][0])?-reference(1./30.)[0]).abs()>0.04);
         assert_eq!(result["empiricalAcceptance"],"pending");
+        let mut matrix_free=program.clone();
+        matrix_free["shooting"]["matrixFreeNewton"]=json!({"schema":"asterion.native-periodic-matrix-free-newton/1",
+            "maximumKrylovVectors":2,"maximumKrylovRestarts":2,"maximumRelativeLinearResidual":1e-4});
+        let solved=super::super::execute(&matrix_free,&input,&mut Budget::new(1<<29,2_000_000_000),&cancel)?;
+        assert_eq!(solved["method"],"matrix-free-periodic-shooting");
+        assert_eq!(solved["converged"],true);
+        assert_eq!(solved["frames"].as_array().unwrap().len(),n as usize);
+        assert!((real(&solved["initial"]["coordinates"][0])?-opening).abs()<1e-6);
+        assert_eq!(solved["empiricalAcceptance"],"pending");
+        matrix_free["shooting"]["maximumTrialStepsPerStage"]=json!(1);
+        let unadmitted=stage(&matrix_free,&input,&mut Budget::new(1<<28,1<<30),&cancel);
+        assert!(unadmitted.unwrap_err().to_string().contains("signed residual budget"));
         Ok(())
     }
 }
