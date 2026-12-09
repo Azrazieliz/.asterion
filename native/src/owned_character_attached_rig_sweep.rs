@@ -5,9 +5,63 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
+type Coordinates=[Range;3];
+#[derive(Clone,Copy)]
+enum PathLaw{
+    AffineTranslation,
+    PrincipalAxisCayley{axis:usize,pivot:Point,travel:Point,end_tangent:f64},
+}
+impl PathLaw{
+    fn read(record:&Value,fit_record:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        match record["pathLaw"].as_str(){
+            Some("retained-affine-joint-translation")=>Ok(Self::AffineTranslation),
+            Some("retained-rigid-principal-axis-cayley")=>{
+                let model=&fit_record["continuousPoseModel"];
+                let digest=super::super::super::body_rig::digest("K01-retained-combined-rig-rigid-motion-model/v1",model,b,c)?;
+                if model["schema"]!="asterion.character-retained-rigid-cayley-motion/1"||
+                    super::super::super::super::digest_pin(&record["pathModelSha256"])?!=digest{
+                    return Err("E_EVIDENCE: withheld time-series must name the exact independent fit-side rigid path model".into());
+                }
+                let axis=super::count(&model["rotationAxis"])?;
+                let end_tangent=model["endTangentHalfAngle"].as_f64().filter(|v|v.is_finite()&&*v!=0.&&v.abs()<=f64::MAX.sqrt()*0.125)
+                    .ok_or("E_EVIDENCE: exact finite nonzero enrolled Cayley control for a finite directed arc")?;
+                if axis>2{return Err("E_EVIDENCE: exactly registered principal rotation axis".into());}
+                Ok(Self::PrincipalAxisCayley{axis,pivot:super::tuple(&model["rotationPivotMetres"])?,
+                    travel:super::tuple(&model["translationMetres"])?,end_tangent})
+            }
+            _=>Err("E_EVIDENCE: only enrolled analytic combined skin path laws".into()),
+        }
+    }
+    fn name(self)->&'static str{
+        match self{
+            Self::AffineTranslation=>"affine-native-skin-endpoint-envelopes-with-fixed-local-linear-maps",
+            Self::PrincipalAxisCayley{..}=>"proper-rigid-principal-axis-cayley-with-affine-translation",
+        }
+    }
+    // Rational half-angle representation is a proper rotation for every
+    // real parameter, independently of endpoint agreement measurements.
+    fn rotate(self,v:Coordinates,t:Range)->Coordinates{
+        let Self::PrincipalAxisCayley{axis,end_tangent,..}=self else{return v;};
+        let u=t.mul(Range::exact(end_tangent));let square=u.square();
+        let denominator=Range::exact(1.).add(square);
+        let sin=u.mul(Range::exact(2.)).div(denominator);
+        let cos=Range::exact(1.).sub(square).div(denominator);
+        let j=(axis+1)%3;let k=(axis+2)%3;
+        let mut rotated=v;
+        rotated[j]=cos.mul(v[j]).sub(sin.mul(v[k]));
+        rotated[k]=sin.mul(v[j]).add(cos.mul(v[k]));
+        rotated
+    }
+    fn position(self,a:Box3,z:Box3,t:Range)->Box3{
+        if let Self::PrincipalAxisCayley{pivot,travel,..}=self{
+            let v=self.rotate(std::array::from_fn(|k|a[k].sub(Range::exact(pivot[k]))),t);
+            std::array::from_fn(|k|v[k].add(Range::exact(pivot[k])).add(t.mul(Range::exact(travel[k]))))
+        }else{at(a,z,t)}
+    }
+}
 pub(super) struct Sweep<'a>{
     record:&'a Value,pub(super) samples:&'a [Value],requested:&'a [Value],
-    start:u64,end:u64,maximum_pairs:usize,maximum_cells:usize,maximum_depth:usize
+    start:u64,end:u64,maximum_pairs:usize,maximum_cells:usize,maximum_depth:usize,law:PathLaw
 }
 
 fn clock(row:&Value)->Result<u64>{
@@ -15,11 +69,11 @@ fn clock(row:&Value)->Result<u64>{
 }
 
 impl<'a> Sweep<'a>{
-    pub(super) fn read(record:&'a Value,asked_times:&'a Value,policy:&Value,fit:&Value,held:&Value,
+    pub(super) fn read(record:&'a Value,asked_times:&'a Value,policy:&Value,fit_record:&Value,fit:&Value,held:&Value,
         b:&mut Budget,c:&AtomicBool)->Result<Self>{
         if record["schema"]!="asterion.character-observed-combined-body-rig-segment/1"||record["partition"]!="heldout"||
             record["epistemic"]!="measured-registered-time-series"||record["clockUnit"]!="microseconds"||
-            record["pathLaw"]!="retained-affine-joint-translation"||record["startPoseSha256"]!=fit["registeredPoseSha256"]||
+            record["startPoseSha256"]!=fit["registeredPoseSha256"]||
             record["endPoseSha256"]!=held["registeredPoseSha256"]{
             return Err("E_SCOPE: independently captured original bounded time series and exact distinct endpoint poses".into());
         }
@@ -57,7 +111,7 @@ impl<'a> Sweep<'a>{
             }
             last=Some(t);
         }
-        Ok(Self{record,samples,requested,start,end,maximum_pairs,maximum_cells,maximum_depth})
+        Ok(Self{record,samples,requested,start,end,maximum_pairs,maximum_cells,maximum_depth,law:PathLaw::read(record,fit_record,b,c)?})
     }
     pub(super) fn parameter(&self,sample:&Value)->Result<Range>{
         let t=clock(&sample["timeMicroseconds"])?;let r=clock(&sample["maximumTimeErrorMicroseconds"])?;
@@ -67,13 +121,44 @@ impl<'a> Sweep<'a>{
         let d=Range::exact((self.end-self.start) as f64);
         Range::interval((lo-self.start) as f64,(hi-self.start) as f64).div(d)
     }
-    pub(super) fn finish(&self,a:&[Box3],z:&[Box3],faces:&[[usize;3]],parts:&[Value],worst:f64,seam_checks:usize,
+    pub(super) fn is_rigid(&self)->bool{matches!(self.law,PathLaw::PrincipalAxisCayley{..})}
+    pub(super) fn pose(&self,a:Box3,z:Box3,t:Range)->Box3{self.law.position(a,z,t)}
+    pub(super) fn equivalent_endpoint(&self,a:Box3,z:Box3,tolerance:f64,worst:&mut f64)->bool{
+        !self.is_rigid()||equivalent(self.pose(a,z,Range::exact(1.)),z,tolerance,worst)
+    }
+    pub(super) fn admit_native_bank(&self,a:&Value,z:&Value,start:&[Matrix],end:&[Matrix],coordinate_error:f64,
+        matrix_error:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        if !self.is_rigid(){return affine(a,z,start,end,b,c);}
+        if start.is_empty()||start.len()!=end.len(){return Ok(false);}
+        let mut worst=0.;
+        let t=Range::exact(1.);
+        for (left,right) in start.iter().zip(end){
+            b.charge(864,c)?;
+            for col in 0..4{
+                let a=std::array::from_fn(|k|Range::exact(left[k][col]));
+                let z=std::array::from_fn(|k|Range::exact(right[k][col]));
+                let (expected,tolerance)=if col==3{(self.pose(a,z,t),coordinate_error)}else{(self.law.rotate(a,t),matrix_error)};
+                if !equivalent(expected,z,tolerance,&mut worst){return Ok(false);}
+            }
+        }
+        Ok(true)
+    }
+    pub(super) fn finish(&self,a:&[Box3],z:&[Box3],faces:&[[usize;3]],parts:&[Value],worst:f64,seam_checks:usize,endpoint_error:f64,
         b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if a.is_empty()||a.len()!=z.len()||seam_checks==0{return Ok(unresolved("unresolved-empty-measured-sweep-domain"));}
         let anchor:Point=std::array::from_fn(|k|center(z[0][k])-center(a[0][k]));
         let mut frontier=vec![(0f64,1f64,0usize)];let mut cells=0usize;let mut accepted=0usize;
         b.reserve(u64::try_from(self.maximum_depth+1)?.checked_mul(64).ok_or("E_LIMIT: directed sweep subdivision frontier")?)?;
         let mut pairs=self.maximum_pairs;
+        if self.is_rigid(){
+            // The directed start shell is enough for the mathematical path:
+            // a single proper rigid transform preserves its continuous
+            // nondegeneracy, intersections and topology at all real times.
+            if !crate::owned_mechanics::verify_directed_shell_cell(a,faces,self.maximum_pairs,&mut pairs,b,c)?{
+                return Ok(unresolved("unresolved-combined-rig-rigid-start-shell"));
+            }
+            cells=1;accepted=1;frontier.clear();
+        }
         while let Some((lo,hi,depth))=frontier.pop(){
             b.charge(48,c)?;
             if cells==self.maximum_cells||pairs==0{return Ok(unresolved("unresolved-combined-rig-sweep-cell-or-pair-limit"));}
@@ -111,8 +196,8 @@ impl<'a> Sweep<'a>{
                 b.reserve(u64::try_from(vertex_count)?.checked_mul(528).and_then(|v|v.checked_add(256))
                     .ok_or("E_LIMIT: native timed combined skin output coordinates")?)?;
                 for (&left,&right) in a[offset..end].iter().zip(&z[offset..end]){
-                    b.charge(128,c)?;
-                    let bounds=at(left,right,alpha);
+                    b.charge(if self.is_rigid(){768}else{128},c)?;
+                    let bounds=self.pose(left,right,alpha);
                     if bounds.iter().any(|r|!r.defined){return Err("E_NUMERIC: directed timed pose display output".into());}
                     vertices.push(bounds.map(|r|[center(r),r.low,r.high]));
                 }
@@ -124,19 +209,29 @@ impl<'a> Sweep<'a>{
             if offset!=a.len(){return Err("E_INTEGRITY: actual timed pose part coverage".into());}
             outputs.push(json!({"timeMicroseconds":time,"components":submeshes}));
         }
-        Ok(json!({"schema":"asterion.character-verified-combined-body-sweep/1","state":"native-affine-skin-segment-with-independent-observations-and-directed-shell",
+        let state=if self.is_rigid(){"native-rigid-rotation-segment-with-independent-observations-and-directed-shell"}
+            else{"native-affine-skin-segment-with-independent-observations-and-directed-shell"};
+        Ok(json!({"schema":"asterion.character-verified-combined-body-sweep/1","state":state,
             "startMicroseconds":self.start,"endMicroseconds":self.end,"intermediateObservedSamples":self.samples.len(),
             "observationsEvidenceRoot":self.record["evidenceRoot"],"sourceSideSeamChecks":seam_checks,"actualIntervalShellCells":cells,
             "acceptedIntervalShellCells":accepted,"actualDirectedShellPairsChecked":self.maximum_pairs-pairs,
             "maximumObservedCoordinateErrorMetres":worst,"samples":outputs,
-            "poseLaw":"affine-native-skin-endpoint-envelopes-with-fixed-local-linear-maps",
+            "poseLaw":self.law.name(),"actualEnrolledRigEndpointAgreementUpperMetres":endpoint_error,
+            "shellProofMethod":if self.is_rigid(){"directed-start-shell-and-analytic-proper-isometry"}else{"bounded-co-moving-interval-subdivision"},
             "topologyAndFrame":"nativePosedBody","heldoutUsedForFitting":false,
             "continuousShellProof":true,"independentAccuracyOnlyAtCapturedTimes":true,
             "arbitraryFuturePosesVerified":false,"canonicalMutation":false}))
     }
 }
-pub(super) fn at(left:Box3,right:Box3,alpha:Range)->Box3{
+fn at(left:Box3,right:Box3,alpha:Range)->Box3{
     std::array::from_fn(|k|left[k].add(right[k].sub(left[k]).mul(alpha)))
+}
+fn equivalent(a:Box3,z:Box3,tolerance:f64,worst:&mut f64)->bool{
+    a.into_iter().zip(z).all(|(x,y)|{
+        let d=x.sub(y);let e=d.low.abs().max(d.high.abs());
+        if !d.defined||e>tolerance{return false;}
+        *worst=worst.max(e);true
+    })
 }
 fn center(r:Range)->f64{(r.low*0.5+r.high*0.5).clamp(r.low,r.high)}
 
@@ -164,7 +259,7 @@ mod tests{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
         let record=json!({"evidenceRoot":"source"});
         let sweep=Sweep{record:&record,samples:&[],requested:&[],start:0,end:10,
-            maximum_pairs:128,maximum_cells:128,maximum_depth:6};
+            maximum_pairs:128,maximum_cells:128,maximum_depth:6,law:PathLaw::AffineTranslation};
         let exact=|p:Point|p.map(Range::exact);
         let a=[exact([0.,0.,0.]),exact([1.,0.,0.]),exact([0.,1.,0.])];
         let z=[exact([0.,0.,0.]),exact([-1.,0.,0.]),exact([0.,1.,0.])];
@@ -172,7 +267,7 @@ mod tests{
         let mut left=8;
         assert!(crate::owned_mechanics::verify_directed_shell_cell(&a,&faces,8,&mut left,&mut b,&c).unwrap());
         assert!(crate::owned_mechanics::verify_directed_shell_cell(&z,&faces,8,&mut left,&mut b,&c).unwrap());
-        let result=sweep.finish(&a,&z,&faces,&[],0.,1,&mut b,&c).unwrap();
+        let result=sweep.finish(&a,&z,&faces,&[],0.,1,0.,&mut b,&c).unwrap();
         assert_eq!(result["state"],"unresolved-combined-rig-sweep-interior-shell");
         assert!(result["samples"].is_null());
     }

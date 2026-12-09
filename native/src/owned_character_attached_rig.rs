@@ -172,7 +172,7 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                 }
                 Ok(false)
             })?{return Err("E_EVIDENCE: withheld timed pose record shares endpoint registration or reconstruction ancestry".into());}
-            Some(sweep::Sweep::read(segment_record,&request["attachedRigSampleTimesMicroseconds"],&p["sweep"],fit_pose,held_pose,b,c)?)
+            Some(sweep::Sweep::read(segment_record,&request["attachedRigSampleTimesMicroseconds"],&p["sweep"],fit,fit_pose,held_pose,b,c)?)
         }else{None};
         let rig=&fit["nativeRiggedBody"];
         if rig["space"]!="rig-bind-world"||rig["frame"]!=rest["frame"]||rig["units"]!="m"||rig["characterForm"]!=rest["characterForm"]||
@@ -194,8 +194,12 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         if fit_pose["registeredPoseSha256"]==held_pose["registeredPoseSha256"]||poses[0]==poses[1]{
             return Err("E_EVIDENCE: combined rig fit and heldout must be distinct actual posed transforms".into());
         }
-        let affine=segment.is_some()&&sweep::affine(&fit_pose["joints"],&held_pose["joints"],&poses[0],&poses[1],b,c)?;
-        let segment_readback=segment.as_ref().filter(|_|affine);
+        let max_error=positive(&p["maximumCoordinateErrorMetres"])?;
+        let supported=if let Some(segment)=&segment{
+            segment.admit_native_bank(&fit_pose["joints"],&held_pose["joints"],&poses[0],&poses[1],max_error,
+                positive(&policy["matrixTolerance"])?,b,c)?
+        }else{false};
+        let segment_readback=segment.as_ref().filter(|_|supported);
         if let Some(segment)=segment_readback{
             for sample in segment.samples{
                 b.charge(96,c)?;
@@ -205,7 +209,6 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             }
         }
         let maximum=size(&policy["maximumInfluences"])?;let unity=positive(&policy["weightTolerance"])?;
-        let max_error=positive(&p["maximumCoordinateErrorMetres"])?;
         let max_pairs=size(&p["maximumPosePairs"])?;
         if max_pairs>16_777_216{return Err("E_LIMIT: directed combined body pair checks".into());}
         let parts=array(&rest["components"])?;let rig_parts=array(&rig["components"])?;
@@ -218,7 +221,7 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         let mut faces_left=size(&policy["maximumFaces"])?;
         let mut output=Vec::new();let mut all=Vec::new();let mut all_faces=Vec::new();
         let mut worst=0f64;let mut heldout_worst=0f64;let mut seam_checks=0usize;
-        let mut timed_worst=0f64;let mut timed_seams=0usize;let mut starts=Vec::new();
+        let mut timed_worst=0f64;let mut timed_seams=0usize;let mut starts=Vec::new();let mut endpoint_error=0.;
         let mut timed_disagreement=None;
         for i in 0..parts.len(){
             let part=&parts[i];let bound=&rig_parts[i];let fitted=&fit_parts[i];let observed=&observed_parts[i];
@@ -304,18 +307,24 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                     return Ok(unresolved("unresolved-independent-posed-seam-source-side-conflict"));
                 };
                 seam_checks=seam_checks.checked_add(checked).ok_or("E_LIMIT: actual independent seam check count")?;
-                if segment_readback.is_some(){starts.push(fit_position);}
-                for &(alpha,observations,seams) in &timed{
-                    b.charge(160,c)?;
-                    if timed_disagreement.is_some(){break;}
-                    let predicted=sweep::at(fit_position,posed,alpha);
-                    if !compare(predicted,&observations[k],max_error,&mut timed_worst)?{
-                        timed_disagreement=Some("unresolved-withheld-timed-combined-rig-vertex");break;
+                if let Some(segment)=segment_readback{
+                    b.charge(640,c)?;
+                    starts.push(fit_position);
+                    if !segment.equivalent_endpoint(fit_position,posed,max_error,&mut endpoint_error){
+                        timed_disagreement=Some("unresolved-rigid-sweep-differs-from-retained-skinned-endpoint");
                     }
-                    let Some(checked)=seam_check(&seam[k],seams.get(&vertex_key),&observations[k],predicted,max_error,&mut timed_worst,b,c)?else{
-                        timed_disagreement=Some("unresolved-incomplete-or-conflicting-timed-combined-rig-seam");break;
-                    };
-                    timed_seams=timed_seams.checked_add(checked).ok_or("E_LIMIT: timed source-side correspondence count")?;
+                    for &(alpha,observations,seams) in &timed{
+                        b.charge(if segment.is_rigid(){768}else{160},c)?;
+                        if timed_disagreement.is_some(){break;}
+                        let predicted=segment.pose(fit_position,posed,alpha);
+                        if !compare(predicted,&observations[k],max_error,&mut timed_worst)?{
+                            timed_disagreement=Some("unresolved-withheld-timed-combined-rig-vertex");break;
+                        }
+                        let Some(checked)=seam_check(&seam[k],seams.get(&vertex_key),&observations[k],predicted,max_error,&mut timed_worst,b,c)?else{
+                            timed_disagreement=Some("unresolved-incomplete-or-conflicting-timed-combined-rig-seam");break;
+                        };
+                        timed_seams=timed_seams.checked_add(checked).ok_or("E_LIMIT: timed source-side correspondence count")?;
+                    }
                 }
                 let point:Point=posed.map(|v|(v.low*0.5+v.high*0.5).clamp(v.low,v.high));
                 emitted.push(point);all.push(posed);
@@ -328,6 +337,15 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                     crate::native_geometry::shell_orientation(&triangles,b,c)
                 })?;
                 if oriented!=std::cmp::Ordering::Greater{return Ok(unresolved("unresolved-combined-posed-closed-shell-orientation"));}
+                if segment_readback.is_some_and(|segment|segment.is_rigid()){
+                    let fit_oriented=b.with_live_scope(|b|{
+                        b.reserve(u64::try_from(faces.len())?.checked_mul(96).ok_or("E_LIMIT: original rigid start orientation triangles")?)?;
+                        let triangles=all_faces[all_faces.len()-faces.len()..].iter().map(|&face|face.map(|v|
+                            starts[v].map(|r|r.low*0.5+r.high*0.5))).collect::<Vec<_>>();
+                        crate::native_geometry::shell_orientation(&triangles,b,c)
+                    })?;
+                    if fit_oriented!=std::cmp::Ordering::Greater{timed_disagreement=Some("unresolved-rigid-start-closed-shell-orientation");}
+                }
             }
             b.reserve(crate::native_program::value_bytes(&part["triangles"],b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             output.push(json!({"id":part["id"],"vertices":emitted,"triangles":part["triangles"]}));
@@ -338,10 +356,10 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         }
         let sweep=match segment{
             None=>Value::Null,
-            Some(_) if !affine=>unresolved("unresolved-nonaffine-combined-joint-linear-maps"),
+            Some(_) if !supported=>unresolved("unresolved-enrolled-path-incompatible-with-retained-joint-matrices"),
             Some(segment)=>match timed_disagreement{
                 Some(reason)=>unresolved(reason),
-                None=>segment.finish(&starts,&all,&all_faces,&output,timed_worst,timed_seams,b,c)?,
+                None=>segment.finish(&starts,&all,&all_faces,&output,timed_worst,timed_seams,endpoint_error,b,c)?,
             },
         };
         Ok(json!({"schema":"asterion.character-verified-combined-body-pose/1","state":"retained-combined-rig-replayed-and-independently-measured",
@@ -478,6 +496,60 @@ mod tests{
         let result=verify(&assembly,&req,&grant,&mut b,&cancel).unwrap();
         assert_eq!(result["continuousPoseVerification"]["state"],"unresolved-withheld-timed-combined-rig-vertex");
         assert!(!result["nativePosedBody"].is_null());
+        // A separate physical case: independent withheld originals observe a
+        // real horizontal turn. The fit model, not the heldout measurements,
+        // prescribes the arc. Halfway in Cayley time the analytic cosine/sine
+        // are exactly 3/5 and 4/5, unlike an affine chord or a 45-degree slerp.
+        let mut rotated_fit=fit.clone();
+        let model=json!({"schema":"asterion.character-retained-rigid-cayley-motion/1","rotationAxis":2,
+            "rotationPivotMetres":[0.,0.,0.],"translationMetres":[0.,0.,0.25],"endTangentHalfAngle":1.});
+        rotated_fit["continuousPoseModel"]=model.clone();
+        let angled=|cos:f64,sin:f64,s:f64|->Value{
+            let transform=|v:Point|[cos*v[0]-sin*v[1],sin*v[0]+cos*v[1],v[2]];
+            let seam=|k:usize|{
+                [0,1].map(|patch|{
+                    let mut row=measurement(transform(points[k]),s);
+                    row["sourceFace"]=json!(0);row["sourcePatchIndex"]=json!(patch);row
+                })
+            };
+            json!([{"id":"seam","triangles":faces,"vertices":points.map(|v|measurement(transform(v),s)),
+                "seamVertices":{"0":seam(0),"1":seam(1)}}])
+        };
+        let mut rotated_end=heldout.clone();
+        let half=std::f64::consts::FRAC_1_SQRT_2;
+        rotated_end["observedHeldoutPose"]["joints"][0]["rotation"]=json!([0.,0.,half,half]);
+        let turn_pin=digest("K01-measured-body-alternate-local-pose/v1",&rotated_end["observedHeldoutPose"]["joints"],&mut b);
+        rotated_end["observedHeldoutPose"]["registeredPoseSha256"]=json!(turn_pin);
+        rotated_end["observedHeldoutPose"]["components"]=angled(0.,1.,0.5);
+        let mut turned=segment;
+        turned["pathLaw"]=json!("retained-rigid-principal-axis-cayley");
+        turned["pathModelSha256"]=json!(digest("K01-retained-combined-rig-rigid-motion-model/v1",&model,&mut b));
+        turned["endPoseSha256"]=json!(turn_pin);
+        turned["observations"][0]["components"]=angled(0.6,0.8,0.375);
+        let old_policy=grant["rigPoseReadback"].clone();
+        grant["rigPoseReadback"]["fit"]["recordDigest"]=json!(digest("K01-retained-combined-rig-fit/v1",&rotated_fit,&mut b));
+        grant["rigPoseReadback"]["heldout"]["recordDigest"]=json!(held_pin(&rotated_end,&mut b));
+        grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&turned,&mut b));
+        req["retainedBodyAttachment"]["rigPoseReadback"]=json!({"fit":rotated_fit,"heldout":rotated_end,"sweep":turned});
+        req["attachedRigSampleTimesMicroseconds"]=json!([375000]);
+        let result=verify(&assembly,&req,&grant,&mut b,&cancel).unwrap();
+        let swept=&result["continuousPoseVerification"];
+        assert_eq!(swept["state"],"native-rigid-rotation-segment-with-independent-observations-and-directed-shell");
+        assert_eq!(swept["shellProofMethod"],"directed-start-shell-and-analytic-proper-isometry");
+        let p=&swept["samples"][0]["components"][0]["vertexCentreLowerUpperMetres"][1];
+        for (axis,want) in [0.6,0.8,0.375].into_iter().enumerate(){
+            assert!(p[axis][1].as_f64().unwrap()<=want&&p[axis][2].as_f64().unwrap()>=want);
+        }
+
+        // Re-signing the observations with a different fit model digest
+        // cannot turn the withheld capture into an authority for a new law.
+        turned["pathModelSha256"]=json!("a".repeat(64));
+        grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&turned,&mut b));
+        req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=turned;
+        assert!(verify(&assembly,&req,&grant,&mut b,&cancel).is_err());
+        grant["rigPoseReadback"]=old_policy;
+        req["retainedBodyAttachment"]["rigPoseReadback"]["fit"]=fit;
+        req["retainedBodyAttachment"]["rigPoseReadback"]["heldout"]=heldout.clone();
         req["verifyAttachedBodyRigSweep"]=json!(false);
         req["attachedRigSampleTimesMicroseconds"]=Value::Null;
         req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=Value::Null;
