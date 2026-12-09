@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 #[path = "scene_spatial_style_projection.rs"]
 mod spatial_style_projection;
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
+#[path="scene_gltf_authored_camera.rs"]mod authored_camera;
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_component_pose.rs"]pub(crate) mod component_pose;
 #[path="scene_native.rs"]mod native;
@@ -529,7 +530,7 @@ impl Asset{
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None});
-        let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();
+        let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;
         while let Some((node,parent,depth))=stack.pop(){
@@ -538,6 +539,14 @@ impl Asset{
             let world=matmul(parent,node.transform().matrix());
             if world.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: nonfinite node transform".into());}
             for child in node.children(){stack.push((child,world,depth+1));}
+            if let Some(camera)=node.camera(){
+                geometry_bytes=geometry_bytes.checked_add(4096+node.name().or_else(||camera.name()).map_or(0,str::len))
+                    .filter(|n|*n<=budget.decoded_bytes.saturating_sub(image_bytes)).ok_or("E_LIMIT: retained original camera catalogue")?;
+                geometry_work=geometry_work.checked_add(512).filter(|n|n.checked_add(image_work).is_some_and(|sum|sum<=budget.fragment_work))
+                    .ok_or("E_LIMIT: actual original optical catalogue work")?;
+                observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed optical catalogue work")?);
+                camera_nodes.push(authored_camera::catalogue(&node,camera,world));
+            }
             if let Some(mesh)=node.mesh(){
                 let normal=normal_matrix(world)?;
                 for p in mesh.primitives(){
@@ -574,6 +583,8 @@ impl Asset{
         }
         description["primitives"]=json!(instances.iter().map(|i|json!({"node":i.node,"mesh":i.mesh,"primitive":i.primitive,"material":i.material,
             "vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>());
+        camera_nodes.sort_by_key(|camera|camera["node"].as_u64().unwrap_or(u64::MAX));
+        description["authoredCameraNodes"]=Value::Array(camera_nodes);
         description["vertices"]=json!(total_vertices);description["triangles"]=json!(total_triangles);description["bounds"]=json!(bounds);
         description["decodedGeometryBytes"]=json!(geometry_bytes);
         description["decodedImageBytes"]=json!(image_bytes);
@@ -858,19 +869,28 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum NativeMode{Surface,Material,Topology,Uv,CrossSection}
 #[derive(Clone,Debug)]
-pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>,sampled_right:Option<[f32;3]>,animated_perspective:bool}
+pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>,sampled_right:Option<[f32;3]>,animated_perspective:bool,authored_aspect:Option<f32>,ordinary_authored:bool}
 fn vector3(value:&Value)->Result<V3>{let array=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: camera/light vector extent")?;
     let mut out=[0.;3];for(k,v)in array.iter().enumerate(){out[k]=v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite camera/light vector")?as f32;}Ok(out)}
 impl NativeCamera{
     fn from_value(v:&Value)->Result<Self>{let scalar=|name:&str|->Result<f32>{Ok(v[name].as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).ok_or("E_TYPE: explicit finite camera scalar")?as f32)};
         let projection=v["projection"].as_str().ok_or("E_TYPE: explicit camera projection")?;
         let orthographic_height=match projection{"perspective"=>None,"orthographic"=>Some(scalar("height")?),_=>return Err("E_CAPABILITY: camera projection".into())};
+        let ordinary_authored=v["ordinaryAuthoredCamera"]==true;
+        let infinite=ordinary_authored&&orthographic_height.is_none()&&v["infiniteFar"]==true&&v["far"].is_null();
+        let authored_aspect=v.get("authoredAspectRatio").filter(|n|!n.is_null()).map(|_|scalar("authoredAspectRatio")).transpose()?;
         let out=Self{position:vector3(&v["position"])?,target:vector3(&v["target"])?,up:vector3(&v["up"])?,
-            vertical_fov_degrees:if orthographic_height.is_none(){scalar("verticalFovDegrees")?}else{45.},near:scalar("near")?,far:scalar("far")?,orthographic_height,
+            vertical_fov_degrees:if orthographic_height.is_none(){scalar("verticalFovDegrees")?}else{45.},near:scalar("near")?,far:if infinite{f32::INFINITY}else{scalar("far")?},orthographic_height,
             fixed_look_direction:v.get("fixedLookDirection").filter(|v|!v.is_null()).map(vector3).transpose()?,
             sampled_right:v.get("sampledCameraRight").filter(|v|!v.is_null()).map(vector3).transpose()?,
-            animated_perspective:v["animatedPerspectiveSample"]==true};
-        if out.near<=0.||out.far<=out.near||out.orthographic_height.is_some_and(|h|h<=0.)||!(0.01..179.).contains(&out.vertical_fov_degrees){return Err("E_RANGE: explicit camera frustum".into());}
+            animated_perspective:v["animatedPerspectiveSample"]==true,authored_aspect,ordinary_authored};
+        let valid_near=if ordinary_authored&&orthographic_height.is_some(){out.near>=0.}else{out.near>0.};
+        let valid_fov=if ordinary_authored{0.<out.vertical_fov_degrees&&out.vertical_fov_degrees<180.}
+            else{(0.01..179.).contains(&out.vertical_fov_degrees)};
+        if !valid_near||out.far<=out.near||out.orthographic_height.is_some_and(|h|h<=0.)||!valid_fov||
+            authored_aspect.is_some_and(|aspect|!ordinary_authored||aspect<=0.){
+            return Err("E_RANGE: explicit camera frustum".into());
+        }
         let direction=out.fixed_look_direction.unwrap_or_else(||sub(out.target,out.position));let basis=cross(direction,out.up);
         if direction.iter().chain(basis.iter()).any(|n|!n.is_finite())||dot(direction,direction)<=1e-20||dot(basis,basis)<=1e-20{return Err("E_RANGE: degenerate camera direction/up".into());}
         if out.animated_perspective&&out.orthographic_height.is_some(){
@@ -891,6 +911,10 @@ impl NativeCamera{
             "verticalFovDegrees":self.vertical_fov_degrees});
         if let Some(direction)=self.fixed_look_direction{out["fixedLookDirection"]=json!(direction);}
         if let Some(right)=self.sampled_right{out["sampledCameraRight"]=json!(right);}
+        if self.ordinary_authored{
+            out["ordinaryAuthoredCamera"]=json!(true);out["authoredAspectRatio"]=json!(self.authored_aspect);
+            if self.far.is_infinite(){out["far"]=Value::Null;out["infiniteFar"]=json!(true);}
+        }
         if self.animated_perspective{out["animatedPerspectiveSample"]=json!(true);}
         out
     }
@@ -987,11 +1011,12 @@ pub struct NativeView{
     pub camera:Option<NativeCamera>,pub lighting:NativeLighting,pub background:Option<[u8;4]>,lighting_explicit:bool,
     directional_shadow:Option<directional_shadow::Policy>,
     observer_disabled_normal_map:Option<usize>,
+    authored_camera_node:Option<usize>,
 }
 impl Default for NativeView{
     fn default()->Self{Self{yaw:0.35,pitch:0.15,zoom:1.,mode:NativeMode::Surface,uv_set:0,
         section_axis:1,section_position:0.5,selected:None,isolation:vec![],time:0.,animation:None,loop_animation:true,legacy:false,
-        camera:None,lighting:NativeLighting::default(),background:None,lighting_explicit:false,directional_shadow:None,observer_disabled_normal_map:None}}
+        camera:None,lighting:NativeLighting::default(),background:None,lighting_explicit:false,directional_shadow:None,observer_disabled_normal_map:None,authored_camera_node:None}}
 }
 impl NativeView{
     pub fn from_value(v:&Value)->Result<Self>{
@@ -1015,6 +1040,12 @@ impl NativeView{
         out.animation=v.get("animation").filter(|v|!v.is_null()).map(|v|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: animation index")?)?)}).transpose()?;
         out.loop_animation=v["loopAnimation"]!=false;
         out.camera=v.get("camera").filter(|v|!v.is_null()).map(NativeCamera::from_value).transpose()?;
+        out.authored_camera_node=v.get("authoredCameraNode").filter(|v|!v.is_null()).map(|v|->Result<usize>{
+            Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual authored camera node")?)?)
+        }).transpose()?;
+        if out.authored_camera_node.is_some()&&out.camera.is_some(){
+            return Err("E_SCOPE: select the original camera node or an explicit viewport override, not both".into());
+        }
         if let Some(lighting)=v.get("lighting"){
             out.lighting=NativeLighting::from_value(lighting)?;
             out.directional_shadow=lighting.get("directionalShadow").filter(|v|!v.is_null()).map(directional_shadow::Policy::read).transpose()?;
@@ -1048,19 +1079,22 @@ impl NativeView{
         "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":lighting,
         "lightingAuthority":if self.lighting_explicit{"viewer-override"}else{"portable-asset"},"background":self.background});
         if let Some(slot)=self.observer_disabled_normal_map{out["observerDisabledNormalMapSlot"]=json!(slot);}
+        if let Some(node)=self.authored_camera_node{
+            out[if self.camera.is_none(){"authoredCameraNode"}else{"resolvedAuthoredCameraNode"}]=json!(node);
+        }
         out
     }
     fn includes(&self,instance:&Instance)->bool{self.isolation.is_empty()||self.isolation.iter().any(|(node,primitive)|*node==instance.node&&primitive.is_none_or(|p|p==instance.primitive))}
 }
 
-struct Camera{eye:V3,right:V3,up:V3,forward:V3,scale:f32,width:u32,height:u32,near:f32,far:f32,orthographic:bool}
+struct Camera{eye:V3,right:V3,up:V3,forward:V3,scale:f32,width:u32,height:u32,near:f32,far:f32,orthographic:bool,active_aperture:[u32;4]}
 impl Camera{
     fn new(bounds:[V3;2],width:u32,height:u32,yaw:f32)->Result<Self>{
         let extent=sub(bounds[1],bounds[0]);let center=add(bounds[0],mul(extent,0.5));let radius=extent[0].hypot(extent[1]).hypot(extent[2])*0.5;
         let distance=radius*3.1;let eye=add(center,[yaw.sin()*distance,distance*0.22,yaw.cos()*distance]);
         if !radius.is_finite()||radius<=0.||eye.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: camera coordinate range".into());}
         let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
-        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height,near:(radius*1e-6).max(f32::MIN_POSITIVE),far:f32::MAX,orthographic:false})
+        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height,near:(radius*1e-6).max(f32::MIN_POSITIVE),far:f32::MAX,orthographic:false,active_aperture:[0,0,width,height]})
     }
     fn configured(bounds:[V3;2],width:u32,height:u32,view:&NativeView)->Result<Self>{
         if let Some(camera)=&view.camera{
@@ -1070,11 +1104,22 @@ impl Camera{
                 let forward=norm(camera.fixed_look_direction.unwrap_or_else(||sub(camera.target,camera.position)));
                 let right=norm(cross(forward,camera.up));(right,cross(right,forward),forward)
             };
-            let scale=if let Some(height_world)=camera.orthographic_height{height as f32/height_world}
+            let w=width as f32;let h=height as f32;
+            let (fitted_width,fitted_height)=if let Some(aspect)=camera.authored_aspect{
+                if w/h>aspect{(h*aspect,h)}else{(w,w/aspect)}
+            }else{(w,h)};
+            let clipping=|extent:f32,full:f32|{
+                let start=((full-extent)*0.5-0.5).ceil().max(0.)as u32;
+                let end=((full+extent)*0.5-0.5).ceil().min(full)as u32;
+                [start,end]
+            };
+            let [left,right_edge]=clipping(fitted_width,w);let [top,bottom]=clipping(fitted_height,h);
+            if left>=right_edge||top>=bottom{return Err("E_MATERIALIZATION: authored optical aperture is subpixel at this viewport".into());}
+            let scale=if let Some(height_world)=camera.orthographic_height{fitted_height/height_world}
                 else if camera.animated_perspective{crate::scene_camera_dolly::lens_scale(height,camera.vertical_fov_degrees)?}
-                else{height as f32*0.5/((camera.vertical_fov_degrees*0.5).to_radians().tan())};
+                else{fitted_height*0.5/((camera.vertical_fov_degrees*0.5).to_radians().tan())};
             if !scale.is_finite()||scale<=0.{return Err("E_NUMERIC: camera projection scale".into());}
-            return Ok(Self{eye:camera.position,right,up,forward,scale,width,height,near:camera.near,far:camera.far,orthographic:camera.orthographic_height.is_some()});
+            return Ok(Self{eye:camera.position,right,up,forward,scale,width,height,near:camera.near,far:camera.far,orthographic:camera.orthographic_height.is_some(),active_aperture:[left,top,right_edge,bottom]});
         }
         let extent=sub(bounds[1],bounds[0]);let center=add(bounds[0],mul(extent,0.5));
         let radius=extent[0].hypot(extent[1]).hypot(extent[2])*0.5;
@@ -1082,7 +1127,7 @@ impl Camera{
         let eye=add(center,[view.yaw.sin()*view.pitch.cos()*distance,view.pitch.sin()*distance,view.yaw.cos()*view.pitch.cos()*distance]);
         if !radius.is_finite()||radius<=0.||eye.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: camera coordinate range".into());}
         let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
-        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height,near:(radius*1e-6).max(f32::MIN_POSITIVE),far:f32::MAX,orthographic:false})
+        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height,near:(radius*1e-6).max(f32::MIN_POSITIVE),far:f32::MAX,orthographic:false,active_aperture:[0,0,width,height]})
     }
     fn volume_ray_basis(&self)->Result<[[f64;3];3]>{
         // Inverse of the actual retained projection basis. Do not assume
@@ -1105,13 +1150,14 @@ impl Camera{
         }else{(self.eye.map(f64::from),std::array::from_fn(|axis|basis[2][axis]+offset[axis]))}
     }
     fn project(&self,world:V3,normal:V3)->Option<Screen>{let p=sub(world,self.eye);let depth=dot(p,self.forward);
-        if !depth.is_finite()||depth<=0.{return None;}
+        if !depth.is_finite()||(if self.orthographic{depth<0.}else{depth<=0.}){return None;}
         let inverse=if self.orthographic{1.}else{1./depth};let xy=[self.width as f32*0.5+self.scale*dot(p,self.right)*inverse,self.height as f32*0.5-self.scale*dot(p,self.up)*inverse];
         if xy.iter().any(|n|!n.is_finite()){return None;}
         Some(Screen{xy,inverse_depth:inverse,camera_depth:depth,world,normal})}
     fn clipped(&self,vertices:[Screen;3])->Result<Vec<([Screen;3],[[f32;3];3])>>{
         let mut polygon=vertices.into_iter().enumerate().map(|(i,screen)|(screen.world,screen.normal,std::array::from_fn(|k|if i==k{1.}else{0.}))).collect::<Vec<_>>();
         for(plane,keep_greater)in[(self.near,true),(self.far,false)]{
+            if plane.is_infinite(){continue;}
             let mut next=Vec::with_capacity(6);
             for index in 0..polygon.len(){let a=polygon[index];let z=polygon[(index+1)%polygon.len()];
                 let da=f64::from(dot(sub(a.0,self.eye),self.forward))-f64::from(plane);let dz=f64::from(dot(sub(z.0,self.eye),self.forward))-f64::from(plane);
@@ -1272,8 +1318,9 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             let area=edge(a.xy,b.xy,d.xy);if !area.is_finite()||area.abs()<1e-6{continue;}
             let material=instance.face_material(triangle_index);
             let front=(area>0.)^mirror;if !front&&!asset.materials[material].double_sided&&view.mode!=NativeMode::Uv&&view.mode!=NativeMode::CrossSection{continue;}
-            let minx=a.xy[0].min(b.xy[0]).min(d.xy[0]).floor().max(0.)as u32;let maxx=a.xy[0].max(b.xy[0]).max(d.xy[0]).ceil().min(width as f32)as u32;
-            let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(0.)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(height as f32)as u32;
+            let [left,top,right,bottom]=if view.mode==NativeMode::Uv{[0,0,width,height]}else{camera.active_aperture};
+            let minx=a.xy[0].min(b.xy[0]).min(d.xy[0]).floor().max(left as f32)as u32;let maxx=a.xy[0].max(b.xy[0]).max(d.xy[0]).ceil().min(right as f32)as u32;
+            let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(top as f32)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(bottom as f32)as u32;
             if minx>=maxx||miny>=maxy{continue;}
             let width_work=u64::from(maxx-minx);
             work.checked_add(width_work*u64::from(maxy-miny)).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
@@ -1342,6 +1389,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
         }
     }
     if let Some(shadow)=shadow.as_mut().filter(|shadow|shadow.has_camera_background_absorption()){
+        if !camera.far.is_finite(){return Err("E_SCOPE: volumetric background transport requires a finite authored far boundary".into());}
         let basis=camera.volume_ray_basis()?;
         for y in 0..height{for x in 0..width{
             *work=work.checked_add(12).filter(|v|*v<=budget.fragment_work).ok_or("E_LIMIT: actual camera background sample work")?;
@@ -1645,7 +1693,7 @@ impl NativeAsset{
         // Preserve the actual recorded frustum. A differently shaped
         // inspection viewport rather than the production aspect keeps
         // its own controls; no silent stretching or crop is certified.
-        let use_camera=view.camera.is_none()&&!view.legacy&&height!=0&&
+        let use_camera=view.camera.is_none()&&view.authored_camera_node.is_none()&&!view.legacy&&height!=0&&
             camera_source["aspectRatio"].as_f64().is_some_and(|aspect|
                 (f64::from(width)/f64::from(height)-aspect).abs()<=aspect*2e-6);
         let portable;
@@ -1693,10 +1741,29 @@ impl NativeAsset{
                 return Err("E_SCOPE: isolated region is absent from the selected mesh".into());
             }
         }
-        let pose_work=Cell::new(0);
-        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,&view_budget,c,&pose_work).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
+        let authored_row=if let Some(node)=view.authored_camera_node{
+            let rows=self.asset.description["authoredCameraNodes"].as_array().ok_or("E_SCOPE: source owns no original conventional camera nodes")?;
+            let at=rows.binary_search_by_key(&(node as u64),|row|row["node"].as_u64().unwrap_or(u64::MAX))
+                .map_err(|_|"E_SCOPE: requested authored camera is absent from the actual selected source scene")?;
+            let extra=u64::from(usize::BITS-rows.len().leading_zeros()).checked_mul(64).and_then(|n|n.checked_add(8192))
+                .ok_or("E_LIMIT: authored camera scene and polar basis work")?;
+            camera_work=camera_work.checked_add(extra).ok_or("E_LIMIT: simultaneous camera evaluation")?;
+            *work=camera_work.checked_add(lighting_work).ok_or("E_LIMIT: ordinary camera and timed optics work")?;
+            view_budget.fragment_work=budget.fragment_work.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: actual authored camera work")?;
+            view_budget.decoded_bytes=budget.decoded_bytes.checked_sub(8192).ok_or("E_RESOURCE_EXHAUSTED: authored camera sampling workset")?;
+            Some(&rows[at])
+        }else{None};
+        let pose_work=Cell::new(0);let mut posed_camera=None;
+        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,&view_budget,c,&pose_work,&mut posed_camera).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
         *work=pose_work.get().checked_add(camera_work).and_then(|v|v.checked_add(lighting_work))
             .ok_or("E_LIMIT: camera, timed lighting and posed scene work")?;let evaluated=evaluated?;
+        let ordinary_view;
+        let view=if let Some(source)=authored_row{
+            let world=match posed_camera{Some(actual)=>actual,None=>serde_json::from_value(source["restWorld"].clone())?};
+            let mut effective=view.clone();
+            effective.camera=Some(authored_camera::sampled(source,world)?);
+            ordinary_view=effective;&ordinary_view
+        }else{view};
         if let Some(slot)=view.observer_disabled_normal_map{
             let material=evaluated.materials.get(slot).ok_or("E_BINDING: observer material slot is absent from the actual posed scene")?;
             if material.unlit||material.normal_texture.as_ref().is_none_or(|(_,scale)|*scale==0.)||

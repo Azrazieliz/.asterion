@@ -190,6 +190,10 @@ fn view(s:&NativeSession,q:&Value)->Result<NativeView>{
     for key in ["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{
         if let Some(value)=q.get(key){state[key]=value.clone();}
     }
+    if let Some(node)=q.get("authoredCameraNode"){state["authoredCameraNode"]=node.clone();}
+    else if q["object"].is_string()&&q["object"]!=state["authoredCameraObject"]{
+        state["authoredCameraNode"]=Value::Null;
+    }
     if q.get("animation").is_none()&&q["object"].is_string()&&q["object"]!=s.view_state["media"]{state["animation"]=Value::Null;state["time"]=json!(0);}
     if q.get("time").is_none()&&state["animation"].is_u64(){state["time"]=json!(s.view_state["animationStart"].as_f64().unwrap_or(0.)+s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50)) as f64/1000.);}
     if state["feature"].is_null(){state["feature"]=s.view_state["selected"]["feature"].clone();}
@@ -366,7 +370,7 @@ fn draw_mesh_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:
     let w=r[2].floor().max(1.) as u32;let h=r[3].floor().max(1.) as u32;
     let rendered=mesh_frame(s,grant,live,&key,&asset,w,h,&view,budget,c)?;
     let ui=Ui{session:s,grant,held,cancel:c};ui.blit(f,rendered.rgba(),w,h,[r[0],r[1],w as f32,h as f32],r)?;
-    let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["orbit"]=json!(true);
+    let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["view"]["object"]=json!(id);q["orbit"]=json!(q["view"]["authoredCameraNode"].is_null());
     if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
     let mut label="Interactive native mesh".to_owned();
     if q["view"]["mode"]=="material"{
@@ -984,6 +988,17 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
         let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
         for mode in asset.describe()["viewerModes"].as_array().into_iter().flatten(){let mut request=action(snapshot,"viewMode");request["mode"]=mode.clone();
             push(match mode.as_str(){Some("surface")=>"Lit surface",Some("material")=>"Inspect surface materials",Some("topology")=>"Triangle topology",Some("uv")=>"Texture coordinates",_=>"Cross-section"},request)?;}
+        if let Some(cameras)=asset.describe()["authoredCameraNodes"].as_array().filter(|v|!v.is_empty()){
+            let mut orbit=action(snapshot,"viewMode");orbit["object"]=json!(id);orbit["authoredCameraNode"]=Value::Null;
+            push("Free orbit",orbit)?;
+            for row in cameras{
+                let Some(node)=row["node"].as_u64()else{return Err("E_INTEGRITY: original native camera node identity".into());};
+                let mut request=action(snapshot,"viewMode");request["object"]=json!(id);request["authoredCameraNode"]=json!(node);
+                let label=row["name"].as_str().filter(|name|!name.is_empty()).unwrap_or("Original camera");
+                let _label=grant.hold(label.len()as u64*2+128)?;
+                push(&format!("{label} · camera {}",node+1),request)?;
+            }
+        }
         for(factor,label)in [(0.8,"Zoom out"),(1.25,"Zoom in")]{let mut request=action(snapshot,"viewOrbit");request["zoom"]=json!((s.view_state["zoom"].as_f64().unwrap_or(1.)*factor).clamp(0.1,20.));push(label,request)?;}
         if s.view_state["selected"]["node"].is_u64(){let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([{"node":s.view_state["selected"]["node"],"primitive":s.view_state["selected"]["primitive"]}]);push("Isolate selected surface",request)?;}
         if s.view_state["isolation"].as_array().is_some_and(|a|!a.is_empty()){let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([]);push("Show complete object",request)?;}
@@ -1086,7 +1101,15 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
             if !definition["sections"].as_array().is_some_and(|sections|sections.iter().any(|value|value["id"]==id)){return Err("E_SCOPE: derivative section".into());}
             state["section"]=json!(id);state["selected"]=Value::Null;state["scroll"]=json!(0);},
         "viewOrbit"|"viewMode"|"viewIsolate"=>{let validated=view(s,q)?;let value=validated.value();
-            for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}},
+            for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}
+            if method=="viewOrbit"{state["authoredCameraNode"]=Value::Null;state["authoredCameraObject"]=Value::Null;}
+            else if q.get("authoredCameraNode").is_some(){
+                if value["authoredCameraNode"].is_u64()&&q["object"].as_str().is_none(){
+                    return Err("E_SCOPE: original camera selection requires the exact opened object".into());
+                }
+                state["authoredCameraNode"]=value["authoredCameraNode"].clone();
+                state["authoredCameraObject"]=if value["authoredCameraNode"].is_null(){Value::Null}else{q["object"].clone()};
+            }},
         "viewImage"=>{for key in["imageZoom","imagePanX","imagePanY"]{if let Some(value)=q.get(key){let number=value.as_f64().filter(|n|n.is_finite()&&n.abs()<1_000_000.).ok_or("E_RANGE: image view")?;
             if key=="imageZoom"&&!(0.1..=20.).contains(&number){return Err("E_RANGE: image zoom".into());}state[key]=json!(number);}}},
         "viewPalette"=>{

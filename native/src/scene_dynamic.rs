@@ -733,7 +733,7 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     Ok((0..components).map(|k|a[k]*(1.-u)+b[k]*u).collect())
 }
 
-pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>)->Result<Asset>{
+pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,authored_camera_world:&mut Option<M4>)->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
     let admit=|amount:u64|->Result<()>{
         check(c)?;observed.set(observed.get().checked_add(amount).filter(|n|*n<=budget.fragment_work)
@@ -760,7 +760,12 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
         .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed aggregate memory")?;
     admit(node_work.checked_add(channel_work).and_then(|n|n.checked_add(sample_work))
         .and_then(|n|n.checked_add(metadata.div_ceil(16))).ok_or("E_LIMIT: posed scene initialization work")?)?;
-    let(nodes,world)=rig.pose(view,c)?;let mut result=asset.clone();result.rig=None;
+    let(nodes,world)=rig.pose(view,c)?;
+    if let Some(node)=view.authored_camera_node{
+        admit(128)?;
+        *authored_camera_world=Some(*world.get(node).ok_or("E_BINDING: original active camera is absent from evaluated scene hierarchy")?);
+    }
+    let mut result=asset.clone();result.rig=None;
     if let Some((clip,track))=animation.and_then(|clip|clip.material.as_ref().map(|track|(clip,track))){
         admit(u64::try_from(material_scratch)?.div_ceil(8))?;
         track.apply(animation_time(clip,view),&mut result.materials,&admit)?;

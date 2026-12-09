@@ -69,7 +69,7 @@ def imported_scene_edit_program(namespace,plan,operations):
             "sourceSha256":get(var("raw"),"/resourcePin/sha256"),"request":original_plan,
             "policy":const(plan["original_scene_edit"])}),
     ],native_result("E03",namespace,plan,payload=record(nativeStateRetained=const(True),
-        originalSceneGraph=get(edit,"/activeGraph"),source=get(edit,"/originalSha256"),revisedScene=get(edit,"/editedSha256"),
+        originalSceneGraph=get(edit,"/activeGraph"),scene=get(edit,"/scene"),source=get(edit,"/originalSha256"),revisedScene=get(edit,"/editedSha256"),
         originalRepresentationRetained=const(True),articulationAuthority=get(edit,"/catalogue/skins"),opticalAuthority=get(edit,"/reopenedNativeOpticalTracks")),
         construction=record(original=source,originalResourcePin=get(var("raw"),"/resourcePin"),request=original_plan,
             scene=get(edit,"/scene"),graph=get(edit,"/activeGraph"),catalogue=get(edit,"/catalogue"),
