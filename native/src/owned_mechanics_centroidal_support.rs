@@ -251,8 +251,10 @@ fn point_of(support:&Support<'_>,state:&State<'_>,program:&Value,b:&mut Budget,c
     Ok(point)
 }
 fn check_finite_point(support:&Support<'_>,seat:&Value,pairs:&[Value],phase:Range,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(kind)=seat["kind"].as_str()else{return Ok(false);};
+    let coupled=super::collision::coupled_kind(kind).is_some();
     if seat["constraint"]!=support.id||!seat["combinedNormalReactionGroup"].is_null()||
-        !matches!(seat["kind"].as_str(),Some("exact-vertex-on-open-face"|"exact-vertex-on-open-face-reduced-over-retained-source-clock"|"exact-isolated-material-corner"|"exact-sliding-vertex-on-moving-cartesian-material-face"|super::collision::FINITE_COUPLED_EDGE_NORMAL_KIND|super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND)){
+        !coupled&&!matches!(kind,"exact-vertex-on-open-face"|"exact-vertex-on-open-face-reduced-over-retained-source-clock"|"exact-isolated-material-corner"|"exact-sliding-vertex-on-moving-cartesian-material-face"){
         return Ok(false);
     }
     let pair_key=[support.first.array_index.min(support.second.array_index),support.first.array_index.max(support.second.array_index)];
@@ -275,7 +277,7 @@ fn check_finite_point(support:&Support<'_>,seat:&Value,pairs:&[Value],phase:Rang
         let Some(cell)=intervals.get(left)else{return Ok(false);};
         let range=interval_value(&cell["parameter"])?;
         if range.low!=support_clock.low||range.high!=support_clock.high{return Ok(false);}
-        if matches!(expected,super::collision::FINITE_COUPLED_EDGE_NORMAL_KIND|super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND){
+        if coupled{
             let Some(corner)=support.weights.iter().position(|&w|w==1.)else{return Ok(false);};
             return Ok(super::collision::coupled_lanes(cell,pair,b,c)?.iter().any(|lane|
                 lane["constraint"]==support.id&&matches_pair(&lane["actualTriangles"])&&

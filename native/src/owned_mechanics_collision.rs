@@ -3183,7 +3183,9 @@ fn automatic_focal_flight(first:usize,second:usize,triangles:&[Triangle],sources
 }
 
 #[path="owned_mechanics_edge_bearing.rs"]mod coupled_edge_bearing;
-pub(super) use coupled_edge_bearing::{FINITE_COUPLED_EDGE_NORMAL_KIND,FINITE_COUPLED_EDGE_COULOMB_KIND,coupled_lanes,coupled_seat_matches_cell};
+pub(super) use coupled_edge_bearing::{coupled_kind,coupled_lanes,coupled_seat_matches_cell};
+#[cfg(test)]
+pub(super) use coupled_edge_bearing::{FINITE_COUPLED_EDGE_NORMAL_KIND,FINITE_COUPLED_EDGE_COULOMB_KIND,FINITE_COUPLED_FACE_NORMAL_KIND,FINITE_COUPLED_FACE_COULOMB_KIND};
 fn pair_with_laws(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     laws:&[TimedLaw<'_>],joined:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if automatic_focal_gap_authorized(program,laws){
@@ -3673,7 +3675,7 @@ pub(super) fn rotating_bearing_receipt_matches_cell(seat:&Value,cell:&Value,b:&m
     Ok(true)
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
-    matches!(kind,FINITE_COUPLED_EDGE_NORMAL_KIND|FINITE_COUPLED_EDGE_COULOMB_KIND|"exact-oblique-open-patch-with-uniform-normal-covector"|
+    coupled_kind(kind).is_some()||matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
         "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_ROTATING_DEFORMING_BEARING_KIND|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_DEFORMING_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
@@ -3691,7 +3693,7 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
                 let kind=finite["kind"].as_str().unwrap_or("");
                 if !uniform_patch_exact_zero_kind(kind){continue;}
                 let valid_covector=match kind{
-                    FINITE_COUPLED_EDGE_NORMAL_KIND|FINITE_COUPLED_EDGE_COULOMB_KIND=>coupled_seat_matches_cell(finite,cell,pair,b,c)?,
+                    _ if coupled_kind(kind).is_some()=>coupled_seat_matches_cell(finite,cell,pair,b,c)?,
                     FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
                     FINITE_DEFORMING_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some()&&
                         deforming_edge_weights(finite,cell,b,c)?.is_some(),

@@ -769,7 +769,7 @@ impl Problem<'_,'_>{
         let mut moving_rigid_slip=BTreeMap::new();
         let mut nonlinear_rigid=BTreeMap::new();
         let (combined,aliases)=self.combine_normal_columns(u,&gaps,b,c)?;
-        let mut edge_material_lanes=BTreeMap::<[usize;2],(usize,[Range;2],bool)>::new();
+        let mut coupled_material_lanes=BTreeMap::<[usize;2],(usize,[Range;2],usize,usize)>::new();
         for (i,law) in self.laws.iter().enumerate(){
             if aliases.get(i)==Some(&true){continue;}
             let (finite,seat)=if let Some(support)=self.finite.as_ref().filter(|v|v.contains(law.id)){
@@ -794,26 +794,26 @@ impl Problem<'_,'_>{
                 let Some(observation)=moving_coulomb_chart(moving,&state,n,seat,program,b,c)?else{
                     return Ok(Local::early(Status::Unknown,gaps));
                 };
-                if let Some(seat)=seat.filter(|seat|seat.kind==super::super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND){
+                if let Some((seat,extent))=seat.and_then(|seat|
+                    super::super::collision::coupled_kind(seat.kind).filter(|(_,traction)|*traction).map(|(n,_)|(seat,n))){
                     let widths=match &observation{
                         MovingReaction::Slip{velocities,..}=>*velocities,
                         MovingReaction::Stick(_)=>[exact(0.);2],
                     };
-                    if let Some((old,rates,complete))=edge_material_lanes.get_mut(&seat.pair){
+                    if let Some((old,rates,count,expected))=coupled_material_lanes.get_mut(&seat.pair){
                         let original=self.laws[*old].moving_tangent.as_ref().ok_or("E_INVARIANT: actual first finite edge material law")?;
-                        if *complete||!same_edge_tangent_gauge(original,moving,b,c)?||
+                        if extent!=*expected||*count>=extent||!same_edge_tangent_gauge(original,moving,b,c)?||
                             !shared_edge_slip_ray(*rates,widths,b,c)?{
                             return Ok(Local::early(Status::Unknown,gaps));
                         }
-                        // With independently observed straight incidence,
-                        // shared affine material charts and a common Coulomb
-                        // direction, endpoint resultants extend to a valid
-                        // compressive resultant over the actual edge. An
-                        // opposed-slip distribution is not determined here.
-                        *complete=true;
+                        // Affine material fields interpolate over the exact
+                        // convex contact locus. Matching slip rays (or stick
+                        // at all vertices) extends that regime across the
+                        // locus; no distributed traction is inferred.
+                        *count+=1;
                     }else{
                         b.reserve(192)?;
-                        edge_material_lanes.insert(seat.pair,(i,widths,false));
+                        coupled_material_lanes.insert(seat.pair,(i,widths,1,extent));
                     }
                 }
                 match observation{
@@ -845,7 +845,7 @@ impl Problem<'_,'_>{
                 }
             }
         }
-        if edge_material_lanes.values().any(|entry|!entry.2){return Ok(Local::early(Status::Unknown,gaps));}
+        if coupled_material_lanes.values().any(|entry|entry.2!=entry.3){return Ok(Local::early(Status::Unknown,gaps));}
         if combined.is_empty()&&remaining.iter().all(|&v|residual(v,self.tolerance)==Status::Bound){
             let mut admissible=true;
             for (i,law) in self.laws.iter().enumerate(){
@@ -1280,7 +1280,8 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,
-                            "wholeEdgeCompatibleCoulombProved":proved&&seat.kind==super::super::collision::FINITE_COUPLED_EDGE_COULOMB_KIND,
+                            "wholeEdgeCompatibleCoulombProved":proved&&super::super::collision::coupled_kind(seat.kind)==Some((2,true)),
+                            "wholeContactLocusCompatibleCoulombProved":proved&&super::super::collision::coupled_kind(seat.kind).is_some_and(|(_,traction)|traction),
                             "actualLoadedAreaIdentified":false,"combinedNormalReactionGroup":membership[i],
                             "certifiedGeometricOverlapAreaSquareMetres":seat.bearing_area,
                             "equivalentMeanNormalTractionPascals":footprint_mean,

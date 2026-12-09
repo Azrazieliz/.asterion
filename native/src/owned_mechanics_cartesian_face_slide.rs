@@ -1166,6 +1166,81 @@ mod future_sustained_friction{
         Ok(())
     }
 
+    fn simultaneous_finite_face_inputs(coefficient:f64,reversed:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+        let (mut program,mut input)=simultaneous_finite_edge_inputs(false,false,coefficient,false,b,c)?;
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let constant=|x:f64|json!({"op":"constant","value":x});
+        let x_add=json!({"op":"add","args":[q(0),constant(0.25)]});
+        let (a,z)=if reversed{([x_add,constant(0.5)],[q(0),constant(0.75)])}
+            else{([q(0),constant(0.75)],[x_add,constant(0.5)])};
+        input["collisionGeometry"]["vertices"][1]["position"]=json!([a[0],a[1],q(2)]);
+        input["collisionGeometry"]["vertices"][2]["position"]=json!([z[0],z[1],q(3)]);
+        input["forces"]=json!([coefficient*10.,-2.,-3.,-5.]);
+        input["coordinateUnits"]=json!(["m","m","m","m"]);input["forceUnits"]=json!(["N","N","N","N"]);
+        input["state"]["coordinates"]=json!([0.5,0.,0.,0.]);input["state"]["velocity"]=json!([0.25,0.,0.,0.]);
+        input["inverseMass"]["diagonal"]=json!([1.,1.,1.,1.]);
+        let template=&input["constraints"][0];let geometry=&input["collisionGeometry"];
+        let corners=super::super::affine_impact::original_signed_finite_corners(geometry,&template["friction"]["geometryBinding"],b,c)?;
+        let ids=["face-A","face-B","face-C"];
+        let weights=[[0.5,0.25,0.25],[0.375,0.25,0.375],[0.375,0.375,0.25]];
+        let mut rows=Vec::new();
+        for corner in 0..3{
+            let mut row=super::super::affine_impact::rebind_signed_finite_corner(template,geometry,corners,corner,weights[corner],b,c)?;
+            row["id"]=json!(ids[corner]);rows.push(row);
+        }
+        input["constraints"]=json!(rows);
+        let mut base=program["collision"]["contactLawWindows"][0].clone();
+        base["constraint"]=json!("face-A");
+        program["collision"]["contactLawWindows"]=json!(ids.map(|name|{
+            let mut row=base.clone();row["constraint"]=json!(name);row
+        }));
+        program["collision"]["allowSignedSimultaneousFiniteFaceSeats"]=json!(true);
+        program["collision"]["allowSignedSimultaneousFiniteFaceTraction"]=json!(coefficient>0.);
+        program["continuous"]["forceBalance"]["maximumConstraints"]=json!(3);
+        Ok((program,input))
+    }
+    #[test]
+    fn actual_finite_face_patch_reopens_three_separate_corner_loads_and_area()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<33);
+        for coefficient in [0.,0.5]{
+            let (mut program,input)=simultaneous_finite_face_inputs(coefficient,false,&mut b,&cancel)?;
+            let direct=super::super::execute(&program,&input,&mut b,&cancel)?;
+            assert_eq!(direct["converged"],true);
+            let checked=&direct["continuousVerification"];
+            for cell in checked["geometry"]["pairs"][0]["intervals"].as_array().unwrap(){
+                let area=&cell["exactCoupledFiniteFaceSupport"];
+                assert_eq!(area["originalCornerOrder"],json!([0,1,2]));
+                assert_eq!(area["independentNormalWorkMinor"]["coordinates"],json!([1,2,3]));
+                let m=&area["certifiedGeometricContactAreaSquareMetres"];
+                assert!(m[0].as_f64().zip(m[1].as_f64()).is_some_and(|(lo,hi)|0.<lo&&lo<=0.03125&&0.03125<=hi));
+                assert_eq!(area["pressureDistributionIdentified"],false);
+            }
+            let observer=&checked["continuousManifoldForceBalance"];
+            assert_eq!(observer["state"],"proved");
+            assert_eq!(observer["solverMultipliersUsed"],false);
+            for cell in observer["intervals"].as_array().unwrap(){
+                let seats=cell["actualFiniteLoadSupport"].as_array().unwrap();
+                assert_eq!(seats.len(),3);
+                for (lane,force) in seats.iter().zip([2.,3.,5.]){
+                    let kind=if coefficient==0.{super::super::collision::FINITE_COUPLED_FACE_NORMAL_KIND}
+                        else{super::super::collision::FINITE_COUPLED_FACE_COULOMB_KIND};
+                    let contains=|v:&Value,x:f64|v[0].as_f64().zip(v[1].as_f64()).is_some_and(|(lo,hi)|lo<=x&&x<=hi);
+                    assert_eq!(lane["kind"],kind);
+                    assert!(contains(&lane["normalLoadNewtons"],force));
+                    assert_eq!(lane["pressureDistributionIdentified"],false);
+                    if coefficient>0.{assert!(contains(&lane["tangentLoadNewtons"][0],-coefficient*force));}
+                }
+            }
+            program["operation"]=json!("constrained-step-stage");
+            let stage=super::super::execute(&program,&input,&mut b,&cancel)?;
+            assert_eq!(stage["state"],"completed");
+            assert_eq!(stage["solution"]["continuousVerification"],*checked);
+        }
+        let (program,input)=simultaneous_finite_face_inputs(0.,true,&mut b,&cancel)?;
+        assert!(!matches!(super::super::execute(&program,&input,&mut b,&cancel),Ok(v) if v["converged"]==true));
+        Ok(())
+    }
+
     fn sequential_contact_setup(impact:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
         let (mut program,mut input)=scene(false,false);
         let k=|n,d|json!({"numerator":n,"denominator":d});
