@@ -324,9 +324,23 @@ fn face_alpha_at(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Op
 #[derive(Clone,Copy)]
 struct FaceAlphaSource<'a>{
     owner:&'a Value,ordinal:usize,bound:BoundAlpha<'a>,
-    offsets:Option<&'a [Value]>,
+    offsets:Option<&'a [Value]>,opacity:Option<&'a [Value]>,
 }
 impl FaceAlphaSource<'_>{
+    fn bound_on_cell(&self,key:usize,b:&mut Budget,c:&AtomicBool)->Result<BoundAlpha<'_>>{
+        let Some(keys)=self.opacity else{return Ok(self.bound);};
+        let first=keys.get(key).ok_or("E_CLOCK: retained ray opacity cell does not exist")?;
+        let last=keys.get(key+1).unwrap_or(first);
+        b.charge(32,c)?;
+        let a=real(&first[0])?;let z=real(&last[0])?;
+        // Do not infer the extremes from rounded alphas. An exactly
+        // constant enrolled factor is the only supported animated
+        // binary observation; partial/varying alpha remains unproved.
+        if a!=z||(a!=0.&&a!=1.){return Ok(BoundAlpha::Unresolved);}
+        if let BoundAlpha::Threshold{texture,inline,cutoff,blend:true,..}=self.bound{
+            Ok(BoundAlpha::Threshold{factor:a,texture,inline,cutoff,blend:true})
+        }else{Ok(BoundAlpha::Unresolved)}
+    }
     fn offset_on_cell(&self,key:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
         let Some(keys)=self.offsets else{return Ok(None);};
         let first=keys.get(key).ok_or("E_CLOCK: retained ray material cell does not exist")?;
@@ -352,7 +366,7 @@ impl<'a> MaskTimeline<'a>{
     pub(super) fn read(timeline:&'a Value,appearance:&'a Value,geometry:&Value,times:&[Value],force:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let authored=&timeline["materialChannels"];
         let channels=authored["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let changing=channels.iter().any(|row|matches!(row["property"].as_str(),Some("surface-visibility"|"base-color-uv-offset")));
+        let changing=channels.iter().any(|row|matches!(row["property"].as_str(),Some("surface-visibility"|"base-color-uv-offset"|"blend-opacity")));
         let material_scope=appearance["materials"].as_array().is_some_and(|rows|rows.iter().any(|row|
             matches!(row["alphaMode"].as_str(),Some("MASK"|"BLEND"))||matches!(row["gltf"]["alphaMode"].as_str(),Some("MASK"|"BLEND"))
                 ||!row["nativeRayTransmission"].is_null()||!row["nativeVolumeAbsorption"].is_null()));
@@ -370,11 +384,21 @@ impl<'a> MaskTimeline<'a>{
         let alpha_sources=materials.iter().map(|m|alpha_source(m,b,c)).collect::<Result<Vec<_>>>()?;
         let mut curves=BTreeMap::new();let mut applicable=BTreeSet::new();
         let mut moved_uv=BTreeMap::new();
-        let mut opacity_tracks=BTreeSet::new();
+        let mut opacity_tracks=BTreeMap::new();
         for row in channels.iter().filter(|row|row["property"]=="blend-opacity"){
             b.charge(32,c)?;b.reserve(128)?;
             let id=row["component"].as_str().ok_or("E_BINDING: actual animated opacity component")?;
-            if !opacity_tracks.insert((id,size(&row["material"])?)){
+            if !matches!(row["interpolation"].as_str(),Some("linear"|"smooth-c1")){
+                return Err("E_TYPE: authored native blend uses linear or smooth explicit factor keys".into());
+            }
+            let keys=row["values"].as_array().filter(|v|v.len()==times.len())
+                .ok_or("E_CLOCK: exact authored opacity keys cover the retained timeline")?;
+            for key in keys{
+                b.charge(12,c)?;
+                let scalar=key.as_array().filter(|v|v.len()==1).ok_or("E_SHAPE: typed blend opacity key")?;
+                if !(0. ..=1.).contains(&real(&scalar[0])?){return Err("E_RANGE: actual blend factor".into());}
+            }
+            if opacity_tracks.insert((id,size(&row["material"])?),keys.as_slice()).is_some(){
                 return Err("E_BINDING: duplicate animated opacity authority".into());
             }
         }
@@ -451,14 +475,15 @@ impl<'a> MaskTimeline<'a>{
             };
             let target=optional_material(material)?;
             let bound=if let Some(slot)=target{
-                let base=*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?;
-                if opacity_tracks.contains(&(name,slot)){BoundAlpha::Unresolved}else{base}
+                *alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?
             }else{BoundAlpha::Solid};
+            let opacity=target.and_then(|slot|opacity_tracks.get(&(name,slot)).copied());
             double_sided.push(target.and_then(|slot|materials.get(slot)).is_some_and(|row|
                 row.get("gltf").filter(|v|v.is_object()).unwrap_or(row)["doubleSided"]==true));
             let track=target.and_then(|slot|moved_uv.get(&(name,slot)).copied());
-            alpha.push(face_alpha(owner,face,bound,track.map(|(extent,_)|extent),b,c)?);
-            sources.push(FaceAlphaSource{owner,ordinal:face,bound,offsets:track.map(|(_,keys)|keys)});
+            let global=if opacity.is_some(){BoundAlpha::Unresolved}else{bound};
+            alpha.push(face_alpha(owner,face,global,track.map(|(extent,_)|extent),b,c)?);
+            sources.push(FaceAlphaSource{owner,ordinal:face,bound,offsets:track.map(|(_,keys)|keys),opacity});
             let curve=target.and_then(|slot|curves.get(&(name,slot)).map(|&keys|(slot,keys)));
             if let Some((slot,_))=curve{
                 if applicable.insert((name,slot)){b.reserve(144)?;}
@@ -479,7 +504,7 @@ impl<'a> MaskTimeline<'a>{
         if global!=AlphaSupport::Unresolved{return Ok(global);}
         let source=self.sources.get(face).ok_or("E_BINDING: actual ray must identify a native source triangle")?;
         let offset=source.offset_on_cell(key,b,c)?;
-        face_alpha_at(source.owner,source.ordinal,source.bound,offset,Some(weights),b,c)
+        face_alpha_at(source.owner,source.ordinal,source.bound_on_cell(key,b,c)?,offset,Some(weights),b,c)
     }
     fn hidden(&self,face:usize,key:usize)->bool{self.alpha(face,key)==AlphaSupport::Hidden}
 }
@@ -893,11 +918,24 @@ mod actual_ray_mask_fixtures{
     }
 
     #[test]
+    fn actual_blend_keys_bind_only_exact_opaque_or_invisible_plateaux()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let keys=json!([[1.],[1.],[0.],[0.]]);
+        let material=json!({"alphaMode":"BLEND","base_color":[1.,1.,1.,0.5]});
+        let face=FaceAlphaSource{owner:&Value::Null,ordinal:0,bound:alpha_source(&material,&mut b,&c)?,offsets:None,
+            opacity:Some(keys.as_array().unwrap())};
+        for (i,wanted) in [(0,AlphaSupport::Solid),(1,AlphaSupport::Unresolved),(2,AlphaSupport::Hidden)]{
+            let bound=face.bound_on_cell(i,&mut b,&c)?;
+            assert_eq!(face_alpha(&Value::Null,0,bound,None,&mut b,&c)?,wanted);
+        }
+        Ok(())
+    }
+    #[test]
     fn texture_scroll_is_bounded_by_its_actual_two_retained_keys()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
         let keyframes=json!([[0.,0.],[0.0625,0.125],[5.,7.]]);
         let face=FaceAlphaSource{owner:&Value::Null,ordinal:0,bound:BoundAlpha::Solid,
-            offsets:Some(keyframes.as_array().unwrap())};
+            offsets:Some(keyframes.as_array().unwrap()),opacity:None};
         let first=face.offset_on_cell(0,&mut b,&c)?.unwrap();
         assert!(first[0].low<=0.&&first[0].high>=0.0625&&first[0].high<0.063);
         let terminal=face.offset_on_cell(2,&mut b,&c)?.unwrap();
