@@ -801,6 +801,13 @@ class ExecutableNativeConstructor:
                                         nullable=["nativeState","continuation"])})
                         from .motion_native import mechanical_schema
                         spatial=profile["spatial"]
+                        from .spatial_hinge_transform_native import hinge_contract,hinge_policy
+                        hinge_profile=hinge_policy(spatial,extent)
+                        for hinge_batch in (False,True):
+                            hinge_kind="native-hinge-point-batch" if hinge_batch else "native-hinge-point-transform"
+                            hinge_operation=("animation.hinge-point-batch/" if hinge_batch else "animation.d19-hinge-transform/")+label
+                            plans.append({**base,"operation":hinge_operation,"kind":hinge_kind,"hinge_policy":hinge_profile,
+                                "entries":{},"mode":"deterministic","input_defaults":{},"contract":hinge_contract(hinge_profile,batch=hinge_batch)})
                         native_entries["spatial_scene"]=decoder(prefix+"spatial-scene",spatial_schema(spatial["surface_limits"]),"spatial_scene",
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
                         native_entries["spatial_plan"]=decoder(prefix+"spatial-motion",mechanical_schema(spatial["mechanical_limits"]),"spatial_plan",

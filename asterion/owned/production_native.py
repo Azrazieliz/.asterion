@@ -579,6 +579,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-neutral-file":
         from .closure_native import full_file_program
         return full_file_program(namespace, plan, operations)
+    if plan.get("kind") in ("native-hinge-point-transform", "native-hinge-point-batch"):
+        from .spatial_hinge_transform_native import hinge_transform_program
+        return hinge_transform_program(namespace, plan["hinge_policy"], batch=plan["kind"]=="native-hinge-point-batch")
     if plan.get("kind") in ("native-spatial-motion", "native-spatial-render-task"):
         from .motion_native import spatial_motion_program
         return spatial_motion_program(namespace, plan, operations)
