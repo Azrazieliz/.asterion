@@ -284,12 +284,14 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         let outputs=program["outputs"].as_array().ok_or("E_TYPE: actual render buffer outputs")?;
         let mut selected=std::collections::BTreeSet::new();for name in outputs{
             let name=name.as_str().ok_or("E_TYPE: render buffer role")?;
-            if !matches!(name,"rgba"|"depth"|"faceIds")||!selected.insert(name){return Err("E_TYPE: unique supported scene render buffers".into());}
+            if !matches!(name,"rgba"|"depth"|"faceIds"|"frontFragmentOpacity")||!selected.insert(name){return Err("E_TYPE: unique supported scene render buffers".into());}
         }
         if selected.is_empty(){return Err("E_TYPE: a render requires an actual output buffer".into());}
         let pixels=u64::from(extent[0]).checked_mul(u64::from(extent[1])).ok_or("E_LIMIT: scene raster extent")?;
         let projection_work=pixels.checked_mul(16).filter(|work|*work<=remaining/4).ok_or("E_RESOURCE_EXHAUSTED: scene raster projection work")?;
-        let output_memory=pixels.checked_mul(4).and_then(|bytes|bytes.checked_mul(selected.len()as u64)).and_then(|bytes|bytes.checked_mul(40))
+        let output_channels=selected.iter().try_fold(0u64,|size,role|
+            size.checked_add(if *role=="frontFragmentOpacity"{1}else{4}).ok_or("E_LIMIT: admitted raster output roles"))?;
+        let output_memory=pixels.checked_mul(output_channels).and_then(|bytes|bytes.checked_mul(40))
             .and_then(|bytes|bytes.checked_add(64<<10)).filter(|bytes|*bytes<=compute_memory/2).ok_or("E_RESOURCE_EXHAUSTED: scene raster native buffer projection")?;
         let decode_memory=compute_memory-output_memory;
         let mut render=crate::scene_asset::RenderBudget::default();render.resource_bytes=render.resource_bytes.min(usize::try_from(decode_memory/8)?);
@@ -317,6 +319,11 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         let raster=raster?;budget.charge(projection_work,0)?;
         let mut result=json!({"width":raster.width,"height":raster.height,"metadata":raster.metadata,"work":raster.work,"alpha":"straight","colorSpace":"srgb"});
         if selected.contains("rgba"){result["rgba"]=json!({"nativeBytes":raster.rgba});}
+        if selected.contains("frontFragmentOpacity"){
+            result["frontFragmentOpacity"]=json!({"bytes":{"nativeBytes":raster.front_fragment_opacity},"dtype":"u8",
+                "shape":[raster.height,raster.width],"authority":"nearest-contributing-mesh-fragment-before-compositing",
+                "uncovered":0});
+        }
         if selected.contains("depth"){
             let mut bytes=Vec::new();bytes.try_reserve_exact(raster.depth.len().checked_mul(4).ok_or("E_LIMIT: depth bytes")?)?;
             for block in raster.depth.chunks(65536){budget.check()?;for value in block{bytes.extend_from_slice(&value.to_le_bytes());}}
