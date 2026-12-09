@@ -3,6 +3,8 @@ use crate::{operative::{tasks::TaskReadBinding,Budget},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 #[path="owned_animation_feature_track.rs"]mod feature_track;
+#[path="owned_animation_temporal_flow.rs"]
+mod temporal_flow;
 #[path="owned_animation_material_continuity.rs"]mod material_continuity;
 #[path="owned_animation_learned_layers.rs"]mod learned_layers;
 
@@ -727,6 +729,10 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let material_workspace=material_policy.map(|policy|material_continuity::workspace(policy,material_samples,prior_material,b))
         .transpose()?.unwrap_or(0).checked_add(crop_workspace).ok_or("E_LIMIT: independent original crop observation workspace")?;
     let feature_policy=program.get("committedFeatureTracking");
+    let flow=temporal_flow::selected(program.get("heldOutTemporalFlow"),feature_policy,input,previous,total,offset,b)?;
+    if flow.is_some()&&feature_policy.is_none(){
+        return Err("E_BINDING: original temporal qualification needs actual committed raster feature observations".into());}
+
     let feature_workspace=feature_policy.map(|policy|feature_track::workspace(policy,channels,append,b)).transpose()?.unwrap_or(0);
     let layer_policy=program.get("learnedLayerCompletion");
     let layer_packet=&input["learnedLayerProbes"];
@@ -795,7 +801,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     }
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     let (feature_frontier,feature_observation)=if let Some(policy)=feature_policy{
-        feature_track::observe(policy,proposal,&previous["committedFeatureFrontier"],[channels,frames,width,height],[offset,skip,append],b)?
+        feature_track::observe_with_flow(policy,flow,proposal,&previous["committedFeatureFrontier"],[channels,frames,width,height],[offset,skip,append],b)?
     }else{(Value::Null,Value::Null)};
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
@@ -834,6 +840,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
             "globalFrameStart":start,"committedAt":next,"phasePreRollFrames":preroll,"frameDelay":input["frameDelay"]});
         record["values"]=Value::Array(values);
         if !feature_frontier.is_null(){record["committedFeatureFrontier"]=feature_frontier;}
+        if let Some(flow)=flow{record["heldOutTemporalFlow"]=flow["id"].clone();}
         if !material_frontier.is_null(){record["committedMaterialFrontier"]=material_frontier;}
         if !layer_frontier.is_null(){record["committedLearnedLayerFrontier"]=layer_frontier;}
         if let Some(replay)=exact{record["originalRecomposition"]=replay.clone();}

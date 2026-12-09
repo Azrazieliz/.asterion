@@ -258,6 +258,11 @@ pub(super) fn workspace(policy:&Value,channels:usize,append:usize,b:&mut Budget<
 pub(super) fn observe(
     policy:&Value,samples:&[Value],prior:&Value,shape:[usize;4],clock:[usize;3],b:&mut Budget<'_>,
 )->Result<(Value,Value)>{
+    observe_with_flow(policy,None,samples,prior,shape,clock,b)
+}
+pub(super) fn observe_with_flow(
+    policy:&Value,flow:Option<&Value>,samples:&[Value],prior:&Value,shape:[usize;4],clock:[usize;3],b:&mut Budget<'_>,
+)->Result<(Value,Value)>{
     let [channels,frames,width,height]=shape;
     let [offset,skip,append]=clock;
     let rows=policy.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: signed nonempty committed feature observation set")?;
@@ -285,6 +290,7 @@ pub(super) fn observe(
     };
     let mut frontier=Vec::new();
     let mut receipts=Vec::new();
+    let mut expected_temporal=0_usize;
     for (index,row) in rows.iter().enumerate(){
         let t=Track::read(row,width,height,b)?;
         if common_subdivisions.replace(t.subdivisions).is_some_and(|prior|prior!=t.subdivisions){
@@ -292,7 +298,10 @@ pub(super) fn observe(
         }
         if !ids.insert(t.label){return Err("E_EVIDENCE: duplicate calibrated local feature role".into());}
         let anchor=template(row,channels.min(3),&t,b)?;
+        let mut original_flow=super::temporal_flow::Trace::start(flow,t.label,offset,append,b)?;
+        expected_temporal=expected_temporal.checked_add(original_flow.expected()).ok_or("E_LIMIT: per-window original flow witness coverage")?;
         if let Some(limits)=gap::Limits::read(row)?{
+            if original_flow.has_expected(){return Err("E_EVIDENCE: this original flow witness needs continuously visible raster support".into());}
             let (next,receipt)=gap::observe(&raster,&t,&anchor,prior_rows.map(|rows|&rows[index]),
                 [offset,skip,append],&limits,&mut occupied,b)?;
             frontier.push(next);receipts.push(receipt);continue;
@@ -324,6 +333,7 @@ pub(super) fn observe(
         for frame in from..skip+append{
             let (point,error,gap)=select(&raster,frame,&t,&anchor,older,last,b)?;
             checked_occupancy(&mut occupied,frame,point.center)?;
+            original_flow.advance(offset+frame-skip,last.center,point.center,b)?;
             older=Some(last);last=point;
             if first_committed.is_none(){first_committed=Some(point);}
             else if second_committed.is_none(){second_committed=Some(point);}
@@ -347,12 +357,20 @@ pub(super) fn observe(
             receipt["secondCommittedAffine"]=json!(second_committed.map(|p|p.transform));
             receipt["affineObservation"]=json!("exact enrolled lattice map of original patch; directed actual raster read; no hidden appearance claim");
         }
+        if original_flow.has_expected(){receipt["originalTemporalFlow"]=original_flow.finish()?;}
         frontier.push(next);receipts.push(receipt);
     }
+    let temporal=if let Some(flow)=flow{
+        let observed=receipts.iter().filter_map(|row|row["originalTemporalFlow"]["checkedTransitions"].as_u64()).sum::<u64>();
+        if expected_temporal as u64!=observed{return Err("E_EVIDENCE: source temporal flow roles did not all reach the actual retained raster".into());}
+        json!({"id":flow["id"],"original":flow["original"],"conditioningSha256":flow["conditioningSha256"],
+            "expectedTransitions":expected_temporal,"observedTransitions":observed,
+            "scope":"signed sparse local displacement and directional agreement, not complete empirical acceptance"})
+    }else{Value::Null};
     let reacquired=receipts.iter().any(|r|r["observedReacquisitions"].as_array().is_some_and(|v|!v.is_empty()));
     Ok((json!({"schema":"asterion.native-committed-feature-frontier/2","nextFrame":offset.checked_add(append).ok_or("E_LIMIT: feature clock")?,
         "features":frontier}),json!({"schema":"asterion.native-committed-local-feature-observation/1",
-        "firstFrame":offset,"frameCount":append,"features":receipts,
+        "firstFrame":offset,"frameCount":append,"features":receipts,"heldOutTemporalFlow":temporal,
         "reading":"actual published raster continuity over an exact dyadic position lattice with directed bilinear image reads",
         "canonicalIdentityProved":false,"crossOcclusionRecoveryProved":false,"calibratedAppearanceReacquisitionObserved":reacquired})))
 }
@@ -445,6 +463,28 @@ mod future_local_feature_fixtures{
         let lost=generated(&[4,5,12,7],None);
         assert!(observe(&policy,&lost,&frontier,[1,4,15,9],[3,2,2],&mut b).is_err());
         assert!(observe(&policy,&resumed,&frontier,[1,4,15,9],[4,2,2],&mut b).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn independent_original_flow_discriminates_the_smooth_wrong_direction_at_an_actual_window_commit()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{
+            work:20_000_000,memory_bytes:1<<24,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000,
+        },&cancel);
+        let p=policy();
+        let flow=json!({"id":"original-motion","original":{"mediaSha256":"d".repeat(64)},
+            "conditioningSha256":"c".repeat(64),"witnesses":[{"role":"retained-field-mark","toFrame":3,
+                "priorLattice":[9,4],"nextLattice":[11,4],"maximumDisplacementErrorTicks":1}]});
+        let (frontier,first)=observe_with_flow(&p,Some(&flow),&generated(&[3,4,5],None),&Value::Null,[1,3,15,9],[0,0,3],&mut b)?;
+        assert_eq!(first["heldOutTemporalFlow"]["observedTransitions"],0);
+        let (_,right)=observe_with_flow(&p,Some(&flow),&generated(&[4,5,7,9],None),&frontier,[1,4,15,9],[3,2,2],&mut b)?;
+        assert_eq!(right["heldOutTemporalFlow"]["observedTransitions"],1);
+        assert_eq!(right["features"][0]["originalTemporalFlow"]["maximumLatticeErrorComponent"],0);
+        let wrong=generated(&[4,5,4,3],None);
+        assert_eq!(observe(&p,&wrong,&frontier,[1,4,15,9],[3,2,2],&mut b)?.0["features"][0]["lastLattice"],json!([3,4]));
+        let rejected=observe_with_flow(&p,Some(&flow),&wrong,&frontier,[1,4,15,9],[3,2,2],&mut b).unwrap_err();
+        assert!(rejected.to_string().contains("independent original temporal direction"));
         Ok(())
     }
 

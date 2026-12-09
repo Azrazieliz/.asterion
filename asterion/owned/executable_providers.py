@@ -469,6 +469,16 @@ class ExecutableNativeConstructor:
                             if "committedFeatureTracking" in window_policy:
                                 from .animation_feature_tracking_native import pin_feature_tracks
                                 pin_feature_tracks(window_policy["committedFeatureTracking"],actual,evidence["evidence"],spec.input_channels)
+                            if "heldOutTemporalFlow" in window_policy:
+                                from .animation_temporal_flow import enrolled_temporal_flow
+                                window_policy["heldOutTemporalFlow"]=enrolled_temporal_flow(window_policy["heldOutTemporalFlow"],
+                                    window_policy.get("committedFeatureTracking"),actual,evidence["evidence"],extent=extent,
+                                    maximum_frames=window_policy["maximumFrames"],namespace=assembly.namespace,budget=budget)
+                            temporal_flow_controls=[]
+                            if "heldOutTemporalFlow" in window_policy:
+                                temporal_flow_controls=[{"id":"temporalFlowWitness","label":"Compare actual motion to an original recording",
+                                    "type":"choice","default":"none","options":[{"value":"none","label":"Do not compare to a recording"},
+                                        *({"value":row["id"],"label":row["label"]} for row in window_policy["heldOutTemporalFlow"])]}]
                             window_operation=prefix+"retain-animation-window"
                             native_entries["retain_animation_window"]=window_operation
                             retention_policy={k:v for k,v in window_policy.items() if k not in ("registeredInferredPaint","sourceChartFallback")}
@@ -544,6 +554,8 @@ class ExecutableNativeConstructor:
                                     "parameterControls":long_controls,"inputDefaults":vector_task_defaults,"nativeStateRetained":True},role="executable.production")
                             long_operation="produce/planar-animation-task/"+label
                             long_defaults={**planar_defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
+                            if temporal_flow_controls:
+                                long_defaults["temporalFlowWitness"]="none"
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
                                 ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
                             long_plan={**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,
@@ -655,7 +667,7 @@ class ExecutableNativeConstructor:
                                         # Rendering-only source maps remain solely in the producer, and a
                                         # phase retainer owns a different learned overlap observation lane.
                                         phase_window_policy={k:v for k,v in retention_policy.items()
-                                            if k not in ("committedFeatureTracking","learnedLayerCompletion")}
+                                            if k not in ("committedFeatureTracking","learnedLayerCompletion","heldOutTemporalFlow")}
                                         if "animation_phase_feature_tracking" in assets:
                                             from .animation_feature_tracking_native import phase_feature_enrollment
                                             calibrated_phase_features=phase_feature_enrollment(assets["animation_phase_feature_tracking"],phase,lift,
@@ -716,7 +728,7 @@ class ExecutableNativeConstructor:
                                     "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
                                     "multiple":True,"required":False}],
                                 "parameterControls":[duration_control,{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),*timed_controls],
+                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),*timed_controls,*temporal_flow_controls],
                                 "typedPlanarActions":free_schema(artwork),"inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         from .artwork_motion_native import artwork_schema
                         artwork_context_count=math.prod(profile["latent_shape"][-2:])

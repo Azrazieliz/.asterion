@@ -554,7 +554,7 @@ def _validated_window_policy(value,extent,factor):
     sequence=("maximumCommittedSequenceRateChangeRmsPerSecond","maximumCommittedSequenceRateChangeAbsolutePerSecond")
     required=set(sizes+errors)
     optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity","learnedLayerCompletion",
-                                             "registeredInferredPaint","sourceChartFallback"))
+                                             "registeredInferredPaint","sourceChartFallback","heldOutTemporalFlow"))
     if (not isinstance(value,dict) or not required<=set(value) or not set(value)<=(required|optional)
             or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join,sequence))
             or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
@@ -751,6 +751,10 @@ def window_program(namespace, plan, entries, functions):
         context=G(ctx,"/context"),pins=G(ctx,"/pins"),dependencies=G(ctx,"/dependencyFingerprints"),
         numericPolicy=G(ctx,"/numericPolicy"),policy=C(policy))}
     defer=V("captured")
+    declared_flow=G(defer,"/temporalFlowWitness",C("none"))
+    flow_choice=T(Either(Q("eq",declared_flow,C("none")),Q("eq",declared_flow,C(None))),C(None),declared_flow)
+    flow_preflight=C([] if phased else [{k:row[k] for k in ("id","conditioningSha256","frameCount","frameDelay")}
+        for row in policy.get("heldOutTemporalFlow",[])])
     progressive=G(state,"/checkpointFrameProjection",C(False))
     pending_projection=G(state,"/pendingProjection",C(None))
     subframe=phase_plan.get("subframe")
@@ -1045,6 +1049,11 @@ def window_program(namespace, plan, entries, functions):
             ("locality",Call("visual.locality",V("local"),G(defer,"/nativeProtection",C(None))))],
             R(pixels=G(V("decoded"),"/pixels"),sha256=G(V("decoded"),"/sourceSha256"),locality=V("locality"),source=V("handle"),
                 handle=V("handle"),resourcePin=V("resourcePin"),sourceSha256=G(V("decoded"),"/sourceSha256"))))),
+        ("flowWitness",T(Q("eq",flow_choice,C(None)),C(None),Require(
+            Q("eq",Len(Filter(flow_preflight,Both(Q("eq",G(V("item"),"/id"),flow_choice),
+                Q("eq",G(V("item"),"/conditioningSha256"),G(V("artwork"),"/sourceSha256",C(None))),
+                Q("eq",G(V("item"),"/frameCount"),V("total")),Q("eq",G(V("item"),"/frameDelay"),V("time"))))),C(1)),
+            flow_choice,"independent-temporal-flow-comparison-requires-the-enrolled-original-and-exact-frame-clock"))),
         ("edit",G(defer,"/nativeAnimationCorrection",C(None))),
         ("liveMotion",Q("gt",Len(G(defer,"/motionSources",C([]))),C(0))),
         ("submittedActions",Call("artwork.free.request",defer,V("total"))),
@@ -1092,6 +1101,7 @@ def window_program(namespace, plan, entries, functions):
                 G(V("pendingMotion"),"/receiver"),C(None)),C(None))),
     ],R(schema=state_schema,total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
+        temporalFlowWitness=V("flowWitness"),
         originalRecomposition=V("originalRecomposition"),ownerPlanarActions=V("authoredActions"),
         learnedLayerCompletion=T(Both(V("hasMotion"),C(learned_layer_policy is not None)),
             T(Q("ne",parent,C(None)),G(parent,"/learnedLayerCompletion"),
@@ -1335,6 +1345,7 @@ def window_program(namespace, plan, entries, functions):
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"),frameDelay=G(state,"/delay"),
             latent=V("latent"),correction=V("correction"),
+            temporalFlowWitness=G(state,"/temporalFlowWitness",C(None)),conditioningSha256=G(state,"/artwork/sourceSha256",C(None)),
             originalRecomposition=G(state,"/originalRecomposition",C(None)),
             originalRecompositionFrames=T(exact_planes,G(V("rendered"),"/frameProvenance"),C(None)),
             learnedLayerProbes=T(has_motion,call("sample-layer-probes",V("frameCompletion"),V("origin")),C(None))

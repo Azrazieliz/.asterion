@@ -1,0 +1,86 @@
+"""Enroll independent original temporal motion witnesses for ordinary E04."""
+from copy import deepcopy
+from math import gcd
+
+from .contracts import OwnedFault
+
+SCHEMA = "asterion.native-heldout-temporal-flow/1"
+CALIBRATION = "asterion.native-original-raster-temporal-flow/1"
+
+
+def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,namespace,budget):
+    """Seal exact sparse motions; never promote source clips to trained content."""
+    rows=value if isinstance(value,list) else []
+    if not rows or not tracks:
+        raise OwnedFault("unacquired_planar_temporal_flow","Actual raster feature enrollment and distinct temporal holdouts are required")
+    by_role={row["role"]:row for row in tracks}
+    draft_ids=set()
+    tested_inputs=set()
+    # Reject reuse of the very pixels that supplied a track's identity patch.
+    patch_roots={row["independentCalibration"]["evidenceRoot"] for row in tracks}
+    patch_digests={row["independentCalibration"]["mediaSha256"] for row in tracks}
+    width,height=extent[-1],extent[-2]
+    def sha(x):return isinstance(x,str) and len(x)==64 and all(c in "0123456789abcdef" for c in x)
+    def label(x):return isinstance(x,str) and 0<len(x.encode("utf-8"))<=512 and x!="self"
+    checked=[]
+    observation_digests=set()
+    estimated=0
+    for row in rows:
+        budget.charge(1)
+        keys={"schema","id","label","conditioningSha256","original","frameCount","frameDelay","witnesses"}
+        if not isinstance(row,dict) or set(row)!=keys or row["schema"]!=SCHEMA or not label(row["id"]) or row["id"]=="none" or not label(row["label"]):
+            raise OwnedFault("invalid_planar_temporal_flow","Typed original temporal evidence registration is required")
+        digest=row["conditioningSha256"];count=row["frameCount"];delay=row["frameDelay"]
+        if not sha(digest) or type(count) is not int or not 2<=count<=maximum_frames or not isinstance(delay,dict) or set(delay)!={"numerator","denominator"} or any(type(n) is not int or not 0<n<2**53 for n in delay.values()) or gcd(delay["numerator"],delay["denominator"])!=1:
+            raise OwnedFault("invalid_planar_temporal_flow","The held-out motion must bind the exact original raster and canonical playback clock")
+        pin=row["original"]
+        if not isinstance(pin,dict) or set(pin)!={"evidenceRoot","namespace","revision","mediaSha256","partition"} or pin["partition"]!="protected-independent" or not sha(pin["mediaSha256"]) or any(not label(pin[n]) for n in ("evidenceRoot","namespace","revision")) or pin["namespace"]==namespace or pin["mediaSha256"]==digest:
+            raise OwnedFault("unacquired_planar_temporal_flow","Temporal targets require a separately owned original recording, not the inference source itself")
+        root=pin["evidenceRoot"]
+        admitted=actual.get(root)
+        owner=admitted.get("source") if isinstance(admitted,dict) else None
+        calibration=admitted.get("native",{}).get("rasterTemporalFlowCalibration") if isinstance(admitted,dict) and isinstance(admitted.get("native"),dict) else None
+        if (root not in evidence or root in patch_roots or pin["mediaSha256"] in patch_digests
+                or not isinstance(owner,dict) or owner.get("namespace")!=pin["namespace"] or owner.get("revision")!=pin["revision"]
+                or admitted.get("sha256")!=pin["mediaSha256"] or not isinstance(calibration,dict)
+                or calibration.get("schema")!=CALIBRATION or calibration.get("partition")!="protected-independent"
+                or calibration.get("derivative")!="E04" or calibration.get("width")!=width or calibration.get("height")!=height
+                or calibration.get("sourceSha256")!=pin["mediaSha256"]
+                or calibration.get("comparison")!={key:row[key] for key in ("conditioningSha256","frameCount","frameDelay","witnesses")}):
+            raise OwnedFault("unacquired_planar_temporal_flow","No actually authorized held-out original binds the precise signed temporal witness set")
+        if row["id"] in draft_ids or (digest,count,delay["numerator"],delay["denominator"],pin["mediaSha256"]) in tested_inputs:
+            raise OwnedFault("invalid_planar_temporal_flow","Distinct native temporal comparison identities are required")
+        draft_ids.add(row["id"]);tested_inputs.add((digest,count,delay["numerator"],delay["denominator"],pin["mediaSha256"]))
+        witnesses=row["witnesses"]
+        if not isinstance(witnesses,list) or not witnesses:
+            raise OwnedFault("invalid_planar_temporal_flow","At least one actual tracked transition must be identified")
+        seen=set();nonzero=0;last=None
+        for w in witnesses:
+            budget.charge(1)
+            if not isinstance(w,dict) or set(w)!={"role","toFrame","priorLattice","nextLattice","maximumDisplacementErrorTicks"}:
+                raise OwnedFault("invalid_planar_temporal_flow","Flow witnesses need actual corresponding original feature positions, time and calibrated error")
+            role=w["role"];frame=w["toFrame"];err=w["maximumDisplacementErrorTicks"]
+            track=by_role.get(role) if isinstance(role,str) else None
+            if not track or track.get("visibilityRecovery") is not None or type(frame) is not int or not 1<=frame<count or type(err) is not int or not 1<=err<2**53:
+                raise OwnedFault("invalid_planar_temporal_flow","Continuously visible independently observable roles must use the real retained frame clock")
+            q=track.get("pixelSubdivisions",1)
+            def point(a):return isinstance(a,list) and len(a)==2 and all(type(x) is int for x in a) and 0<=a[0]<q*width and 0<=a[1]<q*height
+            a,z=w["priorLattice"],w["nextLattice"]
+            if not point(a) or not point(z) or (role,frame) in seen or last is not None and last>(role,frame):
+                raise OwnedFault("invalid_planar_temporal_flow","Distinct ordered temporal witnesses need in-domain independently observed positions")
+            seen.add((role,frame));last=(role,frame)
+            if (z[0]-a[0])**2+(z[1]-a[1])**2>err**2:nonzero+=1
+        if nonzero==0:
+            raise OwnedFault("invalid_planar_temporal_flow","Source motion must clear its independently signed uncertainty at a genuine timed witness")
+        observation_key=(pin["mediaSha256"],tuple((w["role"],w["toFrame"]) for w in witnesses))
+        if observation_key in observation_digests:
+            raise OwnedFault("invalid_planar_temporal_flow","A renamed witness does not become separate observed motion evidence")
+        observation_digests.add(observation_key)
+        estimated+=8192+sum(1024+len(w["role"].encode("utf-8")) for w in witnesses)
+        checked.append(row)
+    budget.charge(work=len(checked),reserve=estimated)
+    try:
+        return deepcopy(checked)
+    except BaseException:
+        budget.release(estimated)
+        raise
