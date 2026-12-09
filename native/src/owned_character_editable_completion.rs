@@ -119,6 +119,9 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
     b.with_live_scope(|b|{
         let maximum=positive(&policy["maximumChartProjectionChannelError"])?;
         let target=positive(&policy["targetEdgeLengthMetres"])?;
+        let displacement=positive(&policy["maximumEditDisplacementMetres"])?;
+        let pairs=size(&policy["maximumEditPairChecks"])?;
+        if pairs>16_777_216{return Err("E_LIMIT: admitted editable reconstruction pair bound".into());}
         if maximum>1.{return Err("E_SCOPE: normalized editable color projection bound".into());}
         let native=&assembled["nativeBody"];
         if native["space"]!="world"||native["deformation"]!="final"||native["units"]!="m"{
@@ -260,12 +263,169 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
             "asset":asset,"reconstructionIdentity":{"characterForm":native["characterForm"],"frame":native["frame"],
                 "registeredPoseSha256":native["registeredPoseSha256"],"bareConfigurationSha256":native["bareConfigurationSha256"]},
             "bindingGeometryDigest":geom,"attachmentCorrespondenceDigest":correspondence,"faceEvidence":all,
-            "inferredEditRegions":regions,"appearanceCoverage":{"independentlySupportedFaces":observed,
+             "inferredEditRegions":regions,"editGrant":{"maximumEditDisplacementMetres":displacement,"maximumEditPairChecks":pairs},
+            "appearanceCoverage":{"independentlySupportedFaces":observed,
                 "inferredDiffuseFaces":inferred,"unresolvedFaces":unresolved,
                 "unknownFacesUseDiagnosticAppearanceOnly":unresolved>0},
             "rigState":"not-substituted-by-editable-frozen-body","claimsWholeBodyCoverage":false,"canonicalMutation":false,
             "receiverTrainingRequired":false,"empiricalAcceptance":"pending"});
         result["editableDigest"]=json!(super::super::body_rig::digest("K01-editable-reconstructed-body/v1",&result,b,c)?);
         Ok(result)
+    })
+}
+
+fn mesh_rows(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Point>,Vec<[usize;3]>)>{
+    let vertices=source["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: editable body vertex rows")?;
+    let triangles=source["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: editable body face rows")?;
+    b.reserve(u64::try_from(vertices.len())?.checked_mul(64)
+        .and_then(|n|n.checked_add(u64::try_from(triangles.len()).ok()?.checked_mul(64)?))
+        .ok_or("E_LIMIT: actual editable frozen geometry")?)?;
+    let mut points=Vec::with_capacity(vertices.len());
+    let mut faces=Vec::with_capacity(triangles.len());
+    for point in vertices{b.charge(16,c)?;points.push(tuple::<3>(point)?);}
+    for face in triangles{
+        b.charge(24,c)?;
+        let row=face.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual editable body triangle")?;
+        let ids=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+        if ids.iter().any(|&v|v>=points.len()){return Err("E_BINDING: actual body triangle index".into());}
+        faces.push(ids);
+    }
+    Ok((points,faces))
+}
+
+pub(super) fn edit(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use std::{cmp::Reverse,collections::BinaryHeap};
+    use crate::native_geometry::exact_point_radius_order;
+    b.charge(0,c)?;
+    let source=&request["candidate"];
+    if request.as_object().is_none_or(|v|v.len()!=6)||source["schema"]!=SOURCE_SCHEMA||
+        source["state"]!="editable-original-bound-inferred-native-body"||source["canonicalMutation"]!=false||
+        super::super::body_rig::digest("K01-retained-editable-reconstructed-body/v1",source,b,c)?
+            !=policy["candidateDigest"].as_str().ok_or("E_BINDING: immutable editable source digest")?{
+        return Err("E_BINDING: exact signed reconstructed body and bounded contextual correction".into());
+    }
+    let edit_component=request["component"].as_str().ok_or("E_TYPE: actual editable body component")?;
+    let edit_region=request["region"].as_str().ok_or("E_TYPE: actual inferred anatomical region")?;
+    let delta=tuple::<3>(&request["displacementMetres"])?;
+    let radius=positive(&request["fadeDistanceMetres"])?;
+    let grant=&source["editGrant"];
+    let max=positive(&grant["maximumEditDisplacementMetres"])?;
+    let pairs=size(&grant["maximumEditPairChecks"])?;
+    if pairs>16_777_216||exact_point_radius_order(delta,[0.;3],max,b,c)?==Ordering::Greater{
+        return Err("E_SCOPE: requested original-bound anatomical edit exceeds the signed metric or work grant".into());
+    }
+    if !source["inferredEditRegions"].as_array().is_some_and(|rows|rows.iter().any(|row|row["component"]==edit_component&&
+        row["faceLabels"].as_array().is_some_and(|labels|labels.iter().any(|label|label==edit_region)))){
+        return Err("E_SCOPE: only an actual editable inferred region can be corrected; measured parts and anchors stay fixed".into());
+    }
+    b.with_live_scope(|b|{
+        let old=&source["asset"];
+        let components=old["components"].as_array().ok_or("E_BINDING: actual editable Character component roster")?;
+        let requirements=old["surfaceConstruction"]["components"].as_array().filter(|r|r.len()==components.len())
+            .ok_or("E_BINDING: actual pinned Character protection and topology roster")?;
+        let index=components.iter().position(|v|v["id"]==edit_component).ok_or("E_BINDING: exact active editable Character component")?;
+        let part=&components[index];
+        let (base,faces)=mesh_rows(part,b,c)?;
+        let labels=part["faceLabels"].as_array().filter(|v|v.len()==faces.len()).ok_or("E_BINDING: actual anatomical face regions")?;
+        let mut fixed=vec![false;base.len()];
+        let mut active=vec![false;base.len()];
+        let mut neighbours=vec![Vec::<(usize,f64)>::new();base.len()];
+        b.reserve(u64::try_from(faces.len())?.checked_mul(384)
+            .and_then(|n|n.checked_add(u64::try_from(base.len()).ok()?.checked_mul(320)?))
+            .ok_or("E_LIMIT: bounded contextual shape correction and distance frontier")?)?;
+        for owned in requirements[index]["protectedVertices"].as_array().ok_or("E_BINDING: original anatomy protection roster")?{
+            let i=count(owned)?;
+            *fixed.get_mut(i).ok_or("E_BINDING: original measured anatomical vertex")?=true;
+        }
+        for (&f,label) in faces.iter().zip(labels){
+            b.charge(96,c)?;
+            if label==edit_region{for i in f{active[i]=true;}}
+            else{for i in f{fixed[i]=true;}}
+            for (a,z) in [(f[0],f[1]),(f[1],f[2]),(f[2],f[0])]{
+                let [x,y,v]=sub(base[a],base[z]);
+                let d=x.hypot(y).hypot(v);
+                if !d.is_finite()||d==0.{return Err("E_INTEGRITY: editable body edge distance is unresolved".into());}
+                neighbours[a].push((z,d));neighbours[z].push((a,d));
+            }
+        }
+        for (i,&selected) in active.iter().enumerate(){if !selected{fixed[i]=true;}}
+        let mut flow=vec![f64::INFINITY;base.len()];
+        let mut heap=BinaryHeap::<(Reverse<u64>,usize)>::new();
+        for (i,value) in fixed.iter().copied().enumerate(){
+            if value{flow[i]=0.;heap.push((Reverse(0),i));}
+        }
+        while let Some((Reverse(d),i))=heap.pop(){
+            b.charge(8,c)?;
+            if d!=flow[i].to_bits(){continue;}
+            for &(j,length) in &neighbours[i]{
+                b.charge(32,c)?;
+                let distance=flow[i]+length;
+                if distance<flow[j]{
+                    flow[j]=distance;
+                    heap.push((Reverse(distance.to_bits()),j));
+                }
+            }
+        }
+        let mut changed=base.clone();let mut touched=vec![false;base.len()];let mut actual=0usize;
+        for (i,p) in base.iter().copied().enumerate(){
+            b.charge(64,c)?;
+            if fixed[i]{continue;}
+            if !flow[i].is_finite(){return Err("E_UNRESOLVED: inferred edit has no measurable fixed boundary path".into());}
+            let x=(flow[i]/radius).clamp(0.,1.);let w=x*x*(3.-2.*x);
+            let revised=add(p,delta.map(|v|v*w));
+            if exact_point_radius_order(revised,p,max,b,c)?==Ordering::Greater{
+                return Err("E_SCOPE: rounded actual vertex displacement exceeds the signed original geometry bound".into());
+            }
+            if revised!=p{changed[i]=revised;touched[i]=true;actual+=1;}
+        }
+        if actual==0{return Err("E_UNRESOLVED: requested adjustment realizes no distinct position in this inferred region".into());}
+        let mut normals=vec![[0.;3];base.len()];let mut changed_faces=Vec::new();
+        for (f,face) in faces.iter().enumerate(){
+            b.charge(64,c)?;
+            let previous=face.map(|v|base[v]);let updated=face.map(|v|changed[v]);
+            if face.iter().any(|&v|touched[v]){
+                changed_faces.push(f);
+                if crate::native_geometry::exact_normal_alignment(previous,updated,b,c)?!=Ordering::Greater{
+                    return Err("E_UNACCEPTED: adjusted anatomy degenerates or reverses its original oriented face".into());
+                }
+            }
+            let n=cross(sub(updated[1],updated[0]),sub(updated[2],updated[0]));
+            for &i in face{normals[i]=add(normals[i],n);}
+        }
+        let source_size=crate::native_program::value_bytes(old,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(source_size.checked_add(8192).ok_or("E_LIMIT: actual derived editable body asset")?)?;
+        let mut asset=old.clone();
+        let geometry=&mut asset["components"][index];
+        geometry["vertices"]=json!(changed);
+        for (i,adjusted) in touched.iter().copied().enumerate(){
+            if adjusted{geometry["normals"][i]=json!(normal(normals[i])?);}
+        }
+        let mut global_points=Vec::<Point>::new();
+        let mut incidence=Vec::<[usize;3]>::new();
+        for part in asset["components"].as_array().ok_or("E_BINDING: actual derived native parts")?{
+            let (points,faces)=mesh_rows(part,b,c)?;
+            let offset=global_points.len();
+            b.reserve(u64::try_from(points.len())?.checked_mul(48)
+                .and_then(|n|n.checked_add(u64::try_from(faces.len()).ok()?.checked_mul(48)?))
+                .ok_or("E_LIMIT: whole derived body intersection scope")?)?;
+            global_points.extend(points);
+            for f in faces{
+                b.charge(16,c)?;
+                incidence.push([offset.checked_add(f[0]).ok_or("E_LIMIT: body intersection index")?,
+                    offset.checked_add(f[1]).ok_or("E_LIMIT: body intersection index")?,
+                    offset.checked_add(f[2]).ok_or("E_LIMIT: body intersection index")?]);
+            }
+        }
+        let h=Bvh::build(incidence.len(),8,|i|Ok(incidence[i].map(|v|global_points[v])),b,c)?;
+        let (tested,hits)=h.surface_intersections(&incidence,pairs,1,b,c)?;
+        if !hits.is_empty(){return Err("E_UNACCEPTED: actual globally reconstructed Character surfaces intersect after adjustment".into());}
+        asset["geometryProvenance"]=json!({"state":"owner-adjusted-inferred-candidate","topologyUnchanged":true,
+            "sameMaterialCoordinates":true,"originalObservationsReverified":false,"canonicalMutation":false});
+        Ok(json!({"state":"adjusted-inferred-native-body","asset":asset,"source":{"editableDigest":source["editableDigest"],
+                "bindingGeometryDigest":source["bindingGeometryDigest"],"attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"]},
+            "editReceipts":{"component":edit_component,"region":edit_region,"changedFaces":changed_faces,"originalMeasuredAtomsUnchanged":true},
+            "changedNativeVertices":actual,"independentGeometryChecks":{"actualPairs":tested,"intersection":false,"originalFaceOrientationRetained":true},
+            "appearanceClaim":"original-bound-material-coordinates-retained; adjusted geometry not reobservation",
+            "canonicalMutation":false,"empiricalAcceptance":"pending"}))
     })
 }

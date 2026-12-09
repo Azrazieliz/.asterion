@@ -440,6 +440,13 @@ def install_editable_reconstructed_body(assembly, character, authorized):
         ordinary_contract("character","surface-read-editable-reconstruction",["request"],["state","asset",
             "bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence","inferredEditRegions",
             "appearanceCoverage","reconstructionIdentity","source","receiverTrainingRequired","canonicalMutation"]))
+    edit=Program(L([("body",read)],{"op":"geometry.complete-character-surface","request":Merge(I("/request"),
+        R(schema=C("asterion.character-edit-inferred-reconstruction/1"),candidate=body)),
+        "policy":R(candidateDigest=C(grant["candidateDigest"]))}))
+    assembly.program("character.surface.adjust-inferred-reconstruction",edit,
+        ordinary_contract("character","surface-adjust-inferred-reconstruction",["request"],["state","asset",
+            "source","editReceipts","changedNativeVertices","independentGeometryChecks","appearanceClaim",
+            "canonicalMutation","empiricalAcceptance"]))
 
 
 def install_surface_completion(assembly, character, authorized):
@@ -617,15 +624,17 @@ def install_surface_completion(assembly, character, authorized):
         policy["bodyAttachment"]["geometry"]=bounded
         editable=attachment.get("editableBody")
         if editable is not None:
-            if not isinstance(editable,dict) or set(editable)!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres"} or (
+            if not isinstance(editable,dict) or set(editable)!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres","maximumEditDisplacementMetres"} or (
                     editable["schema"]!="asterion.character-editable-inferred-body-policy/1"):
                 fail("invalid_character_editable_reconstruction","Bound the original-bound editable anatomy and native color transfer")
             tolerance=finite(editable["maximumChartProjectionChannelError"])
             edge=finite(editable["targetEdgeLengthMetres"])
-            if not 0<tolerance<=1 or edge<=0:
-                fail("invalid_character_editable_reconstruction","Editable chart restriction and target edge length need positive calibrated bounds")
+            maximum=finite(editable["maximumEditDisplacementMetres"])
+            if not 0<tolerance<=1 or min(edge,maximum)<=0:
+                fail("invalid_character_editable_reconstruction","Editable color projection, target edge length and displacement need positive calibrated bounds")
             policy["bodyAttachment"]["editableBody"]={"schema":editable["schema"],"maximumChartProjectionChannelError":tolerance,
-                "targetEdgeLengthMetres":edge}
+                "targetEdgeLengthMetres":edge,"maximumEditDisplacementMetres":maximum,
+                "maximumEditPairChecks":bounded["maximumVerificationPairs"]}
         retained_completions=attachment.get("priorHiddenCompletions")
         completion_roots=set()
         completion_objects=set()

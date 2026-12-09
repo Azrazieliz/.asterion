@@ -194,6 +194,38 @@ pub(crate) fn exact_measured_ray_enclosure(direction:Point,bounds:[f64;2],sigma:
     })
 }
 
+/// Exact sign of the dot product between two actual oriented face normals.
+pub(crate) fn exact_normal_alignment(first:Triangle,second:Triangle,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+    if first.into_iter().chain(second).flatten().any(|v|!v.is_finite()){
+        return Err("E_TYPE: finite actual oriented face coordinates".into());
+    }
+    use crate::owned_mechanics::interval::Range;
+    let directed=|t:Triangle|{
+        let u=[0,1,2].map(|i|Range::exact(t[1][i]).sub(Range::exact(t[0][i])));
+        let v=[0,1,2].map(|i|Range::exact(t[2][i]).sub(Range::exact(t[0][i])));
+        [0,1,2].map(|i|{let a=(i+1)%3;let z=(i+2)%3;u[a].mul(v[z]).sub(u[z].mul(v[a]))})
+    };
+    b.charge(192,c)?;
+    let left=directed(first);let right=directed(second);
+    let dot=(0..3).fold(Range::exact(0.),|value,i|value.add(left[i].mul(right[i])));
+    if dot.defined{
+        if dot.low>0.{return Ok(Ordering::Greater);}
+        if dot.high<0.{return Ok(Ordering::Less);}
+    }
+    b.with_live_scope(|b|{
+        b.reserve(EXACT_SCRATCH)?;
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let e=exponent(first.into_iter().chain(second).flatten());
+        let mut normal=|t:Triangle|->Result<[BigInt;3]>{
+            let p=a.vector(t[0],e)?;let z=a.vector(t[1],e)?;let q=a.vector(t[2],e)?;
+            let u=a.vector_sub(&z,&p)?;let v=a.vector_sub(&q,&p)?;
+            a.cross(&u,&v)
+        };
+        let left=normal(first)?;let right=normal(second)?;
+        Ok(sign_order(a.dot(&left,&right)?.sign()))
+    })
+}
+
 /// Sign of the exact signed volume sum from actual oriented triangles.
 pub(crate) fn shell_orientation(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
     if triangles.is_empty()||triangles.iter().flatten().flatten().any(|v|!v.is_finite()){

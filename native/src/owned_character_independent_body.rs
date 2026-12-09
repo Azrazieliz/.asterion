@@ -1286,6 +1286,10 @@ fn attached_body_samples(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usiz
     Ok(Value::Array(result))
 }
 
+pub(super) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    editable_completion::edit(request,policy,b,c)
+}
+
 /// Compose only the actual completed, independently checked native patch
 /// and a previously retained measured-body candidate. Reuse the exact
 /// common-refinement assembler, but never its measured output authority.
@@ -1676,7 +1680,8 @@ mod tests{
         let mut editable_request=request.clone();editable_request["prepareEditableAttachedBody"]=json!(true);
         let mut editable_grant=grant.clone();
         editable_grant["editableBody"]=json!({"schema":"asterion.character-editable-inferred-body-policy/1",
-            "maximumChartProjectionChannelError":0.0001,"targetEdgeLengthMetres":0.1});
+            "maximumChartProjectionChannelError":0.0001,"targetEdgeLengthMetres":0.1,
+            "maximumEditDisplacementMetres":0.2,"maximumEditPairChecks":4096});
         let bound=attach_hidden_completion(&completed,&editable_request,&editable_grant,&mut b,&c).unwrap();
         let body=&bound["editableBody"];let drawable=&body["asset"];
         assert_eq!(body["state"],"editable-original-bound-inferred-native-body");
@@ -1694,6 +1699,40 @@ mod tests{
         assert_eq!(paint["controlsLinearRGB"],json!([[0.5,0.5,1.],[0.,1.,0.],[1.,0.,0.]]));
         assert_eq!(body["faceEvidence"][0]["faces"][measured_child]["diffuseAuthority"],"unresolved");
         assert_eq!(body["faceEvidence"][0]["faces"][inferred]["anatomyAuthority"],"inferred-supported-anatomy");
+
+        let mut interior=completed.clone();
+        let patch=&mut interior["representation"];
+        patch["vertices"]=json!([[1.,0.,0.],[0.5,0.5,0.],[0.,1.,0.],[0.,0.,1.],[0.3,0.3,0.46]]);
+        patch["faces"]=json!([[0,1,4],[1,2,4],[2,3,4],[3,0,4]]);
+        patch["observedBoundary"]=json!([true,true,true,true,false]);
+        patch["directlyMeasuredOrAnchored"]=json!([true,true,true,true,false]);
+        patch["uv"]=json!([[0.,0.],[0.5,0.],[1.,0.],[0.,1.],[0.4,0.4]]);
+        patch["appearance"]["valuePerVertex"]=json!([[1.,0.,0.],[0.,1.,0.],[0.,0.,1.],[0.5,0.5,1.],[0.2,0.3,0.4]]);
+        let editable=attach_hidden_completion(&interior,&editable_request,&editable_grant,&mut b,&c).unwrap();
+        let body=&editable["editableBody"];
+        let component=body["inferredEditRegions"][0]["component"].as_str().unwrap();
+        let region=body["inferredEditRegions"][0]["faceLabels"][0].as_str().unwrap();
+        let pin=super::super::body_rig::digest("K01-retained-editable-reconstructed-body/v1",body,&mut b,&c).unwrap();
+        let policy=json!({"candidateDigest":pin});
+        let mut edit=json!({"schema":"asterion.character-edit-inferred-reconstruction/1","candidate":body,
+            "component":component,"region":region,"displacementMetres":[0.,0.,0.025],"fadeDistanceMetres":0.1});
+        let adjusted=edit_hidden_completion(&edit,&policy,&mut b,&c).unwrap();
+        assert_eq!(adjusted["changedNativeVertices"],1);
+        assert_eq!(adjusted["canonicalMutation"],false);
+        assert_eq!(adjusted["asset"]["materials"],body["asset"]["materials"]);
+        assert_eq!(adjusted["asset"]["components"][0]["triangles"],body["asset"]["components"][0]["triangles"]);
+        let receipt=&body["asset"]["surfaceConstruction"]["components"][0];
+        for id in receipt["protectedVertices"].as_array().unwrap(){
+            let i=count(id).unwrap();
+            assert_eq!(body["asset"]["components"][0]["vertices"][i],adjusted["asset"]["components"][0]["vertices"][i]);
+        }
+        edit["region"]=json!("measured-protected");
+        assert!(edit_hidden_completion(&edit,&policy,&mut b,&c).is_err());
+        edit["region"]=json!(region);
+        edit["displacementMetres"]=json!([0.,0.,0.25]);
+        assert!(edit_hidden_completion(&edit,&policy,&mut b,&c).is_err());
+        edit["candidate"]["asset"]["components"][0]["vertices"][0]=json!([0.1,0.,0.]);
+        assert!(edit_hidden_completion(&edit,&policy,&mut b,&c).is_err());
 
         let alternate="d".repeat(64);let alternate_source="e".repeat(64);
         let pose_points=[[10.,1.,0.],[11.,1.,0.],[10.,2.,0.],[10.,1.,1.]].map(|position|

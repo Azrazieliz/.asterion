@@ -18,6 +18,10 @@ pub(super) fn semantic_surface_studies(request:&Value,field:&Value,diffuse:&Valu
     semantic_regions::surface_studies(request,field,diffuse,vertices,triangles,frame,component,limit,b,c)
 }
 
+pub(super) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    independent_body::edit_hidden_completion(request,policy,b,c)
+}
+
 pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     equipment_membership::attach_hidden_completion(completed,request,policy,b,c)
 }
