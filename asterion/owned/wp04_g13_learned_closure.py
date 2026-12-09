@@ -160,7 +160,8 @@ def observe_owned_learned(session,role,operation,bindings,source,limits):
                     if h.hexdigest()!=edge["sha256"] or total!=count*4:
                         fail("actual concatenated learned weight bytes differ from the graph descriptor")
                     verified[key]=total
-                roster[name_in_model]={"sha256":edge["sha256"],"bytes":verified[key],"evidence":sorted(proof["evidence"])}
+                roster[name_in_model]={"sha256":edge["sha256"],"bytes":verified[key],"evidence":sorted(proof["evidence"]),
+                    "actualNativeChunks":[{"chunk":digest,"kind":kind,"bytes":size} for digest,kind,size in key[1]]}
             trained[name]={"mechanism":identity,"programSha256":child_hash,"modelRevision":child["nativeModelRevision"],
                            "parameters":roster,"evidence":sorted(child["evidence"])}
         reader.unchanged_source()
