@@ -20,6 +20,28 @@ pub(super) fn bed(z:f64,q:f64,h:f64,f:f64)->Result<f64>{
     if !out.is_finite(){return Err("E_NUMERIC: finite mass-equivalent bed at a partial active set".into());}
     Ok(out)
 }
+/// Compute the mass-equivalent bed directly, without first adding a
+/// potentially much larger water depth to the small terrain displacement
+/// and subtracting it again. The older partial-only recipe retains its
+/// historical represented surface/bed arithmetic for exact replay.
+pub(super) fn mixed_bed(z:f64,offset:f64,h:f64,f:f64)->Result<f64>{
+    let moving=z+offset;
+    if [z,moving,h,f].into_iter().any(|v|!v.is_finite())||h<0.||!(0.<f&&f<1.){
+        return Err("E_TYPE: finite mixed partially wet liquid cross section".into());
+    }
+    let q=moving-z;
+    let s=1.-f;
+    if !q.is_finite(){return Err("E_NUMERIC: valid original mixed floor displacement".into());}
+    let out=if q>=0.&&h<=s*q{
+        f.mul_add(h/s,z)
+    }else if q<=0.&&h<=-f*q{
+        s.mul_add(h/f,moving)
+    }else{
+        f.mul_add(q,z)
+    };
+    if !out.is_finite(){return Err("E_NUMERIC: finite stable mixed hydrostatic equivalent floor".into());}
+    Ok(out)
+}
 pub(super) fn mean_numeric(h:f64,f:f64,x:f64,y:f64)->Result<f64>{
     if h==0.{return Ok(0.);}
     let cap=h/f;
@@ -209,4 +231,20 @@ pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],g:f64,dt:f64,b:&mut
     }
     if out.iter().any(|x|!x.offset.is_finite()||!x.velocity.is_finite()){return Err("E_NUMERIC: finite resolved independent panel state".into());}
     Ok(out)
+}
+
+
+#[cfg(test)]
+mod future_mixed_depth_fixtures{
+    use super::*;
+    #[test]
+    fn stable_mixed_bed_preserves_displacement_in_deep_water_and_each_wet_side(){
+        let small=2f64.powi(-30);
+        assert_eq!(mixed_bed(0.,small,2f64.powi(20),0.5).unwrap(),0.5*small);
+        assert_eq!(bed(0.,small,2f64.powi(60),0.5).unwrap(),0.);
+        assert_eq!(mixed_bed(0.,1.,0.25,0.5).unwrap(),0.25);
+        assert_eq!(mixed_bed(0.,-1.,0.25,0.5).unwrap(),-0.75);
+        assert_eq!(mixed_bed(0.,1.,0.5,0.5).unwrap(),0.5);
+        assert_eq!(mixed_bed(0.,-1.,0.5,0.5).unwrap(),-0.5);
+    }
 }

@@ -331,7 +331,9 @@ impl Plan{
         let mut result=self.base.clone();
         for (p,s) in self.bodies.iter().zip(states){for &(cell,_) in &p.faces{result[cell]+=self.fraction(cell)*s.offset;}}
         for (&cell,&body) in &self.wetting{
-            result[cell]=wetting::bed(self.base[cell],states[body].offset,depth(cell)?,self.fraction(cell))?;
+            let formula=if self.bodies[body].partial_faces.len()!=self.bodies[body].faces.len(){wetting::mixed_bed}
+                else{wetting::bed};
+            result[cell]=formula(self.base[cell],states[body].offset,depth(cell)?,self.fraction(cell))?;
         }
         if result.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: actual moving liquid bed".into());}Ok(result)
     }
@@ -547,7 +549,8 @@ impl Plan{
             mixed.push(json!({"component":p.name,"wholeCells":p.faces.iter()
                 .filter_map(|(i,_)|(!self.partial_fractions.contains_key(i)).then_some(*i)).collect::<Vec<_>>(),
                 "partialCells":p.partial_faces.iter().map(|patch|patch.cell).collect::<Vec<_>>(),
-                "law":"one rigid state bears both whole and physically clipped subarea impulses"}));
+                "law":"one rigid state bears both whole and physically clipped subarea impulses",
+                "switchingBedRepresentation":"direct equivalent datum without subtracting represented fluid depth"}));
         }
         if !mixed.is_empty(){receipt["verifiedMixedPressureIncidence"]=json!(mixed);}
         if !self.partial_fractions.is_empty(){receipt["partialHydrostaticExchange"]=partial::receipt(self,l.partial,b,c)?;}
@@ -618,7 +621,8 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         let full=array(&observed["wholeCells"])?;
         let partial=array(&observed["partialCells"])?;
         if observed["component"]!=body["component"]||full.len()!=whole.len()||partial.len()!=patches.len()
-            ||observed["law"]!="one rigid state bears both whole and physically clipped subarea impulses"{
+            ||observed["law"]!="one rigid state bears both whole and physically clipped subarea impulses"
+            ||observed["switchingBedRepresentation"]!="direct equivalent datum without subtracting represented fluid depth"{
             return Err("E_BINDING: wrong retained mixed hydraulic pressure authority".into());
         }
         for (x,y) in full.iter().zip(whole){
@@ -646,6 +650,8 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         for (row,body) in states.iter().zip(bodies){
             let state=State::read(row)?;
             if row["component"]!=body["component"]{return Err("E_BINDING: recovered actual moving bottom state identity".into());}
+            let whole=if !body["meshFootprint"].is_null(){!array(&body["meshFootprint"]["cells"])?.is_empty()}
+                else if !body["cellFaces"].is_null(){!array(&body["cellFaces"])?.is_empty()}else{false};
             let mut add=|i:usize,f:f64,switching:bool,b:&mut Budget|->Result<()>{
                 b.charge(32,c)?;
                 let slot=offsets.get_mut(i).ok_or("E_BINDING: recovered actual moving bottom cell")?;
@@ -655,7 +661,7 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
                 *slot=f*state.offset;
                 if switching{
                     b.reserve(128)?;
-                    wetting.insert(i,(state.offset,f));
+                    wetting.insert(i,(state.offset,f,whole));
                 }
                 Ok(())
             };
@@ -674,7 +680,10 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         }
         for (i,((a,z),d)) in base.iter().zip(levels).zip(offsets).enumerate(){
             b.charge(16,c)?;
-            let bed=if let Some(&(q,f))=wetting.get(&i){wetting::bed(real(a)?,q,real(&water[i][0])?,f)?}else{real(a)?+d};
+            let bed=if let Some(&(q,f,whole))=wetting.get(&i){
+                let formula=if whole{wetting::mixed_bed}else{wetting::bed};
+                formula(real(a)?,q,real(&water[i][0])?,f)?
+            }else{real(a)?+d};
             if bed!=real(z)?{return Err("E_BINDING: retained actual moving bottom level differs from its original body pose and liquid occupancy".into());}
         }
         Ok(())
