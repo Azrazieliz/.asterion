@@ -55,14 +55,21 @@ pub(super) fn original_attachment_digest(assembled:&Value,b:&mut Budget,c:&Atomi
     b.with_live_scope(|b|{
         let _=super::super::digest_pin(&assembled["retainedMeasuredBodySource"]["candidateDigest"])?;
         let _=super::super::digest_pin(&assembled["inferredPatchSource"]["sourceChartDigest"])?;
-        let fields=["sourceMaps","retainedMeasuredBodySource","inferredPatchSource","registeredMeasuredCollar"];
+        let fields=["sourceMaps","retainedMeasuredBodySource","inferredPatchSource","registeredMeasuredCollar","inferredPatchSources"];
         for key in fields{
             let bytes=crate::native_program::value_bytes(&assembled[key],b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(bytes.checked_add(256).ok_or("E_LIMIT: exact retained attachment correspondence extent")?)?;
             b.charge(bytes.div_ceil(16)+1,c)?;
         }
-        let source=json!({"faceSources":assembled["sourceMaps"],"retainedMeasuredBodySource":assembled["retainedMeasuredBodySource"],
+        let mut source=json!({"faceSources":assembled["sourceMaps"],"retainedMeasuredBodySource":assembled["retainedMeasuredBodySource"],
             "inferredPatchSource":assembled["inferredPatchSource"],"registeredMeasuredCollar":assembled["registeredMeasuredCollar"]});
+        if let Some(roster)=assembled["inferredPatchSources"].as_array(){
+            if roster.len()<2{return Err("E_INTEGRITY: complete multiple inference provenance roster".into());}
+            for row in roster{
+                let _=super::super::digest_pin(&row["sourceChartDigest"])?;
+            }
+            source["inferredPatchSources"]=assembled["inferredPatchSources"].clone();
+        }
         super::super::body_rig::digest("K01-measured-inferred-attached-body-source-correspondence/v1",&source,b,c)
     })
 }
@@ -74,6 +81,7 @@ fn independent(source:&Value,request:&Value,attached:&Value,b:&mut Budget,c:&Ato
     let earlier=request["vertices"].as_array().into_iter().flatten()
         .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|k|request.get(k)))
         .chain(request["textureCaptures"].as_array().into_iter().flatten())
+        .chain(super::prior_completion_captures(request))
         .chain([&attached["poseObservation"],&collar["fit"],&collar["heldout"]]).filter(|v|!v.is_null());
     for prior in earlier{
         b.charge(64,c)?;
