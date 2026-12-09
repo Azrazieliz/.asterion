@@ -242,6 +242,7 @@ class ExecutableNativeConstructor:
                 defaults["referenceCameras"]=[]
                 defaults["surfaceFit"]=None
                 defaults["nativeSurfaceCorrection"]=None
+                defaults["protectedSurfaceRaster"]=None
                 defaults["surfaceConstruction"]=None
                 defaults["solidReconstruction"]=None
                 defaults["directDepthConstruction"]=None

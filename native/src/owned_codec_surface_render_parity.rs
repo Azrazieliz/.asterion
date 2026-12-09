@@ -1,0 +1,291 @@
+//! E03 independent sampled readback of a certified refined material patch.
+//! Actual rendered triangle IDs, not matching scene or material names,
+//! distinguish the selected source face from any unrelated visible geometry.
+use super::{Budget,Cell,Clock,Limits,NativeAsset,NativeView,Result,SceneRaster,SurfaceOwners,Value,clock_shift,compare,json,time};
+use std::sync::atomic::AtomicBool;
+
+const FRAME_LAW:&str="certified-varying-rotation-moments-with-mirror-balanced-lit-frame";
+
+fn rows(value:&Value)->Result<&[Value]>{
+    value.as_array().map(Vec::as_slice).ok_or_else(||"E_BINDING: actual protected raster array".into())
+}
+fn extent(value:&Value)->Result<usize>{
+    Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: actual protected raster ordinal")?)?)
+}
+fn face(value:&[Value])->Result<[usize;3]>{
+    let [a,z,q]=value else{return Err("E_BINDING: actual protected raster triangle extent".into());};
+    Ok([extent(a)?,extent(z)?,extent(q)?])
+}
+
+#[derive(Clone,Copy)]
+struct DrawFace{primitive:usize,face:usize,count:usize}
+struct Target<'a>{name:&'a str,source_mesh:usize,source_face:usize,source_count:usize,mesh:usize,children:[DrawFace;3]}
+fn target<'a>(original:&Value,revised:&Value,decoded:&Value,structure:&Value,request:&'a Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Target<'a>>{
+    if original["lengthUnit"]!="m"||revised["lengthUnit"]!="m"{
+        return Err("E_BINDING: protected raster depth tolerance requires actual metre units".into());
+    }
+    for field in ["timeline","joints","inverse_bind_matrices","materials"]{
+        let first=crate::native_program::value_bytes(&original[field],b.max_bytes,0)?;
+        let second=crate::native_program::value_bytes(&revised[field],b.max_bytes,0)?;
+        b.charge(first.checked_add(second).ok_or("E_LIMIT: exact retained original scene binding")?.div_ceil(8)+1,c)?;
+        if original[field]!=revised[field]{
+            return Err("E_BINDING: protected raster requires the actual pinned prior rig, clock and materials".into());
+        }
+    }
+    let name=request["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: named protected raster component")?;
+    let source_face=extent(&request["sourceFace"])?;
+    let find=|scene:&Value,b:&mut Budget|->Result<usize>{
+        let mut matched=None;
+        for (i,p) in rows(&scene["components"])?.iter().enumerate(){
+            b.charge(32,c)?;
+            if p["id"]==name&&matched.replace(i).is_some(){
+                return Err("E_BINDING: ambiguous protected raster component".into());
+            }
+        }
+        Ok(matched.ok_or("E_BINDING: protected raster component is absent")?)
+    };
+    let source_mesh=find(original,b)?;let mesh=find(revised,b)?;
+    if structure["state"]!="verified-structure"||structure["components"][mesh]["component"]!=name||
+        structure["components"][mesh]["interiorSubdivisionVerification"]["actualVaryingRotationalMomentLitTangentFrameDomains"]
+            .as_u64().is_none_or(|v|v==0){
+        return Err("E_EVIDENCE: selected protected raster requires an independently reopened lit-frame certificate".into());
+    }
+    let original=&original["components"][source_mesh];
+    let revised=&revised["components"][mesh];
+    let source=rows(&original["triangles"])?;
+    let triangle=source.get(source_face).ok_or("E_BINDING: actual original protected triangle")?;
+    let corners=face(rows(triangle)?)?;
+    let material=if original["faceMaterials"].is_null(){&original["material"]}else{&original["faceMaterials"][source_face]};
+    extent(material)?;
+    let old_len=rows(&original["vertices"])?.len();
+    let mut center=None;
+    for row in rows(&revised["surfaceInteriorSubdivisions"])?{
+        b.charge(64,c)?;
+        if row["originalRenderTriangle"]!=*triangle||row["skinLaw"]!=FRAME_LAW{continue;}
+        let m=extent(&row["insertedRenderVertex"])?;
+        if m>=old_len&&center.replace(m).is_some(){
+            return Err("E_BINDING: multiple new lit subdivisions of the same original triangle".into());
+        }
+    }
+    let m=center.ok_or("E_BINDING: selected original face did not receive an actual new certified lit subdivision")?;
+    let triangles:[[usize;3];3]=std::array::from_fn(|i|[corners[i],corners[(i+1)%3],m]);
+    let mut found=[None;3];
+    for part in rows(&decoded["parts"])?{
+        b.charge(24,c)?;
+        if extent(&part["mesh"])?!=mesh{continue;}
+        let primitive=extent(&part["primitive"])?;
+        let indices=rows(&part["indices"])?;
+        if indices.len()%3!=0{return Err("E_BINDING: complete protected GLB draw triangles".into());}
+        for (local,row) in indices.chunks_exact(3).enumerate(){
+            b.charge(32,c)?;
+            let wire=face(row)?;
+            if let Some(i)=triangles.iter().position(|v|*v==wire){
+                if &part["material"]!=material{return Err("E_BINDING: protected GLB child draw changed the actual original material".into());}
+                if found[i].replace(DrawFace{primitive,face:local,count:indices.len()/3}).is_some(){
+                    return Err("E_BINDING: duplicate active GLB child of the protected source triangle".into());
+                }
+            }
+        }
+    }
+    let [Some(a),Some(z),Some(q)]=found else{return Err("E_BINDING: all actual oriented GLB children are required".into());};
+    Ok(Target{name,source_mesh,source_face,source_count:source.len(),mesh,children:[a,z,q]})
+}
+
+fn source_id(target:&Target<'_>,raster:&SceneRaster,b:&mut Budget,c:&AtomicBool)->Result<u32>{
+    let mut matched=None;
+    for row in rows(&raster.metadata["faces"])?{
+        b.charge(32,c)?;
+        if extent(&row["mesh"])?!=target.source_mesh{continue;}
+        if row["component"]!=target.name||extent(&row["count"])?!=target.source_count||
+            matched.replace(extent(&row["first"])?.checked_add(target.source_face).ok_or("E_LIMIT: actual source face ID")?).is_some(){
+            return Err("E_BINDING: actual original draw does not match the protected triangle order".into());
+        }
+    }
+    Ok(u32::try_from(matched.ok_or("E_EVIDENCE: original renderer did not enumerate the protected triangle")?)?)
+}
+fn child_ids(target:&Target<'_>,raster:&crate::scene_asset::NativeRendered,b:&mut Budget,c:&AtomicBool)->Result<[u32;3]>{
+    let mut ids=[None;3];
+    for i in 0..raster.rendered_surface_count(){
+        b.charge(32,c)?;
+        let (first,count,mesh,primitive)=raster.rendered_surface_primitive(i).ok_or("E_BINDING: actual rendered GLB primitive range")?;
+        if mesh!=target.mesh{continue;}
+        for (out,child) in ids.iter_mut().zip(target.children){
+            if primitive!=child.primitive{continue;}
+            if count!=child.count||out.replace(first.checked_add(u32::try_from(child.face)?).ok_or("E_LIMIT: actual GLB face ID")?).is_some(){
+                return Err("E_BINDING: rendered GLB child primitive does not match the actual decoded incidence".into());
+            }
+        }
+    }
+    let [Some(a),Some(z),Some(q)]=ids else{return Err("E_EVIDENCE: independently posed renderer omitted an actual child draw".into());};
+    if a==z||a==q||z==q{return Err("E_BINDING: protected GLB child face IDs alias".into());}
+    Ok([a,z,q])
+}
+
+#[derive(Clone,Copy)]
+struct Probe{color:[u8;3],depth:f32,inside:bool}
+fn probe(sample:&SceneRaster,id:u32,i:usize)->Probe{
+    Probe{color:[sample.rgba[i*4],sample.rgba[i*4+1],sample.rgba[i*4+2]],
+        depth:sample.depth[i],inside:sample.face_ids[i]==id}
+}
+fn color_delta(a:Probe,z:Probe)->u8{
+    a.color.into_iter().zip(z.color).map(|(x,y)|x.abs_diff(y)).max().unwrap_or(0)
+}
+
+pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,structure:&Value,request:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;
+    if request["schema"]!="asterion.native-protected-lit-refinement-raster/1"{
+        return Err("E_TYPE: typed protected lit E03 raster observation".into());
+    }
+    let profile=Limits::from(&request["pairLimits"])?;
+    let minimum=extent(&request["minimumProtectedPixelsPerSample"])?;
+    let maximum_mask=extent(&request["maximumProtectedMaskMismatchPixels"])?;
+    let minimum_change=extent(&request["minimumChangedProtectedPixels"])?;
+    let minimum_light=extent(&request["minimumDirectionalResponsePixels"])?;
+    let area=usize::try_from(u64::from(profile.width)*u64::from(profile.height))?;
+    if !profile.require_all||!profile.require_component||minimum==0||minimum>area||maximum_mask>profile.maximum_mismatch||
+        minimum_change==0||minimum_change>area||minimum_light==0||minimum_light>area{
+        return Err("E_SCOPE: explicit verified protected coverage, motion, and lighting tolerances".into());
+    }
+    let camera=&request["camera"];let light=&request["lighting"];let background=&request["background"];
+    if !camera.is_object()||!background.is_array()||!light["directionalShadow"].is_null()||
+        light["directional"].as_array().is_none_or(Vec::is_empty)||
+        light["directional"].as_array().into_iter().flatten().any(|row|!row["radianceTrack"].is_null()||!row["orientationTrack"].is_null()){
+        return Err("E_SCOPE: explicit shared fixed inspection camera, lights and background are required".into());
+    }
+    let samples=rows(&request["samples"])?;
+    if !(3..=16).contains(&samples.len()){
+        return Err("E_SCOPE: three through sixteen exact protected raster probe times".into());
+    }
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let target=target(original,revised,decoded,structure,&request["target"],b,c)?;
+        let raw=rows(&decoded["nativeBytes"]["nativeBytes"])?;
+        b.reserve(u64::try_from(raw.len())?)?;let mut glb=Vec::new();glb.try_reserve_exact(raw.len())?;
+        for item in raw{b.charge(1,c)?;glb.push(u8::try_from(extent(item)?)?);}
+        let view_bytes=[camera,light,background].into_iter().try_fold(0u64,|sum,value|->Result<u64>{
+            let allocated=crate::native_program::value_bytes(value,b.max_bytes,0)?;
+            Ok(sum.checked_add(allocated).ok_or("E_LIMIT: retained calibrated raster settings")?)
+        })?;
+        let settings_scratch=view_bytes.checked_mul(4).ok_or("E_LIMIT: simultaneously live calibrated raster settings")?;
+        let base_memory=u64::try_from(area)?.checked_mul(32).and_then(|v|v.checked_add(32768))
+            .and_then(|v|v.checked_add(settings_scratch))
+            .ok_or("E_LIMIT: simultaneously live protected raster, baseline and observations")?;
+        let source_parts=u64::try_from(rows(&original["components"])?.len())?;
+        let wire_parts=u64::try_from(rows(&decoded["parts"])?.len())?;
+        let observers=source_parts.checked_add(wire_parts).and_then(|v|v.checked_mul(192))
+            .ok_or("E_LIMIT: component observer workspace outside render pool")?;
+        let pool=u64::try_from(profile.budget.decoded_bytes)?.min(b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(observers));
+        let per_renderer=usize::try_from(pool.checked_sub(base_memory).ok_or("E_RESOURCE_EXHAUSTED: protected raster live peak")?/2)?;
+        if per_renderer==0{return Err("E_RESOURCE_EXHAUSTED: both source and GLB render workspaces".into());}
+        b.reserve(pool)?;
+        let rendering=|b:&Budget|->crate::scene_asset::RenderBudget{
+            let mut limits=profile.budget.clone();limits.decoded_bytes=per_renderer;
+            limits.fragment_work=limits.fragment_work.min(b.max_work.saturating_sub(b.work));limits
+        };
+        let preparation=Cell::new(0);
+        let conventional=NativeAsset::load_observed(&glb,&Value::Null,json!({"source":"reopened actual lit refinement"}),
+            &rendering(b),c,&preparation);
+        b.charge(preparation.get(),c)?;let conventional=conventional?;
+        if conventional.describe()["binary"]["sha256"]!=decoded["sourceSha256"]||
+            conventional.describe()["animation"]["clips"].as_array().is_none_or(|clips|clips.len()!=1){
+            return Err("E_BINDING: exact structurally verified GLB bytes and its actual single animated clip".into());
+        }
+        let start=conventional.describe()["animation"]["clips"][0]["start"].as_f64().ok_or("E_CLOCK: decoded clip start")?;
+        let end=conventional.describe()["animation"]["clips"][0]["end"].as_f64().ok_or("E_CLOCK: decoded clip end")?;
+        let resolve=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_DEPENDENCY: visual proof needs admitted inline original texture bytes".into())};
+        let native_render=|view:&Value,b:&mut Budget|->Result<SceneRaster>{
+            let mut work=0;
+            let source=crate::scene_asset::rasterize_native_scene_observed(original,view,profile.width,profile.height,
+                &rendering(b),&resolve,c,&mut work);
+            b.charge(work,c)?;source
+        };
+        let mut baseline=Vec::new();baseline.try_reserve_exact(area)?;
+        let mut receipts=Vec::new();receipts.try_reserve_exact(samples.len())?;
+        let (mut previous,mut previous_wire)=(None,None);
+        let (mut most_changed,mut most_responded)=(0usize,0usize);
+        let mut interior=false;
+        let mut source_digest=Value::Null;
+        for clock in samples{
+            b.charge(view_bytes.div_ceil(4).checked_add(128).ok_or("E_LIMIT: calibrated raster work")?,c)?;
+            let exact=time(clock)?;let key=Clock(exact);
+            if previous.is_some_and(|p|p>=key){return Err("E_CLOCK: strictly increasing exact protected raster samples".into());}
+            let seconds=exact.0 as f64/exact.1 as f64;let wire=seconds as f32;
+            let shift=clock_shift(clock,exact,wire,b,c)?.ok_or("E_CLOCK: bounded protected source clock projection")?;
+            if previous_wire.is_some_and(|p|p>=wire)||shift>profile.maximum_clock_shift||f64::from(wire)<start||f64::from(wire)>end{
+                return Err("E_CLOCK: a protected probe lies outside the actual clip or exceeds its signed clock projection bound".into());
+            }
+            previous=Some(key);previous_wire=Some(wire);interior|=f64::from(wire)>start&&f64::from(wire)<end;
+            let settings=json!({"camera":camera,"lighting":light,"background":background,"time":seconds,
+                "mode":"surface","animation":0,"loopAnimation":false,"lightingAuthority":"viewer-override"});
+            let source=native_render(&settings,b)?;
+            let old=source_id(&target,&source,b,c)?;
+            if source_digest.is_null(){
+                source_digest=source.metadata["source"].clone();
+                if !source_digest.is_string(){return Err("E_BINDING: actual pinned native raster source digest".into());}
+            }else if source.metadata["source"]!=source_digest{
+                return Err("E_BINDING: actual native raster comparison source changed".into());
+            }
+            let mut wire_settings=settings.clone();wire_settings["time"]=json!(wire);
+            let config=NativeView::from_value(&wire_settings)?;
+            let mut work=0;
+            let portable=conventional.render_observed(profile.width,profile.height,&config,&rendering(b),c,512,&mut work);
+            b.charge(work,c)?;let portable=portable?;
+            let children=child_ids(&target,&portable,b,c)?;
+            let mut paired=b.with_live_scope(|b|{
+                let face_rows=rows(&source.metadata["faces"])?;
+                let a=SurfaceOwners::read(face_rows.len(),|i|{
+                    let row=&face_rows[i];
+                    Ok((u32::try_from(extent(&row["first"])?)?,extent(&row["count"])?,extent(&row["node"])?,
+                        row["component"].as_str().ok_or("E_BINDING: actual original rendered component identity")?))
+                },b,c)?;
+                let z=SurfaceOwners::read(portable.rendered_surface_count(),|i|portable.rendered_surface(i)
+                    .ok_or_else(||"E_BINDING: actual decoded rendered component identity".into()),b,c)?;
+                compare(&source,portable.rgba(),portable.depth(),portable.face_ids(),portable.front_fragment_opacity(),&profile,Some((&a,&z)),b,c)
+            })?;
+            let (mut joint,mut wrong,mut changed)=(0,0,0);
+            let seed=baseline.is_empty();
+            for i in 0..area{
+                b.charge(16,c)?;
+                let here=probe(&source,old,i);let there=children.contains(&portable.face_ids()[i]);
+                wrong+=usize::from(here.inside!=there);joint+=usize::from(here.inside&&there);
+                if seed{baseline.push(here);}else{
+                    let then=baseline[i];
+                    changed+=usize::from(here.inside!=then.inside||here.inside&&then.inside&&(
+                        color_delta(here,then)>profile.maximum_color||
+                        (f64::from(here.depth)-f64::from(then.depth)).abs()>profile.maximum_depth));
+                }
+            }
+            if paired["matched"]!=true||joint<minimum||wrong>maximum_mask{
+                return Err(format!("E_EVIDENCE: lit protected raster differs or lacks target coverage at {seconds}s (target {joint}, mismatched {wrong}): {paired}").into());
+            }
+            drop(portable); // the dark control shares the second renderer allowance
+            most_changed=most_changed.max(changed);
+            if most_responded<minimum_light{
+                let mut dark_settings=settings;dark_settings["lighting"]["directional"]=json!([]);
+                let dark=native_render(&dark_settings,b)?;let dark_id=source_id(&target,&dark,b,c)?;
+                let mut responded=0;
+                for i in 0..area{
+                    b.charge(12,c)?;
+                    let a=probe(&source,old,i);let z=probe(&dark,dark_id,i);
+                    if a.inside&&z.inside&&color_delta(a,z)>profile.maximum_color{responded+=1;}
+                }
+                most_responded=most_responded.max(responded);
+            }
+            paired["exactSourceTime"]=clock.clone();paired["actualGlbTimeSeconds"]=json!(wire);
+            paired["clockProjectionUpperSeconds"]=json!(shift);
+            paired["jointProtectedPixels"]=json!(joint);paired["protectedMaskMismatchPixels"]=json!(wrong);
+            receipts.push(paired);
+        }
+        if !interior||most_changed<minimum_change||most_responded<minimum_light{
+            return Err("E_EVIDENCE: actual time-changing, visibly lit protected interior patch was not observed".into());
+        }
+        Ok(json!({"state":"sampled-lit-decoded-refinement-agreement","sourceFace":target.source_face,"component":target.name,
+            "actualOriginalRasterSourceDigest":source_digest,
+            "actualPortableSha256":decoded["sourceSha256"],"samples":receipts,"maximumObservedChangedProtectedPixels":most_changed,
+            "maximumObservedDirectionalResponsePixels":most_responded,"sameExplicitInspectionView":true,
+            "continuousPixelEquivalence":false,"crossViewerEquivalence":false,"empiricalAcceptance":"deferred"}))
+    })?;
+    let size=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.charge(size.div_ceil(16)+1,c)?;b.reserve(size)?;Ok(result)
+}

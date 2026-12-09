@@ -6,6 +6,9 @@ use crate::{owned_mechanics::interval::Range,scene_asset::{NativeAsset,NativeVie
 use serde_json::json;
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet},cmp::Ordering,sync::atomic::AtomicBool};
 
+#[path="owned_codec_surface_render_parity.rs"]mod surface;
+pub(crate) use surface::observe_surface;
+
 struct Limits{
     width:u32,height:u32,maximum_color:u8,maximum_depth:f64,maximum_mismatch:usize,minimum_foreground:usize,
     require_all:bool,require_component:bool,maximum_front_opacity:Option<u8>,maximum_clock_shift:f64,budget:RenderBudget,

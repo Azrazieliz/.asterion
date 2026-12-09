@@ -602,6 +602,7 @@ fn part_weights_are_not_empty(value:Option<&Value>)->bool{
 #[path="owned_codec_direct_light_glb.rs"]pub(crate) mod direct_light_glb;
 #[path="owned_codec_timed_light_glb.rs"]pub(crate) mod timed_light_glb;
 #[path="owned_codec_render_parity.rs"]mod render_parity;
+pub(crate) use render_parity::observe_surface as observe_protected_surface_raster;
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }

@@ -903,6 +903,10 @@ mod tests{
         source["joints"]=json!([joint("root",Value::Null),joint("forward",json!(0)),joint("mirror",json!(0))]);
         let bind=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
         source["inverse_bind_matrices"]=json!(vec![bind;3]);
+        source["lengthUnit"]=json!("m");
+        source["matrixConvention"]=json!("row-major");
+        source["skinConvention"]=json!("world-joint-times-inverse-bind");
+        source["componentCoordinates"]=json!("bind-world");
         let part=&mut source["components"][0];
         part["vertices"]=json!([[0.,0.,0.],[0.,0.,2.],[2.,0.,0.],[0.,-2.,0.]]);
         part["joint_indices"]=json!([[0,1,2],[0,1,2],[0,1,2],[0]]);
@@ -915,12 +919,13 @@ mod tests{
                 "strength":0.75,"sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"mirror"}}}]);
         let z=f64::from(0.38268343f32);let w=f64::from(0.9238795f32);
         let angular=|id:&str,sign:f64|json!({"target":{"kind":"joint","id":id},"path":"rotation",
-            "times":[0.,1.],"interpolation":"CUBICSPLINE","samples":[
+            "interpolation":"CUBICSPLINE","samples":[
                 [[0.,0.,0.,0.],[0.,0.,0.,1.],[0.,0.,0.25*sign,0.]],
                 [[0.,0.,0.125*sign,0.],[0.,0.,z*sign,w],[0.,0.,0.,0.]] ]});
-        source["timeline"]["channels"]=json!([angular("forward",1.),angular("mirror",-1.),
-            {"target":{"kind":"component","id":"surface"},"path":"weights",
-                "times":[0.,1.],"interpolation":"LINEAR","samples":[[0.],[1.]]}]);
+        let ticks=|n:u64,d:u64|json!({"numerator":n,"denominator":d});
+        source["timeline"]=json!({"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+            "times":[ticks(0,1),ticks(1,1)],"duration":ticks(1,1),"channels":[angular("forward",1.),angular("mirror",-1.),
+            {"target":{"kind":"component","id":"surface"},"path":"weights","interpolation":"LINEAR","samples":[[0.],[1.]]}]});
         let edited=apply(&source,&scope(),&mut b,&c).unwrap();
         let asset=&edited["asset"];let part=&asset["components"][0];
         assert_eq!(part["surfaceInteriorSubdivisions"][0]["skinLaw"],"certified-varying-rotation-moments-with-mirror-balanced-lit-frame");
@@ -939,6 +944,41 @@ mod tests{
             observe(part,&glb["parts"][0],&ids,&weights,Some((asset,glb)),track.as_ref(),b,&c)
         };
         assert_eq!(read(&reopened,&mut b).unwrap()["actualVaryingRotationalMomentLitTangentFrameDomains"],1);
+        let requirements=json!({"components":[{
+            "component":"surface","targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,
+            "genusSum":0,"protectedVertices":[],"featureEdges":[],"uvMode":"preserve"}]});
+        let bounds=json!({"maximumVertices":32,"maximumFaces":32,"maximumComponents":4,"maximumOperations":32,
+            "maximumSweeps":8,"maximumCharts":8,"maximumChartFaces":32,"maximumPairChecks":128,
+            "maximumConstraintEdges":64,"maximumVertexSources":8,"maximumFaceSources":8,
+            "maximumSkinInfluences":8,"maximumSolverIterations":64,"maximumOutputVertices":64,"maximumLabelBytes":64,
+            "minimumDoubleArea":1e-8,"splitRatio":1.4,"collapseRatio":0.55,"maximumSurfaceDeviation":0.05,
+            "minimumFaceNormalCosine":0.5,"creaseCosine":0.7,"maximumSkinWeightChange":0.25,"minimumFlipImprovement":0.0,
+            "uvTolerance":1e-6,"uvSolverTolerance":1e-6,"maximumConformalStretch":10.,"maximumAreaRatio":10.,
+            "maximumSeamLength":100.,"maximumSeamEdges":32,"atlasPadding":0.01,"requireTargetBand":false,
+            "requireUniqueUV":false,"requirePositiveUV":false,"maximumExportCoordinateError":1e-6,
+            "maximumExportNormalError":1e-6,"maximumExportUVError":1e-6,"maximumExportWeightError":1e-6,
+            "exportEditRatio":0.01,"maximumEditTrials":32});
+        let verified=crate::owned_surface::verify_export(asset,&reopened,&requirements,&bounds,&mut b,&c).unwrap();
+        let mut raster=json!({"schema":"asterion.native-protected-lit-refinement-raster/1",
+            "target":{"component":"surface","sourceFace":0},"samples":[ticks(0,1),ticks(1,2),ticks(1,1)],
+            "minimumProtectedPixelsPerSample":16,"maximumProtectedMaskMismatchPixels":0,
+            "minimumChangedProtectedPixels":8,"minimumDirectionalResponsePixels":8,
+            "camera":{"projection":"orthographic","position":[2.,5.,4.],"target":[0.7,0.,0.7],"up":[0.,0.,1.],
+                "near":0.01,"far":20.,"height":3.},
+            "lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.1,0.,1.],"radiance":[1.,1.,1.]}]},"background":[0,0,0,0],
+            "pairLimits":{"schema":"asterion.native-conventional-scene-sample-parity/1","width":40,"height":40,
+                "maximumChannelError8Bit":4,"maximumDepthDisplacementMetres":0.0001,"maximumCoverageMismatchPixels":0,
+                "minimumJointForegroundPixels":16,"requireParityForAlternate":true,"requireForegroundComponentAgreement":true,
+                "maximumVisibleFragmentOpacityError8Bit":0,
+                "renderBudget":{"decodedBytes":33554432,"fragmentWork":100000000}}});
+        let checked=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&mut b,&c).unwrap();
+        assert_eq!(checked["state"],"sampled-lit-decoded-refinement-agreement");
+        raster["target"]["sourceFace"]=json!(1); // unrelated visible geometry is insufficient
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&mut b,&c).is_err());
+        raster["target"]["sourceFace"]=json!(0);
+        raster["lighting"]["directional"][0]["radiance"]=json!([0.,0.,0.]); // matched darkness is insufficient
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&mut b,&c).is_err());
         reopened["parts"][0]["tangents"][4][3]=json!(-1.);
         assert!(read(&reopened,&mut b).is_err());
         source["timeline"]["channels"][1]["samples"][0][2][2]=json!(-0.125);

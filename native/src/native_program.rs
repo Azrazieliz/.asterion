@@ -980,12 +980,26 @@ impl Machine<'_,'_,'_>{
                 let closed_depth=if let Some(witness)=e.get("closedDepthEvidence"){self.eval(witness,scope,depth+1)?}else{Value::Null};
                 let trim=if let Some(cut)=e.get("trimPlane"){self.eval(cut,scope,depth+1)?}else{Value::Null};
                 let decoded_cap=if let Some(scope_value)=e.get("decodedCapPoseScope"){self.eval(scope_value,scope,depth+1)?}else{Value::Null};
+                let rendered=if e["op"]=="geometry.verify-export"{
+                    if let Some(request)=e.get("renderedRefinement"){self.eval(request,scope,depth+1)?}else{Value::Null}
+                }else{Value::Null};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: editable surface live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=if e["op"]=="geometry.prepare-surface"{crate::owned_surface::prepare(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
                     else if e["op"]=="geometry.verify-radial-interfaces"{crate::owned_surface::verify_radial_interfaces(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
-                    else{crate::owned_surface::verify_export_with_evidence(&asset,&decoded,&requirements,&policy,&open_depth,&closed_depth,&trim,&decoded_cap,&mut numerical,self.budget.cancellation())};
+                    else{
+                        let cancel=self.budget.cancellation();
+                        crate::owned_surface::verify_export_with_evidence(&asset,&decoded,&requirements,&policy,&open_depth,&closed_depth,&trim,&decoded_cap,&mut numerical,cancel)
+                            .and_then(|mut evidence|{
+                                if !rendered.is_null(){
+                                    let observation=crate::owned_codec::observe_protected_surface_raster(
+                                        &rendered["original"],&asset,&decoded,&evidence,&rendered["request"],&mut numerical,cancel)?;
+                                    evidence["sampledProtectedLitRaster"]=observation;
+                                }
+                                Ok(evidence)
+                            })
+                    };
                 self.finish_numerical(&numerical,result)?
             }
             "geometry.ray-query"=>{
