@@ -74,6 +74,13 @@ pub(super) fn original_attachment_digest(assembled:&Value,b:&mut Budget,c:&Atomi
     })
 }
 
+pub(super) fn overlaps_capture(source:&Value,prior:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.with_live_scope(|b|{
+        let own=identities(source,b,c)?;
+        let other=identities(prior,b,c)?;
+        Ok(shared_identity(&own,&other,b,c)?||original_source_pin(prior,&own,b,c)?)
+    })
+}
 fn independent(source:&Value,request:&Value,attached:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let ids=identities(source,b,c)?;
     if ids.iter().any(BTreeSet::is_empty){return Err("E_EVIDENCE: complete independent source work and capture ancestry".into());}
