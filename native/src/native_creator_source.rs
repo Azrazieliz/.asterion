@@ -82,42 +82,72 @@ impl NativeSession{
                     return Err("E_STALE: actual original source byte identity, type or extent differs from its grant".into());
                 }
                 let modality=operative::field(source,"modality")?;
-                if !matches!(modality,"image"|"audio"|"video"|"geometry"|"text"){return Err("E_TYPE: owned source observation modality".into());}
-                let enrolled=profile["payload"]["data"]["observationOperations"][modality].as_array().ok_or("E_INCOMPLETE: actual E09 owned modality observers")?;
-                let operation=if let Some(selected)=source["observationOperation"].as_str(){
-                    if !enrolled.iter().any(|entry|entry==selected){return Err("E_PERMISSION: source observer is outside the actual E09 enrollment".into());}selected
-                }else{enrolled.as_slice().first().filter(|_|enrolled.len()==1).and_then(Value::as_str).ok_or("E_AMBIGUOUS: exact owned source observer capacity must be selected by the host evidence grant")?};
-                if !self.source.reader.manifest().manifest.exports.contains_key(operation){return Err("E_INCOMPLETE: actual E09 owned source observer is not callable".into());}
-                let mut roots=vec![source["sha256"].clone()];let mut schedule=Value::Null;
-                if let Some(clock)=source.get("clockEvidence"){
-                    let clock_id=operative::field(clock,"source")?;
-                    if !names.iter().any(|value|value==clock_id){return Err("E_PERMISSION: actual Ugoira frame clock was not included in the requested evidence scope".into());}
-                    let clock_source=actual_source(configuration,clock_id,self.now)?;
-                    let mut clock_query=clock_source["resource"].clone();clock_query["id"]=clock_query["object"].clone();clock_query["operation"]=json!("get");
-                    let actual=self.query_metered(&clock_query,b,cancel.clone())?;
-                    let row=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual immutable Ugoira frame clock")?[0].clone();
-                    let digest=operative::digest("native-creator-evidence-record",&row)?;
-                    if clock_source["kind"]!="native-record"||clock_source["digest"]!=digest{return Err("E_STALE: actual independent source clock binding changed".into());}
-                    schedule=row.pointer(operative::field(clock,"pointer")?).ok_or("E_EVIDENCE: actual source frame clock selection")?.clone();roots.push(json!(digest));
+                if modality=="character-calibrated-original"{
+                    // The K01 metric and direct RGB-D operators independently
+                    // read/qualify these originals. Do not divert depth JSON
+                    // through learned text interpretation or assert recognition
+                    // of a camera image at byte admission.
+                    let identity=operative::field(request,"identity")?;
+                    let allowed=profile["payload"]["data"]["characterMetricOriginalInputs"][identity].as_array()
+                        .ok_or("E_PERMISSION: calibrated Character source is outside the actual E09 enrollment")?;
+                    let mut matching=0usize;
+                    for row in allowed{
+                        b.charge(1,0)?;
+                        if row["sha256"]==source["sha256"]&&["namespace","revision","object"].into_iter()
+                            .all(|key|row["handle"][key]==handle[key]){matching+=1;}
+                    }
+                    if request["derivative"]!="K01"||matching!=1||
+                        !matches!(info["mime"].as_str(),Some("application/json"|"image/png")){
+                        return Err("E_PERMISSION: calibrated Character source does not match one exact target, authorized resource and admitted digest".into());
+                    }
+                    let name=format!("evidence:{}@{}/{}",operative::field(handle,"namespace")?,operative::field(handle,"revision")?,operative::field(handle,"object")?);
+                    let descriptor=json!({"mime":info["mime"],"size":info["size"],"bytes":info["size"],"sha256":info["sha256"],"chunks":info["chunks"]});
+                    media.insert(name.clone(),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
+                        "evidence":[source["sha256"]],"lineage":{"rights":source["rightsReceipt"],"provenance":source["provenance"],
+                            "sourceHash":source["sha256"],"canonicalAssetId":source["canonicalAssetId"]},"claimsCanonicalTruth":false}));
+                    json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"source":handle,
+                        "groups":source["groups"],"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],
+                        "native":{"observations":[],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
+                            "calibratedOriginalAdmission":"signed-K01-metric-input-descriptor-only",
+                            "epistemic":"uninterpreted-calibrated-original","claimsCanonicalTruth":false}})
+                }else{
+                    if !matches!(modality,"image"|"audio"|"video"|"geometry"|"text"){return Err("E_TYPE: owned source observation modality".into());}
+                    let enrolled=profile["payload"]["data"]["observationOperations"][modality].as_array().ok_or("E_INCOMPLETE: actual E09 owned modality observers")?;
+                    let operation=if let Some(selected)=source["observationOperation"].as_str(){
+                        if !enrolled.iter().any(|entry|entry==selected){return Err("E_PERMISSION: source observer is outside the actual E09 enrollment".into());}selected
+                    }else{enrolled.as_slice().first().filter(|_|enrolled.len()==1).and_then(Value::as_str).ok_or("E_AMBIGUOUS: exact owned source observer capacity must be selected by the host evidence grant")?};
+                    if !self.source.reader.manifest().manifest.exports.contains_key(operation){return Err("E_INCOMPLETE: actual E09 owned source observer is not callable".into());}
+                    let mut roots=vec![source["sha256"].clone()];let mut schedule=Value::Null;
+                    if let Some(clock)=source.get("clockEvidence"){
+                        let clock_id=operative::field(clock,"source")?;
+                        if !names.iter().any(|value|value==clock_id){return Err("E_PERMISSION: actual Ugoira frame clock was not included in the requested evidence scope".into());}
+                        let clock_source=actual_source(configuration,clock_id,self.now)?;
+                        let mut clock_query=clock_source["resource"].clone();clock_query["id"]=clock_query["object"].clone();clock_query["operation"]=json!("get");
+                        let actual=self.query_metered(&clock_query,b,cancel.clone())?;
+                        let row=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual immutable Ugoira frame clock")?[0].clone();
+                        let digest=operative::digest("native-creator-evidence-record",&row)?;
+                        if clock_source["kind"]!="native-record"||clock_source["digest"]!=digest{return Err("E_STALE: actual independent source clock binding changed".into());}
+                        schedule=row.pointer(operative::field(clock,"pointer")?).ok_or("E_EVIDENCE: actual source frame clock selection")?.clone();roots.push(json!(digest));
+                    }
+                    let request=json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
+                        "resource":handle,"objective":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],"obligations":request["obligations"],"goals":request["objective"]["goals"]},
+                        "evidence":roots,"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"track":source["track"],"schedule":schedule,"embeddedImage":source["embeddedImage"]}});
+                    let output=self.invoke_metered(&request,b,cancel.clone())?;self.check_output_retention(&output["dependencies"],"export",cancel)?;
+                    let actual=&output["result"];
+                    if actual["state"]!="unaccepted-observations"||actual["sourceRevision"]!=self.source.revision()||actual["sourceBytesPreserved"]!=true||
+                        actual["completeSourceCoverage"]!=true||actual["canonicalWrite"]!=false||actual["receiverAdaptation"]!=false{
+                        return Err("E_INCOMPLETE: actual E09 perception did not cover and preserve its original source".into());
+                    }
+                    safe_observations(&actual["observations"],&mut usize::try_from(b.limits.memory_bytes/128)?)?;
+                    let name=format!("evidence:{}@{}/{}",operative::field(handle,"namespace")?,operative::field(handle,"revision")?,operative::field(handle,"object")?);
+                    let descriptor=json!({"mime":info["mime"],"size":info["size"],"bytes":info["size"],"sha256":info["sha256"],"chunks":info["chunks"]});
+                    media.insert(name.clone(),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
+                        "evidence":roots,"lineage":{"rights":source["rightsReceipt"],"provenance":source["provenance"],"sourceHash":source["sha256"],"canonicalAssetId":source["canonicalAssetId"]},"claimsCanonicalTruth":false}));
+                    json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"groups":source["groups"],"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],
+                        "native":{"observations":actual["observations"],"source":actual["source"],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
+                        "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"mechanism":output["mechanism"],"seed":request["seed"],"receipt":output["receipt"]},"epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false},
+                        "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
                 }
-                let request=json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
-                    "resource":handle,"objective":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],"obligations":request["obligations"],"goals":request["objective"]["goals"]},
-                    "evidence":roots,"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"track":source["track"],"schedule":schedule,"embeddedImage":source["embeddedImage"]}});
-                let output=self.invoke_metered(&request,b,cancel.clone())?;self.check_output_retention(&output["dependencies"],"export",cancel)?;
-                let actual=&output["result"];
-                if actual["state"]!="unaccepted-observations"||actual["sourceRevision"]!=self.source.revision()||actual["sourceBytesPreserved"]!=true||
-                    actual["completeSourceCoverage"]!=true||actual["canonicalWrite"]!=false||actual["receiverAdaptation"]!=false{
-                    return Err("E_INCOMPLETE: actual E09 perception did not cover and preserve its original source".into());
-                }
-                safe_observations(&actual["observations"],&mut usize::try_from(b.limits.memory_bytes/128)?)?;
-                let name=format!("evidence:{}@{}/{}",operative::field(handle,"namespace")?,operative::field(handle,"revision")?,operative::field(handle,"object")?);
-                let descriptor=json!({"mime":info["mime"],"size":info["size"],"bytes":info["size"],"sha256":info["sha256"],"chunks":info["chunks"]});
-                media.insert(name.clone(),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
-                    "evidence":roots,"lineage":{"rights":source["rightsReceipt"],"provenance":source["provenance"],"sourceHash":source["sha256"],"canonicalAssetId":source["canonicalAssetId"]},"claimsCanonicalTruth":false}));
-                json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"groups":source["groups"],"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],
-                    "native":{"observations":actual["observations"],"source":actual["source"],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
-                    "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"mechanism":output["mechanism"],"seed":request["seed"],"receipt":output["receipt"]},"epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false},
-                    "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
             }else{return Err("E_EVIDENCE: actual original bytes or native records required; descriptions are not source observations".into());};
             let bytes=crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?;retained=retained.checked_add(bytes).ok_or("E_LIMIT: retained construction observations")?;
             if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: actual complete evidence context".into());}

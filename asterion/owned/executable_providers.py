@@ -1729,6 +1729,13 @@ class ExecutableNativeConstructor:
                 if character_metric:
                     assembly.data.setdefault("characterMetricAcquisitionScopes",{})[label]={
                         identity:list(scopes) for identity,scopes in character_metric.items()}
+                    originals=assembly.data.setdefault("characterMetricOriginalInputs",{})
+                    for identity,scopes in character_metric.items():
+                        rows=originals.setdefault(identity,[])
+                        for scope in scopes.values():
+                            for original in scope["roster"]:
+                                if original["sha256"] and original not in rows:
+                                    rows.append(original)
                 plans.append({**plan,"operation":"reconstruct/native/K01/"+label,"kind":"native-character-reconstruction",
                     "derivative":"K01","entries":{"vocal":"acquire/vocal-identity/"+label},"vocal_policy":vocal,
                     "character_metric":character_metric,

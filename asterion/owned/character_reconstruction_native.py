@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ..knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj,Program,character_voice_contract
 from ..knowledge_vocal_acquisition import compile_vocal_identity
-from ..knowledge_character_metric_surface import RESULT_SCHEMA
+from ..knowledge_character_metric_surface import RESULT_SCHEMA, creator_metric_port_rows
 from ..knowledge_providers import ordinary_contract
 from ..knowledge_vocal_nasal import native_nasal_scope_functions
 from .knowledge_reconstruction_native import G,All,Not,Unique,Flat
@@ -44,20 +44,18 @@ def metric_fit_program():
 def metric_reconstruction_operation(namespace,plan,operations):
     catalog=plan.get("character_metric",{})
     selected=G(I("/objective"),"/nativeInputs/characterMetricScope",None)
-    current=V("entry")
     result=C(None)
     for identity,scopes in catalog.items():
         for scope,row in scopes.items():
             value=G(native_invocation(namespace,operations.get(row["operation"],row["operation"]),
                 R(identity=I("/objective/identity"),request=R(scope=C(scope)),evidence=I("/evidence"))),"/result")
             result=T(Both(Q("eq",I("/objective/identity"),C(identity)),Q("eq",V("chosen"),C(scope))),value,result)
-    roots=Map(I("/evidence"),G(V("item"),"/root"))
-    disjoint=All(G(current,"/sourceRoots"),Q("in",V("item"),V("roots")))
+    rows=creator_metric_port_rows(G(At(V("entry"),C(1)),"/roster"),I("/evidence"))
+    disjoint=All(rows,Q("eq",Len(V("item")),C(1)))
     return L([
-        ("roots",roots),
         ("entries",Flat(Map(Filter(Entries(C(catalog)),Q("eq",At(V("item"),C(0)),I("/objective/identity"))),
             Entries(At(V("item"),C(1)))))),
-        ("possible",Filter(V("entries"),L([("entry",At(V("item"),C(1)))],disjoint))),
+        ("possible",Filter(V("entries"),L([("entry",V("item"))],disjoint))),
         ("chosen",T(Q("ne",selected,C(None)),Require(
             Q("in",selected,Map(V("possible"),At(V("item"),C(0)))),selected,
             "actual-authorized-metric-scope-and-source-roster"),
@@ -72,7 +70,8 @@ def metric_reconstruction_operation(namespace,plan,operations):
                 Q("eq",G(V("candidate"),"/canonicalMutation"),C(False))),V("candidate"),
                 "actual-source-backed-metric-Character-candidate")),
             ("enrolled",At(Filter(V("possible"),Q("eq",At(V("item"),C(0)),V("chosen"))),C(0))),
-            ("roots",G(At(V("enrolled"),C(1)),"/sourceRoots")),
+            ("roots",Unique(Map(creator_metric_port_rows(G(At(V("enrolled"),C(1)),"/roster"),I("/evidence")),
+                G(At(V("item"),C(0)),"/root")))),
             ("uncertainty",List(R(scope=C("Character reconstruction"),status=C("inferred-unaccepted"),
                 reason=C("Closed original-depth geometry is fitted; unseen identity, rig and unobserved appearance are not acquired.")))),
         ],R(fits=R(**{METRIC_FIT:R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("K01"),

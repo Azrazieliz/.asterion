@@ -172,7 +172,8 @@ def test_creator_metric_originals_use_the_same_real_solver_without_a_target_pack
     entry=scopes["CH000123"]["body"]
     actual=assembly.programs[entry["operation"]]
     observer=list(walk(actual))
-    assert set(entry["sourceRoots"])=={"fit-root","check-root"}
+    assert {row["sha256"] for row in entry["roster"]}=={"a"*64,"b"*64}
+    assert {row["handle"]["object"] for row in entry["roster"]}=={"capture:fit","capture:heldout"}
     assert "exact-Creator-K01-target-and-original-capture-roster" in observer
     assert "require-actual-independent-metric-mesh-and-closed-topology" in observer
     assert len([node for node in observer if isinstance(node,dict) and node.get("op")=="geometry.reconstruct-solid"])==1

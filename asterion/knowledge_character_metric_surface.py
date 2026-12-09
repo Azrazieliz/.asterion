@@ -368,6 +368,36 @@ def install_metric_surface(assembly, character, authorized):
     install_matched_metric_body(assembly,source,prepared,authorized)
 
 
+def creator_metric_port_rows(roster,evidence):
+    """Match actual immutable source handles, never confuse labels with digests."""
+    from .owned.knowledge_reconstruction_native import G as ordinary_get
+    authority=V("metricEnrolledOriginal")
+    source=V("metricActualOriginal")
+    handle=ordinary_get(source,"/source",ordinary_get(source,"/native/nativeResource/source",{}))
+    expected=G(authority,"/handle")
+    output=Filter(evidence,Both(
+        *[Q("eq",ordinary_get(handle,"/"+part,None),G(expected,"/"+part))
+            for part in ("namespace","revision","object")],
+        T(Q("eq",G(authority,"/sha256"),C(None)),C(True),
+            Q("eq",ordinary_get(source,"/sha256",None),G(authority,"/sha256")))),"metricActualOriginal")
+    return Map(roster,output,"metricEnrolledOriginal")
+
+
+def creator_metric_roster(entry):
+    roster=[]
+    def add(handle,sha=None):
+        pin={key:handle[key] for key in ("namespace","revision","object")}
+        candidate={"handle":pin,"sha256":sha}
+        if any(row["handle"]==pin and row!=candidate for row in roster):
+            fail("invalid_character_metric_surface","One immutable enrolled original handle has conflicting source digests")
+        if candidate not in roster:
+            roster.append(candidate)
+    for row in entry["originals"]:
+        add(row,row["sha256"])
+        for witness in row.get("frameRegistration",{}).get("worldCaptures",{}).values():
+            add(witness)
+    return roster,add
+
 def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
     """Compile the real measured reconstruction before the target K01 exists."""
     if enrollment is None:
@@ -387,7 +417,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             ordinary_contract("creator","K01-decode-metric-original",["bytes"],["value","sourceSha256"]),kernel="media.decode")
         for scope_index,(key,entry) in enumerate(prepared.items()):
             # Registered source scopes are compiler data, not caller-supplied arrays.
-            roots={r["evidenceRoot"]:r["sha256"] for r in entry["originals"]}
+            roster,register=creator_metric_roster(entry)
             program=compile_metric_surface(assembly.namespace,assembly.operation(decode),{key:entry},p)
             bindings=[("metric",program["body"])]
             result=V("metric")
@@ -408,10 +438,10 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 if set(inputs)&set(program["functions"]):
                     fail("invalid_character_metric_surface","Independent Creator metric and original material readers must remain distinct")
                 program["functions"].update(inputs)
-                for root,cap in material["capturePins"].items():
-                    roots[root]=None
+                for capture in captures["captures"]:
+                    register(capture["witness"])
                     for part in ("color","depth"):
-                        roots[cap[part]["sourceRoot"]]=cap[part]["sha256"]
+                        register(capture[part],capture[part]["sha256"])
                 bindings.extend([
                     ("scope",G(V("metric"),"/scope")),
                     ("materialInputs",Call("hull.body-appearance.all",R(frame=G(V("scope"),"/frame"),component=G(V("scope"),"/component")))),
@@ -434,16 +464,14 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             name=prefix+f"K01-measured-scope-{index}-{scope_index}"
             # Every candidate path is bound to the exact admitted construction
             # identity and to real source records supplied to this Creator run.
-            evidence=I("/evidence")
             from .owned.knowledge_reconstruction_native import All
-            evidence_check=All(C(list(roots)),Q("eq",Len(Filter(evidence,Both(Q("eq",G(V("original"),"/root"),V("item")),
-                T(Q("eq",At(C(roots),V("item")),C(None)),C(True),
-                    Q("eq",G(V("original"),"/sha256"),At(C(roots),V("item"))))),"original")),C(1)))
+            actual=creator_metric_port_rows(C(roster),I("/evidence"))
+            evidence_check=All(actual,Q("eq",Len(V("item")),C(1)))
             body=Require(Both(Q("eq",I("/identity"),C(identity)),Q("eq",I("/request/scope"),C(key)),evidence_check),
                 L(bindings,result),"exact-Creator-K01-target-and-original-capture-roster")
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
                     "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial"],nullable=["independentMaterial"]),
                 dependencies=[{"table":"mechanisms","id":assembly.operation(decode)}])
-            catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"sourceRoots":list(roots)}
+            catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"roster":roster}
     return catalog
