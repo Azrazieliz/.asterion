@@ -22430,7 +22430,7 @@
     "deferred_integration_scope": "WP09 exclusively owned by parallel conversation; await independently justified WP04 source closure."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "376f6c467aad8f05029cb3a3b94896bc17dcb783",
+    "preservedSourceCheckpoint": "6c321f5859c948e0c194c9739240167572db3191",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -24154,6 +24154,11 @@
         "sha": "376f6c467aad8f05029cb3a3b94896bc17dcb783",
         "scope": "Preserve captured radiance as an independently readable unlit conventional view",
         "entry": "native/src/owned_poisson_capture_color.rs"
+      },
+      {
+        "sha": "6c321f5859c948e0c194c9739240167572db3191",
+        "scope": "Export independently reopened K01 diffuse views as bounded unlit GLB",
+        "entry": "asterion/knowledge_character_surface_completion.py"
       }
     ],
     "openDefects": [
@@ -24162,7 +24167,7 @@
       "ASRC-013"
     ],
     "currentRemaining": [
-      "K01: the editable inferred body now consumes actual attached geometry and fitted rest appearance without making rig completion a prerequisite. Typed correction protects measured anatomy and material coordinates and leaves the new result unqualified. E04 now consumes the exact pinned frozen native body and its diffuse without receiver fitting, separately from the independently enrolled rig route. Complete independent Character population, generalized unseen topology and appearance not supported by admitted capture or learned evidence, full adaptive assembly/rig/equipment, and evaluated production competence remain open.",
+      "K01: the editable inferred body now consumes actual attached geometry and fitted rest appearance without making rig completion a prerequisite. Typed correction protects measured anatomy and material coordinates and leaves the new result unqualified. E04 now consumes the exact pinned frozen native body and its diffuse without receiver fitting, separately from the independently enrolled rig route. The exact immutable native reconstruction now has a standard unlit GLB view with independently reopened geometry, bounded chart color, no cracks, and retained measured/inferred/diagnostic distinctions. General relightable and rigged conventional parity, complete independent Character population, generalized unseen topology and appearance without compatible evidence, full adaptive assembly/rig/equipment, and evaluated production competence remain open.",
       "E03: the normal measured-depth option derives fitting domains and resolution from the pinned fit cohort and can construct registered multi-component scenes without a handcrafted preset. An enrolled primary original routes measured open topology to the independent patch path without assuming the asset is watertight, and finite scene bounds limit the closed-workspace reservation. Optional captured linear RGB from the original calibrated depth lattice uses scene first hits, operative bounded joint color fitting, held-out residuals, and decoded conventional COLOR_0; unsupported areas remain diagnostic, not albedo or canon. The separate sampled optics gate independently observes layered transparency against calibrated live backdrops. General unregistered imagery, appearance under arbitrary natural light, and continuous original/GLB raster equivalence remain open.",
       "K06/E04 mechanics: shared rigid, articulated and deforming source terms are cancelled before independent moving-triangle collision qualification. A signed moving focal vertex/face seat now provides verified generalized normal reactions to the existing signed finite contact and Coulomb solve. Original-bound finite area footprints now supply overlap-constrained patch-average traction under uniquely observable simultaneous load or conservatively bound ambiguous allocation. Local pressure distributions, centers of pressure, generalized moving edge manifolds, and unrestricted automatic impulse/friction/contact discovery remain open.",
       "E04 fluid and artwork: no new broad fluid or planar inference closure claimed in this batch; preserve the bounded complete admitted-scene rotor GLB and measured registered texture source mechanisms. Unrestricted floating/multi-body hydrodynamics and arbitrary inferred artwork under unregistered views remain open.",
@@ -24170,7 +24175,7 @@
       "Acquisition and integration: K01/E03 selected originals remain exact, source/fit/heldout cohorts remain distinct, and the bound compiled mechanisms do not retrain their receivers. Full one-pass Nexus traversal competence across K01/K06/E03/E04, and final WP09 semantic integration, are not established by this batch."
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
-    "latestBatchBase": "9d5ddab9136afb21113226e652e4f4538b74213f",
-    "latestBatchSourceCommits": 21
+    "latestBatchBase": "1c3a9b0ee5477758fd4e0dd25a60eddbfab86b84",
+    "latestBatchSourceCommits": 1
   }
 }
