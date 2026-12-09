@@ -1820,9 +1820,22 @@ class ExecutableNativeConstructor:
                         raise OwnedFault("permission_denied","Native Knowledge reconstruction calibration is outside actual acquired evidence")
                     reconstruction_entries=({"audio_decode":prefix+"source-audio"} if derivative=="K05" else
                         {"image_decode":prefix+"source-image","geometry_decode":geometry_decode} if derivative=="K04" else
-                        {"geometry_decode":geometry_decode,"video_decode":prefix+"source-video",
-                            "json_decode":codec(prefix+"motion-original-json","json",kernel="media.decode")})
+                        {"geometry_decode":geometry_decode,"json_decode":codec(prefix+"motion-original-json","json",
+                            kernel="media.decode",maximumBytes=reconstruction["maximumNativeSourceBytes"])})
                     if derivative=="K06":
+                        from .animation_loop_observation_native import CODEC_LIMITS as MOTION_VIDEO_CODEC_LIMITS
+                        contracted_video=observation_profiles["video"]["decode_limits"]
+                        if any(type(contracted_video.get(key)) is not int or contracted_video[key]<=0 for key in MOTION_VIDEO_CODEC_LIMITS):
+                            raise OwnedFault("invalid_motion_acquisition","Original Motion region measurements need actual bounded presentation decoding")
+                        video_regions=prefix+"motion-original-video-regions"
+                        codecs.append({"operation":video_regions,"kernel":"media.decode","max_input_bytes":maximum_input,
+                            "program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                **{key:contracted_video[key] for key in MOTION_VIDEO_CODEC_LIMITS},
+                                "motionObservation":{key:reconstruction[key] for key in ("maximumObservations","maximumPixelsPerObservation")}},
+                            "contract":contract(video_regions,["bytes","track","schedule","regions"],
+                                ["rows","width","height","sourceSha256","originalFrameCount","completeOriginalClockObserved","originalSourcePreserved"],
+                                nullable=("track","schedule"))})
+                        reconstruction_entries["video_decode"]=video_regions
                         observer_operation=prefix+"motion-original-path-observations"
                         observer_program={"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
                             **reconstruction["observationNumerics"],"operation":"observe-path"}

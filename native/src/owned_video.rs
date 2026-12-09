@@ -9,6 +9,9 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{io::{BufRead,Cursor,Read,Seek,SeekFrom},sync::atomic::{AtomicBool,Ordering}};
 
+#[path="owned_video_motion_observation.rs"]
+mod motion_observation;
+
 #[derive(Clone,Copy,Debug)]
 struct Time {n:i128,d:u128}
 fn gcd(mut a:u128,mut b:u128)->u128{while b!=0{let r=a%b;a=b;b=r;}a}
@@ -1112,6 +1115,19 @@ fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>
 }
 
 fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut observation=program.get("motionObservation")
+        .map(|policy|motion_observation::Observation::admit(policy,inputs,b,c)).transpose()?;
+    if let Some(probe)=observation.as_mut(){
+        let mut visit=|frame,canvas:&RgbaImage,scope:&mut Budget|probe.visit(frame,canvas,scope,c);
+        let source=if bytes.starts_with(b"GIF87a")||bytes.starts_with(b"GIF89a"){Some(gif(bytes,program,b,c,Some(&mut visit)))}
+            else if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){Some(apng(bytes,program,b,c,Some(&mut visit)))}
+            else if bytes.starts_with(b"PK\x03\x04"){Some(ugoira(bytes,inputs,program,b,c,Some(&mut visit)))}
+            else{None};
+        if let Some(parsed)=source{
+            let(_,clocks,metadata,_)=parsed?;
+            return observation.take().ok_or("E_INTEGRITY: actual Motion observer")?.finish(clocks,metadata,bytes,b,c);
+        }
+    }
     if bytes.starts_with(b"GIF87a")||bytes.starts_with(b"GIF89a"){
         let(images,clocks,metadata,total)=gif(bytes,program,b,c,None)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
@@ -1124,7 +1140,7 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
         let(images,clocks,metadata,total)=ugoira(bytes,inputs,program,b,c,None)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
     }
-    let selection=phase_pixel_window(program,inputs)?;
+    let selection=if let Some(probe)=&observation{Some(probe.range()?)}else{phase_pixel_window(program,inputs)?};
     let maximum=required(program,"maximumFrames")?;
     let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
@@ -1147,15 +1163,16 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     b.reserve(8192)?;
     let mut decoder=vp8_decoder::Decoder::new();
     decoder.set_max_pixels(maximum_frame.try_into()?);
-    let retained_extent=selection.as_ref().map_or(packets.len(),|span|span.len());
-    if retained_extent>packets.len(){return Err("E_CLOCK: actual source cannot contain the declared phase window".into());}
+    if selection.as_ref().is_some_and(|span|span.end>packets.len()){return Err("E_CLOCK: actual source cannot contain the requested displayed window".into());}
+    let retained_extent=if observation.is_some(){0}else{selection.as_ref().map_or(packets.len(),|span|span.len())};
     let mut images=vector::<RgbaImage>(retained_extent,b)?;
     let mut clocks=vector(packets.len(),b)?;
     let(mut total,mut decoded_work_pixels,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0usize,0u64);
     for (packet_index,packet) in packets.iter().enumerate(){
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
         let raw=span(bytes,packet.start,packet.size)?;
-        let keep=selection.as_ref().is_none_or(|span|span.contains(&clocks.len()));
+        let keep=observation.as_ref().map_or_else(
+            ||selection.as_ref().is_none_or(|span|span.contains(&clocks.len())),|probe|probe.wants(clocks.len()));
         if dependencies.as_ref().is_some_and(|span|!span.contains(&packet_index)){
             b.charge(32,c)?;
             if raw[0]&0x10!=0{clocks.push((packet.time,packet.duration));}
@@ -1222,7 +1239,11 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
         if images.first().is_some_and(|first|first.dimensions()!=image.dimensions()){
             return Err("E_CAPABILITY: changing video display extent requires independent native segments".into());
         }
-        images.push(image);clocks.push((packet.time,packet.duration));
+        if let Some(probe)=observation.as_mut(){
+            probe.visit(clocks.len(),&image,b,c)?;
+            drop(image);b.release(u64::try_from(amount(count,4)?)?);
+        }else{images.push(image);}
+        clocks.push((packet.time,packet.duration));
     }
     // Invisible VP8 reference packets still carry an actual source clock. A
     // held final displayed frame extends to the source end, not a guessed FPS.
@@ -1233,6 +1254,9 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     }
     drop(decoder);b.release(decoder_storage+8192);
     let packet_memory=held(&packets)?;drop(packets);b.release(packet_memory);
+    if let Some(probe)=observation{
+        return probe.finish(clocks,metadata,bytes,b,c);
+    }
     if let Some(selection)=selection{
         let channels=required(&program["phaseAcquisition"],"channels")?;
         finish_phase_window(images,clocks,metadata,total,bytes,selection,channels,b,c)
