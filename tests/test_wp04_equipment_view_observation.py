@@ -32,3 +32,25 @@ def test_two_real_atlas_selections_bind_both_decoded_viewport_captures():
         validate_equipment_request(forged,frozen,expected_binding=True)
     with pytest.raises(OwnedFault,match="requires the actual source experiment"):
         validate_equipment_request({},frozen,expected_binding=True)
+
+
+def test_equipment_correspondence_observer_discriminates_copied_other_asset_relations():
+    from asterion.owned.contracts import Budget
+    from asterion.owned.wp04_equipment_view_observation import _feature_links
+    budget=Budget(1<<20,100_000,1<<20)
+    mesh={"id":"own:3d"}
+    vector={"id":"own:2d","native":{"paths":[{"id":"trim"}]},
+        "palette":{"native":{"swatches":[{"feature":"own:trim","rgb":[55,75,95]}]}}}
+    steps={"correspondence":{"correspondences":[
+        {"feature":"own:trim","representation":"own:3d","locator":{"kind":"triangle-barycentric","triangle":1}},
+        {"feature":"own:trim","representation":"own:2d","locator":{"kind":"path-point","path":"/paths/0","id":"trim"}}]}}
+    witness={"triangle":1,"vectorPath":"/paths/0","vectorPathId":"trim"}
+    _feature_links(steps,mesh,vector,"own:trim",witness,{"triangle":1},budget)
+    copied=deepcopy(steps)
+    copied["correspondence"]["correspondences"][1]["representation"]="other:2d"
+    with pytest.raises(OwnedFault,match="both exact independent representations"):
+        _feature_links(copied,mesh,vector,"own:trim",witness,{"triangle":1},budget)
+    swapped=deepcopy(vector)
+    swapped["palette"]["native"]["swatches"][0]["feature"]="other:trim"
+    with pytest.raises(OwnedFault,match="same exact selected feature"):
+        _feature_links(steps,mesh,swapped,"own:trim",witness,{"triangle":1},budget)

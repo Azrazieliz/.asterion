@@ -102,6 +102,48 @@ def _frame(case, suffix, steps, records, file):
     return frames[0]
 
 
+def _feature_links(feature, mesh, vector, name, reference, selection, budget):
+    # The relation is independent of the selected card label. It must really
+    # address a mounted mesh face and an editable path of that same plate.
+    if not isinstance(reference,dict) or set(reference)!={"triangle","vectorPath","vectorPathId"}:
+        _fail("independent feature incidence is missing")
+    if (type(reference["triangle"]) is not int or reference["triangle"]!=selection["triangle"] or
+            not isinstance(reference["vectorPath"],str) or not reference["vectorPath"].startswith(("/paths/","/layers/"))
+            or not isinstance(reference["vectorPathId"],str) or not reference["vectorPathId"]):
+        _fail("wrong original triangle or independent drawing feature probe")
+    rows=feature.get("correspondence",{}).get("correspondences")
+    if not isinstance(rows,list):
+        _fail("selected feature has no actual cross-representation correspondence")
+    matched={mesh["id"]:[],vector["id"]:[]}
+    for row in rows:
+        budget.charge(work=12)
+        if isinstance(row,dict) and row.get("feature")==name and row.get("representation") in matched:
+            matched[row["representation"]].append(row)
+    if any(len(group)!=1 for group in matched.values()):
+        _fail("selected feature must address both exact independent representations once")
+    surface=matched[mesh["id"]][0].get("locator",{})
+    planar=matched[vector["id"]][0].get("locator",{})
+    if (surface.get("kind")!="triangle-barycentric" or surface.get("triangle")!=reference["triangle"]
+            or planar.get("kind") not in {"path-point","path-segment","bezier-parameter"}
+            or planar.get("path")!=reference["vectorPath"] or planar.get("id")!=reference["vectorPathId"]
+            or exact_pointer(vector["native"],reference["vectorPath"]).get("id")!=reference["vectorPathId"]):
+        _fail("live selected feature incidence does not reach the originally authored path and mesh")
+    swatches=vector.get("palette")
+    if isinstance(swatches,dict):
+        swatches=swatches.get("native",swatches)
+    if isinstance(swatches,dict):
+        swatches=swatches.get("swatches",swatches.get("colors"))
+    if not isinstance(swatches,list):
+        _fail("selected feature's actual plate palette was not reopened")
+    count=0
+    for swatch in swatches:
+        budget.charge(work=2)
+        if isinstance(swatch,dict) and (swatch.get("feature")==name or swatch.get("target")==name):
+            count+=1
+    if count!=1:
+        _fail("the palette below this plate must expose the same exact selected feature")
+
+
 def observe_equipment_views(native, records, truth, budget):
     """Observe source identity, actual display, exact features and scoped state.
 
@@ -119,7 +161,7 @@ def observe_equipment_views(native, records, truth, budget):
     results=[]
     for case in _CASES:
         ref=truth[case]
-        names={"vertices","triangles","feature","legendPointer","legend","plate","palette","mesh","orbit"}
+        names={"vertices","triangles","feature","featureLinks","legendPointer","legend","plate","palette","mesh","orbit"}
         if not isinstance(ref,dict) or set(ref)!=names or not isinstance(ref["feature"],str) or not ref["feature"]:
             _fail("missing separate geometry, feature and visual truth")
         get=lambda name:steps["d29-"+case+"-"+name]["result"]
@@ -153,6 +195,7 @@ def observe_equipment_views(native, records, truth, budget):
         if (feature.get("selection",{}).get("object")!=content["id"] or feature.get("selection",{}).get("feature")!=ref["feature"]
                 or not isinstance(relations,list) or not relations or not isinstance(feature.get("featureRecord"),dict)):
             _fail("active equipment did not resolve its own actual contextual feature relations")
+        _feature_links(feature,mesh,vector,ref["feature"],ref["featureLinks"],selection,budget)
         if not isinstance(ref["legend"],str) or not ref["legend"].strip() or exact_pointer(vector["legend"],ref["legendPointer"])!=ref["legend"]:
             _fail("the independent plate's actual legend is absent or not its own")
         paired=_frame(case,"paired",steps,records,file)
