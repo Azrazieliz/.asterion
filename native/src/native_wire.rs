@@ -87,11 +87,22 @@ impl NativeSession{
         Ok((router,retention))
     }
     pub(super) fn query_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.query_host_metered(q,budget,cancel,None)
+    }
+    pub(super) fn query_metered_retained(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>,retention:&str)->Result<Value>{
+        self.query_host_metered(q,budget,cancel,Some(retention))
+    }
+    fn query_host_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>,retention:Option<&str>)->Result<Value>{
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
         let read_start=router.reads.used();let work=router.resources.work;let memory=router.resources.memory_bytes;
         let outcome=router.call_value_bounded(0,q,work,memory,&cancel);
         settle_wire_work(&router,budget,read_start,work,&outcome)?;
         let(mut result,_)=outcome?;
+        if let Some(retention)=retention{
+            let log=router.consumption.lock().map_err(|_|"E_INTERNAL: native query dependency retention")?;
+            budget.charge(log.bytes.div_ceil(16).saturating_add(1),0)?;
+            self.check_output_retention(&json!(log.entries.values().collect::<Vec<_>>()),retention,&cancel)?;
+        }
         budget.output(&result)?;
         // Host accounting includes wire, authority and recursive query work.
         // The inner router strips these counters before a file-owned query can

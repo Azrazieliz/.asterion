@@ -1808,7 +1808,7 @@ class ExecutableNativeConstructor:
                         rows=originals.setdefault(identity,[])
                         for scope in scopes.values():
                             for original in scope["roster"]:
-                                if original["sha256"] and original not in rows:
+                                if original not in rows:
                                     rows.append(original)
                 plans.append({**plan,"operation":"reconstruct/native/K01/"+label,"kind":"native-character-reconstruction",
                     "derivative":"K01","entries":{"vocal":"acquire/vocal-identity/"+label},"vocal_policy":vocal,
