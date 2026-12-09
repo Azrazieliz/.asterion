@@ -354,6 +354,36 @@ def test_future_actual_paired_spatial_rigid_glb_and_apng_preserve_calibrated_mov
         assert truth["producerNamespace"]==entry["namespace"] and truth["producerRevision"]==entry["revision"]
         assert truth["independentPartition"]=="protected-independent"
         assert len(set(truth["originalMediaSha256"]))>=2 and not (set(truth["originalMediaSha256"])&set(truth["constructionMediaSha256"]))
+        originals={row["sha256"]:row for row in truth["originalCaptures"]}
+        assert set(originals)==set(truth["originalMediaSha256"]) and len(originals)==len(truth["originalCaptures"])
+        sampled={}
+        for row in truth["samples"]:
+            if row.get("frame") is not None:
+                sampled.setdefault(row["originalSha256"],set()).add(tuple(row["originalPixel"]))
+        assert set(sampled)==set(originals)
+        actual_originals={}
+        for digest,original in originals.items():
+            source=owner.request({"method":"nativeQuery","operation":"get","kind":"objects","id":original["object"],"pointer":"/payload"})
+            actual,=source["records"]
+            assert source["complete"] and source["revision"]==evaluator["revision"]
+            scope=actual["value"]["captureAuthority"]
+            assert scope["partition"]=="heldout" and scope["mediaSha256"]==digest and scope["calibration"] and scope["sourceWork"]
+            assert actual["value"]["resource"]==original["resource"] and scope["evidenceRoot"]==original["evidenceRoot"]
+            pin={"resource":original["resource"],"revision":evaluator["revision"]}
+            info=owner.resource_info(pin["resource"],pin["revision"],handle=pin)
+            assert 0<info["size"]<=case["limits"]["maximumFrameBytes"] and info["sha256"]==digest
+            with reserved(budget,2*info["size"]+65536):
+                body=bytearray()
+                for block in owner.stream(pin["resource"],pin["revision"],0,info["size"],handle=pin):
+                    assert len(body)+len(block)<=info["size"]
+                    budget.charge(work=len(block))
+                    body.extend(block)
+                assert len(body)==info["size"] and sha256(body).hexdigest()==digest
+                decoded,_=_scheduled_pixels(bytes(body),{0:sampled[digest]},case["limits"],budget,ordinary_png=True)
+                actual_originals[digest]=decoded[0]["selectedPixels"]
+        for row in truth["samples"]:
+            if row.get("frame") is not None:
+                assert tuple(row["calibratedRgba"])==actual_originals[row["originalSha256"]][tuple(row["originalPixel"])]
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-g06-paired-glb-") as directory:
         run,host=_run(library,case,case["specification"],Path(directory)/"resume",interrupt=True)
         assert run["pauseBoundary"] is not None
