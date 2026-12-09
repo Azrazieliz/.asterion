@@ -59,35 +59,56 @@ def install_retained_metric_surfaces(assembly, retained, prepared, authorized):
                 or not isinstance(location,dict) or any(not isinstance(location.get(k),str) or not location[k] for k in required)
                 or location["revision"]=="self" or not location["object"].startswith(location["namespace"]+":")):
             fail("invalid_character_metric_surface","Retained metric surface requires an authorized immutable candidate and exact content digest")
+        open_patch=prepared[key]["request"]["components"][0].get("mode")=="open-depth-patch"
         readers[key]={"handle":{k:location[k] for k in required+optional if location.get(k) is not None},
-            "scope":prepared[key]["scope"],"evidenceRoot":root,"digest":digest}
+            "scope":prepared[key]["scope"],"evidenceRoot":root,"digest":digest,"open":open_patch}
 
     candidate=V("candidate")
+    witness=G(candidate,"/diagnostics/openDepthEvidence",C(None))
     query={"op":"native.query","request":scoped_request(V("handle"),operation=const("get"),kind=const("objects"),
         id=get(V("handle"),"/object"),pointer=const("/payload"))}
-    port=Program(L([
-        ("grant",At(C(readers),I("/request/scope"))),("handle",G(V("grant"),"/handle")),("query",query),
-        ("candidate",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
-            G(V("query"),"/records"),"exact-authorized-retained-metric-candidate"),C(0)),"/value")),
-        ("representation",Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
-            Q("eq",G(candidate,"/state"),C("supported-inferred-metric-surface")),
-            Q("eq",G(candidate,"/canonicalMutation"),C(False)),
-            Q("eq",G(candidate,"/scope"),G(V("grant"),"/scope")),
-            Q("eq",G(candidate,"/candidateDigest"),G(V("grant"),"/digest")),
-            Q("eq",metric_candidate_digest(G(candidate,"/scope"),G(candidate,"/representation"),
-                G(candidate,"/diagnostics")),G(V("grant"),"/digest"))),
-            G(candidate,"/representation"),"original-retained-metric-surface-scope-and-bytes")),
-    ],R(state=C("retained-supported-metric-surface"),scope=G(V("grant"),"/scope"),
-        representation=V("representation"),receiverTrainingRequired=C(False),canonicalMutation=C(False),
-        constructiveEvidence=metric_originals(candidate,"fit"),validationEvidence=metric_originals(candidate,"heldout"),
-        rigBindingGeometryDigest=metric_rig_geometry_digest(G(V("grant"),"/scope"),V("representation")),
-        source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
-            candidateDigest=G(V("grant"),"/digest"),evidenceRoot=G(V("grant"),"/evidenceRoot")))))
-    assembly.program("character.surface.read-metric-solid",port,
-        ordinary_contract("character","surface-read-metric-solid",["request"],
-            ["state","scope","representation","source","constructiveEvidence","validationEvidence",
-                "rigBindingGeometryDigest","receiverTrainingRequired","canonicalMutation"]))
-    install_retained_metric_shell_reader(assembly)
+    for open_patch, operation, status, retained_status in (
+            (False,"read-metric-solid",METRIC_READY,"retained-supported-metric-surface"),
+            (True,"read-metric-observed-surface",METRIC_OBSERVED_PATCH,"retained-independently-observed-open-metric-surface")):
+        selected={key:grant for key,grant in readers.items() if grant["open"]==open_patch}
+        if not selected:
+            continue
+        scope=G(V("grant"),"/scope")
+        original=G(candidate,"/representation")
+        observed=Both(Q("eq",G(candidate,"/diagnostics/unobservedGeometryState"),C("not-constructed")),
+            Q("eq",G(candidate,"/diagnostics/wholeCharacterCoverageCertified"),C(False)),
+            Q("eq",G(original,"/topology/closedVertexLinkTopology"),C(False)),
+            Q("gt",G(original,"/topology/boundaryLoops"),C(0)),
+            Q("eq",G(original,"/reconstructionEvidence/schema"),C("asterion.open-depth-sheet-kept-observations/1")),
+            Q("eq",G(witness,"/schema"),C("asterion.open-depth-export-evidence/1")),
+            Q("eq",Map(G(witness,"/components"),G(V("item"),"/component")),List(G(scope,"/component"))))
+        port=Program(L([
+            ("grant",At(C(selected),I("/request/scope"))),("handle",G(V("grant"),"/handle")),("query",query),
+            ("candidate",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+                G(V("query"),"/records"),"exact-authorized-retained-metric-candidate"),C(0)),"/value")),
+            ("representation",Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
+                Q("eq",G(candidate,"/state"),C(status)),
+                Q("eq",G(candidate,"/canonicalMutation"),C(False)),
+                Q("eq",G(candidate,"/scope"),scope),
+                Q("eq",G(candidate,"/candidateDigest"),G(V("grant"),"/digest")),
+                Q("eq",metric_candidate_digest(scope,original,G(candidate,"/diagnostics")),G(V("grant"),"/digest")),
+                observed if open_patch else C(True)),
+                original,"original-retained-metric-surface-scope-and-bytes")),
+        ],R(state=C(retained_status),scope=scope,representation=V("representation"),
+            receiverTrainingRequired=C(False),canonicalMutation=C(False),
+            constructiveEvidence=metric_originals(candidate,"fit"),validationEvidence=metric_originals(candidate,"heldout"),
+            rigBindingGeometryDigest=metric_rig_geometry_digest(scope,V("representation")),
+            source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
+                candidateDigest=G(V("grant"),"/digest"),evidenceRoot=G(V("grant"),"/evidenceRoot")),
+            **({"originalOpenDepthEvidence":witness,
+                "targetEdgeLengthMetres":G(candidate,"/diagnostics/frozenSurfacePreparationTargetEdgeMetres")} if open_patch else {}))))
+        fields=["state","scope","representation","source","constructiveEvidence","validationEvidence",
+            "rigBindingGeometryDigest","receiverTrainingRequired","canonicalMutation"]
+        if open_patch:
+            fields+=["originalOpenDepthEvidence","targetEdgeLengthMetres"]
+        assembly.program("character.surface."+operation,port,ordinary_contract("character","surface-"+operation,["request"],fields))
+        if not open_patch:
+            install_retained_metric_shell_reader(assembly)
 
 
 def install_retained_metric_shell_reader(assembly):
@@ -129,8 +150,8 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
     from .knowledge_character_body_rig import body_rig_functions, prepare_body_rig
     if not isinstance(retained,dict) or not set(entries)<=set(retained):
         fail("invalid_character_metric_surface","Rig acquisition must bind an exact retained metric candidate")
-    read_op=assembly.operation("character.surface.read-metric-solid")
     functions={}
+    dependencies=[]
     result=C(None)
 
     def pins_rebound(expression, aliases):
@@ -149,17 +170,26 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
                 or config is None or isinstance(raw,dict) and "measuredAttachmentRegion" in raw):
             fail("invalid_character_metric_surface","Metric rigging needs the actual exact rest pose and full enrolled bare configuration")
         membership={"registeredPoseSha256":rest,"characterForm":enrolled["canonicalForm"],"bareConfigurationSha256":config}
+        roster,_=creator_metric_roster(prepared[key])
         already_used={row[field] for row in prepared[key]["originals"] for field in ("evidenceRoot","sha256")}
+        already_used.update(tuple(row["handle"][k] for k in ("namespace","revision","object")) for row in roster)
         policy,sources=prepare_body_rig(raw,membership,authorized,already_used)
         original=body_rig_functions(policy,sources)
         aliases={name:f"metric.rig.{index}.{name.rsplit('.',1)[-1]}" for name in original}
         for name,fn in original.items():
             functions[aliases[name]]=pins_rebound(fn,aliases)
+        open_patch=prepared[key]["request"]["components"][0].get("mode")=="open-depth-patch"
+        read_op=assembly.operation("character.surface.read-metric-observed-surface" if open_patch
+            else "character.surface.read-metric-solid")
+        if read_op not in dependencies:
+            dependencies.append(read_op)
         result=T(Q("eq",V("selected"),C(key)),
             L([("candidate",G(native_invocation(assembly.namespace,read_op,
                 R(request=R(scope=V("selected")))),"/result")),
                ("poseRequest",R(frame=G(V("candidate"),"/scope/frame"))),
-               ("rigBank",Call(aliases["hull.body-rig.all"],V("poseRequest")))],
+               ("rigBank",Require(Q("eq",G(V("candidate"),"/rigBindingGeometryDigest"),C(policy["bindingGeometryDigest"])),
+                    Call(aliases["hull.body-rig.all"],V("poseRequest")),
+                    "actual-retained-K01-geometry-before-independent-rig-inputs"))],
               {"op":"geometry.bind-character-metric-rig","candidate":V("candidate"),
                "request":R(frame=G(V("poseRequest"),"/frame"),bodyRigBinding=V("rigBank")),"policy":C(policy)}),
             result)
@@ -168,7 +198,8 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
     assembly.program("character.surface.bind-metric-rig",Program(body,functions),
         ordinary_contract("character","surface-bind-metric-rig",["request"],
             ["state","nativeRiggedBody","scope","geometrySource","geometryMutated","canonicalMutation","measuredPoseLibrary"],
-            nullable=["nativeRiggedBody","measuredPoseLibrary"]))
+            nullable=["nativeRiggedBody","measuredPoseLibrary"]),
+        dependencies=[{"table":"mechanisms","id":op} for op in dependencies])
 
 
 def install_matched_metric_body(assembly, source, prepared, authorized):
@@ -198,16 +229,18 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
     combination={}
     retained={}
     for key,config in specs.items():
-        if not isinstance(config,dict) or not {"rig","appearance"}<=config.keys() or set(config)-{"rig","appearance","scene"}:
-            fail(fault,"Choose the measured rig and appearance, with an optional prior combined scene")
+        open_patch=prepared[key]["request"]["components"][0].get("mode")=="open-depth-patch"
+        if (not isinstance(config,dict) or "rig" not in config or set(config)-{"rig","appearance","scene"}
+                or config.get("appearance") is None and not open_patch):
+            fail(fault,"Choose independent measured rig and appearance; only an observed open rig may use diagnostic appearance")
         rig=pin(config["rig"])
-        color=pin(config["appearance"])
-        if rig["handle"]==color["handle"] or rig["evidenceRoot"]==color["evidenceRoot"]:
+        color=pin(config["appearance"]) if config.get("appearance") is not None else None
+        if color is not None and (rig["handle"]==color["handle"] or rig["evidenceRoot"]==color["evidenceRoot"]):
             fail(fault,"A renderer binding needs distinct rig and independently observed appearance results")
         scope=prepared[key]["scope"]
-        combination[key]={"rig":rig,"appearance":color,"scope":scope}
+        combination[key]={"rig":rig,"appearance":color,"scope":scope,"open":open_patch}
         if config.get("scene") is not None:
-            retained[key]={**pin(config["scene"]),"scope":scope}
+            retained[key]={**pin(config["scene"]),"scope":scope,"open":open_patch}
 
     handle=V("handle")
     query={"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
@@ -229,8 +262,11 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
     body=L([
         ("enrolled",At(C(combination),I("/request/scope"))),
         ("scope",G(V("enrolled"),"/scope")),
-        ("rig",Call("metric.match.read.rig",G(V("enrolled"),"/rig"),V("scope"))),
-        ("color",Call("metric.match.read.appearance",G(V("enrolled"),"/appearance"),V("scope"))),
+        ("rigInput",Call("metric.match.read.rig",G(V("enrolled"),"/rig"),V("scope"))),
+        ("rig",Require(Q("eq",G(V("enrolled"),"/open"),Q("eq",G(V("rigInput"),"/bodySurface"),
+                C("retained-independently-verified-open-metric-surface"))),V("rigInput"),"rig matches its enrolled open or closed scope")),
+        ("color",T(Q("eq",G(V("enrolled"),"/appearance"),C(None)),C(None),
+            Call("metric.match.read.appearance",G(V("enrolled"),"/appearance"),V("scope")))),
         ("candidate",{"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("color")}),
     ],V("candidate"))
     assembly.program("character.surface.combine-metric-rig-appearance",Program(body,functions),
@@ -239,25 +275,43 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
 
     if not retained:
         return
+    from .owned.character_reconstruction_native import (METRIC_SCENE_OBSERVED_RIG_STATE, METRIC_SCENE_RECORD_SCHEMA,
+        METRIC_SCENE_SCHEMA, METRIC_SCENE_STATE)
     candidate=V("candidate")
+    mesh=G(candidate,"/nativeRiggedAppearanceBody")
+    open_patch=G(V("enrolled"),"/open")
+    diagnostic=Q("eq",G(candidate,"/state"),C(METRIC_SCENE_OBSERVED_RIG_STATE))
     def reopen(selected_scope):
         return L([
-        ("enrolled",At(C(retained),selected_scope)),
-        ("handle",G(V("enrolled"),"/handle")),
-        ("candidate",Call("metric.match.read.scene",V("enrolled"),G(V("enrolled"),"/scope"))),
-        ("body",Require(Both(Q("eq",G(candidate,"/schema"),C("asterion.character-measured-metric-rig-and-diffuse/1")),
-            Q("eq",G(candidate,"/state"),C("native-measured-rig-and-diffuse-operate-on-the-same-metric-surface")),
-            Q("eq",G(candidate,"/canonicalMutation"),C(False))),
-            G(candidate,"/nativeRiggedAppearanceBody"),"actual-reusable-measured-metric-rigged-scene")),
-    ],R(state=C("retained-native-rig-and-diffuse-body"),nativeMesh=V("body"),
-        bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),rigCatalogDigest=G(candidate,"/actualRigCatalogDigest"),
-        supportedNativeFaces=G(candidate,"/supportedNativeFaces"),unresolvedNativeFaces=G(candidate,"/unresolvedNativeFaces"),
-        spatialSceneSource=R(schema=C("asterion.character-metric-matched-spatial-source/1"),handle=V("handle"),
-            candidateDigest=G(V("enrolled"),"/digest"),bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),
-            rigCatalogDigest=G(candidate,"/actualRigCatalogDigest")),
-        source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
-            evidenceRoot=G(V("enrolled"),"/evidenceRoot"),candidateDigest=G(V("enrolled"),"/digest")),
-        receiverTrainingRequired=C(False),canonicalMutation=C(False)))
+            ("enrolled",At(C(retained),selected_scope)),
+            ("handle",G(V("enrolled"),"/handle")),
+            ("candidate",Call("metric.match.read.scene",V("enrolled"),G(V("enrolled"),"/scope"))),
+            ("body",Require(Both(Q("eq",G(candidate,"/schema"),C(METRIC_SCENE_RECORD_SCHEMA)),
+                Q("in",G(candidate,"/state"),C([METRIC_SCENE_STATE,METRIC_SCENE_OBSERVED_RIG_STATE])),
+                Q("eq",G(candidate,"/canonicalMutation"),C(False)),
+                Q("eq",G(candidate,"/observedOpenSurfaceOnly",C(False)),open_patch),
+                Q("eq",G(mesh,"/units"),C("m")),Q("eq",G(mesh,"/space"),C("rig-bind-world")),
+                Q("eq",G(mesh,"/matrixConvention"),C("row-major")),
+                T(open_patch,Both(Q("eq",G(mesh,"/retainedGeometryCoverage/observedOpenPatchOnly"),C(True)),
+                    Q("eq",G(mesh,"/retainedGeometryCoverage/wholeCharacterCoverageCertified"),C(False)),
+                    Q("eq",G(mesh,"/originalOpenDepthEvidence/schema"),C("asterion.open-depth-export-evidence/1"))),C(True)),
+                T(diagnostic,Both(open_patch,Q("eq",G(candidate,"/supportedNativeFaces"),C(0)),
+                    Q("gt",G(candidate,"/unresolvedNativeFaces"),C(0))),Q("gt",G(candidate,"/supportedNativeFaces"),C(0))),
+                Q("ge",G(candidate,"/unresolvedNativeFaces"),C(0)),
+                T(Q("gt",G(candidate,"/unresolvedNativeFaces"),C(0)),
+                    Q("eq",G(candidate,"/unknownAppearanceUsesNeutralDiagnosticOnly"),C(True)),C(True))),
+                mesh,"actual-reusable-measured-metric-rigged-scene")),
+        ],R(state=T(open_patch,G(candidate,"/state"),C("retained-native-rig-and-diffuse-body")),
+            nativeMesh=V("body"),
+            bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),rigCatalogDigest=G(candidate,"/actualRigCatalogDigest"),
+            supportedNativeFaces=G(candidate,"/supportedNativeFaces"),unresolvedNativeFaces=G(candidate,"/unresolvedNativeFaces"),
+            spatialSceneSource=R(schema=C(METRIC_SCENE_SCHEMA),handle=V("handle"),
+                candidateDigest=G(V("enrolled"),"/digest"),bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),
+                rigCatalogDigest=G(candidate,"/actualRigCatalogDigest"),observedOpenSurfaceRig=open_patch,
+                wholeCharacterCoverageCertified=C(False)),
+            source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
+                evidenceRoot=G(V("enrolled"),"/evidenceRoot"),candidateDigest=G(V("enrolled"),"/digest")),
+            receiverTrainingRequired=C(False),canonicalMutation=C(False)))
     from .owned.character_scene_cooperation import character_scene_contract
     legacy=ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
         ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
@@ -693,8 +747,6 @@ def install_metric_surface(assembly, character, authorized):
                 ordinary_contract("character","surface-"+operation,["request"],
                     ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
                         "canonicalMutation","empiricalAcceptance",*(["originalFitFaceStudy"] if not is_open else [])]))
-    if any(spec.get("observedPatch") is not None and spec.get("rig") is not None for spec in scopes.values()):
-        fail("invalid_character_metric_surface","Acquire the observed patch rig through ordinary E09 signed construction; the legacy retained-rig loader needs a closed original solid")
     retained=source.get("retained")
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)

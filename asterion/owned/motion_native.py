@@ -901,6 +901,9 @@ def character_scene_function():
     metric=var("nativeMetricCharacterScene")
     composed=var("nativeComposedCharacterScene")
     reconstructed=var("nativeReconstructedRigScene")
+    open_metric=and_(metric,compare("eq",get(selection,"/observedOpenSurfaceRig",False),const(True)))
+    diagnostic=compare("eq",get(actual,"/state"),const("native-measured-open-surface-rig-with-diagnostic-appearance"))
+    measured=const("native-measured-rig-and-diffuse-operate-on-the-same-metric-surface")
     legacy=bind([
         ("selection",get(selection,"/spatialSceneSource",selection)),
         ("nativeCharacterHandle",get(selection,"/handle")),
@@ -928,8 +931,15 @@ def character_scene_function():
                         const("asterion.character-measured-native-rig-and-diffuse-binding/1"))))),
             compare("eq",get(actual,"/state"),branch(reconstructed,const("native-reconstructed-body-rig-independently-replayed"),
                 branch(composed,const("native-composed-rig-and-diffuse-operate-on-the-same-attached-body"),
-                    branch(metric,const("native-measured-rig-and-diffuse-operate-on-the-same-metric-surface"),
+                    branch(metric,branch(and_(open_metric,diagnostic),const("native-measured-open-surface-rig-with-diagnostic-appearance"),measured),
                         const("native-measured-rig-and-diffuse-operate-on-the-same-attached-body"))))),
+            branch(metric,compare("eq",get(actual,"/observedOpenSurfaceOnly",False),open_metric),const(True)),
+            branch(open_metric,and_(
+                compare("eq",get(selection,"/wholeCharacterCoverageCertified"),const(False)),
+                compare("eq",get(actual,"/nativeRiggedAppearanceBody/retainedGeometryCoverage/observedOpenPatchOnly"),const(True)),
+                compare("eq",get(actual,"/nativeRiggedAppearanceBody/retainedGeometryCoverage/wholeCharacterCoverageCertified"),const(False)),
+                compare("eq",get(actual,"/nativeRiggedAppearanceBody/originalOpenDepthEvidence/schema"),
+                    const("asterion.open-depth-export-evidence/1"))),const(True)),
             compare("eq",get(actual,"/canonicalMutation"),const(False)),
             kind_is(get(actual,"/supportedNativeFaces"),"integer"),
             kind_is(get(actual,"/unresolvedNativeFaces"),"integer"),
@@ -938,7 +948,10 @@ def character_scene_function():
                 compare("eq",get(actual,"/heldoutUsedForFitting"),const(False)),
                 compare("eq",get(actual,"/nativeRiggedAppearanceBody/characterForm"),get(selection,"/characterForm")),
                 compare("eq",get(actual,"/nativeRiggedAppearanceBody/restPoseSha256"),get(selection,"/restPoseSha256"))),
-                compare("gt",get(actual,"/supportedNativeFaces"),const(0))),
+                branch(and_(open_metric,diagnostic),and_(
+                    compare("eq",get(actual,"/supportedNativeFaces"),const(0)),
+                    compare("gt",get(actual,"/unresolvedNativeFaces"),const(0))),
+                    compare("gt",get(actual,"/supportedNativeFaces"),const(0)))),
             compare("ge",get(actual,"/unresolvedNativeFaces"),const(0)),
             branch(compare("gt",get(actual,"/unresolvedNativeFaces"),const(0)),
                 compare("eq",get(actual,"/unknownAppearanceUsesNeutralDiagnosticOnly"),const(True)),const(True)),
@@ -956,6 +969,7 @@ def character_scene_function():
             get(actual,"/nativeRiggedAppearanceBody"),"exact-native-Character-geometry-rig-material-and-source-digests")),
     ],merge(var("nativeCharacterMesh"),record(lengthUnit=const("m"),componentCoordinates=const("bind-world"),
         skinConvention=const("world-joint-times-inverse-bind"),
+        observedSurfaceRigOnly=open_metric,measuredWholeBodyClaim=const(False),
         nativeCharacterSource=record(namespace=get(var("nativeCharacterHandle"),"/namespace"),revision=get(var("nativeCharacterHandle"),"/revision"),
             object=get(var("nativeCharacterHandle"),"/object"),candidateDigest=get(selection,"/candidateDigest"),
             bindingGeometryDigest=get(actual,"/bindingGeometryDigest"),rigCatalogDigest=get(actual,"/actualRigCatalogDigest"),

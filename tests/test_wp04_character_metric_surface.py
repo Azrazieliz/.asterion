@@ -191,9 +191,7 @@ def test_creator_metric_originals_use_the_same_real_solver_without_a_target_pack
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},{"fit-root"})
 
 
-def test_creator_measured_rig_selects_frozen_fit_and_heldout_pose_originals():
-    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
-    from asterion.owned.character_reconstruction_native import metric_fit_program
+def measured_rig_profile():
     profile,scope=setup_profile()
     source=profile["nativeMetricSurface"]
     source["canonicalForm"]="base"
@@ -216,6 +214,14 @@ def test_creator_measured_rig_selects_frozen_fit_and_heldout_pose_originals():
         "minimumJointExcitationMetres":.01,"maximumMeasurementErrorMetres":.00001,"maximumFitErrorMetres":.001,
         "maximumHeldoutErrorMetres":.001,"maximumWeightInferenceInterval":.01}
     authorized={"fit-root","check-root","rig-source",*(pose["evidenceRoot"] for pose in poses)}
+    return profile, scope, authorized
+
+
+def test_creator_measured_rig_selects_frozen_fit_and_heldout_pose_originals():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.owned.character_reconstruction_native import metric_fit_program
+    profile,scope,authorized=measured_rig_profile()
+    source=profile["nativeMetricSurface"]
     assembly=Enrollment()
     result=install_creator_metric_surface(assembly,"creator/K01/source/",{"CH000123":source},authorized)
     scope_port=result["CH000123"]["body"]
@@ -241,6 +247,78 @@ def test_creator_measured_rig_selects_frozen_fit_and_heldout_pose_originals():
     scope["rig"]["poses"][2]["sourceMediaSha256"]="a"*64
     with pytest.raises(OwnedFault,match="reused original"):
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
+
+
+def test_direct_k01_admits_open_reconstruction_through_actual_native_rig_and_signed_clip():
+    from copy import deepcopy
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.geometry_character_native import character_geometry_slots
+    from asterion.owned.motion_native import character_scene_function
+
+    profile,scope,authorized=measured_rig_profile()
+    source=profile["nativeMetricSurface"]
+    # Independent scopes may coexist. Neither reader may return the other
+    # state's geometry under the shared name of one enrolled component.
+    source["scopes"]["closed"]=deepcopy(scope)
+    del source["scopes"]["closed"]["rig"]
+    scope["observedPatch"]={"schema":"asterion.character-observed-original-metric-patch/1",
+        "fittingOriginalRoot":"fit-root","maximumPatchEdgeMetres":.1,"maximumHeldoutRayErrorSigma":3.}
+
+    def retained(label,digest,kind):
+        return {"schema":kind,"evidenceRoot":label,"candidateDigest":digest*64,
+            "candidate":{"namespace":"kar","revision":"exact","object":"kar:"+label}}
+
+    surface="asterion.character-retained-metric-surface/1"
+    result="asterion.character-retained-metric-result/1"
+    source["retained"]={"body":retained("open-depth","8",surface),"closed":retained("closed-depth","9",surface)}
+    source["matched"]={"body":{"rig":retained("posed-rig","a",result),"scene":retained("rig-scene","b",result)}}
+    authorized.update(("open-depth","closed-depth","posed-rig","rig-scene"))
+
+    class SignedPorts(Enrollment):
+        def __init__(self):
+            super().__init__()
+            self.contracts={}
+
+        def program(self,name,program,contract,**fields):
+            super().program(name,program,contract,**fields)
+            self.contracts[name]=contract
+
+    assembly=SignedPorts()
+    install_metric_surface(assembly,profile,authorized)
+    open_name="character.surface.read-metric-observed-surface"
+    closed_name="character.surface.read-metric-solid"
+    for operation in (open_name,closed_name,"character.surface.bind-metric-rig",
+                      "character.surface.combine-metric-rig-appearance","character.surface.measured-rig-variant-1"):
+        _validate_program(assembly.programs[operation],set())
+
+    open_terms=list(walk(assembly.programs[open_name]))
+    closed_terms=list(walk(assembly.programs[closed_name]))
+    assert "retained-independently-observed-open-metric-surface" in open_terms
+    assert "retained-independently-observed-open-metric-surface" not in closed_terms
+    assert "/diagnostics/openDepthEvidence" in open_terms and "/diagnostics/openDepthEvidence" not in closed_terms
+    assert open_name in list(walk(assembly.programs["character.surface.bind-metric-rig"]))
+    assert any(isinstance(n,dict) and n.get("op")=="geometry.bind-character-metric-rig"
+        for n in walk(assembly.programs["character.surface.bind-metric-rig"]))
+    assert any(isinstance(n,dict) and n.get("op")=="geometry.combine-character-metric-body"
+        for n in walk(assembly.programs["character.surface.combine-metric-rig-appearance"]))
+    variant="character.surface.measured-rig-variant-1"
+    assert assembly.contracts[variant]==character_geometry_slots()[0]["requiredContract"]
+    assert "/retainedGeometryCoverage/wholeCharacterCoverageCertified" in list(walk(assembly.programs[variant]))
+    direct=list(walk(character_scene_function()))
+    assert "/observedOpenSurfaceRig" in direct
+    assert "native-measured-open-surface-rig-with-diagnostic-appearance" in direct
+    assert "/nativeRiggedAppearanceBody/originalOpenDepthEvidence/schema" in direct
+
+    # A previous whole-surface enrollment cannot use the open patch's
+    # diagnostic appearance exemption or obtain the other's originals.
+    scope.pop("observedPatch")
+    with pytest.raises(OwnedFault,match="only an observed open rig"):
+        install_metric_surface(Enrollment(),profile,authorized)
+    scope["observedPatch"]={"schema":"asterion.character-observed-original-metric-patch/1",
+        "fittingOriginalRoot":"fit-root","maximumPatchEdgeMetres":.1,"maximumHeldoutRayErrorSigma":3.}
+    scope["rig"]["rig"]["witness"]["object"]="capture:fit"
+    with pytest.raises(OwnedFault,match="reuse a source capability"):
+        install_metric_surface(Enrollment(),profile,authorized)
 
 
 def test_creator_independent_elements_admit_real_source_isolation_and_exact_e04_clip_interface():
