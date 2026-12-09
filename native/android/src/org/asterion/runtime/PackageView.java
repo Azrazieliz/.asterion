@@ -893,16 +893,34 @@ public final class PackageView extends View implements AutoCloseable {
         final boolean nativeRequest=prompt.optBoolean("native");
         EditText input=new EditText(getContext());input.setContentDescription(nativeRequest?"Question or requested change":"Modification request");
         input.setHint(nativeRequest?"Ask about the selection, or describe a precise change":"increase Rate of motion by 2");input.setMinLines(2);
+        android.widget.LinearLayout commandForm=new android.widget.LinearLayout(getContext());commandForm.setOrientation(1);
+        commandForm.addView(input);
+        android.widget.CheckBox exploratory=new android.widget.CheckBox(getContext());
+        exploratory.setText("Authorize a new exploratory study set");
+        EditText variations=new EditText(getContext());variations.setSingleLine(true);
+        variations.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);variations.setText("4");
+        variations.setHint("Number of candidate obligations");variations.setContentDescription("Number of authorized creative candidates");
+        variations.setEnabled(false);exploratory.setOnCheckedChangeListener((button,checked)->variations.setEnabled(checked));
+        if(nativeRequest){commandForm.addView(exploratory);commandForm.addView(variations);}
         AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(nativeRequest?"Ask or change":"Request a modification")
-            .setMessage(prompt.optString("hint")).setView(input).setNegativeButton("Cancel",null)
+            .setMessage(prompt.optString("hint")).setView(commandForm).setNegativeButton("Cancel",null)
             .setPositiveButton(nativeRequest?"Continue":"Apply",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             try{
                 JSONObject request=new JSONObject().put("method","contextCommand")
                     .put("expected",prompt.getString("revision")).put("text",input.getText().toString());
                 if(nativeRequest){
-                    request.put("selection",prompt.opt("selection"));
+                    Object selected=prompt.opt("selection");
+                    request.put("selection",selected==null?JSONObject.NULL:selected);
                     request.put("context",new JSONObject().put("version",prompt.opt("version")));
+                    if(exploratory.isChecked()){
+                        long count=Long.parseLong(variations.getText().toString().trim());
+                        if(count<=0||count>0xffffffffL)throw new IllegalArgumentException("Enter a positive representable candidate count.");
+                        byte[] random=new byte[32];new java.security.SecureRandom().nextBytes(random);
+                        JSONArray seed=new JSONArray();for(byte value:random)seed.put(value&255);
+                        request.put("creativeAuthorization",new JSONObject().put("task_id",java.util.UUID.randomUUID().toString())
+                            .put("seed",seed).put("variations",count).put("objective_scope",input.getText().toString()));
+                    }
                 }
                 dialog.dismiss();render(request.toString());
             }catch(Exception e){input.setError(String.valueOf(e.getMessage()));}
@@ -931,6 +949,8 @@ public final class PackageView extends View implements AutoCloseable {
                 if(!"asterion.native-creator/1".equals(result.optString("protocol")))throw new IOException("E_CONTEXT: actual construction job response");
                 showCreator(result,true);return;
             }
+            if("creative-tasks".equals(state)){new CreativeSetPanel(reply.getJSONObject("result")).open();return;}
+            if("revising".equals(state)){showTask(reply.getJSONObject("result"),true);return;}
             if("ambiguous".equals(state)){
                 JSONArray alternatives=reply.getJSONArray("alternatives");
                 if(alternatives.length()==0)throw new IOException("E_CONTEXT: no recorded clarification choices");
@@ -986,6 +1006,68 @@ public final class PackageView extends View implements AutoCloseable {
             new AlertDialog.Builder(getContext()).setTitle("answered".equals(state)?"Answer":"Request status")
                 .setView(scroll).setPositiveButton("Close",null).show();
         }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+    }
+    /** Candidate obligations are the actual independently retained task IDs.
+     * Their completion, output and replay are owned by the existing journal.
+     * The panel neither fabricates studies nor treats different seeds as proof
+     * of perceptual differentiation. */
+    private final class CreativeSetPanel{
+        final String[] ids;final android.widget.Button[] rows;final android.widget.Button run,pause;
+        final AlertDialog dialog;final android.widget.TextView status;
+        volatile boolean active=true,running=false,continuing=false;
+        CreativeSetPanel(JSONObject set)throws Exception{
+            if(!"asterion.conversational-creative/1".equals(set.optString("protocol")))
+                throw new IOException("E_CONTEXT: actual creative candidate set");
+            JSONArray tasks=set.getJSONArray("tasks");
+            if(tasks.length()==0||tasks.length()!=set.getLong("count"))
+                throw new IOException("E_INCOMPLETE: complete authorized candidate obligations");
+            ids=new String[tasks.length()];rows=new android.widget.Button[tasks.length()];
+            java.util.HashSet<String> seen=new java.util.HashSet<>();
+            android.widget.LinearLayout content=new android.widget.LinearLayout(getContext());content.setOrientation(1);
+            status=conversationText(set.getString("objective")+"\n"+tasks.length()+" retained candidate obligations");content.addView(status);
+            run=new android.widget.Button(getContext());run.setText("Run queued studies");run.setAllCaps(false);content.addView(run);
+            pause=new android.widget.Button(getContext());pause.setText("Stop after current stage");pause.setAllCaps(false);pause.setEnabled(false);content.addView(pause);
+            android.widget.LinearLayout list=new android.widget.LinearLayout(getContext());list.setOrientation(1);
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(list);content.addView(scroll,
+                new android.widget.LinearLayout.LayoutParams(-1,0,1));
+            for(int index=0;index<tasks.length();index++){
+                JSONObject task=tasks.getJSONObject(index).getJSONObject("task");
+                ids[index]=task.getString("id");if(!seen.add(ids[index]))throw new IOException("E_IDENTITY: duplicate creative candidate obligation");
+                android.widget.Button row=new android.widget.Button(getContext());row.setAllCaps(false);rows[index]=row;list.addView(row);
+                row.setText("Study "+(index+1)+" · "+task.getString("status"));final int selected=index;
+                row.setOnClickListener(v->worker.execute(()->{try{
+                    JSONObject value=taskRequest(ids[selected],"state");post(()->{if(active&&!closed){update(selected,value);showTask(value,false);}});
+                }catch(Exception e){post(()->taskError(e));}}));
+            }
+            dialog=new AlertDialog.Builder(getContext()).setTitle("Creative studies").setView(content).setNegativeButton("Close",null).create();
+            dialog.setOnDismissListener(d->{active=false;continuing=false;});
+            run.setOnClickListener(v->advance());pause.setOnClickListener(v->{continuing=false;status.setText("Stopping after the current retained stage.");});
+        }
+        void open(){dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,-1);}
+        void update(int index,JSONObject value){
+            if(!active||closed)return;JSONObject task=value.optJSONObject("task");if(task==null)return;
+            rows[index].setText("Study "+(index+1)+" · "+task.optString("status")+" · stage "+task.optLong("stage"));
+        }
+        void advance(){
+            if(!active||closed||running)return;running=true;continuing=true;run.setEnabled(false);pause.setEnabled(true);
+            for(android.widget.Button row:rows)row.setEnabled(false);
+            worker.execute(()->{try{
+                for(int index=0;index<ids.length&&active&&!closed&&continuing;index++){
+                    final int selected=index;String id=ids[index];JSONObject value=taskRequest(id,"recover");
+                    if("paused".equals(value.getJSONObject("task").optString("status"))&&continuing)value=taskRequest(id,"resume");
+                    while(active&&!closed&&continuing&&"queued".equals(value.getJSONObject("task").optString("status"))){
+                        JSONObject stage=taskRequest(id,"run");value=taskRequest(id,"state");final JSONObject current=value;
+                        post(()->update(selected,current));
+                        if(!stage.optBoolean("stageExecuted"))break;
+                    }
+                    final JSONObject current=value;post(()->update(selected,current));
+                }
+            }catch(Exception error){post(()->taskError(error));}
+            finally{post(()->{running=false;if(!active||closed)return;run.setEnabled(true);pause.setEnabled(false);
+                for(android.widget.Button row:rows)row.setEnabled(true);
+                status.setText("Inspect each retained study. Differentiation and quality are independently evaluated, not inferred from seeds.");
+            });}});
+        }
     }
     private android.widget.TextView conversationText(String text){
         android.widget.TextView content=new android.widget.TextView(getContext());content.setText(text);content.setTextIsSelectable(true);
