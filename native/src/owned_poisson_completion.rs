@@ -4,6 +4,7 @@
 use super::*;
 use sha2::{Digest,Sha256};
 const HARMONIC_FAMILY:&str="asterion.hidden-solid-harmonic-families/1";
+const CURVATURE_FAMILY:&str="asterion.hidden-solid-measured-curvature-families/1";
 const LOCAL_VECTOR_FAMILY:&str="asterion.hidden-solid-displacement-families/1";
 const HIDDEN_CHANNEL_FAMILY:&str="asterion.hidden-solid-channel-families/1";
 const HIDDEN_TOPOLOGY_FAMILY:&str="asterion.hidden-solid-topology-families/1";
@@ -13,6 +14,7 @@ pub(super) const SHELL_RAYS:[Point;6]=[[1.,0.4375,0.3125],[0.25,1.,-0.1875],[-0.
     [-1.,0.1875,-0.3125],[0.3125,-1.,0.5625],[0.1875,0.625,-1.]];
 #[path="owned_poisson_completion_topology.rs"]mod topology;
 #[path="owned_poisson_completion_harmonic.rs"]mod harmonic;
+#[path="owned_poisson_completion_curvature.rs"]mod curvature;
 
 pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],h:&Bvh,witness:&Value,
     rays:&BTreeMap<(usize,usize),extract::ReopenedDepthHit>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -29,7 +31,7 @@ pub(super) fn check_reopened_free_space_geometry(triangles:&[[Point;3]],h:&Bvh,p
 }
 
 pub(super) fn resolved(study:&Value)->bool{
-    if study["mode"]=="generated-harmonic-hidden-continuation"||study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"||
+    if study["mode"]=="generated-harmonic-hidden-continuation"||study["mode"]=="generated-measured-curvature-hidden-continuation"||study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"||
         study["mode"]=="local-hidden-topology-patches-with-fixed-measured-faces"{
         !study["selectedCandidate"].is_null()
     }else{!study["selectedOffsetMetres"].is_null()}
@@ -40,11 +42,14 @@ use extract::{checked_depth_hit,closed_free_interval,DepthHit,FreeInterval};
 pub(super) fn split(
     evidence:&mut Evidence,spec:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Evidence>{
-    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HARMONIC_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CHANNEL_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY&&spec["schema"]!=HIDDEN_LAMINAR_FAMILY)
+    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HARMONIC_FAMILY&&spec["schema"]!=CURVATURE_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CHANNEL_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY&&spec["schema"]!=HIDDEN_LAMINAR_FAMILY)
         ||p.closed_heldout_first_hit_sigma.is_none(){
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
     let indices=array(&spec["selectionDepthSources"])?;
+    if spec["schema"]==CURVATURE_FAMILY&&indices.is_empty(){
+        return Err("E_EVIDENCE: measured hidden curvature needs an independent selecting original".into());
+    }
     if (spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY)&&indices.len()==1{
         return Err("E_EVIDENCE: enclosed void comparison requires two separately enrolled selecting originals".into());
     }
@@ -208,9 +213,10 @@ impl Support{
         Ok(u*u*(3.-2.*u))
     }
 }
-enum Association{Offset(f64),Family(String),Generated(usize)}
+enum Association{Offset(f64),Family(String),Generated(usize),Curvature(usize)}
 enum Family{
     Harmonic(harmonic::Continuation),
+    Curvature(curvature::Model),
     Scalar{support:Support,axis:Point},
     Vector{influence:Vec<Vec<(usize,f64)>>,support_count:usize,maximum:f64},
 }
@@ -268,9 +274,11 @@ pub(super) fn apply(
         let states=array(&component["reconstructionEvidence"]["faceState"])?;
         if states.len()!=face_rows.len(){return Err("E_INVARIANT: actual fitted face provenance".into());}
         let vector_mode=spec["schema"]==LOCAL_VECTOR_FAMILY;
-        let generated=spec["schema"]==HARMONIC_FAMILY;
+        let harmonic_mode=spec["schema"]==HARMONIC_FAMILY;
+        let curvature_mode=spec["schema"]==CURVATURE_FAMILY;
+        let generated=harmonic_mode||curvature_mode;
         let schedule;
-        let variants:&[Value]=if generated{
+        let variants:&[Value]=if harmonic_mode{
             if spec.as_object().is_none_or(|v|v.len()!=7){
                 return Err("E_EVIDENCE: exact signed local harmonic support and selection partition".into());
             }
@@ -285,6 +293,10 @@ pub(super) fn apply(
             }
             b.reserve(128)?;rows.push(json!(maximum));
             schedule=rows;
+            &schedule[..]
+        }else if curvature_mode{
+            b.reserve(512)?;
+            schedule=(0..=4).map(|level|json!(level)).collect();
             &schedule[..]
         }else{array(if vector_mode{&spec["alternatives"]}else{&spec["offsetsMetres"]})?};
         if variants.len()<2{return Err("E_SCOPE: distinct alternate hidden geometries".into());}
@@ -308,7 +320,7 @@ pub(super) fn apply(
             if state!="constructed-completion"{for &v in &face{anchored[v]=true;}}
             faces.push(face);
         }
-        let mut family=if generated{
+        let mut family=if harmonic_mode{
             // The producer only consumes actual native mesh geometry and its
             // witnessed fitting-face mask. The selecting captures are not
             // inputs to this finite search, and never move the mesh.
@@ -319,6 +331,14 @@ pub(super) fn apply(
                     "selectionCaptures":selection.reports,"candidateAlternatives":[]}));
             };
             Family::Harmonic(producer)
+        }else if curvature_mode{
+            let Some(producer)=curvature::prepare(spec,&baseline,&faces,&anchored,base_evidence,domain,p,b,c)?else{
+                return Ok(json!({"mode":"generated-measured-curvature-hidden-continuation","selectedCandidate":null,
+                    "compatibleCount":0,"selectionAuthority":"unresolved","canonicalFact":false,
+                    "reason":"measured-curvature-or-distinct-original-support-not-identifiable","recipe":spec,
+                    "selectionCaptures":selection.reports,"candidateAlternatives":[]}));
+            };
+            Family::Curvature(producer)
         }else if vector_mode{Family::vector(spec,&baseline,&anchored,domain,b,c)?}else{
             let support=Support{centre:vector(&spec["centreMetres"])?,inner:positive(&spec["fullOffsetRadiusMetres"])?,
                 outer:positive(&spec["fixedRimRadiusMetres"])?};
@@ -358,6 +378,7 @@ pub(super) fn apply(
                     producer.advance(iteration,&baseline,b,c)?;
                     (Association::Generated(iteration),None)
                 },
+                Family::Curvature(_)=>(Association::Curvature(count(row)?),None),
                 Family::Scalar{..}=>{
                     let amount=real(row)?;
                     if !offsets.insert(if amount==0.{0}else{amount.to_bits()}){
@@ -399,6 +420,7 @@ pub(super) fn apply(
                     b.charge(32,c)?;
                     let v=match (&family,&id){
                         (Family::Harmonic(producer),Association::Generated(_))=>producer.point(index),
+                        (Family::Curvature(producer),Association::Curvature(level))=>producer.point(index,*point,*level,b,c)?,
                         (Family::Scalar{axis,..},Association::Offset(amount))=>{
                             let w=weights[index];
                             if w==0.||*amount==0.{*point}else{add(*point,scale(*axis,*amount*w))}
@@ -446,7 +468,8 @@ pub(super) fn apply(
             })?;
             let mut receipt=match &id{Association::Offset(amount)=>json!({"offsetMetres":amount}),
                 Association::Family(name)=>json!({"id":name}),
-                Association::Generated(iteration)=>json!({"id":format!("harmonic:{iteration}"),"iterations":iteration})};
+                Association::Generated(iteration)=>json!({"id":format!("harmonic:{iteration}"),"iterations":iteration}),
+                Association::Curvature(level)=>json!({"id":format!("curvature:{level}/4"),"strength":*level as f64/4.})};
             b.reserve(384)?;
             let Some((mesh,common,followup))=candidate else{
                 receipt["state"]=json!(if distinct{"incompatible-topology-or-base-originals"}else{"duplicate-realized-geometry"});
@@ -507,6 +530,7 @@ pub(super) fn apply(
                 Association::Offset(amount)=>{original.insert("hiddenCompletionOffsetMetres".into(),json!(amount));}
                 Association::Family(name)=>{original.insert("hiddenCompletionCandidate".into(),json!(name));}
                 Association::Generated(iteration)=>{original.insert("hiddenCompletionCandidate".into(),json!(format!("harmonic:{iteration}")));}
+                Association::Curvature(level)=>{original.insert("hiddenCompletionCandidate".into(),json!(format!("curvature:{level}/4")));}
             }
             original.get_mut("reconstructionEvidence").ok_or("E_INVARIANT: actual completion face provenance")?["unobservedRegionAuthority"]=json!(if assumption.is_some(){"declared design assumption; not recovered original geometry"}
                     else{"selected bounded hypothesis; non-observed geometry is not a canonical fact"});
@@ -539,6 +563,12 @@ pub(super) fn apply(
         if let Family::Harmonic(producer)=&family{
             study["mode"]=json!("generated-harmonic-hidden-continuation");
             study["selectedCandidate"]=json!(match unique{Some(Association::Generated(iteration))=>Some(format!("harmonic:{iteration}")),_=>None});
+            study["candidateAlternatives"]=json!(outcomes);
+            study["producer"]=producer.report();
+            study["originallyContradictedAlternatives"]=json!(generated_rejected);
+        }else if let Family::Curvature(producer)=&family{
+            study["mode"]=json!("generated-measured-curvature-hidden-continuation");
+            study["selectedCandidate"]=json!(match unique{Some(Association::Curvature(level))=>Some(format!("curvature:{level}/4")),_=>None});
             study["candidateAlternatives"]=json!(outcomes);
             study["producer"]=producer.report();
             study["originallyContradictedAlternatives"]=json!(generated_rejected);
@@ -695,6 +725,50 @@ mod future_hidden_completion_fixtures{
         let study=apply(&mut without_collar,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
         assert_eq!(study["reason"],"no-active-hidden-region-with-connected-measured-boundary");
         assert_eq!(without_collar,before);
+        Ok(())
+    }
+
+    #[test]
+    fn measured_curvature_candidates_only_commit_with_a_distinguishing_original()->Result<()>{
+        let mut actual=rectilinear_solid();
+        let mut vertices=actual["component"]["vertices"].as_array().unwrap().clone();
+        vertices.push(json!([0.5,0.5,0.75]));
+        actual["component"]["vertices"]=json!(vertices);
+        actual["component"]["triangles"]=json!([[0,2,1],[0,3,2],[4,5,8],[5,6,8],[6,7,8],[7,4,8],
+            [0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]);
+        actual["component"]["reconstructionEvidence"]["faceState"]=json!((0..14).map(|i|if (2..6).contains(&i){
+            "constructed-completion"}else{"measured-first-hit-fit"}).collect::<Vec<_>>());
+        let baseline=actual.clone();
+        let domain=Domain{origin:[0.;3],size:1.};
+        let spec=json!({"schema":CURVATURE_FAMILY,"centreMetres":[0.5,0.5,0.8],"fullOffsetRadiusMetres":0.15,
+            "fixedRimRadiusMetres":0.46,"maximumDisplacementMetres":0.075,"minimumFitSamples":8,"maximumFitSamples":32,
+            "maximumFitResidualMetres":0.005,"minimumNormalCosine":0.95,"minimumPivotRatio":1e-10,"selectionDepthSources":[3]});
+        let mut rows=vec![depth(2,true,[0.39,0.47,-0.9],[0.39,0.47,0.2])];
+        for (i,[x,y]) in [[0.2,0.23],[0.2,0.41],[0.2,0.61],[0.2,0.75],[0.8,0.23],[0.8,0.41],[0.8,0.62],[0.8,0.75],
+            [0.23,0.2],[0.41,0.2],[0.61,0.2],[0.75,0.2],[0.23,0.8],[0.41,0.8],[0.62,0.8],[0.75,0.8]].into_iter().enumerate(){
+            let mut observed=depth(i%2,false,[x,y,1.55+i as f64*0.001],[x,y,0.8]);
+            observed.pixel=i;rows.push(observed);
+        }
+        let reports=(0..2).map(|i|json!({"source":i,"partition":"fit","state":"source-asserted-measured",
+            "sourceGroup":format!("visible-group-{i}"),"sha256":["a","b"][i].repeat(64),
+            "independentCaptureScope":{"sourceWork":format!("separate-visible-work-{i}"),"captureLineage":[format!("capture-{i}")]}})).collect();
+        let base=Evidence{samples:rows,rays:vec![],reports};
+        let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(1.);
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<26,1<<28);
+        let witness=depth(3,true,[0.515,0.488,1.65],[0.515,0.488,0.80]);
+        let mut selection=Evidence{samples:vec![witness],rays:vec![],reports:vec![]};
+        let selected=apply(&mut actual,&spec,&base,&selection,domain,&json!("registered"),&p,&mut budget,&cancel)?;
+        assert_eq!(selected["selectedCandidate"],"curvature:4/4");
+        assert_eq!(selected["originallyContradictedAlternatives"],4);
+        assert!(resolved(&selected));
+        assert_eq!(actual["component"]["vertices"].as_array().unwrap()[..8],vertices[..8]);
+        assert!((real(&actual["component"]["vertices"][8][2])?-0.8).abs()<1e-9);
+        selection.samples[0].sigma=0.08;
+        let mut uncertain=baseline.clone();
+        let study=apply(&mut uncertain,&spec,&base,&selection,domain,&json!("registered"),&p,&mut budget,&cancel)?;
+        assert_eq!(study["producer"],selected["producer"]);
+        assert_eq!(uncertain,baseline);
+        assert!(!resolved(&study));
         Ok(())
     }
 

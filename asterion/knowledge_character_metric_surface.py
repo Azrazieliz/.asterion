@@ -335,6 +335,9 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
     vector_keys={"schema","supports","alternatives","maximumDisplacementMetres","selectionOriginalRoots"}
     harmonic_keys={"schema","centreMetres","fullOffsetRadiusMetres","fixedRimRadiusMetres",
         "maximumDisplacementMetres","maximumIterations","selectionOriginalRoots"}
+    curvature_keys={"schema","centreMetres","fullOffsetRadiusMetres","fixedRimRadiusMetres",
+        "maximumDisplacementMetres","minimumFitSamples","maximumFitSamples","maximumFitResidualMetres",
+        "minimumNormalCosine","minimumPivotRatio","selectionOriginalRoots"}
     topology_keys={"schema","baseBindingGeometryDigest","replaceFaces","alternatives","selectionOriginalRoots"}
     channel_schema="asterion.character-hidden-metric-channel-families/1"
     channel_keys={"schema","baseBindingGeometryDigest","replaceFaces","selectionOriginalRoots",
@@ -343,6 +346,7 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
         fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
     schemas={"asterion.character-hidden-metric-displacement-families/1":vector_keys,channel_schema:channel_keys,
         "asterion.character-hidden-metric-harmonic-families/1":harmonic_keys,
+        "asterion.character-hidden-metric-measured-curvature-families/1":curvature_keys,
         "asterion.character-hidden-metric-topology-families/1":topology_keys,
         "asterion.character-hidden-metric-cavity-families/1":topology_keys,
         "asterion.character-hidden-metric-laminar-families/1":topology_keys,
@@ -424,6 +428,22 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
             alternatives.append({"id":row["id"],"newVerticesMetres":points,"triangles":deepcopy(row["triangles"])})
         return {"schema":topology_schemas[schema],"baseBindingGeometryDigest":pin,
             "replaceFaces":indices[:],"alternatives":alternatives,"selectionDepthSources":depth_indices}
+    if schema=="asterion.character-hidden-metric-measured-curvature-families/1":
+        scope=support(raw)
+        radius=scope["fixedRimRadiusMetres"]
+        maximum=scalar(raw["maximumDisplacementMetres"])
+        residual=scalar(raw["maximumFitResidualMetres"])
+        cosine=scalar(raw["minimumNormalCosine"])
+        pivot=scalar(raw["minimumPivotRatio"])
+        low,high=raw["minimumFitSamples"],raw["maximumFitSamples"]
+        if (not depth_indices or not 0<maximum<=radius<=size or not 0<residual<=radius
+                or not 0<cosine<1 or not 0<pivot<.1 or type(low) is not int or type(high) is not int
+                or not 6<=low<=high<=32_768):
+            fail(fault,"Measured hidden curvature needs a calibrated bounded fit and disjoint independent selecting originals")
+        return {"schema":"asterion.hidden-solid-measured-curvature-families/1",**scope,
+            "maximumDisplacementMetres":maximum,"minimumFitSamples":low,"maximumFitSamples":high,
+            "maximumFitResidualMetres":residual,"minimumNormalCosine":cosine,"minimumPivotRatio":pivot,
+            "selectionDepthSources":depth_indices}
     if schema=="asterion.character-hidden-metric-harmonic-families/1":
         maximum=scalar(raw["maximumDisplacementMetres"])
         iterations=raw["maximumIterations"]
@@ -558,6 +578,9 @@ def prepare_metric_surface(source, identity, form, authorized):
                 "asterion.hidden-solid-cavity-families/1","asterion.hidden-solid-laminar-families/1",
                 "asterion.hidden-solid-channel-families/1") and (components is not None or genus is not None)):
                 fail(fault,"Do not assert a topology before comparing independently evidenced hidden alternatives")
+            if (completion is not None and completion["schema"]=="asterion.hidden-solid-measured-curvature-families/1"
+                    and completion["maximumFitSamples"]>p["maximumSamples"]):
+                fail(fault,"Measured hidden curvature sample window must fit the shared original evidence grant")
             if completion is not None:
                 request["hiddenCompletions"]=completion
         else:

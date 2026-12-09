@@ -1038,3 +1038,20 @@ def test_direct_character_nonmatching_reconstruction_preserves_the_signed_cohort
     patch["complementaryFittingOriginalRoots"]=["check-root"]
     with pytest.raises(OwnedFault,match="another distinct enrolled fitting original"):
         prepare_metric_surface(source,"CH000123","base",roots)
+
+def test_measured_curvature_hypotheses_need_a_disjoint_selection_original_and_no_authored_offsets():
+    from asterion.knowledge_character_metric_surface import prepare_metric_hidden_completions
+
+    originals=[{"evidenceRoot":"left-fit","role":"fit"},{"evidenceRoot":"right-fit","role":"fit"},
+        {"evidenceRoot":"withheld-base","role":"heldout"},{"evidenceRoot":"selector","role":"heldout"}]
+    profile={"schema":"asterion.character-hidden-metric-measured-curvature-families/1","centreMetres":[0.5,0.5,0.65],
+        "fullOffsetRadiusMetres":0.1,"fixedRimRadiusMetres":0.3,"maximumDisplacementMetres":0.05,
+        "minimumFitSamples":8,"maximumFitSamples":128,"maximumFitResidualMetres":0.002,
+        "minimumNormalCosine":0.8,"minimumPivotRatio":1e-9,"selectionOriginalRoots":["selector"]}
+    wire=prepare_metric_hidden_completions(profile,originals,[0.,0.,0.],1.,64)
+    assert wire["schema"]=="asterion.hidden-solid-measured-curvature-families/1"
+    assert wire["selectionDepthSources"]==[3] and "alternatives" not in wire
+    with pytest.raises(OwnedFault,match="disjoint independent selecting originals"):
+        prepare_metric_hidden_completions({**profile,"selectionOriginalRoots":[]},originals,[0.,0.,0.],1.,64)
+    with pytest.raises(OwnedFault,match="held-out originals"):
+        prepare_metric_hidden_completions({**profile,"selectionOriginalRoots":["left-fit"]},originals,[0.,0.,0.],1.,64)

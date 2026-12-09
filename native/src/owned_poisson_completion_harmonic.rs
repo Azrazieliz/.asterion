@@ -103,6 +103,8 @@ impl Continuation{
         Ok(())
     }
 
+    pub(super) fn into_weights(self)->Vec<f64>{self.weights}
+
     pub(super) fn point(&self,index:usize)->Point{self.points[index]}
 
     pub(super) fn report(&self)->Value{
