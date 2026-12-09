@@ -685,9 +685,13 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         let lens=&settings["measuredLensRectification"];
         let left_map=&scope["leftMeasuredLens"];let right_map=&scope["rightMeasuredLens"];
         let using_lens=!left_map.is_null()||!right_map.is_null();
-        if using_lens&&(scope["projectionRaster"]!="calibrated-ideal-pixel-centers"||
-            !scope["rightRelativePose"].is_null()||!scope["rightDepthTransfer"].is_null()){
-            return Err("E_EVIDENCE: calibrated lens route takes explicitly ideal metric cameras without competing raw-alignment fits".into());
+        if using_lens&&scope["projectionRaster"]!="calibrated-ideal-pixel-centers"{
+            return Err("E_EVIDENCE: measured lens transport requires explicitly calibrated ideal working camera coordinates".into());
+        }
+        if using_lens&&!scope["rightDepthTransfer"].is_null()&&
+            (scope["rightDepthTransfer"]["pixelCoordinates"]!="calibrated-ideal-pixel-centers"||
+             inputs["registrationDepth"]["value"]["pixelCoordinates"]!="calibrated-ideal-pixel-centers"){
+            return Err("E_EVIDENCE: fitting depth and matching landmarks must already share the calibrated ideal image chart".into());
         }
         let (original_left,left_rectification,left_transport)=rectification::rectify(original_left,&hashes[0],&scope["frame"],lens,left_map,p.alpha,b,c)?;
         let (original_right,right_rectification,right_transport)=rectification::rectify(original_right,&hashes[1],&scope["frame"],lens,right_map,p.alpha,b,c)?;
@@ -698,7 +702,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 !scope["rightDepthTransfer"].is_null()||!inputs["registrationDepth"].is_null(){
                 return Err("E_EVIDENCE: relative pose cannot combine multiple fitting authorities".into());}
             calibrated_pair::camera(&scope["rightRelativePose"],View{image:&original_left,camera:ca},&original_right,
-                &hashes,&scope["frame"],[ra,rb],p,settings,b,c)?
+                &hashes,&scope["frame"],[ra,rb],p,settings,using_lens,b,c)?
         }else if scope["rightDepthTransfer"].is_null(){
             if !inputs["registrationDepth"].is_null(){
                 return Err("E_EVIDENCE: unused depth must not be relabeled as camera or held-out evidence".into());}

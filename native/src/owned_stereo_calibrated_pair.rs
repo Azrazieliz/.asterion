@@ -376,10 +376,12 @@ fn refine(rows:&[Row],k:[Intrinsics;2],mut r:M3,mut t:V3,baseline:f64,sine:f64,
 }
 
 pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hashes:&[String;2],frame:&Value,
-    ranges:[[f64;2];2],p:Numerics,settings:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Camera,Value)>{
+    ranges:[[f64;2];2],p:Numerics,settings:&Value,rectified:bool,b:&mut Budget,c:&AtomicBool)->Result<(Camera,Value)>{
     let params=&settings["stereoRelativePose"];
     if params.is_null()||evidence["schema"]!="asterion.two-original-rectilinear-pose/1"||evidence["sourceSha256"]!=json!(hashes)||
-        evidence["frame"]!=*frame||evidence["rectilinearOriginals"]!=true||
+        evidence["frame"]!=*frame||
+        (if rectified{evidence["rectifiedWorkingRasters"]!=true||evidence["rectilinearOriginals"]==true}
+            else{evidence["rectilinearOriginals"]!=true||evidence["rectifiedWorkingRasters"]==true})||
         evidence["baselineAuthority"]!="independently-measured-original-camera-centres"||
         evidence["rasterExtents"]!=json!([[seed.image.width(),seed.image.height()],[target.width(),target.height()]]){
         return Err("E_EVIDENCE: actual pinned rectilinear originals and independent baseline authority".into());
@@ -565,6 +567,7 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
         Ok((camera,json!({"authority":"verified-relative-pose-from-two-original-images-and-independent-metric-baseline",
             "sourceSha256":hashes[1],"seedSourceSha256":hashes[0],"baselineMetres":baseline,"projection":projection,
             "fittingAuthority":if auto{"bounded-mutual-original-image-features"}else{"signed-original-fit-anchors"},
+            "usedMeasuredRectifiedWorkingRasters":rectified,
             "fittingCount":rows[0].len(),"heldoutCount":rows[1].len(),"acceptedJointPoseRefinementIterations":joint_refinement,"maximumFittingReprojectionPixels":fit_error,
             "maximumHeldOutReprojectionPixels":worst,"minimumHeldOutOriginalPatchAgreement":weakest,
             "heldOutUsedToFitCamera":false,"independentShapeDepthQualifiedByCalibration":false})))
@@ -662,7 +665,7 @@ mod future_original_relative_pose{
             "maximumNeighbourDepthRatio":1.05,"minimumAlpha":255});
         let p=Numerics::new(&policy).unwrap();let cancel=AtomicBool::new(false);
         let frame=json!("metric-source");
-        let project=|v:&Value|camera(v,seed,&right,&hashes,&frame,[[1.,4.];2],p,&policy,&mut Budget::new(1<<28,1<<31),&cancel);
+        let project=|v:&Value|camera(v,seed,&right,&hashes,&frame,[[1.,4.];2],p,&policy,false,&mut Budget::new(1<<28,1<<31),&cancel);
         let (recovered,receipt)=project(&evidence).unwrap();
         assert!(length(sub(recovered.origin,[0.2,0.,0.]))<0.003);
         assert!(receipt["minimumHeldOutOriginalPatchAgreement"].as_f64().unwrap()>=p.correlation);
