@@ -144,6 +144,23 @@ pub(super) fn measure(source:&Value,original:[[f64;4];3],other_originals:&BTreeS
             }
             maximum_depth=maximum_depth.max(residual.low.abs().max(residual.high.abs()));
         }
+        let robust=&pose["robustOriginalConsensus"];
+        if !robust.is_null(){
+            let outliers=array(&robust["definiteOutlierFitAnchorIndices"])?;
+            for outlier in outliers{
+                b.charge(32,c)?;
+                let k=count(outlier)?;
+                let row=digest_rows.get_mut(k).filter(|row|row["role"]=="fit")
+                    .ok_or("E_INTEGRITY: rejected registration landmark is not an admitted fitting pixel")?;
+                row["calibrationUse"]=json!("inconsistent-with-certified-fit-consensus");
+            }
+            for row in &mut digest_rows{
+                b.charge(24,c)?;
+                if row["calibrationUse"].is_null(){
+                    row["calibrationUse"]=json!(if row["role"]=="fit"{"fit-consensus-inlier"}else{"separate-camera-validation"});
+                }
+            }
+        }
         let receipt=json!({"schema":"asterion.verified-depth-frame-registration/1","exactOriginalSha256":original_sha,
             "sourceFrame":v["frame"],"targetFrame":frame,"originalProjection":v["projection"],
             "registeredProjection":rows,"actualCalibrationWorldLandmarks":digest_rows,"alignment":pose,

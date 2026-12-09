@@ -1055,3 +1055,26 @@ def test_measured_curvature_hypotheses_need_a_disjoint_selection_original_and_no
         prepare_metric_hidden_completions({**profile,"selectionOriginalRoots":[]},originals,[0.,0.,0.],1.,64)
     with pytest.raises(OwnedFault,match="held-out originals"):
         prepare_metric_hidden_completions({**profile,"selectionOriginalRoots":["left-fit"]},originals,[0.,0.,0.],1.,64)
+
+def test_noisy_original_frame_enrollment_needs_complete_fit_search_and_disjoint_heldout_world():
+    from asterion.owned.geometry_depth_frame_native import validate_frame_registration
+
+    digest="b"*64
+    def capture(root,pin):
+        return {"namespace":"world","revision":"exact","object":"world:"+root,
+            "sourceMediaSha256":pin*64,"registeredStateSha256":"a"*64}
+    robust={"schema":"asterion.measured-proper-rigid-registration-consensus/1",
+        "minimumInliers":4,"maximumRejectedFitAnchors":1,"minimumConsensusMargin":1,"maximumHypotheses":10,
+        "maximumConsensusResidualMetres":.004,"maximumEquivalentActionMetres":.001}
+    registration={"schema":"asterion.depth-rigid-original-frame-registration/1","depthOriginalSha256":digest,
+        "localFrame":"depth-local","targetFrame":"world","maximumCalibrationLandmarks":8,
+        "worldCaptures":{"fit-original":capture("fit-original","c"),"heldout-original":capture("heldout-original","d")},
+        "landmarks":[dict(pixel=[i,0],role="fit" if i<5 else "heldout",
+            evidence="fit-original" if i<5 else "heldout-original",landmark=str(i)) for i in range(8)],
+        "alignmentPolicy":{"schema":"asterion.character-proper-rigid-differential-registration/1",
+            "maximumFitErrorMetres":.008,"robustOriginalConsensus":robust}}
+    roots=set(registration["worldCaptures"])
+    validate_frame_registration(registration,digest,"world",roots,lambda v:isinstance(v,str) and bool(v))
+    robust["maximumHypotheses"]=9
+    with pytest.raises(OwnedFault,match="complete bounded fit consensus"):
+        validate_frame_registration(registration,digest,"world",roots,lambda v:isinstance(v,str) and bool(v))

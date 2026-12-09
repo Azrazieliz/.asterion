@@ -40,6 +40,34 @@ def validate_frame_registration(registration, digest, target_frame, authorized, 
     if (type(maximum) is not int or maximum<len(seen) or count["fit"]<3 or count["heldout"]<1
             or partitions["fit"]&partitions["heldout"]):
         reject("Bind at least three fit landmarks and a separate heldout original inside the signed camera calibration grant")
+    alignment=registration.get("alignmentPolicy")
+    if isinstance(alignment,dict) and "robustOriginalConsensus" in alignment:
+        from math import comb,isfinite
+        consensus=alignment["robustOriginalConsensus"]
+        fields={"schema","minimumInliers","maximumRejectedFitAnchors","minimumConsensusMargin",
+            "maximumHypotheses","maximumConsensusResidualMetres","maximumEquivalentActionMetres"}
+        def within(key,lo,hi):
+            value=consensus[key]
+            return type(value) is int and lo<=value<=hi
+        def positive(value):
+            if type(value) is not int and type(value) is not float:
+                return False
+            try:
+                return isfinite(value) and value>0
+            except OverflowError:
+                return False
+        if (alignment.get("schema")!="asterion.character-proper-rigid-differential-registration/1"
+                or not isinstance(consensus,dict) or set(consensus)!=fields
+                or consensus["schema"]!="asterion.measured-proper-rigid-registration-consensus/1"
+                or not 4<=count["fit"]<=64 or count["heldout"]<3
+                or not within("minimumInliers",4,count["fit"])
+                or not within("maximumRejectedFitAnchors",1,32)
+                or not within("minimumConsensusMargin",1,32)
+                or not within("maximumHypotheses",comb(count["fit"],3),41_664)
+                or not all(positive(value) for value in (alignment.get("maximumFitErrorMetres"),
+                    consensus["maximumConsensusResidualMetres"],consensus["maximumEquivalentActionMetres"]))
+                or not consensus["maximumEquivalentActionMetres"]<=consensus["maximumConsensusResidualMetres"]<=alignment["maximumFitErrorMetres"]):
+            reject("Robust original camera registration needs a complete bounded fit consensus and at least three disjoint checking landmarks")
     if {mark["evidence"] for mark in registration["landmarks"]}!=set(captures):
         reject("No unused independent capture may be enrolled in the landmark lookup")
 

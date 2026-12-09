@@ -152,6 +152,59 @@ fn registered_local_depth_compares_a_disjoint_original_landmark_and_excludes_all
 }
 
 #[test]
+fn noisy_signed_camera_landmarks_recover_original_frame_without_reusing_outlier_pixels()->Result<()>{
+    let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+    let mut p=Policy::read(&policy())?;p.explicit_depth_partition=true;p.minimum_fit=1;
+    let capture="d".repeat(64);let fit="a".repeat(64);let held="b".repeat(64);
+    let world=|x:usize,y:usize|[2.-2.*y as f64,3.+2.*x as f64,4.];
+    let landmark=|x:usize,y:usize,role:&str,name:&str,sha:&str,z_noise:f64|{
+        let mut observed=world(x,y);observed[2]+=z_noise;
+        json!({"pixel":[x,y],"role":role,"evidence":name,"sourceWork":name,"captureLineage":[name],
+            "sourceMediaSha256":sha,"witnessRevision":"pinned-native-calibration",
+            "witnessObject":format!("calibration:{name}"),"landmark":format!("{x}:{y}"),"worldPointMetres":observed})
+    };
+    let raster=json!({"schema":"asterion.depth-observations/1","depthConvention":"projective-denominator",
+        "imageOrigin":"top-left-pixel-centers","lengthUnit":"m","width":9,"height":9,"frame":"depth-local",
+        "sourceGroup":"original-noisy-raster","measurementState":"source-asserted-measured",
+        "projection":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]],"depth":vec![2.;81],
+        "sigma":vec![0.001;81],"confidence":vec![1.;81],"valid":vec![true;81],"freeDepth":vec![1.;81],
+        "calibration":{"scope":"original-calibrated-local-depth-camera"},
+        "independentPartition":{"schema":"asterion.depth-independent-partition/1","role":"fit","sourceWork":"actual-depth",
+            "captureLineage":["original-noisy-raster"]}});
+    let calibration=json!({"schema":"asterion.depth-rigid-original-frame-registration/1","depthOriginalSha256":capture,
+        "localFrame":"depth-local","targetFrame":"world","maximumCalibrationLandmarks":9,
+        "maximumLandmarkAxialSigmaMetres":0.01,"maximumHeldoutReprojectionPixels":0.02,"maximumHeldoutDepthResidualMetres":0.005,
+        "alignmentPolicy":{"schema":"asterion.character-proper-rigid-differential-registration/1",
+            "maximumRotationRadians":2.,"maximumTranslationMetres":10.,"maximumFitErrorMetres":0.012,
+            "maximumHeldoutErrorMetres":0.01,"maximumJacobiRotations":96,"normalizedEigenTolerance":1e-12,
+            "minimumNormalizedEigenGap":0.001,"minimumIndependentAlignmentChecks":3,"minimumIndependentAlignmentCaptures":1,
+            "robustOriginalConsensus":{"schema":"asterion.measured-proper-rigid-registration-consensus/1","minimumInliers":5,
+                "maximumRejectedFitAnchors":1,"minimumConsensusMargin":1,"maximumHypotheses":20,
+                "maximumConsensusResidualMetres":0.008,"maximumEquivalentActionMetres":0.002}},
+        "landmarks":[landmark(0,0,"fit","fit-world",&fit,0.0003),landmark(1,0,"fit","fit-world",&fit,-0.0002),
+            landmark(0,1,"fit","fit-world",&fit,0.0001),landmark(1,1,"fit","fit-world",&fit,-0.0002),
+            landmark(2,1,"fit","fit-world",&fit,0.),landmark(3,0,"fit","fit-world",&fit,0.5),
+            landmark(6,5,"heldout","reserved-world",&held,0.),landmark(5,7,"heldout","reserved-world",&held,0.),
+            landmark(7,6,"heldout","reserved-world",&held,0.)]});
+    let mut originals=json!([{"sha256":capture,"value":raster,"resourcePin":{"revision":"fixed-depth","sha256":capture},
+        "frameRegistration":calibration}]);
+    let domain=Domain{origin:[-20.;3],size:64.};
+    let actual=evidence(&json!([0]),&originals,domain,&p,None,&mut b,&c)?;
+    let proof=&actual.reports[0]["calibrationRegistration"];
+    assert_eq!(proof["originalDepthAndIntrinsicsUnchanged"],true);
+    assert_eq!(proof["alignment"]["robustOriginalConsensus"]["definiteOutlierFitAnchorIndices"],json!([5]));
+    assert_eq!(proof["actualCalibrationWorldLandmarks"][5]["calibrationUse"],"inconsistent-with-certified-fit-consensus");
+    assert_eq!(proof["actualCalibrationWorldLandmarks"][8]["calibrationUse"],"separate-camera-validation");
+    assert!(actual.samples.iter().all(|sample|sample.pixel!=3));
+    assert!(actual.rays.iter().all(|ray|ray.pixel!=3));
+    let ordinary=actual.samples.iter().find(|row|row.pixel==40).ok_or("expected actual registered ordinary depth pixel")?;
+    assert!(norm(sub(domain.world(ordinary.point)?,world(4,4)))<0.005);
+    originals[0]["frameRegistration"]["landmarks"][7]["worldPointMetres"][2]=json!(4.3);
+    assert!(evidence(&json!([0]),&originals,domain,&p,None,&mut b,&c).is_err());
+    Ok(())
+}
+
+#[test]
 fn original_depth_partition_does_not_leak_heldout_bytes_into_learned_conditioning(){
     let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<28);
     let mut signed_policy=policy();signed_policy["requireExplicitDepthPartition"]=json!(true);
