@@ -469,23 +469,42 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
     let [x,y,z]=basis;
     let cross=[x[1].mul(y[2]).sub(x[2].mul(y[1])),x[2].mul(y[0]).sub(x[0].mul(y[2])),x[0].mul(y[1]).sub(x[1].mul(y[0]))];
     if residual(dot(cross,z).sub(exact(1.)),model.frame.basis_tolerance)!=Status::Bound{return Ok(None);}
-    // In a signed material-coordinate frame, d(T.r)/dt is the
-    // declared slip including transport. The generalized traction
-    // differentiates the whole owned scalar (including T when it is a
-    // configuration-dependent virtual-work chart). Never assume the
-    // frame derivative cancels just because a sampled basis is unit.
     let mut velocities=[exact(0.);2];
-    for (i,row) in model.frame.displacement.iter().enumerate(){
-        velocities[i]=evaluate_with_rate(row,state,&|_|Ok(exact(0.)),program,b,c)?.1;
-    }
     b.reserve(bytes(n,2*std::mem::size_of::<Range>())?)?;
     let mut columns=[vec![exact(0.);n],vec![exact(0.);n]];
-    for (i,support) in model.support.iter().enumerate(){for &slot in support{
-        b.charge(12,c)?;
-        let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
-        if !gradient.defined{return Ok(None);}
-        columns[i][slot]=gradient;
-    }}
+    if let Some(displacement)=model.frame.world_anchor_increment{
+        // The signed step law projects differences of world anchors. Its
+        // continuous limit is T(t)·dr/dt, not d(T(t)·r(t))/dt. Test the same
+        // virtual work, T(t)·∂r/∂q, without a fictitious frame-motion term.
+        let mut world_rates=[exact(0.);3];
+        for (rate,component) in world_rates.iter_mut().zip(displacement){
+            *rate=evaluate_with_rate(component,state,&|_|Ok(exact(0.)),program,b,c)?.1;
+        }
+        velocities=[dot(basis[0],world_rates),dot(basis[1],world_rates)];
+        for &slot in &model.support[0]{
+            let mut work=[exact(0.);3];
+            for (bound,component) in work.iter_mut().zip(displacement){
+                b.charge(12,c)?;
+                *bound=evaluate_with_coordinate_partial(component,state,slot,program,b,c)?.1;
+            }
+            columns[0][slot]=dot(basis[0],work);
+            columns[1][slot]=dot(basis[1],work);
+            if !columns[0][slot].defined||!columns[1][slot].defined{return Ok(None);}
+        }
+    }else{
+        // A signed material-coordinate chart instead owns the whole
+        // scalar, including basis motion in both slip and virtual work.
+        for (i,row) in model.frame.displacement.iter().enumerate(){
+            velocities[i]=evaluate_with_rate(row,state,&|_|Ok(exact(0.)),program,b,c)?.1;
+        }
+        for (i,support) in model.support.iter().enumerate(){for &slot in support{
+            b.charge(12,c)?;
+            let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
+            if !gradient.defined{return Ok(None);}
+            columns[i][slot]=gradient;
+        }}
+    }
+    if velocities.iter().any(|v|!v.defined){return Ok(None);}
     if velocities.into_iter().all(zero){return Ok(Some(MovingReaction::Stick(columns)));}
     let (unit,touches_zero)=if let Some(value)=nonreversing_direction(velocities){value}else{
         let norm=sqrt_range(velocities[0].square().add(velocities[1].square()),b,c)?;
@@ -494,6 +513,7 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
     };
     let per_newton=unit.map(|s|exact(model.frame.coefficient).mul(s).neg());
     Ok(Some(MovingReaction::Slip{per_newton,columns,regime:if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
+        else if model.frame.world_anchor_increment.is_some(){"slide-in-prescribed-world-anchor-transport"}
         else if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
         else{"slide-in-prescribed-moving-material-frame"}}))
 }
@@ -931,12 +951,33 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                     };
                     let curves=[a.path(path,time,b,c)?,z.path(path,time,b,c)?];
                     tangent=Some(Tangent{affine:[a,z],path:curves,coefficient,basis_error});
-                }else if let Some(frame)=super::super::friction::moving_tangent_frame(source,program,b,c)?{
-                    let (Some(a),Some(z))=(compliant_support(frame.displacement[0],n,program,b,c)?,
-                        compliant_support(frame.displacement[1],n,program,b,c)?)else{
-                        return unresolved("actual-moving-friction-displacement-needs-owned-velocity-independent-coordinate-support",b);
+                }else if let Some(frame)=super::super::friction::moving_tangent_frame(source,program,Some(&inputs["collisionGeometry"]),b,c)?{
+                    let support=if let Some(displacement)=frame.world_anchor_increment{
+                        let amount=bytes(n,std::mem::size_of::<bool>())?;
+                        b.reserve(amount)?;
+                        let mut union=vec![false;n];
+                        for expression in displacement{
+                            let Some(coordinates)=position_support(expression,n,program,b,c)?else{
+                                return unresolved("world-anchor-friction-displacement-cannot-depend-on-velocity",b);
+                            };
+                            for index in &coordinates{b.charge(1,c)?;union[*index]=true;}
+                            b.release(bytes(coordinates.capacity(),std::mem::size_of::<usize>())?);
+                        }
+                        let count=union.iter().filter(|v|**v).count();
+                        if count==0{return unresolved("world-anchor-friction-needs-an-actual-generalized-work-direction",b);}
+                        b.reserve(bytes(count,std::mem::size_of::<usize>())?)?;
+                        let mut complete=Vec::new();complete.try_reserve_exact(count)?;
+                        for (index,value) in union.into_iter().enumerate(){b.charge(1,c)?;if value{complete.push(index);}}
+                        b.release(amount);
+                        [complete,Vec::new()]
+                    }else{
+                        let (Some(a),Some(z))=(compliant_support(frame.displacement[0],n,program,b,c)?,
+                            compliant_support(frame.displacement[1],n,program,b,c)?)else{
+                            return unresolved("actual-moving-friction-displacement-needs-owned-velocity-independent-coordinate-support",b);
+                        };
+                        [a,z]
                     };
-                    moving_tangent=Some(MovingTangent{frame,support:[a,z]});
+                    moving_tangent=Some(MovingTangent{frame,support});
                 }else{return unresolved("actual-friction-frame-not-independently-fixed-time-prescribed-or-signed-holonomic",b);}
             }
             let law=laws.len();
@@ -979,7 +1020,9 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             json!({"constraint":r.id,"coefficient":frame.coefficient,"directedBasisErrorUpper":frame.basis_error}))).collect::<Vec<_>>();
         let moving_frames=|configuration|problem.laws.iter().filter_map(|r|r.moving_tangent.as_ref()
             .filter(|model|model.frame.configuration_dependent==configuration).map(|model|
-            json!({"constraint":r.id,"coefficient":model.frame.coefficient,"basisTolerance":model.frame.basis_tolerance})))
+            json!({"constraint":r.id,"coefficient":model.frame.coefficient,"basisTolerance":model.frame.basis_tolerance,
+                "slipAndVirtualWork":if model.frame.world_anchor_increment.is_some(){"project-directed-world-anchor-velocity-and-coordinate-derivatives"}
+                    else{"differentiate-signed-material-coordinates"}})))
             .collect::<Vec<_>>();
         let prescribed_frames=moving_frames(false);let holonomic_frames=moving_frames(true);
         let has_dashpot=problem.laws.iter().any(|law|law.normal_damping>0.);
@@ -1480,6 +1523,73 @@ pub(in crate::owned_mechanics) mod tests{
         // Facing and local height alone cannot support a translated patch
         // after its current finite projected overlap disappears.
         assert_ne!(run(&[0.,4.,0.],&[0.,4.125,0.],&[0.,0.125,0.],&mut b)["state"],"proved");
+    }
+
+    #[test]
+    fn actual_rotating_finite_support_projects_world_slip_and_resolves_coupled_friction_wrench(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<34);
+        let (mut program,mut inputs)=finite_patch_fixture(false,false,false,false,3);
+        program["continuous"]["maximumIntervals"]=json!(512);
+        program["continuous"]["maximumDepth"]=json!(10);
+        program["continuous"]["minimumParameterWidth"]=json!(0.0005);
+        program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.12);
+        program["frictionSolve"]["basisTolerance"]=json!(0.04);
+        program["frictionSolve"]["allowPrescribedIncrementalTransport"]=json!(true);
+        inputs["inverseMass"]=json!({"diagonal":[1.,1.,1.]});
+        inputs["coordinateUnits"]=json!(["m","m","m"]);inputs["forceUnits"]=json!(["N","N","N"]);
+        inputs["forces"]=json!([-2.,1.5,0.]);
+        for row in inputs["constraints"].as_array_mut().unwrap(){
+            let id=row["id"].clone();
+            row["friction"]["frame"]=json!({"schema":"asterion.native-prescribed-incremental-friction-frame/1",
+                "transport":"project-actual-world-anchor-increment-into-prescribed-tangent","id":id});
+            row["friction"]["coefficient"]=json!(0.75);
+        }
+        let q0=[0.,0.125,0.];let v=[0.,0.125,0.];let q1=[0.,0.25,0.];
+        let certificate=super::super::super::continuous::verify(&program,&inputs,&q0,&v,&q1,&v,&mut b,&c).unwrap();
+        assert_eq!(certificate["state"],"proved");
+        let witnessed=&certificate["continuousManifoldForceBalance"];
+        let rows=witnessed["intervals"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows{
+            let seat=&row["actualFiniteLoadSupport"][0];
+            let normal=&seat["normalLoadNewtons"];let tangent=&seat["tangentLoadNewtons"][0];
+            assert!(normal[0].as_f64().unwrap()<=2.&&normal[1].as_f64().unwrap()>=2.);
+            assert!(tangent[0].as_f64().unwrap()<= -1.5&&tangent[1].as_f64().unwrap()>= -1.5);
+        }
+        inputs["forces"]=json!([-2.,-1.5,0.]);
+        let wrong=super::super::super::continuous::verify(&program,&inputs,&q0,&v,&q1,&v,&mut b,&c).unwrap();
+        assert_ne!(wrong["state"],"proved");
+    }
+
+    #[test]
+    fn rotating_tangent_does_not_invent_slip_for_a_stationary_world_anchor(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let time=json!({"op":"time"});
+        let sine=e("sin",vec![time.clone()]);let cosine=e("cos",vec![time]);
+        let t1=[cosine.clone(),sine.clone(),json!(0)];
+        let t2=[e("neg",vec![sine]),cosine,json!(0)];
+        let normal=[json!(0),json!(0),json!(1)];
+        let anchor=[json!({"op":"coordinate","index":0}),json!(0),json!(0)];
+        let chart=|t:&[Value;3]|e("add",(0..3).map(|i|e("mul",vec![t[i].clone(),anchor[i].clone()])).collect());
+        let points=[chart(&t1),chart(&t2)];
+        let frame=super::super::super::friction::MovingMaterialFrame{
+            basis:[&t1,&t2,&normal],displacement:[&points[0],&points[1]],coefficient:0.75,
+            basis_tolerance:1e-8,configuration_dependent:false,world_anchor_increment:Some(&anchor),
+        };
+        let mut model=MovingTangent{frame,support:[vec![0],vec![]]};
+        let state=State{coordinate:&|_|Ok(exact(2.)),velocity:&|_|Ok(exact(0.)),time:Some(exact(0.))};
+        let policy=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":32});
+        let Some(MovingReaction::Stick(columns))=moving_coulomb_chart(&model,&state,1,&policy,&mut b,&c).unwrap() else{
+            panic!("a rotating basis is not a moving world anchor");
+        };
+        assert_eq!(columns[0][0].low,1.);
+        assert!(zero(columns[1][0]));
+        model.frame.world_anchor_increment=None;model.support[1]=vec![0];
+        let Some(MovingReaction::Slip{per_newton,..})=moving_coulomb_chart(&model,&state,1,&policy,&mut b,&c).unwrap() else{
+            panic!("the distinct signed chart law differentiates its scalar");
+        };
+        assert!(per_newton[1].low>0.);
     }
 
     #[test]

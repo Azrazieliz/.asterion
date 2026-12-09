@@ -340,10 +340,15 @@ pub(super) fn fixed_affine_friction_frame<'a>(constraint:&'a Value,program:&Valu
 pub(super) struct MovingMaterialFrame<'a>{
     pub basis:[&'a [Value];3],pub displacement:[&'a Value;2],pub coefficient:f64,pub basis_tolerance:f64,
     pub configuration_dependent:bool,
+    pub world_anchor_increment:Option<&'a [Value]>,
 }
-pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingMaterialFrame<'a>>>{
+pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geometry:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingMaterialFrame<'a>>>{
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
-    if uses_incremental_transport(law){return Ok(None);}
+    let projected_increment=uses_incremental_transport(law);
+    if projected_increment{
+        let Some(geometry)=geometry else{return Ok(None);};
+        admit_incremental_transport(constraint,law,geometry,program,b,c)?;
+    }
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
         ||law.get("frame").is_none_or(|v|v.as_str().is_none_or(str::is_empty)&&v.as_object().is_none_or(serde_json::Map::is_empty)){
@@ -381,7 +386,7 @@ pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,b:&mu
         let Some(term)=walk(entry,limits,0,&mut nodes,b,c)?else{return Ok(None);};
         dependencies|=term;
     }
-    if dependencies==0{return Ok(None);}
+    if dependencies==0&&!projected_increment{return Ok(None);}
     let configuration_dependent=dependencies&2!=0;
     if configuration_dependent{
         let frame=&law["frame"];
@@ -401,7 +406,7 @@ pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,b:&mu
     if coefficient<0.||basis_tolerance<0.||basis_tolerance>=1.{
         return Err("E_TYPE: actual prescribed material friction units and basis tolerance".into());
     }
-    Ok(Some(MovingMaterialFrame{basis,displacement:[&equations[0],&equations[1]],coefficient,basis_tolerance,configuration_dependent}))
+    Ok(Some(MovingMaterialFrame{basis,displacement:[&equations[0],&equations[1]],coefficient,basis_tolerance,configuration_dependent,world_anchor_increment:projected_increment.then_some(displacement.as_slice())}))
 }
 
 pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
