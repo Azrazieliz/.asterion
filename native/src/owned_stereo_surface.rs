@@ -315,6 +315,61 @@ fn hash(raw:&[u8],b:&mut Budget,c:&AtomicBool)->Result<String>{
     Ok(format!("{:x}",h.finalize()))
 }
 
+// The collection binds these separately surveyed metric observations to the
+// exact original image. Projective fitting therefore does not presume that a
+// missing camera, metric scale, or the unseen reconstructed surface is known.
+fn observed_camera(projection:&Value,anchor:&Value,sha:&str,frame:&Value,extent:[u32;2],settings:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<(Camera,Value)>{
+    if anchor.is_null(){
+        let camera=Camera::new(projection)?;
+        b.reserve(4096)?;
+        return Ok((camera,json!({"sourceSha256":sha,"authority":"signed-precalibrated-projection"})));
+    }
+    let policy=&settings["surveyedCamera"];
+    if !projection.is_null()||policy.is_null()||anchor["schema"]!="asterion.surveyed-stereo-camera-anchors/1"||
+        anchor["sourceSha256"]!=sha||anchor["frame"]!=*frame||anchor["lengthUnit"]!="m"||
+        anchor["imageOrigin"]!="top-left-pixel-centers"||anchor["extent"]!=json!(extent){
+        return Err("E_EVIDENCE: surveyed stereo camera must bind exactly one original calibration, image and metric frame".into());
+    }
+    let fit=&anchor["fitting"];let held=&anchor["heldout"];
+    let rows=fit.as_array().ok_or("E_EVIDENCE: actual stereo-camera fitting observations")?;
+    let check=held.as_array().ok_or("E_EVIDENCE: independent stereo-camera verification observations")?;
+    let maximum=cap(policy,"maximumAnchors")?;
+    let count=rows.len().checked_add(check.len()).filter(|n|*n>0&&*n<=maximum)
+        .ok_or("E_LIMIT: measured stereo-camera anchor population")?;
+    let (camera,summary)=b.with_live_scope(|b|->Result<(Camera,Value)>{
+        b.reserve(u64::try_from(count)?.checked_mul(768).ok_or("E_LIMIT: separately surveyed stereo-camera identities")?)?;
+        let mut ids=std::collections::BTreeSet::new();
+        let mut points=std::collections::BTreeSet::new();
+        let mut pixels=std::collections::BTreeSet::new();
+        let key=|n:f64|if n==0.{0}else{n.to_bits()};
+        for sample in rows.iter().chain(check){
+            b.charge(128,c)?;
+            let id=sample["surveyAnchor"].as_str().filter(|s|!s.is_empty()&&s.len()<=512).ok_or("E_EVIDENCE: stable surveyed anchor identity")?;
+            let p=finite_row::<3>(&sample["point"])?;let uv=finite_row::<2>(&sample["image"])?;
+            if uv.into_iter().zip(extent).any(|(v,n)|v<0.||v>=f64::from(n))||
+                !ids.insert(id)||!points.insert(p.map(key))||!pixels.insert(uv.map(key)){
+                return Err("E_EVIDENCE: camera fitting and held-out anchors overlap or leave the actual original raster".into());
+            }
+        }
+        let fitted=crate::native_program::camera_fit::fit(fit,held,"perspective",policy,b,c)?;
+        if fitted["state"]!="fitted"{return Err("E_UNACCEPTED: actual held-out surveyed observations did not establish the camera mapping".into());}
+        let matrix=fitted["matrix"].as_array().filter(|m|m.len()==3).ok_or("E_NUMERIC: solved stereo camera extent")?;
+        let mut rows=[finite_row::<4>(&matrix[0])?,finite_row::<4>(&matrix[1])?,finite_row::<4>(&matrix[2])?];
+        let physical_denominator=length([rows[2][0],rows[2][1],rows[2][2]]);
+        if physical_denominator<=0.||!physical_denominator.is_finite(){return Err("E_NUMERIC: solved stereo camera metric denominator".into());}
+        for row in &mut rows{for x in row{*x/=physical_denominator;}}
+        let camera=Camera::new(&json!(rows))?;
+        let summary=json!({"sourceSha256":sha,"authority":"signed-surveyed-metric-anchors","projection":rows,
+            "fittingAnchorCount":fit.as_array().map_or(0,Vec::len),"heldoutAnchorCount":check.len(),
+            "fitRmsSigma":fitted["fitRmsSigma"],"heldoutRmsSigma":fitted["heldoutRmsSigma"],
+            "heldoutUsedToFitCamera":false,"independentShapeDepthQualifiedByCalibration":false});
+        Ok((camera,summary))
+    })?;
+    b.reserve(4096)?;
+    Ok((camera,summary))
+}
+
 pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|{
         let p=Numerics::new(settings)?;
@@ -331,15 +386,19 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             scope["component"].as_str().is_none_or(str::is_empty)||scope["sourceSha256"]!=json!(hashes)||hashes[0]==hashes[1]{
             return Err("E_EVIDENCE: actual distinct stereo originals and calibrated metric frame".into());
         }
-        let ca=Camera::new(&scope["leftProjection"])?;let cb=Camera::new(&scope["rightProjection"])?;
-        let required_baseline=real(&settings["minimumBaselineMetres"])?;
-        if required_baseline<=0.||length(sub(ca.origin,cb.origin))<required_baseline{return Err("E_EVIDENCE: resolved stereo camera baseline".into());}
         let ra=finite_row::<2>(&scope["leftDepthRangeMetres"])?;let rb=finite_row::<2>(&scope["rightDepthRangeMetres"])?;
         if [ra,rb].into_iter().any(|r|r[0]<=0.||r[0]>=r[1]||!r[0].recip().is_finite()){
             return Err("E_EVIDENCE: original calibrated positive depth intervals".into());
         }
         let original_left=image(&left,maximum,b,c)?;let original_right=image(&right,maximum,b,c)?;
         let storage=u64::try_from(left.capacity()+right.capacity())?;drop((left,right));b.release(storage);
+        let (ca,left_camera)=observed_camera(&scope["leftProjection"],&scope["leftSurveyedCamera"],&hashes[0],&scope["frame"],
+            [original_left.width(),original_left.height()],settings,b,c)?;
+        let (cb,right_camera)=observed_camera(&scope["rightProjection"],&scope["rightSurveyedCamera"],&hashes[1],&scope["frame"],
+            [original_right.width(),original_right.height()],settings,b,c)?;
+        let required_baseline=real(&settings["minimumBaselineMetres"])?;
+        if required_baseline<=0.||length(sub(ca.origin,cb.origin))<required_baseline{return Err("E_EVIDENCE: resolved stereo camera baseline".into());}
+        let mut camera_receipts=vec![left_camera,right_camera];
         let a=View{image:&original_left,camera:ca};let z=View{image:&original_right,camera:cb};
         let multiview=&settings["multiView"];
         let maximum_support=if multiview.is_null(){1}else{cap(multiview,"maximumSupportViews")?};
@@ -365,7 +424,11 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             if entry["sha256"]!=sha||!seen.insert(sha.clone()){
                 return Err("E_EVIDENCE: support-view occurrence must use distinct exact original bytes".into());
             }
-            let camera=Camera::new(&entry["projection"])?;
+            let decoded=image(&raw,maximum,b,c)?;
+            if entry["extent"]!=json!([decoded.width(),decoded.height()]){return Err("E_EVIDENCE: actual calibrated support original raster extent".into());}
+            let (camera,receipt)=observed_camera(&entry["projection"],&entry["surveyedCamera"],&sha,&scope["frame"],
+                [decoded.width(),decoded.height()],settings,b,c)?;
+            camera_receipts.push(receipt);
             if length(sub(ca.origin,camera.origin))<required_baseline||length(sub(cb.origin,camera.origin))<required_baseline||
                 support_images.iter().any(|(_,earlier,_):&(RgbaImage,Camera,[f64;2])|length(sub(earlier.origin,camera.origin))<required_baseline){
                 return Err("E_EVIDENCE: original support captures must add a separate resolved metric camera baseline".into());
@@ -374,8 +437,6 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             if range[0]<=0.||range[0]>=range[1]||!range[0].recip().is_finite(){
                 return Err("E_EVIDENCE: actual calibrated support capture depth interval".into());
             }
-            let decoded=image(&raw,maximum,b,c)?;
-            if entry["extent"]!=json!([decoded.width(),decoded.height()]){return Err("E_EVIDENCE: actual calibrated support original raster extent".into());}
             let compressed=u64::try_from(raw.capacity())?;drop(raw);b.release(compressed);
             support_images.push((decoded,camera,range));capture_hashes.push(sha);
         }
@@ -497,7 +558,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         if appearance{component["colors"]=json!(colors);}
         Ok(json!({"components":[component],
             "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"supportSourceSha256":capture_hashes,"independentDepthObservation":check,
-            "displayAppearance":appearance.then_some("original-srgb-sampled-display-only"),
+            "displayAppearance":appearance.then_some("original-srgb-sampled-display-only"),"cameraCalibration":camera_receipts,
             "rasterSampleSites":count,"supportedMeshVertices":used_count,"missesLeftOpen":true}))
     })?;
     let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -704,6 +765,35 @@ mod future_calibrated_fixture{
         assert_eq!(original["missesLeftOpen"],true);
         let fitted=original["components"][0]["vertices"].as_array().unwrap();
         assert!(fitted.len()>6&&fitted.iter().all(|v|(v[2].as_f64().unwrap()-2.).abs()<0.04));
+        // Survey targets are independent metric witnesses, some on nearer
+        // and farther stands. They are not samples from the reconstructed plane.
+        let mut fit=vec![];let mut hold=vec![];
+        for j in 0..4{for i in 0..4{
+            let u=2.+3.*f64::from(i);let v=2.+3.*f64::from(j);
+            let d=1.1+0.18*f64::from((i*19+j*11+i*j*27)%11);
+            let row=json!({"surveyAnchor":format!("independent-survey-{i}-{j}"),
+                "point":[((u-6.)*d+6.)/30.,(v-6.)*d/30.,d],"image":[u,v],"sigma":[0.08,0.08]});
+            if (i+j)%4==0{hold.push(row);}else{fit.push(row);}
+        }}
+        let mut surveyed=settings();
+        surveyed["surveyedCamera"]=json!({"maximumAnchors":32,"minimumFitAnchors":8,"minimumHeldoutAnchors":3,
+            "maximumFitRmsSigma":0.005,"maximumHeldoutRmsSigma":0.005,"minimumDepth":1.e-8,"iterations":3,
+            "huberSigma":3.,"eigenSweeps":128,"eigenTolerance":1.e-13,"rankTolerance":1.e-10});
+        request["calibration"]["rightProjection"]=Value::Null;
+        request["calibration"]["rightSurveyedCamera"]=json!({"schema":"asterion.surveyed-stereo-camera-anchors/1",
+            "sourceSha256":format!("{:x}",Sha256::digest(&z)),"frame":"metric-source","extent":[w,h],
+            "lengthUnit":"m","imageOrigin":"top-left-pixel-centers","fitting":fit,"heldout":hold});
+        let calibrated=reconstruct(&request,&surveyed,&mut Budget::new(1<<27,1<<29),&cancel).unwrap();
+        assert_eq!(calibrated["cameraCalibration"][1]["authority"],"signed-surveyed-metric-anchors");
+        assert_eq!(calibrated["cameraCalibration"][1]["heldoutUsedToFitCamera"],false);
+        let actual=calibrated["components"][0]["vertices"].as_array().unwrap();
+        assert!(actual.len()>6&&actual.iter().all(|v|(v[2].as_f64().unwrap()-2.).abs()<0.04));
+        let saved=request["calibration"]["rightSurveyedCamera"]["heldout"][0].clone();
+        request["calibration"]["rightSurveyedCamera"]["heldout"][0]["image"][0]=json!(12.8);
+        assert!(reconstruct(&request,&surveyed,&mut Budget::new(1<<27,1<<29),&cancel).unwrap_err().to_string().contains("held-out surveyed"));
+        request["calibration"]["rightSurveyedCamera"]["heldout"][0]=request["calibration"]["rightSurveyedCamera"]["fitting"][0].clone();
+        assert!(reconstruct(&request,&surveyed,&mut Budget::new(1<<27,1<<29),&cancel).unwrap_err().to_string().contains("anchors overlap"));
+        request["calibration"]["rightSurveyedCamera"]["heldout"][0]=saved;
         request["calibration"]["sourceSha256"][1]=json!(format!("{:x}",Sha256::digest(&a)));
         let mut b=Budget::new(1<<24,1<<28);
         assert!(reconstruct(&request,&settings(),&mut b,&cancel).is_err());

@@ -19,7 +19,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
     mandatory=set(integer)|set(scalar)
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior"}
+            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera"}
             or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
@@ -49,6 +49,18 @@ def stereo_enrollment(value, max_source_bytes, surface):
                 or type(opt["maximumViewAgreementMetres"]) not in (int,float)
                 or not 0<opt["maximumViewAgreementMetres"]<=p["maximumSurfaceEdgeMetres"]):
             raise OwnedFault("invalid_stereo_enrollment","Multi-view reconstruction requires resolved metric agreement among independently calibrated original views")
+    if "surveyedCamera" in p:
+        cp=p["surveyedCamera"]
+        whole={"maximumAnchors","minimumFitAnchors","minimumHeldoutAnchors","iterations","eigenSweeps"}
+        scalar={"maximumFitRmsSigma","maximumHeldoutRmsSigma","minimumDepth","huberSigma","eigenTolerance","rankTolerance"}
+        if (not isinstance(cp,dict) or set(cp)!=whole|scalar
+                or any(type(cp[k]) is not int or cp[k]<=0 for k in whole)
+                or any(type(cp[k]) not in (int,float) or not math.isfinite(cp[k]) or cp[k]<=0 for k in scalar)
+                or cp["minimumFitAnchors"]<6 or cp["minimumHeldoutAnchors"]<2
+                or cp["minimumFitAnchors"]+cp["minimumHeldoutAnchors"]>cp["maximumAnchors"]
+                or cp["iterations"]>16 or cp["eigenSweeps"]>256
+                or cp["eigenTolerance"]>=1 or cp["rankTolerance"]>=1):
+            raise OwnedFault("invalid_stereo_enrollment","Surveyed cameras need disjoint fitting and independent metric anchors under bounded projective estimation")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
@@ -118,7 +130,7 @@ def stereo_program(namespace, plan, operations):
             C(True),"each calibrated support view must share the signed collection's declared original lineage scope")),
         ("actual",Call("stereo.read-original",V("view_pin"),G(view,"/sha256"),C(["image/png","image/jpeg","image/webp"]))),
     ],R(bytes=G(V("actual"),"/bytes"),sha256=G(view,"/sha256"),original=G(V("actual"),"/resourcePin"),
-        projection=G(view,"/projection"),extent=G(view,"/extent"),depthRangeMetres=G(view,"/depthRangeMetres")))
+        projection=G(view,"/projection",C(None)),surveyedCamera=G(view,"/surveyedCamera",C(None)),extent=G(view,"/extent"),depthRangeMetres=G(view,"/depthRangeMetres")))
 
     body=L([
         ("setting",At(C(collections),Require(Q("in",I("/capture"),C(list(collections))),I("/capture"),
@@ -141,7 +153,7 @@ def stereo_program(namespace, plan, operations):
         ("fit",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
             calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"),
             supportViews=Map(V("support_reads"),R(bytes=G(V("item"),"/bytes"),sha256=G(V("item"),"/sha256"),
-                projection=G(V("item"),"/projection"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
+                projection=G(V("item"),"/projection"),surveyedCamera=G(V("item"),"/surveyedCamera"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
         ("requirements",R(components=Map(G(fitted,"/components"),R(component=G(V("item"),"/id"),
             protectedVertices=C([]),featureEdges=C([]))))),
         ("initial",asset),
@@ -167,7 +179,7 @@ def stereo_program(namespace, plan, operations):
             reconstructionStatus=C("calibrated-stereo-visible-surface"),independentGeometryVerification=C("pending-qualification"))),
         construction=R(asset=V("asset"),surfaceSourceAsset=V("initial"),surfaceProducer=C(plan["operation"]),
             surfacePreparation=V("prepared"),surfaceRequirements=requirement,exportVerification=V("observed"),
-            rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),stereoEvidence=V("pins"),
+            rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),stereoEvidence=V("pins"),cameraCalibration=G(fitted,"/cameraCalibration"),
             independentlyMeasuredDepth=G(fitted,"/independentDepthObservation"),independentReopenedDepth=V("heldoutReopen"),
             directOriginalDepthConstruction=C(False),learnedProposalUsed=C(False),
             depthSources=C([]),epistemic=C("derived from calibrated color; unknown regions remain open"),

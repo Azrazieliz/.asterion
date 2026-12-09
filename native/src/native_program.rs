@@ -11,7 +11,7 @@ use sha2::{Digest,Sha256};
 #[path="native_affine.rs"]mod affine;
 #[path="native_surface_fit.rs"]mod surface_fit;
 #[path="owned_axis_assembly.rs"]mod axis_assembly;
-#[path="native_camera_fit.rs"]mod camera_fit;
+#[path="native_camera_fit.rs"]pub(crate) mod camera_fit;
 #[path="native_grammar.rs"]mod grammar;
 #[path="native_acoustic_fit.rs"]mod acoustic_fit;
 #[path="native_room_decay_fit.rs"]mod room_decay_fit;
