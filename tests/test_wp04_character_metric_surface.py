@@ -386,3 +386,35 @@ def test_k01_natively_enrolls_nonuniform_vectors_without_admitting_equivalent_la
     hidden["alternatives"][1]["vectorsMetres"]=hidden["alternatives"][0]["vectorsMetres"]
     with pytest.raises(OwnedFault,match="aliases are not alternatives"):
         install_metric_surface(Enrollment(),profile,roots)
+
+
+def test_creator_independent_element_plate_requires_a_separate_pinned_source():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.owned.creator_character_elements import portable_element_program
+
+    profile, scope = setup_profile()
+    source = profile["nativeMetricSurface"]
+    source["canonicalForm"] = "base"
+    scope["registeredPose"] = "c" * 64
+    pin={"role":"weapons","evidenceRoot":"mesh-root","candidateDigest":"d"*64,
+        "source":{"namespace":"element-file","revision":"exact","object":"element-file:mesh"},
+        "pointer":"/payload/observedMesh"}
+    plate={"evidenceRoot":"plate-root","candidateDigest":"e"*64,
+        "source":{"namespace":"plates","revision":"exact","object":"plates:actual"},
+        "pointer":"/payload/observedPlate"}
+    scope["independentElements"]={"observed-weapon":{**pin,"illustration":plate}}
+    authorized={"fit-root","check-root","mesh-root","plate-root"}
+    assembly=Enrollment()
+    catalog=install_creator_metric_surface(assembly,"creator/K01/source/",{"CH000123":source},authorized)
+    scope_port=catalog["CH000123"]["body"]
+    actual=list(walk(assembly.programs[scope_port["operation"]]))
+    assert len(scope_port["roster"])==4
+    assert "K01-retained-independent-element-illustration/v1" in actual
+    assert "media.verify-independent-element-plate" in actual
+    portable=list(walk(portable_element_program()))
+    assert "/illustration/object" in portable
+    assert "media.verify-independent-element-plate" in portable
+
+    plate["source"]=pin["source"]
+    with pytest.raises(OwnedFault,match="another evidence lane"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)

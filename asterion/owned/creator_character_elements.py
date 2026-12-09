@@ -23,14 +23,9 @@ def prepare_elements(raw,scope,authorized,occupied,register):
     pose=scope["registeredPose"]
     if len(pose)!=64 or any(ch not in "0123456789abcdef" for ch in pose):
         fail("unscoped_creator_elements","An independently observed element must bind the exact signed Character rest pose")
-    result=[]
-    for owner,row in raw.items():
-        required=("evidenceRoot","candidateDigest","role","source","pointer")
-        if (not isinstance(owner,str) or not 1<=len(owner)<=256 or not isinstance(row,dict)
-                or set(row)!=set(required) or row["role"] not in ROLES):
-            fail("unscoped_creator_elements","Independent elements need an exact signed identity and owner-assigned Character role")
-        root=row["evidenceRoot"]
-        sha=row["candidateDigest"]
+    required={"evidenceRoot","candidateDigest","source","pointer"}
+    def pin(row):
+        root,sha=row["evidenceRoot"],row["candidateDigest"]
         if (not isinstance(root,str) or root not in authorized or root in occupied
                 or not isinstance(sha,str) or len(sha)!=64 or any(c not in "0123456789abcdef" for c in sha) or sha in occupied):
             fail("unscoped_creator_elements","Use distinct previously authorized element sources with exact result digests")
@@ -44,13 +39,74 @@ def prepare_elements(raw,scope,authorized,occupied,register):
         if lane in occupied:
             fail("unscoped_creator_elements","An element source witness cannot fill another evidence lane")
         pointer=row["pointer"]
-        if not isinstance(pointer,str) or not 8<=len(pointer)<=512 or not (pointer=="/payload" or pointer.startswith("/payload/")):
+        if not isinstance(pointer,str) or not 8<=len(pointer.encode("utf-8"))<=512 or not (pointer=="/payload" or pointer.startswith("/payload/")):
             fail("unscoped_creator_elements","Read the actually retained independent extraction result from the source payload")
         occupied.update((root,sha,lane))
         register(handle)
-        result.append({"owner":owner,"role":row["role"],"source":{k:handle[k] for k in keys+flags if handle.get(k) is not None},
-            "pointer":pointer,"evidenceRoot":root,"candidateDigest":sha})
+        return {"source":{k:handle[k] for k in keys+flags if handle.get(k) is not None},
+            "pointer":pointer,"evidenceRoot":root,"candidateDigest":sha}
+    result=[]
+    for owner,row in raw.items():
+        if (not isinstance(owner,str) or not 1<=len(owner)<=256 or not isinstance(row,dict)
+                or set(row)-{"illustration"}!=(required|{"role"}) or row["role"] not in ROLES):
+            fail("unscoped_creator_elements","Independent elements need an exact signed identity and owner-assigned Character role")
+        source=pin(row)
+        illustration=row.get("illustration")
+        if "illustration" in row:
+            if not isinstance(illustration,dict) or set(illustration)!=required:
+                fail("unscoped_creator_elements","An optional independent illustration must have its own exact original evidence pin")
+            illustration=pin(illustration)
+        result.append(dict(source,owner=owner,role=row["role"],illustration=illustration))
     return result
+
+
+def _query_pinned_element(grant):
+    handle=G(grant,"/source")
+    return {"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+        id=get(handle,"/object"),pointer=G(grant,"/pointer"))}
+
+
+def _single_element_record(page, code):
+    return G(At(Require(Both(Q("eq",G(page,"/complete"),C(True)),
+        Q("eq",Len(G(page,"/records")),C(1))),G(page,"/records"),code),C(0)),"/value")
+
+
+def _element_plate(grant, owner, scope):
+    # This first portable source profile is actual self-contained vector data;
+    # reject media refs or reconstruction from the chosen mesh. The original
+    # palette and legend travel with it, independently of the 3D source.
+    evidence=V("plate_record")
+    original=G(evidence,"/illustration")
+    paths=G(original,"/paths")
+    palette=G(original,"/palette")
+    legend=G(original,"/legend")
+    width, height = G(original,"/width"),G(original,"/height")
+    predicate=Both(
+        Q("eq",G(evidence,"/schema"),C("asterion.character-independent-element-illustration/1")),
+        Q("eq",G(evidence,"/elementIdentity"),owner),
+        Q("eq",G(evidence,"/characterForm"),G(scope,"/canonicalForm")),
+        Q("eq",G(evidence,"/registeredPoseSha256"),G(scope,"/registeredPose")),
+        Q("eq",G(evidence,"/sourceKind"),C("independently-authored-native-illustration")),
+        Q("eq",G(evidence,"/bodyGeometryIncluded"),C(False)),
+        Q("eq",G(evidence,"/canonicalMutation"),C(False)),
+        Q("eq",G(grant,"/candidateDigest"),{"op":"digest","domain":"K01-retained-independent-element-illustration/v1","value":evidence}),
+        Q("eq",G(original,"/kind"),C("native-illustration")),
+        Q("eq",G(original,"/independent"),C(True)),
+        kind_is(width,"integer"),kind_is(height,"integer"),
+        Q("gt",width,C(0)),Q("gt",height,C(0)),
+        Q("le",Z("mul",width,height),C(67_108_864)),
+        kind_is(paths,"array"),Q("gt",Len(paths),C(0)),
+        kind_is(palette,"array"),Q("gt",Len(palette),C(0)),
+        kind_is(legend,"array"),Q("gt",Len(legend),C(0)),
+        All({"op":"keys","value":original},Q("in",V("item"),C(
+            ["kind","independent","width","height","paths","palette","legend"]))))
+    return L([("plate_page",_query_pinned_element(grant)),
+        ("plate_record",_single_element_record(V("plate_page"),"one-actual-independently-retained-element-illustration"))],
+        Require(predicate,R(native={"op":"media.verify-independent-element-plate","native":original},
+            source=R(**{key:G(grant,"/source/"+key) for key in ("namespace","revision","object")}),
+            originalEvidenceRoot=G(grant,"/evidenceRoot"),
+            originalCandidateDigest=G(grant,"/candidateDigest")),
+            "exact-independent-element-illustration-identity-form-and-rest-pose"))
 
 
 def element_acquisition_function():
@@ -83,11 +139,8 @@ def element_acquisition_function():
         Both(Q("eq",Len(faces),Len(G(native,"/faces"))),All(faces,slot(V("item")))),
         T(inline,C(True),slot(own_material))))
     return {"parameters":["grant","scope"],"body":L([
-        ("page",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
-            id=get(handle,"/object"),pointer=G(grant,"/pointer"))}),
-        ("observed",G(At(Require(Both(Q("eq",G(V("page"),"/complete"),C(True)),
-            Q("eq",Len(G(V("page"),"/records")),C(1))),G(V("page"),"/records"),
-            "one-actual-independently-retained-element-extraction"),C(0)),"/value")),
+        ("page",_query_pinned_element(grant)),
+        ("observed",_single_element_record(V("page"),"one-actual-independently-retained-element-extraction")),
         ("native",Require(Both(admitted,Q("eq",G(record,"/canonicalMutation"),C(False)),
             Q("eq",G(record,"/characterForm"),G(scope,"/canonicalForm")),
             Q("eq",G(record,"/registeredPoseSha256"),G(scope,"/registeredPose")),
@@ -98,10 +151,11 @@ def element_acquisition_function():
             Q("eq",G(native,"/faceOwnership"),G(pick,"/faceOwnership")),
             Q("eq",G(native,"/isolation/bodyGeometryIncluded"),C(False)),
             Q("eq",G(native,"/isolation/owner"),owner),Q("eq",G(native,"/units"),C("m")),
-            Q("eq",G(native,"/frame"),G(scope,"/frame"))),C(True),"element-reopen-excludes-foreign-geometry-and-preserves-original-buffer"))],
+            Q("eq",G(native,"/frame"),G(scope,"/frame"))),C(True),"element-reopen-excludes-foreign-geometry-and-preserves-original-buffer")),
+        ("plate",T(Q("ne",G(grant,"/illustration"),C(None)),_element_plate(G(grant,"/illustration"),owner,scope),C(None)))],
         R(element=owner,role=G(grant,"/role"),native=native,source=handle,evidenceRoot=G(grant,"/evidenceRoot"),
             sourceDigest=G(grant,"/candidateDigest"),canonicalMutation=C(False),
-            independent2DAcquired=C(False),appliedToCharacterBody=C(False),
+            independent2DAcquired=Q("ne",V("plate"),C(None)), illustration=V("plate"),appliedToCharacterBody=C(False),
             e04Selectable=Both(moved_raw,no_unproved_skin,native_material)))}
 
 
@@ -115,18 +169,21 @@ def portable_element_program():
         ("catalog",G(At(Require(Both(Q("eq",G(V("profile"),"/complete"),C(True)),
             Q("eq",Len(G(V("profile"),"/records")),C(1))),G(V("profile"),"/records"),"actual-K01-measured-element-catalog"),C(0)),"/value")),
         ("choice",Filter(V("catalog"),Q("eq",G(V("item"),"/element"),I("/element")))),
-        ("selected",At(Require(Both(Q("eq",I("/dimension"),C("3d")),Q("eq",Len(V("choice")),C(1))),
-            V("choice"),"exact-independent-measured-3D-element-selection"),C(0))),
-        ("representation",G(V("selected"),"/object")),
+        ("selected",At(Require(Both(Q("in",I("/dimension"),C(["2d","3d"])),Q("eq",Len(V("choice")),C(1))),
+            V("choice"),"exact-independent-measured-element-selection"),C(0))),
+        ("planar",Q("eq",I("/dimension"),C("2d"))),
+        ("representation",T(V("planar"),Require(Q("eq",G(V("selected"),"/independent2DAcquired"),C(True)),
+            G(V("selected"),"/illustration/object"),"independent-element-illustration-not-available"),G(V("selected"),"/object"))),
         ("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
             id=V("representation"),pointer=C("/payload"))}),
         ("original",G(At(Require(Both(Q("eq",G(V("page"),"/complete"),C(True)),
             Q("eq",Len(G(V("page"),"/records")),C(1))),G(V("page"),"/records"),"actual-independent-element-buffer"),C(0)),"/value")),
-        ("native",{"op":"geometry.isolate-element","native":V("original"),"owner":I("/element")}),
-    ],Require(Both(Q("eq",G(V("native"),"/faces"),G(V("original"),"/faces")),
+        ("native",T(V("planar"),{"op":"media.verify-independent-element-plate","native":V("original")},
+            {"op":"geometry.isolate-element","native":V("original"),"owner":I("/element")})),
+    ],Require(T(V("planar"),Q("eq",V("native"),V("original")),Both(Q("eq",G(V("native"),"/faces"),G(V("original"),"/faces")),
         Q("eq",G(V("native"),"/vertices"),G(V("original"),"/vertices")),
-        Q("eq",G(V("native"),"/isolation/bodyGeometryIncluded"),C(False))),
+        Q("eq",G(V("native"),"/isolation/bodyGeometryIncluded"),C(False)))),
         R(native=V("native"),source=R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),
             object=V("representation")),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
-            spatiallySelectable=G(V("selected"),"/e04Selectable")),
+            spatiallySelectable=T(V("planar"),C(False),G(V("selected"),"/e04Selectable"))),
             "actual-independent-measured-K01-element-reopened-without-body")))

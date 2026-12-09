@@ -247,7 +247,7 @@ def full_file_program(namespace, plan, operations):
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"])}
     if derivative == "K01":
         from .character_reconstruction_native import METRIC_FIT, METRIC_OPERATION, metric_reconstruction_contract
-        from .creator_character_elements import OPERATION as MEASURED_ELEMENT_OPERATION, element_contract, portable_element_program
+        from .creator_character_elements import OPERATION as MEASURED_ELEMENT_OPERATION, ROLES as ELEMENT_ROLES, element_contract, portable_element_program
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
         from ..knowledge_character_plate_fit import plate_assembly_functions
@@ -255,6 +255,19 @@ def full_file_program(namespace, plan, operations):
     inputs = {"op": "input", "path": ""}
     proposal = var("proposal")
     groups = ("objects", "assertions", "relations", "mechanisms")
+    metric_element_key=lambda item, suffix: concat(get(item,"/key"),const(suffix))
+    metric_element_ref=lambda item, suffix: record(nativeRef=metric_element_key(item,suffix))
+    metric_illustrations=var("metric_illustrations")
+    metric_illustration=var("measured_illustration")
+    def metric_content(role):
+        key="character."+role
+        retained=get(get(proposal,"/content"),"/"+key,[])
+        added=map_(filter_(metric_illustrations,"measured_illustration",
+            compare("eq",get(metric_illustration,"/role"),const(role))),"measured_illustration",
+            metric_element_ref(metric_illustration,":annex-a"))
+        return bind([("added",added)],branch(compare("gt",length(var("added")),const(0)),
+            record(**{key:concat(branch(compare("eq",retained,const(None)),const([]),
+                branch(kind_is(retained,"array"),retained,array(retained))),var("added"))}),const({})))
     identity = {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=get(inputs, "/seed"), key=var("key")), "stream": "E09-owned-record"}
     rows = {}
     for name, kind in zip(groups[:3], ("Object", "Assertion", "Relation")):
@@ -285,6 +298,8 @@ def full_file_program(namespace, plan, operations):
                 const("creator-measured-K01-element:"),{"op":"digest","domain":"K01-retained-element-semantic-role/v1",
                     "value":get(var("item"),"/element")}))))),
             ("metric_elements_available",compare("gt",length(var("metric_element_keys")),const(0))),
+            ("metric_illustrations",filter_(var("metric_element_keys"),"item",
+                compare("eq",get(var("item"),"/independent2DAcquired"),const(True)))),
             ("metric_scene",branch(var("metric_fit_available"),
                 get(at(call("closure.fit-catalog"),const(METRIC_FIT)),"/value/riggedAppearanceScene",None),const(None))),
             ("metric_scene_bound",and_(
@@ -300,7 +315,17 @@ def full_file_program(namespace, plan, operations):
                 merge(proposal,record(objects=concat(get(proposal,"/objects"),branch(var("metric_scene_bound"),
                     array(record(key=var("metric_scene_role"),type=const("native:representation"),payload=var("metric_scene"))),const([])),
                     map_(var("metric_element_keys"),"item",record(key=get(var("item"),"/key"),
-                        type=const("native:representation"),payload=get(var("item"),"/native")))),
+                        type=const("native:representation"),payload=get(var("item"),"/native"))),
+                    map_(metric_illustrations,"measured_illustration",record(
+                        key=metric_element_key(metric_illustration,":illustration"),type=const("native:representation"),
+                        payload=get(metric_illustration,"/illustration/native"))),
+                    map_(metric_illustrations,"measured_illustration",record(
+                        key=metric_element_key(metric_illustration,":annex-a"),type=const("native:representation"),
+                        payload=record(title=get(metric_illustration,"/element"),independent=const(True),
+                            isolation=record(includesCharacterBody=const(False)),
+                            representations=record(**{"2d":metric_element_ref(metric_illustration,":illustration"),
+                                "3d":metric_element_ref(metric_illustration,"")}))))),
+                    content=merge(get(proposal,"/content"),*(metric_content(role) for role in ELEMENT_ROLES)),
                     mechanisms=concat(get(proposal,"/mechanisms"),array(record(
                     key=var("metric_fit_role"),kernel=const("native.program"),mode=const("deterministic"),
                     program=const({"nativeFitProgram":METRIC_FIT}),contract=const(metric_reconstruction_contract()))),
@@ -316,7 +341,13 @@ def full_file_program(namespace, plan, operations):
                                 element=get(var("item"),"/element"),role=get(var("item"),"/role"),source=get(var("item"),"/source"),
                                 originalEvidenceRoot=get(var("item"),"/evidenceRoot"),originalCandidateDigest=get(var("item"),"/sourceDigest"),
                                 object=record(nativeRef=get(var("item"),"/key")),requiresExactClippedRevision=const(True),
-                                independent2DAcquired=const(False),e04Selectable=get(var("item"),"/e04Selectable"),
+                                independent2DAcquired=get(var("item"),"/independent2DAcquired"),
+                                illustration=branch(get(var("item"),"/independent2DAcquired"),record(
+                                    object=metric_element_ref(var("item"),":illustration"),
+                                    source=get(var("item"),"/illustration/source"),
+                                    originalEvidenceRoot=get(var("item"),"/illustration/originalEvidenceRoot"),
+                                    originalCandidateDigest=get(var("item"),"/illustration/originalCandidateDigest")),const(None)),
+                                e04Selectable=get(var("item"),"/e04Selectable"),
                                 providerOperation=const(MEASURED_ELEMENT_OPERATION))),
                             riggedScene=branch(var("metric_scene_bound"),record(
                                 object=record(nativeRef=var("metric_scene_role")),

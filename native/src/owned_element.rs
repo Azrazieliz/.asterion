@@ -3,6 +3,73 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+/// Verify the exact independently authored vector plate using the native card
+/// renderer with no authority to read arbitrary resources.
+pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    fn self_contained(node:&Value,b:&mut Budget,c:&AtomicBool,depth:u32)->Result<()>{
+        if depth>64{return Err("E_LIMIT: independent vector plate payload depth".into());}
+        b.charge(1,c)?;
+        match node{
+            Value::Object(entries)=>for (key,child) in entries{
+                if matches!(key.as_str(),"nativeRef"|"ownedAsset"|"nativeResource"|"nativeFit"|"nativeFitResource"|
+                    "nativeOwner"|"resource"|"media"|"representation"|"actions"|"feature"|"target"){
+                    return Err("E_EVIDENCE: vector plate has an unbound external or closure reference".into());
+                }
+                self_contained(child,b,c,depth+1)?;
+            },
+            Value::Array(children)=>for child in children{self_contained(child,b,c,depth+1)?;},
+            _=>(),
+        }
+        Ok(())
+    }
+    if native["kind"]!="native-illustration"||native["independent"]!=true||
+        native.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+            "kind"|"independent"|"width"|"height"|"paths"|"palette"|"legend")))||
+        native["paths"].as_array().is_none_or(|rows|rows.is_empty()){
+        return Err("E_EVIDENCE: exact self-contained native element illustration required".into());
+    }
+    self_contained(native,b,c,0)?;
+    let palette=native["palette"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independently authored element palette")?;
+    for row in palette{
+        b.charge(1,c)?;
+        let rgb=row["rgb"].as_array().is_some_and(|v|v.len()==3&&v.iter().all(|n|n.as_u64().is_some_and(|n|n<=255)));
+        let hex=row["hex"].as_str().or_else(||row["color"].as_str()).is_some_and(|s|{
+            let s=s.trim_start_matches('#');s.len()==6&&s.as_bytes().iter().all(u8::is_ascii_hexdigit)
+        });
+        if !(if row.get("rgb").is_some(){rgb}else{hex}){
+            return Err("E_TYPE: retained element palette color".into());
+        }
+    }
+    let legend=native["legend"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independently authored element legend")?;
+    for row in legend{
+        b.charge(1,c)?;
+        if row["text"].as_str().or_else(||row["description"].as_str()).is_none_or(|s|s.trim().is_empty()){
+            return Err("E_TYPE: retained element legend entry".into());
+        }
+    }
+    let deny=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_PERMISSION: isolated element vectors cannot read resources".into())};
+    let allowance=b.max_work.saturating_sub(b.work);
+    b.charge(allowance,c)?;
+    let mut work=0;
+    let observed=crate::neutral_view::rasterize_illustration_observed(native,None,&deny,c,
+        b.max_bytes.saturating_sub(b.live_bytes),allowance,&mut work);
+    // The raster helper can report its attempted increment when it hits the
+    // grant. Charge at most what was admitted, even on failure/cancellation.
+    b.settle_admitted_work(allowance,work.min(allowance))?;
+    let (image,peak)=observed?;
+    b.reserve(peak)?;
+    let mut visible=false;
+    for block in image.as_raw().chunks(4096){
+        b.charge(block.len() as u64,c)?;
+        if block.chunks_exact(4).any(|p|p[3]!=0){visible=true;break;}
+    }
+    drop(image);b.release(peak);
+    if !visible{return Err("E_EVIDENCE: independent element illustration has no visible original drawing".into());}
+    let bytes=crate::native_program::value_bytes(native,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.charge(bytes,c)?;b.reserve(bytes)?;
+    Ok(native.clone())
+}
+
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual independent element incidence".into())}
 fn index(v:&Value,n:usize)->Result<usize>{let i=usize::try_from(v.as_u64().ok_or("E_TYPE: exact element index")?)?;if i<n{Ok(i)}else{Err("E_RANGE: actual element incidence".into())}}
 fn owned(v:&Value,owner:&str)->Result<bool>{let row=rows(v)?;let mut unique=BTreeSet::new();for id in row{let id=id.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual semantic element owner")?;
@@ -415,4 +482,30 @@ mod independent_skin_extraction_tests{
         assert!(isolate(&scene,&json!("coat"),&mut b,&cancel).is_err());
     }
 
+}
+
+#[cfg(test)]
+mod independent_illustration_tests {
+    use super::*;
+
+    #[test]
+    fn exact_independent_plate_reopens_and_cannot_resolve_foreign_artwork() -> Result<()> {
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<20,2_000_000);
+        let original=json!({"kind":"native-illustration","independent":true,"width":24,"height":24,
+            "paths":[{"points":[[2,2],[20,12],[2,20]],"strokeColor":"#761a29","width":3}],
+            "palette":[{"label":"Burgundy","hex":"#761a29"}],
+            "legend":[{"text":"Exterior trim; own element plate."}]});
+        assert_eq!(verify_plate(&original,&mut b,&c)?,original);
+        let mut wrong=original.clone();
+        wrong["paths"][0]["other"]=json!({"nativeRef":"foreign"});
+        assert!(verify_plate(&wrong,&mut b,&c).is_err());
+        let mut invisible=original.clone();
+        invisible["paths"][0]["included"]=json!(false);
+        assert!(verify_plate(&invisible,&mut b,&c).is_err());
+        let mut wrong=original;
+        wrong["palette"][0]["rgb"]=json!([256,0,0]);
+        assert!(verify_plate(&wrong,&mut b,&c).is_err());
+        Ok(())
+    }
 }
