@@ -767,13 +767,26 @@ impl Problem<'_,'_>{
                 if self.laws[law].tangent.is_some(){
                     for k in 0..2{
                         let axis=Axis{law,tangent:Some(k)};
-                        active.push((axis,Column::Fixed(axis_coefficients(&self.laws,axis)?)));
+                        let fixed=axis_coefficients(&self.laws,axis)?;
+                        b.charge(u64::try_from(fixed.len())?,c)?;
+                        if fixed.iter().any(|v|*v!=0.){active.push((axis,Column::Fixed(fixed)));}
                     }
                 }
             }
             for (index,vectors) in &moving_stick{for (k,column) in vectors.iter().enumerate(){
-                active.push((Axis{law:*index,tangent:Some(k)},Column::Moving(column)));
+                // In a constrained coordinate space a physical tangent may
+                // have identically zero generalized virtual work. Its zero
+                // traction is an admissible witness, not a singular unknown.
+                // Keep every column that is only numerically near zero or
+                // unresolved. The actual Coulomb cone is still checked below.
+                b.charge(u64::try_from(column.len())?,c)?;
+                if !column.iter().all(|v|zero(*v)){
+                    active.push((Axis{law:*index,tangent:Some(k)},Column::Moving(column)));
+                }
             }}
+            if active.is_empty(){
+                return Ok(Local::early(Status::Unknown,gaps));
+            }
             let rebuilt=if moving_stick.is_empty()&&moving_rigid_slip.is_empty()&&nonlinear_rigid.is_empty(){None}else{
                 let count=active.len().checked_mul(active.len()).ok_or("E_LIMIT: coupled moving friction dual matrix")?;
                 b.reserve(bytes(count,std::mem::size_of::<Range>())?)?;
@@ -961,7 +974,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                                 return unresolved("world-anchor-friction-displacement-cannot-depend-on-velocity",b);
                             };
                             for index in &coordinates{b.charge(1,c)?;union[*index]=true;}
-                            b.release(bytes(coordinates.capacity(),std::mem::size_of::<usize>())?);
+                            b.release(bytes(coordinates.len(),std::mem::size_of::<usize>())?);
                         }
                         let count=union.iter().filter(|v|**v).count();
                         if count==0{return unresolved("world-anchor-friction-needs-an-actual-generalized-work-direction",b);}
@@ -983,8 +996,16 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             let law=laws.len();
             let rigid_active=!finite_row&&compliance==0.&&matches!(&normal,Normal::Affine(_,gap) if gap.always_zero());
             if rigid_active{active.push(law);directions.push(Axis{law,tangent:None});}
-            if tangent.is_some()&&(rigid_active||compliance>0.){
-                directions.extend([Axis{law,tangent:Some(0)},Axis{law,tangent:Some(1)}]);
+            if rigid_active||compliance>0.{
+                if let Some(model)=&tangent{
+                    for axis in 0..2{
+                        let coefficients=&model.affine[axis].coefficients;
+                        b.charge(u64::try_from(coefficients.len())?,c)?;
+                        if coefficients.iter().any(|v|*v!=0.){
+                            directions.push(Axis{law,tangent:Some(axis)});
+                        }
+                    }
+                }
             }
             laws.push(ForceLaw{id,normal,compliance,normal_damping,prescribed_compliance,unilateral,tangent,moving_tangent});
         }
@@ -1911,6 +1932,37 @@ pub(in crate::owned_mechanics) mod tests{
         assert_eq!(proved["state"],"proved");
         assert_eq!(proved["intervals"][0]["frictionState"],json!(["slide-or-boundary-stick-without-reversal"]));
         assert!(nonreversing_direction([Range::interval(-0.2,0.2),exact(0.)]).is_none());
+    }
+
+    #[test]
+    fn constrained_planar_stick_does_not_invert_the_excluded_out_of_plane_virtual_work_axis(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let (mut p,mut inputs)=data();
+        p["frictionSolve"]=json!({"basisTolerance":1e-10});
+        let x=json!({"op":"coordinate","index":0});let y=json!({"op":"coordinate","index":1});
+        let displacement=[x,y,json!(0.)];
+        let normal=[json!(1.),json!(0.),json!(0.)];
+        let basis=[[json!(0.),json!(1.),json!(0.)],[json!(0.),json!(0.),json!(1.)]];
+        let dot=|direction:&[Value;3]|json!({"op":"add","args":(0..3).map(|i|
+            json!({"op":"mul","args":[direction[i],displacement[i]]})).collect::<Vec<_>>()});
+        inputs["inverseMass"]=json!({"diagonal":[1.,1.]});
+        inputs["coordinateUnits"]=json!(["m","m"]);inputs["forceUnits"]=json!(["N","N"]);
+        inputs["forces"]=json!([-2.,1.]);
+        inputs["constraints"]=json!([{"id":"signed-planar-stick","kind":"nonnegative","unit":"m","compliance":0.,
+            "residualScale":1.,"expression":{"op":"add","args":[dot(&normal),0.]},
+            "friction":{"basis":"orthonormal-material-displacement","unit":"m","frame":"orthogonal-planar-role",
+                "basisVectors":basis,"normalVector":normal,"relativeDisplacement":displacement,"normalOffset":0.,
+                "expressions":[dot(&basis[0]),dot(&basis[1])],"coefficient":0.75,"compliance":0.,
+                "residualScale":1.,"multiplierScale":1.}}]);
+        let at=[0.;2];
+        let observe=|inputs:&Value,b:&mut Budget|super::super::super::continuous::verify(&p,inputs,&at,&at,&at,&at,b,&c).unwrap();
+        let proved=observe(&inputs,&mut b);
+        assert_eq!(proved["state"],"proved");
+        let chart=&proved["continuousManifoldForceBalance"]["intervals"][0];
+        let tangent=&chart["tangentCoefficientsNewtons"][0];
+        assert_eq!(tangent[1],json!([0.,0.]));
+        assert!(tangent[0][0].as_f64().unwrap()<= -1.&&tangent[0][1].as_f64().unwrap()>= -1.);
+        inputs["forces"][1]=json!(2.);
+        assert_ne!(observe(&inputs,&mut b)["state"],"proved");
     }
 
     #[test]
