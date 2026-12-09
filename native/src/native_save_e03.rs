@@ -5,7 +5,7 @@
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 const PAGE:u64=1<<20;
-enum MeasuredOptic{Absorption,AffineAbsorption,DirectionalConductor}
+enum MeasuredOptic{Absorption,AffineAbsorption,DirectionalConductor,IdealMirror}
 
 fn save_id(owner:NamespaceId,origin:&str,role:&str)->SemanticId{
     let hash=Digest::domain(b"ordinary-e03-saved-scene-id/v1",format!("{origin}\0{role}").as_bytes());
@@ -67,6 +67,19 @@ impl NativeSession{
                 return Err("E_EVIDENCE: exact world-anchored native affine optical law and independent original rays".into());
             }
             return Ok((payload,asset,MeasuredOptic::AffineAbsorption));
+        }
+        if producer.strip_prefix("produce/measured-ideal-mirror/").is_some_and(|label|!label.is_empty()){
+            let proof=&payload["measuredNativeIdealMirror"];
+            if proof!=&asset["extras"]["asterionMeasuredIdealMirror"]||
+                proof["schema"]!="asterion.observed-native-ideal-mirror/1"||proof["actualReflectedRayUsedByRenderer"]!=true||
+                proof["heldoutUsedForFitting"]!=false||
+                proof["sealedReplayDigest"].as_str().is_none_or(|s|s.len()!=64)||
+                proof["worldSurfaceSha256"].as_str().is_none_or(|s|s.len()!=64)||
+                proof["retainedMeteringWitnesses"].as_array().is_none_or(|v|!(3..=64).contains(&v.len()))||
+                payload["conventionalExport"]["reason"]!="not-claimed-for-native-delta-reflection"{
+                return Err("E_EVIDENCE: exact sealed measured ideal mirror and independently held-out metering witnesses".into());
+            }
+            return Ok((payload,asset,MeasuredOptic::IdealMirror));
         }
         if producer.strip_prefix("produce/measured-uv-conductor/").is_some_and(|label|!label.is_empty()){
             let proof=&payload["measuredNativeDirectionalConductor"];
@@ -393,6 +406,13 @@ impl NativeSession{
                     let replay=crate::scene_asset::volume_acquisition::verify_saved_affine(asset,&native,&mut numerical,&cancel);
                     b.record_observed(numerical.work,0,true)?;
                     (replay?,"native-inspectable-affine-optical-scene")
+                }
+                MeasuredOptic::IdealMirror=>{
+                    let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));
+                    numerical.reserve(resident)?;
+                    let replay=crate::scene_asset::measured_mirror::verify_saved(asset,&native,&mut numerical,&cancel);
+                    b.record_observed(numerical.work,0,true)?;
+                    (replay?,"native-inspectable-ideal-mirror")
                 }
                 MeasuredOptic::DirectionalConductor=>{
                     let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));

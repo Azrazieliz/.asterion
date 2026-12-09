@@ -100,6 +100,29 @@ def source_functions(*, allow_native_optical=False):
             C(True),"actual separately replayed native world-affine material and immutable receiver scope")),
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-affine-optical-scope/v1",
         "value":R(save=closure,absorption=affine)}))
+    mirror=V("mirrorProof")
+    mirror_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-ideal-mirror/1"))
+    mirror_unavailable=C("not-claimed-for-native-delta-reflection")
+    mirror_verification=L([
+        ("mirrorProof",field("/payload/measuredNativeIdealMirror")),
+        ("qualified",Require(Both(
+            Q("eq",G(closure,"/state"),C("reopened-native-structure-and-original-radiance")),
+            Q("eq",G(closure,"/mechanism"),C("isolated-reopened-native-delta-reflection")),
+            Q("ge",G(closure,"/fitOriginalsReopened"),C(2)),
+            Q("gt",G(closure,"/heldoutOriginalsReopened"),C(0)),
+            Q("eq",G(closure,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",G(closure,"/conventionalExportAvailable"),C(False)),
+            Q("eq",G(closure,"/sealedReplayDigest"),G(mirror,"/sealedReplayDigest")),
+            Q("eq",G(closure,"/worldSurfaceSha256"),G(mirror,"/worldSurfaceSha256")),
+            Q("eq",G(mirror,"/schema"),C("asterion.observed-native-ideal-mirror/1")),
+            Q("eq",G(mirror,"/actualReflectedRayUsedByRenderer"),C(True)),
+            Q("eq",G(mirror,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",field("/payload/asset/extras/asterionMeasuredIdealMirror"),mirror),
+            Q("eq",field("/payload/conventionalExport/state"),C("unavailable")),
+            Q("eq",field("/payload/conventionalExport/reason"),mirror_unavailable)),
+            C(True),"actual separately replayed native mirror, original radiometry and immutable receiving scope")),
+    ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-mirror-scope/v1",
+        "value":R(save=closure,mirror=mirror)}))
     native_verification=L([
         ("saveProof",Call("retained-scene.optional-field",handle,selected,C("/payload/nativeSaveVerification"))),
     ],T(independently_reopened,L([
@@ -117,7 +140,8 @@ def source_functions(*, allow_native_optical=False):
             C(True),"exact signed native-only optical/save verification is not conventional approval")),
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-optical-scope/v1",
         "value":R(save=closure,absorption=absorption)})),
-        T(affine_reopened,affine_verification,Require(C(False),C(None),"exact native-only optical/save verification is missing"))))
+        T(affine_reopened,affine_verification,T(mirror_reopened,mirror_verification,
+            Require(C(False),C(None),"exact native-only optical/save verification is missing")))))
     verified=L([
         ("conventionalState",Call("retained-scene.optional-field",handle,selected,C("/payload/exportVerification/state"))),
     ],T(Q("eq",V("conventionalState"),C("verified-structure")),

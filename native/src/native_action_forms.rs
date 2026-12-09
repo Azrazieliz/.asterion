@@ -80,7 +80,7 @@ impl NativeSession{
                 for row in response["records"].as_array().ok_or("E_TYPE: saved editable 3D results")?{
                     b.charge(1,0)?;
                     let item=&row["payload"];
-                    let measured=allow_measured&&matches!(item["representation"].as_str(),Some("native-inspectable-metric-scene"|"native-inspectable-affine-optical-scene"))&&
+                    let measured=allow_measured&&matches!(item["representation"].as_str(),Some("native-inspectable-metric-scene"|"native-inspectable-affine-optical-scene"|"native-inspectable-ideal-mirror"))&&
                         item["conventionalExportAvailable"]==false;
                     if item["representation"]!="editable-metric-scene"&&!measured{continue;}
                     let Some(id)=item["construction"].as_str().filter(|id|id.starts_with(&format!("{}:",offer["namespace"].as_str().unwrap_or(""))))
