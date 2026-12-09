@@ -702,11 +702,16 @@ class ExecutableNativeConstructor:
                                     "policy":window_policy["sourceChartFallback"]},
                                 "contract":contract(native_entries["artwork_chart_fallback"],["source","originalCells","frames"],
                                     ["frames"])})
+                        observed_layers=[]
+                        if "artwork_layer_acquisition" in assets:
+                            from .animation_original_layers import observed_artwork_layouts
+                            observed_layers=observed_artwork_layouts(assets["artwork_layer_acquisition"],actual,
+                                extent,spec.input_channels,artwork["limits"],budget)
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
-                            artwork_context_count=artwork_context_count)
+                            artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
                         if "long_animation" in profile:
                             long_plan.update(artwork_profile={**plan["artwork_profile"],"maximumFrames":window_policy["maximumFrames"]},
-                                artwork_context_count=artwork_context_count)
+                                artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
                             if phase_long is not None:
                                 from .animation_phase_replay_native import OUTPUTS as PHASE_REPLAY_OUTPUTS
                                 phase_replay="seek/planar-phase-raster/"+label

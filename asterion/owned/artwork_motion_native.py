@@ -197,6 +197,9 @@ def artwork_functions(namespace, plan, entries):
             receiver=R(kind=C("supplied-native-state"), digest={"op": "digest", "domain": "motion-receiver-state/v1", "value": V("receiver")}),
             bindings=V("bindings"), provenance=R(evidence=G(V("mapping"), "/evidence"), receiver=G(V("receiver"), "/provenance")))))
 
+    if plan.get("observedArtworkLayers"):
+        from .animation_original_layers import observed_layer_functions
+        functions.update(observed_layer_functions(plan["observedArtworkLayers"]))
     _schedule_functions(functions, define, call, policy)
     _coupled_functions(functions, define, call, numerical)
     _appearance_functions(functions, define, call)
@@ -320,6 +323,9 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
         context_tensor=R(shape=C([1, native_count + source_count, width]), values=Concat(G(V("observations"), "/context/values"), G(V("visual"), "/values"))),
         context_mask=R(shape=C([1, 1, 1, native_count + source_count]), values=Concat(G(V("observations"), "/mask/values"), C([1.0] * source_count))))), "/result"))],
         G(Call("choose", V("decoded"), G(inputs, "/seed"), G(inputs, "/deterministic")), "/value"))
+    if plan.get("observedArtworkLayers"):
+        proposal=L([("originalLayout",Call("artwork.observed-original-layout",V("source_state"),V("sources")))],
+            T(Q("ne",V("originalLayout"),C(None)),V("originalLayout"),proposal))
     return L([("sources", Call("artwork.sources", G(inputs, "/motionSources", C([])))),
         ("sourceRequired", Require(Q("ne", V("source_state"), C(None)), C(True), "actual-source-artwork-for-direct-Motion-consumption")),
         ("proposal", T(Q("eq", G(inputs, "/nativeArtwork", C(None)), C(None)), proposal, G(inputs, "/nativeArtwork"))),
