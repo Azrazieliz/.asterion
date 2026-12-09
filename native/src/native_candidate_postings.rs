@@ -189,6 +189,11 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
     lease.select(&profile_id,"")?;
     let profile=snapshot.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: signed K07 profile")?;
     let taxonomy=&profile["payload"]["data"]["taxonomy"];let terms=&taxonomy["terms"];
+    // The exhaustive route reads the same authoritative candidates without
+    // opening, trusting or rebuilding any cached projection on disk.
+    let cache=match q.get("mode").and_then(Value::as_str){
+        None|Some("indexed")=>cache,Some("sequential")=>None,
+        _=>return Err("E_TYPE: candidate projection mode".into())};
     let candidates=q["candidates"].as_array().ok_or("E_TYPE: exact canonical candidate page")?;
     let observations=q["observations"].as_object().ok_or("E_TYPE: actual subject observations")?;
     if q["subject"].is_null(){return Err("E_TYPE: exact subject scope".into());}

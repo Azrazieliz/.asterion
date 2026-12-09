@@ -2836,7 +2836,7 @@ def compile_taxonomy_compare(taxonomy, profile_id=None):
             subject=I("/subject"),observations=I("/observations"),candidates=I("/candidates"))}
         compared=L([("compared",compared),("frontier",frontier)],Merge(V("compared"),R(
             candidates=Filter(G(V("compared"),"/candidates"),Q("in",G(V("item"),"/identity"),G(V("frontier"),"/frontier"))),
-            eliminated=G(V("frontier"),"/eliminated"),postingAudit=V("frontier"))))
+            eliminated=G(V("frontier"),"/eliminated"))))
     return Program(_with_live_taxonomy(compared,profile_id))
 
 
@@ -4741,7 +4741,7 @@ class KnowledgeProvider:
             ordinary_contract("taxonomy", "collection-page", ["revision", "limit", "cursor"],
                 ["entries", "next_cursor", "revision", "complete", "count", "canonical_order"], nullable=["cursor"]), dependencies=[profile_id])
         assembly.program("taxonomy.compare-page", compile_taxonomy_compare(taxonomy, profile_id), ordinary_contract("taxonomy", "compare-page", ["subject", "observations", "candidates"],
-            ["subject", "candidates", "eliminated", "identity", "completion", "unknownKnowledgeDoesNotEliminate", "postingAudit"]), dependencies=[profile_id, *[identity for ids in exact_constraints.values() for identity in ids]])
+            ["subject", "candidates", "eliminated", "identity", "completion", "unknownKnowledgeDoesNotEliminate"]), dependencies=[profile_id, *[identity for ids in exact_constraints.values() for identity in ids]])
         assembly.program("taxonomy.update", compile_taxonomy_update(taxonomy, assembly.namespace, item.authority),
             ordinary_contract("taxonomy", "update", ["revision", "object", "expectedEntryRevision", "changes", "evidence", "retention", "intent"],
                 ["state", "entry", "patch", "published", "characterAuthorityUnchanged", "candidateRevision"]),

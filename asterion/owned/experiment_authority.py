@@ -19,6 +19,7 @@ TRUST = frozenset({"/trustedKeys", "/revokedKeys", "/minimumEpochs"})
 CONSTRUCTION = TRUST | {"/path", "/signingKeyFile", "/construct", "/edit", "/namespace",
     "/profile", "/nexusOriginals", "/maximumCandidateBytes"}
 HOST_METHODS = {
+    "projectionCache": frozenset(),
     "nativeTask": TRUST | {"/journal", "/files", "/schedulerPolicy", "/taskGrant", "/executionAuthorized"},
     "nativeConstruct": CONSTRUCTION,
     "nativeStageCandidate": CONSTRUCTION | {"/stagingPath", "/baseFile"},
@@ -46,6 +47,7 @@ HOST_METHODS = {
     "nativeResearch": frozenset(),
 }
 OPERATIONS = {
+    "projectionCache": {"state", "evict"},
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage",
         "submit", "pause", "cancel", "invalidate", "invalidateSource", "resume", "recover", "run", "cacheState", "evictCache"},
     "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None},
@@ -68,6 +70,7 @@ OPERATIONS = {
     "nativeResearch": {"start", "advance", "inspect", "review", "continueResearch", "select", "placement", "cancel", "sourceRequirements"},
 }
 READ_ONLY = {
+    "projectionCache": {"state"},
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage", "cacheState"},
     "nativeTransaction": {"coherentState", "state", "inspect", "proposalDigest", "prepared", "coordinatorDecision"},
     "nativeEvolution": {"allocation", "inspect", "review"},
@@ -83,7 +86,7 @@ READ_ONLY = {
     "nativeCollection": {"inspect", "list"},
     "nativeResearch": {"inspect", "sourceRequirements"},
 }
-SENSITIVE_FIELDS = (frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}) | {"submissionPrefixDigest"}
+SENSITIVE_FIELDS = (frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}) | {"submissionPrefixDigest", "projectionCache"}
 CHUNK_PATH = re.compile(r"/chunks/(0|[1-9][0-9]*)/path\Z")
 PATH_FIELDS = frozenset({"/path", "/stagingPath", "/baseFile", "/candidateFile", "/signingKeyFile", "/journal", "/coordinatorJournal",
     "/ledger", "/evaluatorFile", "/truthFile", "/target/candidateFile", "/target/baselineFile", "/evaluator/signingKeyFile"})

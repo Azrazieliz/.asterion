@@ -219,10 +219,24 @@ class ExperimentFile:
                 fail("permission_denied", "Mutation experiments must use a host-created disposable fixture copy")
             if self.options.get("edit") is not True:
                 fail("permission_denied", "Fixture mutation requires the independent owner's actual native edit grant")
+        cache = self.options.get("projectionCache")
+        if cache is not None:
+            if (not isinstance(cache, dict) or set(cache) != {"directory", "maximumBytes"}
+                    or self.writable_root is None or self.options.get("compute") is not True
+                    or type(cache["maximumBytes"]) is not int or cache["maximumBytes"] <= 0):
+                fail("permission_denied", "Disposable cache observation requires its own independent host grant")
+            directory = Path(cache["directory"])
+            root = self.writable_root.resolve(strict=True)
+            if (not directory.is_absolute() or directory.resolve(strict=True) != directory
+                    or not directory.is_dir() or directory.name != "asterion-disposable-projections"
+                    or not directory.is_relative_to(root) or path.is_relative_to(directory)):
+                fail("permission_denied", "Only the protected disposable projection directory can be evicted")
         for identity, capability in self.operation_capabilities.items():
             if not isinstance(identity, str) or not identity or not isinstance(capability, ExperimentCapability):
                 fail("invalid_experiment", "Each host operation needs a distinct exact capability")
             capability.validate(self.writable_root)
+            if capability.method == "projectionCache" and cache is None:
+                fail("permission_denied", "A projection capability requires the allocated disposable directory")
             if capability.method in {"nativeExperience", "nativeLearningCycle", "nativeCreator", "nativeOriginalCharacter",
                                       "nativeCollection", "nativeResearch"} and capability.mutates:
                 if self.options.get("edit") is not True or not path.is_relative_to(self.writable_root.resolve(strict=True)):

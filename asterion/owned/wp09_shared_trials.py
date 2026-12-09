@@ -345,6 +345,104 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
             "scheduling_cache_repetition": "cache_scheduling_variants"}}
 
 
+def d20_candidate_trial(*, taxonomy, recognition, identities, family, subject, observations,
+                        weight_variant, weight_digest, export_policy, max_input_bytes, maximum_elements):
+    """Actual K07 cached/exhaustive comparison, deletion and independent closure audit.
+
+    Allocate a signed four-record K07 fixture and its exact observed eye
+    evidence. The expected survivor identities are never sent as a candidate
+    answer. The recognition closure must be the actual E08 owner and the
+    independently prepared deletion variant must physically omit its weight.
+    This slice does not assert eviction of caches outside the posting host
+    or that actual E08 graph evaluation has already been measured.
+    """
+    taxonomy, recognition = pin(taxonomy), pin(recognition)
+    if not isinstance(identities, (list, tuple)) or len(identities) != 4 or len(set(identities)) != 4:
+        fail("D20 requires four independently allocated distinct canonical identities")
+    identities = [name(value) for value in identities]
+    family, subject = name(family), name(subject)
+    if not isinstance(observations, dict) or set(observations) != {family}:
+        fail("D20 isolates the independently acquired exact eye-trait observation")
+    observation = observations[family]
+    if (not isinstance(observation, dict) or observation.get("family") != family
+            or observation.get("subject") != subject or observation.get("status") != "accepted"
+            or observation.get("visibility") != "visible" or observation.get("applicability") != "applicable"
+            or len(observation.get("values", [])) != 1 or not observation.get("source") or not observation.get("support")):
+        fail("The exact observation must carry actual evidence and one viable eye-trait value")
+    weight_variant = name(weight_variant)
+    if not isinstance(weight_digest, str) or re.fullmatch(r"[0-9a-f]{64}", weight_digest) is None:
+        fail("The E08 closure needs the independently selected exact owned weight digest")
+    role = "taxonomy"
+    q = lambda identity, method, **fields: step(identity, role, method, **taxonomy, **fields)
+    cache = lambda identity, operation: q(identity, "projectionCache", operation=operation, hostBinding="posting-"+operation)
+    projection = lambda identity, page, mode: q(identity, "nativeQuery", operation="candidatePostings",
+        mode=mode, subject=subject, observations=deepcopy(observations), candidates=ref(page, "/result/entries"))
+    compare_page = lambda identity, page: q(identity, "nativeInvoke", operation="taxonomy.compare-page",
+        inputs={"subject":subject, "observations":deepcopy(observations), "candidates":ref(page, "/result/entries")})
+    page = lambda identity: q(identity, "nativeInvoke", operation="taxonomy.page",
+        inputs={"revision":taxonomy["revision"], "limit":4, "cursor":None})
+    steps = [
+        {"id":"e08-before","kind":"closure","file":"recognition"},
+        page("canonical"), cache("empty-start","evict"),
+        projection("cold-scan","canonical","sequential"), cache("scan-only","state"),
+        compare_page("first","canonical"), cache("materialized","state"),
+        projection("warm","canonical","indexed"), compare_page("warm-compare","canonical"),
+        cache("delete","evict"), cache("deleted","state"),
+        {"id":"reopen-taxonomy","kind":"reopen","file":role},
+        page("canonical-reopened"), projection("deleted-scan","canonical-reopened","sequential"),
+        cache("still-deleted","state"), compare_page("rebuilt","canonical-reopened"),
+        projection("rebuilt-postings","canonical-reopened","indexed"), cache("rebuilt-files","state"),
+        {"id":"e08-after","kind":"closure","file":"recognition"},
+        {"id":"omitted-weight","kind":"closureVariant","file":"recognition",
+         "variant":weight_variant,"omittedDigest":weight_digest},
+    ]
+    frontier = [identities[0],identities[2],identities[3]]
+    checks = [
+        eq(result_path("canonical","/result/count"),4),
+        eq(result_path("canonical","/result/next_cursor"),None),
+        compare(result_path("canonical","/result/entries"),result_path("canonical-reopened","/result/entries")),
+        eq(result_path("cold-scan","/candidateOrder"),identities),
+        eq(result_path("cold-scan","/frontier"),frontier),
+        eq(result_path("cold-scan","/families/0/family"),family),
+        eq(result_path("cold-scan","/families/0/supportedWords"),[9]),
+        eq(result_path("cold-scan","/families/0/unknownWords"),[4]),
+        eq(result_path("cold-scan","/families/0/viableWords"),[13]),
+        eq(result_path("cold-scan","/families/0/hardExclusionAuthorized"),True),
+        eq(result_path("cold-scan","/eliminated/0/identity"),identities[1]),
+        eq(result_path("cold-scan","/unknownKnowledgeDoesNotEliminate"),True),
+        eq(result_path("cold-scan","/graphComparisonRequired"),True),
+        eq(result_path("scan-only","/bitmapFiles"),0),
+        {"actual":result_path("materialized","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
+        {"actual":result_path("delete","/deletedBitmapFiles"),"literal":1,"relation":"greater-or-equal"},
+        eq(result_path("delete","/canonicalBytesDeleted"),0),
+        eq(result_path("deleted","/bitmapFiles"),0),
+        eq(result_path("still-deleted","/bitmapFiles"),0),
+        {"actual":result_path("rebuilt-files","/bitmapFiles"),"literal":1,"relation":"greater-or-equal"},
+        *[compare(result_path("cold-scan"),result_path(identity))
+          for identity in ("warm","deleted-scan","rebuilt-postings")],
+        *[compare(result_path("first","/result"),result_path(identity,"/result"))
+          for identity in ("warm-compare","rebuilt")],
+        *[eq(result_path("first",f"/result/candidates/{i}/identity"),value) for i,value in enumerate(frontier)],
+        eq(result_path("first","/result/eliminated/0/identity"),identities[1]),
+    ]
+    closure = [eq(result_path("e08-before","/materialized"),True),
+        compare(result_path("e08-before"),result_path("e08-after")),
+        eq(result_path("omitted-weight","/omittedDigest"),weight_digest),
+        eq(result_path("omitted-weight","/actualLocatorAbsent"),True),
+        eq(result_path("omitted-weight","/requiredClosureRejected"),True),
+        eq(result_path("omitted-weight","/requiredClosureUnchanged"),False),
+        compare(result_path("e08-before","/closureDigest"),result_path("omitted-weight","/baselineClosureDigest"))]
+    instruments = {
+        "indexed_exhaustive_equivalence":exact_measure("indexed_exhaustive_equivalence","",checks+closure,
+            export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements)}
+    return {"fixture":"D20", "request":{"experiments":{"candidate":recipe(steps,["taxonomy","recognition"])}},
+            "truth":{"candidateOrder":identities,"frontier":frontier,"missingOwnedWeight":weight_digest},
+            "instruments":instruments, "workedObservations":{
+                "reconstructed_postings":"indexed_exhaustive_equivalence",
+                "owned_weight_deletion_rejected":"indexed_exhaustive_equivalence",
+                "empty_store_closure":"indexed_exhaustive_equivalence"}}
+
+
 def freeze_shared_task(trial, *, identity, profile, gate, evidence, independent_group, stratum,
                        instrument_pins, annex_clauses, budget):
     """Bind the concrete recipe and independent truth to CompleteProductPlan."""
