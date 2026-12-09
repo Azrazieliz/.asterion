@@ -1488,6 +1488,7 @@ def window_program(namespace, plan, entries, functions):
             ("initial",At(V("states"),C(0))),
             ("terminal",At(V("states"),Z("sub",Len(V("states")),C(1))))],
             Both(Call("artwork.placed-physical-seam",motion),
+                 G(motion,"/sampled/authoredPlayback/proposedClosedEnd",C(True)),
                  Q("eq",G(V("initial"),"/points"),G(V("terminal"),"/points")),
                  Q("eq",G(V("initial"),"/velocity"),G(V("terminal"),"/velocity")),
                  Q("eq",G(V("inspection"),"/start/inferredPixels"),C(0)),

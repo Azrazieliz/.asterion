@@ -647,9 +647,11 @@ def _coupled_functions(functions, define, call, policy):
         displayed=A("sub",At(At(G(V("frame"),"/points"),point),axis),At(At(V("rest"),point),axis))
         return A("abs",A("sub",displayed,requested))
     per_point=Fold(goal_points,C(0.),A("max",V("acc"),actual_delta(V("point"),C(0)),actual_delta(V("point"),C(1))),"point")
-    define("observe-authored-goal",["frames","rest"],R(
+    define("observe-authored-goal",["frames","rest","continuous"],R(
         maximumConstrainedPixelDifference=Fold(Map(V("frames"),per_point,"frame"),C(0.),A("max",V("acc"),V("item"))),
-        constraintsPreserved=C(True),observation=C("actual-solved-coordinate-minus-unconstrained-authored-goal"),
+        constraintsPreserved=Both(G(V("continuous"),"/passed"),
+            _all(V("frames"),G(V("item"),"/converged"))),
+        observation=C("actual-solved-coordinate-minus-unconstrained-authored-goal"),
         estimatesPhysicalParameters=C(False)))
     define("finish-frames",["artwork","sampled","frames","targets"],L([
         ("extent",Require(Both(Q("gt",Len(V("frames")),C(1)),Q("eq",Len(V("frames")),Len(G(V("sampled"),"/times")))),
@@ -670,7 +672,7 @@ def _coupled_functions(functions, define, call, policy):
                 Either(V("closedSeam"),V("authoredOpen"))),
             sourceClock=G(V("sampled"), "/times"), endpointIsObservation=C(True), continuousContacts=V("continuous"),
             authoredGoalObservation=T(Q("eq",G(V("sampled"),"/authoredPlayback",C(None)),C(None)),C(None),
-                call("observe-authored-goal",V("frames"),call("rest",V("artwork")))),
+                call("observe-authored-goal",V("frames"),call("rest",V("artwork")),V("continuous"))),
             trajectory=C("cubic-hermite-from-actual-solved-native-positions-and-velocities"),
             sourceLawBetweenFrameFidelity=T(Q("eq",G(V("sampled"),"/authoredPlayback",C(None)),C(None)),
                 C("requires-independent-Motion-obligation-check"),C("owner-action-cubic-clock; actual constrained solve and retained contact proof")),

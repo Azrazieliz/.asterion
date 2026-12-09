@@ -528,6 +528,7 @@ def visual_program(profile, namespace, plan, operations):
         boundary = branch(compare("eq",var("artwork_render"),const(None)),const(False),
             and_(call("artwork.placed-physical-seam",var("artwork_motion")),
                  get(var("artwork_motion"),"/solved/sourceClosedSeam",True),
+                 get(var("artwork_motion"),"/sampled/authoredPlayback/proposedClosedEnd",True),
                  compare("eq",get(var("artwork_render"),"/inspection/start/inferredPixels"),const(0)),
                  compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0)),
                  same_raster))
