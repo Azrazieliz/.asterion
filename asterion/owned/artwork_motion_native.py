@@ -201,7 +201,12 @@ def artwork_functions(namespace, plan, entries):
     _coupled_functions(functions, define, call, numerical)
     _appearance_functions(functions, define, call)
     _raster_functions(functions, define, call, plan, numerical)
-    if "artwork_raster" in entries:
+    # The tiled raster kernel is still the default for ordinary artwork.
+    # An enrolled material compositor produces additional sample/geometry
+    # evidence consumed by the sealed window retainer. Do not silently
+    # replace it with a native graphical path that omits that contract.
+    material=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
+    if "artwork_raster" in entries and material is None:
         pose=V("poseTime")
         time_cells=call("cells",V("artwork"),G(At(G(V("solved"),"/frames"),pose),"/points"),G(V("sampled"),"/fields"),pose)
         define("raster-native-call",["artwork","sampled","solved","source","completion","origin","count","emitMedia"],L([
