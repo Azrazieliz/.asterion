@@ -123,6 +123,13 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let manifold_affine=manifold&&previous.len()<=size(&policy["forceBalance"]["maximumCoordinates"])?
         &&source.len()<=size(&policy["forceBalance"]["maximumConstraints"])?;
     b.reserve(bytes(source.len(),std::mem::size_of::<Value>())?.checked_add(bytes(previous.len(),512)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual continuous proof output")?)?;
+    let geometry=match footprints{
+        Some(record)=>super::collision::verify_fluid(program,inputs,&path,start,record,b,c)?,
+        None=>super::collision::verify(program,inputs,&path,start,b,c)?,
+    };
+    let oblique=if timed.is_some(){
+        geometry.as_ref().map(|value|super::collision::exact_oblique_zero_cells(value,b,c)).transpose()?
+    }else{None};
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut all_proved=true;let mut any_violating=false;
     for(index,constraint)in source.iter().enumerate(){b.charge(1,c)?;if real(&constraint["compliance"])?!=0.{continue;}
         let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: continuous predicate identity")?;let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: continuous predicate relation".into())};
@@ -142,15 +149,32 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
             // Maximum evaluated nodes plus pending leaves bounds the retained
             // certificate even when a budget policy stops subdivision.
             let extent=maximum.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: continuous partition extent")?;
-            b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,std::mem::size_of::<Enclosed>())?).ok_or("E_LIMIT: interval partition admission")?)?;
-            let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push(Segment{low:0.,high:1.,depth:0});let mut output=Vec::new();output.try_reserve_exact(extent)?;let mut visited=0usize;
+            let oblique_cells=oblique.as_ref().and_then(|rows|rows.get(id)).map(Vec::as_slice).unwrap_or(&[]);
+            let clock_extent=oblique_cells.len().checked_mul(2).and_then(|v|v.checked_add(depth+2))
+                .ok_or("E_LIMIT: exact oblique continuous partition extent")?;
+            let extent=extent.checked_add(clock_extent).ok_or("E_LIMIT: exact oblique retained predicate extent")?;
+            b.reserve(bytes(clock_extent,std::mem::size_of::<Segment>()+16)?
+                .checked_add(bytes(extent,std::mem::size_of::<Enclosed>())?).ok_or("E_LIMIT: interval partition admission")?)?;
+            let mut queue=Vec::new();queue.try_reserve_exact(clock_extent)?;
+            let mut cuts=Vec::new();cuts.try_reserve_exact(clock_extent)?;cuts.extend([0.,1.]);
+            for range in oblique_cells{b.charge(4,c)?;cuts.extend(*range);}
+            b.charge(u64::try_from(cuts.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: oblique hard-gap cut ordering")?,c)?;
+            cuts.sort_unstable_by(f64::total_cmp);cuts.dedup();
+            for window in cuts.windows(2).rev(){
+                queue.push(Segment{low:window[0],high:window[1],depth:0});
+            }
+            let mut output=Vec::new();output.try_reserve_exact(extent)?;let mut visited=0usize;
             let affine=if manifold_affine{super::reactions::manifold::predicate(&constraint["expression"],&path,start,program,b,c)?}else{None};
             while let Some(segment)=queue.pop(){b.charge(1,c)?;let u=Range::interval(segment.low,segment.high);
                 let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
                 let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(dt))))};
+                if !oblique_cells.is_empty(){b.charge(u64::from(usize::BITS),c)?;}
+                let seat=oblique_cells.get(oblique_cells.partition_point(|v|v[1]<=u.low));
+                let exact_oblique=seat.is_some_and(|range|range[0]<=u.low&&range[1]>=u.high);
                 let bound=if visited<maximum{
                     visited+=1;
-                    if let Some(affine)=&affine{b.charge(32,c)?;affine(u)}
+                    if exact_oblique{Range::exact(0.)}
+                    else if let Some(affine)=&affine{b.charge(32,c)?;affine(u)}
                     else{interval::evaluate(&constraint["expression"],&state,program,b,c)?}
                 }else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
                 let class=if bound.defined&&bound.low>=-allowed&&(unilateral||bound.high<=allowed){"proved"}
@@ -176,10 +200,6 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let joints=super::joints::verify(program,inputs,&path,start,b,c)?;
     all_proved&=joints.as_ref().is_none_or(|value|value["state"]=="proved");
     any_violating|=joints.as_ref().is_some_and(|value|value["state"]=="violating");
-    let geometry=match footprints{
-        Some(record)=>super::collision::verify_fluid(program,inputs,&path,start,record,b,c)?,
-        None=>super::collision::verify(program,inputs,&path,start,b,c)?,
-    };
     let geometry_proved=geometry.as_ref().is_none_or(|value|value["state"]=="proved");all_proved&=geometry_proved;
     any_violating|=geometry.as_ref().is_some_and(|value|value["state"]=="violating");
     let reactions=if include_frames{super::reactions::observe(program,inputs,&path,start,geometry.as_ref(),b,c)?}else{None};

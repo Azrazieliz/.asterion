@@ -481,7 +481,11 @@ impl Problem<'_,'_>{
                 // predicate or normal dual on this retained clock.
                 gaps.push(Range::interval(f64::NAN,f64::NAN));continue;
             }
-            let range=law.gap(u,&state,program,b,c)?;gaps.push(range);
+            let geometric_zero=if let Some(support)=&self.finite{
+                support.seat(law.id,u,b,c)?.is_some_and(|seat|seat.kind=="exact-oblique-open-patch-with-uniform-normal-covector")
+            }else{false};
+            let range=if geometric_zero{exact(0.)}else{law.gap(u,&state,program,b,c)?};
+            gaps.push(range);
             if law.compliance>0.{possible&=range.defined;continue;}
             if range.defined&&(range.high<0.||!law.unilateral&&range.low>0.){
                 return Ok(Local::early(Status::Violating,gaps));
@@ -1031,9 +1035,9 @@ pub(in crate::owned_mechanics) mod tests{
             "forces":[-2.,-5.,-3.]}))
     }
     pub(in crate::owned_mechanics) fn finite_support_fixture(frictional:bool)->(Value,Value){
-        finite_patch_fixture(frictional,false,false)
+        finite_patch_fixture(frictional,false,false,false)
     }
-    fn finite_patch_fixture(frictional:bool,sliding:bool,rocking:bool)->(Value,Value){
+    fn finite_patch_fixture(frictional:bool,sliding:bool,rocking:bool,sloping:bool)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
         let q=|index|json!({"op":"coordinate","index":index});
@@ -1044,12 +1048,16 @@ pub(in crate::owned_mechanics) mod tests{
                 for k in 0..2{v[k]=expr("add",vec![v[k].clone(),q(k+1)]);}
             }
         }
+        if sloping{
+            for v in &mut a{v[2]=expr("add",vec![v[0].clone(),q(0)]);}
+        }
         if rocking{
             // The retained pose happens to be flat but the authored
             // normal virtual work varies by corner if the rocking DOF moves.
-            a[2][2]=expr("add",vec![q(0),q(2)]);
+            a[2][2]=expr("add",vec![a[2][2].clone(),q(2)]);
         }
         let mut z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
+        if sloping{for v in &mut z{v[2]=v[0].clone();}}
         if frictional{
             // The independently anchored material support face actually
             // changes its span with a generalized coordinate. Its full
@@ -1162,7 +1170,7 @@ pub(in crate::owned_mechanics) mod tests{
     #[test]
     fn actual_sliding_open_finite_patch_carries_normal_load_without_fixed_anchor_coincidence(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (program,inputs)=finite_patch_fixture(false,true,false);
+        let (program,inputs)=finite_patch_fixture(false,true,false,false);
         // Every original moving anchor is offset from its named support
         // anchor throughout the clock; the open overlap itself evolves.
         let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
@@ -1185,12 +1193,34 @@ pub(in crate::owned_mechanics) mod tests{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
         let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
         for (frictional,rocking) in [(false,true),(true,false)]{
-            let (program,mut inputs)=finite_patch_fixture(frictional,true,rocking);
+            let (program,mut inputs)=finite_patch_fixture(frictional,true,rocking,false);
             if frictional{inputs["forces"][1]=json!(1.5);} // balances an otherwise plausible kinetic friction demand
             let result=super::super::super::continuous::verify(&program,&inputs,&from,&velocity,&to,&velocity,&mut b,&c).unwrap();
             assert_ne!(result["state"],"proved");
             assert_ne!(result["continuousManifoldForceBalance"]["state"],"proved");
         }
+    }
+
+    #[test]
+    fn exact_slope_cancels_tangential_motion_but_keeps_actual_normal_virtual_work(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let from=[0.,0.125,0.];let to=[0.,0.25,0.];let velocity=[0.,0.125,0.];
+        let run=|p:&Value,v:&Value,a:&[f64;3],z:&[f64;3],b:&mut Budget|
+            super::super::super::continuous::verify(p,v,a,&velocity,z,&velocity,b,&c).unwrap();
+        let (program,inputs)=finite_patch_fixture(false,true,false,true);
+        let actual=run(&program,&inputs,&from,&to,&mut b);
+        assert_eq!(actual["state"],"proved");
+        let cells=actual["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
+        for row in cells{
+            let seat=&row["actualFiniteLoadSupport"][0];
+            assert_eq!(seat["kind"],"exact-oblique-open-patch-with-uniform-normal-covector");
+            let expected=2.*std::f64::consts::SQRT_2;let load=&seat["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=expected&&load[1].as_f64().unwrap()>=expected);
+            assert!(seat["tangentLoadNewtons"].is_null());
+        }
+        assert_ne!(run(&program,&inputs,&[0.125,0.125,0.],&[0.125,0.25,0.],&mut b)["state"],"proved");
+        let (program,rocking)=finite_patch_fixture(false,true,true,true);
+        assert_ne!(run(&program,&rocking,&from,&to,&mut b)["state"],"proved");
     }
 
     #[test]

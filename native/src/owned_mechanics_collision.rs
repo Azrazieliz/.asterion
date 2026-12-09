@@ -5,7 +5,7 @@
 use super::{bytes,continuous::Path,copy,interval,real,size,Budget,Result};
 use interval::Range;
 use serde_json::{json,Value};
-use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_solid.rs"]mod solid;
 
 type Point=[Range;3];
@@ -983,6 +983,46 @@ fn invariant_normal_covector_axes(a:&Triangle,z:&Triangle,source:&[Value],weight
     }}
     Ok(axes)
 }
+struct FixedObliquePatch<'a>{projection_axis:usize,separation_terms:Vec<&'a Value>}
+fn fixed_oblique_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],maximum_depth:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<FixedObliquePatch<'a>>>{
+    for row in weights{
+        if row.iter().any(|w|!w.is_finite()||*w<0.)||
+            crate::native_geometry::exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]{return Ok(None);}
+    }
+    let result=b.with_live_scope(|b|{
+        let mut base=[[0.;3];6];let mut basis=Vec::new();
+        for (row,id) in ids.into_iter().enumerate(){for axis in 0..3{
+            if !plane_terms(&source[id]["position"][axis],1.,row,axis,0,maximum_depth,&mut base,&mut basis,b,c)?{
+                return Ok(None);
+            }
+        }}
+        let Some(projection_axis)=crate::native_geometry::affine_common_plane(base,[[0.;3];6],b,c)?else{return Ok(None);};
+        // Degeneracy is rejected independently on every retained cell. Here
+        // both baseline faces are explicitly nondegenerate to pin the same
+        // fixed plane, not a compatible but otherwise arbitrary normal.
+        let double=|rows:[[f64;3];6],side:usize|std::array::from_fn(|i|rows[side*3+i%3]);
+        if crate::native_geometry::affine_common_plane(double(base,1),[[0.;3];6],b,c)?.is_none(){return Ok(None);}
+        let mut separation_terms=Vec::new();b.reserve(bytes(basis.len(),16)?)?;
+        separation_terms.try_reserve_exact(basis.len())?;
+        for (term,coefficients,_) in basis{
+            for side in 0..2{
+                // Independent source displacement from each basis can
+                // translate the face normally, but relative displacements
+                // within a face must be tangent to the exact baseline.
+                if crate::native_geometry::affine_common_plane(double(base,side),double(coefficients,side),b,c)?.is_none(){
+                    return Ok(None);
+                }
+            }
+            if crate::native_geometry::affine_common_plane(base,coefficients,b,c)?.is_none(){
+                separation_terms.push(term);
+            }
+        }
+        Ok(Some(FixedObliquePatch{projection_axis,separation_terms}))
+    })?;
+    if let Some(value)=result.as_ref(){b.reserve(bytes(value.separation_terms.capacity(),16)?.checked_add(128).ok_or("E_LIMIT: oblique finite patch model")?)?;}
+    Ok(result)
+}
 fn exact_cell_anchor_coincidence(a:[Point;3],z:[Point;3],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     // Exact constant enclosures over the entire cell, not a sampled pose.
     // These can coincide along the retained path whilst the authored
@@ -1251,10 +1291,11 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let mut exact_sliding_edge=None;
     let mut exact_collinear_anchor_coincidence=None;
     let mut affine_local_distance=None;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         let mut cell_coplanar_anchor=false;
         let mut cell_sliding_patch_axis=None;
+        let mut cell_fixed_oblique_axis=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1348,6 +1389,34 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                         planar_contact=Some((k,"strict-open-projected-sat-overlap",0,0));
                                     }
                                     break;
+                                }
+                            }
+                            if cell_sliding_patch_axis.is_none(){
+                                if oblique_model.is_none(){
+                                    oblique_model=Some(fixed_oblique_patch([a0,a1,a2,z0,z1,z2],sources,weights,
+                                        size(&program["maximumExpressionDepth"])?,b,c)?);
+                                }
+                                if let Some(Some(model))=&oblique_model{
+                                    let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                                    let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                                    let mut coincident=true;
+                                    for term in &model.separation_terms{
+                                        let value=interval::evaluate(term,&state,program,b,c)?;
+                                        if !value.defined||value.low!=0.||value.high!=0.{coincident=false;break;}
+                                    }
+                                    if coincident{
+                                        let k=model.projection_axis;
+                                        let an=cross(subtract(world_a[1],world_a[0]),subtract(world_a[2],world_a[0]));
+                                        let zn=cross(subtract(world_z[1],world_z[0]),subtract(world_z[2],world_z[0]));
+                                        let opposed=dot(an,zn);
+                                        if opposed.defined&&opposed.high<0.{
+                                            let witnessed=coplanar_contact(world_a,world_z,[false;3],Some(k),b,c)?;
+                                            if witnessed.is_some()||projected_sat_overlap(world_a,world_z,an,zn,b,c)?{
+                                                cell_fixed_oblique_axis=Some(k);
+                                                planar_contact=witnessed.or(Some((k,"strict-open-projected-sat-overlap",0,0)));
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1742,6 +1811,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }else if admitted_point{"exact-isolated-material-corner"}
                     else if cell_coplanar_anchor{"exact-coincident-anchors-on-opposed-faces"}
                     else if admitted_patch&&cell_sliding_patch_axis.is_some(){"exact-moving-open-patch-with-uniform-normal-covector"}
+                    else if admitted_patch&&cell_fixed_oblique_axis.is_some(){"exact-oblique-open-patch-with-uniform-normal-covector"}
                     else if admitted_thick&&(exact_envelope.as_ref().is_some_and(|p|p.author_anchors_at_minimum)
                          ||anchor_envelope.is_some()||harmonic_envelope.is_some()
                          ||normalized_envelope.is_some_and(|(p,_,_)|p.margin.is_none())){
@@ -1750,6 +1820,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 if proof.is_empty(){None}else{Some(json!({"constraint":law.id,"actualTriangles":[first,second],
                     "parameter":[segment.low,segment.high],"kind":proof,
                     "uniformNormalCovectorAxis":cell_sliding_patch_axis,
+                    "obliquePressureProjectionAxis":cell_fixed_oblique_axis,
                     "pressureDistributionIdentified":false,"forceNotYetProved":true}))}
             }else{None}
         }else{None};
@@ -2095,6 +2166,36 @@ fn joined_collar_policy<'a>(policy:&'a Value,b:&mut Budget,c:&AtomicBool)->Resul
         if ! (0.<fraction&&fraction<1.)||result.insert(component,fraction).is_some(){
             return Err("E_TYPE: unique component with a genuinely bounded signed hinge collar".into());
         }
+    }
+    Ok(result)
+}
+pub(super) fn exact_oblique_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
+    let mut result=BTreeMap::<&str,Vec<[f64;2]>>::new();
+    if geometry["state"]!="proved"||geometry["coverageComplete"]!=true{return Ok(result);}
+    let pairs=geometry["pairs"].as_array().ok_or("E_INVARIANT: actual exact collision pair intervals")?;
+    for pair in pairs{
+        b.charge(6,c)?;
+        let rows=pair["intervals"].as_array().ok_or("E_INVARIANT: actual exact collision pair intervals")?;
+        for cell in rows{
+            b.charge(6,c)?;
+            let finite=&cell["exactFiniteLoadSupport"];
+            if finite["kind"]!="exact-oblique-open-patch-with-uniform-normal-covector"{continue;}
+            let phase=&finite["parameter"];let range=[real(&phase[0])?,real(&phase[1])?];
+            if !(0.<=range[0]&&range[0]<range[1]&&range[1]<=1.)||phase!=&cell["parameter"]||
+                finite["actualTriangles"]!=pair["triangles"]||size(&finite["obliquePressureProjectionAxis"])? >2{
+                return Err("E_INVARIANT: exact oblique gap must come from the same proved collision seat".into());
+            }
+            let name=finite["constraint"].as_str().ok_or("E_INVARIANT: exact oblique gap source law")?;
+            b.reserve(128)?;
+            let seats=result.entry(name).or_default();
+            seats.try_reserve(1)?;seats.push(range);
+        }
+    }
+    for ranges in result.values_mut(){
+        b.charge(u64::try_from(ranges.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: oblique gap phase ordering")?,c)?;
+        ranges.sort_unstable_by(|a,z|a[0].total_cmp(&z[0]));
+        if ranges.windows(2).any(|p|p[0][1]>p[1][0]){return Err("E_INVARIANT: overlapping exact oblique zero cells".into());}
     }
     Ok(result)
 }
