@@ -373,6 +373,100 @@ fn remove_exact_double_factor_set(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Re
     if degree(&shared)!=0||shared[0].sign()==Sign::NoSign{return Ok(None);}
     Ok(Some(q))
 }
+fn polynomial_product(a:&Polynomial,z:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    if degree(a)+degree(z)>6{return Ok(None);}
+    let mut result=std::array::from_fn(|_|BigInt::from(0));
+    for i in 0..=degree(a){for j in 0..=degree(z){
+        b.charge(2048,c)?;
+        result[i+j]+=&a[i]*&z[j];
+    }}
+    if !primitive_contact_polynomial(&mut result,b,c)?{return Ok(None);}
+    Ok(Some(result))
+}
+
+// Decode an exact primitive quotient while keeping the sign of the
+// source polynomial. Reconstruct the original before accepting it.
+fn positive_divisor_quotient(a:&Polynomial,z:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    let n=degree(a);let k=degree(z);let lead=&z[k];
+    if k>n||lead.sign()!=Sign::Plus{return Ok(None);}
+    if k==0{
+        let mut result=a.clone();
+        if !primitive_contact_polynomial(&mut result,b,c)?{return Ok(None);}
+        return Ok(Some(result));
+    }
+    let mut remainder=a.clone();let mut quotient:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    let mut scale=BigInt::from(1);
+    for i in (k..=n).rev(){
+        if remainder[i].sign()==Sign::NoSign{continue;}
+        b.charge(8192,c)?;
+        let at=i-k;let top=remainder[i].clone();
+        scale*=lead;
+        for v in &mut quotient[..=n-k]{*v*=lead;}
+        quotient[at]+=&top;
+        for v in &mut remainder[..=i]{*v*=lead;}
+        for j in 0..=k{remainder[at+j]-=&z[j]*&top;}
+        if scale.bits()>8192||remainder.iter().chain(&quotient).any(|v|v.bits()>8192){
+            return Ok(None);
+        }
+    }
+    if remainder.iter().any(|v|v.sign()!=Sign::NoSign){return Ok(None);}
+    for i in 0..=n{
+        let mut coefficient=BigInt::from(0);
+        for j in 0..=i.min(k){b.charge(2048,c)?;coefficient+=&z[j]*&quotient[i-j];}
+        if coefficient!=&a[i]*&scale{return Ok(None);}
+    }
+    if !primitive_contact_polynomial(&mut quotient,b,c)?{return Ok(None);}
+    Ok(Some(quotient))
+}
+
+/// Recover every distinct multiplicity, including mixtures of rational
+/// and irrational factors. Discard only even powers. Odd flat crossings
+/// retain their full multiplicity for the original signed jump predicate.
+fn remove_mixed_even_factor_sets(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    let Some(mut repeated)=repeated_contact_factors(p,b,c)?else{return Ok(None);};
+    if degree(&repeated)==0{return Ok(None);}
+    let n=degree(p);
+    let mut canonical=p.clone();
+    if !primitive_contact_polynomial(&mut canonical,b,c)?{return Ok(None);}
+    let negative=canonical[n].sign()==Sign::Minus;
+    if negative{canonical=canonical.map(|value|-value);}
+    let Some(mut candidates)=positive_divisor_quotient(&canonical,&repeated,b,c)?else{return Ok(None);};
+    let identity:Polynomial=std::array::from_fn(|i|BigInt::from(u8::from(i==0)));
+    let mut reconstructed=identity.clone();
+    let mut class_support=identity.clone();
+    let mut remaining=identity;
+    let mut discarded=false;
+    for multiplicity in 1..=n{
+        if degree(&candidates)==0{break;}
+        let Some(shared)=exact_polynomial_gcd(candidates.clone(),repeated.clone(),b,c)?else{return Ok(None);};
+        let Some(factor)=positive_divisor_quotient(&candidates,&shared,b,c)?else{return Ok(None);};
+        let Some(next)=positive_divisor_quotient(&repeated,&shared,b,c)?else{return Ok(None);};
+        if degree(&factor)>0{
+            // The multiplicity class must have no repeated root itself,
+            // regardless of the nominated Euclidean factor path.
+            if repeated_contact_factors(&factor,b,c)?.is_none_or(|value|degree(&value)!=0)||
+                exact_polynomial_gcd(class_support.clone(),factor.clone(),b,c)?.is_none_or(|value|degree(&value)!=0){
+                return Ok(None);
+            }
+            let Some(seen)=polynomial_product(&class_support,&factor,b,c)?else{return Ok(None);};
+            class_support=seen;
+            for _ in 0..multiplicity{
+                let Some(product)=polynomial_product(&reconstructed,&factor,b,c)?else{return Ok(None);};
+                reconstructed=product;
+                if multiplicity%2==1{
+                    let Some(product)=polynomial_product(&remaining,&factor,b,c)?else{return Ok(None);};
+                    remaining=product;
+                }
+            }
+            discarded|=multiplicity%2==0;
+        }
+        candidates=shared;repeated=next;
+    }
+    if !discarded||degree(&candidates)!=0||degree(&repeated)!=0||reconstructed!=canonical{return Ok(None);}
+    if negative{remaining=remaining.map(|value|-value);}
+    Ok(Some(remaining))
+}
+
 /// Return q only when (D t - N) q = D^degree p on every coefficient.
 fn remove_exact_linear(p:&Polynomial,numerator:&BigInt,denominator:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
     let n=degree(p);
@@ -685,6 +779,14 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
             return Ok(Some(polynomial_clock(start,end,quotient,maximum_cells,maximum_depth,b,c)?));
         }
         if let Some(quotient)=remove_exact_double_factor_set(&p,b,c)?{
+            return Ok(Some(polynomial_clock(start,end,quotient,maximum_cells,maximum_depth,b,c)?));
+        }
+        let mixed=b.with_live_scope(|b|{
+            b.reserve(98304)?;
+            remove_mixed_even_factor_sets(&p,b,c)
+        })?;
+        if let Some(quotient)=mixed{
+            b.reserve(8192)?;
             return Ok(Some(polynomial_clock(start,end,quotient,maximum_cells,maximum_depth,b,c)?));
         }
         Ok(None)
@@ -1402,6 +1504,32 @@ mod source_fixtures{
         assert_eq!(polynomial_clock(&start,&end,square,128,24,&mut b,&c).unwrap(),None);
         let negative=[-1.,-2.,-1.,4.,4.,0.,-4.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,negative,128,24,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn mixed_exact_multiplicities_remove_grazes_but_never_turn_flat_crossings_into_impulses(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<29);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let make=|inputs:&[(i64,i64)],b:&mut Budget|->Result<Polynomial>{
+            let mut product=std::array::from_fn(|i|BigInt::from(u8::from(i==0)));
+            for &(constant,slope) in inputs{
+                let next=[constant,slope,0,0,0,0,0].map(BigInt::from);
+                product=polynomial_product(&product,&next,b,&c)?.ok_or("fixture exact source polynomial")?;
+            }
+            Ok(product)
+        };
+        let triple=(3,-4);let graze=(1,-4);let simple=(1,-2);
+        let original=make(&[graze,graze,simple,triple,triple,triple],&mut b).unwrap();
+        let wanted=make(&[simple,triple,triple,triple],&mut b).unwrap();
+        let reduced=remove_mixed_even_factor_sets(&original,&mut b,&c).unwrap().unwrap();
+        assert_eq!(reduced,wanted);
+        let first=polynomial_clock(&a,&z,original,1024,24,&mut b,&c).unwrap().unwrap();
+        assert_eq!(first,json!({"numerator":1,"denominator":2}));
+        let even=(1,-8);let flat=(1,-4);
+        let blocked=make(&[even,even,flat,flat,flat,simple],&mut b).unwrap();
+        let kept=remove_mixed_even_factor_sets(&blocked,&mut b,&c).unwrap().unwrap();
+        assert_eq!(kept,make(&[flat,flat,flat,simple],&mut b).unwrap());
+        assert!(polynomial_clock(&a,&z,blocked,1024,24,&mut b,&c).is_err());
     }
 
     #[test]

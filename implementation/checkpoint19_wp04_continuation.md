@@ -5257,3 +5257,12 @@ after reopening, followed by the ordinary manifold and intersection
 proofs; a nearby but noncollinear point is never welded. Source
 pair queries spend the explicit bound and cannot replace missing
 measurement support.
+
+Exact native event discovery now handles mixed polynomial root
+multiplicities. It reconstructs the full original signed polynomial,
+independently checks coprime multiplicity classes, and removes only
+proved even-order grazing factors. Retained odd flat crossings keep
+their true multiplicity, so a zero-speed boundary cannot turn into
+a manufactured simple impulse. Future source fixtures distinguish
+an early double graze before a real impact from an earlier triple
+crossing. Nonrepresentable genuine incoming clocks remain open.
