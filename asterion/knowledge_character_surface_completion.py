@@ -442,12 +442,16 @@ def install_editable_reconstructed_body(assembly, character, authorized):
         bindingGeometryDigest=G(body,"/bindingGeometryDigest"),attachmentCorrespondenceDigest=G(body,"/attachmentCorrespondenceDigest"),
         inferenceAndEvidence=G(body,"/faceEvidence"),inferredEditRegions=G(body,"/inferredEditRegions"),
         appearanceCoverage=G(body,"/appearanceCoverage"),reconstructionIdentity=G(body,"/reconstructionIdentity"),
+        spatialSceneSource=R(schema=C("asterion.character-editable-frozen-spatial-source/1"),handle=C(handle),
+            candidateDigest=C(grant["candidateDigest"]),bindingGeometryDigest=C(grant["bindingGeometryDigest"]),
+            attachmentCorrespondenceDigest=C(grant["attachmentCorrespondenceDigest"]),characterForm=C(form),
+            registeredPoseSha256=C(grant["registeredPoseSha256"]),bareConfigurationSha256=C(grant["bareConfigurationSha256"])),
         source=R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
     assembly.program("character.surface.read-editable-reconstruction",program,
         ordinary_contract("character","surface-read-editable-reconstruction",["request"],["state","asset",
             "bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence","inferredEditRegions",
-            "appearanceCoverage","reconstructionIdentity","source","receiverTrainingRequired","canonicalMutation"]))
+            "appearanceCoverage","reconstructionIdentity","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
     edit=Program(L([("body",read)],{"op":"geometry.complete-character-surface","request":Merge(I("/request"),
         R(schema=C("asterion.character-edit-inferred-reconstruction/1"),candidate=body)),
         "policy":R(candidateDigest=C(grant["candidateDigest"]))}))

@@ -893,7 +893,7 @@ class ExecutableNativeConstructor:
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),
                                 **({"gifPolicy":gif} if name=="gif" else {"ugoiraClock":plan.get("ugoira_clock","exact")} if name=="ugoira" else {}))
-                        spatial_defaults={**defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
+                        spatial_defaults={**defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
@@ -905,6 +905,12 @@ class ExecutableNativeConstructor:
                             "requiredContract":ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
                                 ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
                                     "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])},
+                            {"id":"nativeEditableCharacterScene","label":"Reconstructed Character in its registered pose",
+                            "semanticRole":"asterion:character/spatialSceneSource","requiresQuery":True,"multiple":False,"required":False,
+                            "requiredContract":ordinary_contract("character","surface-read-editable-reconstruction",["request"],
+                                ["state","asset","bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence",
+                                 "inferredEditRegions","appearanceCoverage","reconstructionIdentity","spatialSceneSource","source",
+                                 "receiverTrainingRequired","canonicalMutation"])},
                             {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
                             "multiple":True,"required":False,"requiredContract":ordinary_contract("motion","mechanical-fields",
                             ["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],

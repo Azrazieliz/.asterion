@@ -651,6 +651,50 @@ def character_scene_function():
 
 
 
+def editable_character_scene_function():
+    """Clip frozen, inferred native anatomy for spatial use, not for unproved skinning."""
+    selection=var("selection")
+    pin=var("pinnedEditableCharacter")
+    selected=var("editableCharacterSelection")
+    candidate=var("editableCharacterCandidate")
+    asset=var("editableCharacterAsset")
+    return function(["selection"],bind([
+        ("editableCharacterSelection",get(selection,"/spatialSceneSource",selection)),
+        ("pinnedEditableCharacter",get(selected,"/handle")),
+        ("editableCharacterScope",require(and_(
+            compare("eq",get(selected,"/schema"),const("asterion.character-editable-frozen-spatial-source/1")),
+            compare("ne",get(pin,"/revision"),const("self"))),const(True),"exact-previous-immutable-editable-K01-source")),
+        ("editableCharacterRecord",{"op":"native.query","request":scoped_request(pin,operation=const("get"),kind=const("objects"),
+            id=get(pin,"/object"),pointer=const("/payload/diagnostics/independentBodyCompletionCandidate/editableBody"))}),
+        ("editableCharacterCandidate",get(at(require(and_(get(var("editableCharacterRecord"),"/complete"),
+            compare("eq",length(get(var("editableCharacterRecord"),"/records")),const(1))),
+            get(var("editableCharacterRecord"),"/records"),"one-entire-original-bound-K01-reconstruction"),const(0)),"/value")),
+        ("editableCharacterAsset",require(and_(
+            compare("eq",get(candidate,"/schema"),const("asterion.character-editable-reconstructed-body/1")),
+            compare("eq",get(candidate,"/state"),const("editable-original-bound-inferred-native-body")),
+            compare("eq",get(candidate,"/canonicalMutation"),const(False)),
+            compare("eq",get(candidate,"/receiverTrainingRequired"),const(False)),
+            compare("eq",get(candidate,"/rigState"),const("not-substituted-by-editable-frozen-body")),
+            compare("eq",get(candidate,"/asset/units"),const("m")),
+            compare("eq",get(candidate,"/asset/space"),const("world")),
+            compare("eq",get(candidate,"/asset/deformation"),const("final")),
+            compare("eq",length(get(candidate,"/asset/joints")),const(0)),
+            all_(get(candidate,"/asset/components"),"part",and_(
+                compare("eq",length(get(var("part"),"/weights")),const(0)),
+                compare("eq",length(get(var("part"),"/joint_indices")),const(0)))),
+            *[compare("eq",get(candidate,"/reconstructionIdentity/"+key),get(selected,"/"+key))
+                for key in ("characterForm","registeredPoseSha256","bareConfigurationSha256")],
+            *[compare("eq",get(candidate,"/"+key),get(selected,"/"+key))
+                for key in ("bindingGeometryDigest","attachmentCorrespondenceDigest")],
+            compare("eq",{"op":"digest","domain":"K01-retained-editable-reconstructed-body/v1","value":candidate},
+                get(selected,"/candidateDigest"))),get(candidate,"/asset"),"same-original-K01-geometry-and-diffuse-without-invented-skin")),
+    ],merge(asset,record(nativeCharacterSource=record(namespace=get(pin,"/namespace"),revision=get(pin,"/revision"),
+        object=get(pin,"/object"),candidateDigest=get(selected,"/candidateDigest"),
+        bindingGeometryDigest=get(candidate,"/bindingGeometryDigest"),
+        attachmentCorrespondenceDigest=get(candidate,"/attachmentCorrespondenceDigest"),rigCatalogDigest=const(None),
+        appearanceCoverage=get(candidate,"/appearanceCoverage"),reconstructionIdentity=get(candidate,"/reconstructionIdentity"),
+        affectsPose=const(False),measuredWholeBodyClaim=const(False),receiverTrainingRequired=const(False))))))
+
 def character_scene_supplement_function(limits):
     """Assemble native authored cloth/environment without replacing K01 geometry."""
     character,supplement=var("character"),var("supplement")
@@ -689,8 +733,8 @@ def character_scene_supplement_function(limits):
         compare("gt",length(get(supplement,"/components")),const(0)),
         all_(get(supplement,"/components"),"component",and_(kind_is(get(component,"/id"),"string"),
             compare("gt",length(get(component,"/id")),const(0)),
-            branch(rig_fields,compare("eq",get(supplement,"/rigCatalogDigest",None),
-                get(character,"/nativeCharacterSource/rigCatalogDigest")),const(True)))),
+            branch(rig_fields,and_(compare("ne",get(character,"/nativeCharacterSource/rigCatalogDigest",None),const(None)),
+                compare("eq",get(supplement,"/rigCatalogDigest",None),get(character,"/nativeCharacterSource/rigCatalogDigest"))),const(True)))),
         all_(local_materials,"material",and_(kind_is(get(material,"/id"),"string"),
             compare("gt",length(get(material,"/id")),const(0)),
             *[compare("eq",get(material,path,None),const(None)) for path in (
@@ -876,6 +920,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .spatial_events_native import event_functions
     functions.update(event_functions(namespace,entries["spatial_events"]))
     functions["motion.read-native-character-scene"]=character_scene_function()
+    functions["motion.read-editable-character-scene"]=editable_character_scene_function()
     functions["motion.compose-character-supplement"]=character_scene_supplement_function(profile["surface_limits"])
     functions.update(retained_character_element_functions())
     functions["motion.compose-character-element-set"]=character_element_selection_set_function(profile["surface_limits"]["components"])
@@ -946,6 +991,7 @@ def spatial_motion_program(namespace,plan,operations):
         get(var("prior_spatial"),"/view",None))
     has_source=or_(compare("ne",get(inputs,"/nativeScene",None),const(None)),
         compare("ne",get(inputs,"/nativeCharacterScene",None),const(None)),
+        compare("ne",get(inputs,"/nativeEditableCharacterScene",None),const(None)),
         compare("ne",get(inputs,"/nativeSpatialCorrection",None),const(None)),
         compare("gt",length(get(inputs,"/nativeInputs/geometry",[])),const(0)))
     authored_native=and_(has_source,compare("ne",get(inputs,"/nativeDynamics",None),const(None)))
@@ -962,13 +1008,18 @@ def spatial_motion_program(namespace,plan,operations):
             require(compare("eq",length(get(inputs,"/nativeInputs/geometry",[])),const(0)),const(None),
                 "temporal-correction-cannot-import-replacement-geometry"))),
         ("characterSceneSelection",get(inputs,"/nativeCharacterScene",None)),
+        ("editableCharacterSelection",get(inputs,"/nativeEditableCharacterScene",None)),
+        ("editableCharacterRole",require(or_(compare("eq",var("characterSceneSelection"),const(None)),
+            compare("eq",var("editableCharacterSelection"),const(None))),const(True),"choose-the-actual-Character-geometry-authority-once")),
         ("scene",branch(compare("ne",var("prior_spatial"),const(None)),
-            require(and_(compare("eq",get(inputs,"/nativeScene",None),const(None)),compare("eq",var("characterSceneSelection"),const(None))),
+            require(and_(compare("eq",get(inputs,"/nativeScene",None),const(None)),compare("eq",var("characterSceneSelection"),const(None)),
+                compare("eq",var("editableCharacterSelection"),const(None))),
                 get(var("prior_spatial"),"/spatialRevision/restScene"),"spatial-correction-consumes-its-actual-pinned-rest-scene"),
-            branch(compare("ne",var("characterSceneSelection"),const(None)),
+            branch(or_(compare("ne",var("characterSceneSelection"),const(None)),compare("ne",var("editableCharacterSelection"),const(None))),
                 require(compare("eq",var("imported_geometry"),const(None)),
-                    call("motion.compose-character-element-set",
-                        call("motion.read-native-character-scene",var("characterSceneSelection")),get(inputs,"/nativeScene",None)),
+                    call("motion.compose-character-element-set",branch(compare("ne",var("editableCharacterSelection"),const(None)),
+                        call("motion.read-editable-character-scene",var("editableCharacterSelection")),
+                        call("motion.read-native-character-scene",var("characterSceneSelection"))),get(inputs,"/nativeScene",None)),
                     "one-authoritative-native-Character-source-plus-explicit-native-environment"),
                 branch(compare("eq",var("imported_geometry"),const(None)),
                     branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),

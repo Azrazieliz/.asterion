@@ -107,3 +107,33 @@ def test_matched_body_reopens_exact_owned_rig_and_actual_diffuse_without_refitti
     membership["independentBody"]["retainedAppearance"]["measuredAttachmentRegion"] = 1
     with pytest.raises(OwnedFault, match="same separately enrolled"):
         install_retained_matched_body(operations, grant, membership, {"matched-root"})
+
+
+def test_editable_character_read_reopens_same_record_for_native_choice_and_adjustment():
+    from asterion.knowledge_character_surface_completion import (
+        EDITABLE_BODY_POINTER, EDITABLE_BODY_RECORD_DOMAIN, install_editable_reconstructed_body)
+    from asterion.knowledge_providers import Program, _validate_program
+    from asterion.owned.motion_native import editable_character_scene_function
+
+    operations=InstalledCharacterOperations()
+    grant={"schema":"asterion.character-retained-editable-reconstruction/1",
+        "candidate":{"namespace":"body-scope","revision":"exact-signed-revision","object":"body-scope:reconstruction"},
+        "evidenceRoot":"original-attached-result","candidateDigest":"a"*64,"bindingGeometryDigest":"b"*64,
+        "attachmentCorrespondenceDigest":"c"*64,"registeredPoseSha256":"d"*64,"bareConfigurationSha256":"e"*64}
+    form={"identity":{"canonicalForm":"actual-form"},"nativeEditableReconstructedBody":grant}
+    install_editable_reconstructed_body(operations,form,{"original-attached-result"})
+    read,contract=operations.operations["character.surface.read-editable-reconstruction"]
+    edit,_=operations.operations["character.surface.adjust-inferred-reconstruction"]
+    spatial=editable_character_scene_function()
+    for executable in (read,edit,{"schema":"asterion.program/1","body":spatial["body"],"functions":{}}):
+        _validate_program(executable,set())
+        terms=list(nodes(executable))
+        assert terms.count(EDITABLE_BODY_POINTER)==1
+        assert sum(isinstance(entry,dict) and entry.get("op")=="native.query" for entry in terms)==1
+        assert any(isinstance(entry,dict) and entry.get("domain")==EDITABLE_BODY_RECORD_DOMAIN for entry in terms)
+    assert "spatialSceneSource" in contract["outputs"]
+    assert "geometry.complete-character-surface" in list(nodes(edit))
+    assert "not-substituted-by-editable-frozen-body" in list(nodes(spatial))
+    grant["candidate"]["revision"]="self"
+    with pytest.raises(OwnedFault,match="exact immutable"):
+        install_editable_reconstructed_body(operations,form,{"original-attached-result"})
