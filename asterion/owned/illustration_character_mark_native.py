@@ -32,6 +32,7 @@ def character_mark_functions(namespace,operations,p):
         ("correspondence",scoped("character.correspondence",R(feature=feature,representation=source_mesh))),
         ("pins",Require(Both(same(V("original")),same(V("posed")),same(V("correspondence")),
             Q("eq",G(V("original"),"/result/mesh"),source_mesh),Q("eq",G(V("posed"),"/result/mesh"),source_mesh),
+            Q("eq",G(V("original"),"/result/native/units"),C("m")),
             Q("eq",G(V("original"),"/result/canonicalMutation"),C(False)),
             Q("eq",G(V("posed"),"/result/receiverModified"),C(False)),
             Q("eq",G(V("correspondence"),"/result/receiverModified"),C(False)),

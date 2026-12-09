@@ -20,7 +20,7 @@ def test_native_character_mark_reopens_owned_skin_and_counterfactually_checks_ex
                  for row in walk(keys["authority"]) if row.get("op")=="native.invoke"}
     assert owned_calls=={"character.geometry","character.deform","character.correspondence"}
     assert any(row.get("value")=="outside-frame" for row in walk(keys["observe"]))
-    assert any(row.get("function")=="drawing.character-mark.raster-pixel" for row in walk(keys["painted"]))
+    assert any(row.get("name")=="drawing.character-mark.raster-pixel" for row in walk(keys["painted"]))
     assert any(row.get("code")=="actual-E01-pixel-must-come-from-the-bound-original-character-feature"
                for row in walk(keys["painted"]))
     assert any(row.get("code")=="E01-only-observes-the-actual-encoded-drawing-and-native-frame"
