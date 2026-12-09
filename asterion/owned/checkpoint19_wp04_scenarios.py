@@ -91,6 +91,15 @@ _RECIPES = {
         ("adverse", "animation", _PRODUCE + ("clipAttach",), ("clip",)),
         ("history", "predecessor", _PRODUCE, ("clip",)),
     ),
+    "D23": (
+        ("seed-profile","motion",_QUERY,()),
+        ("prototype","motion",_QUERY,()),
+        ("seed-loop","motion",_QUERY,()),
+        ("held-out","held-out-original",_QUERY,()),
+        ("trace","motion",_STUDY,()),
+        ("sample","motion",_STUDY,()),
+        ("adverse","motion",_STUDY,()),
+    ),
     "D24": (
         ("plate", "original", _QUERY, ()),
         ("mask", "original", _QUERY, ()),
@@ -106,7 +115,7 @@ _RECIPES = {
         ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
     ),
 }
-_PRIMARY = {"D01":"artwork", "D05":"animation", "D08": "character", "D09": "surface", "D10": "animation", "D15": "motion", "D19": "animation", "D24": "animation"}
+_PRIMARY = {"D01":"artwork", "D05":"animation", "D08": "character", "D09": "surface", "D10": "animation", "D15": "motion", "D19": "animation", "D23":"motion", "D24": "animation"}
 _FIXED = {
     "D01": ("character", "artwork"),
     "D05": ("character", "breathing", "wind", "conflicting", "animation"),
@@ -115,6 +124,7 @@ _FIXED = {
     "D10": ("breathing", "wind", "animation", "art-style"),
     "D15": ("original", "creator", "motion", "receiver"),
     "D19": ("motion", "unfamiliar", "predecessor", "animation"),
+    "D23":("motion","held-out-original"),
     "D24": ("original", "hair", "ribbon", "character", "theme", "art-style", "artwork", "animation"),
 }
 _PNG = ("image/png",)
@@ -131,6 +141,8 @@ _OUTPUTS = {
     "D10": {"apng": ("apng", _APNG), "ugoira": ("ugoira", _UGOIRA), "video": ("video", _VIDEO)},
     "D15": {},
     "D19": {},
+    "D23":{"seed-measured-loop":("seed-loop",("image/apng",)),
+           "held-out-measured-loop":("held-out",("image/apng",))},
     "D24": {"original-plate": ("plate", _PNG), "editable-mask": ("mask", _PNG),
             "semantic-mark-mask": ("mark", _PNG), "motion-mask": ("motion-mask", _PNG),
             "new-flat": ("new-flat", _PNG), "unclipped-flat": ("unclipped-flat", _PNG),
@@ -357,7 +369,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                 fail("D08 needs the actual native rejection of the staged mirrored correction")
             if fixture == "D09" and stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
                 fail("D09 must actually reject the independently specified under-clearance candidate before export")
-            if fixture in {"D05","D19"} and stage == "adverse" and index == len(rows)-1 and not row.get("expectedError"):
+            if fixture in {"D05","D19","D23"} and stage == "adverse" and index == len(rows)-1 and not row.get("expectedError"):
                 fail("Worked incompatible Motion needs an actual independently selected rejection", fixture=fixture)
             d05_clocks = {"opening": Fraction(0), "closing": Fraction(6), "inside": Fraction(3,2)}
             if fixture == "D05" and stage in d05_clocks and index == len(rows)-1:
@@ -432,7 +444,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         "fixture": fixture, "primary": _PRIMARY[fixture],
         "requiredIndependentObservations": list(REQUIRED_OBSERVATIONS[fixture]),
         "experiment": {"schema": "asterion.native-experiment/1", "immutableReceivers": sorted(fixed), "steps": steps,
-                       **({"executionScope":D24_SCOPE} if fixture=="D24" else {})},
+                       **({"executionScope":D24_SCOPE} if fixture=="D24" else
+                          {"executionScope":"asterion.d23-precreator-motion-seed/1"} if fixture=="D23" else {})},
         "outputObservations": deepcopy(readers),
     }
 
@@ -486,7 +499,7 @@ def validate_worked_request(request, frozen):
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
-    profiles = {"D01": "E01", "D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D24": "E04"}
+    profiles = {"D01": "E01", "D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D23":"K06", "D24": "E04"}
     if fixture not in frozen.get("fixtures", ()) or frozen.get("profile") != profiles[fixture]:
         fail("Worked scenario is not allocated to the actual derivative/fixture", fixture=fixture)
     if (compiled["experiment"] != request.get("experiments", {}).get("candidate")
@@ -1388,6 +1401,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             from .wp04_d19_qualification import observe_d19_enrollment
             report=observe_d19_enrollment(native_state,report,enrolled,budget)
         return report
+    if fixture=="D23":
+        from .wp04_d23_seed_observation import observe_d23_seed
+        return observe_d23_seed(native_state,records,truth,budget)
     extent = (1600, 2400)
     originals = {}
     for name in ("original-plate", "editable-mask", "semantic-mark-mask", "motion-mask", "edited-plate"):

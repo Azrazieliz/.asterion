@@ -569,10 +569,15 @@ class NativeExperimentSession:
             execution_scope = None
             if scope is not None:
                 from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
-                if scope != D24_SCOPE or self.primary != "animation" or self.files[self.primary].profile != "E04":
+                from .wp04_d23_seed_observation import D23_SCOPE,admit_precreator_host
+                if scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
+                    execution_scope={"schema":scope,"hostGrants":admit_planar_host(
+                        self.files,self.options,self.paths,self.revisions,fixed,self.budget,retained=owner)}
+                elif scope==D23_SCOPE and self.primary=="motion" and self.files[self.primary].profile=="K06":
+                    execution_scope={"schema":scope,**admit_precreator_host(self.files,self.options,self.paths,fixed,self.budget,
+                                                                       maximum_seed_bytes=self.grant.read_bytes)}
+                else:
                     fail("invalid_experiment", "Unknown or unrelated scoped native experiment")
-                execution_scope = {"schema":scope,"hostGrants":admit_planar_host(
-                    self.files,self.options,self.paths,self.revisions,fixed,self.budget,retained=owner)}
                 owner.claim(execution_scope)
             def observe_closures():
                 observed = {}
@@ -580,8 +585,11 @@ class NativeExperimentSession:
                     if time.monotonic() >= deadline:
                         fail("resource_exhausted", "Independent closure observations exceeded the frozen experiment wall grant")
                     result = self.closure_observation(role, include_manifest_profiles=execution_scope is not None)
-                    if execution_scope is not None and any(row["profile"]=="E03" for row in result["requiredManifestProfiles"]):
+                    if scope==D24_SCOPE and any(row["profile"]=="E03" for row in result["requiredManifestProfiles"]):
                         fail("incomplete_worked_fixture", "D24 signed required dependency closure contains a 3D specialist",role=role)
+                    if scope=="asterion.d23-precreator-motion-seed/1" and any(
+                            row["profile"] not in (None,"neutral","K06") for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture","D23 real seed closure has an unexpected specialist dependency",role=role)
                     observed[role] = result
                     owner.claim(observed)
                 return observed
@@ -609,7 +617,7 @@ class NativeExperimentSession:
                     elif kind in {"d24Task","d24AcceptedPlate"}:
                         from .wp04_d24_task_runner import bind_edited_plate,run_durable
                         allowed={"id","kind","file","request"}|({"controller","artifacts"} if kind=="d24Task" else set())
-                        if execution_scope is None or set(step)-allowed or expected_error is not None:
+                        if scope!="asterion.d24-native-flat-experiment/1" or set(step)-allowed or expected_error is not None:
                             fail("invalid_experiment", "D24 durable calls require their exact admitted closed host scope")
                         with MemoryOwner(self.budget) as transient:
                             request=resolve_observed(step["request"],results,self.budget)
@@ -794,7 +802,7 @@ class NativeExperimentSession:
                         fail("invalid_artifact", "Trial export must select a unique actual native artifact identity")
                     if export.get("kind")=="d24-task-codec":
                         from .wp04_d24_task_runner import capture_durable
-                        if kind!="d24Task" or execution_scope is None:
+                        if kind!="d24Task" or scope!="asterion.d24-native-flat-experiment/1":
                             fail("invalid_artifact", "D24 retained bytes require their actual dedicated ordinary task")
                         artifacts[identity]=capture_durable(self,role,result,handle,export,step["controller"],deadline)
                         owner.claim(artifacts)

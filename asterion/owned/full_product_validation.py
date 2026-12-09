@@ -257,13 +257,14 @@ class FullProductValidation:
                             from .wp04_d08_qualification import SCHEMA as D08,d08_measurement_input
                             from .wp04_d10_qualification import SCHEMA as D10,d10_measurement_input
                             from .wp04_d19_qualification import SCHEMA as D19,d19_measurement_input
+                            from .wp04_d23_qualification import SCHEMA as D23,d23_measurement_input
                             from .wp04_d24_qualification import SCHEMA as D24,d24_measurement_input
                             from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {D01,D05,D08,D10,D19,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
