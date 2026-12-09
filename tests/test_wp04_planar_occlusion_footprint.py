@@ -1,7 +1,7 @@
 """Future fixtures for the actual portable E04 inverse-source raster path."""
 import unittest
 
-from asterion.knowledge_providers import Call, I, Program, R
+from asterion.knowledge_providers import Call, I, L, Program, R, V
 from asterion.knowledge_style import style_math
 from asterion.owned.artwork_motion_native import _appearance_functions, _raster_functions
 from test_knowledge_portable import PortableKnowledgeTests
@@ -61,6 +61,52 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         observed=inspect()
         assert observed["inferredReason"]=="underlying-layer-not-observed"
         assert observed["values"][0]>0.99 and observed["values"][1]<-0.99
+
+    def test_verified_material_window_uses_actual_original_plates_before_any_inferred_candidate(self):
+        functions=style_math()
+        define=lambda name,args,body:functions.update({"artwork."+name:{"parameters":args,"body":body}})
+        call=lambda name,*args:Call("artwork."+name,*args)
+        _appearance_functions(functions,define,call)
+        layouts=[{"artworkSha256":"a"*64,"sourceAuthority":{"mediaSha256":"b"*64},"observedRenderPlanes":[
+            {"region":"ink","layer":1,"rect":[0,0,1,1],"rgbaHex":"0000ffff","sourceSha256":"c"*64},
+            {"region":"cover","layer":2,"rect":[0,0,2,1],"rgbaHex":"ff8000ffff800080","sourceSha256":"d"*64}]}]
+        _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+            "animation_windows":{"revealedMaterialContinuity":{"schema":"asterion.native-revealed-material-continuity-policy/11"}},
+            "observedArtworkLayers":layouts},{"minimumArea":0.01})
+        for name in ("cells","render-frame","render-window","render-terminal","render"):
+            del functions["artwork."+name]
+        program=Program(L([("source",call("admit-original-render-planes",I("/source"),I("/artwork"),I("/originalCells")))],
+            R(sample=call("sample-pixel",I("/cells"),I("/originalCells"),V("source"),I("/completion"),I("/sampleIndex"),I("/pixel")))),functions)
+        def rect(layer,region,left,right,source_left=None):
+            shape=lambda a,b:[[a,-.25],[b,-.25],[a,1.25]]
+            old=shape(left,right) if source_left is None else shape(source_left,source_left+(right-left))
+            return {"region":region,"layer":layer,"points":shape(left,right),"original":old,"flow":[0.,0.],
+                    "pigment":[],"opacity":1.}
+        original=[rect(1,"ink",-.25,.75),rect(2,"cover",-.25,1.75)]
+        moved=[original[0],rect(2,"cover",1.75,3.75,-.25)]
+        alpha=128./127.5-1.
+        old=[[1.,alpha,-1.,1.],[1.,alpha,-1.,alpha]]+[[-1.]*4]*10
+        values=lambda rows:[c for plane in zip(*rows,strict=True) for c in plane]
+        request={"cells":moved,"originalCells":original,"artwork":{"sourceLayerObservation":{"mediaSha256":"b"*64}},
+                 "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":values(old)},
+                           "locality":{"editable":[True]*12}},
+                 "completion":{"shape":[1,4,1,3,4],"values":values([[.75]*4]*12)},"sampleIndex":0,"pixel":0}
+        def inspect():
+            return self.invoke(program,request,["sample"])["sample"]
+        got=inspect()
+        assert got["values"]==[-1.,-1.,1.,1.] and not got["inferred"]
+        assert got["observedLayerComposition"][0]["originalPlaneSha256"]=="c"*64
+        request["pixel"]=1
+        got=inspect()
+        assert got["values"]==[-1.]*4 and not got["inferred"]
+        request["pixel"]=0
+        request["source"]["locality"]["editable"][0]=False
+        got=inspect()
+        assert got["protectedConflict"] and got["values"]==old[0]
+        request["source"]["locality"]["editable"][0]=True
+        request["artwork"]["sourceLayerObservation"]["mediaSha256"]="e"*64
+        got=inspect()
+        assert got["inferred"] and got["values"]!=[-1.,-1.,1.,1.]
 
     def test_registered_original_views_recover_only_a_corroborated_complete_lower_footprint(self):
         def tile(name, red, media):

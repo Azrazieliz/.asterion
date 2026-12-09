@@ -685,8 +685,6 @@ class ExecutableNativeConstructor:
                         plane_sources=[{"artworkSha256":row["artworkSha256"],"authoritySha256":row["sourceAuthority"]["mediaSha256"],
                                         "planes":row["observedRenderPlanes"]}
                                        for row in observed_layers if row["observedRenderPlanes"]]
-                        if plane_sources and "long_animation" in profile and "revealedMaterialContinuity" in window_policy:
-                            raise OwnedFault("incomplete_plan","Verified alternate-view compositor cannot preserve independently observed RGBA plane semantics")
                         native_entries["artwork_raster"]=prefix+"owned-tiled-planar-artwork-raster"
                         codecs.append({"operation":native_entries["artwork_raster"],"program":{
                             "schema":"asterion.native-artwork-raster-window/1","channels":spec.input_channels,

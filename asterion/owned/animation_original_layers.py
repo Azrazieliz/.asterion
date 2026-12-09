@@ -433,3 +433,100 @@ def observed_layer_functions(layouts):
                     Merge(G(V("layout"),"/artwork"),R(correspondences=V("maps"),
                         sourceLayerObservation=G(V("layout"),"/sourceAuthority"),
                         originalArticulationEvidence=G(V("layout"),"/articulationPins"))),C(None))),C(None)))}}
+
+
+def original_plane_terms(layouts, define, call):
+    """Compile bounded exact plate reads for the calibrated material ray path."""
+    from ..knowledge_providers import A, At, Both, C, Filter, G, L, Len, List, Map, Merge, Q, R, T, V, Z
+
+    tiles=[];catalog=[]
+    for layout in layouts:
+        rows=[]
+        for plane in layout["observedRenderPlanes"]:
+            meta={k:v for k,v in plane.items() if k!="rgbaHex"}
+            meta["slot"]=len(tiles)
+            rows.append(meta);tiles.append(plane)
+        if rows:
+            catalog.append({"artwork":layout["artworkSha256"],"authority":layout["sourceAuthority"]["mediaSha256"],"planes":rows})
+    if not tiles:
+        return False
+
+    def all_of(source,predicate,name="item"):
+        return Q("eq",Len(Filter(source,predicate,name)),Len(source))
+
+    # Select the actual matching authorized composition once per window.
+    # No protected package has to send all raw background planes on each
+    # frame: the program stores only exact packed per-source run blocks.
+    matches=Filter(C(catalog),Both(Q("eq",G(V("item"),"/artwork"),G(V("source"),"/sourceSha256")),
+        Q("eq",G(V("item"),"/authority"),G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None)))))
+    same=lambda first,second:Both(Q("eq",G(first,"/region"),G(second,"/region")),
+                                 Q("eq",G(first,"/layer"),G(second,"/layer")))
+    admitted=L([("selected",matches)],
+        T(Q("eq",Len(V("selected")),C(1)),G(At(V("selected"),C(0)),"/planes"),C([])))
+    complete=Both(Q("gt",Len(V("planes")),C(0)),
+        all_of(V("originalCells"),Q("eq",Len(Filter(V("planes"),same(V("cell"),V("plane")),"plane")),C(1)),"cell"))
+    define("admit-original-render-planes",["source","artwork","originalCells"],
+        L([("planes",admitted)],Merge(V("source"),R(observedOriginalRenderPlanes=V("planes"),
+            completeObservedOriginalLayerDomain=complete))))
+
+    def x_block(tile,y,left,right):
+        x0,_,w,_=tile["rect"]
+        if right-left<=24:
+            at=(y*w+left)*8
+            return At(C([int(tile["rgbaHex"][p:p+8],16) for p in range(at,at+(right-left)*8,8)]),Z("sub",V("x"),C(x0+left)))
+        pivot=left+(right-left)//2
+        return T(Q("lt",V("x"),C(x0+pivot)),x_block(tile,y,left,pivot),x_block(tile,y,pivot,right))
+
+    def y_block(tile,first,last):
+        _,y0,w,_=tile["rect"]
+        if last-first==1:
+            return x_block(tile,first,0,w)
+        pivot=first+(last-first)//2
+        return T(Q("lt",V("y"),C(y0+pivot)),y_block(tile,first,pivot),y_block(tile,pivot,last))
+
+    def plane_block(first,last):
+        if last-first==1:
+            return y_block(tiles[first],0,tiles[first]["rect"][3])
+        pivot=first+(last-first)//2
+        return T(Q("lt",V("slot"),C(pivot)),plane_block(first,pivot),plane_block(pivot,last))
+
+    rect=G(V("plane"),"/rect")
+    in_rect=Both(Q("ge",V("x"),At(rect,C(0))),Q("lt",V("x"),Z("add",At(rect,C(0)),At(rect,C(2)))),
+                 Q("ge",V("y"),At(rect,C(1))),Q("lt",V("y"),Z("add",At(rect,C(1)),At(rect,C(3)))))
+    define("observed-original-plane-texel",["plane","x","y"],
+        T(in_rect,L([("slot",G(V("plane"),"/slot")),("packed",plane_block(0,len(tiles)))],
+            Map(C([16777216,65536,256,1]),A("sub",A("div",Z("rem",Z("div",V("packed"),V("item")),C(256)),C(127.5)),C(1.)))),
+            C([-1.,-1.,-1.,-1.])))
+
+    px,py=At(V("position"),C(0)),At(V("position"),C(1))
+    # Support both edge texels and positive sub-pixel weights outside the
+    # retained crop. Its fully read original proves zero alpha outside.
+    support=Both(Q("gt",px,A("sub",At(rect,C(0)),C(1.))),
+        Q("lt",px,Z("add",At(rect,C(0)),At(rect,C(2)))),
+        Q("gt",py,A("sub",At(rect,C(1)),C(1.))),
+        Q("lt",py,Z("add",At(rect,C(1)),At(rect,C(3)))))
+    dx,dy=At(V("corner"),C(0)),At(V("corner"),C(1))
+    rows=Filter(Map(C([[0,0],[1,0],[0,1],[1,1]]),
+        R(x=Z("add",V("x"),dx),y=Z("add",V("y"),dy),weight=A("mul",
+            T(Q("eq",dx,C(0)),A("sub",C(1.),V("fx")),V("fx")),
+            T(Q("eq",dy,C(0)),A("sub",C(1.),V("fy")),V("fy")))),"corner"),
+        Q("gt",G(V("item"),"/weight"),C(0.)))
+    samples=Map(V("rows"),L([("rgba",call("observed-original-plane-texel",V("plane"),G(V("item"),"/x"),G(V("item"),"/y"))),
+        ("coverage",A("mul",G(V("item"),"/weight"),A("div",A("add",At(V("rgba"),C(3)),C(1.)),C(2.))))],
+        R(values=V("rgba"),weight=V("coverage"))))
+    from .artwork_motion_native import _integer, _sum
+    measure=lambda term:_sum(Map(V("samples"),term))
+    channel_weight=A("mul",G(V("item"),"/weight"),At(G(V("item"),"/values"),V("channel")))
+    rgb=Map(C([0,1,2]),T(Q("gt",V("alpha"),C(0.)),
+        A("div",measure(channel_weight),V("alpha")),C(-1.)),"channel")
+    from ..knowledge_providers import Concat
+    filtered=L([("x",_integer(A("floor",px))),("y",_integer(A("floor",py))),
+        ("fx",A("sub",px,V("x"))),("fy",A("sub",py,V("y"))),("rows",rows),("samples",samples),
+        ("alpha",measure(G(V("item"),"/weight")))],
+        Concat(rgb,List(A("sub",A("mul",C(2.),V("alpha")),C(1.)))))
+    define("read-observed-original-plane",["source","region","layer","position"],L([
+        ("matches",Filter(G(V("source"),"/observedOriginalRenderPlanes",C([])),Both(
+            Q("eq",G(V("item"),"/region"),V("region")),Q("eq",G(V("item"),"/layer"),V("layer")))))],
+        T(Q("eq",Len(V("matches")),C(1)),L([("plane",At(V("matches"),C(0)))],
+            R(values=T(support,filtered,C([-1.,-1.,-1.,-1.])),sourceSha256=G(V("plane"),"/sourceSha256"))),C(None))))
+    return True

@@ -887,6 +887,13 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             _all(Range(C(0), Len(V("currentRay"))), same_ray_layer), C(False)))
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
+    material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
+    from .animation_original_layers import original_plane_terms
+    retained_planes=material_policy is not None and original_plane_terms(
+        plan.get("observedArtworkLayers",()),define,call)
+    all_planes=G(V("source"),"/completeObservedOriginalLayerDomain",C(False)) if retained_planes else C(False)
+    read_plane=call("read-observed-original-plane",V("source"),V("region"),V("layer"),V("position")) if retained_planes else C(None)
+    enrich_planes=call("admit-original-render-planes",V("source"),V("artwork"),V("originalCells")) if retained_planes else V("source")
     # A complete output ray can be reconstructed from separately visible
     # original footprints, even when formerly disjoint regions move into
     # overlap. Do not reuse the flattened composite as each layer's sample.
@@ -904,13 +911,14 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             At(G(At(V("taps"), C(0)), "/point"), C(0)), At(G(At(V("taps"), C(0)), "/point"), C(1))))
     define("observed-ray-layer", ["hit", "point", "originalCells", "source"],
         L([("position", source_position), ("region", G(V("hit"), "/cell/region")), ("layer", G(V("hit"), "/cell/layer")),
-            ("taps", T(inside, call("bilinear-taps", V("position")), C([])))],
-            T(Both(Q("gt", Len(V("taps")), C(0)),
-                _all(V("taps"), call("isolated-source-tap", V("item"), V("originalCells"), V("region"), V("layer")))),
-                L([("sample", T(Q("eq", Len(V("taps")), C(1)), lattice_sample,
-                    call("bilinear-visible", V("source"), V("taps")))),
+            ("plane",read_plane),("taps", T(Both(Q("eq",V("plane"),C(None)),inside), call("bilinear-taps", V("position")), C([])))],
+            T(Either(Q("ne",V("plane"),C(None)),Both(Q("gt", Len(V("taps")), C(0)),
+                _all(V("taps"), call("isolated-source-tap", V("item"), V("originalCells"), V("region"), V("layer"))))),
+                L([("sample", T(Q("ne",V("plane"),C(None)),G(V("plane"),"/values"),
+                    T(Q("eq", Len(V("taps")), C(1)), lattice_sample,call("bilinear-visible", V("source"), V("taps"))))),
                     ("paint", call("pigment", V("sample"), G(V("hit"), "/cell/pigment")))],
                     R(region=V("region"), sourceCoordinate=V("position"), values=V("paint"),
+                        **({"originalPlaneSha256":G(V("plane"),"/sourceSha256",C(None))} if retained_planes else {}),
                         coverage=A("mul", G(V("hit"), "/cell/opacity"),
                             A("div", A("add", At(V("paint"), C(3)), C(1.0)), C(2.0))) if channels==4
                             else G(V("hit"), "/cell/opacity"))), C(None))))
@@ -923,7 +931,8 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         rgb=Map(C([0,1,2]),At(V("background"),V("item"))),layers=C([]))
     layer_rgb=Map(C([0,1,2]),At(G(V("observed"),"/values"),V("item")))
     layer_record=R(region=G(V("observed"),"/region"),sourceCoordinate=G(V("observed"),"/sourceCoordinate"),
-        coverage=G(V("observed"),"/coverage"))
+        coverage=G(V("observed"),"/coverage"),
+        **({"originalPlaneSha256":G(V("observed"),"/originalPlaneSha256",C(None))} if retained_planes else {}))
     opaque_stack=R(known=C(True),coverage=C(1.0),rgb=layer_rgb,layers=List(layer_record))
     mixed_rgb=Map(C([0,1,2]),A("div",A("add",A("mul",V("alpha"),At(G(V("observed"),"/values"),V("item"))),
         A("mul",V("retained"),At(G(V("acc"),"/rgb"),V("item")))),V("coverage")))
@@ -938,14 +947,15 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
                     T(Q("le",V("alpha"),C(0.0)),V("acc"),
                         T(Q("ge",V("alpha"),C(1.0)),opaque_stack,
                             T(G(V("acc"),"/known"),blended_stack,unknown_stack)))))))
-    complete_stack=Fold(V("currentRay"),T(Q("eq",Len(V("originalRay")),C(0)),background_stack,unknown_stack),observed_step)
+    empty_stack=R(known=C(True),coverage=C(0.),rgb=C([-1.,-1.,-1.]),layers=C([]))
+    complete_stack=Fold(V("currentRay"),T(all_planes,empty_stack,
+        T(Q("eq",Len(V("originalRay")),C(0)),background_stack,unknown_stack)),observed_step)
     stack_values=Concat(G(V("stack"),"/rgb"),List(A("sub",A("mul",C(2.0),G(V("stack"),"/coverage")),C(1.0)))) if channels==4 else G(V("stack"),"/rgb")
     define("compose-observed-ray", ["currentRay", "originalRay", "originalCells", "source", "point", "background"],
         L([("stack", complete_stack)],
             T(Both(G(V("stack"),"/known"),
                 Q("ge",G(V("stack"),"/coverage"),C(1.0)) if channels==3 else C(True)),
                 R(values=stack_values, layers=G(V("stack"),"/layers")), C(None))))
-    material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
     composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9","/10","/11"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
     stack_version=material_policy is not None and material_policy["schema"].endswith(("/8","/9","/10","/11"))
@@ -1398,7 +1408,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         ("hit", nearest(V("currentRay"))), ("originalHit", nearest(V("originalRay"))),
         ("original", original), ("generated", generated),
         ("sameRay",call("ray-unchanged", V("currentRay"), V("originalRay"), V("point"))),
-        ("observedStack",T(Both(Q("gt",Len(V("currentRay")),C(1)),Q("eq",V("sameRay"),C(False))),
+        ("observedStack",T(Both(Either(Q("gt",Len(V("currentRay")),C(1)),all_planes),Q("eq",V("sameRay"),C(False))),
             call("compose-observed-ray",V("currentRay"),V("originalRay"),V("originalCells"),V("source"),V("point"),V("original")),C(None))),
         ("sample", T(V("sameRay"),
             R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"),
@@ -1429,6 +1439,9 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             V("completionIndex"), V("pixel")), "pixel"))],
         R(cells=V("cells"), pixels=V("pixels"), protectedConflicts=Len(Filter(V("pixels"), G(V("item"), "/protectedConflict"))),
             inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred"))),
+            **({"originalRenderPlanes":Map(G(V("source"),"/observedOriginalRenderPlanes"),
+                R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),sourceSha256=G(V("item"),"/sourceSha256"))),
+                "completeOriginalLayerDomain":all_planes} if retained_planes else {}),
             **({"nativeChartCandidateBudgetSaturated":G(V("source"),"/nativeChartCandidates/candidateBudgetSaturated")}
                 if local_native is not None else {})))
     define("render-frame", ["artwork", "sampled", "solved", "source", "completion", "originalCells", "sampleIndex", "completionIndex"], frame)
@@ -1478,6 +1491,8 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         firstRevealedMaterial=G(V("witnesses"),"/firstRevealedMaterial"),
         revealedMaterialWitnesses=G(V("witnesses"),"/revealedPairs"),
         newlyRevealedMaterialPixels=G(V("witnesses"),"/revealedMaterialCount"),completionIsCanonicalObservation=C(False),
+        **({"independentlyObservedOriginalRenderPlanes":G(V("frame"),"/originalRenderPlanes"),
+            "completeOriginalLayerDomain":G(V("frame"),"/completeOriginalLayerDomain")} if retained_planes else {}),
         **({"registeredPaintPixels":Len(Filter(G(V("frame"),"/pixels"),Q("gt",
              Len(G(V("item"),"/registeredPaintProvenance",C([]))),C(0)))),
             "registeredPaintCharts":{"op":"unique","value":_flat(Map(G(V("frame"),"/pixels"),
@@ -1501,8 +1516,11 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             G(native_invocation(namespace,operation,R(source=R(pixels=G(V("source"),"/pixels"),locality=G(V("source"),"/locality")),
                 originalCells=V("originalCells"),frames=Map(Range(V("first"),Z("add",V("first"),V("count"))),local_cells,"time"))),"/result/frames"))
     def chart_prep(first,length):
-        return call("prepare-window-native-chart-paint",V("artwork"),V("sampled"),V("solved"),V("source"),V("originalCells"),
-            first,length) if local_native is not None else C([])
+        if local_native is None:
+            return C([])
+        hypothesis=call("prepare-window-native-chart-paint",V("artwork"),V("sampled"),V("solved"),V("source"),V("originalCells"),
+            first,length)
+        return T(all_planes,Map(Range(C(0),length),R(rows=C([]),candidateBudgetSaturated=C(False))),hypothesis) if retained_planes else hypothesis
     frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
         Merge(V("source"),R(nativeChartCandidates=At(V("windowNativeChart"),local))) if local_native is not None else V("source"),
         V("completion"), V("originalCells"), index, local)
@@ -1559,6 +1577,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             G(V("solved"), "/converged")), C(True), "exact-global-trajectory-and-local-completion-window")),
         ("supported", supported),
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        *([("source",enrich_planes)] if retained_planes else []),
         ("windowNativeChart",chart_prep(V("origin"),V("real"))),
         ("measured", Map(Range(C(0), V("real")), frame_at(Z("add", V("origin"), V("local")), V("local")), "local")),
         ("protected", protected(V("measured"))),
@@ -1569,6 +1588,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         materialSamples=material_samples)))
     define("render-terminal", ["artwork", "sampled", "solved", "source", "completion"], L([
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        *([("source",enrich_planes)] if retained_planes else []),
         ("windowNativeChart",chart_prep(G(V("sampled"),"/frameCount"),C(1))),
         ("exact", Require(Q("eq", G(V("completion"), "/shape"), C([1, channels, 1, height, width])),
             C(True), "one-retained-appearance-completion-at-the-exact-terminal-check"))],
@@ -1579,6 +1599,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             "actual-complete-source-and-temporal-pixel-extent-with-converged-contacts")),
         ("supported", supported),
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        *([("source",enrich_planes)] if retained_planes else []),
         ("windowNativeChart",chart_prep(C(0),C(frames))),
         ("rendered", Map(Range(C(0), C(frames)), frame_at(V("sampleIndex"), V("sampleIndex")), "sampleIndex")),
         ("windowNativeChart",chart_prep(C(frames),C(1))),
