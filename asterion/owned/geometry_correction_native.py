@@ -1,11 +1,16 @@
 """Exact pinned editing of E03 native surface regions."""
-from .construction_native import and_
+from .construction_native import and_,or_
 from .production_native import length, scoped_request
 from .resolver_native import at, bind, branch, compare, const, filter_, function, get, map_, record, require, var
 
 
-def edit_source_functions(namespace, operation):
+def edit_source_functions(namespace, operation, *, staged_depth=None):
     edit, handle, prior = map(var, ("edit","handle","prior"))
+    ordinary=compare("eq",get(prior,"/surfaceProducer"),const(operation))
+    admitted=ordinary if staged_depth is None else or_(ordinary,and_(
+        compare("eq",get(prior,"/surfaceProducer"),const(staged_depth)),
+        compare("eq",get(prior,"/recoverabilityEvidence/taskBound",False),const(True)),
+        compare("eq",get(prior,"/directOriginalDepthConstruction",False),const(True))))
     return {"surface.closed-original-replay":closed_original_replay(), "surface.edit.source":function(["edit"],bind([
         ("schema",require(compare("eq",get(edit,"/schema"),const("asterion.surface-correction/1")),
             const(True),"typed-local-surface-correction")),
@@ -16,7 +21,7 @@ def edit_source_functions(namespace, operation):
             id=get(handle,"/object"),pointer=const("/payload"))}),
         ("prior",get(at(require(and_(get(var("loaded"),"/complete"),compare("eq",length(get(var("loaded"),"/records")),const(1))),
             get(var("loaded"),"/records"),"complete-authorized-native-surface-source"),const(0)),"/value")),
-    ],require(and_(compare("eq",get(prior,"/surfaceProducer"),const(operation)),
+    ],require(and_(admitted,
         compare("eq",get(prior,"/exportVerification/state"),const("verified-structure"))),prior,
         "edit-source-must-be-the-actual-structurally-observed-E03-construction")))}
 

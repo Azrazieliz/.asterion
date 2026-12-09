@@ -1946,6 +1946,26 @@ class ExecutableNativeConstructor:
                     **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
                     "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E03","E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
+                if (item.derivative=="E03" and plan["solid_reconstruction"].get("requireExplicitDepthPartition")
+                        and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None):
+                    staged="produce/recoverable-measured-scene/"+label
+                    depth_defaults={"nativeInputs":{},"instruction":""}
+                    plans.append({**plan,"operation":staged,"kind":"native-editable-depth-task",
+                        "mode":"creative","continuation_protocol":"asterion.continuation/1",
+                        "request_contract":contract(staged+"/request",["seed","revision",*depth_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=["instruction"]),
+                        "input_defaults":{},"request_defaults":depth_defaults,
+                        "contract":contract(staged,["protocol","request","context","task","nativeState","continuation","streams",
+                            "artifacts","operationSeed"],["protocol","status","phase","nativeState","continuation","retainedArtifacts"],
+                            nullable=["nativeState","continuation"])})
+                    assembly.object("production/recoverable-measured-scene/"+label,"owned:production-interface",{
+                        "title":"Recoverable measured reconstruction",
+                        "description":"Reconstruct from original depth and calibrated color. Continue from the last retained region.",
+                        "actions":{"produce":{"operation":staged,"mode":"creative","taskOperation":staged,
+                            "continuationProtocol":"asterion.continuation/1"}},
+                        "actionLabels":{"produce":"Reconstruct selected captures"},
+                        "inputSlots":[{**depth_slot(profile["maximum_source_bytes"]),"required":True}],
+                        "parameterControls":[],"inputDefaults":depth_defaults,"nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     from ..knowledge_providers import artist_development_contract
                     from .music_study_native import artist_study_program, study_contract, ARTIST_DEVELOPMENT_EXPORT

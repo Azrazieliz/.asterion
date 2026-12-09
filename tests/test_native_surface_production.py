@@ -348,3 +348,42 @@ def test_selected_rgbd_scene_reopens_colored_components_without_a_prompt_or_scen
             assert ray["tRange"][0]<=nearest[0]<=ray["tRange"][1]
             assert all(lo<=channel<=hi for channel,(lo,hi) in zip(nearest[2],ray["linearRgbBands"],strict=True))
     assert {ray["component"] for ray in expected["independentRays"]}==set(expected["sourceComponents"])
+
+
+def test_measured_scene_task_reopens_each_completed_region_before_ordinary_glb(surface_case):
+    """Run only under later authorization with actual E03 and signed originals."""
+    case=surface_case
+    enrollment=case.get("recoverableMeasuredScene")
+    if not isinstance(enrollment,dict):
+        raise OwnedFault("unacquired_acceptance_case",
+            "Measured-scene task needs its actual signed native operation, retained input and owner scheduler grant")
+    library,owner=case["library"],case["owner"]
+    spec=deepcopy(enrollment["task"])
+    identity=spec["id"]
+    expected=enrollment["independentComponents"]
+    assert spec["continuation_protocol"]=="asterion.continuation/1" and len(expected)>=2
+    assert spec["request"].get("instruction","")==""
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="wp04-measured-scene-") as directory:
+        host={**enrollment["schedulerHost"],"journal":str(Path(directory)/"journal")}
+        library.task({**host,"operation":"submit","spec":spec})
+        for i in range(len(expected)+2):
+            # A native session is deliberately reopened for each scene region.
+            with library.open(owner,**case["ownerOptions"]) as session:
+                session.request({**host,"method":"nativeTask","operation":"run","task":identity})
+            observed=library.task({**host,"operation":"state","task":identity})
+            checkpoint=observed["checkpoint"]
+            state=checkpoint["native_state"]
+            if observed["task"]["status"]=="completed":
+                break
+            assert state["completedRegions"]==i and state["totalRegions"]==len(expected)
+            assert not state["outputs"]
+            if i==1:
+                library.task({**host,"operation":"pause","task":identity,"reason":{"fixture":"after-first-depth-region"}})
+                assert library.task({**host,"operation":"state","task":identity})["checkpoint"]==checkpoint
+                library.task({**host,"operation":"resume","task":identity})
+        assert observed["task"]["status"]=="completed" and state["state"]=="unaccepted-candidate"
+        actual=next(row["payload"] for row in state["objects"] if row["id"]==state["construction"])
+        assert actual["recoverabilityEvidence"]["resumableRegionCount"]==len(expected)
+        assert [row["component"] for row in actual["solidReconstruction"]["components"]]==expected
+        assert actual["exportVerification"]["state"]=="verified-structure"
+        assert len(state["artifacts"])==1 and state["artifacts"][0]["retainedBytes"] is True

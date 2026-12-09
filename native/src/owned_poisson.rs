@@ -19,6 +19,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_depth.rs"]mod depth;
 #[path="owned_poisson_capture_color.rs"]pub(crate) mod capture_color;
 #[path="owned_poisson_direct_plan.rs"]pub(crate) mod direct_plan;
+#[path="owned_poisson_task.rs"]pub(crate) mod task;
 #[path="owned_poisson_frame.rs"]mod frame_registration;
 #[path="owned_poisson_open_patch.rs"]mod open_patch;
 pub use depth::conditioning;
@@ -524,7 +525,10 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             let Evidence{reports:source_reports,samples,rays}=evidence;
             drop((samples,rays));
             let surface=extracted.get_mut("report").map(Value::take).ok_or("E_INVARIANT: actual reconstructed surface report")?;
-            let mut report=json!({"component":component,"sources":null,"domain":row["domain"],"targetCellSize":row["targetCellSize"],
+            let extent=json!({"samplesAndRays":total_samples.max(total_rays),"octreeCells":details["octree"]["cells"].as_u64().unwrap_or(0),
+                 "latticeNodes":details["field"]["nodes"].as_array().map_or(0,Vec::len),
+                 "tetrahedra":details["field"]["tetrahedra"].as_array().map_or(0,Vec::len)});
+            let mut report=json!({"component":component,"sources":null,"domain":row["domain"],"targetCellSize":row["targetCellSize"],"resourceExtents":extent,
                 "surface":null,"sourceComponent":original,"sourceRequest":row,"canonicalFactsCreated":false,
                 "independentGeometryAcceptance":"pending"});
             report["sources"]=Value::Array(source_reports);

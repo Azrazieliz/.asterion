@@ -21,7 +21,11 @@ def surface_program(namespace,plan,operations):
         **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"]),**surface_functions(),**poisson_functions(namespace,plan,entries),
         **skin_functions(plan["rig_acquisition"],plan["surface_limits"])}
     from .geometry_correction_native import edit_source_functions
-    functions.update(edit_source_functions(namespace,plan["operation"]))
+    # The same immutable owned E03 file can also produce a staged measured
+    # scene. Admit its exact signed sibling operation as an editable source.
+    staged="produce/recoverable-measured-scene/"+plan["operation"].rsplit("/",1)[-1]
+    enabled=plan["solid_reconstruction"].get("requireExplicitDepthPartition") and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None
+    functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None))
     acquisition=reference_policy(plan["reference_acquisition"])
     preparation=surface_policy(plan["surface_preparation"])
     solid_policy=poisson_policy(plan["solid_reconstruction"])
