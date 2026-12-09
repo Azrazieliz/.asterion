@@ -483,6 +483,11 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     output["sourceFaces"]=Value::Array(final_sources);
     if material.is_some(){output["faceMaterials"]=Value::Array(final_materials);}
     if ownership.is_some(){output["faceOwnership"]=Value::Array(final_owners);}
+    b.reserve(4096)?;
+    if output["surfaceEdgeSubdivisions"].is_null(){output["surfaceEdgeSubdivisions"]=json!([]);}
+    push(output,"surfaceEdgeSubdivisions",json!({"schema":"asterion.exact-surface-edge-subdivision/1",
+        "priorTopologyEdge":selected,"insertedTopologyVertex":next_topology,"edgeFraction":fraction.value(),
+        "actualRenderAliases":vertex_receipts}))?;
     if !targets.is_empty(){
         b.reserve(4096)?;
         if output["surfacePositionMorphRefinements"].is_null(){output["surfacePositionMorphRefinements"]=json!([]);}
@@ -504,6 +509,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             if !part["surfacePositionMorphRefinements"].is_null(){
                 row["positionMorphRefinements"]=part["surfacePositionMorphRefinements"].clone();
             }
+            if !part["surfaceEdgeSubdivisions"].is_null(){row["edgeSubdivisions"]=part["surfaceEdgeSubdivisions"].clone();}
             row
         }).collect::<Vec<_>>()});
     Ok(json!({"asset":result,"changedVertices":0,"insertedVertices":aliases.len(),"topologyChanges":[

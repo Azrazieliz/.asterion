@@ -4201,3 +4201,10 @@ point selectors through either oriented child, then reconstructs
 their original material coordinates. Unrepresentable authored values
 abstain without changing the original. Future fixtures exercise a
 quarter point on both sheets and reject a wrong decoded feature point.
+
+Conventional E03 reopening now independently derives the fractional
+positions, all UV and color sets, fixed directional coefficients and
+effective skin endpoints from the actual decoded vertex arrays.
+Emitter receipts cannot replace this comparison. The added fixture
+changes a secondary UV set or a color while leaving the visible
+geometry and primary UV intact, and requires rejection.

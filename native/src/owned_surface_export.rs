@@ -352,6 +352,7 @@ fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&
 
 #[path="owned_surface_feature_refinement.rs"]mod protected_feature_refinement;
 #[path="owned_surface_morph_refinement.rs"]mod position_morph_refinement;
+#[path="owned_surface_attribute_refinement.rs"]mod split_attribute_refinement;
 
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,&Value::Null,b,c)
@@ -475,6 +476,9 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if trim_pending&&component["id"]==trim["component"]{
                 crate::owned_surface_edit::verify_decoded_cut_attachments(trim,component,positions,&si,&sw,joints,b,c)?;
             }
+            let exact_split=b.with_live_scope(|b|split_attribute_refinement::observe(component,part,&si,&sw,b,c))?;
+            let split_bytes=crate::native_program::value_bytes(&exact_split,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(split_bytes)?;
             let source=collapsed(part,component,&indices,si,sw,b,c)?;
             let matches=array(&requirements["components"])?.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();
             if matches.len()!=1{return Err("E_SCOPE: actual independent component topology target".into());}
@@ -590,7 +594,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted an open-depth witness component".into());}
         if trim_pending{return Err("E_BINDING: actual decoded scene omitted the authorized trim component".into());}
