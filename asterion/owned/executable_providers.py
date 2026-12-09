@@ -1761,7 +1761,7 @@ class ExecutableNativeConstructor:
                 assembly.object("production/from-character/"+label,"owned:production-interface",{
                     "title":"Native Character scene","description":"Use a clipped Character's actual editable body, appearance and available rig.",
                     "actions":{"produce":{"operation":inherited,"mode":"creative"}},
-                    "actionLabels":{"produce":"Open as an editable 3D scene"},"inputSlots":[],
+                    "actionLabels":{"produce":"Open as an editable 3D scene"},"inputSlots":[],"hideInstruction":True,
                     "cooperationSlots":[*character_geometry_slots(),character_diffuse_view_slot()],"parameterControls":[],
                     "inputDefaults":character_defaults,"nativeStateRetained":True},role="executable.production")
                 if profile.get("stereo_reconstruction") is not None:
@@ -1791,8 +1791,8 @@ class ExecutableNativeConstructor:
                         "title":"Calibrated color reconstruction",
                         "description":"Build an editable visible surface from signed overlapping originals. Unknown regions stay open.",
                         "actions":{"produce":{"operation":stereo,"mode":"creative"}},
-                        "actionLabels":{"produce":"Reconstruct from the selected color views"},"inputSlots":[],
-                        "parameterControls":[{"id":"capture","label":"Original view pair","type":"choice","default":options[0]["value"],"options":options}],
+                        "actionLabels":{"produce":"Reconstruct from the selected color views"},"inputSlots":[],"hideInstruction":True,
+                        "parameterControls":[{"id":"capture","label":"Original view collection","type":"choice","default":options[0]["value"],"options":options}],
                         "inputDefaults":{"capture":options[0]["value"]},"nativeStateRetained":True},role="executable.production")
                     plan["stereo_reconstruction_enabled"]=True
             elif item.derivative=="E07":
