@@ -201,6 +201,25 @@ fn ensure_extension(doc:&mut Value,name:&str,b:&mut Budget,c:&AtomicBool)->Resul
     if !values.iter().any(|v|v==name){b.reserve(128)?;values.push(json!(name));}
     Ok(())
 }
+fn replace_material_field(slot:&mut Value,path:&str,value:Value)->Result<()>{
+    let mut parts=path.strip_prefix('/').ok_or("E_INTERNAL: selected original material path")?.split('/').peekable();
+    let mut field=slot;
+    while let Some(key)=parts.next(){
+        if parts.peek().is_none(){field[key]=value;return Ok(());}
+        field=&mut field[key];
+    }
+    Err("E_INTERNAL: empty standard map path".into())
+}
+fn require_untimed_material_field(doc:&Value,material:usize,path:&str,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let lane=format!("/materials/{material}{path}");
+    for clip in optional_rows(&doc["animations"])?{for channel in rows(&clip["channels"])?{
+        b.charge(16,c)?;
+        if channel.pointer("/target/extensions/KHR_animation_pointer/pointer").and_then(Value::as_str)==Some(lane.as_str()){
+            return Err("E_SCOPE: edit the actual retained material animation key rather than its rest field".into());
+        }
+    }}
+    Ok(())
+}
 fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let node=scope.node(change)?;let primitive=index(&change["primitive"])?;
     let mesh=index(&doc["nodes"][node]["mesh"])?;
@@ -211,19 +230,22 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
         "metalness"=>("/pbrMetallicRoughness/metallicFactor",json!(1),1,[0.,1.]),
         "roughness"=>("/pbrMetallicRoughness/roughnessFactor",json!(1),1,[0.,1.]),
         "dielectric-ior"=>("/extensions/KHR_materials_ior/ior",json!(1.5),1,[1.,f32::MAX]),
+        "emissive-color"=>("/emissiveFactor",json!([0,0,0]),3,[0.,1.]),
+        "emissive-strength"=>("/extensions/KHR_materials_emissive_strength/emissiveStrength",json!(1),1,[0.,f32::MAX]),
+        "normal-scale"=>("/normalTexture/scale",json!(1),1,[-f32::MAX,f32::MAX]),
+        "occlusion-strength"=>("/occlusionTexture/strength",json!(1),1,[0.,1.]),
+        "alpha-cutoff"=>("/alphaCutoff",json!(0.5),1,[0.,f32::MAX]),
         _=>return Err("E_SCOPE: ordinary original material edit cannot replace another optical extension".into()),
     };
     let m=&doc["materials"][material];
-    if name!="base-color"&&!m["extensions"]["KHR_materials_unlit"].is_null(){return Err("E_SCOPE: actual material has no lit factor authoring authority".into());}
+    if !matches!(name,"base-color"|"alpha-cutoff")&&!m["extensions"]["KHR_materials_unlit"].is_null(){return Err("E_SCOPE: actual material has no lit factor authoring authority".into());}
+    if name=="alpha-cutoff"&&m["alphaMode"]!="MASK"||name=="normal-scale"&&m["normalTexture"].is_null()||
+        name=="occlusion-strength"&&m["occlusionTexture"].is_null(){
+        return Err("E_SCOPE: selected material does not actually consume this field".into());
+    }
     let before=m.pointer(path).cloned().unwrap_or(default);compare(&before,&change["expected"])?;
     if name=="dielectric-ior"&&numeric(&before)?<1.{return Err("E_SCOPE: ordinary exact edit cannot reinterpret the original fixed-Fresnel legacy sentinel".into());}
-    let lane=format!("/materials/{material}{path}");
-    for clip in optional_rows(&doc["animations"])?{for channel in rows(&clip["channels"])?{
-        b.charge(16,c)?;
-        if channel.pointer("/target/extensions/KHR_animation_pointer/pointer").and_then(Value::as_str)==Some(lane.as_str()){
-            return Err("E_SCOPE: use the actual independently retained material animation key for this property".into());
-        }
-    }}
+    require_untimed_material_field(doc,material,path,b,c)?;
     let after=if width==1{
         let n=numeric(&change["value"])?;
         if !(domain[0]..=domain[1]).contains(&n){return Err("E_RANGE: actual editable standard material factor".into());}
@@ -234,13 +256,75 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
         json!(n)
     };
     let slot=ed.dedicated_material(doc,node,primitive,b,c)?;
-    if name=="dielectric-ior"{doc["materials"][slot]["extensions"]["KHR_materials_ior"]["ior"]=after.clone();ensure_extension(doc,"KHR_materials_ior",b,c)?;}
-    else{let key=path.rsplit('/').next().ok_or("E_INTERNAL: actual material factor storage")?;
-        doc["materials"][slot]["pbrMetallicRoughness"][key]=after.clone();}
+    replace_material_field(&mut doc["materials"][slot],path,after.clone())?;
+    if name=="dielectric-ior"{ensure_extension(doc,"KHR_materials_ior",b,c)?;}
+    if name=="emissive-strength"{ensure_extension(doc,"KHR_materials_emissive_strength",b,c)?;}
     Ok(json!({"action":"set-material-factor","node":node,"primitive":primitive,"sourceMaterial":material,"material":slot,
-        "property":name,"before":before,"after":after,"otherAnimatedMaterialChannelsRetained":true}))
+        "property":name,"path":path,"before":before,"after":after,"otherAnimatedMaterialChannelsRetained":true}))
 }
 
+fn map_scope(name:&str)->Result<&'static str>{match name{
+    "base-color"=>Ok("/pbrMetallicRoughness/baseColorTexture"),
+    "metallic-roughness"=>Ok("/pbrMetallicRoughness/metallicRoughnessTexture"),
+    "normal"=>Ok("/normalTexture"),"occlusion"=>Ok("/occlusionTexture"),"emissive"=>Ok("/emissiveTexture"),
+    _=>Err("E_SCOPE: exact standard texture usage selector".into()),
+}}
+fn bound_map(doc:&Value,part:&Value,map:usize,uv:usize)->Result<()>{
+    let texture=doc["textures"].get(map).ok_or("E_BINDING: selected texture must be an exact original embedded texture")?;
+    let image=doc["images"].get(index(&texture["source"])?).ok_or("E_BINDING: actual original texture image")?;
+    if image["bufferView"].is_null()||!image["uri"].is_null(){
+        return Err("E_CAPABILITY: exact original texture lane requires embedded image data, not a remote resource".into());
+    }
+    if part["attributes"].get(&format!("TEXCOORD_{uv}")).is_none(){
+        return Err("E_BINDING: selected material map cannot consume an unauthored UV set".into());
+    }
+    Ok(())
+}
+fn material_visual(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let node=scope.node(change)?;let primitive=index(&change["primitive"])?;
+    let mesh=index(&doc["nodes"][node]["mesh"])?;
+    let part=&doc["meshes"][mesh]["primitives"][primitive];
+    let material=index(&part["material"])?;
+    let body=&doc["materials"][material];
+    let action=change["action"].as_str().ok_or("E_INTERNAL: scoped material action")?;
+    b.charge(256,c)?;
+    let (path,before,after,extension,binding)=if action=="set-alpha-mode"{
+        let after=change["value"].as_str().filter(|v|matches!(*v,"OPAQUE"|"MASK"|"BLEND"))
+            .ok_or("E_TYPE: ordinary original GLB alpha coverage mode")?;
+        ("/alphaMode".to_owned(),body.get("alphaMode").cloned().unwrap_or_else(||json!("OPAQUE")),json!(after),false,Value::Null)
+    }else{
+        let channel=change["textureSlot"].as_str().ok_or("E_TYPE: exact original map slot")?;
+        let base=map_scope(channel)?;
+        let info=body.pointer(base).filter(|v|v.is_object()).ok_or("E_SCOPE: selected original material does not own this map")?;
+        if channel!="base-color"&&!body["extensions"]["KHR_materials_unlit"].is_null(){
+            return Err("E_SCOPE: selected unlit material does not consume this optical map".into());
+        }
+        let property=change["property"].as_str().ok_or("E_TYPE: exact original map property")?;
+        let transform=info.get("extensions").and_then(|v|v.get("KHR_texture_transform"));
+        let field=|key:&str,default:Value|transform.and_then(|v|v.get(key)).cloned().unwrap_or(default);
+        let default_uv=info.get("texCoord").cloned().unwrap_or_else(||json!(0));
+        let prior_uv=field("texCoord",default_uv);
+        let (suffix,before,after,extension)=match property{
+            "texture"=>("/index",info["index"].clone(),json!(index(&change["value"])?),false),
+            "uv-set"=>("/extensions/KHR_texture_transform/texCoord",prior_uv.clone(),json!(index(&change["value"])?),true),
+            "offset"=>("/extensions/KHR_texture_transform/offset",field("offset",json!([0,0])),json!(vector(&change["value"],2)?),true),
+            "scale"=>("/extensions/KHR_texture_transform/scale",field("scale",json!([1,1])),json!(vector(&change["value"],2)?),true),
+            "rotation"=>("/extensions/KHR_texture_transform/rotation",field("rotation",json!(0)),json!(numeric(&change["value"])?),true),
+            _=>return Err("E_SCOPE: exact original material texture property".into()),
+        };
+        let map=if property=="texture"{index(&after)?}else{index(&info["index"])?};
+        let uv=if property=="uv-set"{index(&after)?}else{index(&prior_uv)?};
+        bound_map(doc,part,map,uv)?;
+        (format!("{base}{suffix}"),before,after,extension,json!({"slot":channel,"originalTexture":map,"originalUvSet":uv}))
+    };
+    compare(&before,&change["expected"])?;
+    require_untimed_material_field(doc,material,&path,b,c)?;
+    let slot=ed.dedicated_material(doc,node,primitive,b,c)?;
+    replace_material_field(&mut doc["materials"][slot],&path,after.clone())?;
+    if extension{ensure_extension(doc,"KHR_texture_transform",b,c)?;}
+    Ok(json!({"action":action,"node":node,"primitive":primitive,"sourceMaterial":material,"material":slot,
+        "path":path,"before":before,"after":after,"textureBinding":binding,"otherAnimatedMaterialChannelsRetained":true}))
+}
 fn camera_lens(doc:&mut Value,scope:&Scope,change:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let node=scope.node(change)?;let source=index(&doc["nodes"][node]["camera"])?;
     let previous=&doc["cameras"][source];
@@ -580,7 +664,7 @@ fn verify_preservation(before:&Value,after:&Value,scope:&Scope,results:&[Value],
         let action=edit["action"].as_str().ok_or("E_INTERNAL: actual original edit receipt")?;
         match action{
             "set-node-rest"=>{changes.insert((index(&edit["node"])?,edit["property"].as_str().ok_or("E_INTERNAL: selected numeric field")?));},
-            "set-material-factor"|"set-vertex-position"=>{changes.insert((index(&edit["node"])?,"mesh"));},
+            "set-material-factor"|"set-material-map"|"set-alpha-mode"|"set-vertex-position"=>{changes.insert((index(&edit["node"])?,"mesh"));},
             "set-camera-yfov"=>{changes.insert((index(&edit["node"])?,"camera"));},
             "set-key-value"=>{},
             _=>return Err("E_INTERNAL: untyped conventional edit receipt".into()),
@@ -637,13 +721,17 @@ fn verify_changed_lanes(doc:&Value,raw:&[u8],receipts:&[Value],p:&Policy,b:&mut 
                     let n=id("node")?;let field=receipt["property"].as_str().ok_or("E_INTERNAL: selected authored rest field")?;
                     ((n,usize::MAX,0,field),doc["nodes"][n][field].clone())
                 },
-                "set-material-factor"=>{
+                "set-material-factor"|"set-material-map"|"set-alpha-mode"=>{
                     let n=id("node")?;let part=id("primitive")?;let mesh=index(&doc["nodes"][n]["mesh"])?;
-                    let actual=index(&doc["meshes"][mesh]["primitives"][part]["material"])?;
-                    let chosen=receipt["property"].as_str().ok_or("E_INTERNAL: actual selected conventional PBR field")?;
-                    let field=match chosen{"base-color"=>"/pbrMetallicRoughness/baseColorFactor",
-                        "metalness"=>"/pbrMetallicRoughness/metallicFactor","roughness"=>"/pbrMetallicRoughness/roughnessFactor",
-                        "dielectric-ior"=>"/extensions/KHR_materials_ior/ior",_=>return Err("E_INTERNAL: independently verify actual material property".into())};
+                    let part=&doc["meshes"][mesh]["primitives"][part];
+                    let actual=index(&part["material"])?;
+                    let field=receipt["path"].as_str().ok_or("E_INTERNAL: actual selected conventional PBR field")?;
+                    if let Some(slot)=receipt["textureBinding"]["slot"].as_str(){
+                        let map=doc["materials"][actual].pointer(map_scope(slot)?).ok_or("E_EXPORT: actual independently reopened original map")?;
+                        let uv=map.pointer("/extensions/KHR_texture_transform/texCoord").or_else(||map.get("texCoord")).map(index).transpose()?.unwrap_or(0);
+                        bound_map(doc,part,index(&map["index"])?,uv)?;
+                    }
+                    let part=id("primitive")?;
                     ((n,part,usize::MAX,field),doc["materials"][actual].pointer(field).ok_or("E_EXPORT: selected edited PBR factor missing")?.clone())
                 },
                 "set-camera-yfov"=>{
@@ -705,6 +793,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
             let action=change["action"].as_str().ok_or("E_TYPE: exact scoped conventional edit action")?;
             let selector:&[&str]=match action{
                 "set-node-rest"=>&["node","property"],"set-material-factor"=>&["node","primitive","property"],
+                "set-material-map"=>&["node","primitive","textureSlot","property"],"set-alpha-mode"=>&["node","primitive"],
                 "set-camera-yfov"=>&["node"],"set-vertex-position"=>&["node","primitive","vertex"],
                 "set-key-value"=>&["clip","channel","key"],
                 _=>return Err("E_SCOPE: unknown scoped independently editable scene action".into()),
@@ -719,6 +808,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
             let receipt=match Some(action){
                 Some("set-node-rest")=>node_rest(&mut candidate,&original_scope,change,b,c)?,
                 Some("set-material-factor")=>material_factor(&mut candidate,&mut ed,&original_scope,change,b,c)?,
+                Some("set-material-map"|"set-alpha-mode")=>material_visual(&mut candidate,&mut ed,&original_scope,change,b,c)?,
                 Some("set-camera-yfov")=>camera_lens(&mut candidate,&original_scope,change,b,c)?,
                 Some("set-vertex-position")=>vertex_position(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?,
                 Some("set-key-value")=>animation_key(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?,
@@ -787,6 +877,52 @@ mod tests{
     fn policy()->Value{
         json!({"schema":"asterion.e03-editable-original-glb-policy/1","maximumSourceBytes":65536,
             "maximumSceneNodes":64,"maximumEdits":16,"maximumAccessorValues":1024,"maximumChangedGeometryPairs":128})
+    }
+
+    #[test]
+    fn editable_original_texture_and_mask_control_actual_selected_component_only(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let raw=original(&mut b,&c);let core=original_core(&raw).unwrap();
+        let mut doc:Value=serde_json::from_slice(&core.json).unwrap();
+        let mut bin=core.bin.as_deref().unwrap().to_vec();let uv_start=bin.len();
+        for value in [0.25f32,0.5,0.25,0.5,0.25,0.5]{bin.extend_from_slice(&value.to_le_bytes());}
+        let mut picture=Vec::new();
+        {
+            let mut encoder=png::Encoder::new(&mut picture,2,1);
+            encoder.set_depth(png::BitDepth::Eight);encoder.set_color(png::ColorType::Rgba);
+            let mut writer=encoder.write_header().unwrap();
+            writer.write_image_data(&[255,0,0,255,0,255,0,0]).unwrap();
+        }
+        let image_start=bin.len();bin.extend_from_slice(&picture);while bin.len()%4!=0{bin.push(0);}
+        doc["bufferViews"].as_array_mut().unwrap().extend([
+            json!({"buffer":0,"byteOffset":uv_start,"byteLength":24,"target":34962}),
+            json!({"buffer":0,"byteOffset":image_start,"byteLength":picture.len()})]);
+        doc["accessors"].as_array_mut().unwrap().push(json!({"bufferView":3,"componentType":5126,"count":3,"type":"VEC2"}));
+        doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"]=json!(3);
+        doc["images"]=json!([{"mimeType":"image/png","bufferView":4}]);
+        doc["samplers"]=json!([{"magFilter":9728,"minFilter":9728,"wrapS":33071,"wrapT":33071}]);
+        doc["textures"]=json!([{"source":0,"sampler":0}]);
+        doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]=json!({"index":0});
+        doc["materials"][0]["doubleSided"]=json!(true);
+        doc["buffers"][0]["byteLength"]=json!(bin.len());
+        let original=material_glb::serialize(&doc,&bin,&[],&mut b,&c).unwrap();
+        let digest=json!(format!("{:x}",Sha256::digest(&original)));let bytes=json!({"nativeBytes":original});
+        let request=json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[
+            {"action":"set-material-map","node":1,"primitive":0,"textureSlot":"base-color","property":"offset","expected":[0,0],"value":[0.5,0]},
+            {"action":"set-alpha-mode","node":1,"primitive":0,"expected":"OPAQUE","value":"MASK"},
+            {"action":"set-material-factor","node":1,"primitive":0,"property":"alpha-cutoff","expected":0.5,"value":0.75}]});
+        let result=revise(&bytes,&digest,&request,&policy(),&mut b,&c).unwrap();
+        assert_eq!(result["proof"]["independentlyReopenedFinalChangedLanes"],3);
+        let actual=result["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let budget=crate::scene_asset::RenderBudget::default();
+        let asset=crate::scene_asset::NativeAsset::load(&actual,&Value::Null,json!({}),&budget,&c).unwrap();
+        let render=|node|asset.render(48,48,&crate::scene_asset::NativeView::from_value(
+            &json!({"authoredCameraNode":4,"isolation":[node],"background":[0,0,0,0]})).unwrap(),&budget,&c).unwrap();
+        assert!(render(1).face_ids().iter().all(|id|*id==u32::MAX));
+        assert!(render(2).face_ids().iter().any(|id|*id!=u32::MAX));
+        let mut wrong=request;
+        wrong["edits"][0]["property"]=json!("uv-set");wrong["edits"][0]["expected"]=json!(0);wrong["edits"][0]["value"]=json!(1);
+        assert!(revise(&bytes,&digest,&wrong,&policy(),&mut b,&c).unwrap_err().to_string().contains("unauthored UV set"));
     }
 
     #[test]
