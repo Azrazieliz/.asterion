@@ -248,6 +248,7 @@ def full_file_program(namespace, plan, operations):
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"])}
     if derivative == "K01":
+        from ..knowledge_character_metric_surface import METRIC_OBSERVED_PATCH
         from .character_reconstruction_native import (METRIC_FIT, METRIC_OPERATION, metric_reconstruction_contract,
             METRIC_SCENE_OPERATION, METRIC_SCENE_SCHEMA, METRIC_SCENE_RECORD_SCHEMA, METRIC_SCENE_STATE, METRIC_SCENE_DOMAIN,
             metric_scene_contract, portable_metric_scene_program, METRIC_FROZEN_OPERATION, METRIC_FROZEN_SCHEMA,
@@ -501,6 +502,8 @@ def full_file_program(namespace, plan, operations):
                                 operation=const(METRIC_FROZEN_OPERATION),requiresExactClippedRevision=const(True),
                                 candidateDigest=get(var("metric_frozen_candidate"),"/candidateDigest"),
                                 bindingGeometryDigest=get(var("metric_frozen_candidate"),"/rigBindingGeometryDigest")),
+                                branch(compare("eq",get(var("metric_frozen_candidate"),"/state"),const(METRIC_OBSERVED_PATCH)),
+                                    record(wholeCharacterCoverageCertified=const(False),unobservedGeometryState=const("not-constructed")),const({})),
                                 branch(var("metric_frozen_diffuse_bound"),record(permitsRigClaims=const(False),
                                     permitsIndependentlySupportedNativeDiffuse=const(True),
                                     appearanceCandidateDigest={"op":"digest","domain":METRIC_FROZEN_DIFFUSE_DOMAIN,

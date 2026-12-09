@@ -814,3 +814,49 @@ def test_frozen_metric_diffuse_port_keeps_actual_material_without_rig_and_offers
     cooperation=list(walk(invoke_character_cooperation(frozen=True)))
     assert METRIC_FROZEN_DIFFUSE_EXPORT in cooperation
     assert "/appearanceCoverage/independentlySupportedFaces" in cooperation
+
+
+def test_e09_open_observed_character_is_portable_without_promoting_hidden_geometry_or_a_rig():
+    from asterion.knowledge_character_metric_surface import METRIC_OBSERVED_PATCH, install_creator_metric_surface, prepare_metric_surface
+    from asterion.owned.character_reconstruction_native import (metric_fit_program, metric_reconstruction_operation,
+        portable_metric_frozen_program)
+    from asterion.knowledge_providers import _validate_program
+
+    profile, scope = setup_profile()
+    enrollment = dict(profile["nativeMetricSurface"], canonicalForm="base")
+    enrollment["poissonPolicy"].pop("maximumClosedHeldoutFirstHitSigma")
+    scope.pop("targetCellSize")
+    scope["observedPatch"] = dict(schema="asterion.character-observed-original-metric-patch/1",
+        fittingOriginalRoot="fit-root", boundaryLoops=1, maximumPatchEdgeMetres=.1, maximumHeldoutRayErrorSigma=3.)
+    roots = {"fit-root", "check-root"}
+    prepared, _, _ = prepare_metric_surface(enrollment, "CH000123", "base", roots)
+    request = prepared["body"]["request"]["components"][0]
+    assert request["mode"] == "open-depth-patch" and request["retainObservedCharacterPatch"]
+    assert request["topologySource"] == 0 and request["allowTriangularObservedCells"]
+    assert "targetCellSize" not in request and "hiddenCompletions" not in request
+
+    direct = Enrollment()
+    install_metric_surface(direct, profile, roots)
+    assert "character.surface.infer-metric-solid" not in direct.programs
+    direct_program = direct.programs["character.surface.infer-metric-observed-surface"]
+    _validate_program(direct_program, set())
+    creator = Enrollment()
+    catalog = install_creator_metric_surface(creator, "creator/K01/source/", {"CH000123": enrollment}, roots)
+    acquisition = creator.programs[catalog["CH000123"]["body"]["operation"]]
+    values = list(walk(acquisition))
+    assert "geometry.reconstruct-solid" in values and "/openDepthEvidence" in values
+    assert "/components/0/surface/eachTriangleIndependentlyObserved" in values
+    assert "not-constructed" in values
+    for program in (metric_fit_program(), portable_metric_frozen_program(),
+                    metric_reconstruction_operation("creator", {"character_metric": catalog}, {})):
+        assert any(isinstance(v, list) and METRIC_OBSERVED_PATCH in v for v in walk(program)) or METRIC_OBSERVED_PATCH in list(walk(program))
+    assert "/diagnostics/openDepthEvidence" in list(walk(portable_metric_frozen_program()))
+    for key, value in (("fittingOriginalRoot", "check-root"), ("boundaryLoops", 0)):
+        old = scope["observedPatch"][key]
+        scope["observedPatch"][key] = value
+        with pytest.raises(OwnedFault):
+            prepare_metric_surface(enrollment, "CH000123", "base", roots)
+        scope["observedPatch"][key] = old
+    scope["rig"] = {"schema": "unproved-whole-body"}
+    with pytest.raises(OwnedFault):
+        prepare_metric_surface(enrollment, "CH000123", "base", roots)

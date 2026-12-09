@@ -11,6 +11,11 @@ from .owned.resolver_native import const, get
 
 RESULT_SCHEMA="asterion.character-measured-metric-surface/1"
 METRIC_READY="supported-inferred-metric-surface"
+METRIC_OBSERVED_PATCH="independently-observed-open-metric-surface"
+
+
+def metric_candidate_available(candidate):
+    return Q("in",G(candidate,"/state"),C([METRIC_READY,METRIC_OBSERVED_PATCH]))
 HIDDEN_UNRESOLVED="unresolved-original-hidden-metric-surface"
 
 
@@ -424,8 +429,6 @@ def prepare_metric_surface(source, identity, form, authorized):
     if not isinstance(source,dict) or source.get("schema")!="asterion.character-original-metric-surface/1":
         fail(fault,"Metric surfaces require a signed native original capture enrollment")
     p=poisson_policy(source.get("poissonPolicy"))
-    if p.get("maximumClosedHeldoutFirstHitSigma") is None:
-        fail(fault,"A Character metric solid needs separately observed first-hit depth")
     def label(x):
         return isinstance(x,str) and 0<len(x)<=p["maximumLabelBytes"]
     if not label(identity) or not label(form):
@@ -472,11 +475,12 @@ def prepare_metric_surface(source, identity, form, authorized):
             fail(fault,"Use the original registered metric reconstruction domain")
         origin=[finite(x) for x in domain["origin"]]
         size=finite(domain.get("size"))
-        cell=finite(spec.get("targetCellSize"))
+        patch=spec.get("observedPatch")
+        cell=finite(spec.get("targetCellSize")) if patch is None else None
         edge=finite(spec.get("targetEdgeLength"))
         components=spec.get("connectedComponents")
         genus=spec.get("genusSum")
-        if (not 0<cell<size or edge<=0 or components is not None and
+        if (not 0<size or (patch is None and not 0<cell<size) or edge<=0 or components is not None and
                 (type(components) is not int or not 0<components<=p["maximumFaces"]) or
                 genus is not None and (type(genus) is not int or not 0<=genus<=p["maximumFaces"])):
             fail(fault,"Bound the metric reconstruction resolution and declared topology")
@@ -489,18 +493,57 @@ def prepare_metric_surface(source, identity, form, authorized):
             if not isinstance(configuration,str) or len(configuration)!=64 or any(ch not in "0123456789abcdef" for ch in configuration):
                 fail(fault,"Registered bare configuration must carry its exact signed digest")
             scope["registeredConfigurationSha256"]=configuration
-        completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size,p["maximumLabelBytes"])
-        if (completion is not None and completion["schema"] in ("asterion.hidden-solid-topology-families/1","asterion.hidden-solid-cavity-families/1",
-                     "asterion.hidden-solid-laminar-families/1","asterion.hidden-solid-channel-families/1") and (components is not None or genus is not None)):
-            fail(fault,"Do not assert a topology before comparing independently evidenced hidden alternatives")
+        request={"component":component,"surfaceRole":spec["surfaceRole"],"depthSources":list(range(len(entries))),
+            "domain":{"origin":origin,"size":size},"targetEdgeLength":edge,"connectedComponents":components,"genusSum":genus}
+        if patch is None:
+            if p.get("maximumClosedHeldoutFirstHitSigma") is None:
+                fail(fault,"A Character metric solid needs separately observed first-hit depth")
+            request["targetCellSize"]=cell
+            completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size,p["maximumLabelBytes"])
+            if (completion is not None and completion["schema"] in ("asterion.hidden-solid-topology-families/1",
+                "asterion.hidden-solid-cavity-families/1","asterion.hidden-solid-laminar-families/1",
+                "asterion.hidden-solid-channel-families/1") and (components is not None or genus is not None)):
+                fail(fault,"Do not assert a topology before comparing independently evidenced hidden alternatives")
+            if completion is not None:
+                request["hiddenCompletions"]=completion
+        else:
+            fields={"schema","fittingOriginalRoot","boundaryLoops","maximumPatchEdgeMetres","maximumHeldoutRayErrorSigma"}
+            options={"minimumOneSidedTangentSignalSigma","fittingViewFusion"}
+            if (not isinstance(patch,dict) or not fields<=set(patch) or set(patch)-fields-options
+                    or patch["schema"]!="asterion.character-observed-original-metric-patch/1"
+                    or not isinstance(patch["fittingOriginalRoot"],str)
+                    or components is None or type(patch["boundaryLoops"]) is not int
+                    or not 0<patch["boundaryLoops"]<=p["maximumFaces"]
+                    or any(spec.get(field) is not None for field in ("hiddenCompletions","rig","measuredIndependentElements"))):
+                fail(fault,"An observed patch requires signed topology bounds and cannot assert hidden anatomy, a whole-body rig or closed-solid equipment extraction")
+            primary=[i for i,row in enumerate(entries) if row["evidenceRoot"]==patch["fittingOriginalRoot"] and row["role"]=="fit"]
+            max_edge=finite(patch["maximumPatchEdgeMetres"]); max_error=finite(patch["maximumHeldoutRayErrorSigma"])
+            if len(primary)!=1 or max_edge<=0 or max_error<=0:
+                fail(fault,"An observed patch needs a pinned fitting original, calibrated edge reach and independent first-hit bounds")
+            request.update(mode="open-depth-patch",topologySource=primary[0],allowTriangularObservedCells=True,
+                retainObservedCharacterPatch=True,boundaryLoops=patch["boundaryLoops"],maximumPatchEdgeMetres=max_edge,
+                maximumHeldoutRayErrorSigma=max_error)
+            if "minimumOneSidedTangentSignalSigma" in patch:
+                tangent=finite(patch["minimumOneSidedTangentSignalSigma"])
+                if tangent<=0:
+                    fail(fault,"Measured boundary tangents need a positive original uncertainty signal bound")
+                request["oneSidedMeasuredNormals"]={"minimumTangentSignalSigma":tangent}
+            if "fittingViewFusion" in patch:
+                fusion=patch["fittingViewFusion"]
+                required={"maximumReprojectionPixels","maximumDisagreementSigma","minimumAdditionalFittingViews"}
+                if (not isinstance(fusion,dict) or not required<=set(fusion)
+                        or set(fusion)-required-{"sharedCalibrationSigmaMetres"}
+                        or type(fusion["minimumAdditionalFittingViews"]) is not int
+                        or not 0<fusion["minimumAdditionalFittingViews"]<sum(row["role"]=="fit" for row in entries)
+                        or min(finite(fusion["maximumReprojectionPixels"]),finite(fusion["maximumDisagreementSigma"]))<=0
+                        or finite(fusion.get("sharedCalibrationSigmaMetres",0))<0):
+                    fail(fault,"Multiview patch fitting needs independent fitting originals and signed registration error bounds")
+                request["fitViewFusion"]=deepcopy(fusion)
         prepared[key]={"scope":scope,"originals":entries,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
                      "components":[{"id":component,"material":None,"weights":[],"joint_indices":[]}],
                      "surfaceConstruction":{"components":[{"component":component,"protectedVertices":[],"featureEdges":[]}]}},
-            "request":{"components":[{"component":component,"surfaceRole":spec["surfaceRole"],
-                "depthSources":list(range(len(entries))),"domain":{"origin":origin,"size":size},
-                "targetCellSize":cell,"targetEdgeLength":edge,"connectedComponents":components,"genusSum":genus,
-                **({"hiddenCompletions":completion} if completion is not None else {})}]}}
+            "request":{"components":[request]}}
 
     return prepared,p,largest
 
@@ -561,17 +604,24 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
     ],R(handle=handle,resourcePin=G(V("raw"),"/resourcePin"),sha256=G(V("decoded"),"/sourceSha256"),value=V("bound"),
         frameRegistration=T(Q("eq",G(handle,"/frameRegistration",C(None)),C(None)),C(None),
             Call("metric.frame-register",G(handle,"/frameRegistration"),V("scope")))))}
+    open_topology=G(V("result"),"/components/0/surface/verifiedObservedCharacterTopology")
     body=L([
         ("registered",At(C(prepared),I("/request/scope") if request_scope is None else request_scope)),
         ("scope",G(V("registered"),"/scope")),
+        ("openPatch",Q("eq",G(V("registered"),"/request/components/0/retainObservedCharacterPatch",C(False)),C(True))),
         ("sources",Map(G(V("registered"),"/originals"),Call("character.metric-original",V("item"),V("scope")))),
         ("result",{"op":"geometry.reconstruct-solid","asset":G(V("registered"),"/asset"),"request":G(V("registered"),"/request"),
             "sources":V("sources"),"policy":C(deepcopy(p))}),
         ("checked",Require(Both(Q("in",G(V("result"),"/state"),C(["reconstructed","provisional-hidden-completion"])),
             Q("eq",Len(G(V("result"),"/unconsumedDepthSources")),C(0)),
-            Q("gt",G(V("result"),"/components/0/surface/independentOriginalFirstHitDepth/verifiedHits"),C(0)),
-            Q("eq",G(V("result"),"/components/0/surface/closedVertexLinkTopology"),C(True))),
-            C(True),"require-actual-independent-metric-mesh-and-closed-topology")),
+            T(V("openPatch"),Both(Q("eq",G(V("result"),"/state"),C("reconstructed")),
+                Q("eq",G(V("result"),"/components/0/surface/eachTriangleIndependentlyObserved"),C(True)),
+                Q("eq",G(open_topology,"/closedVertexLinkTopology"),C(False)),
+                Q("gt",G(open_topology,"/boundaryLoops"),C(0)),
+                Q("eq",G(V("result"),"/openDepthEvidence/schema"),C("asterion.open-depth-export-evidence/1"))),
+                Both(Q("gt",G(V("result"),"/components/0/surface/independentOriginalFirstHitDepth/verifiedHits"),C(0)),
+                    Q("eq",G(V("result"),"/components/0/surface/closedVertexLinkTopology"),C(True))))),
+            C(True),"actual-independent-original-face-support-and-measured-native-topology")),
         ("hidden",T(Q("eq",Len(G(V("result"),"/hiddenCompletionStudies")),C(0)),C(None),
             G(At(G(V("result"),"/hiddenCompletionStudies"),C(0)),"/study"))),
         ("resolved",Both(Q("eq",G(V("result"),"/state"),C("reconstructed")),
@@ -583,22 +633,28 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
         ("surface",T(V("resolved"),G(V("result"),"/asset/components/0"),C(None))),
         ("representation",T(V("resolved"),R(frame=G(V("scope"),"/frame"),units=C("m"),
             vertices=G(V("surface"),"/vertices"),triangles=G(V("surface"),"/triangles"),normals=G(V("surface"),"/normals"),
-            topology=R(connectedComponents=G(V("result"),"/components/0/surface/connectedComponents"),
-                boundaryLoops=G(V("result"),"/components/0/surface/boundaryLoops"),
-                genusSum=G(V("result"),"/components/0/surface/genusSum"),
-                scope=C("observed topology of the inferred closed candidate; not a canonical anatomy claim")),
+            topology=T(V("openPatch"),Merge(open_topology,R(scope=C("independently observed open surface, not a whole Character"))),
+                R(connectedComponents=G(V("result"),"/components/0/surface/connectedComponents"),
+                    boundaryLoops=G(V("result"),"/components/0/surface/boundaryLoops"),
+                    genusSum=G(V("result"),"/components/0/surface/genusSum"),
+                    scope=C("observed topology of the inferred closed candidate; not a canonical anatomy claim"))),
             reconstructionEvidence=G(V("surface"),"/reconstructionEvidence"),appearance=C(None),rig=C(None)),C(None))),
         ("diagnostics",Merge(T(Q("eq",V("hidden"),C(None)),G(V("result"),"/components/0"),
             Merge(G(V("result"),"/components/0"),R(hiddenCompletion=V("hidden"),
                 hiddenIdentityState=T(V("resolved"),C("bounded-hypothesis-distinguished-by-originals"),
                     C("unresolved-no-portable-hidden-geometry"))))),
-            R(frozenSurfacePreparationTargetEdgeMetres=G(V("registered"),"/request/components/0/targetEdgeLength")))),
+            R(frozenSurfacePreparationTargetEdgeMetres=G(V("registered"),"/request/components/0/targetEdgeLength")),
+            T(V("openPatch"),R(openDepthEvidence=G(V("result"),"/openDepthEvidence"),
+                unobservedGeometryState=C("not-constructed"),wholeCharacterCoverageCertified=C(False)),C({})))),
         ("digest",metric_candidate_digest(V("scope"),V("representation"),V("diagnostics"))),
         *([("studyWindow",G(I("/request"),"/fitFaceStudyWindow",C(None))),
            ("page",T(Q("eq",V("studyWindow"),C(None)),C(None),
-               Call("character.metric-fit-face-study",V("result"),V("studyWindow"),V("scope"),V("digest"))))]
+               Require(Q("eq",V("openPatch"),C(False)),
+                   Call("character.metric-fit-face-study",V("result"),V("studyWindow"),V("scope"),V("digest")),
+                   "closed-hypothesis-face-study-is-not-a-measured-open-patch")))]
             if allow_fit_face_study else []),
-    ],R(schema=C(RESULT_SCHEMA),state=T(V("resolved"),C(METRIC_READY),C(HIDDEN_UNRESOLVED)),scope=V("scope"),
+    ],R(schema=C(RESULT_SCHEMA),state=T(V("resolved"),T(V("openPatch"),C(METRIC_OBSERVED_PATCH),C(METRIC_READY)),
+        C(HIDDEN_UNRESOLVED)),scope=V("scope"),
         canonicalMutation=C(False),empiricalAcceptance=C("pending"),representation=V("representation"),diagnostics=V("diagnostics"),
         candidateDigest=V("digest"),rigBindingGeometryDigest=T(V("resolved"),
             metric_rig_geometry_digest(V("scope"),V("representation")),C(None)),
@@ -616,10 +672,15 @@ def install_metric_surface(assembly, character, authorized):
     decode="character.surface.decode-metric-original"
     assembly.program(decode,{"schema":"asterion.codec/1","format":"json","maximumBytes":largest},
         ordinary_contract("character","decode-metric-original",["bytes"],["value","sourceSha256"]),kernel="media.decode")
-    assembly.program("character.surface.infer-metric-solid",compile_metric_surface(assembly.namespace,assembly.operation(decode),prepared,p),
-        ordinary_contract("character","surface-infer-metric-solid",["request"],
-            ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-                "canonicalMutation","empiricalAcceptance","originalFitFaceStudy"]))
+    for is_open,operation in ((False,"infer-metric-solid"),(True,"infer-metric-observed-surface")):
+        chosen={key:row for key,row in prepared.items()
+            if (row["request"]["components"][0].get("mode")=="open-depth-patch")==is_open}
+        if chosen:
+            assembly.program("character.surface."+operation,compile_metric_surface(
+                assembly.namespace,assembly.operation(decode),chosen,p,allow_fit_face_study=not is_open),
+                ordinary_contract("character","surface-"+operation,["request"],
+                    ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
+                        "canonicalMutation","empiricalAcceptance",*(["originalFitFaceStudy"] if not is_open else [])]))
     retained=source.get("retained")
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
@@ -698,7 +759,9 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             occupied={v for original in entry["originals"] for v in (original["evidenceRoot"],original["sha256"])}
             occupied.update(tuple(pin["handle"][k] for k in ("namespace","revision","object")) for pin in roster)
             bindings=[("scope",G(V("metric"),"/scope")),
-                ("retainedCandidate",R(state=C("retained-supported-metric-surface"),canonicalMutation=C(False),
+                ("retainedCandidate",R(state=T(Q("eq",G(V("metric"),"/state"),C(METRIC_OBSERVED_PATCH)),
+                    C("retained-independently-observed-open-metric-surface"),C("retained-supported-metric-surface")),
+                    canonicalMutation=C(False),
                     scope=V("scope"),representation=G(V("metric"),"/representation"),
                     constructiveEvidence=metric_originals(V("metric"),"fit"),validationEvidence=metric_originals(V("metric"),"heldout"),
                     rigBindingGeometryDigest=G(V("metric"),"/rigBindingGeometryDigest"),
@@ -808,7 +871,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             unresolved=Merge(V("metric"),R(independentMaterial=C(None),independentRig=C(None),
                 riggedAppearanceScene=C(None),frozenDiffuseScene=C(None),frozenDiffuseViewPolicy=C(None),independentElements=C([])))
             body=Require(Both(Q("eq",I("/identity"),C(identity)),Q("eq",I("/request/scope"),C(key)),evidence_check),
-                L([("metric",program["body"])],T(Q("eq",G(V("metric"),"/state"),C(METRIC_READY)),
+                L([("metric",program["body"])],T(metric_candidate_available(V("metric")),
                     L(bindings,result),unresolved)),"exact-Creator-K01-target-and-original-capture-roster")
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",

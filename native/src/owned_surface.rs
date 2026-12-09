@@ -86,11 +86,16 @@ impl Policy{
 struct Topology{edges:BTreeMap<Edge,Vec<Use>>,neighbors:Vec<BTreeSet<usize>>,incident:Vec<Vec<usize>>,boundaries:Vec<Vec<usize>>,components:usize,genus:usize}
 
 fn topology(mesh:&Mesh,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Topology>{
-    if mesh.vertices.len()>p.vertices||mesh.faces.len()>p.faces||mesh.faces.is_empty(){return Err("E_LIMIT: actual editable surface extent".into());}
+    if mesh.vertices.len()>p.vertices||mesh.faces.len()>p.faces{return Err("E_LIMIT: actual editable surface extent".into());}
+    topology_core(mesh,p.area,b,c)
+}
+
+fn topology_core(mesh:&Mesh,minimum_double_area:f64,b:&mut Budget,c:&AtomicBool)->Result<Topology>{
+    if mesh.faces.is_empty(){return Err("E_LIMIT: actual editable surface extent".into());}
     let mut edges=BTreeMap::<Edge,Vec<Use>>::new();let mut unique=BTreeSet::new();let mut neighbors=vec![BTreeSet::new();mesh.vertices.len()];let mut incident=vec![Vec::new();mesh.vertices.len()];
     for(index,face)in mesh.faces.iter().enumerate(){b.charge(96,c)?;let mut key=face.vertices;key.sort_unstable();
         if key[0]==key[1]||key[1]==key[2]||key[2]>=mesh.vertices.len()||key.iter().any(|i|!mesh.vertices[*i].active)||!unique.insert(key){return Err("E_TOPOLOGY: unique actual triangle incidence".into());}
-        if finite(length(normal(mesh,face)))?<=p.area{return Err("E_TOPOLOGY: unresolved actual face area".into());}
+        if finite(length(normal(mesh,face)))?<=minimum_double_area{return Err("E_TOPOLOGY: unresolved actual face area".into());}
         for i in 0..3{let from=face.vertices[i];let to=face.vertices[(i+1)%3];edges.entry(edge(from,to)).or_default().push(Use{face:index,from,to,opposite:face.vertices[(i+2)%3]});
             neighbors[from].insert(to);neighbors[to].insert(from);incident[from].push(index);}
     }
@@ -118,6 +123,29 @@ fn topology(mesh:&Mesh,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Topology>{
     let chi=active as i128-edges.len()as i128+mesh.faces.len()as i128;
     let twice=2*components as i128-boundaries.len()as i128-chi;if twice<0||twice%2!=0{return Err("E_TOPOLOGY: orientable surface Euler characteristic".into());}
     Ok(Topology{edges,neighbors,incident,boundaries,components,genus:usize::try_from(twice/2)?})
+}
+/// Reuse the renderer-neutral manifold proof before retaining a measured sheet.
+pub(crate) fn inspect_measured_open_topology(vertices:&[Point],triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
+    b.with_live_scope(|b|{
+        b.reserve(bytes(vertices.len(),1024)?.checked_add(bytes(triangles.len(),1792)?)
+            .ok_or("E_LIMIT: measured open topology scratch")?)?;
+        let mut mesh=Mesh{vertices:Vec::new(),faces:Vec::new(),fixed:BTreeSet::new(),features:BTreeMap::new(),
+            target:0.,expected_components:0,expected_boundaries:None,expected_genus:None,recover_uv:false,
+            exact_appearance:false,history:Vec::new(),deviation:0.};
+        mesh.vertices.try_reserve_exact(vertices.len())?;
+        mesh.faces.try_reserve_exact(triangles.len())?;
+        for &position in vertices{
+            b.charge(16,c)?;
+            mesh.vertices.push(Vertex{position,uv:[0.;2],weights:BTreeMap::new(),sources:Vec::new(),active:true});
+        }
+        for &vertices in triangles{
+            b.charge(16,c)?;
+            mesh.faces.push(Face{vertices,label:String::new(),material:None,sources:Vec::new()});
+        }
+        let actual=topology_core(&mesh,0.,b,c)?;
+        if actual.boundaries.is_empty(){return Err("E_TOPOLOGY: measured open surface cannot imply a closed solid".into());}
+        Ok([actual.components,actual.boundaries.len(),actual.genus])
+    })
 }
 fn intersections(mesh:&Mesh,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let hierarchy=crate::native_geometry::Bvh::build(mesh.faces.len(),8,|i|Ok(mesh.faces[i].vertices.map(|v|mesh.vertices[v].position)),b,c)?;

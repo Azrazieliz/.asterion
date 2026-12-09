@@ -117,7 +117,8 @@ def inherited_character_geometry_program(namespace,plan,operations):
                 conventionalMeshEqualsNativeEditableTopology=C(False),nativeEditableStateRetained=C(True)),
             "reopen the exact conventional owner projection rather than calling it edit-equivalent"),
             L([("verification",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),
-                "requirements":V("requirements"),"policy":policy})],
+                "requirements":V("requirements"),"policy":policy,
+                "openDepthEvidence":G(V("original"),"/originalOpenDepthEvidence",C(None))})],
                 Require(Q("eq",G(V("verification"),"/state"),C("verified-structure")),
                     V("verification"),"actual inherited editable structure and rig must survive independent conventional reopening")))),
     ],T(projection,result_for(True),result_for(False)))

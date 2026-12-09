@@ -436,6 +436,14 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         if !length.is_finite()||length==0.{return Err("E_TOPOLOGY: open patch shading orientation is unresolved".into());}
         *normal=scale(*normal,1./length);
     }
+    let retained_topology=if request["retainObservedCharacterPatch"]==true{
+        let actual=crate::owned_surface::inspect_measured_open_topology(&vertices,&faces,b,c)?;
+        if actual[0]!=count(&request["connectedComponents"])? || actual[1]!=count(&request["boundaryLoops"])?
+            || (!request["genusSum"].is_null()&&actual[2]!=count(&request["genusSum"])?){
+            return Err("E_UNACCEPTED: measured open Character patch disagrees with its enrolled topology".into());
+        }
+        Some(actual)
+    }else{None};
     let bvh=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
     let verdict=(||->Result<_>{
         let (pairs,hits)=bvh.surface_intersections(&faces,p.pairs,1,b,c)?;
@@ -515,7 +523,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                     "registeredProjection":report["camera"],"calibrationLandmarks":report["calibrationRegistration"]["actualCalibrationWorldLandmarks"]
                 }))})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"threeCornerObservedCells":triangular_cells,
-        "boundaryEdges":boundary_edges,
+        "boundaryEdges":boundary_edges,"verifiedObservedCharacterTopology":retained_topology.map(|[components,boundaries,genus]|json!({
+            "connectedComponents":components,"boundaryLoops":boundaries,"genusSum":genus,"closedVertexLinkTopology":false})),
         "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,
         "multiViewFitRequested":fusion.is_some(),"multiViewFitJointRaySupport":fusion.is_some(),
         "sharedOriginalCalibrationSigmaMetres":fusion.as_ref().map(|v|v.shared_sigma),"supportedFittingVerticesBeforeMeshing":if fusion.is_some(){Some(fused.len())}else{None},"boundaryOnlyHoldoutRays":boundary_only,
@@ -805,8 +814,14 @@ mod tests{
         partial.samples.retain(|sample|sample.heldout||sample.pixel!=4);
         assert!(surface(&partial,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());
         let mut enrolled=request.clone();enrolled["allowTriangularObservedCells"]=json!(true);
+        enrolled["retainObservedCharacterPatch"]=json!(true);
+        enrolled["connectedComponents"]=json!(1);
         let triangle=surface(&partial,&sources,domain,&prior,&enrolled,"fabric",&p,None,&mut b,&c).unwrap();
         assert_eq!(triangle["report"]["threeCornerObservedCells"],1);
+        assert_eq!(triangle["report"]["verifiedObservedCharacterTopology"],json!({
+            "connectedComponents":1,"boundaryLoops":1,"genusSum":0,"closedVertexLinkTopology":false}));
+        enrolled["boundaryLoops"]=json!(2);
+        assert!(surface(&partial,&sources,domain,&prior,&enrolled,"fabric",&p,None,&mut b,&c).is_err());
         assert_eq!(triangle["component"]["triangles"].as_array().unwrap().len(),1);
         assert!(!triangle["component"]["reconstructionEvidence"]["fitPixels"].as_array().unwrap().contains(&json!(4)));
         let mut world=serde_json::from_value::<Vec<Point>>(result["component"]["vertices"].clone()).unwrap();

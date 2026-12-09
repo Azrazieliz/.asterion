@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from ..knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj,Program,character_voice_contract
 from ..knowledge_vocal_acquisition import compile_vocal_identity
-from ..knowledge_character_metric_surface import HIDDEN_UNRESOLVED, METRIC_READY, RESULT_SCHEMA, creator_metric_port_rows
+from ..knowledge_character_metric_surface import (HIDDEN_UNRESOLVED, METRIC_OBSERVED_PATCH, RESULT_SCHEMA,
+    creator_metric_port_rows, metric_candidate_available)
 from ..knowledge_providers import ordinary_contract
 from ..knowledge_vocal_nasal import native_nasal_scope_functions
 from .knowledge_reconstruction_native import G,All,Not,Unique,Flat
@@ -101,6 +102,8 @@ def portable_metric_frozen_program():
     frozen_paint=V("frozenPaint");painted_mesh=G(frozen_paint,"/asset")
     paint_digest={"op":"digest","domain":METRIC_FROZEN_DIFFUSE_DOMAIN,"value":frozen_paint}
     supported=V("usePaint")
+    observed_patch=Q("eq",G(candidate,"/state"),C(METRIC_OBSERVED_PATCH))
+    witness=G(candidate,"/diagnostics/openDepthEvidence",C(None))
     scope_digest={"op":"digest","domain":"K01-retained-frozen-measured-scope/v1","value":scope}
     no_attachments={"op":"digest","domain":"K01-retained-frozen-metric-no-attachment/v1","value":R(
         scope=scope_digest,geometry=G(candidate,"/rigBindingGeometryDigest"),attachmentAuthority=C(False))}
@@ -132,12 +135,19 @@ def portable_metric_frozen_program():
             C(True),"one immutable original-observed Character geometry candidate")),
         ("candidate",G({"op":"native.invoke","request":R(operation=C(METRIC_OPERATION),revision=C("self"),
             inputs=R(request=R(candidateDigest=G(enrollment,"/candidateDigest"))))},"/result")),
-        ("geometry",Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),Q("eq",G(candidate,"/state"),C(METRIC_READY)),
+        ("geometry",Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),metric_candidate_available(candidate),
             Q("eq",G(candidate,"/canonicalMutation"),C(False)),Q("eq",G(candidate,"/candidateDigest"),G(enrollment,"/candidateDigest")),
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(scope,G(candidate,"/representation"),G(candidate,"/diagnostics"))),
             Q("eq",G(candidate,"/rigBindingGeometryDigest"),G(enrollment,"/bindingGeometryDigest")),
             Q("eq",G(candidate,"/rigBindingGeometryDigest"),metric_rig_geometry_digest(scope,G(candidate,"/representation"))),
             Q("eq",G(candidate,"/representation/units"),C("m")),
+            T(observed_patch,Both(
+                Q("eq",G(enrollment,"/wholeCharacterCoverageCertified",C(None)),C(False)),
+                Q("eq",G(candidate,"/diagnostics/unobservedGeometryState"),C("not-constructed")),
+                Q("eq",G(candidate,"/representation/topology/closedVertexLinkTopology"),C(False)),
+                Q("eq",G(witness,"/schema"),C("asterion.open-depth-export-evidence/1")),
+                Q("eq",Len(G(witness,"/components")),C(1)),
+                Q("eq",G(At(G(witness,"/components"),C(0)),"/component"),G(scope,"/component"))),C(True)),
             Q("gt",Len(G(candidate,"/representation/triangles")),C(0))),
             G(candidate,"/representation"),"actual retained exact geometry, not an asserted rig or measured texture")),
         ("frozenPaint",G(candidate,"/frozenDiffuseScene",None)),
@@ -163,7 +173,10 @@ def portable_metric_frozen_program():
         ("bodyDigest",T(supported,paint_digest,G(candidate,"/candidateDigest"))),
         ("attachment",T(supported,G(frozen_paint,"/attachmentCorrespondenceDigest"),no_attachments)),
         ("handle",R(namespace=G(page,"/namespace"),revision=G(page,"/revision"),object=profile)),
-    ],R(state=T(supported,C(METRIC_FROZEN_DIFFUSE_STATE),C("measured-original-fit-frozen-geometry-no-rig-authority")),asset=V("exactPaint"),
+    ],R(state=T(supported,C(METRIC_FROZEN_DIFFUSE_STATE),C("measured-original-fit-frozen-geometry-no-rig-authority")),
+        asset=T(observed_patch,Merge(V("exactPaint"),R(originalOpenDepthEvidence=witness,
+            retainedGeometryCoverage=R(observedOpenPatchOnly=C(True),wholeCharacterCoverageCertified=C(False),
+                omittedGeometryState=C("not-constructed")))),V("exactPaint")),
         bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),attachmentCorrespondenceDigest=V("attachment"),
         inferenceAndEvidence=Merge(R(originals=G(candidate,"/diagnostics/sources"),canonical=C(False),
             rigUsed=C(False),diagnosticColorOnly=Not(supported)),T(supported,R(
@@ -271,7 +284,7 @@ def metric_fit_program():
         ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None)),
         ("retainedRig",G(candidate,"/independentRig",None)),("retainedRigBody",G(rig,"/nativeRiggedBody",None))],
         Require(Both(material_scope,rig_scope,scene_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
-            Q("eq",G(candidate,"/state"),C(METRIC_READY)),
+            metric_candidate_available(candidate),
             Q("eq",G(candidate,"/canonicalMutation"),C(False)),
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
                 G(candidate,"/representation"),G(candidate,"/diagnostics"))),
@@ -311,7 +324,7 @@ def metric_reconstruction_operation(namespace,plan,operations):
                 studyDigest=G(V("candidate"),"/candidateDigest")))),
         L([
             ("candidate",Require(Both(Q("eq",G(V("candidate"),"/schema"),C(RESULT_SCHEMA)),
-                Q("eq",G(V("candidate"),"/state"),C(METRIC_READY)),
+                metric_candidate_available(V("candidate")),
                 Q("eq",G(V("candidate"),"/scope/canonicalIdentity"),I("/objective/identity")),
                 Q("eq",G(V("candidate"),"/canonicalMutation"),C(False))),V("candidate"),
                 "actual-source-backed-metric-Character-candidate")),
@@ -319,7 +332,9 @@ def metric_reconstruction_operation(namespace,plan,operations):
             ("roots",Unique(Map(creator_metric_port_rows(G(At(V("enrolled"),C(1)),"/roster"),I("/evidence")),
                 G(At(V("item"),C(0)),"/root")))),
             ("uncertainty",List(R(scope=C("Character reconstruction"),status=C("inferred-unaccepted"),
-                reason=C("Closed original-depth geometry is fitted; only separately verified rig and material are reusable. Unseen identity remains unacquired.")))),
+                reason=T(Q("eq",G(V("candidate"),"/state"),C(METRIC_OBSERVED_PATCH)),
+                    C("Only independently observed open surfaces are retained. Unseen geometry was not constructed; there is no whole-body or rig claim."),
+                    C("Closed original-depth geometry is fitted; only separately verified rig and material are reusable. Unseen identity remains unacquired."))))),
         ],R(fits=R(**{METRIC_FIT:R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("K01"),
             kind=C("measured-metric-reconstruction"),value=V("candidate"),program=C(metric_fit_program()),
             contract=C(metric_reconstruction_contract()),resources=C([]),sourceScope=R(sourceRoots=V("roots"),

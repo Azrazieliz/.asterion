@@ -290,7 +290,8 @@ pub(super) fn bind_frozen_metric(candidate:&Value,appearance:&Value,b:&mut Budge
     let input=digest_pin(&candidate["candidateDigest"])?;
     let geom=digest_pin(&candidate["rigBindingGeometryDigest"])?;
     if candidate["schema"]!="asterion.character-measured-metric-surface/1"||
-        candidate["state"]!="supported-inferred-metric-surface"||candidate["canonicalMutation"]!=false||
+        !matches!(candidate["state"].as_str(),Some("supported-inferred-metric-surface"|"independently-observed-open-metric-surface"))||
+        candidate["canonicalMutation"]!=false||
         surface["frame"]!=scope["frame"]||surface["units"]!="m"||appearance["scope"]!=*scope||
         appearance["geometrySource"]["candidateDigest"]!=input||appearance["bindingGeometryDigest"]!=geom||
         appearance["canonicalMutation"]!=false||appearance["schema"]!="asterion.creator-character-metric-material/1"{

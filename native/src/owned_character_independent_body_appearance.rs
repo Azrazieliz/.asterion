@@ -808,8 +808,14 @@ pub(super) fn fit_creator_metric_appearance(candidate:&Value,request:&Value,poli
     let result=b.with_live_scope(|b|->Result<Value>{
         let scope=&candidate["scope"];let representation=&candidate["representation"];
         let grant=&policy["retainedAppearance"];
-        if candidate["state"]!="retained-supported-metric-surface"||candidate["canonicalMutation"]!=false||
-            representation["units"]!="m"||representation["frame"]!=scope["frame"]||representation["topology"]["boundaryLoops"]!=0||
+        let topology=&representation["topology"];
+        let open=matches!(candidate["state"].as_str(),Some("retained-independently-observed-open-metric-surface"));
+        let topology_admitted=if open{
+            topology["closedVertexLinkTopology"]==false&&topology["boundaryLoops"].as_u64().is_some_and(|n|n>0)&&
+                representation["reconstructionEvidence"]["schema"]=="asterion.open-depth-sheet-kept-observations/1"
+        }else{candidate["state"]=="retained-supported-metric-surface"&&topology["boundaryLoops"]==0};
+        if !topology_admitted||candidate["canonicalMutation"]!=false||
+            representation["units"]!="m"||representation["frame"]!=scope["frame"]||
             scope["canonicalForm"]!=grant["characterForm"]||scope["registeredPose"]!=grant["registeredStateSha256"]||
             scope["registeredConfigurationSha256"]!=grant["bareConfigurationSha256"]||
             scope["component"]!=grant["component"]||request["component"]!=scope["component"]||request["frame"]!=scope["frame"]{
