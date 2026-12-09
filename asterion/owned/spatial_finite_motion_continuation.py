@@ -2,7 +2,7 @@
 from ..knowledge_motion import _rational
 from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
 from .production_native import native_invocation,native_result
-from .spatial_finite_motion_native import EXTRA
+from .spatial_finite_motion_native import CHARACTER,EXTRA
 from .spatial_retained_scene_native import INPUT as SAVED
 from .visual_tiling_native import _request
 
@@ -56,6 +56,16 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
         L([("scope",Require(Q("eq",Len(current_sources),Len(authorities)),C(True),"exact retained finite Motion roster"))],
             Require(Q("eq",Len(Filter(Range(C(0),Len(authorities)),comparable,"lane")),Len(authorities)),
                 C(True),"every exact concurrent finite original Motion authority must remain live on resume")))
+    character_pin=G(state,"/prepared/characterSource",C(None))
+    character_selection=G(captured,"/"+CHARACTER,C(None))
+    character_renewal=L([("renewedCharacter",Call("finite.read-character",character_selection))],
+        Require(Q("eq",G(V("renewedCharacter"),"/nativeCharacterSource"),character_pin),
+            C(True),"same live K01 Character provenance, measured body and rig on every resumed stage"))
+    character_lease=T(Q("eq",first,C(True)),C(True),
+        T(Q("eq",character_selection,C(None)),Require(Q("eq",character_pin,C(None)),C(True),
+            "same Character authority roster while finite E04 was suspended"),
+            Require(Q("ne",character_pin,C(None)),character_renewal,"retained finite Character source provenance")))
+    saved_pin=G(state,"/prepared/scenePin",G(state,"/prepared/restScene/nativeRetainedScene",C(None)))
     render_duration=G(state,"/prepared/duration")
     journal_rows=G(state,"/frames")
     index=Len(journal_rows)
@@ -84,7 +94,8 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
     out=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=G(state,"/frameCount"),duration=render_duration),
         construction=R(scene=G(state,"/prepared/scene"),sourceTimes=G(state,"/prepared/knots"),
-            sourceClocks=G(state,"/prepared/sourceClocks",C([])),frameJournal=journal_rows,
+            sourceClocks=G(state,"/prepared/sourceClocks",C([])),
+            characterSource=G(state,"/prepared/scene/nativeCharacterSource",C(None)),frameJournal=journal_rows,
             sourcePins=G(state,"/prepared/scene/timeline/sourcePins"),playback=playback,collisionClaimed=C(False),
             motionInterpretation=G(state,"/prepared/motionInterpretation",C("kinematic-translation-only")),empiricalAcceptance=C("pending"),
             inspectionEndpoint=G(V("terminal"),"/metadata"),conventionalEncoding=G(V("encoded"),"/metadata")),
@@ -104,9 +115,9 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
         ("state",T(first,front,Require(Both(Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/frontier/schema"),C(STATE)),
             Q("eq",G(prior,"/frontier/frameCount"),count),Q("le",Len(G(prior,"/frontier/frames")),count)),
             G(prior,"/frontier"),"exact authenticated finite spatial continuation frontier"))),
-        ("lease",T(first,C(True),lease)),
+        ("lease",T(first,C(True),lease)),("characterLease",character_lease),
         ("sceneLease",T(Both(Q("eq",first,C(False)),Q("ne",G(captured,"/"+SAVED,C(None)),C(None))),
-            Call("retained-scene.renew",G(captured,"/"+SAVED),G(state,"/prepared/restScene/nativeRetainedScene")),C(True))),
+            Call("retained-scene.renew",G(captured,"/"+SAVED),saved_pin),C(True))),
         ("complete",Both(Q("eq",first,C(False)),Q("eq",index,count))),
         ("step",T(T(first,C(True),V("complete")),R(state=state,artifact=C(None)),step)),
         ("next",G(V("step"),"/state")),

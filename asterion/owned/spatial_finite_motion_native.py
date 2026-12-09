@@ -3,11 +3,13 @@ from ..knowledge_motion import _rational
 from ..knowledge_motion_native_finite import OPERATION as SAMPLE,contract as sample_contract
 from ..knowledge_providers import A,At,Both,C,Call,Concat,Filter,Fold,G,I,L,Len,List,Map,Merge,Q,R,Range,Require,T,V,Z
 from .animation_exports import selected_export
+from .character_scene_cooperation import invoke_character_cooperation
 from .production_native import native_invocation,native_result,scoped_request,uuid_functions
 from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT,source_functions
 
 CLIP="finiteMotionSource"
 EXTRA="additionalFiniteMotionSources"
+CHARACTER="nativeCharacterScene"
 KIND="native-finite-spatial-motion"
 TASK="native-finite-spatial-motion-task"
 HINGE="component-hinge-angle"
@@ -21,7 +23,7 @@ def clip_slot(*,additional=False):
 
 
 def defaults():
-    return {CLIP:None,EXTRA:[],SAVED:None,SAVED_OBJECT:"","nativeScene":None,"motionSystem":"","motionComponent":"",
+    return {CLIP:None,EXTRA:[],SAVED:None,SAVED_OBJECT:"",CHARACTER:None,"nativeScene":None,"motionSystem":"","motionComponent":"",
         "motionStartMillis":0,"motionDurationMillis":1000,"outputFormat":"apng","playback":"once","view":None}
 
 
@@ -29,6 +31,7 @@ def build(namespace,plan,operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
     frames,height,width=plan["extent"]
     f={**uuid_functions(),**source_functions(allow_native_optical=True)}
+    f["finite.read-character"]=invoke_character_cooperation()
     g=lambda value,path,default=None:G(value,path,C(default))
     row,time=V("item"),V("time")
     motion=V("driver")
@@ -61,9 +64,16 @@ def build(namespace,plan,operations):
             V("requestedTarget"),"selected E04 target must match the pinned original K06 target"))
     candidate=Filter(T(on_joint,joints,parts),T(Q("eq",V("targetId"),C(None)),C(True),Q("eq",G(row,"/id"),V("targetId"))))
     unanimated=Q("eq",g(scene,"/timeline"),C(None))
-    scene_choice=T(Q("eq",I("/"+SAVED),C(None)),I("/nativeScene"),
-        Require(Q("eq",I("/nativeScene"),C(None)),G(Call("retained-scene.read",I("/"+SAVED),I("/"+SAVED_OBJECT)),"/scene"),
-            "use one exact saved E03 or supplied native metric scene"))
+    character=g(inputs,"/"+CHARACTER)
+    raw_scene=g(inputs,"/nativeScene")
+    saved_scene=g(inputs,"/"+SAVED)
+    has_character=Q("ne",character,C(None))
+    active_sources=Len(Filter(List(character,raw_scene,saved_scene),Q("ne",row,C(None))))
+    scene_choice=Require(Q("eq",active_sources,C(1)),
+        T(has_character,Call("finite.read-character",character),
+            T(Q("ne",saved_scene,C(None)),
+                G(Call("retained-scene.read",saved_scene,g(inputs,"/"+SAVED_OBJECT,"")),"/scene"),raw_scene)),
+        "use one exact signed K01, saved E03 or supplied native metric scene")
     from_clock=G(V("range"),"/last")
     span_row=V("spanRow")
     proof={"op":"fold","value":V("supports"),"initial":R(valid=C(True),last=start),
@@ -172,7 +182,7 @@ def build(namespace,plan,operations):
     if not staged:
         result=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
-        samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
+        samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,characterSource=g(V("sourceScene"),"/nativeCharacterSource"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
         trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=G(first,"/sampled"),motionInterpretation=interpretation,
         cooperatingFiniteMotions=Map(tracks,R(source=G(row,"/pin"),component=T(Q("eq",G(row,"/channel/target/kind"),C("component")),G(row,"/channel/target/id"),C(None)),
             target=G(row,"/channel/target"),kind=G(row,"/interpretation"))),
@@ -220,7 +230,8 @@ def build(namespace,plan,operations):
     ]
     if staged:
         from .spatial_finite_motion_continuation import continuation
-        prepared=L(setup,R(scene=V("animated"),restScene=V("sourceScene"),knots=primary_knots,sourceClocks=original_clocks,duration=span,
+        prepared=L(setup,R(scene=V("animated"),scenePin=g(V("sourceScene"),"/nativeRetainedScene"),
+            characterSource=T(has_character,g(V("sourceScene"),"/nativeCharacterSource"),C(None)),knots=primary_knots,sourceClocks=original_clocks,duration=span,
             system=G(first,"/sampled/system"),frame=G(first,"/sampled/frame"),
             units=G(first,"/sampled/units"),domain=G(first,"/sampled/domain"),motionInterpretation=interpretation,
             sourceAuthorities=Map(tracks,R(system=G(row,"/sampled/system"),frame=G(row,"/sampled/frame"),

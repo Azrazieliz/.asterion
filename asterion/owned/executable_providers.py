@@ -1132,6 +1132,7 @@ class ExecutableNativeConstructor:
                         if extent[0]>=2:
                             from .spatial_finite_motion_native import KIND as FINITE_SPATIAL,clip_slot,defaults as finite_defaults
                             from .animation_exports import format_control
+                            from .character_scene_cooperation import character_slot
                             finite_formats=format_control()
                             finite_formats["options"]=[choice for choice in finite_formats["options"] if choice["value"]!="ugoira"]
                             finite_operation="produce/finite-spatial-motion/"+label
@@ -1148,7 +1149,7 @@ class ExecutableNativeConstructor:
                                 "title":"Observed spatial motion","description":"Use an observed Motion range once without wrapping or filling gaps.",
                                 "actions":{"produce":{"operation":finite_operation,"mode":"creative"}},
                                 "actionLabels":{"produce":"Render observed Motion"},
-                                "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),clip_slot(),clip_slot(additional=True)],
+                                "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),character_slot(),clip_slot(),clip_slot(additional=True)],
                                 "parameterControls":[
                                     {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
                                         "maximum":86400000,"default":0},
@@ -1241,7 +1242,7 @@ class ExecutableNativeConstructor:
                                     "actions":{"produce":{"operation":finite_staged,"mode":"creative","taskOperation":finite_staged,
                                         "continuationProtocol":"asterion.continuation/1"}},
                                     "actionLabels":{"produce":"Render recoverable observed Motion"},
-                                    "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),clip_slot(),clip_slot(additional=True)],
+                                    "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),character_slot(),clip_slot(),clip_slot(additional=True)],
                                     "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":2,
                                         "maximum":long_render["maximumFrames"],"default":extent[0]},
                                         {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
