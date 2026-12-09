@@ -152,6 +152,20 @@ fn character_metric_port_admitted(profile:&Value,identity:Option<&str>,handle:&V
     Ok(matched)
 }
 
+/// A shared signed calibration object is an invariant original input. The
+/// ordinal, paired capture cohorts and caller provenance belong to the
+/// independently admitted occurrence, not to the object's immutable port.
+fn metric_native_original(handle:&Value,digest:&Value,record:&Value,rights:&Value)->Value{
+    json!({"root":digest,"sha256":digest,"source":handle,"native":record,
+        "rightsReceipt":rights,"provenance":{"sources":[digest]},
+        "epistemic":"retained-signed-native-source","claimsCanonicalTruth":false})
+}
+fn metric_native_occurrence(source:&Value,handle:&Value)->Value{
+    json!({"source":handle,"root":source["digest"],"sourceGroups":source["groups"],
+        "sourceProvenance":source["provenance"],"pinnedSourceGroups":source["pin"]["sourceGroups"],
+        "pinnedProvenance":source["pin"]["provenance"]})
+}
+
 impl NativeSession{
     fn corpus_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).ok_or("E_PERMISSION: native acquisition is a separately granted host effect")?;
@@ -195,7 +209,7 @@ impl NativeSession{
         match_original_selection(expected,&result["sampleDigest"],sources,b)?;
         let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
         let maximum=configuration["graphAcquisition"]["maximumSampleBytes"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE: actual prepared sample byte grant")?;
-        let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut metric_ports=BTreeMap::new();
+        let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut metric_ports=BTreeMap::new();let mut metric_occurrences=serde_json::Map::new();
         let mut port_reservations=Vec::new();
         let mut evidence=BTreeSet::from([operative::field(&result,"sampleDigest")?.to_owned()]);
         let mut retained=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;let mut handles=BTreeMap::new();
@@ -208,9 +222,13 @@ impl NativeSession{
                 if operative::digest("native-acquisition-native-record",&record)?!=operative::field(source,"digest")?{return Err("E_STALE: exact paired native source record changed".into());}
                 evidence.insert(operative::field(source,"digest")?.to_owned());
                 if character_metric_port_admitted(profile,character_identity,&handle,&source["digest"],None,b)?{
-                    metric_port=Some(json!({"root":source["digest"],"sha256":source["digest"],"source":handle,"native":record,
-                        "groups":groups,"rightsReceipt":row["rightsReceipt"],"provenance":source.get("provenance").unwrap_or(&row["provenance"]),
-                        "epistemic":"retained-signed-native-source","claimsCanonicalTruth":false}));
+                    metric_port=Some(metric_native_original(&handle,&source["digest"],&record,&row["rightsReceipt"]));
+                    let occurrence=metric_native_occurrence(source,&handle);
+                    let bytes=crate::native_program::value_bytes(&occurrence,b.limits.memory_bytes,0)?;
+                    retained=retained.checked_add(bytes).ok_or("E_LIMIT: actual K01 calibrated source occurrence state")?;
+                    port_reservations.push(self.reserve_external(bytes.checked_add(1024)
+                        .ok_or("E_LIMIT: retained original K01 occurrence")?)?);
+                    metric_occurrences.insert(name.clone(),occurrence);
                 }
                 originals.insert(name.clone(),record);
             }else if source["kind"]=="original-media"{
@@ -280,6 +298,7 @@ impl NativeSession{
         let mut sample=json!({"ordinal":ordinal,"fields":fields,"evidence":evidence,"groups":groups,"preparation":receipts,
              "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":"construction","mediaAssets":media});
         if !metric_ports.is_empty(){sample["characterMetricPorts"]=json!(metric_ports);}
+        if !metric_occurrences.is_empty(){sample["characterMetricNativeOccurrences"]=Value::Object(metric_occurrences);}
         for key in ["provenance","memoryRights"]{if let Some(value)=row.get(key){sample[key]=value.clone();}}
         if crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?>maximum{return Err("E_RESOURCE_EXHAUSTED: complete sample and actual provenance retention".into());}Ok(sample)
     }
@@ -394,6 +413,9 @@ impl NativeSession{
                     let mut provenance=sample.get("provenance").cloned().unwrap_or_else(||json!({}));
                     if !provenance.is_object(){return Err("E_TYPE: actual original acquisition provenance".into());}
                     provenance["nativeAcquisition"]=json!({"corpus":observed[corpus],"ordinal":ordinal,"sources":sample["evidence"],"groups":sample["groups"],"preparation":sample["preparation"]});
+                    if let Some(occurrences)=sample.get("characterMetricNativeOccurrences"){
+                        provenance["nativeAcquisition"]["metricNativeOccurrences"]=occurrences.clone();
+                    }
                     if provenance.get("groups").is_none(){provenance["groups"]=sample["groups"].clone();}
                     // Retain original source/work and optional memory grants
                     // exactly. A construction grant never invents them.
@@ -522,6 +544,26 @@ impl NativeSession{
         for selection in [json!(["wrong-source"]),json!(["unsupported-root"]),json!(["pose-evidence","pose-evidence"]),json!([])]{
             assert!(match_original_selection(Some(&selection),&sample,sources,&mut b).is_err());
         }
+    }
+
+    #[test]fn repeated_signed_calibration_keeps_one_original_and_separate_independent_occurrences(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let object=json!({"namespace":"owner","revision":"exact","object":"camera"});
+        let record=json!({"id":"camera","payload":{"calibration":[[1,0,0],[0,1,0],[0,0,1]]}});
+        let rights=json!({"purpose":"train_owned_candidate","grant":"fixed"});
+        let first=json!({"groups":["capture-a"],"sources":{"frame-registration":{"kind":"native-record","digest":"same-record",
+            "groups":["original-camera"],"provenance":{"work_group":"left-registered-capture"}}}});
+        let second=json!({"groups":["capture-b"],"sources":{"frame-registration":{"kind":"native-record","digest":"same-record",
+            "groups":["original-camera"],"provenance":{"work_group":"right-registered-capture"}}}});
+        for row in [&first,&second]{assert!(construction_groups(row,&json!([]),&mut b).is_ok());}
+        assert!(construction_groups(&second,&json!(["right-registered-capture"]),&mut b).is_err());
+        let a=&first["sources"]["frame-registration"];let d=&second["sources"]["frame-registration"];
+        let invariant=metric_native_original(&object,&a["digest"],&record,&rights);
+        assert_eq!(invariant,metric_native_original(&object,&d["digest"],&record,&rights));
+        assert_ne!(metric_native_occurrence(a,&object),metric_native_occurrence(d,&object));
+        assert_ne!(invariant,metric_native_original(&object,&d["digest"],&record,&json!({"grant":"other"})));
+        assert_ne!(invariant,metric_native_original(&object,&json!("changed-record"),&record,&rights));
     }
 
     #[test]fn shared_corpus_only_ports_original_k01_sources_from_the_target_canonical_roster(){
