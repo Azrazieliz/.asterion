@@ -3799,3 +3799,8 @@ geometry solve checks directed angle and area signs before freezing
 the symmetric operator. The existing separate appearance solve is
 unmodified. A future irregular-chart fixture checks reproduction of
 an affine metric field without using the interior value as an anchor.
+
+The sparse reconstruction now independently encloses the final
+original metric equations using directed arithmetic and records the
+upper residual bound. It does not confuse a cancellation-rounded
+recursive solver residual with an independently re-observed equation.

@@ -121,13 +121,26 @@ fn sparse_harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary
                 norm=next_norm;
             }
         }
-        // Re-evaluate the original metric equations on the final geometry.
-        // Iterated residuals or a solver stop flag cannot certify the patch.
+        // Independent outward arithmetic re-evaluates the source metric
+        // equations. Recursive solver residuals cannot certify this field
+        // and a nearly canceled equation cannot pass by rounding to zero.
+        use crate::owned_mechanics::interval::{Range,sqrt_range};
         let mut worst=0f64;
-        for (row,&index) in moving.iter().enumerate(){
-            let mut length=0f64;
-            for axis in 0..N{length=length.hypot(residual_at(index,axis,values,b)?/diagonal[row]);}
-            worst=worst.max(length);
+        for &index in moving{
+            let mut den=Range::exact(0.);
+            let mut errors=[Range::exact(0.);N];
+            for (&neighbor,&weight) in &adjacency[index]{
+                b.charge(u64::try_from(N)?.saturating_mul(24).saturating_add(16),c)?;
+                let w=Range::exact(weight);den=den.add(w);
+                for axis in 0..N{
+                    if values[neighbor][axis]==values[index][axis]{continue;}
+                    errors[axis]=errors[axis].add(w.mul(Range::exact(values[neighbor][axis]).sub(Range::exact(values[index][axis]))));
+                }
+            }
+            let norm_squared=errors.into_iter().fold(Range::exact(0.),|bound,error|bound.add(error.div(den).square()));
+            let length=sqrt_range(norm_squared,b,c)?;
+            if !length.defined{return Ok(None);}
+            worst=worst.max(length.high);
         }
         Ok((worst<=tolerance).then_some(worst))
     })
@@ -563,7 +576,9 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
         "nativeGeometryEquation":{"solver":if sparse{"metric-pcg"}else{"metric-ordered-relaxation"},
             "operator":if cotangent{"positive-cotangent-from-original-metric-chart"}else{"symmetric-inverse-chart-edge-length"},
-            "maximumReevaluatedResidualMetres":geometry_residual,"heldoutUsedForFitting":false},
+            "maximumReevaluatedResidualMetres":geometry_residual,
+            "residualArithmetic":if sparse{"directed-independent-original-metric-equations"}else{"actual-numerical-equation-replay"},
+            "heldoutUsedForFitting":false},
         "targetOcclusionVerification":trapped,"revealedCounterpartVertices":revealed,
         "inputAuthority":"arithmetic over supplied observations; exact signed record binding is checked by the enrolled K01 operation",
         "independentSurfaceObservation":{"nondegenerateFaces":faces.len(),"exactTestedPairs":tested,"selfIntersection":false},
