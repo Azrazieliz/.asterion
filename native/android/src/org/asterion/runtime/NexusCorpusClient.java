@@ -517,12 +517,37 @@ public final class NexusCorpusClient implements Closeable {
             sameSnapshot(snapshot,result.getJSONObject("snapshot"));return result;
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: Nexus change stream",error);}
     }
+    /** A cached snapshot or an already-open regular descriptor cannot
+     * convert revoked owner research rights into a continuing read grant. */
+    public synchronized void checkResearchSnapshot(JSONObject snapshot)throws IOException{
+        try{
+            require(embedded&&snapshot.has("researchAuthorization"),"E_PERMISSION: embedded research snapshot required");
+            JSONObject actual=call("researchCheck",scoped(snapshot));
+            require(actual.getBoolean("live")&&snapshot.getString("id").equals(actual.getString("snapshotId"))&&
+                snapshot.getString("revision").equals(actual.getString("revision")),"E_REVOKED: exact research snapshot no longer live");
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: research grant revalidation",error);}
+    }
+    private synchronized void checkResearchOriginal(JSONObject snapshot,JSONObject receipt)throws IOException{
+        try{
+            JSONObject request=scoped(snapshot);
+            for(String key:new String[]{"assetId","assetRevision","originalSha256","purpose"})request.put(key,receipt.get(key));
+            JSONObject actual=call("researchCheck",request);
+            require(actual.getBoolean("live")&&snapshot.getString("id").equals(actual.getString("snapshotId")),
+                "E_REVOKED: exact research original no longer live");
+            for(String key:new String[]{"assetId","assetRevision","originalSha256","purpose"})
+                require(receipt.get(key).equals(actual.get(key)),"E_STALE: research original changed "+key);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: research original revalidation",error);}
+    }
     public final class Original implements Closeable {
         private final ParcelFileDescriptor descriptor;public final JSONObject receipt;private boolean finished;
-        private Original(ParcelFileDescriptor descriptor,JSONObject receipt){this.descriptor=descriptor;this.receipt=receipt;}
+        private final JSONObject researchSnapshot;
+        private Original(ParcelFileDescriptor descriptor,JSONObject receipt,JSONObject researchSnapshot){
+            this.descriptor=descriptor;this.receipt=receipt;this.researchSnapshot=researchSnapshot;
+        }
         public int descriptor()throws IOException {require(!finished,"E_STATE: original descriptor closed");return descriptor.getFd();}
         public void checkLive()throws IOException {try{checkProvider(Uri.parse(receipt.getString("uri")));
             require(!finished&&receipt.getLong("expiresAtEpochMs")>System.currentTimeMillis()&&!Thread.currentThread().isInterrupted(),"E_EXPIRED: original read grant expired or cancelled");
+            if(researchSnapshot!=null)checkResearchOriginal(researchSnapshot,receipt);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: original read grant",error);}}
         /** Imports only this working sample into a temporary native evidence
          * closure. The corpus catalog never accumulates duplicate media. */
@@ -563,7 +588,7 @@ public final class NexusCorpusClient implements Closeable {
                     require("groups".equals(key)?actual instanceof JSONArray:actual instanceof JSONObject,"E_TYPE: actual Nexus "+key);
                     receipt.put(key,actual instanceof JSONArray?new JSONArray(actual.toString()):new JSONObject(actual.toString()));
                 }
-                Original original=new Original(descriptor,receipt);original.checkLive();return original;
+                Original original=new Original(descriptor,receipt,embedded&&snapshot.has("researchAuthorization")?copy(snapshot):null);original.checkLive();return original;
             }catch(Exception error){descriptor.close();throw error;}
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_UNAVAILABLE: Nexus original descriptor",error);}
     }

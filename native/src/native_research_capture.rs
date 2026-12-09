@@ -73,12 +73,37 @@ fn restoring(s:&Value,plan:&Value)->bool{
         (post_submission(s)&&approved_original(s,&plan["source"]["sha256"])))
 }
 fn groups(pin:&Value)->Result<BTreeSet<String>>{
+    fn lineage(v:&Value)->Result<String>{
+        v.as_str().filter(|v|!v.trim().is_empty()&&v.len()<=4096&&!v.chars().any(char::is_control))
+            .map(str::to_owned).ok_or_else(||"E_EVIDENCE: exact original work lineage".into())
+    }
     let mut result=BTreeSet::new();
-    for field in ["sourceGroups","groups"]{
-        if pin[field].is_null(){continue;}
-        for group in array(pin,field,4096)?{
-            let value=group.as_str().filter(|v|!v.is_empty()&&v.len()<=4096).ok_or("E_EVIDENCE: exact original work lineage")?;
-            result.insert(value.to_owned());
+    if pin["contract"]=="asterion.nexus-corpus/1"{
+        // Collection/location records are provenance, not work lineage.
+        // Preserve them unchanged in the original pin. Only independently
+        // asserted sourceWork and groups are used as independent-source keys.
+        if let Some(work)=pin.get("provenance").and_then(|v|v.get("sourceWork")).filter(|v|!v.is_null()){
+            result.insert(lineage(work)?);
+        }
+        if !pin["groups"].is_null(){
+            for group in array(pin,"groups",4096)?{result.insert(lineage(group)?);}
+        }
+        let mut legacy=BTreeSet::new();
+        if !pin["sourceGroups"].is_null(){
+            for group in array(pin,"sourceGroups",4096)?{
+                if group.is_object(){
+                    for key in ["collectionId","kind","sourceIdentity"]{label(group,key,8192)?;}
+                }else{legacy.insert(lineage(group)?);}
+            }
+        }
+        // Earlier external corpus v1 adapters used actual string work
+        // groups in sourceGroups. Do not equate any structured source ID
+        // with that historical representation.
+        if result.is_empty(){result=legacy;}
+    }else{
+        for field in ["sourceGroups","groups"]{
+            if pin[field].is_null(){continue;}
+            for group in array(pin,field,4096)?{result.insert(lineage(group)?);}
         }
     }
     if result.is_empty(){return Err("E_EVIDENCE: original work lineage required".into());}Ok(result)
@@ -497,6 +522,16 @@ impl NativeSession{
 #[cfg(test)]
 mod future_capture_fixtures{
     use super::*;
+    #[test]fn nexus_structured_location_is_not_independent_work_lineage(){
+        let mut pin=json!({"contract":"asterion.nexus-corpus/1","sourceGroups":[
+            {"collectionId":"collection","kind":"registry-all","sourceIdentity":"location"}]});
+        assert!(groups(&pin).is_err());
+        pin["provenance"]=json!({"sourceWork":"work-1"});
+        pin["groups"]=json!(["subject-1"]);
+        let actual=groups(&pin).unwrap();
+        assert_eq!(actual.len(),2);assert!(actual.contains("work-1"));assert!(actual.contains("subject-1"));
+        assert!(!actual.contains("collection"));assert!(!actual.contains("location"));
+    }
     #[test]fn lease_refresh_never_changes_original_identity(){
         let a=json!({"namespace":"n","revision":"r","object":"o","lease":"old"});
         let mut b=a.clone();b["lease"]=json!("renewed");assert!(same_resource(&a,&b));

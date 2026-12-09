@@ -162,6 +162,7 @@ public final class NexusResearch {
             snapshot=client.renew(snapshot);validateSnapshot(approved,snapshot,capabilities);store.retain(snapshot);
         }
         NexusCorpusClient.require(snapshot.getLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_REVOKED: current research snapshot grant");
+        if(client.isEmbedded())client.checkResearchSnapshot(snapshot);
         return snapshot;
     }
     private static String hex(byte[] bytes){
