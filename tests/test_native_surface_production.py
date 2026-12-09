@@ -88,6 +88,9 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
             assert topology.is_winding_consistent
             assert int(topology.euler_number)==expected["eulerCharacteristic"]
             if expected["closed"]:assert topology.is_watertight
+            if "independentNestedShells" in expected:
+                assert expected["closed"]
+                _independently_verify_nested_material(topology,expected["independentNestedShells"])
         if case["truth"].get("staticRadialInterfaces"):
             assert construction["radialInterfaceVerification"]["interfaces"]
             assert construction["exportVerification"]["independentDecodedRadialInterfaceObservation"]["interfaces"]
@@ -139,6 +142,56 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
     # rig quality and owner-facing viewport acceptance are separate actual
     # instruments. Passing this structure/edit case cannot stand in for them.
 
+
+
+def _independently_verify_nested_material(topology,truth):
+    """Separate conventional reader, connectivity and ray/volume instrument."""
+    import numpy as np
+    shells=topology.split(only_watertight=False)
+    assert len(shells)==len(truth)
+    remaining=list(shells)
+    matched=[]
+    for expected in truth:
+        matches=[shell for shell in remaining if np.max(np.abs(
+            np.asarray(shell.bounds)-np.asarray(expected["worldAabbMetres"])))<=expected["maximumAabbErrorMetres"]]
+        assert len(matches)==1
+        shell=matches[0]
+        remaining.remove(shell)
+        assert shell.is_watertight and shell.is_winding_consistent
+        matched.append(shell)
+
+    def is_inside(origin,target):
+        candidate_vectors=((1.,.319,.647),(.379,1.,-.451),(.27,-.11,1.),(.53,.71,-1.))
+        for vector in candidate_vectors:
+            ray=np.asarray(vector)
+            count=0
+            ambiguous=False
+            for a,b,c in target.triangles:
+                matrix=np.column_stack((b-a,c-a,-ray))
+                scale=np.linalg.norm(b-a)*np.linalg.norm(c-a)*np.linalg.norm(ray)
+                det=float(np.linalg.det(matrix))
+                if not scale or abs(det)<=scale*1e-12:
+                    normal=np.cross(b-a,c-a)
+                    if abs(np.dot(origin-a,normal))<=1e-12*(1+np.linalg.norm(normal)):
+                        ambiguous=True
+                    continue
+                u,v,t=np.linalg.solve(matrix,origin-a)
+                if t<0 or min(u,v,1-u-v)<-1e-10:
+                    continue
+                if t<=1e-10 or min(u,v,1-u-v)<=1e-10:
+                    ambiguous=True
+                    continue
+                count+=1
+            if not ambiguous:
+                return bool(count%2)
+        raise AssertionError("Independent conventional nesting rays remained ambiguous")
+
+    # Exact expected roles are bound to physical shell domains by the
+    # fixture's independent metric bounds, not decoded producer indices.
+    for i,(expected,shell) in enumerate(zip(truth,matched,strict=True)):
+        nesting=[j for j,other in enumerate(matched) if i!=j and is_inside(shell.vertices[0],other)]
+        assert nesting==expected["containingShellOrdinals"]
+        assert bool(shell.volume>0)==(len(nesting)%2==0)
 
 def _observe_calibrated_axis_depth(scene, ray):
     """Separate planar barycentric readback over the actual GLB world scene."""

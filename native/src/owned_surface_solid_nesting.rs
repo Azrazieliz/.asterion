@@ -50,7 +50,7 @@ pub(super) fn observe(mesh:&Mesh,topology:&Topology,wanted:&Value,maximum_pairs:
             domain.sense=shell_orientation(&domain.faces,b,c)?;
             if domain.sense==Ordering::Equal{return Err("E_EVIDENCE: an actual connected closed solid shell has no signed volume".into());}
         }
-        let mut depths=vec![0usize;domains.len()];
+        let mut containing=(0..domains.len()).map(|_|Vec::<usize>::new()).collect::<Vec<_>>();
         let mut rays=0usize;
         let mut probes=0usize;
         let mut examined=0usize;
@@ -90,7 +90,7 @@ pub(super) fn observe(mesh:&Mesh,topology:&Topology,wanted:&Value,maximum_pairs:
                         location=result;rays+=count;k+=1;
                     }
                     match location{
-                        ShellLocation::Inside=>depths[id]+=1,
+                        ShellLocation::Inside=>{b.reserve(32)?;containing[id].push(target);},
                         ShellLocation::Outside=>{},
                         ShellLocation::Unresolved=>return Err("E_EVIDENCE: actual preserved solid containment remains unresolved".into()),
                     }
@@ -99,13 +99,14 @@ pub(super) fn observe(mesh:&Mesh,topology:&Topology,wanted:&Value,maximum_pairs:
             })?;
         }
         let mut shells=Vec::new();shells.try_reserve_exact(domains.len())?;
-        for (i,(domain,depth)) in domains.iter().zip(depths).enumerate(){
+        for (i,(domain,outer_shells)) in domains.iter().zip(containing).enumerate(){
+            let depth=outer_shells.len();
             let expected=if depth%2==0{Ordering::Greater}else{Ordering::Less};
             if expected!=domain.sense{
                 return Err("E_EVIDENCE: original nested solid shell winding disagrees with exact occupied/void parity".into());
             }
             shells.push(json!({"connectedShell":i,"representativeVertex":domain.point,"nestingDepth":depth,
-                "faceCount":domain.faces.len(),"orientation":if expected==Ordering::Greater{"outward"}else{"inward"},
+                "containingShells":outer_shells,"faceCount":domain.faces.len(),"orientation":if expected==Ordering::Greater{"outward"}else{"inward"},
                 "materialSide":if depth%2==0{"encloses-material"}else{"encloses-cavity"}}));
         }
         Ok(json!({"schema":"asterion.native-nested-material-boundary-observation/1",
@@ -159,6 +160,8 @@ mod future_exact_nested_material_fixtures{
         let rows=array(&proof["shells"])?;
         assert_eq!(rows.iter().map(|r|count(&r["nestingDepth"])).collect::<Result<Vec<_>>>()?,vec![0,1,2]);
         assert_eq!(rows[1]["orientation"],"inward");
+        assert_eq!(rows[1]["containingShells"],json!([0]));
+        assert_eq!(rows[2]["containingShells"],json!([0,1]));
         assert_eq!(rows[2]["orientation"],"outward");
         let (wrong,topology)=shells(false);
         // All three point out; total signed volume is positive. It is not

@@ -5710,3 +5710,11 @@ a cavity facing the wrong way. This does not reinterpret arbitrary closed
 surface-only artwork as a solid. The authored future three-shell fixture
 includes an island inside a cavity, incorrect winding and non-solid
 scope. No build or fixture has run.
+
+Decoded nested-shell verification now compares the complete containment
+relations with a fresh observation of the exact native pre-encoding geometry,
+using the actual retained topological correspondence. Equal nesting depth
+alone cannot hide a moved inclusion or changed containing shell. The future
+conventional readback fixture can also compare separately loaded shell
+bounds, orientation and nesting rays to independently frozen physical
+domains. This remains source-only and no positive gate is being asserted.

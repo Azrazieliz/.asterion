@@ -139,6 +139,52 @@ fn collapsed(decoded:&Value,expected:&Value,indices:&[Value],skin_indices:Vec<Ve
     let mut faces=Vec::new();for row in indices.chunks_exact(3){let mut face=[0usize;3];for corner in 0..3{face[corner]=*remap.get(count(&row[corner])?).ok_or("E_EXPORT: decoded triangle index")?;}faces.push(face);}
     Ok(json!({"id":expected["id"],"vertices":vertices,"triangles":faces,"uv":coordinates,"weights":weights,"joint_indices":joints,"material":decoded["material"]}))
 }
+fn verify_native_solid_correspondence(mesh:&Mesh,expected:&Value,requirements:&Value,decoded_solid:Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if decoded_solid.is_null(){return Ok(Value::Null);}
+    let readback=b.with_live_scope(|b|->Result<Value>{
+        let vertices=array(&expected["vertices"])?;
+        let ids=array(&expected["topologyVertices"])?;
+        if vertices.len()!=ids.len(){return Err("E_EXPORT: exact native source shell topology chart extent".into());}
+        let source_size=crate::native_program::value_bytes(expected,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let scratch=source_size.checked_mul(4).and_then(|n|n.checked_add(bytes(mesh.vertices.len(),192).ok()?))
+            .ok_or("E_LIMIT: simultaneous exact native and decoded solid shell state")?;
+        b.reserve(scratch)?;
+        let mut original=mesh.clone();
+        let mut seen=BTreeMap::new();
+        for (i,key) in ids.iter().enumerate(){
+            b.charge(96,c)?;
+            let id=count(key)?;
+            let point=vector::<3>(&vertices[i])?;
+            let next=seen.len();
+            match seen.entry(id){
+                std::collections::btree_map::Entry::Vacant(slot)=>{
+                    original.vertices.get_mut(next).ok_or("E_EXPORT: larger original than decoded topological shell")?.position=point;
+                    slot.insert(next);
+                },
+                std::collections::btree_map::Entry::Occupied(slot)=>{
+                    if original.vertices[*slot.get()].position!=point{
+                        return Err("E_EXPORT: exact native original shell has two points for one retained original vertex".into());
+                    }
+                },
+            }
+        }
+        if seen.len()!=mesh.vertices.len(){return Err("E_EXPORT: missing retained native shell topology correspondence".into());}
+        let original_topology=topology(&original,p,b,c)?;
+        let original_intersections=intersections(&original,p,b,c)?;
+        if original_intersections["complete"]!=true{
+            return Err("E_EXPORT: exact native solid boundary is not independently separated".into());
+        }
+        let proof=solid_nesting::observe(&original,&original_topology,requirements,p.pairs,b,c)?;
+        if proof["shells"]!=decoded_solid["shells"]{
+            return Err("E_EXPORT: actual decoded cavity or inclusion changed its exact native material nesting".into());
+        }
+        Ok(proof)
+    })?;
+    let retained=crate::native_program::value_bytes(&readback,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained.checked_add(2048).ok_or("E_LIMIT: retained independently identical solid composition")?)?;
+    Ok(json!({"state":"exact-native-and-decoded-material-nesting-agree","original":readback,"reopened":decoded_solid}))
+}
+
 fn actual_edit(mesh:&Mesh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let ratio=positive(&policy["exportEditRatio"])?;let trials=count(&policy["maximumEditTrials"])?;
     if ratio>0.1||trials==0{return Err("E_TYPE: bounded local edit probe policy".into());}
@@ -501,6 +547,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let baseline=intersections(&mesh,&check,b,c)?;
             if baseline["complete"]!=true{return Err("E_EXPORT: independently decoded component self-intersects before editing".into());}
             let decoded_solid_boundary=solid_nesting::observe(&mesh,&topology,&wanted,check.pairs,b,c)?;
+            let decoded_solid_boundary=verify_native_solid_correspondence(&mesh,component,&wanted,decoded_solid_boundary,&check,b,c)?;
             if active_instances>1{
                 let first=scene_triangles.len();
                 b.reserve(bytes(mesh.faces.len(),std::mem::size_of::<SceneTriangle>())?)?;
