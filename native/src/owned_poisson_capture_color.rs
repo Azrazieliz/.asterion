@@ -284,10 +284,12 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;got
             }else{Value::Null};
             let roughness=gloss["roughness"].as_f64().unwrap_or(1.);
+            let ior=gloss["dielectricIor"].as_f64();
             diagnostics.push(json!({"component":&name,"authority":if relightable{"original-calibrated-diffuse-reflectance-candidate"}else{"captured-linear-radiance-not-intrinsic-reflectance"},
                 "initialFitObservedVertexIndices":observed_vertices,"initialFitUnobservedVertexCount":colors.len()-observed_vertices.len(),
                 "unknownDisplayColor":[0.5,0.5,0.5,1.], "heldoutViews":checks,
-                "displayLaw":if has_gloss{"calibrated-ordinary-dielectric-GGX-with-known-Fresnel"}
+                "displayLaw":if ior.is_some(){"calibrated-ordinary-dielectric-GGX-with-observed-Fresnel"}
+                    else if has_gloss{"calibrated-ordinary-dielectric-GGX-with-known-Fresnel"}
                     else if relightable{"glTF-diffuse-base-color-approximation-not-an-exact-native-scattering-law"}else{"unlit-captured-linear-radiance-not-relightable-material"},
                 "directionalGloss":gloss,
                 "reflectanceScale":reference_scale,"maximumHeldoutReflectanceResidualSigma":if relightable{maximum_normalized}else{None},
@@ -295,8 +297,10 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 "originalFitSha256":diffuse.filter(|v|!v.heldout).map(|v|v.digest).collect::<Vec<_>>(),
                 "empiricalAcceptance":"pending"}));
             mesh["colors"]=json!(colors);
-            attachments.push((mesh["id"].clone(),json!({"id":format!("captured-appearance:{name}"),"base_color":[1.,1.,1.,1.],
-                "unlit":!relightable,"metallic":0.,"roughness":roughness})));
+            let mut material=json!({"id":format!("captured-appearance:{name}"),"base_color":[1.,1.,1.,1.],
+                "unlit":!relightable,"metallic":0.,"roughness":roughness});
+            if let Some(ior)=ior{material["ior"]=json!(ior);}
+            attachments.push((mesh["id"].clone(),material));
         }
         for (name,material) in attachments{
             let materials=result["materials"].as_array_mut().ok_or("E_TYPE: calibrated native appearance material catalogue")?;
@@ -343,7 +347,12 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         if !observation["directionalGloss"].is_null(){
             let lobe=&observation["directionalGloss"];
             let optical=&decoded["document"]["materials"][material]["pbrMetallicRoughness"];
-            if lobe["schema"]!="asterion.e03-observed-ordinary-dielectric-ggx/1"||wanted_unlit||
+            let raw_ior=&decoded["document"]["materials"][material]["extensions"]["KHR_materials_ior"]["ior"];
+            let expected_ior=lobe["dielectricIor"].as_f64();
+            let matched_ior=if let Some(value)=expected_ior{
+                raw_ior.as_f64()==Some(value)&&asset["materials"][material]["ior"].as_f64()==Some(value)
+            }else{raw_ior.is_null()||raw_ior.as_f64()==Some(1.5)};
+            if lobe["schema"]!="asterion.e03-observed-ordinary-dielectric-ggx/1"||wanted_unlit||!matched_ior||
                 optical["metallicFactor"].as_f64()!=Some(0.)||optical["roughnessFactor"].as_f64()!=lobe["roughness"].as_f64()||
                 asset["materials"][material]["roughness"]!=lobe["roughness"]{
                 return Err("E_EXPORT: independently reopened ordinary angular-scattering parameters differ from the qualified fit".into());
@@ -430,7 +439,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         // Closed-form fixture radiometry is authored independently of the
         // fitted interval code. Pixels face the view and a suite of actual
         // controlled directional illuminants at different half angles.
-        let angular_view=|hex:&str,identity:&str,light:Point,roughness:f64|{
+        let angular_view=|hex:&str,identity:&str,light:Point,roughness:f64,index:f64|{
             let mut item=original(hex,[0.;3]);
             let colors=(0..9).map(|p|{
                 let x=(p%3)as f64;let y=(p/3)as f64;let d=(x*x+y*y+1.).sqrt();
@@ -440,7 +449,8 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
                 let vh=(1.+dot(view,light))/half_length;
                 let a=roughness.powi(4);let d=a/(std::f64::consts::PI*(1.+hn*hn*(a-1.)).powi(2));
                 let l=-light[2];let v=-view[2];let k=(1.+roughness).powi(2)/8.;
-                let f=0.04+0.96*(1.-vh).powi(5);
+                let normal_fresnel=((index-1.)/(index+1.)).powi(2);
+                let f=normal_fresnel+(1.-normal_fresnel)*(1.-vh).powi(5);
                 let specular=d*f/(4.*(l*(1.-k)+k)*(v*(1.-k)+k));
                 diffuse.map(|albedo| 0.6*l*((1.-f)*albedo/std::f64::consts::PI+specular))
             }).collect::<Vec<_>>();
@@ -454,9 +464,9 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         };
         let originals=vec![diffuse_view(&"1".repeat(64),"diffuse-A",[0.45,0.6,0.7]),
             diffuse_view(&"2".repeat(64),"diffuse-held",[0.8,0.7,0.6]),
-            angular_view(&"3".repeat(64),"specular-axis",[0.,0.,-1.],exact),
-            angular_view(&"4".repeat(64),"specular-oblique",[-0.6,0.,-0.8],exact),
-            angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],exact)];
+            angular_view(&"3".repeat(64),"specular-axis",[0.,0.,-1.],exact,1.5),
+            angular_view(&"4".repeat(64),"specular-oblique",[-0.6,0.,-0.8],exact,1.5),
+            angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],exact,1.5)];
         let receipts=originals.iter().enumerate().map(|(i,source)|receipt(i,source,if i==1||i==4{"heldout"}else{"fit"})).collect::<Vec<_>>();
         let report=json!({"components":[{"component":"sheet","sources":receipts}]});
         let asset=json!({"frame":"world","materials":[{"id":"unmeasured-diagnostic-surface"}],"components":[{
@@ -484,9 +494,30 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert_eq!(verify_reopened(&got["asset"],&decoded,&mut b,&c)?.unwrap()["actualDecodedDirectionalGlossComponents"],1);
         decoded["document"]["materials"][1]["pbrMetallicRoughness"]["roughnessFactor"]=json!(0.9);
         assert!(verify_reopened(&got["asset"],&decoded,&mut b,&c).is_err());
-        let mut mismatched=originals;
-        mismatched[4]=angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],0.9);
+        let mut mismatched=originals.clone();
+        mismatched[4]=angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],0.9,1.5);
         assert!(apply(&asset,&report,&json!(mismatched),&policy,&mut b,&c).is_err());
+
+        let mut joint_originals=originals;
+        let actual_index=1.8;
+        joint_originals[2]=angular_view(&"3".repeat(64),"specular-axis",[0.,0.,-1.],exact,actual_index);
+        joint_originals[3]=angular_view(&"4".repeat(64),"specular-oblique",[-0.6,0.,-0.8],exact,actual_index);
+        joint_originals[4]=angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],exact,actual_index);
+        assert!(apply(&asset,&report,&json!(joint_originals),&policy,&mut b,&c).is_err());
+        policy["directionalGloss"]["fitDielectricIor"]=json!({"minimum":1.2,"maximum":2.2,"maximumCompatibleWidth":0.04});
+        let completed=apply(&asset,&report,&json!(joint_originals),&policy,&mut b,&c)?;
+        let material=&completed["asset"]["materials"][1];
+        assert!((real(&material["ior"])?-actual_index).abs()<0.008);
+        assert!((real(&material["roughness"])?-exact).abs()<0.005);
+        let receipt=&completed["asset"]["extras"]["asterionCapturedAppearance"][0]["directionalGloss"];
+        assert_eq!(receipt["fitsDielectricIndex"],true);
+        assert_eq!(receipt["heldoutUsedForFit"],false);
+        let glb=crate::owned_codec::encode(&codec,&json!({"actual":completed["asset"]}),&mut b,&c)?;
+        let mut reopened=crate::owned_codec::decode(&codec,&json!({"bytes":glb["bytes"]}),&mut b,&c)?;
+        assert_eq!(reopened["document"]["materials"][1]["extensions"]["KHR_materials_ior"]["ior"],material["ior"]);
+        assert!(verify_reopened(&completed["asset"],&reopened,&mut b,&c)?.is_some());
+        reopened["document"]["materials"][1]["extensions"]["KHR_materials_ior"]["ior"]=json!(1.5);
+        assert!(verify_reopened(&completed["asset"],&reopened,&mut b,&c).is_err());
         Ok(())
     }
 

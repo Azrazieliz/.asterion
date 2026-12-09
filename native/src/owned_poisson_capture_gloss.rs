@@ -3,7 +3,7 @@
 //! and exact visible geometry. Never infer a speculative lobe from diffuse or
 //! display radiance alone.
 use super::{array,count,dot,positive,vector,Budget,Bvh,Capture,Interval,Point,Policy,Ray,Result,Sample,SceneFace,Value};
-use crate::owned_mechanics::interval::Range;
+use crate::owned_mechanics::interval::{sqrt_range,Range};
 use serde_json::json;
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 const MIN_NATIVE_ROUGHNESS:f64=0.04;
@@ -37,9 +37,10 @@ impl<'a> Observation<'a>{
         Ok(Self{calibration,illuminant,direction,radiance,clipped,sigma})
     }
 }
+struct IorSettings{indices:[f64;2],fresnel:Range,width:f64}
 struct Settings{
     samples:usize,boxes:usize,min_per_view:usize,min_views:usize,
-    sigma:f64,width:f64,leaf:f64,cosine_span:f64,edge_margin:f64,independent_light_cosine:f64,
+    sigma:f64,width:f64,leaf:f64,cosine_span:f64,edge_margin:f64,independent_light_cosine:f64,ior:Option<IorSettings>,
 }
 impl Settings {
     fn read(value:&Value)->Result<Self>{
@@ -53,6 +54,16 @@ impl Settings {
             leaf:positive(&value["fitIntervalResolution"])?,cosine_span:positive(&value["minimumFitHalfAngleCosineSpan"])?,
             edge_margin:positive(&value["minimumInteriorBarycentricWeight"])?,
             independent_light_cosine:1.-positive(&value["minimumHeldoutLightDirectionCosineDeficit"])?,
+            ior:value.get("fitDielectricIor").filter(|v|!v.is_null()).map(|v|->Result<IorSettings>{
+                let indices=[positive(&v["minimum"])?,positive(&v["maximum"])?];
+                let width=positive(&v["maximumCompatibleWidth"])?;
+                if indices[0]<1.||indices[1]<=indices[0]||indices[1]>f64::from(f32::MAX)||width>=indices[1]-indices[0]{
+                    return Err("E_AUTHORITY: signed finite dielectric-index domain and a stricter identification width".into());
+                }
+                let f0=Range::interval(fresnel_constant(indices[0]).low.max(0.),fresnel_constant(indices[1]).high);
+                if !f0.defined||f0.high>=1.{return Err("E_AUTHORITY: identifiable finite dielectric Fresnel interval".into());}
+                Ok(IorSettings{indices,fresnel:f0,width})
+            }).transpose()?,
         };
         if out.samples<1||out.boxes<2||out.min_per_view<1||out.min_views<2||out.sigma>10.||out.width>0.5||
             out.leaf<2f64.powi(-28)||out.leaf>out.width*0.25||out.cosine_span>=1.||out.edge_margin>=1./3.||!(0. ..1.).contains(&out.independent_light_cosine){
@@ -62,7 +73,22 @@ impl Settings {
     }
 }
 #[derive(Clone,Copy)]
-struct Row{ndl:f64,ndv:f64,ndh:f64,target:Range,certified_target:Range}
+struct Spectral{diffuse:Range,estimated:Range,certified:Range}
+#[derive(Clone,Copy)]
+struct Row{ndl:f64,ndv:f64,ndh:f64,target:Range,certified_target:Range,grazing:Range,spectral:[Spectral;3]}
+
+fn fresnel_constant(ior:f64)->Range{
+    let i=Range::exact(ior);
+    i.sub(Range::exact(1.)).div(i.add(Range::exact(1.))).square()
+}
+fn ior_bound(f0:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let s=sqrt_range(f0,b,c)?;
+    let lo=Range::exact(s.low);let hi=Range::exact(s.high);
+    let convert=|v:Range|Range::exact(1.).add(v).div(Range::exact(1.).sub(v));
+    let out=Range::interval(convert(lo).low,convert(hi).high);
+    if !out.defined{return Err("E_NUMERIC: identified Fresnel envelope cannot retain a finite dielectric index".into());}
+    Ok(out)
+}
 fn lower_limit(v:Range,minimum:f64)->Range{
     if v.defined{Range::interval(v.low.max(minimum),v.high.max(minimum))}else{v}
 }
@@ -104,19 +130,28 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
     let h=unit(std::array::from_fn(|i|v[i]+direction[i]))?;
     let ndh=dot(n,h).clamp(0.,1.);let vdh=dot(v,h).clamp(0.,1.);
     let fresnel=0.04+0.96*(1.-vdh).powi(5);
+    let vertical=Range::exact(1.).sub(Range::exact(vdh));let grazing=vertical.square().square().mul(vertical);
+    let grazing=Range::interval(grazing.low.max(0.),grazing.high.min(1.));
     let error:Point=vector(&obs.sigma[sample.pixel])?;
     if error.into_iter().any(|sigma|sigma<=0.){return Err("E_EVIDENCE: positive independently calibrated angular radiance uncertainty per channel".into());}
     let (mut lower,mut upper)=(f64::NEG_INFINITY,f64::INFINITY);
     let (mut certified_lower,mut certified_upper)=(f64::NEG_INFINITY,f64::INFINITY);
+    let zero=Range::exact(0.);let mut spectral=[Spectral{diffuse:zero,estimated:zero,certified:zero};3];
     for k in 0..3{
         let base=dot(sample.weights,sample.indices.map(|i|colors[i][k]));
         let gain=Range::exact(ndl).mul(Range::exact(obs.radiance[k]));
         // Match the native ordinary pinned metallic=0 BRDF parametrization.
         // RGB is the previously fitted linear diffuse, never a specular fit.
-        let diffuse=Range::exact(1.).sub(Range::exact(fresnel)).mul(Range::exact(base))
-            .div(Range::exact(std::f64::consts::PI)).mul(gain);
+        let unit_diffuse=Range::exact(base).div(Range::exact(std::f64::consts::PI));
+        let diffuse=Range::exact(1.).sub(Range::exact(fresnel)).mul(unit_diffuse).mul(gain);
         let uncertainty=Range::exact(settings.sigma).mul(Range::exact(error[k]));
         let nominal=Range::exact(sample.color[k]);
+        let normalized_low=nominal.sub(uncertainty).div(gain);let normalized_high=nominal.add(uncertainty).div(gain);
+        spectral[k]=Spectral{diffuse:unit_diffuse,estimated:Range::interval(normalized_low.low,normalized_high.high),
+            certified:Range::interval(normalized_low.high,normalized_high.low)};
+        if !spectral[k].certified.defined||!spectral[k].estimated.defined{
+            return Err("E_NUMERIC: unresolved measured linear radiance after original lamp calibration".into());
+        }
         let slope=gain.mul(Range::exact(fresnel));
         let accept_lower=nominal.sub(uncertainty).sub(diffuse).div(slope);
         let accept_upper=nominal.add(uncertainty).sub(diffuse).div(slope);
@@ -125,12 +160,11 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
         certified_lower=certified_lower.max(accept_lower.high);certified_upper=certified_upper.min(accept_upper.low);
     }
     let target=Range::interval(lower.max(0.),upper);
-    if !target.defined{
-        return Err("E_UNACCEPTED: original angular data disagrees with one shared passive dielectric lobe".into());
-    }
     let certified_target=Range::interval(certified_lower.max(0.),certified_upper);
-    if !certified_target.defined{return Err("E_UNACCEPTED: calibrated spectral uncertainty has no certifiably shared lobe".into());}
-    Ok(Some(Row{ndl,ndv,ndh,target,certified_target}))
+    if settings.ior.is_none()&&(!target.defined||!certified_target.defined){
+        return Err("E_UNACCEPTED: original angular data disagrees with one shared passive fixed-Fresnel dielectric lobe".into());
+    }
+    Ok(Some(Row{ndl,ndv,ndh,target,certified_target,grazing,spectral}))
 }
 
 fn isolate(fit:&[Row],settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,[f64;2],usize)>>{
@@ -169,6 +203,99 @@ fn isolate(fit:&[Row],settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Op
     Ok(candidate.map(|value|(value,[low,high],visited)))
 }
 
+/// Necessary interval restriction for an affine, nonnegative-F0-dependent
+/// lower radiance bound. Outward endpoints are used for constraints; an
+/// unresolved trial can never certify a candidate.
+fn restrict(mut domain:Range,offset:Range,slope:Range,limit:f64)->Option<Range>{
+    if !offset.defined||!slope.defined{return Some(domain);}
+    let a=offset.low;let z=slope.low;
+    if z==0.{return (a<=limit).then_some(domain);}
+    let edge=Range::exact(limit).sub(Range::exact(a)).div(Range::exact(z));
+    if edge.defined{
+        if z>0.{domain.high=domain.high.min(edge.high);}else{domain.low=domain.low.max(edge.low);}
+    }
+    (domain.low<=domain.high).then_some(domain)
+}
+fn restrict_fresnel(scene:&[Row],roughness:Range,mut domain:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    for &row in scene{
+        b.charge(264,c)?;
+        let specular=profile(roughness,row);
+        if !specular.defined{continue;}
+        for band in row.spectral{
+            // C=A+F(S-A), F=T+(1-T)F0. C is monotone in A and S for
+            // passive F, so lower and upper affine strips of one F0 can be
+            // intersected without enumerating a two-dimensional candidate grid.
+            for high in [false,true]{
+                let (s,a)=if high{(specular.high,band.diffuse.high)}else{(specular.low,band.diffuse.low)};
+                let a=Range::exact(a);let contrast=Range::exact(s).sub(a);
+                let offset=a.add(row.grazing.mul(contrast));
+                let slope=Range::exact(1.).sub(row.grazing).mul(contrast);
+                let bound=if high{restrict(domain,offset.neg(),slope.neg(),-band.estimated.low)}
+                    else{restrict(domain,offset,slope,band.estimated.high)};
+                let Some(next)=bound else{return Ok(None);};domain=next;
+            }
+        }
+    }
+    Ok(Some(domain))
+}
+fn angular_prediction(row:Row,roughness:f64,ior:f64)->[Range;3]{
+    let specular=profile(Range::exact(roughness),row);
+    let fresnel=row.grazing.add(Range::exact(1.).sub(row.grazing).mul(fresnel_constant(ior)));
+    row.spectral.map(|band|band.diffuse.add(fresnel.mul(specular.sub(band.diffuse))))
+}
+fn admits_material(row:Row,roughness:f64,ior:f64)->bool{
+    angular_prediction(row,roughness,ior).into_iter().zip(row.spectral).all(|(got,band)|admits(got,band.certified))
+}
+fn fit_score(rows:&[Row],roughness:f64,ior:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    let mut score=0.;
+    for &row in rows{
+        b.charge(264,c)?;
+        for (estimate,band) in angular_prediction(row,roughness,ior).into_iter().zip(row.spectral){
+            if !admits(estimate,band.certified){return Ok(None);}
+            let middle=0.5*(estimate.low+estimate.high);
+            let target=0.5*(band.certified.low+band.certified.high);
+            let radius=0.5*(band.certified.high-band.certified.low);
+            if radius<=0.||!radius.is_finite(){return Ok(None);}
+            score+=((middle-target)/radius).powi(2);
+        }
+    }
+    Ok(score.is_finite().then_some(score))
+}
+fn isolate_material(rows:&[Row],settings:&Settings,ior:&IorSettings,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<(f64,f64,[f64;2],[f64;2],usize)>>{
+    let mut stack=[(MIN_NATIVE_ROUGHNESS,1.,ior.fresnel);64];let mut len=1;
+    let(mut low,mut high,mut minimum,mut maximum,mut boxes)=(f64::INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::NEG_INFINITY,0);
+    let mut candidate=None;let mut best=f64::INFINITY;
+    while len>0{
+        if boxes==settings.boxes{return Err("E_LIMIT: joint dielectric roughness and Fresnel isolation budget".into());}
+        boxes+=1;b.charge(64,c)?;len-=1;
+        let(a,z,f0)=stack[len];
+        let Some(f0)=restrict_fresnel(rows,Range::interval(a,z),f0,b,c)? else{continue;};
+        let middle=(a+z)*0.5;
+        if z-a>settings.leaf{
+            if len+2>stack.len(){return Err("E_LIMIT: bounded joint inverse-dielectric uncertainty subdivision".into());}
+            stack[len]=(middle,z,f0);stack[len+1]=(a,middle,f0);len+=2;
+            continue;
+        }
+        low=low.min(a);high=high.max(z);minimum=minimum.min(f0.low);maximum=maximum.max(f0.high);
+        let r=f64::from(middle as f32);
+        if let Some(point)=restrict_fresnel(rows,Range::exact(r),f0,b,c)?{
+            let q=0.5*(point.low+point.high);
+            let root=q.sqrt();
+            let n=f64::from(((1.+root)/(1.-root))as f32);
+            if (ior.indices[0]..=ior.indices[1]).contains(&n){
+                if let Some(score)=fit_score(rows,r,n,b,c)?{
+                    if score<best{best=score;candidate=Some((r,n));}
+                }
+            }
+        }
+    }
+    let Some((r,n))=candidate else{return Ok(None);};
+    let index=ior_bound(Range::interval(minimum.max(0.),maximum),b,c)?;
+    if high-low>settings.width||index.high-index.low>ior.width{return Ok(None);}
+    Ok(Some((r,n,[low,high],[index.low.max(ior.indices[0]),index.high.min(ior.indices[1])],boxes)))
+}
+
 pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,colors:&[[f64;4]],fitted_vertices:&[usize],
     faces:&[SceneFace],tree:&Bvh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
@@ -203,7 +330,7 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             capture.observe(faces,owner,tree,p,b,c,|s,b|{
                 let Some(row)=field_sample(&s,obs,&normals,colors,&observed,faces,tree,&settings,b,c)? else{return Ok(());};
                 if total>=settings.samples{return Err("E_LIMIT: retained original directional samples".into());}
-                total+=1;b.reserve(192)?;rows.try_reserve(1)?;rows.push(row);
+                total+=1;b.reserve(576)?;rows.try_reserve(1)?;rows.push(row);
                 let support=if capture.heldout{&mut heldout_face_support}else{&mut fit_face_support};
                 if !support.contains(&s.hit.index){b.reserve(64)?;support.insert(s.hit.index);}
                 Ok(())
@@ -217,7 +344,7 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
                 for row in &rows{b.charge(8,c)?;minimum=minimum.min(row.ndh);maximum=maximum.max(row.ndh);}
                 // Budget retaining the original bank and the contiguous fitting
                 // copy at the same time until this original buffer is dropped.
-                let scratch=u64::try_from(rows.len())?.checked_mul(96).ok_or("E_LIMIT: original angular sample append")?;
+                let scratch=u64::try_from(rows.len())?.checked_mul(320).ok_or("E_LIMIT: original angular sample append")?;
                 b.reserve(scratch)?;fit_rows.try_reserve(rows.len())?;fit_rows.extend(rows);b.release(scratch);fit_captures.push(receipt);
             }
         }
@@ -230,21 +357,29 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
                 return Err("E_EVIDENCE: held-out lobe observation repeats a fitted lamp direction within signed calibration tolerance".into());
             }
         }}
-        let Some((candidate,compatible,boxes))=isolate(&fit_rows,&settings,b,c)? else{
-            return Err("E_UNACCEPTED: original fit views do not identify editable isotropic roughness within the authorized uncertainty".into());
+        let (portable,compatible,portable_ior,ior_compatible,boxes)=if let Some(ior)=&settings.ior{
+            let Some((r,n,r_range,n_range,boxes))=isolate_material(&fit_rows,&settings,ior,b,c)? else{
+                return Err("E_UNACCEPTED: separate original angular evidence does not jointly identify dielectric index and roughness".into());
+            };
+            (r,r_range,Some(n),Some(n_range),boxes)
+        }else{
+            let Some((candidate,compatible,boxes))=isolate(&fit_rows,&settings,b,c)? else{
+                return Err("E_UNACCEPTED: original fit views do not identify editable isotropic roughness within the authorized uncertainty".into());
+            };
+            (f64::from(candidate as f32),compatible,None,None,boxes)
         };
-        let portable=f64::from(candidate as f32);
+        let observed_at=|row:Row|if let Some(ior)=portable_ior{admits_material(row,portable,ior)}else{
+            admits(profile(Range::exact(portable),row),row.certified_target)
+        };
         let mut heldout_receipts=Vec::new();
         for row in &fit_rows{
-            b.charge(140,c)?;
-            if !admits(profile(Range::exact(portable),*row),row.certified_target){
-                return Err("E_UNACCEPTED: representable ordinary roughness is not supported by every original fit view".into());
-            }
+            b.charge(240,c)?;
+            if !observed_at(*row){return Err("E_UNACCEPTED: representable ordinary material is not supported by every original fit view".into());}
         }
         for (mut receipt,rows) in heldout{
             for row in &rows {
-                b.charge(140,c)?;
-                if !admits(profile(Range::exact(portable),*row),row.certified_target){
+                b.charge(240,c)?;
+                if !observed_at(*row){
                     return Err("E_UNACCEPTED: separate original directional radiance cannot confirm the fitted editable roughness".into());
                 }
             }
@@ -253,9 +388,11 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
         }
         Ok(json!({"schema":"asterion.e03-observed-ordinary-dielectric-ggx/1","roughness":portable,"fitCompatibleEnclosure":compatible,
             "fitIntervalsVisited":boxes,"fitViews":fit_captures,"heldoutViews":heldout_receipts,"lastFitHalfAngleCosineRange":[minimum,maximum],
-            "dielectricNormalIncidenceFresnel":0.04,"maximumRadianceResidualSigma":settings.sigma,"heldoutUsedForFit":false,
+            "dielectricIor":portable_ior,"fitCompatibleDielectricIorEnclosure":ior_compatible,
+            "dielectricNormalIncidenceFresnel":portable_ior.map(|n|((n-1.)/(n+1.)).powi(2)).unwrap_or(0.04),
+            "fitsDielectricIndex":portable_ior.is_some(),"maximumRadianceResidualSigma":settings.sigma,"heldoutUsedForFit":false,
             "fitObservedSceneFaceOrdinals":fit_face_support,"heldoutObservedSceneFaceOrdinals":heldout_face_support,
             "explicitAssumption":"one shared isotropic lobe on this editable material component; recorded measured strata do not prove constant angular response on unobserved faces",
-            "scope":"common isotropic dielectric roughness with pre-fitted linear diffuse, known directional illumination and fixed Fresnel; no anisotropy, arbitrary specular color or empirical competence claim"}))
+            "scope":"common isotropic dielectric material with pre-fitted linear diffuse and known directional illumination; no anisotropy, arbitrary specular color or empirical competence claim"}))
     })
 }
