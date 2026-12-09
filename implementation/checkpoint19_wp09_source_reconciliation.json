@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
+  "sourceAnchor": "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -22,16 +22,17 @@
   "pending": {
     "wp04": {
       "branch": "implementation/wp04-geometry-motion",
-      "observedHead": "ad17d47b4da87cdafee349aae39cf4e744cd73fa",
+      "observedHead": "7228258283ecce3eab87359d74c1f506be22c20a",
       "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-      "pathsChanged": 218,
-      "uniquePaths": 203,
+      "pathsChanged": 322,
+      "uniquePaths": 303,
       "identicalPaths": 0,
       "overlapPaths": [
         "asterion/knowledge_motion.py",
         "asterion/knowledge_providers.py",
         "asterion/owned/artwork_motion_native.py",
         "asterion/owned/closure_native.py",
+        "asterion/owned/construction_native.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/motion_native.py",
         "asterion/owned/motion_verification_native.py",
@@ -41,12 +42,15 @@
         "native/Cargo.toml",
         "native/src/native_kernels.rs",
         "native/src/native_program.rs",
+        "native/src/operative/tasks.rs",
         "native/src/owned_codec.rs",
+        "native/src/owned_image_stream.rs",
+        "native/src/owned_image_stream_tests.rs",
         "native/src/owned_video.rs"
       ],
       "handoff": false,
       "source": "implementation/checkpoint19_wp04_continuation.md",
-      "observedSourceTail": "cross-viewer,\ncontinuous pixel, shadow, ambient or contextual tonemapping equivalence.\nA future source fixture checks an actual reopened interior render and\nrejects changed original pigment. No product, builds or tests run.\n\nThe render parity policy also accepts a bounded automatic schedule from\nthe actual clip duration and original mechanical keys, mixing exact\nnative key clocks with between-key probes. Non-binary32 source clocks\n(such as common frame times) may be compared only under a signed explicit\npresentation-clock displacement bound. The observer encloses the rounding\nerror with directed arithmetic, records both actual clocks and rejects\ndistinct samples that collapse to the same portable time.\n\n### Actual posed directional hard shadows\n\nAn E04 view can now enroll `lighting.directionalShadow` to trace\nhard-light visibility on the actual decoded posed triangle domain in\n`scene_directional_shadow.rs`. The native renderer filters each light's\nphysical surface contribution with the result. The exact ray route\nexcludes the actual receiving face and reopens transformed base-texture\nand vertex alpha for MASK blockers at the declared level-zero footprint.\nComplementary transmission, soft shadows and indirect lighting are not\nclaimed. The ray/grant, retained BVH, closest tests, preparation,\ncancellation and observed renderer work stay bounded. The optional GLB\nstill preserves its actual portable direct-light state, but explicitly\ndoes not claim equivalent native hard shadows; a required portable\nraster gate abstains for this view. Source fixtures check a real posed\nblocker, an alpha opening and the ray budget. No builds or tests run.\n\nThe native light observer now admits finite angular emitters by tracing\na bounded deterministic set of solid-angle directions. Their visible\nfraction modulates each authored light's central direct BRDF response.\nAn independently enabled scalar surface-alpha law traverses real blended\noccluders in exact ray order and preserves every MASK decision; it does\nnot claim spectral absorption, refraction or volume transport. Exact\nray scratch and the native transparent-fragment raster have disjoint\nadmitted pools. Authored future source checks a real partial penumbra,\ntwo independently intersected translucent sheets, and absent authority.\n"
+      "observedSourceTail": "ixed skin and conflict readback fixture authored. See `native/src/owned_character_attached_rig.rs`.\n- `2805c9651f0ad2b47ca5be94432d73b6a19d135c`: Use separate signed continuous sweep pair budget. See `native/src/owned_character_attached_rig.rs`.\n- `663475cd97dcb2ce6a998723e4864d0fd36e9d4f`: Future independent timed moving-joint mounted equipment readback and adverse disagreement fixture authored. See `native/src/owned_character_carried_equipment.rs`.\n- `ee17d9f6516a862698098d4bf57a6de5e3030f81`: D08 visible and occluded study verification reopens actual signed original independently of staged before art; scoped anatomical side and orientation participate in the trigger and native target checks. See `asterion/knowledge_character_studies.py`.\n- `a358d1a0807bbb3a5b4defd91f1dbe4005e10e32`: Future adverse regression rejects identical forged artwork in both staged snapshots and mirrored native visible anchor. See `tests/test_character_native_studies.py`.\n- `0b7a9b3849b0bdfd6b8c5dd8ceeb2418d191e274`: E04 exact unchanged frame shortcut now checks actual ambiguous-depth rays once where necessary, instead of skipping geometry authority; static and conflicting cases authored. See `native/src/owned_artwork_raster.rs`.\n- `86f2be1ee7eb2de6c67226969069fc91fcc570b6`: Use actual unittest assertion API in future D08 fixture. See `tests/test_character_native_studies.py`.\n- `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`: Preserve enrolled anatomical side vocabularies instead of introducing additional fixed side categories. See `asterion/knowledge_character_studies.py`.\n\nRemaining assigned work (not a source-complete handoff):\n\n- K01: independently observed retained hierarchical articulation and mounted equipment sweeps now have a general directed local TRS path in the admitted finite source domain. Independent full-body/equipment acquisition, multiple inferred regions, uncertain/noncoincident semantic correspondence, pose-dependent material and broader reusable representation binding still require source closure.\n- E03: general protected articulated retessellation, nonlinear constitutive geometry and independently reopened material/geometry equivalence beyond existing admitted paths remain source-open.\n- K06/E04: state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, required moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain source-open.\n- E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open. Exact observed layered reuse is not proof of unseen content.\n- ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work.\n\nNo product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations. Authored fixtures require subsequent authorization; this checkpoint is not a runtime or quality verdict.\n"
     }
   },
   "mergeBases": {
@@ -118,6 +122,34 @@
     [
       "6522c7ef406216d13d76e6efa53c6733eeded1c1",
       "WP07 final handoff merged with original source ancestry after complete 61-path integration, native protocol/host/collection overlap and original-review memory reconciliation."
+    ],
+    [
+      "915d9327b2c5af1cebef5271d20d3e2e561e87e1",
+      "Unified direct/tiled authenticated GIF admission, rejected unsupported application extensions, authored dictionary/range/MIME/digest fixtures."
+    ],
+    [
+      "34874aaeadcd6329cd61006474bece359f8a71b3",
+      "Actual bounded TIFF/BigTIFF still decoder: strip/tile raw, PackBits, LZW and Deflate, exact oriented native codes and original digest."
+    ],
+    [
+      "3794a5fbb5fe286c39f8d92530aded04f8be83e6",
+      "Connect TIFF source decoder to existing native image operation, original acquisition and both production paths."
+    ],
+    [
+      "65dccadaead32d8467522701208b9937a2be704d",
+      "Validate actual independently allocated applicable profile/gate/stratum/construction-mode cells, independent receipt identity and finite empirical losses."
+    ],
+    [
+      "b8da03a3d04efbc8b1e774666a8cc9f029174662",
+      "Reject incomplete or substituted journal evidence; reopen and independently decode retained completed-trial bytes without reexecuting the completed task."
+    ],
+    [
+      "afef95516c25f64c9f35c148d70be90361b84b37",
+      "Decode plane-major TIFF strip/tile samples with joint bounded row residency and exact predictors; align original ICC read limit."
+    ],
+    [
+      "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
+      "Correct future planar fixture binary signature."
     ]
   ],
   "sourceAudit": {
@@ -149,6 +181,90 @@
       "lockUnchanged": true,
       "sourceCompleteGlobal": false,
       "runtimeVerified": false
+    },
+    "parallelCampaign": {
+      "initialWP09": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+      "sourceAnchor": "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
+      "observedWP04": "7228258283ecce3eab87359d74c1f506be22c20a",
+      "base": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "comparison": "complete untruncated Git tree by path/blob/mode",
+      "wp09ChangedPaths": 222,
+      "wp04ChangedPaths": 322,
+      "wp04UniquePaths": 303,
+      "identicalOverlaps": 0,
+      "divergentOverlaps": [
+        "asterion/knowledge_motion.py",
+        "asterion/knowledge_providers.py",
+        "asterion/owned/artwork_motion_native.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/construction_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/motion_native.py",
+        "asterion/owned/motion_verification_native.py",
+        "asterion/owned/production_native.py",
+        "implementation/checkpoint19_coverage.json",
+        "implementation/checkpoint19_remaining_source_defects.json",
+        "native/Cargo.toml",
+        "native/src/native_kernels.rs",
+        "native/src/native_program.rs",
+        "native/src/operative/tasks.rs",
+        "native/src/owned_codec.rs",
+        "native/src/owned_image_stream.rs",
+        "native/src/owned_image_stream_tests.rs",
+        "native/src/owned_video.rs"
+      ],
+      "authored": [
+        [
+          "915d9327b2c5af1cebef5271d20d3e2e561e87e1",
+          "Unified direct/tiled authenticated GIF admission, rejected unsupported application extensions, authored dictionary/range/MIME/digest fixtures."
+        ],
+        [
+          "34874aaeadcd6329cd61006474bece359f8a71b3",
+          "Actual bounded TIFF/BigTIFF still decoder: strip/tile raw, PackBits, LZW and Deflate, exact oriented native codes and original digest."
+        ],
+        [
+          "3794a5fbb5fe286c39f8d92530aded04f8be83e6",
+          "Connect TIFF source decoder to existing native image operation, original acquisition and both production paths."
+        ],
+        [
+          "65dccadaead32d8467522701208b9937a2be704d",
+          "Validate actual independently allocated applicable profile/gate/stratum/construction-mode cells, independent receipt identity and finite empirical losses."
+        ],
+        [
+          "b8da03a3d04efbc8b1e774666a8cc9f029174662",
+          "Reject incomplete or substituted journal evidence; reopen and independently decode retained completed-trial bytes without reexecuting the completed task."
+        ],
+        [
+          "afef95516c25f64c9f35c148d70be90361b84b37",
+          "Decode plane-major TIFF strip/tile samples with joint bounded row residency and exact predictors; align original ICC read limit."
+        ],
+        [
+          "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
+          "Correct future planar fixture binary signature."
+        ]
+      ],
+      "concurrentChangesRetained": [
+        [
+          "80d035097af763c579941ed46f83e28067ad1282",
+          "Concurrent valid authenticated GIF decoder and float_roundtrip manifest correction."
+        ],
+        [
+          "b801819861dadce65b9af03703b193490dce854d",
+          "Concurrent bounded original-image-window acquisition source."
+        ],
+        [
+          "5b62257bc3e04c15dcb05de41d4a3f182afcced0",
+          "Concurrent authenticated BMP decoder and direct acquisition source."
+        ],
+        [
+          "176ca71dbaff60c4ed4b622034cf23f4c464d123",
+          "Concurrent actual isolated native process trial and protected CPU/RSS/wall observations."
+        ]
+      ],
+      "scope": "targeted source correction; not exhaustive all-derivative closure",
+      "builds": false,
+      "tests": false,
+      "productExecution": false
     }
   },
   "defectsStillOpen": [
@@ -235,5 +351,5 @@
     "Actual source acquisition and competence learning",
     "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
   ],
-  "remaining": "WP04 final source handoff and cross-package specialist geometry/Motion/K01 contract reconciliation; exact owner/provider/reviewer and partner enrollment; all residual source defects, D01–D29/G01–G17 worked recipes, and full controlling requirement reconciliation. Current record is interim, not complete-source checkpoint."
+  "remaining": "WP04 final source handoff is not available; cross-package geometry/Motion/K01 reconciliation and full normative review remain open. ASRC-007 unsupported media/representations and complete connected producer-consumer coverage; ASRC-008 independent collision/solid/contact scope; ASRC-012 full original authority/acquisition/calibration/provider/reviewer and partner enrollment; ASRC-013 all D/G recipes and protected observations remain source-open. Empirical acceptance and competence acquisition are deferred."
 }
