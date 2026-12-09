@@ -49,8 +49,25 @@ pub(super) fn split(
                 return Err("E_EVIDENCE: selection view shares original work or capture lineage with base reconstruction".into());
             }
         }
-        if selecting&&!evidence.samples.iter().any(|s|report["source"]==s.source&&s.depth_camera.is_some()){
-            return Err("E_EVIDENCE: no usable original interior depth in a selection capture".into());
+        if selecting{
+            let id=count(&report["source"])?;
+            let mut observed=false;
+            for sample in &evidence.samples{
+                b.charge(4,c)?;
+                if sample.source==id&&sample.heldout&&sample.depth_camera.is_some(){observed=true;break;}
+            }
+            if !observed{
+                // A signed interval explicitly cleared in the original depth
+                // capture can falsify an alternate shell, even when no depth
+                // pixel supplies a reliable fitted surface normal.
+                for ray in &evidence.rays{
+                    b.charge(4,c)?;
+                    if ray.source==id&&ray.heldout&&ray.origin!=ray.end{observed=true;break;}
+                }
+            }
+            if report["state"]!="source-asserted-measured"||!observed{
+                return Err("E_EVIDENCE: selecting original needs measured first-hit depth or an explicit calibrated free-space interval".into());
+            }
         }
     }
     drop(lineages);

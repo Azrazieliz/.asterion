@@ -670,12 +670,26 @@ mod future_distinct_topology_fixtures{
         let no_observations=apply(&mut actual,&spec,&base,&selecting,domain,&frame,&p,&mut b,&c)?;
         assert_eq!(no_observations["compatibleCount"],2);assert_eq!(no_observations["comparedDistinctBaseTopologies"],2);
         assert!(no_observations["selectedCandidate"].is_null());assert_eq!(actual,original);
-        // Independent camera at the lower end of the opening. The retained
-        // fit ray strikes a known exterior wall, while the independent clear
-        // interval traverses the actual bore without an inferred depth value.
-        selecting.samples.push(depth(2,true,[0.31,-1.,0.36],[0.31,0.2,0.36]));
+        // An independent clear interval traverses the actual bore without
+        // fabricating a selecting surface observation.
+        // The selecting capture's interval has actual calibrated cleared
+        // extent, but no reliably oriented first-hit surface sample.
         selecting.rays.push(Ray{origin:[0.5,0.,0.5],end:[0.5,1.,0.5],source:2,pixel:8,heldout:true});
-        let choice=apply(&mut actual,&spec,&base,&selecting,domain,&frame,&p,&mut b,&c)?;
+        let original_report=|source,partition:&str|json!({"source":source,"state":"source-asserted-measured","partition":partition,
+            "sourceGroup":format!("camera-{source}"),"independentCaptureScope":{"sourceWork":format!("work-{source}"),
+                "captureLineage":[format!("capture-{source}")]}});
+        selecting.reports.push(original_report(2,"heldout"));
+        let mut combined=Evidence{samples:base.samples.clone(),rays:selecting.rays.clone(),
+            reports:vec![original_report(0,"fit"),original_report(1,"heldout"),selecting.reports[0].clone()]};
+        p.minimum_heldout=1;
+        let mut enrolled=spec.clone();
+        enrolled["selectionDepthSources"]=json!([2]);
+        let mut inferred=Evidence{samples:combined.samples.clone(),rays:combined.rays.clone(),reports:combined.reports.clone()};
+        inferred.reports[2]["state"]=json!("owned-inferred");
+        assert!(super::super::split(&mut inferred,&enrolled,&p,&mut b,&c).is_err());
+        let selecting=super::super::split(&mut combined,&enrolled,&p,&mut b,&c)?;
+        assert!(selecting.samples.is_empty());assert_eq!(selecting.rays.len(),1);
+        let choice=apply(&mut actual,&enrolled,&combined,&selecting,domain,&frame,&p,&mut b,&c)?;
         assert_eq!(choice["selectedCandidate"],"tunnel");
         assert_eq!(actual["report"]["genusSum"],1);
         assert_eq!(actual["component"]["triangles"][0],json!(faces[0]));
