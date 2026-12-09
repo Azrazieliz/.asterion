@@ -126,7 +126,7 @@ pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f6
 struct Tangent{affine:[Affine;2],path:[AffinePath;2],coefficient:f64,basis_error:f64}
 struct MovingTangent<'a>{frame:super::super::friction::MovingMaterialFrame<'a>,support:[Vec<usize>;2]}
 enum Normal<'a>{Affine(Affine,AffinePath),Nonlinear{expression:&'a Value,coordinates:Vec<usize>}}
-struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,normal_damping:f64,unilateral:bool,tangent:Option<Tangent>,moving_tangent:Option<MovingTangent<'a>>}
+struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,normal_damping:f64,prescribed_compliance:Option<super::super::metric::PrescribedCompliance<'a>>,unilateral:bool,tangent:Option<Tangent>,moving_tangent:Option<MovingTangent<'a>>}
 impl ForceLaw<'_>{
     fn gap(&self,u:Range,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         match &self.normal{Normal::Affine(_,path)=>Ok(path.range(u)),Normal::Nonlinear{expression,..}=>evaluate(expression,state,program,b,c)}
@@ -364,6 +364,7 @@ impl Local{
 struct Problem<'a,'p>{
     path:&'a Path<'p>,time:f64,metric:Kinetic<'a>,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
     damping:f64,external:Option<&'a[Value]>,laws_external:Option<&'a[Value]>,potential:Option<PositionLaw<'a>>,tolerance:f64,
+    original_clock:Option<[Range;2]>,
 }
 /// On a signed one-dimensional slip direction, a zero endpoint need
 /// not force division by speed. A kinetic cone-boundary reaction is also
@@ -516,7 +517,16 @@ impl Problem<'_,'_>{
             let numerator=gap.neg();
             let numerator=if law.unilateral{Range::interval(numerator.low.max(0.),numerator.high.max(0.))}
                 else{numerator};
-            let spring=numerator.div(exact(law.compliance));
+            let compliance=if let Some(source)=&law.prescribed_compliance{
+                let authored_time=self.original_clock.map(|[start,end]|start.add(end.sub(start).mul(u))).or(state.time);
+                let authored=State{coordinate:&coordinate,velocity:&velocity,time:authored_time};
+                let value=evaluate(source.expression,&authored,program,b,c)?;
+                if !value.defined||value.low<source.minimum||value.high>source.maximum{
+                    return Ok(Local::early(Status::Unknown,gaps));
+                }
+                value
+            }else{exact(law.compliance)};
+            let spring=numerator.div(compliance);
             let dashpot=if law.normal_damping==0.{exact(0.)}
                 else if law.unilateral&&gap.low>0.{
                     if let Some(rows)=&mut dashpot_power{rows[i]=Some(exact(0.));}
@@ -766,6 +776,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                 _=>return Err("E_TYPE: actual unilateral or bilateral manifold relation".into())};
             let compliance=real(&source["compliance"])?;
             let normal_damping=super::super::metric::declared_dashpot(source,program)?.unwrap_or(0.);
+            let prescribed_compliance=super::super::metric::declared_prescribed_compliance(source,program,b,c)?;
             if source["unit"]!="m"||compliance<0.{
                 return unresolved("unadmitted-compliant-or-nonmetric-load",b);
             }
@@ -801,10 +812,15 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             if tangent.is_some()&&(rigid_active||compliance>0.){
                 directions.extend([Axis{law,tangent:Some(0)},Axis{law,tangent:Some(1)}]);
             }
-            laws.push(ForceLaw{id,normal,compliance,normal_damping,unilateral,tangent,moving_tangent});
+            laws.push(ForceLaw{id,normal,compliance,normal_damping,prescribed_compliance,unilateral,tangent,moving_tangent});
         }
         let dual=if directions.is_empty(){None}else{gram(&laws,&directions,b,c)?};
-        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance};
+        let original_clock=if inputs["clock"].is_null(){None}else{
+            let values=["start","end"].map(|edge|super::super::cycle::rational(&inputs["clock"][edge])
+                .map(super::super::interval::rational_clock_key));
+            let [start,end]=values;Some([start?,end?])
+        };
+        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance,original_clock};
         let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push((0.,1.,0usize));
         let mut rows=Vec::new();let mut visited=0usize;let mut edge=0.;
         let mut overall=Status::Bound;
@@ -815,6 +831,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         let compliant_rows=problem.laws.iter().filter(|r|r.compliance>0.).map(|r|
             json!({"constraint":r.id,"complianceMetresPerNewton":r.compliance,"normalDampingNewtonSecondsPerMetre":r.normal_damping,
                 "mode":if r.unilateral{"compression-only"}else{"bilateral"},
+                "timePrescribedComplianceBound":r.prescribed_compliance.as_ref().map(|v|[v.minimum,v.maximum]),
                 "gapGradient":if matches!(&r.normal,Normal::Affine(..)){"exact-affine"}else{"independent-directed-coordinate-partials"}}))
             .collect::<Vec<_>>();
         let frames=problem.laws.iter().filter_map(|r|r.tangent.as_ref().map(|frame|
@@ -1003,6 +1020,34 @@ mod tests{
         assert!(energy[0].as_f64().unwrap()<=2.&&energy[1].as_f64().unwrap()>=2.);
         inputs["forces"][0]=json!(-1.);
         assert_ne!(observe_load(&inputs,&mut b).unwrap().unwrap()["state"],"proved");
+    }
+
+    #[test]
+    fn prescribed_compliance_reopens_the_time_law_and_does_not_freeze_it_at_a_source_endpoint(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<27);let (mut program,mut inputs)=data();
+        program["continuous"]["forceBalance"]["allowPrescribedComplianceTime"]=json!(true);
+        program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.02);
+        program["continuous"]["maximumIntervals"]=json!(1024);
+        program["continuous"]["maximumDepth"]=json!(12);
+        program["continuous"]["minimumParameterWidth"]=json!(0.0001);
+        let law=json!({"op":"add","args":[1.,{"op":"time"}]});
+        inputs["constraints"]=json!([{"id":"controlled-stiffness","kind":"nonnegative","unit":"m","compliance":1.,
+            "residualScale":1.,"expression":{"op":"coordinate","index":0},"prescribedCompliance":{
+                "schema":"asterion.native-prescribed-compliance/1","minimumMetresPerNewton":0.9,"maximumMetresPerNewton":2.1,
+                "expression":law}}]);
+        inputs["forces"]=json!([0.,0.,0.]);
+        inputs["forceExpressions"]=json!([{"op":"div","args":[-1.,law]},0.,0.]);
+        let still=[0.,0.,0.];let position=[-1.,0.,0.];
+        let path=Path{previous:&position,previous_velocity:&still,current:&position,current_velocity:&still,dt:1.,cubic:false};
+        let profile=super::super::super::metric::declared_prescribed_compliance(&inputs["constraints"][0],&program,&mut b,&c).unwrap().unwrap();
+        assert_eq!(profile.at(Some(0.),&program,&mut b,&c).unwrap(),1.);
+        assert_eq!(profile.at(Some(1.),&program,&mut b,&c).unwrap(),2.);
+        let witness=|inputs:&Value,b:&mut Budget|observe(&program,inputs,&path,0.,&program["continuous"]["forceBalance"],b,&c);
+        assert_eq!(witness(&inputs,&mut b).unwrap().unwrap()["state"],"proved");
+        inputs["constraints"][0]["prescribedCompliance"]["expression"]=json!(1.);
+        assert_ne!(witness(&inputs,&mut b).unwrap().unwrap()["state"],"proved");
+        inputs["constraints"][0]["prescribedCompliance"]["expression"]=json!({"op":"coordinate","index":0});
+        assert!(witness(&inputs,&mut b).is_err());
     }
 
     #[test]

@@ -3608,3 +3608,15 @@ and runner-up score while scanning actual alternatives. Rejected
 alternatives still block a fabricated winner; summaries retain exact
 period identities and independent work scores without holding all
 candidate alignment trees concurrently.
+
+### Actual time-prescribed compliance, separate from body-state stiffness
+
+A signed bounded compliance law can now change the real E04 constraint
+projection as a function of the original clock. The native independent
+observer separately encloses the law over each interval before using
+it for the continuous load; it does not trust the endpoint coefficient
+or use it throughout the interval. Time-only scope and positive
+metre-per-Newton bounds are explicit. The operative profile rejects
+state-dependent impostors; arbitrary state/velocity constitutive laws
+and actuator energy remain distinct. Future source compares an authored
+time-varying equilibrium against a frozen-compliance rival.

@@ -102,6 +102,44 @@ impl Metric{
     }
 }
 
+pub(super) struct PrescribedCompliance<'a>{pub expression:&'a Value,pub minimum:f64,pub maximum:f64}
+pub(super) fn declared_prescribed_compliance<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<PrescribedCompliance<'a>>>{
+    let Some(source)=super::optional(constraint,"prescribedCompliance")else{return Ok(None);};
+    let policy=&program["continuous"]["forceBalance"];
+    if source["schema"]!="asterion.native-prescribed-compliance/1"||source.as_object().is_none_or(|v|v.len()!=4)||
+        constraint["unit"]!="m"||real(&constraint["compliance"])?<=0.||
+        policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||policy["allowPrescribedComplianceTime"]!=true{
+        return Err("E_SCOPE: signed time-prescribed compliance needs a positive dimensional bound and independent force observer".into());
+    }
+    let (minimum,maximum)=(real(&source["minimumMetresPerNewton"])?,real(&source["maximumMetresPerNewton"])?);
+    if minimum<=0.||maximum<minimum{return Err("E_SCOPE: actual time-compliance bounds must remain positive and ordered".into());}
+    fn time_only(value:&Value,depth:usize,remaining:&mut usize,max:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(16,c)?;
+        *remaining=remaining.checked_sub(1).ok_or("E_LIMIT: bounded prescribed compliance expression")?;
+        if depth>max{return Err("E_LIMIT: bounded prescribed compliance depth".into());}
+        if matches!(value["op"].as_str(),Some("velocity"|"coordinate")){
+            return Err("E_SCOPE: a prescribed compliance law cannot depend on the body state".into());
+        }
+        if let Some(args)=value["args"].as_array(){for arg in args{time_only(arg,depth+1,remaining,max,b,c)?;}}
+        Ok(())
+    }
+    let mut limit=super::size(&program["maximumExpressionNodes"])?;
+    let expression=&source["expression"];
+    time_only(expression,0,&mut limit,super::size(&program["maximumExpressionDepth"])?,b,c)?;
+    Ok(Some(PrescribedCompliance{expression,minimum,maximum}))
+}
+impl PrescribedCompliance<'_>{
+    pub(super) fn at(&self,time:Option<f64>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        let time=time.ok_or("E_CLOCK: actual authored time for prescribed compliance")?;
+        let value=expression::scalar(self.expression,expression::State{coordinates:&[],velocity:&[],time:Some(time)},program,b,c)?;
+        if !(self.minimum..=self.maximum).contains(&value){
+            return Err("E_EVIDENCE: actual time-prescribed compliance left its signed dimensional bounds".into());
+        }
+        Ok(value)
+    }
+}
+
 pub(super) const NORMAL_DASHPOT:&str="normalDampingNewtonSecondsPerMetre";
 pub(super) fn declared_dashpot(constraint:&Value,program:&Value)->Result<Option<f64>>{
     let Some(source)=super::optional(constraint,NORMAL_DASHPOT)else{return Ok(None);};

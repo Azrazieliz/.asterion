@@ -209,7 +209,12 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut identities=BTreeSet::new();
     for constraint in source{b.charge(1,c)?;let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual constraint identity")?;if !identities.insert(id){return Err("E_TYPE: duplicate actual constraint identity".into());}
         let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: actual constraint relation".into())};
-        let compliance=real(&constraint["compliance"])?;let scale=real(&constraint["residualScale"])?;let alpha=compliance/(dt*dt);if compliance<0.||scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual compliance and residual units".into());}
+        let declared=real(&constraint["compliance"])?;
+        let compliance=if let Some(profile)=metric::declared_prescribed_compliance(constraint,program,b,c)?{
+            profile.at(time,program,b,c)?
+        }else{declared};
+        let scale=real(&constraint["residualScale"])?;let alpha=compliance/(dt*dt);
+        if compliance<0.||scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual compliance and residual units".into());}
         if let Some(law)=super::optional(constraint,"friction"){
             super::friction::admit_incremental_transport(constraint,law,&inputs["collisionGeometry"],program,b,c)?;
         }

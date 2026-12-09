@@ -68,6 +68,9 @@ def mechanical_schema(limits):
     constraint=object_schema({"id":label,"kind":{"enum":["equal","nonnegative"]},"compliance":nonnegative,"unit":label,
         "residualScale":positive,"continuousTolerance":nonnegative,"root":node,"friction":{"oneOf":[{"type":"null"},friction]}})
     constraint["properties"]["normalDampingNewtonSecondsPerMetre"]=nonnegative
+    constraint["properties"]["prescribedCompliance"]=object_schema({
+        "schema":{"const":"asterion.native-prescribed-compliance/1"},
+        "minimumMetresPerNewton":positive,"maximumMetresPerNewton":positive,"root":node})
     view=object_schema({"camera":object_schema({"projection":{"const":"perspective"},"position":vector(3),"target":vector(3),"up":vector(3),
         "near":positive,"far":positive,"verticalFovDegrees":{**positive,"maximum":179}}),
         "lighting":object_schema({"ambient":vector(3),"directional":arr(object_schema({"direction":vector(3),"radiance":vector(3)}),limits["lights"]),
@@ -206,6 +209,11 @@ def equation_functions(namespace,plan,entries):
                 record(id=get(var("constraint"),"/id"),kind=get(var("constraint"),"/kind"),compliance=get(var("constraint"),"/compliance"),
                     residualScale=get(var("constraint"),"/residualScale"),continuousTolerance=get(var("constraint"),"/continuousTolerance"),
                     normalDampingNewtonSecondsPerMetre=get(var("constraint"),"/normalDampingNewtonSecondsPerMetre",None),
+                    prescribedCompliance=branch(compare("eq",get(var("constraint"),"/prescribedCompliance",None),const(None)),const(None),
+                        bind([("law",get(var("constraint"),"/prescribedCompliance"))],record(
+                            schema=get(var("law"),"/schema"),minimumMetresPerNewton=get(var("law"),"/minimumMetresPerNewton"),
+                            maximumMetresPerNewton=get(var("law"),"/maximumMetresPerNewton"),
+                            expression=at(var("lowered"),get(var("law"),"/root"))))),
                     unit=require(branch(var("bound"),compare("eq",get(var("constraint"),"/unit"),const("m")),const(True)),
                         get(var("constraint"),"/unit"),"actual-world-surface-contact-metres"),friction=var("friction"),
                     expression=branch(var("bound"),record(op=const("add"),args=array(
