@@ -6,6 +6,7 @@ use crate::{component::check,component_binary::BinarySpan,executor::Environment,
 use serde_json::{json,Value};
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
 #[path="scene_dynamic.rs"]mod dynamic;
+#[path="scene_component_pose.rs"]pub(crate) mod component_pose;
 #[path="scene_native.rs"]mod native;
 #[path="scene_directional_shadow.rs"]mod directional_shadow;
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
@@ -1495,8 +1496,10 @@ impl NativeAsset{
                 }
                 Some(mapped)
             };
-            let world=part.get("transform").map(|v|serde_json::from_value::<M4>(v.clone())).transpose()?.map(|m|
-                if part["matrixConvention"]=="column-major"{m}else{std::array::from_fn(|column|std::array::from_fn(|row|m[row][column]))}).unwrap_or(IDENTITY);
+            let world=if let Some(rest)=component_pose::Trs::rest(part)?{
+                dynamic::component_trs_matrix(rest)?
+            }else{part.get("transform").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<M4>(v.clone())).transpose()?.map(|m|
+                if part["matrixConvention"]=="column-major"{m}else{std::array::from_fn(|column|std::array::from_fn(|row|m[row][column]))}).unwrap_or(IDENTITY)};
             if world.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: explicit mesh transform".into());}
             for p in &positions{let p=position(world,*p);for k in 0..3{bounds[0][k]=bounds[0][k].min(p[k]);bounds[1][k]=bounds[1][k].max(p[k]);}}
             let mut attributes=vec!["POSITION".into()];if normals.is_some(){attributes.push("NORMAL".into());}for set in uvs.keys(){attributes.push(format!("TEXCOORD_{set}"));}

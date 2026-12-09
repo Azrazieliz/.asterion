@@ -180,6 +180,26 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
                 let property=match row["path"].as_str(){Some("rotation")=>Property::Rotation,Some("translation")=>Property::Translation,Some("scale")=>Property::Scale,_=>return Err("E_CAPABILITY: retained joint property".into())};
                 (node,property,if property==Property::Rotation{4}else{3})
             },
+            Some("component") if super::component_pose::direct_channel(row)=>{
+                if parts.len()!=instances.len(){return Err("E_BINDING: native direct object component incidence".into());}
+                admit(u64::try_from(parts.len())?.checked_mul(32).ok_or("E_LIMIT: actual direct object track lookup")?)?;
+                let mut selected=None;
+                for (part,instance) in parts.iter().zip(instances){
+                    if part["id"]!=id{continue;}
+                    let n=instance.node;
+                    let receiver=nodes.get(n).ok_or("E_SCOPE: actual direct animated object node")?;
+                    if receiver.matrix.is_some()||receiver.skin.is_some()||!instance.geometry.deformation.influences.is_empty(){
+                        return Err("E_CONFLICT: direct unskinned object motion cannot override a retained matrix or joint skin".into());
+                    }
+                    if selected.replace(n).is_some_and(|prior|prior!=n){return Err("E_CONFLICT: ambiguous actual direct object node".into());}
+                }
+                let node=selected.ok_or("E_SCOPE: actual direct object motion has no retained node")?;
+                let property=match row["path"].as_str(){
+                    Some("translation")=>Property::Translation,Some("rotation")=>Property::Rotation,Some("scale")=>Property::Scale,
+                    _=>return Err("E_SCOPE: actual component transform property".into()),
+                };
+                (node,property,if property==Property::Rotation{4}else{3})
+            },
             Some("component") if row["path"]=="weights"=>{
                 if parts.len()!=instances.len(){return Err("E_BINDING: native morph component incidence".into());}
                 admit(u64::try_from(parts.len())?.checked_mul(32).ok_or("E_LIMIT: actual morph channel binding work")?)?;
@@ -225,6 +245,9 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
                     if (squared-1.).abs()>1e-4{return Err("E_INTEGRITY: retained rotation samples must be unit quaternions".into());}
                 }
             }
+        }
+        if node<joint_start&&property==Property::Scale{
+            super::component_pose::admit_scale(&channel_times,&values,row["interpolation"].as_str().unwrap_or("LINEAR"),admit)?;
         }
         channels.push(Channel{node,property,interpolation,times:channel_times,values,components});
     }
@@ -285,6 +308,14 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
     if let Some(track)=&coordinate{
         for(node,property)in track.joint_properties(){admit(32)?;if used.contains(&(node,property as u8)){return Err("E_CONFLICT: actual coordinate path and keyframe channel both own the same joint property".into());}}
         for(node,primitive)in &surface_ids{admit(32)?;if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
+    }
+    for instance in instances{
+        admit(48)?;
+        let n=instance.node;
+        if [Property::Translation,Property::Rotation,Property::Scale].into_iter().any(|kind|used.contains(&(n,kind as u8)))&&
+            (surface_ids.contains(&(n,instance.primitive))||coordinate.as_ref().is_some_and(|track|track.surface(n,instance.primitive).is_some())){
+            return Err("E_CONFLICT: final world geometry and direct component TRS both own the same animated object".into());
+        }
     }
     let material=value.get("materialChannels").filter(|row|!row.is_null()).map(|row|
         material_timeline::Track::load(row,&times,&value["times"],&value["duration"],end,parts,instances,materials,bytes,limit,admit)).transpose()?;
@@ -350,6 +381,19 @@ impl Rig{
             let parent=if joint["parent"].is_null(){None}else{Some(start+if let Some(index)=joint["parent"].as_u64(){let index=usize::try_from(index)?;if index>=joints.len(){return Err("E_SCOPE: native parent joint".into());}index}else{*names.get(joint["parent"].as_str().ok_or("E_TYPE: native parent joint")?).ok_or("E_SCOPE: native parent joint")?})};
             nodes[start+index]=Node{matrix:None,translation,rotation,scale,weights:Vec::new(),skin:None,parent};
         }
+        let mut direct=BTreeSet::<&str>::new();
+        if let Some(channels)=value["timeline"]["channels"].as_array(){
+            for channel in channels{
+                admit(64)?;
+                if super::component_pose::direct_channel(channel){
+                    let id=channel["target"]["id"].as_str().ok_or("E_BINDING: explicit direct animated object identity")?;
+                    if direct.insert(id){
+                        bytes=bytes.checked_add(96).filter(|n|*n<=limit).ok_or("E_LIMIT: retained direct animated object index")?;
+                    }
+                }
+            }
+        }
+        let mut materialized=BTreeSet::new();
         for(part,instance)in parts.iter().zip(instances){
             let targets=instance.geometry.deformation.morphs.len();
             let influences=(instance.geometry.deformation.influences.len()as u64).checked_mul(instance.geometry.positions.len()as u64)
@@ -362,8 +406,21 @@ impl Rig{
             bytes=bytes.checked_add(targets*4).filter(|n|*n<=limit).ok_or("E_LIMIT: native morph weight memory")?;
             let skin=if instance.geometry.deformation.influences.is_empty(){None}else{if joints.is_empty(){return Err("E_INCOMPLETE: native skin has no owned joints".into());}Some(0)};
             for(indices,_)in &instance.geometry.deformation.influences{if indices.iter().flatten().any(|i|usize::from(*i)>=joints.len()){return Err("E_SCOPE: native joint palette index".into());}}
-            let node=Node{matrix:Some(instance.world),translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights,skin,parent:None};
-            if nodes[instance.node].matrix.is_some(){let previous=&nodes[instance.node];if previous.matrix!=node.matrix||previous.weights!=node.weights||previous.skin!=node.skin{return Err("E_CONFLICT: component primitives disagree about their node state".into());}}
+            let rest=super::component_pose::Trs::rest(part)?;
+            let has_direct=part["id"].as_str().is_some_and(|id|direct.contains(id));
+            if (has_direct||rest.is_some())&&skin.is_some()||has_direct&&(!part["transform"].is_null()||!part["flatNodeMatrix"].is_null()){
+                return Err("E_CONFLICT: direct object pose cannot own a skinned or original matrix component".into());
+            }
+            let trs=rest.unwrap_or_default();
+            let matrix=if rest.is_some()||has_direct{None}else{Some(instance.world)};
+            let node=Node{matrix,translation:trs.translation,rotation:trs.rotation,scale:trs.scale,weights,skin,parent:None};
+            if !materialized.insert(instance.node){
+                let previous=&nodes[instance.node];
+                if previous.matrix!=node.matrix||previous.weights!=node.weights||previous.skin!=node.skin||
+                    previous.translation!=node.translation||previous.rotation!=node.rotation||previous.scale!=node.scale{
+                    return Err("E_CONFLICT: component primitives disagree about their node state".into());
+                }
+            }
             nodes[instance.node]=node;
         }
         admit((count as u64).checked_mul(256).ok_or("E_LIMIT: authored rig hierarchy work")?)?;
@@ -590,6 +647,9 @@ fn animation_time(animation:&Animation,view:&NativeView)->f64{
 }
 fn quaternion(q:[f32;4])->Result<[f32;4]>{
     let length=q.iter().map(|v|v*v).sum::<f32>().sqrt();if !length.is_finite()||length<1e-12{return Err("E_INTEGRITY: degenerate rotation quaternion".into());}Ok(q.map(|v|v/length))
+}
+pub(super) fn component_trs_matrix(value:super::component_pose::Trs)->Result<M4>{
+    Ok(trs(value.translation,quaternion(value.rotation)?,value.scale))
 }
 fn trs(t:V3,q:[f32;4],s:V3)->M4{
     let[x,y,z,w]=q;let mut result=IDENTITY;

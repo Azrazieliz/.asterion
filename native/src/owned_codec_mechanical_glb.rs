@@ -264,6 +264,10 @@ fn authored_key_vector(samples:&Value,slot:usize,cubic:bool,width:usize)->Result
 
 fn verify_authored_joint<'a>(source:&Value,timeline:&Value,received:gltf::animation::Channel<'a>,binary:&[u8],property:&str,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
+    verify_authored_transform(source,timeline,received,binary,property,false,b,c)
+}
+fn verify_authored_transform<'a>(source:&Value,timeline:&Value,received:gltf::animation::Channel<'a>,binary:&[u8],property:&str,
+    signed_object_scale:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
     use gltf::animation::{Interpolation,util::ReadOutputs};
     let interpolation=match source["interpolation"].as_str(){
         Some("STEP")=>Interpolation::Step,Some("LINEAR")=>Interpolation::Linear,Some("CUBICSPLINE")=>Interpolation::CubicSpline,
@@ -316,8 +320,15 @@ fn verify_authored_joint<'a>(source:&Value,timeline:&Value,received:gltf::animat
                 found[slot]=value;
             }
             let value=found[usize::from(cubic)];
-            if property=="scale"&&value[..3].iter().any(|x|*x<=0.){
-                return Err("E_EXPORT: independently authored scale key must stay positive".into());
+            if property=="scale"&&value[..3].iter().any(|v|if signed_object_scale{*v==0.}else{*v<=0.}){
+                return Err("E_EXPORT: independently authored transform scale key must stay in its admitted nonsingular domain".into());
+            }
+            if signed_object_scale&&property=="scale"&&interpolation!=Interpolation::Step{
+                if let Some((_,prior,_))=previous{
+                    if (0..3).any(|axis|prior[axis].signum()!=value[axis].signum()){
+                        return Err("E_EXPORT: actual decoded continuous object scale crosses a singularity".into());
+                    }
+                }
             }
             if cubic&&index>0&&matches!(property,"scale"|"rotation"){
                 let (start,a,out)=previous.ok_or("E_INVARIANT: previous authored cubic knot")?;
@@ -328,7 +339,7 @@ fn verify_authored_joint<'a>(source:&Value,timeline:&Value,received:gltf::animat
                 }
                 if property=="scale"{
                     for axis in 0..3{
-                        if !positive_scale_curve(controls.map(|p|p[axis]),b,c)?{
+                        if !positive_scale_curve(controls.map(|p|if signed_object_scale&&value[axis]<0.{p[axis].neg()}else{p[axis]}),b,c)?{
                             return Err("E_EXPORT: independently authored scale cannot be proved positive between keys".into());
                         }
                     }
@@ -1482,6 +1493,25 @@ fn observe_material_payloads(source:&Value,document:&gltf::Document,bytes:&[u8],
 fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeSet<usize>>{
     active_geometry_domain(source,document,binary,false,b,c)
 }
+fn ordinary_node_transform(part:&Value,node:&gltf::Node<'_>,direct:bool)->Result<bool>{
+    let rest=crate::scene_asset::component_pose::Trs::rest(part)?;
+    let raw=node.transform();
+    if rest.is_some()||direct{
+        let expected=rest.unwrap_or_default();
+        let gltf::scene::Transform::Decomposed{translation,rotation,scale}=raw else{return Ok(false);};
+        return Ok(translation==expected.translation&&rotation==expected.rotation&&scale==expected.scale);
+    }
+    if let Some(matrix)=part.get("transform").filter(|v|!v.is_null()){
+        let entries=row(matrix)?;
+        if entries.len()!=4{return Err("E_SHAPE: actual ordinary component matrix rows".into());}
+        let parsed=[native_f32::<4>(&entries[0])?,native_f32::<4>(&entries[1])?,
+            native_f32::<4>(&entries[2])?,native_f32::<4>(&entries[3])?];
+        let expected=if part["matrixConvention"]=="column-major"{parsed}
+            else{std::array::from_fn(|i|std::array::from_fn(|j|parsed[j][i]))};
+        return Ok(matches!(raw,gltf::scene::Transform::Matrix{matrix}if matrix==expected));
+    }
+    Ok(raw.matrix()==[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]])
+}
 fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],ordinary_morphs:bool,b:&mut Budget,c:&AtomicBool)
     ->Result<std::collections::BTreeSet<usize>>{
     use std::collections::{BTreeMap,BTreeSet};
@@ -1517,7 +1547,17 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
         b.charge(1,c)?;
         driven.insert(field["component"].as_str().ok_or("E_EXPORT: independently driven native surface identity")?);
     }
-    let scene=document.default_scene().ok_or("E_EXPORT: actual decoded mechanical alternate has no active scene")?;
+    let mut direct=BTreeSet::new();
+    if ordinary_morphs{
+        for channel in source["timeline"]["channels"].as_array().into_iter().flatten(){
+            b.charge(48,c)?;
+            if crate::scene_asset::component_pose::direct_channel(channel){
+                b.reserve(96)?;
+                direct.insert(channel["target"]["id"].as_str().ok_or("E_BINDING: active ordinary component node")?);
+            }
+        }
+    }
+    let scene=document.default_scene().ok_or("E_EXPORT: actual decoded alternate has no active scene")?;
     let mut pending=Vec::new();pending.try_reserve_exact(size)?;
     for node in scene.nodes(){pending.push((node,None));}
     let mut seen=BTreeSet::new();let mut seen_mesh=BTreeSet::new();
@@ -1527,11 +1567,15 @@ fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],or
         let id=node.name().ok_or("E_EXPORT: actual active node identity")?;
         if let Some(mesh)=node.mesh(){
             let part=parts.remove(id).ok_or("E_EXPORT: unexpected active geometry component")?;
-            if !seen_mesh.insert(mesh.index())||mesh.name()!=Some(id)||parent.is_some()||
-                node.transform().matrix()!=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]{
+            let rest_matched=if ordinary_morphs{ordinary_node_transform(part,&node,direct.contains(id))?}
+                else{node.transform().matrix()==[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]};
+            if !seen_mesh.insert(mesh.index())||mesh.name()!=Some(id)||parent.is_some()||!rest_matched{
                 return Err("E_EXPORT: actual animated component was reparented, moved or duplicated".into());
             }
             let skinned=!driven.contains(id)&&part["weights"].as_array().is_some_and(|rows|!rows.is_empty());
+            if direct.contains(id)&&(skinned||driven.contains(id)){
+                return Err("E_CONFLICT: direct conventional object motion competes with a separately owned skin or final world surface".into());
+            }
             if (skinned&&node.skin().is_none_or(|v|v.index()!=0))||(!skinned&&node.skin().is_some()){
                 return Err("E_EXPORT: active animated component uses a different skin authority".into());
             }
@@ -1932,8 +1976,8 @@ pub(super) fn observe_ordinary_scene_bytes(source:&Value,bytes:&[u8],b:&mut Budg
             let id=channel["target"]["id"].as_str().ok_or("E_BINDING: actual ordinary animation identity")?;
             let role=channel["target"]["kind"].as_str().ok_or("E_BINDING: actual ordinary animation target role")?;
             let path=channel["path"].as_str().ok_or("E_BINDING: actual ordinary animation property")?;
-            if !matches!((role,path),("joint","rotation"|"translation"|"scale")|("component","weights"))||
-                expected.insert((id,path),channel).is_some(){
+            if !matches!((role,path),("joint","rotation"|"translation"|"scale")|("component","weights"|"rotation"|"translation"|"scale"))||
+                expected.insert((role,id,path),channel).is_some(){
                 return Err("E_BINDING: exact independent ordinary animation target authorities".into());
             }
         }
@@ -1942,7 +1986,7 @@ pub(super) fn observe_ordinary_scene_bytes(source:&Value,bytes:&[u8],b:&mut Budg
         if clips.next().is_some()||animation.is_some()!=( !expected.is_empty()||!surfaces.is_empty()){
             return Err("E_EXPORT: actual ordinary primary animation does not match the retained geometry tracks".into());
         }
-        let (mut joints,mut morphs)=(0usize,0usize);
+        let (mut joints,mut morphs,mut actors)=(0usize,0usize,0usize);
         let mut used=std::collections::BTreeSet::new();let mut reports=Vec::new();
         if let Some(animation)=animation{
             for channel in animation.channels(){
@@ -1955,24 +1999,29 @@ pub(super) fn observe_ordinary_scene_bytes(source:&Value,bytes:&[u8],b:&mut Budg
                     if let Some(track)=surfaces.remove(id){
                         reports.push(verify_world_surface(source,Some(track),channel,binary,&mut used,b,c)?);
                     }else{
-                        let track=expected.remove(&(id,path)).filter(|track|track["target"]["kind"]=="component")
+                        let track=expected.remove(&("component",id,path))
                             .ok_or("E_EXPORT: undeclared ordinary morph animation")?;
                         let width=node.mesh().and_then(|mesh|mesh.weights().map(<[f32]>::len)).ok_or("E_EXPORT: actual conventional morph basis width")?;
                         verify_ordinary_morph_curve(track,timeline,channel,binary,width,b,c)?;morphs+=1;
                     }
                 }else{
-                    let track=expected.remove(&(id,path)).filter(|track|track["target"]["kind"]=="joint"&&node.mesh().is_none())
-                        .ok_or("E_EXPORT: undeclared actual ordinary joint animation")?;
-                    verify_authored_joint(track,timeline,channel,binary,path,b,c)?;joints+=1;
+                    let role=if node.mesh().is_some(){"component"}else{"joint"};
+                    let track=expected.remove(&(role,id,path)).ok_or("E_EXPORT: undeclared actual ordinary TRS animation")?;
+                    if track["target"]["kind"]=="joint"&&node.mesh().is_none(){
+                        verify_authored_joint(track,timeline,channel,binary,path,b,c)?;joints+=1;
+                    }else if track["target"]["kind"]=="component"&&node.mesh().is_some()&&node.skin().is_none()&&
+                        matches!(node.transform(),gltf::scene::Transform::Decomposed{..}){
+                        verify_authored_transform(track,timeline,channel,binary,path,true,b,c)?;actors+=1;
+                    }else{return Err("E_EXPORT: actual ordinary TRS animation changed component/joint ownership".into());}
                 }
             }
         }
         if !expected.is_empty()||!surfaces.is_empty(){return Err("E_EXPORT: ordinary active animation omitted actual original geometry tracks".into());}
         let materials=observe_material_payloads(source,&decoded.document,bytes,binary,b,c)?;
         Ok(json!({"schema":"asterion.native-ordinary-glb-geometry-observation/1","activeNodes":active.len(),
-            "observedIndependentJointChannels":joints,"observedIndependentMorphChannels":morphs,
+            "observedIndependentJointChannels":joints,"observedIndependentMorphChannels":morphs,"observedDirectComponentTrsChannels":actors,
             "observedDirectWorldSurfaces":reports,"materialRecordObservation":materials,
-            "actualCoreAnimationObserved":joints>0||morphs>0||!reports.is_empty(),
+            "actualCoreAnimationObserved":joints>0||morphs>0||actors>0||!reports.is_empty(),
             "scope":"independently reopened active topology, skin, intrinsic deltas, authored clocks, curves and authored materials; not pixel-equivalence"}))
     })?;
     let retained=crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;

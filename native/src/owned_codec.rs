@@ -693,13 +693,18 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         normalized["timeline"]["cloth"]=lowered["cloth"].take();
     }
     if let Some(components)=mesh["components"].as_array(){
-        normalized["parts"]=json!(components.iter().map(|component|{
+        normalized["parts"]=json!(components.iter().map(|component|->Result<Value>{
             let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
             if part["texcoords"].is_null()&&part["uvSets"].is_object(){part["texcoords"]=part["uvSets"].clone();}
             if part["colors"].is_array(){part["colors"]=json!({"0":part["colors"]});}
             if let Some(joints)=component.get("joint_indices").filter(|value|value.as_array().is_some_and(|rows|!rows.is_empty())){part["joints"]=joints.clone();}
-            else if let Some(record)=part.as_object_mut(){record.remove("joint_indices");record.remove("joints");record.remove("weights");}part
-        }).collect::<Vec<_>>());
+            else if let Some(record)=part.as_object_mut(){record.remove("joint_indices");record.remove("joints");record.remove("weights");}
+            if let Some(matrix)=component.get("transform").filter(|v|!v.is_null()){
+                if !component["flatNodeMatrix"].is_null(){return Err("E_CONFLICT: multiple conventional static object matrices".into());}
+                part["flatNodeMatrix"]=json!(flat_matrix(matrix,&component["matrixConvention"])?);
+            }
+            Ok(part)
+        }).collect::<Result<Vec<_>>>()?);
         if let Some(joints)=mesh["joints"].as_array().filter(|joints|!joints.is_empty()){
             let mut skeleton=Vec::new();for(index,joint)in joints.iter().enumerate(){
                 let mut native=joint.clone();native["name"]=joint["id"].clone();
@@ -948,7 +953,17 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         if let Some(weights)=geometry_morph_weights{definition["weights"]=weights;}
         meshes.push(definition);
         let mut node=json!({"mesh":mesh_index,"name":part["name"]});
-        if let Some(matrix)=part.get("flatNodeMatrix"){node["matrix"]=json!(native_array(&json!([matrix]),16)?);}
+        if let Some(rest)=crate::scene_asset::component_pose::Trs::rest(part)?{
+            if part["joints"].as_array().is_some_and(|v|!v.is_empty()){
+                return Err("E_CONFLICT: independent object-local rest pose may not compete with owned skinning".into());
+            }
+            node["translation"]=json!(rest.translation);node["rotation"]=json!(rest.rotation);node["scale"]=json!(rest.scale);
+        }
+        if let Some(matrix)=part.get("flatNodeMatrix").filter(|v|!v.is_null()){
+            let values=native_array(&json!([matrix]),16)?;
+            if [values[3],values[7],values[11],values[15]]!=[0.,0.,0.,1.]{return Err("E_TYPE: conventional object node needs an affine matrix".into());}
+            node["matrix"]=json!(values);
+        }
         if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}
         nodes.push(node);
     }
@@ -983,6 +998,16 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
                     let(columns,kind)=match path{"rotation"=>(4,"VEC4"),"translation"|"scale"=>(3,"VEC3"),_=>return Err("E_TYPE: native animated joint property".into())};
                     (mesh_nodes+joint,columns,kind)
                 },
+                Some("component") if crate::scene_asset::component_pose::direct_channel(channel)=>{
+                    b.charge(u64::try_from(parts.len())?,c)?;
+                    let mut matches=parts.iter().enumerate().filter(|(_,part)|part["name"].as_str()==Some(target));
+                    let(index,part)=matches.next().ok_or("E_NOT_FOUND: actual direct animated component")?;
+                    if matches.next().is_some()||!part["finalWorldDeformation"].is_null()||!part["flatNodeMatrix"].is_null()||
+                        part["joints"].as_array().is_some_and(|v|!v.is_empty()){
+                        return Err("E_CONFLICT: direct conventional TRS owns exactly one unskinned ordinary component without a competing matrix or final-world path".into());
+                    }
+                    if path=="rotation"{(index,4,"VEC4")}else{(index,3,"VEC3")}
+                },
                 Some("component") if path=="weights"=>{
                     b.charge(u64::try_from(parts.len())?,c)?;
                     let mut matches=parts.iter().enumerate().filter(|(_,part)|part["name"].as_str()==Some(target));
@@ -1006,7 +1031,23 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             if values.len()!=byte_extent(&[times.len(),columns,factor])?{return Err("E_TYPE: actual animation sample clock extent".into());}
             for key in values.chunks_exact(columns*factor){let row=&key[if factor==3{columns}else{0}..if factor==3{columns*2}else{columns}];
                 if path=="rotation"&&(row.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-5{return Err("E_TYPE: actual animated unit quaternion".into());}
-                if path=="scale"&&row.iter().any(|x|*x<=0.){return Err("E_TYPE: actual animated positive scale".into());}}
+                if path=="scale"&&channel["target"]["kind"]=="joint"&&row.iter().any(|x|*x<=0.){
+                    return Err("E_TYPE: actual animated positive joint scale".into());}}
+            if path=="scale"&&channel["target"]["kind"]=="component"{
+                let time_memory=u64::try_from(times.len())?.checked_mul(8).ok_or("E_LIMIT: exact conventional scale clock workspace")?;
+                b.reserve(time_memory)?;
+                let numeric=times.iter().copied().map(f64::from).collect::<Vec<_>>();
+                let scale_work=std::cell::Cell::new(0u64);let scale_limit=b.max_work.saturating_sub(b.work);
+                let admission=crate::scene_asset::component_pose::admit_scale(&numeric,&values,interpolation,&|work|{
+                    if c.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED: conventional object scale proof".into());}
+                    // Arithmetic admission is charged once below using the same proven budget units.
+                    let previous=scale_work.get();
+                    let next=previous.checked_add(work).filter(|n|*n<=scale_limit).ok_or("E_RESOURCE_EXHAUSTED: conventional object scale proof work")?;
+                    scale_work.set(next);Ok(())
+                });
+                drop(numeric);b.release(time_memory);
+                b.charge(scale_work.get(),c)?;admission?;
+            }
             b.charge(u64::try_from(values.len())?,c)?;
             let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
             let output_count=if path=="weights"{values.len()}else{times.len()*factor};
@@ -1696,6 +1737,60 @@ mod wp04_glb_source_tests {
         let (actual,_)=glb(&core,&mut b,&c).unwrap();
         core["timeline"]["channels"][1]["samples"][1][1][0]=json!(0.75);
         assert!(mechanical_glb::observe_ordinary_scene_bytes(&core,&actual,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn ordinary_unrigged_object_animates_directly_with_retained_correctives_and_optics(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let rotation=[0.,0.,f64::from(0.38268343f32),f64::from(0.9238795f32)];
+        let source=json!({"components":[{
+            "id":"moveable-flap","vertices":[[-0.75,-0.75,0.],[0.75,-0.75,0.],[0.,0.75,0.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0,
+            "nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[0.125,0.,0.],"scale":[-1.,1.,1.]},
+            "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,0.],[0.,0.25,0.]]}],"morphWeights":[0.]}],
+            "joints":[],"materials":[{"id":"paint","base_color":[0.25,0.5,0.75,1.],"doubleSided":true}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"translation","interpolation":"LINEAR","samples":[[0.125,0.,0.],[0.5,0.,0.]]},
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"rotation","interpolation":"LINEAR","samples":[[0.,0.,0.,1.],rotation]},
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"scale","interpolation":"CUBICSPLINE",
+                        "samples":[[[0.,0.,0.],[-1.,1.,1.],[0.,0.,0.]],[[0.,0.,0.],[-1.25,1.125,1.],[0.,0.,0.]]]},
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"weights","interpolation":"LINEAR","samples":[[0.],[1.]]}]},
+            "explicitNativeViewCamera":{"width":32,"height":32,"background":[0,0,0,0],
+                "camera":{"projection":"orthographic","position":[0.,0.,3.],"target":[0.,0.,0.],
+                    "up":[0.,1.,0.],"near":0.01,"far":10.,"height":3.}},
+            "explicitNativeViewLighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}]}});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let encoded=encode(&codec,&json!({"scene":source}),&mut b,&c).unwrap();
+        let geometry=&encoded["metadata"];
+        assert_eq!(geometry["observedDirectComponentTrsChannels"],3);
+        assert_eq!(geometry["observedIndependentMorphChannels"],1);
+        assert_eq!(geometry["observedIndependentJointChannels"],0);
+        let decoded=decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        assert!(decoded["skins"].as_array().unwrap().is_empty());
+        assert_eq!(decoded["document"]["nodes"][0]["scale"],json!([-1.,1.,1.]));
+        assert!(decoded["document"]["nodes"][0]["matrix"].is_null());
+        for track in decoded["animations"][0]["channels"].as_array().unwrap(){
+            assert_eq!(track["target"]["node"],0);
+        }
+        let bytes=encoded["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let asset=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
+        let view=|t:f64|json!({"time":t,"animation":0,"loopAnimation":false,"background":[0,0,0,0]});
+        let first=asset.render(32,32,&crate::scene_asset::NativeView::from_value(&view(0.)).unwrap(),&render_budget,&c).unwrap();
+        let mid=asset.render(32,32,&crate::scene_asset::NativeView::from_value(&view(0.5)).unwrap(),&render_budget,&c).unwrap();
+        assert_ne!(first.face_ids(),mid.face_ids());
+        let mut native_view=view(0.5);
+        native_view["camera"]=source["explicitNativeViewCamera"]["camera"].clone();
+        native_view["lighting"]=source["explicitNativeViewLighting"].clone();
+        let native=crate::scene_asset::rasterize_native_scene(&source,&native_view,32,32,&render_budget,
+            &|_,_,_|Err("E_DEPENDENCY: unexpected object fixture media read".into()),&c).unwrap();
+        assert_eq!(native.face_ids.as_slice(),mid.face_ids());
+        let mut wrong=source;
+        wrong["timeline"]["channels"][2]["samples"][1][1][0]=json!(1.25);
+        assert!(glb(&wrong,&mut b,&c).unwrap_err().to_string().contains("singularity"));
     }
 
     #[test]
