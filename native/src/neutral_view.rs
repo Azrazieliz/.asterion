@@ -293,6 +293,9 @@ fn blit(f:&mut Frame,rgba:&[u8],w:u32,h:u32,r:[f32;4],clip:[f32;4],c:&AtomicBool
     }}Ok(())
 }
 fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    draw_image_linked(s,snapshot,card,f,r,expanded,grant,held,c,None)
+}
+fn draw_image_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool,paired_asset:Option<&str>)->Result<()>{
     let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: image viewport retention")?;let _cap=grant.cap(available(s,live)?)?;
     let time_ms=s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50));
     let animated=matches!(card["medium"].as_str(),Some("animation"|"animation-study"))||card["native"]["frames"].is_array()||s.view_state["media"]==card["id"];
@@ -311,6 +314,7 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     let state=if expanded{&s.view_state}else{&Value::Null};let image_bounds=image_rect(&image,r,state);
     ui.blit(f,image.as_raw(),image.width(),image.height(),image_bounds,r)?;
     let mut q=action(snapshot,"imagePick");q["object"]=card["id"].clone();q["imageRect"]=json!(image_bounds);q["imageExtent"]=json!([image.width(),image.height()]);
+    if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
     if let Some(path)=card["nativePath"].as_str(){q["nativePath"]=json!(path);q["studyProjection"]=card["studyProjection"].clone();}
     q["pan"]=json!(expanded);q["imagePanX"]=state["imagePanX"].as_f64().unwrap_or(0.).into();q["imagePanY"]=state["imagePanY"].as_f64().unwrap_or(0.).into();
     ui.interaction(f,r,q,Some(("image",card["title"].as_str().unwrap_or("Native illustration"))))?;
@@ -344,12 +348,16 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     }Ok(())
 }
 fn draw_mesh(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    draw_mesh_linked(s,snapshot,card,f,r,grant,held,c,None)
+}
+fn draw_mesh_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool,paired_asset:Option<&str>)->Result<()>{
     let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: mesh viewport retention")?;
     let id=card["id"].as_str().ok_or("E_TYPE: mesh object")?;let (key,asset,budget)=asset(s,snapshot,id,grant,live,c)?;let view=view(s,&json!({"object":id}))?;
     let w=r[2].floor().max(1.) as u32;let h=r[3].floor().max(1.) as u32;
     let rendered=mesh_frame(s,grant,live,&key,&asset,w,h,&view,budget,c)?;
     let ui=Ui{session:s,grant,held,cancel:c};ui.blit(f,rendered.rgba(),w,h,[r[0],r[1],w as f32,h as f32],r)?;
     let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["orbit"]=json!(true);
+    if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
     ui.interaction(f,r,q,Some(("image","Interactive native mesh")))
 }
 fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,paired_asset:Option<&str>)->Result<f32>{
@@ -491,10 +499,11 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     if medium=="identity"{return identity(snapshot,card,f,r,&ui);}
     if medium=="independent-asset"{
         let gap=16.;let half=(r[2]-gap)*0.5;
-        draw_image(s,snapshot,&card["illustration"],f,[r[0],r[1],half,r[3]-84.],expanded,grant,held,c)?;
+        let pair=card["id"].as_str().filter(|_|expanded);
+        draw_image_linked(s,snapshot,&card["illustration"],f,[r[0],r[1],half,r[3]-84.],expanded,grant,held,c,pair)?;
         palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-76.,half,76.],&ui,
             card["id"].as_str())?;
-        return draw_mesh(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c);
+        return draw_mesh_linked(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c,pair);
     }
     if is_image(snapshot,card){
         let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}else{84.};
@@ -959,6 +968,13 @@ pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operativ
         let grant=media::Grant::from_caller(s,budget,s.available_memory()?.min(budget.limits.memory_bytes-state_bytes))?;
         let output=(||->Result<Value>{grant.charge(state_bytes.div_ceil(32))?;
         let mut scope=q.clone();
+        if matches!(method,"imagePick"|"scenePick"){if let Some(value)=q.get("pairedAsset"){
+            let pair=value.as_str().ok_or("E_TYPE: paired independent asset identity")?;
+            if selected(s)!=Some(pair){return Err("E_STALE: equipment pair is not the selected native card".into());}
+            // Load the actual parent and its two closure children, never a
+            // caller-provided representation substitute.
+            scope["object"]=json!(pair);
+        }}
         if scope["object"].is_null(){
             let object=if matches!(method,"audio"|"mediaSeek"){s.view_state["media"].as_str()}else{selected(s)};
             if let Some(id)=object{scope["object"]=json!(id);}
@@ -973,6 +989,15 @@ pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operativ
     check(c)?;s.view_state=state;Ok(result)
 }
 
+fn paired_asset<'a>(snapshot:&Value,q:&'a Value,child:&str,dimension:&str,grant:&media::Grant<'_>)->Result<Option<&'a str>>{
+    let Some(pair)=q["pairedAsset"].as_str() else{return Ok(None);};
+    let card=card_for(snapshot,pair,grant)?;
+    let _scope=grant.hold(value_memory(&[&card])?)?;
+    if card["medium"]!="independent-asset"||card[dimension]["id"]!=child{
+        return Err("E_SCOPE: picked surface is not the exact child of the selected equipment pair".into());
+    }
+    Ok(Some(pair))
+}
 fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:&media::Grant<'_>,held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     match method{
         "viewStudy"|"mediaCompare"=>studies::request(s,snapshot,q,method,grant,held,state,c),
@@ -984,6 +1009,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             let _cap=grant.cap(available(s,held)?)?;let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32))?;Ok(asset.describe().clone())},
         "scenePick"=>{
             let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?.to_owned();
+            let pair=paired_asset(snapshot,q,&id,"mesh",grant)?;
             let width=u32::try_from(q["width"].as_u64().ok_or("E_TYPE: viewport width")?)?;let height=u32::try_from(q["height"].as_u64().ok_or("E_TYPE: viewport height")?)?;
             let pixel=|name:&str,extent:u32|->Result<u32>{let value=q[name].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<extent as f64).ok_or("E_RANGE: pixel coordinate")?;Ok(value.floor() as u32)};
             let mut result={let(key,asset,budget)=asset(s,snapshot,&id,grant,held,c)?;let view=view(s,q.get("view").unwrap_or(q))?;
@@ -993,12 +1019,23 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             result["object"]=json!(id);result["revision"]=snapshot["revision"].clone();result["feature"]=Value::Null;
             if !result["selection"].is_null(){let bindings=result["selection"]["semanticBindings"].as_array().ok_or("E_TYPE: selection bindings")?;
                 let feature=if bindings.len()==1{bindings[0]["target"].clone()}else{Value::Null};
-                result["feature"]=feature.clone();state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],
+                result["feature"]=feature.clone();state["selected"]=json!({"object":pair.unwrap_or(&id),"namespace":snapshot["namespace"],"revision":snapshot["revision"],
                     "node":result["selection"]["node"],"primitive":result["selection"]["primitive"],"triangle":result["selection"]["triangle"],
                     "feature":feature});
+                if let Some(pair)=pair{result["pairedAsset"]=json!(pair);state["selected"]["meshObject"]=json!(id);}
             }Ok(result)
         },
-        "imagePick"=>image_pick(snapshot,q,grant,state,c),
+        "imagePick"=>{
+            let child=q["object"].as_str().ok_or("E_TYPE: illustration object")?;
+            let pair=paired_asset(snapshot,q,child,"illustration",grant)?;
+            let mut result=image_pick(snapshot,q,grant,state,c)?;
+            if let Some(pair)=pair.filter(|_|result["selection"].is_object()){
+                result["pairedAsset"]=json!(pair);
+                state["selected"]["illustrationObject"]=json!(child);
+                state["selected"]["object"]=json!(pair);
+            }
+            Ok(result)
+        },
         "viewSelect"=>{
             let result=selected_card(snapshot,q,grant)?;let _result=grant.hold(value_memory(&[&result])?)?;
             if identification::applicable(&result["content"]["native"]){identification::select(&result["content"]["native"],q,state,snapshot)?;}

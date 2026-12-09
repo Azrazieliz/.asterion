@@ -47,7 +47,7 @@ def equipment_observation_steps(card_pointers, picks):
         steps.extend([request(case+"-select","viewSelect",object=card,pane="representation"),
             capture(case,"paired"),
             request(case+"-mesh","sceneDescribe",object=mesh),
-            request(case+"-pick","scenePick",object=mesh,width=w,height=h,x=x,y=y),
+            request(case+"-pick","scenePick",object=mesh,pairedAsset=card,width=w,height=h,x=x,y=y),
             request(case+"-feature","viewSelect",object=card,feature=_ref(picked,"/feature"),pane="representation"),
             request(case+"-isolate","viewIsolate",isolation=[{"node":_ref(picked,"/selection/node"),
                 "primitive":_ref(picked,"/selection/primitive")}]),
@@ -187,7 +187,7 @@ def observe_equipment_views(native, records, truth, budget):
             _fail("the selected mesh was not actually reopened with the independently known incidence")
         picked=get("pick")
         selection=picked.get("selection")
-        if (picked.get("object")!=mesh["id"] or picked.get("revision")!=file["revision"] or
+        if (picked.get("object")!=mesh["id"] or picked.get("pairedAsset")!=content["id"] or picked.get("revision")!=file["revision"] or
                 picked.get("feature")!=ref["feature"] or not isinstance(selection,dict) or
                 any(type(selection.get(k)) is not int or selection[k]<0 for k in ("node","primitive","triangle"))):
             _fail("actual rendered mesh pick does not identify the original equipment feature")

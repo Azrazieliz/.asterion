@@ -120,6 +120,16 @@ class NativeEquipmentCardSwitch(unittest.TestCase):
                 self.assertEqual(value["selection"]["object"],card)
                 self.assertEqual(value["content"]["illustration"]["id"],plate)
                 self.assertEqual(value["content"]["mesh"]["id"],mesh)
+                picked=session.request({"method":"imagePick","object":plate,"pairedAsset":card,
+                    "imageRect":[0,0,16,16],"imageExtent":[16,16],"x":2,"y":2})
+                self.assertEqual(picked["pairedAsset"],card)
+                self.assertEqual(picked["selection"]["object"],plate)
+                self.assertEqual(picked["selection"]["feature"],feature)
+                self.assertEqual(session.request({"method":"viewState"})["selected"]["object"],card)
+                with self.assertRaises(Exception):
+                    session.request({"method":"imagePick","object":cards[1-i][1],"pairedAsset":card,
+                        "imageRect":[0,0,16,16],"imageExtent":[16,16],"x":2,"y":2})
+                self.assertEqual(session.request({"method":"viewState"})["selected"]["object"],card)
                 self.assertEqual({row["representation"] for row in value["correspondence"]["correspondences"]},{plate,mesh})
                 self.assertTrue(value["featureRelations"])
                 info=session.request({"method":"sceneDescribe","object":mesh})
