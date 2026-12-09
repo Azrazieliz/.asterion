@@ -1,6 +1,7 @@
 //! Moving finite support in an independently bound analytic reference.
-//! Co-rotation uses a common local metric. Independent parallel spin
-//! keeps original world positions and uses only the invariant normal.
+//! Sustained loads use a proper local material metric and reopen clearance
+//! from actual world geometry. Independent axial impact is a separate law
+//! that keeps original world positions and uses only the invariant normal.
 use super::{Budget,Result,Value,interval::{self,Range,State},cartesian_face_slide::Chart};
 use std::sync::atomic::AtomicBool;
 #[derive(Clone,Copy)]
@@ -256,13 +257,17 @@ impl<'a> Carrier<'a>{
     }
     pub fn observe(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)->Result<Option<MotionBounds>>{
         let changes=|rate:Range|rate.defined&&(rate.low>0.||rate.high<0.);
-        let pivot_impulse=chart.impact_pivot_corner.is_some();
         let (angle,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-        if !angle.defined||!rate.defined||!pivot_impulse&&!changes(rate){return Ok(None);}
+        if !angle.defined||!rate.defined{return Ok(None);}
+        // Angular motion of the *chart* is not slip of the contact. At an
+        // angular turning point the same proper carrier and signed normal
+        // still exist, and translation or deformation may sustain slip.
+        // The genuinely separate axial impact law retains its stricter
+        // applicability below; it uses only an invariant world direction.
         let mut normal=[Range::exact(0.);3];
         if let Some(body)=self.impact_axial_body{
             let (_,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-            if !changes(body_rate)||!changes(body_rate.sub(rate)){return Ok(None);}
+            if !changes(rate)||!changes(body_rate)||!changes(body_rate.sub(rate)){return Ok(None);}
             normal[chart.axis]=Range::exact(chart.sign);
             return Ok(Some((normal,rate,None,None)));
         }
@@ -272,13 +277,11 @@ impl<'a> Carrier<'a>{
         }
         let independent=if let Some(body)=self.body{
             let (body_angle,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-            // Instantaneous geometry needs actual proper orientation and
-            // clear nonfocal vertices, not an angular sign convention;
-            // a prescribed frame may pause or turn at the force event.
-            if !body_angle.defined||!body_rate.defined||!pivot_impulse&&
-                (!changes(body_rate)||chart.body_rotation_axis==chart.rotation_axis&&!changes(body_rate.sub(rate))){
-                return Ok(None);
-            }
+            // Nonfocal clearance depends on the proper orientations and
+            // actual original offsets, not on the sign of either angle
+            // rate or their difference. An independent body may momentarily
+            // match the carrier rate without becoming the same rigid body.
+            if !body_angle.defined||!body_rate.defined{return Ok(None);}
             let mut angles=[[Range::exact(0.);3];3];
             for (i,row) in body.matrix.iter().enumerate(){for (j,term) in row.iter().enumerate(){
                 angles[i][j]=interval::evaluate(term,state,program,b,c)?;
@@ -304,8 +307,8 @@ impl<'a> Carrier<'a>{
             Some((margins,body_rate,body.anchor))
         }else{None};
         let rotor=if let Some(rotor)=self.rotor{
-            let (_,rotor_rate)=interval::evaluate_with_rate(rotor.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-            if !changes(rotor_rate){return Ok(None);}
+            let (rotor_angle,rotor_rate)=interval::evaluate_with_rate(rotor.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+            if !rotor_angle.defined||!rotor_rate.defined{return Ok(None);}
             let mut tangent=[Range::exact(0.);2];
             for (i,value) in tangent.iter_mut().enumerate(){
                 let row=(chart.axis+1+i)%3;
@@ -316,10 +319,10 @@ impl<'a> Carrier<'a>{
                 }
                 if !value.defined{return Ok(None);}
             }
-            // This separately identifies actual angular point motion in the
-            // support tangent plane. The authoritative Coulomb slip still
-            // includes the actual origin motion and support material rates.
-            if !tangent.into_iter().any(changes){return Ok(None);}
+            // Report the actual angular contribution, including pauses
+            // or reversal; the independently recovered *total* Coulomb
+            // slip still includes the origin and material velocities.
+            // This contribution alone never classifies stick versus slide.
             Some((tangent,rotor_rate,rotor.anchor))
         }else{None};
         Ok(Some((normal,rate,independent,rotor)))

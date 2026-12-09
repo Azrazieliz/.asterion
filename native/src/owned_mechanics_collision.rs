@@ -3571,7 +3571,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         let world=frame["signedWorldUnitNormalBounds"].as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: actual moving unit normal bounds")?;
         let rate=frame["angleRateRadiansPerSecond"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual carrier angle rate bounds")?;
         let [lo,hi]=[real(&rate[0])?,real(&rate[1])?];
-        if rotation>=3||normal>=3||rotation==normal||lo>hi||lo<=0.&&hi>=0.||
+        if rotation>=3||normal>=3||lo>hi||
             frame["relativeGaugeRateCanceledByExactCoincidence"]!=true{return Ok(false);}
         for value in world{
             if value.as_array().is_none_or(|v|v.len()!=2)||real(&value[0])?>real(&value[1])?{return Ok(false);}
@@ -3586,7 +3586,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
             for coordinate in anchor{real(coordinate)?;}
             let interval=body_rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: independently rotating body's angular velocity witness")?;
             let (lo,hi)=(real(&interval[0])?,real(&interval[1])?);
-            if lo>hi||lo<=0.&&hi>=0.{return Ok(false);}
+            if lo>hi{return Ok(false);}
             let gaps=body_margins.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual independently rotating body non-focal clearance")?;
             for bound in gaps{
                 if bound.as_array().is_none_or(|row|row.len()!=2)||real(&bound[0])?<=0.||real(&bound[1])?<real(&bound[0])?{
@@ -3606,16 +3606,13 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
             for (i,value) in anchor.iter().enumerate(){if real(value)?!=0.&&i!=axis{displaced=true;}}
             let rate=rotor_rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual rotor angular rate")?;
             let [lo,hi]=[real(&rate[0])?,real(&rate[1])?];
-            if !displaced||lo>hi||lo<=0.&&hi>=0.{return Ok(false);}
+            if !displaced||lo>hi{return Ok(false);}
             let slip=rotor_slip.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual off-pivot angular material velocity")?;
-            let mut rotating=false;
             for bound in slip{
                 if bound.as_array().is_none_or(|row|row.len()!=2){return Ok(false);}
                 let [lo,hi]=[real(&bound[0])?,real(&bound[1])?];
                 if lo>hi{return Ok(false);}
-                rotating|=lo>0.||hi<0.;
             }
-            if !rotating{return Ok(false);}
         }else if !rotor.is_null()||!rotor_rate.is_null()||!rotor_anchor.is_null()||!rotor_slip.is_null(){return Ok(false);}
 
 
