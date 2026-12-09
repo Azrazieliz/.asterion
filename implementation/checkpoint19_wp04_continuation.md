@@ -3413,3 +3413,13 @@ when the reduced clock is representable. Future source distinguishes
 a graze at 1/3 from entry at 3/4 and recovers a representable early
 key at 2^-60. Irrational clocks, nonsmooth cyclic contact and
 unproved geometric grazing still remain open.
+
+The signed quartic impact path now also recognizes an exact
+nonnegative square with no inward event, including irrational
+grazing roots. A separate bounded primitive polynomial computation
+can locate one rational repeated factor; the implementation rebuilds
+every original coefficient before passing its distinct quadratic
+residual to the existing event verifier. Nonrepresentable inward
+roots, zero-speed odd crossings and other unresolved cases still
+fail closed. Future source covers an earlier double graze, a
+nonnegative square and its invalid negative counterpart.

@@ -180,6 +180,75 @@ fn genuine_cubic_grazing_factor(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Resu
     Ok(None)
 }
 
+enum QuarticGrazing{OnlyEven,Remaining(Quadratic)}
+fn polynomial_content(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
+    let mut whole=BigInt::from(0);
+    for term in p{
+        let mut term=if term.sign()==Sign::Minus{-term}else{term.clone()};
+        while term.sign()!=Sign::NoSign{
+            b.charge(512,c)?;
+            let rest=&whole%&term;whole=term;term=rest;
+        }
+        if whole==BigInt::from(1){break;}
+    }
+    Ok(whole)
+}
+fn primitive_contact_polynomial(p:&mut Polynomial,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if p.iter().any(|v|v.bits()>8192){return Ok(false);}
+    let divisor=polynomial_content(p,b,c)?;
+    if divisor.sign()!=Sign::NoSign&&divisor!=BigInt::from(1){
+        for term in p{b.charge(512,c)?;*term/=&divisor;}
+    }
+    Ok(true)
+}
+fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<QuarticGrazing>>{
+    let [_,linear,quadratic,cubic,quartic]=p;
+    // Recover a possible complete square first. Both distinct even
+    // roots can be irrational: they still cannot authorize an impulse.
+    b.charge(8192,c)?;
+    let q=[(quartic*quadratic)*4u8-(cubic*cubic),(quartic*cubic)*4u8,(quartic*quartic)*8u8];
+    let test=[&q[0]*&q[0],(&q[0]*&q[1])*2u8,(&q[0]*&q[2])*2u8+&q[1]*&q[1],
+        (&q[1]*&q[2])*2u8,&q[2]*&q[2]];
+    let square_scale=&q[2]*&q[2];
+    if test.into_iter().zip(p).all(|(found,original)|found*quartic==original*&square_scale){
+        if quartic.sign()==Sign::Minus{return Err("E_EVIDENCE: signed quartic gap is negative except at its grazing roots".into());}
+        return Ok(Some(QuarticGrazing::OnlyEven));
+    }
+    // Exact primitive pseudo-Euclid finds an actual rational repeated
+    // factor. We trust no pseudo-division result until reconstructing
+    // the original quartic coefficients below.
+    let mut a=p.clone();
+    let mut z=[linear.clone(),quadratic*2u8,cubic*3u8,quartic*4u8,BigInt::from(0)];
+    if !primitive_contact_polynomial(&mut a,b,c)?||!primitive_contact_polynomial(&mut z,b,c)?{return Ok(None);}
+    while degree(&z)>0{
+        let dz=degree(&z);
+        let mut remainder=a;
+        while degree(&remainder)>=dz{
+            b.charge(8192,c)?;
+            let dr=degree(&remainder);let leading=remainder[dr].clone();let offset=dr-dz;
+            for j in 0..=dr{remainder[j]*=&z[dz];}
+            for j in 0..=dz{remainder[j+offset]-=&leading*&z[j];}
+            if !primitive_contact_polynomial(&mut remainder,b,c)?{return Ok(None);}
+        }
+        a=z;z=remainder;
+    }
+    if z[0].sign()!=Sign::NoSign||degree(&a)!=1{return Ok(None);}
+    let mut denominator=a[1].clone();let mut numerator=-&a[0];
+    if denominator.sign()==Sign::Minus{denominator=-denominator;numerator=-numerator;}
+    let dd=&denominator*&denominator;let nn=&numerator*&numerator;let dn=&denominator*&numerator;
+    let aa=quartic*&dd;
+    let bb=cubic*&dd+(quartic*&dn)*2u8;
+    let cc=quadratic*&dd+(cubic*&dn)*2u8+(quartic*&nn)*3u8;
+    let two_dn=&dn*2u8;
+    let rebuilt=[&nn*&cc,&nn*&bb-&two_dn*&cc,&nn*&aa-&two_dn*&bb+&dd*&cc,&dd*&bb-&two_dn*&aa,&dd*&aa];
+    let scale=&dd*&dd;
+    if rebuilt.into_iter().zip(p).all(|(found,original)|found==original*&scale)&&
+        (&aa*&nn+&bb*&dn+&cc*&dd).sign()!=Sign::NoSign{
+        return Ok(Some(QuarticGrazing::Remaining([cc,bb,aa])));
+    }
+    Ok(None)
+}
+
 fn binomial(n:usize,k:usize)->u32{
     if k>n{return 0;}
     (0..k).fold(1u32,|v,i|v*(n-i)as u32/(i+1)as u32)
@@ -233,17 +302,26 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
     // Partition addresses are unsigned 64-bit, not binary64. At depth
     // 63 the midpoint and all comparison products still fit u128.
     if maximum_cells==0||maximum_depth==0||maximum_depth>63{return Err("E_LIMIT: bounded exact polynomial contact isolation authority".into());}
-    if n==3{
-        let observed=b.with_live_scope(|b|{
-            b.reserve(32768)?;
+    if !cycle::rational(start)?.compare(&cycle::rational(end)?)?.is_lt(){
+        return Err("E_CLOCK: actual positive polynomial contact window".into());
+    }
+    let observed=b.with_live_scope(|b|{
+        b.reserve(if n==3{32768}else{49152})?;
+        if n==3{
             if let Some([constant,slope])=genuine_cubic_grazing_factor(&p,b,c)?{
-                Ok(Some(exact_interior_clock(start,end,constant,slope,b,c)?))
-            }else{Ok(None)}
-        })?;
-        if let Some(key)=observed{
-            if key.is_some(){b.reserve(1024)?;}
-            return Ok(key);
+                return Ok(Some(exact_interior_clock(start,end,constant,slope,b,c)?));
+            }
+        }else if let Some(kind)=quartic_grazing(&p,b,c)?{
+            return match kind{
+                QuarticGrazing::OnlyEven=>Ok(Some(None)),
+                QuarticGrazing::Remaining(equation)=>Ok(Some(quadratic_clock(start,end,equation,b,c)?)),
+            };
         }
+        Ok(None)
+    })?;
+    if let Some(key)=observed{
+        if key.is_some(){b.reserve(1024)?;}
+        return Ok(key);
     }
     let start=cycle::rational(start)?;let end=cycle::rational(end)?;
     let width_num=BigInt::from(end.numerator)*BigInt::from(start.denominator)-BigInt::from(start.numerator)*BigInt::from(end.denominator);
@@ -715,6 +793,21 @@ mod source_fixtures{
         assert!(polynomial_clock(&start,&end,deeply_early.clone(),128,52,&mut b,&c).is_err());
         assert_eq!(polynomial_clock(&start,&end,deeply_early,128,63,&mut b,&c).unwrap(),
             Some(json!({"numerator":1,"denominator":1u64<<60})));
+    }
+
+    #[test]
+    fn quartic_gap_skips_verified_even_grazes_without_missing_the_first_simple_entry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        // (3t-1)^2 (3-4t)(1+t): the earlier double root is genuine.
+        let first=[3.,-19.,29.,15.,-36.].map(dyadic_scaled);
+        assert_eq!(polynomial_clock(&start,&end,first,128,18,&mut b,&c).unwrap(),
+            Some(json!({"numerator":3,"denominator":4})));
+        // (2t^2-1)^2 has an irrational grazing root, but no entry.
+        let square=[1.,0.,-4.,0.,4.].map(dyadic_scaled);
+        assert_eq!(polynomial_clock(&start,&end,square,128,18,&mut b,&c).unwrap(),None);
+        let negative=[-1.,0.,4.,0.,-4.].map(dyadic_scaled);
+        assert!(polynomial_clock(&start,&end,negative,128,18,&mut b,&c).is_err());
     }
 
     #[test]
