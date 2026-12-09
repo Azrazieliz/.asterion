@@ -6467,3 +6467,76 @@ All per-commit entry points are in the shared ledgers. Continue from `asterion/o
 - Integration: preserve the distinguished K01 calibrated evidence lane, original-resource video observation kernel, exact selected pressure/contact evidence, authored E04 GLB optical projections and conventionally editable structure. Shared E09 corpus preparation now has native bounded original GLB position, topology, material, clock and tangent windows with exact source pins and masks. It is part of the real producer pipeline but no original acquisition has run. ASRC-008 and the WP04-dependent pieces of ASRC-012/013 remain open. No WP09 or Nexus branch changes, no premature handoff closure.
 
 Static source checks only: changed Python AST, JSON and Rust lexical delimiters checked; diff whitespace and guarded exact remote ancestry/trees inspected. Rust type-checking was not performed. No build, test, CI, product, acquisition, training, inference, migration, benchmark or device execution. WP09 and Nexus were not modified.
+
+### WP04 connected acquisition, native geometry, animation and independent acceptance
+
+223 additional source/fixture commits preserved after `87efe1ca694f99d8a4657f6caa344abfd908324c`. Exact last source checkpoint: `e24c959c8a357e01a5c6f8afb66986b6b709e12c`.
+
+All per-commit entry points are in the shared ledgers. Continue from `asterion/owned/geometry_character_native.py`, `asterion/owned/geometry_stereo_native.py`, `native/src/native_corpus_acquisition.rs`, `asterion/owned/animation_original_layers.py`, `native/src/owned_mechanics_fluid_planar_float.rs`, `asterion/owned/wp04_instrument_enrollment.py` and the remaining D/G independently instrumented scenario entries.
+
+- K01 source: original-bound registered RGB/depth and independently measured pose routes now construct owned body, colors, rig and independent garments/equipment. Multiple common-chart captures can fuse mismatched geometry; actual held-out first-hit/free-space proof now works across different oblique cameras and near-plane-crossing faces. The ordinary signed E09 K01 fit and private construction route can feed measured geometry and rig/material directly into E03 and E04 without receiver fitting; signed inferred-only revision retains observation and attachment authorities. General uncalibrated, partial multi-source anatomy/appearance, nonlinear articulation in arbitrary independently evidenced poses, hidden chart folds and incompatible observation topologies remain unresolved beyond admitted evidence models. Unknown or conflicting original knowledge is not fabricated.
+- K06 source: actual original GIF/APNG/MOV/MP4/WebM/IVF and Ugoira clock observations are digest-bound, deduplicated by exact source/scope, and separated from held-out capture groups. Original GLB motion and direct authored Motion remain independently usable; ordinary E04 consumes multiple exact-clock K06 clips in retained native vector paths using signed attachment/distal controls, K06 retarget witnesses, and compatible native fields. Full learned temporal/mechanical induction across arbitrary input remains open; accepted source-only paths do not establish population quality.
+- E03 source: ordinary reconstruction supports actual bounded original stereo views using signed pre-calibrated cameras or robust projective camera fit from signed surveyed metric anchors with disjoint heldout check, prepared editable geometry, actual materials, and distinct measured depth witnesses. Compatible signed K04 can modify the actual unrigged metric surface through an owned cage with exact source-anchor protection; ordinary editing/verification still preserves independently rigged geometry and media. Explicit owner-confirmed E03 Save preserves local native scene plus bounded genuine GLB pages without promoting foreign rights. Native single/streamed E04 can clip signed saved E03 geometry and combine compatible static E03 environment with independent K01. Original GLB active scene, hierarchy, editable topology, skin/morph, native cameras, and point/spot/directional optics and standard native/timed specular strength, tint and maps are preserved. Signed edited continuous world-sweep observes real glTF accessors/geometry including normal slerp rotation, not endpoint substitution. Arbitrary uncalibrated self-calibration and correspondences, general joint/shape/appearance recovery and topology/artistic competence, and native producer portability for every format and cross-derivative operation remain open.
+- E04 source: independent racked/moving-face Coulomb recovery now supports positive independently observed simultaneous tractions in Cartesian and fixed-oblique material charts, in actual ordinary and staged windows with changing contact barycentrics and exact signed approach/seat/release transitions without duplicate impulses. Native editorial plans use exact retained producer/consumer rights, continuous mechanical/path and temporal proof, native six-axis rigid flotation with authored bounded independently checked conventional GLB approximation, and direct retained analytic 2D path motion without forced geometry projection, and recoverable exact per-frame journals and conventional APNG/MOV/Ugoira assembly. Arbitrary pressure distribution, jointly rotating evolving contact charts, arbitrary material laws and fluid hydrodynamics beyond the admitted laws, arbitrary vector-native physical/pigment deformation, broad substantial learned temporal acquisition and proof remain open.
+- Acceptance source: future independently enrolled/scoped D01/D05/D08/D09/D10/D15/D19/D23/D24/D26/D29 and G02/G06/G11/G13 instruments exercise actual native paths, with ordinary saved K04→E03 and E03→E04 authored reopener fixtures. Final universal D/G coverage and evidence-enrolled independent device cohorts are not claimed. Keep source changes distinct from missing physical calibration/corpus, independently signed evaluators and Samsung qualification. Nothing was built, tested, trained or empirically accepted in this phase.
+- WP09 integration dependency: separate branch remains owned by its specialist. Preserve the Character calibrated-original-only corpus lane and exact one-way admissible source scopes, original dynamic media preparation, signed retained-scene/style/vector contracts and actual mechanical variants. See the following semantic integration checkpoint; ASRC-008 and WP04-dependent portions of ASRC-012/013 stay open. No WP09 or Nexus changes were made.
+
+Static source checks only: changed Python AST, JSON, JavaScript syntax, and Rust/Java lexical delimiters checked; diff whitespace and guarded exact remote ancestry/trees inspected. Rust type-checking was not performed. No build, test, CI, product, acquisition, training, inference, migration, benchmark or device execution. WP09 and Nexus were not modified.
+
+**WP09 integration preflight (not a merge).** The compared WP09 anchor was
+`fc4f49f62711e91d18810e1e44b4110ce3d504e1` and the actual merge base was
+`b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`. The subsequent read-only GitHub comparison against live WP09
+`8d7766e11062f067a7d8e5be5a0714dbaec96eb7` returned the same merge base and still
+reports divergent histories. Confirm both live branch heads again before
+applying changes. The common path census includes both branches' native session,
+program, kernels, source routes and UI; it is not sufficient to choose one
+side for any of these files.
+
+- `native/src/native_corpus_acquisition.rs` requires both sides' semantics:
+  the WP09 original grant/revision/expected-ordinal revalidation belongs before
+  source preparation; WP04 additionally accepts the typed `character-metric`
+  archive lane but must never send its raw original/cohort into ordinary topology
+  optimization. Preserve actual same-generation/pin and separation checks across
+  interruption. For crossover qualification, use one authorized ordinary source
+  ordinal and one calibrated K01 original, separately reject a revoked lease,
+  a stale indexed original, and reuse of the K01 root/capture lineage as ordinary
+  fit input. Only the ordinary row may update the optimizer. Retain a distinct
+  native K01 measured result on the valid archive path.
+- Reconcile both sides of `native_nexus_corpus.rs`, `native_creator_source.rs`,
+  `asterion/owned/preparation_native.py`, and the codec paths. Preserve WP04
+  pinned GLB spatial position/topology/UV and temporal clock/tangent windows,
+  exact original K06 channel indices and Ugoira companion roots, actual bounded
+  allocation, and the prepared-media interoperability already owned by WP09.
+- Preserve `inspect/native-retained-scene` and `inspect/native-planar-drawing`
+  capability offers; the receiving file must select/query actual already saved
+  native state under live exact foreign rights, not import a temporary GLB or
+  flatten the source. Preserve `style.apply` signed exact K04 conformance,
+  narrowing-only foreign profile/contract checks, local pin/composition, actual
+  Android/web result selectors including durable action preparation, and resumed
+  E04 save/reopen/revocation checks.
+- Keep actual native rendering/glTF source edits, optical channels and exact
+  camera/light pins alongside independent decoded world-boundary predicates.
+  Continuous signed observations are distinct from pointwise or producer
+  declarations. Retain real supported K06 sources, exact contact/recoil/friction,
+  approved bounded conventional approximation policy and original evidence
+  partitions. `native/Cargo.toml` adds the pinned existing gltf punctual-light
+  feature, not a new package; preserve WP09's corrected lock and other options.
+- Keep authored WP04 scenario/acceptance dispatch in
+  `asterion/owned/{full_product_validation,native_experiments,experiment_authority,wp04_instrument_enrollment}.py`
+  alongside WP09's integrated recipe and evidence gating. No successful source
+  execution or empirical study is represented by authored names/fixtures.
+- Preserve the explicit eligible `nativeSaveE03Scene` staged/owner-confirmed
+  signed result path in `native_save_e03.rs` and shared append writer. The saved
+  native construction can be read alongside its exact conventional GLB in
+  fresh E04. A receiver uses the exact signed E03 operation and narrow `/type`,
+  `/payload/asset`, `/payload/surfaceProducer`, and
+  `/payload/exportVerification/state` queries. It rechecks the pinned query and
+  invoke rights after interruption; no lease or credential is exported in the
+  scene. Save deliberately does not convert foreign retention into canonical
+  ownership.
+- Retain `animation_vector_continuation.py` and the real
+  `animation-editable-vector` single-frame native sampler. Replay keeps accepted
+  analytic source/law state, exact independent K06 clocks, and only one actual
+  raster/scratch at a time. Standard export consumes the exact ordered journal
+  of verified PNGs; declared output budget still applies. Keep the normal
+  direct edited-vector path and the separate raster/acquired temporal path.
