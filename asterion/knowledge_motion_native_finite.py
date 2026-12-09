@@ -141,13 +141,14 @@ def program(laws):
     result=R(state=C("native-finite-observation"),system=V("selected"),clockUnits=C("s"),
         sourceInterval=List(g(V("law"),"/starts"),g(V("law"),"/ends")),frame=g(V("law"),"/frame"),units=g(V("law"),"/units"),
         domain=g(V("law"),"/domain"),
-        supportedSegments=Map(segments,R(start=g(segment,"/startClock"),end=g(segment,"/endClock"))),
+        supportedSegments=T(Q("eq",Len(V("times")),C(0)),C([]),
+            Map(segments,R(start=g(segment,"/startClock"),end=g(segment,"/endClock")))),
         wrap=C(False),samples=Map(V("times"),sample,"exactTime"),receiverModified=C(False),empiricalAcceptance=C("required"))
     keys={"op":"keys","value":V("laws")}
     selected=T(Q("eq",I("/system"),C("")),At(Require(Q("eq",Len(keys),C(1)),keys,
         "choose-one-actual-finite-Motion-system"),C(0)),I("/system"))
     body=L([("laws",laws),("selected",selected),("law",At(V("laws"),V("selected"))),
             ("times",Map(I("/times"),_rational(V("item"))))],
-        Require(Both(Q("eq",g(V("law"),"/schema"),C(SCHEMA)),Q("gt",Len(V("times")),C(0)),monotone),
+        Require(Both(Q("eq",g(V("law"),"/schema"),C(SCHEMA)),monotone),
             result,"ordered-real-finite-Motion-sample-clock"))
     return Program(body,{"slope":{"parameters":["segment"],"body":slope}})

@@ -8,6 +8,7 @@ from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT
 
 CLIP="finiteMotionSource"
 KIND="native-finite-spatial-motion"
+TASK="native-finite-spatial-motion-task"
 
 
 def clip_slot():
@@ -76,17 +77,19 @@ def build(namespace,plan,operations):
             view=render_view(key),collisionGeometry=C(None))),"/result")
     first_key=_rational(I("/motionStartMillis"),scale=C({"numerator":1,"denominator":1000}))
     duration=_rational(I("/motionDurationMillis"),scale=C({"numerator":1,"denominator":1000}))
+    staged=plan.get("kind")==TASK
     controls=Both(Q("in",I("/playback"),C(["once","auto"])),Q("ne",motion,C(None)),
-        Q("in",I("/outputFormat"),C(["apng","gif","mov"])),
+        Q("in",I("/outputFormat"),C(["apng","mov"] if staged else ["apng","gif","mov"])),
         Q("ge",I("/motionStartMillis"),C(0)),Q("gt",I("/motionDurationMillis"),C(0)),
         Q("eq",Z("rem",I("/motionStartMillis"),C(1)),C(0)),Q("eq",Z("rem",I("/motionDurationMillis"),C(1)),C(0)))
-    result=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
+    if not staged:
+        result=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
         samples=V("renderTimes"),sourceTimes=V("knots"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
         trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=V("sampled"),motionInterpretation=C("kinematic-translation-only"),
         collisionClaimed=C(False),playback=R(repeat=C(False),requested=I("/playback")),empiricalAcceptance=C("pending")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",acquisition_state=C("finite-observed-kinematic-candidate"))
-    body=L([
+    setup=[
         ("controls",Require(controls,C(True),"finite observed Motion cannot be forced to loop or use an invalid clip clock")),
         ("start",first_key),("span",duration),("end",_rational(start,offset=span)),
         ("sourceScene",scene_choice),
@@ -106,6 +109,15 @@ def build(namespace,plan,operations):
             Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),C(3))))),
             C(True),"compatible 3-axis original displacement in the exact scene frame and source clock")),
         ("timeline",timeline),("animated",Merge(scene,R(timeline=V("timeline")))),
+    ]
+    if staged:
+        from .spatial_finite_motion_continuation import continuation
+        prepared=L(setup,R(scene=V("animated"),restScene=V("sourceScene"),knots=V("knots"),duration=span,
+            system=G(V("sampled"),"/system"),frame=G(V("sampled"),"/frame"),
+            units=G(V("sampled"),"/units"),domain=G(V("sampled"),"/domain"),view=view))
+        renew=admitted(actual_ordinary(C([]),V("system")))
+        return continuation(namespace,plan,entries,f,prepared,renew)
+    body=L(setup+[
         ("renderTimes",Map(Range(C(0),C(frames)),_rational(span,scale=R(numerator=row,denominator=C(frames))))),
         ("rendered",Map(V("renderTimes"),render(row))),("endpoint",render(span)),
         ("durations",Map(Range(C(0),C(frames)),_rational(span,scale=C({"numerator":1,"denominator":frames})))),

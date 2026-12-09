@@ -1198,6 +1198,36 @@ class ExecutableNativeConstructor:
                                 "request_contract":request_contract,"request_defaults":long_defaults,"input_defaults":{},
                                 "contract":contract(staged,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                     ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                            if extent[0]>=2:
+                                from .spatial_finite_motion_native import TASK as FINITE_TASK
+                                finite_staged="produce/finite-spatial-motion-task/"+label
+                                finite_long_inputs={**finite_inputs,"frameCount":extent[0]}
+                                finite_long_entries={key:native_entries[key] for key in (
+                                    "spatial_render","spatial_frame_png","spatial_frames_apng","spatial_frames_mov")}
+                                finite_long_contract=contract(finite_staged+"/request",["seed","revision",*finite_long_inputs],
+                                    ["artifacts","objects","outputs","construction","state"],nullable=finite_long_inputs)
+                                plans.append({**plan,"entries":finite_long_entries,"operation":finite_staged,"kind":FINITE_TASK,
+                                    "spatial_long_render":long_render,"maximum_finite_spatial_knots":finite_bounds,
+                                    "mode":"creative","continuation_protocol":"asterion.continuation/1",
+                                    "request_contract":finite_long_contract,"request_defaults":finite_long_inputs,"input_defaults":{},
+                                    "contract":contract(finite_staged,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                        ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                                finite_long_formats=format_control()
+                                finite_long_formats["options"]=[row for row in finite_long_formats["options"] if row["value"] in ("apng","mov")]
+                                assembly.object("production/spatial-finite-long/"+label,"owned:production-interface",{
+                                    "title":"Recoverable observed spatial motion",
+                                    "description":"Resume one-shot spatial playback from the last retained native picture.",
+                                    "actions":{"produce":{"operation":finite_staged,"mode":"creative","taskOperation":finite_staged,
+                                        "continuationProtocol":"asterion.continuation/1"}},
+                                    "actionLabels":{"produce":"Render recoverable observed Motion"},
+                                    "inputSlots":[],"cooperationSlots":[retained_3d_slot(),clip_slot()],
+                                    "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":2,
+                                        "maximum":long_render["maximumFrames"],"default":extent[0]},
+                                        {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
+                                        "maximum":86400000,"default":0},
+                                        {"id":"motionDurationMillis","label":"Duration (ms)","type":"integer","minimum":1,
+                                        "maximum":86400000,"default":1000},finite_long_formats],
+                                    "inputDefaults":finite_long_inputs,"nativeStateRetained":True},role="executable.production")
                             spatial_action={"operation":staged,"mode":"creative","taskOperation":staged,"continuationProtocol":"asterion.continuation/1"}
                             assembly.object("production/spatial-long/"+label,"owned:production-interface",{
                                 "title":"Recoverable spatial animation","description":"Resume at the next retained frame of a verified native trajectory.",
