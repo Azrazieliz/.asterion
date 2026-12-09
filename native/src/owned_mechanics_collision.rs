@@ -1388,6 +1388,7 @@ pub(super) use anchored_edge_contact::{fixed_friction_frame,fixed_oriented_norma
 pub(super) const FINITE_EDGE_CROSS_KIND:&str="exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector";
 pub(super) const FINITE_EDGE_COULOMB_KIND:&str="exact-coulomb-crossed-sliding-edges-with-uniform-material-translation";
 pub(super) const FINITE_CLOCK_FOCAL_KIND:&str="exact-vertex-on-open-face-reduced-over-retained-source-clock";
+pub(super) const FINITE_OFF_PIVOT_ROTOR_FACE_KIND:&str="exact-off-pivot-rotor-material-contact-on-moving-finite-face";
 pub(super) const FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND:&str="exact-sliding-pivot-on-independently-rotating-finite-body-and-face";
 pub(super) const FINITE_ROTATING_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-co-rotating-material-face";
 pub(super) const FINITE_OBLIQUE_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-moving-fixed-normal-material-face";
@@ -2037,11 +2038,12 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                         };
                                         if let Some(rotation)=chart.rotation_axis{
                                             let Some((carrier,model))=rotating_original.as_ref()else{return Ok(None);};
-                                            let Some((normal,rate,independent))=carrier.observe(chart,&state,b,c,program)?else{return Ok(None);};
-                                            if independent.is_some()!=chart.body_rotation_axis.is_some(){return Ok(None);}
+                                            let Some((normal,rate,independent,rotor))=carrier.observe(chart,&state,b,c,program)?else{return Ok(None);};
+                                            if independent.is_some()!=chart.body_rotation_axis.is_some()||
+                                                rotor.is_some()!=chart.body_local_rotor_axis.is_some(){return Ok(None);}
                                             let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok(None);};
                                             Ok(witness(&cell,model,independent.map(|value|value.0),b)?
-                                                .map(|result|(result,Some(([rotation,chart.axis],normal,rate,chart.body_rotation_axis.zip(independent))))))
+                                                .map(|result|(result,Some(([rotation,chart.axis],normal,rate,chart.body_rotation_axis.zip(independent),chart.body_local_rotor_axis.zip(rotor))))))
                                         }else if let (Some(cell),Some(Some(model)))=(relative_cell.as_ref(),paired_source.as_ref()){
                                             Ok(witness(cell,model,None,b)?.map(|result|(result,None)))
                                         }else{Ok(None)}
@@ -2495,12 +2497,16 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "areaSquareMetres":bounds.area,"projectionAxis":bounds.projection_axis,
             "method":bounds.method,"metricFrame":bounds.frame,
             "scope":"certified-geometric-overlap-not-identified-loaded-area"}));
-        let rotating_material=rotating_face_frame.map(|(axes,normal,rate,body)|json!({"rotationAndLocalNormalAxes":axes,
+        let rotating_material=rotating_face_frame.map(|(axes,normal,rate,body,rotor)|json!({"rotationAndLocalNormalAxes":axes,
             "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":[rate.low,rate.high],
             "independentWorldBodyRotationAxis":body.map(|value|value.0),
             "independentBodyAngleRateRadiansPerSecond":body.map(|(_,(_,value,_))|[value.low,value.high]),
             "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_,_))|margins.map(|v|[v.low,v.high])),
             "actualIndependentBodyMaterialAnchorMetres":body.map(|(_,(_,_,anchor))|anchor),
+            "bodyLocalRotorAxis":rotor.map(|value|value.0),
+            "actualRotorAnchorFromAxisOriginMetres":rotor.map(|(_,(_,_,anchor))|anchor),
+            "actualRotorAngularRateRadiansPerSecond":rotor.map(|(_,(_,rate,_))|[rate.low,rate.high]),
+            "actualRotorTangentMaterialVelocityMetresPerSecond":rotor.map(|(_,(tangent,_,_))|tangent.map(|v|[v.low,v.high])),
             "relativeGaugeRateCanceledByExactCoincidence":true}));
         let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
             &&!separated&&!thick_overlap&&crossing.is_none(){
@@ -2512,7 +2518,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     if clipped.is_some(){FINITE_CLOCK_CLIPPED_PATCH_KIND}else{FINITE_CLOCK_PATCH_KIND}
                 }
                     else if cartesian_face_weights.is_some(){
-                        if rotating_face_frame.is_some_and(|frame|frame.3.is_some()){FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND}
+                        if rotating_face_frame.is_some_and(|frame|frame.4.is_some()){FINITE_OFF_PIVOT_ROTOR_FACE_KIND}
+                        else if rotating_face_frame.is_some_and(|frame|frame.3.is_some()){FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND}
                         else if rotating_face_frame.is_some(){FINITE_ROTATING_FACE_SLIDE_KIND}
                         else if law.moving_cartesian_face.is_some_and(|v|v.direction.is_some()){FINITE_OBLIQUE_FACE_SLIDE_KIND}
                         else{FINITE_CARTESIAN_FACE_SLIDE_KIND}
@@ -3088,11 +3095,11 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         let Some(row)=direction.as_array().filter(|v|v.len()==3)else{return Ok(false);};
         if [real(&row[0])?,real(&row[1])?,real(&row[2])?]==[0.;3]{return Ok(false);}
     }
-    if !matches!(kind,Some(FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND))||
+    if !matches!(kind,Some(FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND))||
         (kind==Some(FINITE_CARTESIAN_FACE_SLIDE_KIND)&&!direction.is_null())||
         direction!=&focal["actualFixedWorldNormalDirection"]||
         seat["actualCoRotatingMaterialFrame"]!=focal["actualCoRotatingMaterialFrame"]||
-        matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND))!=(!seat["actualCoRotatingMaterialFrame"].is_null())||
+        matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND))!=(!seat["actualCoRotatingMaterialFrame"].is_null())||
         seat["actualSourceClockFocalCoincidence"]!=true||
         focal["actualSourceClockFocalCoincidence"]!=true||focal["admittedConstraint"]!=seat["constraint"]||
         !focal["exactFaceBarycentric"].is_null()||size(&focal["vertexCorner"])? >=3||point==face||
@@ -3101,7 +3108,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         seat["actualSlidingFaceMaterialWeights"]!=focal["actualSlidingFaceMaterialWeights"]{
         return Ok(false);
     }
-    if matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND)){
+    if matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND)){
         let frame=&seat["actualCoRotatingMaterialFrame"];
         let axes=frame["rotationAndLocalNormalAxes"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual co-rotating scope axes")?;
         let [rotation,normal]=[size(&axes[0])?,size(&axes[1])?];
@@ -3131,6 +3138,30 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
                 }
             }
         }else if !body.is_null()||!body_rate.is_null()||!body_margins.is_null()||!body_anchor.is_null(){return Ok(false);}
+        let rotor=&frame["bodyLocalRotorAxis"];
+        let rotor_rate=&frame["actualRotorAngularRateRadiansPerSecond"];
+        let rotor_anchor=&frame["actualRotorAnchorFromAxisOriginMetres"];
+        let rotor_slip=&frame["actualRotorTangentMaterialVelocityMetresPerSecond"];
+        if kind==Some(FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
+            let axis=size(rotor)?;
+            if axis>=3{return Ok(false);}
+            let anchor=rotor_anchor.as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: actual off-axis material point")?;
+            let mut displaced=false;
+            for (i,value) in anchor.iter().enumerate(){if real(value)?!=0.&&i!=axis{displaced=true;}}
+            let rate=rotor_rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual rotor angular rate")?;
+            let [lo,hi]=[real(&rate[0])?,real(&rate[1])?];
+            if !displaced||lo>hi||lo<=0.&&hi>=0.{return Ok(false);}
+            let slip=rotor_slip.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual off-pivot angular material velocity")?;
+            let mut rotating=false;
+            for bound in slip{
+                if bound.as_array().is_none_or(|row|row.len()!=2){return Ok(false);}
+                let [lo,hi]=[real(&bound[0])?,real(&bound[1])?];
+                if lo>hi{return Ok(false);}
+                rotating|=lo>0.||hi<0.;
+            }
+            if !rotating{return Ok(false);}
+        }else if !rotor.is_null()||!rotor_rate.is_null()||!rotor_anchor.is_null()||!rotor_slip.is_null(){return Ok(false);}
+
 
     }
     let Some(weights)=seat["actualSlidingFaceMaterialWeights"].as_array().filter(|v|v.len()==3)else{return Ok(false);};
@@ -3147,7 +3178,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
     matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
-        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND)
+        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
     ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
@@ -3165,7 +3196,7 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
             let valid_covector=match kind{
                 FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
                 FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
-                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
+                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
                 FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,
                 "exact-oblique-open-patch-with-uniform-normal-covector"=>size(&finite["obliquePressureProjectionAxis"])?<=2,
                 _=>size(&finite["prescribedRotationReferenceProjectionAxis"])?<=2,

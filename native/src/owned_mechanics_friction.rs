@@ -64,7 +64,8 @@ fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Bu
 
 pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geometry:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if let Some(chart)=super::cartesian_face_slide::chart(source)?{
-        let allowed=if chart.body_rotation_axis.is_some(){program["frictionSolve"]["allowIndependentRotatingFaceTransport"]==true}
+        let allowed=if chart.body_local_rotor_axis.is_some(){program["frictionSolve"]["allowOffPivotRotorFaceTransport"]==true}
+            else if chart.body_rotation_axis.is_some(){program["frictionSolve"]["allowIndependentRotatingFaceTransport"]==true}
             else if chart.rotation_axis.is_some(){program["frictionSolve"]["allowCoRotatingFaceTransport"]==true}
             else if chart.direction.is_some(){program["frictionSolve"]["allowMovingFixedNormalFaceTransport"]==true}
             else{program["frictionSolve"]["allowMovingCartesianFaceTransport"]==true};

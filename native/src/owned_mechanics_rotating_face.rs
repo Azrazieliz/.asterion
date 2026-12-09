@@ -8,10 +8,13 @@ pub(super) struct Carrier<'a>{
     pub matrix:[[&'a Value;3];3],
     pub angle:&'a Value,
     body:Option<IndependentBody<'a>>,
+    rotor:Option<LocalRotor<'a>>,
 }
 #[derive(Clone,Copy)]
 struct IndependentBody<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],offsets:[[&'a Value;3];3],focal:usize,anchor:[f64;3]}
-type MotionBounds=([Range;3],Range,Option<([Range;2],Range,[f64;3])>);
+#[derive(Clone,Copy)]
+struct LocalRotor<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],anchor:[f64;3]}
+type MotionBounds=([Range;3],Range,Option<([Range;2],Range,[f64;3])>,Option<([Range;2],Range,[f64;3])>);
 type Parts<'a>=([[&'a Value;3];3],[&'a Value;3],[&'a Value;3]);
 
 fn parts<'a>(point:[&'a Value;3],b:&mut Budget,c:&AtomicBool)->Result<Parts<'a>>{
@@ -149,7 +152,27 @@ impl<'a> Carrier<'a>{
             }
             None
         };
-        Ok(Self{locals,matrix,angle,body})
+        let rotor=if let Some(rotor_axis)=chart.body_local_rotor_axis{
+            let (rotor_matrix,rotor_origin,offset)=parts(locals[point+focal],b,c)?;
+            let rotor_angle=super::collision::exact_contact_rotation_angle(rotor_matrix,rotor_axis,b,c)?
+                .ok_or("E_BINDING: actual local off-pivot body point must follow its own proper rotor")?;
+            valid_angle(rotor_angle,program,b,c)?;
+            let mut anchor=[0.;3];
+            for (i,term) in offset.into_iter().enumerate(){
+                anchor[i]=if term["op"]=="constant"{super::real(&term["value"])?}else{super::real(term)?};
+            }
+            if (0..3).all(|i|i==rotor_axis||anchor[i]==0.){
+                return Err("E_BINDING: actual contact point must be off the signed rotor axis".into());
+            }
+            for k in 0..3{
+                let (other,origin,_)=parts(locals[point+k],b,c)?;
+                if !equal_frame(rotor_matrix,rotor_origin,other,origin,b,c)?{
+                    return Err("E_BINDING: entire actual source contact body must share its own local rotor and origin".into());
+                }
+            }
+            Some(LocalRotor{angle:rotor_angle,matrix:rotor_matrix,anchor})
+        }else{None};
+        Ok(Self{locals,matrix,angle,body,rotor})
     }
     pub fn tangent_binding(&self,basis:[&[Value];2],chart:Chart,b:&mut Budget,c:&AtomicBool)->Result<()>{
         for r in 0..2{
@@ -205,6 +228,25 @@ impl<'a> Carrier<'a>{
             }
             Some((margins,body_rate,body.anchor))
         }else{None};
-        Ok(Some((normal,rate,independent)))
+        let rotor=if let Some(rotor)=self.rotor{
+            let (_,rotor_rate)=interval::evaluate_with_rate(rotor.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+            if !changes(rotor_rate){return Ok(None);}
+            let mut tangent=[Range::exact(0.);2];
+            for (i,value) in tangent.iter_mut().enumerate(){
+                let row=(chart.axis+1+i)%3;
+                let sign=if i==0{1.}else{chart.sign};
+                for k in 0..3{
+                    let (_,angular)=interval::evaluate_with_rate(rotor.matrix[row][k],state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+                    *value=value.add(Range::exact(rotor.anchor[k]*sign).mul(angular));
+                }
+                if !value.defined{return Ok(None);}
+            }
+            // This separately identifies actual angular point motion in the
+            // support tangent plane. The authoritative Coulomb slip still
+            // includes the actual origin motion and support material rates.
+            if !tangent.into_iter().any(changes){return Ok(None);}
+            Some((tangent,rotor_rate,rotor.anchor))
+        }else{None};
+        Ok(Some((normal,rate,independent,rotor)))
     }
 }

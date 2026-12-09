@@ -458,6 +458,8 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     let law_direction=model.frame.cartesian_face.and_then(|face|face.fixed_normal_direction());
     if fixed_world_normal!=law_direction{return Ok(None);}
     let rotating=seat.and_then(|value|value.rotating_scope);
+    let rotor=seat.and_then(|value|value.body_local_rotor);
+    if rotor!=model.frame.cartesian_face.and_then(|face|face.body_local_rotor()){return Ok(None);}
     let independent_body=seat.and_then(|value|value.independent_body_rotation);
     if independent_body!=model.frame.cartesian_face.and_then(|face|face.independent_body_rotation()){return Ok(None);}
     if rotating!=model.frame.cartesian_face.and_then(|face|face.rotating_scope()){return Ok(None);}
@@ -546,6 +548,7 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:O
     };
     let per_newton=unit.map(|s|exact(model.frame.coefficient).mul(s).neg());
     Ok(Some(MovingReaction::Slip{per_newton,columns,velocities,regime:if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
+        else if rotor.is_some(){"slide-on-current-original-off-pivot-rotor-material-point"}
         else if independent_body.is_some(){"slide-on-current-original-independent-rotating-body-pivot"}
         else if rotating.is_some(){"slide-on-current-original-co-rotating-material-point"}
         else if model.frame.cartesian_face.is_some(){"slide-on-current-original-finite-body-material-point"}
@@ -1208,7 +1211,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                             "sourceParameter":seat.range,"kind":seat.kind,
                             "actualReopenedFaceMaterialWeights":seat.cartesian_face_weights.map(|row|row.map(|v|[v.low,v.high])),
                             "actualFixedWorldNormalDirection":seat.fixed_world_normal_direction,
-                            "actualCoRotatingMaterialAxes":seat.rotating_scope,"actualIndependentWorldBodyRotationAxis":seat.independent_body_rotation,
+                            "actualCoRotatingMaterialAxes":seat.rotating_scope,"actualIndependentWorldBodyRotationAxis":seat.independent_body_rotation,"actualBodyLocalRotorAxis":seat.body_local_rotor,
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,
