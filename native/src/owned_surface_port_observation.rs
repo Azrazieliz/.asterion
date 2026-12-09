@@ -18,7 +18,7 @@ fn probe(components:&[Value],scene:&[SceneTriangle],domains:&[DecodedDomain],com
     if *owner!=id||*ordinal!=face{return Err("E_EXPORT: original port selected an unrelated decoded triangle".into());}
     let weights=vector::<3>(&row["barycentric"])?;
     let total:f64=weights.iter().sum();
-    if (total-1.).abs()>1.e-12||weights.iter().any(|q|*q<0.||*q>1.){
+    if (total-1.).abs()>1.0e-12||weights.iter().any(|q|*q<0.||*q>1.){
         return Err("E_EXPORT: conventional seat must be supported by actual mesh incidence".into());
     }
     let [a,z,q]=*verts;
@@ -54,7 +54,7 @@ pub(super) fn observe(expected:&Value,decoded:&Value,components:&[Value],scene:&
         let residual=length(sub(child.point,predicted));
         let orthogonal_error=length(add(parent.normal,child.normal));
         let rotated_error=length(sub(child.tangent,tangent));
-        if !residual.is_finite()||residual>tol||orthogonal_error>1.e-4||rotated_error>1.e-4{
+        if !residual.is_finite()||residual>tol||orthogonal_error>1.0e-4||rotated_error>1.0e-4{
             return Err("E_EXPORT: actual world reopened port poses fail the authorized seat separation or orientation".into());
         }
         report.push(json!({"component":name,"parent":row["parent"],"actualChildPointMetres":child.point,

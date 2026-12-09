@@ -50,7 +50,7 @@ fn key_value<'a>(values:&'a[Value],i:usize,scheme:i64,which:usize,width:usize)->
 }
 fn normalize(value:&mut[f64],rate:&mut[f64])->Result<()>{
     let magnitude=value.iter().fold(0f64,|a,&x|a.hypot(x));
-    if !magnitude.is_finite()||magnitude<=1.e-12{return Err("E_EVIDENCE: original quaternion is unresolved at the requested time".into());}
+    if !magnitude.is_finite()||magnitude<=1.0e-12{return Err("E_EVIDENCE: original quaternion is unresolved at the requested time".into());}
     for x in value.iter_mut(){*x/=magnitude;}
     let radial=value.iter().zip(rate.iter()).map(|(x,y)|x*y).sum::<f64>();
     for (i,x) in rate.iter_mut().enumerate(){*x=(*x-value[i]*radial)/magnitude;}
@@ -82,7 +82,7 @@ fn segment(times:&[Value],values:&[Value],i:usize,u:f64,width:usize,scheme:i64,r
         let angle=libm::acos(dot.abs());let sine=libm::sin(angle);let sign=if dot<0.{-1.}else{1.};
         for j in 0..width{
             let (a,z)=(first[j],second[j]*sign);
-            if sine>1.e-6{
+            if sine>1.0e-6{
                 out[j]=(libm::sin((1.-u)*angle)*a+libm::sin(u*angle)*z)/sine;
                 rate[j]=angle*(-libm::cos((1.-u)*angle)*a+libm::cos(u*angle)*z)/(sine*h);
             }else{

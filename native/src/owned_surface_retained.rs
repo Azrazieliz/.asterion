@@ -346,10 +346,10 @@ mod future_retained_check{
         json!({"maximumVertices":16,"maximumFaces":16,"maximumComponents":4,"maximumOperations":16,
             "maximumSweeps":8,"maximumCharts":8,"maximumChartFaces":16,"maximumPairChecks":128,
             "maximumConstraintEdges":32,"maximumVertexSources":4,"maximumFaceSources":4,"maximumSkinInfluences":4,
-            "maximumSolverIterations":20,"maximumOutputVertices":32,"maximumLabelBytes":64,"minimumDoubleArea":1.e-10,
+            "maximumSolverIterations":20,"maximumOutputVertices":32,"maximumLabelBytes":64,"minimumDoubleArea":1.0e-10,
             "splitRatio":1.5,"collapseRatio":0.4,"maximumSurfaceDeviation":0.01,"minimumFaceNormalCosine":0.5,
-            "creaseCosine":0.5,"maximumSkinWeightChange":0.2,"minimumFlipImprovement":0.0,"uvTolerance":1.e-10,
-            "uvSolverTolerance":1.e-9,"maximumConformalStretch":10.0,"maximumAreaRatio":10.0,
+            "creaseCosine":0.5,"maximumSkinWeightChange":0.2,"minimumFlipImprovement":0.0,"uvTolerance":1.0e-10,
+            "uvSolverTolerance":1.0e-9,"maximumConformalStretch":10.0,"maximumAreaRatio":10.0,
             "maximumSeamLength":100.0,"maximumSeamEdges":32,"atlasPadding":0.04,"requireTargetBand":false,
             "requireUniqueUV":true,"requirePositiveUV":true})
     }

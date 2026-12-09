@@ -32,7 +32,7 @@ fn normal(m:M4,p:V3)->Result<V3>{
     let axis=m.map(|v|[v[0],v[1],v[2]]);
     let cof=[cross(axis[1],axis[2]),cross(axis[2],axis[0]),cross(axis[0],axis[1])];
     let det=dot(axis[0],cof[0]);
-    if !det.is_finite()||det.abs()<=1.e-12*norm(axis[0])*norm(axis[1])*norm(axis[2]){
+    if !det.is_finite()||det.abs()<=1.0e-12*norm(axis[0])*norm(axis[1])*norm(axis[2]){
         return Err("E_NUMERIC: decoded active spatial patch normal transform is singular".into());
     }
     let out:V3=std::array::from_fn(|k|(cof[0][k]*p[0]+cof[1][k]*p[1]+cof[2][k]*p[2])/det);

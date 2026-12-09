@@ -202,11 +202,11 @@ mod future_native_style{
         assert_eq!(projected["native"]["orientationCells"].as_array().unwrap().len(),6);
         for rows in array(&projected["native"]["parts"][0]["vertexBindings"])?{
             let exact:f64=array(rows)?.iter().map(|row|row["weight"].as_f64().unwrap()).sum();
-            assert!((exact-1.).abs()<1.e-12);
+            assert!((exact-1.).abs()<1.0e-12);
         }
         let mut styled=projected["native"].clone();
         styled["parts"][0]["vertices"][2]=json!([0.,1.5,0.5]);
-        styled["parts"][0]["vertices"][0]=json!([0.,1.e-16,0.]);
+        styled["parts"][0]["vertices"][0]=json!([0.,1.0e-16,0.]);
         let result=apply(&asset,&projected,&styled,&mut budget,&cancel)?;
         assert_eq!(result["changes"][0]["movedVertices"],1);
         assert_eq!(result["asset"]["components"][0]["vertices"][0],asset["components"][0]["vertices"][0]);

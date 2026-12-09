@@ -24,7 +24,7 @@ fn ports<'a>(spec:&'a Value,part:&MetricPart,b:&mut Budget,c:&AtomicBool)->Resul
         let weights=row["barycentric"].as_array().filter(|ar|ar.len()==3).ok_or("E_BINDING: exact face barycentric port")?;
         let bary=[number(&weights[0])?,number(&weights[1])?,number(&weights[2])?];
         let total:f64=bary.iter().sum();
-        if (total-1.).abs()>1.e-12||bary.iter().any(|q|*q<0.||*q>1.){
+        if (total-1.).abs()>1.0e-12||bary.iter().any(|q|*q<0.||*q>1.){
             return Err("E_EVIDENCE: authored assembly mount cannot extrapolate beyond actual triangle".into());
         }
         let edge=usize::try_from(row["tangentEdge"].as_u64().ok_or("E_BINDING: oriented native tangent edge")?)?;
@@ -92,7 +92,7 @@ pub(super) fn resolve<'a>(definition:&[(&'a str,&'a Value,&MetricPart)],root:&Fr
             let frame=Frame{origin:sub(goal,map(own.point)),u:map([1.,0.,0.]),v:map([0.,1.,0.]),axis:map([0.,0.,1.])};
             let actual=frame.apply(own.point);
             let error=length(sub(actual,goal));
-            if !error.is_finite()||error>tolerance||dot(unit(linear(&frame,own.axis))?,normal)> -1.+1.e-10{
+            if !error.is_finite()||error>tolerance||dot(unit(linear(&frame,own.axis))?,normal)> -1.+1.0e-10{
                 return Err("E_EVIDENCE: actual solved native attachment failed requested position and opposing face orientation".into());
             }
             b.reserve(4096)?;

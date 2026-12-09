@@ -131,7 +131,7 @@ fn camera_origin(camera:&Camera)->Option<V3>{
     let rows: [V3;3]=camera.map(|r|[r[0],r[1],r[2]]);
     let a=cross(rows[1],rows[2]);let z=cross(rows[2],rows[0]);let q=cross(rows[0],rows[1]);
     let determinant=dot(rows[0],a);
-    if !determinant.is_finite()||determinant.abs()<=1.e-12*rows.into_iter().map(length).product::<f64>(){return None;}
+    if !determinant.is_finite()||determinant.abs()<=1.0e-12*rows.into_iter().map(length).product::<f64>(){return None;}
     let center=mul(add(add(mul(a,-camera[0][3]),mul(z,-camera[1][3])),mul(q,-camera[2][3])),1./determinant);
     center.iter().all(|n|n.is_finite()).then_some(center)
 }
@@ -426,13 +426,13 @@ mod future_joint_camera_fixture{
         let config=json!({"bundleAdjustment":{"schema":"asterion.native-locked-gauge-bundle-fit/1","maximumSweeps":1,
             "maximumAnchorsPerCamera":12,"minimumFixedCameraBaselineMetres":0.1,"minimumRobustImprovement":0.001,
             "maximumUpdatePixels":10.0,"cameraPolicy":{"minimumFitAnchors":6,"minimumDepth":0.001,
-                "eigenSweeps":120,"eigenTolerance":1.e-12,"rankTolerance":1.e-10,"iterations":8,"huberSigma":2.0}}});
+                "eigenSweeps":120,"eigenTolerance":1.0e-12,"rankTolerance":1.0e-10,"iterations":8,"huberSigma":2.0}}});
         let mut fit=Vec::new();
         for view in 0..3{for (vertex,point) in source.iter().copied().enumerate(){
             fit.push(Observation{vertex,view,image:project(point,&truth[view],0.01).unwrap().0,sigma:[1.,1.]});
         }}
         let policy=Policy{iterations:1,backtracking:2,regularization:0.1,prior:0.1,huber:2.,depth:0.01,
-            area:1.e-12,step:0.1,displacement:0.1,gradient:1.e-6,fit_rms:1.,held_rms:1.};
+            area:1.0e-12,step:0.1,displacement:0.1,gradient:1.0e-6,fit_rms:1.,held_rms:1.};
         let modes=bundle(&config,&actual,descriptors.as_array().unwrap(),&BTreeSet::from([0,1,2]),&BTreeSet::from([3]),&mut b,&c).unwrap().unwrap();
         let initial=actual;
         let mut changed=BTreeSet::new();
@@ -441,7 +441,7 @@ mod future_joint_camera_fixture{
         for fixed in [0,2,3]{assert_eq!(initial[fixed],actual[fixed]);}
         for point in source{
             let prior=project(point,&correct,0.01).unwrap().0;let revised=project(point,&actual[1],0.01).unwrap().0;
-            assert!((prior[0]-revised[0]).hypot(prior[1]-revised[1])<1.e-5);
+            assert!((prior[0]-revised[0]).hypot(prior[1]-revised[1])<1.0e-5);
         }
     }
 }
