@@ -80,6 +80,42 @@ pub(super) fn read(raw:&Value,bodies:&[Body],q:&[f64],original:Option<&[Value]>,
     Ok(links)
 }
 
+fn factor(matrix:&mut[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for i in 0..n{for j in 0..=i{
+        b.charge(bytes(j+1,3)?,c)?;
+        let r=matrix[i*n+j]-(0..j).map(|k|matrix[i*n+k]*matrix[j*n+k]).sum::<f64>();
+        if i==j{
+            if !r.is_finite()||r<=0.{return Err("E_NUMERIC: unresolved linked moving bottom midpoint pivot".into());}
+            matrix[i*n+i]=r.sqrt();
+        }else{matrix[i*n+j]=r/matrix[j*n+j];}
+    }}
+    Ok(())
+}
+fn solve_factor(matrix:&[f64],rhs:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let n=rhs.len();
+    for i in 0..n{
+        b.charge(bytes(i+1,3)?,c)?;
+        rhs[i]=(rhs[i]-(0..i).map(|j|matrix[i*n+j]*rhs[j]).sum::<f64>())/matrix[i*n+i];
+    }
+    for i in (0..n).rev(){
+        b.charge(bytes(n-i,3)?,c)?;
+        rhs[i]=(rhs[i]-(i+1..n).map(|j|matrix[j*n+i]*rhs[j]).sum::<f64>())/matrix[i*n+i];
+    }
+    Ok(())
+}
+fn passive_links(p:&Plan,states:&[State],matrix:&mut[f64],rhs:&mut[f64],half:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let n=states.len();
+    for l in &p.links{
+        b.charge(26,c)?;
+        let(a,z)=(l.a,l.z);
+        let weight=half*(l.damping+half*l.k);
+        matrix[a*n+a]+=weight;matrix[z*n+z]+=weight;
+        matrix[a*n+z]-=weight;matrix[z*n+a]-=weight;
+        let load=half*l.k*l.extension(states);
+        rhs[a]+=load;rhs[z]-=load;
+    }
+    Ok(())
+}
 pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],gravity:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<State>>{
     let n=states.len();
     b.reserve(bytes(n,16)?)?;
@@ -97,38 +133,95 @@ pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],gravity:f64,dt:f64,
             }
             rhs[i]=body.mass*s.velocity+half*(body.force-pressure);
         }
-        for l in &p.links{
-            b.charge(26,c)?;
-            let(a,z)=(l.a,l.z);
-            let weight=half*(l.damping+half*l.k);
-            matrix[a*n+a]+=weight;matrix[z*n+z]+=weight;
-            matrix[a*n+z]-=weight;matrix[z*n+a]-=weight;
-            let load=half*l.k*l.extension(states);
-            rhs[a]+=load;rhs[z]-=load;
-        }
+        passive_links(p,states,&mut matrix,&mut rhs,half,b,c)?;
         // Positive mass plus a passive graph Laplacian is SPD. Failure to
         // represent that at the actual grant/precision fails closed.
-        for i in 0..n{for j in 0..=i{
-            b.charge(bytes(j+1,3)?,c)?;
-            let r=matrix[i*n+j]-(0..j).map(|k|matrix[i*n+k]*matrix[j*n+k]).sum::<f64>();
-            if i==j{
-                if !r.is_finite()||r<=0.{return Err("E_NUMERIC: unresolved linked moving bottom midpoint pivot".into());}
-                matrix[i*n+i]=r.sqrt();
-            }else{matrix[i*n+j]=r/matrix[j*n+j];}
-        }}
-        for i in 0..n{
-            b.charge(bytes(i+1,3)?,c)?;
-            rhs[i]=(rhs[i]-(0..i).map(|j|matrix[i*n+j]*rhs[j]).sum::<f64>())/matrix[i*n+i];
-        }
-        for i in (0..n).rev(){
-            b.charge(bytes(n-i,3)?,c)?;
-            rhs[i]=(rhs[i]-(i+1..n).map(|j|matrix[j*n+i]*rhs[j]).sum::<f64>())/matrix[i*n+i];
-        }
+        factor(&mut matrix,n,b,c)?;
+        solve_factor(&matrix,&mut rhs,b,c)?;
         let out=states.iter().zip(rhs).map(|(s,w)|State{offset:s.offset+dt*w,velocity:2.*w-s.velocity}).collect::<Vec<_>>();
         if out.iter().any(|s|!s.offset.is_finite()||!s.velocity.is_finite()){
             return Err("E_NUMERIC: finite actual linked bottom pose".into());
         }
         Ok(out)
+    })
+}
+pub(super) fn coupled_wetting(p:&Plan,states:&[State],water:&[[f64;4]],g:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<State>>{
+    let n=states.len();
+    b.reserve(bytes(n,std::mem::size_of::<State>())?)?;
+    b.with_live_scope(|b|{
+        let cells=n.checked_mul(n).ok_or("E_LIMIT: actual coupled wetting matrix")?;
+        b.reserve(bytes(cells,16)?.checked_add(bytes(n,48)?).ok_or("E_LIMIT: actual coupled wetting workspace")?)?;
+        let mut matrix=vec![0.;cells];
+        let mut base=vec![0.;n];
+        let mut rhs=vec![0.;n];
+        let mut w=Vec::with_capacity(n);
+        let half=0.5*dt;
+        let e=Range::exact;
+        let hydro=e(p.area).mul(e(p.density)).mul(e(g));
+        for (i,(body,s)) in p.bodies.iter().zip(states).enumerate(){
+            matrix[i*n+i]=body.mass;
+            base[i]=body.mass*s.velocity+half*body.force;
+            w.push(s.velocity);
+        }
+        passive_links(p,states,&mut matrix,&mut base,half,b,c)?;
+        for (i,body) in p.bodies.iter().enumerate(){
+            let mut dominance=e(matrix[i*n+i]);
+            for j in 0..n{
+                b.charge(14,c)?;
+                if j!=i{
+                    let a=matrix[i*n+j];
+                    if a>0.||!a.is_finite(){return Err("E_NUMERIC: passive suspension row lost its signed incidence".into());}
+                    dominance=dominance.sub(e(a.abs()));
+                }
+            }
+            let mut slope=e(0.);
+            for patch in &body.partial_faces{
+                b.charge(37,c)?;
+                slope=slope.add(hydro.mul(e(patch.fraction)).mul(e(1.).sub(e(patch.fraction))));
+            }
+            // P_avg has slope no greater than the full-wet local law in
+            // terminal displacement, and its linear sweep averages that
+            // derivative by 1/2. With M+L a strictly row-dominant M-matrix,
+            // this establishes a <=1/2 fixed-point contraction in sup norm.
+            let perturbation=e(half).square().mul(slope);
+            if !dominance.defined||dominance.low<=0.||!perturbation.defined||perturbation.high>0.5*dominance.low{
+                return Err("E_UNIDENTIFIED: actual coupled wetting/suspension exceeds its monotone midpoint grant".into());
+            }
+        }
+        b.charge(bytes(cells,2)?,c)?;
+        let mut cholesky=matrix.clone();
+        factor(&mut cholesky,n,b,c)?;
+        let right=|w:&[f64],out:&mut[f64],b:&mut Budget|->Result<()>{
+            for (i,(body,s)) in p.bodies.iter().zip(states).enumerate(){
+                b.charge(14,c)?;
+                let pressure=wetting::average_load(p,body,*s,s.offset+dt*w[i],water,g,b,c)?;
+                out[i]=base[i]-half*pressure;
+                if !out[i].is_finite(){return Err("E_NUMERIC: finite actual coupled wetting load vector".into());}
+            }
+            Ok(())
+        };
+        let mut accepted=false;
+        for _ in 0..96{
+            right(&w,&mut rhs,b)?;
+            let mut residual=0f64;
+            for i in 0..n{
+                b.charge(bytes(n,4)?,c)?;
+                let projected=matrix[i*n..(i+1)*n].iter().zip(&w).map(|(a,v)|a*v).sum::<f64>();
+                let r=(projected-rhs[i]).abs();
+                if !r.is_finite(){return Err("E_NUMERIC: valid actual joint wetting suspension residual".into());}
+                residual=residual.max(r);
+            }
+            if residual<=p.impulse_limit*0.125{accepted=true;break;}
+            solve_factor(&cholesky,&mut rhs,b,c)?;
+            if rhs.iter().any(|v|!v.is_finite())||w==rhs{break;}
+            std::mem::swap(&mut w,&mut rhs);
+        }
+        if !accepted{return Err("E_EVIDENCE: nonlinear wetting and suspension did not resolve actual midpoint momentum".into());}
+        let result=states.iter().zip(w).map(|(s,w)|State{offset:s.offset+dt*w,velocity:2.*w-s.velocity}).collect::<Vec<_>>();
+        if result.iter().any(|s|!s.offset.is_finite()||!s.velocity.is_finite()){
+            return Err("E_NUMERIC: finite jointly coupled moving bottom state".into());
+        }
+        Ok(result)
     })
 }
 

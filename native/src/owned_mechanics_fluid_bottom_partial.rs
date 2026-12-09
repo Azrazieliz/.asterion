@@ -224,6 +224,7 @@ pub(super) fn receipt(p:&Plan,l:Ledger,b:&mut Budget,c:&AtomicBool)->Result<Valu
             "movingBoundaryCrossings":l.moving_transitions,"stationaryBoundaryCrossings":l.stationary_transitions,
             "maximumGravitationalWorkResidualJoules":l.maximum_potential_error,
             "maximumCrossingParameterIntervalWidth":l.maximum_crossing_width,
+            "reciprocalSuspensionCoupled":!p.links.is_empty(),
             "clock":"active-set path within fixed-volume midpoint half updates; occupancy changes during lateral transport use separate cell energy observation"});
     }
     Ok(out)
@@ -272,8 +273,10 @@ pub(super) fn bind(receipt:&Value,config:&Value,steps:usize,b:&mut Budget,c:&Ato
         let n=switches.checked_mul(steps).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: exact retained subarea switching observations")?;
         let work=real(&transition["maximumGravitationalWorkResidualJoules"])?;
         let width=real(&transition["maximumCrossingParameterIntervalWidth"])?;
+        let linked=config["movingBottomCoupling"]["suspensionLinks"].as_array().is_some_and(|links|!links.is_empty());
         if size(&transition["observedSwitchingPatchHalfUpdates"])?!=n||size(&transition["movingBoundaryCrossings"])? >n||
-            size(&transition["stationaryBoundaryCrossings"])? >n||!(0. ..=1.).contains(&width)||work<0.||work>real(&config["movingBottomCoupling"]["maximumWorkResidualJoules"])?{
+            size(&transition["stationaryBoundaryCrossings"])? >n||transition["reciprocalSuspensionCoupled"]!=linked
+            ||!(0. ..=1.).contains(&width)||work<0.||work>real(&config["movingBottomCoupling"]["maximumWorkResidualJoules"])?{
             return Err("E_BINDING: independently retained wet/dry subarea event population and work".into());
         }
     }
@@ -293,7 +296,9 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     let earlier=&mut before["subareaTransitions"];
     let later=&after["subareaTransitions"];
     if !earlier.is_null()||!later.is_null(){
-        if earlier["clock"]!=later["clock"]{return Err("E_BINDING: shared partially wet observation clock".into());}
+        if earlier["clock"]!=later["clock"]||earlier["reciprocalSuspensionCoupled"]!=later["reciprocalSuspensionCoupled"]{
+            return Err("E_BINDING: shared partially wet observation clock and joint body authority".into());
+        }
         for key in ["observedSwitchingPatchHalfUpdates","movingBoundaryCrossings","stationaryBoundaryCrossings"]{
             earlier[key]=json!(size(&earlier[key])?.checked_add(size(&later[key])?).ok_or("E_LIMIT: staged subarea crossings")?);
         }

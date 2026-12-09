@@ -128,6 +128,22 @@ pub(super) fn dry_flags(z:f64,moving:f64,h:f64,f:f64,b:&mut Budget,c:&AtomicBool
     let depth=d64(h)<<1074usize;
     Ok([(&one-&part)*&offset>=depth,-part*offset>=depth])
 }
+pub(super) fn average_load(p:&Plan,body:&Body,state:State,next:f64,water:&[[f64;4]],g:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    if body.partial_faces.is_empty(){return Ok(partial::load(p,body,state,water,g,b,c)?.0);}
+    let scale=p.density*g*p.area;
+    let mut total=0.;
+    for patch in &body.partial_faces{
+        b.charge(90,c)?;
+        let f=patch.fraction;
+        let z=p.base[patch.cell];
+        let depth=water[patch.cell][0];
+        let mean=if p.wetting.contains_key(&patch.cell){mean_numeric(depth,f,(z+state.offset)-z,(z+next)-z)?}
+            else{depth-(1.-f)*(0.5*state.offset+0.5*next)};
+        total+=scale*f*mean;
+    }
+    if !total.is_finite(){return Err("E_NUMERIC: finite wet/dry swept hydrostatic load".into());}
+    Ok(total)
+}
 pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],g:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<State>>{
     b.reserve(bytes(states.len(),std::mem::size_of::<State>())?)?;
     let mut out=Vec::with_capacity(states.len());
@@ -161,15 +177,7 @@ pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],g:f64,dt:f64,b:&mut
         }
         let residual=|w:f64,b:&mut Budget|->Result<f64>{
             let next=state.offset+dt*w;
-            let mut integral=0.;
-            for patch in &body.partial_faces{
-                b.charge(90,c)?;
-                let f=patch.fraction;
-                let z=p.base[patch.cell];
-                let average=if p.wetting.contains_key(&patch.cell){mean_numeric(water[patch.cell][0],f,(z+state.offset)-z,(z+next)-z)?}
-                    else{water[patch.cell][0]-(1.-f)*(0.5*state.offset+0.5*next)};
-                integral+=scale*f*average;
-            }
+            let integral=average_load(p,body,*state,next,water,g,b,c)?;
             let r=body.mass*(w-state.velocity)-half*(body.force-integral);
             if !r.is_finite(){return Err("E_NUMERIC: finite partially wet momentum residual".into());}
             Ok(r)

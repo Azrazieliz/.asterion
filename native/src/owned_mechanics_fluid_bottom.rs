@@ -171,9 +171,6 @@ impl Plan{
             bodies.push(Body{name:name.into(),mass,force,entry,coordinates,faces,vertices,mesh_footprint,partial_faces});
         }
         let links=links::read(&raw["suspensionLinks"],&bodies,q,original,axis,b,c)?;
-        if !wetting.is_empty()&&!links.is_empty(){
-            return Err("E_UNIDENTIFIED: switching partial wetting and multi-body suspension need a joint resolved nonlinear solve".into());
-        }
         if !wetting.is_empty()&&!config["immersedParticle"].is_null(){
             return Err("E_UNIDENTIFIED: switching partial wetting does not establish a particle's subcell wet support".into());
         }
@@ -359,7 +356,8 @@ impl Plan{
             suspension_impulse.resize(states.len(),e(0.));
             suspension_work.resize(states.len(),e(0.));
             let trial=if self.wetting.is_empty(){links::trial(self,states,water,gravity,dt,b,c)?}
-                else{wetting::trial(self,states,water,gravity,dt,b,c)?};
+                else if self.links.is_empty(){wetting::trial(self,states,water,gravity,dt,b,c)?}
+                else{links::coupled_wetting(self,states,water,gravity,dt,b,c)?};
             links::observe(self,states,&trial,dt,&mut ledger.links,&mut suspension_impulse,&mut suspension_work,b,c)?;
             Some(trial)
         };
@@ -736,5 +734,36 @@ mod fixtures{
         assert_eq!(p.beds_for(&state,|_|Ok(0.25)).unwrap()[0],0.25);
         let measured=p.receipt(ledger,&mut b,&c).unwrap();
         assert_eq!(measured["partialHydrostaticExchange"]["subareaTransitions"]["movingBoundaryCrossings"],1);
+    }
+    #[test]
+    fn falling_pressure_transfers_momentum_through_a_passive_link_during_drainage(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let patches=partial::read(&json!({"stationaryRemainderAtOriginalDatum":true,
+            "patches":[{"cell":0,"areaFraction":0.5,"triangles":[0]}]}),2,1,&mut b,&c).unwrap();
+        let bodies=vec![
+            Body{name:"a".into(),mass:2.,force:0.,entry:State{offset:0.25,velocity:4.},
+                coordinates:vec![],faces:vec![(0,None)],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:patches},
+            Body{name:"z".into(),mass:2.,force:2.,entry:State{offset:0.,velocity:0.},
+                coordinates:vec![],faces:vec![(1,Some([0,1]))],vertices:BTreeMap::new(),mesh_footprint:None,partial_faces:vec![]}];
+        let raw=json!([{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
+            "dampingNewtonSecondsPerMetre":1.,"restOffsetDifferenceMetres":0.}]);
+        let links=links::read(&raw,&bodies,&[],None,1,&mut b,&c).unwrap();
+        let p=Plan{bodies,density:1.,step:0.125,travel:0.75,impulse_limit:1e-8,work_limit:1e-8,total_work_limit:1e-6,
+            axis:1,base:vec![0.,0.],area:1.,links,partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8,
+            wetting:BTreeMap::from([(0,0)])};
+        let dt=0.125;
+        let mut state=p.entry();let mut ledger=Ledger::new();
+        p.half(&mut state,&[[0.25,0.,0.,0.];2],8.,dt,&mut ledger,&mut b,&c).unwrap();
+        assert!(state[0].offset>0.5&&state[0].offset<0.75);
+        assert!(state[1].offset>0.&&state[1].velocity>0.);
+        let witness=p.receipt(ledger,&mut b,&c).unwrap();
+        assert_eq!(witness["partialHydrostaticExchange"]["subareaTransitions"]["movingBoundaryCrossings"],1);
+        assert_eq!(witness["partialHydrostaticExchange"]["subareaTransitions"]["reciprocalSuspensionCoupled"],true);
+        assert!(real(&witness["reciprocalSuspension"]["dissipatedEnergyJoules"][0]).unwrap()>0.);
+        // The spring/damper exchanges cancel in the total body momentum.
+        // Only the two measured hydraulic loads and target z's supplied
+        // clean +2 N external force can change their combined momentum.
+        let combined=2.*(state[0].velocity-4.)+2.*state[1].velocity-2.*dt;
+        assert!(combined>=ledger.pressure_impulse.low-2e-8&&combined<=ledger.pressure_impulse.high+2e-8);
     }
 }
