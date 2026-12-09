@@ -93,7 +93,9 @@ impl Continuation{
                     else if length>radius{add(origin,scale(delta,radius/length))}else{candidate};
                 // Cancellation of a sub-ULP edit must never turn it into an
                 // out-of-scope motion when the rounded point is re-materialized.
-                self.next[i]=if finite(norm(sub(proposed,origin)))?>radius{self.points[i]}else{proposed};
+                self.next[i]=if crate::native_geometry::exact_point_radius_order(proposed,origin,radius,b,c)?==std::cmp::Ordering::Greater{
+                    self.points[i]
+                }else{proposed};
             }
             std::mem::swap(&mut self.next,&mut self.points);
             self.iteration+=1;

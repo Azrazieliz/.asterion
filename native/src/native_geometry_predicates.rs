@@ -6,7 +6,7 @@ use num_bigint::{BigInt,Sign};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
 #[path="native_geometry_distance.rs"]mod distance;
-pub(crate) use distance::{exact_radius_distance_order,exact_triangle_envelopes};
+pub(crate) use distance::{exact_point_radius_order,exact_radius_distance_order,exact_triangle_envelopes};
 
 fn opposite(a:Sign,b:Sign)->bool{matches!((a,b),(Sign::Plus,Sign::Minus)|(Sign::Minus,Sign::Plus))}
 fn orient2(points:[[f64;2];3],a:&mut Arithmetic<'_>)->Result<BigInt>{

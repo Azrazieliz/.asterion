@@ -28,18 +28,34 @@ fn collar_rings(seam:&BTreeMap<[usize;2],i8>,b:&mut Budget,c:&AtomicBool)->Resul
     Ok(Some(rings))
 }
 
-fn stitch(a:&[Point],z:&[Point],start:usize,maximum:f64,b:&mut Budget,c:&AtomicBool)
+fn scores(a:&[Point],z:&[Point],maximum:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    use crate::native_geometry::exact_point_radius_order;
+    let states=a.len().checked_mul(z.len()).ok_or("E_LIMIT: known cyclic collar cross chords")?;
+    b.reserve(u64::try_from(states)?.checked_mul(8).ok_or("E_LIMIT: reusable cyclic collar chord scores")?)?;
+    let mut scores=Vec::with_capacity(states);
+    for &first in a{
+        for &second in z{
+            b.charge(24,c)?;
+            if first==second||exact_point_radius_order(first,second,maximum,b,c)?==Ordering::Greater{
+                scores.push(f64::INFINITY);continue;
+            }
+            // Normalized floating score orders only already-admitted exact
+            // chords; its rounding has no effect on the signed edge bound.
+            let d=norm(sub(first,second))/maximum;
+            let d=d.min(1.);
+            scores.push(d*d);
+        }
+    }
+    Ok(scores)
+}
+
+fn stitch(na:usize,nz:usize,scores:&[f64],start:usize,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<(f64,Vec<[usize;3]>)>>{
-    let na=a.len();let nz=z.len();
     let width=nz.checked_add(1).ok_or("E_LIMIT: cyclic collar alignment")?;
     let states=na.checked_add(1).and_then(|v|v.checked_mul(width)).ok_or("E_LIMIT: full unequal-loop channel alignment")?;
     let offset=|j:usize|if j<=start{start-j}else{nz-(j-start)};
-    let score=|i:usize,j:usize|{
-        let distance=norm(sub(a[if i==na{0}else{i}],z[offset(j)]));
-        if distance==0.||!distance.is_finite()||distance>maximum{f64::INFINITY}else{
-            let d=distance/maximum;d*d
-        }
-    };
+    let score=|i:usize,j:usize|scores[(if i==na{0}else{i})*nz+offset(j)];
+    if !score(0,0).is_finite(){return Ok(None);}
     b.with_live_scope(|b|{
         b.reserve(u64::try_from(states)?.checked_mul(16).ok_or("E_LIMIT: channel alignment score and predecessor state")?)?;
         let mut cost=vec![f64::INFINITY;states];
@@ -116,11 +132,12 @@ pub(super) fn candidates(spec:&Value,seam:&BTreeMap<[usize;2],i8>,replacement:&B
     };
     let inner_a=into_loop(&a,b)?;
     let inner_z=into_loop(&z,b)?;
+    let scores=scores(&inner_a,&inner_z,maximum,b,c)?;
     let mut optimal=None::<(f64,Vec<[usize;3]>)>;
     let mut attainable=0usize;
     for offset in 0..z.len(){
         b.charge(16,c)?;
-        if let Some((cost,triangles))=stitch(&inner_a,&inner_z,offset,maximum,b,c)?{
+        if let Some((cost,triangles))=stitch(inner_a.len(),inner_z.len(),&scores,offset,b,c)?{
             attainable+=1;
             if optimal.as_ref().is_none_or(|(best,_)|cost<*best){optimal=Some((cost,triangles));}
         }
@@ -147,7 +164,8 @@ pub(super) fn candidates(spec:&Value,seam:&BTreeMap<[usize;2],i8>,replacement:&B
             "triangles":patch}),
     ],json!({"method":"oriented-two-rim-inset-and-cyclic-minimum-cost-zipper",
         "originalCollarVertices":[a.len(),z.len()],"attainableCyclicAlignments":attainable,
-        "normalizedChordScore":score,"selectionOriginalsUsedForProposal":false,"actualCandidates":2}))))
+        "normalizedChordScore":score,"exactMetricConnectorChordAdmission":true,
+        "selectionOriginalsUsedForProposal":false,"actualCandidates":2}))))
 }
 
 
@@ -160,7 +178,8 @@ mod future_channel_alignment_fixtures{
         // Opposite orientation and one extra vertex along a retained edge.
         let z=[[0.,1.,0.],[0.,1.,1.],[1.,1.,1.],[1.,1.,0.],[0.5,1.,0.]];
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
-        let (_,faces)=stitch(&a,&z,0,1.5,&mut b,&c)?.ok_or("admitted unequal collars")?;
+        let admitted=scores(&a,&z,1.5,&mut b,&c)?;
+        let (_,faces)=stitch(a.len(),z.len(),&admitted,0,&mut b,&c)?.ok_or("admitted unequal collars")?;
         assert_eq!(faces.len(),9);
         let boundary=super::super::boundary(faces.into_iter(),&mut b,&c)?;
         assert_eq!(boundary.len(),9);
@@ -168,7 +187,11 @@ mod future_channel_alignment_fixtures{
         assert_eq!(boundary[&[0,3]],-1);
         assert_eq!(boundary[&[4,5]],1);
         assert_eq!(boundary[&[4,8]],-1);
-        assert!(stitch(&a,&z,0,0.75,&mut b,&c)?.is_none());
+        let impossible=scores(&a,&z,0.75,&mut b,&c)?;
+        assert!(stitch(a.len(),z.len(),&impossible,0,&mut b,&c)?.is_none());
+        let near=[[1.,2f64.powi(-27),0.],[1.,0.,0.]];
+        let exact=scores(&[[0.;3]],&near,1.,&mut b,&c)?;
+        assert!(!exact[0].is_finite());assert_eq!(exact[1],1.);
         Ok(())
     }
 }

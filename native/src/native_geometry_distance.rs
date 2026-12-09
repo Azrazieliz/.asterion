@@ -101,6 +101,35 @@ pub(crate) fn exact_radius_distance_order(distance:Point,radii:[f64;2],b:&mut Bu
     b.release(EXACT_SCRATCH);result
 }
 
+/// Distance measured between two actual binary64 positions. Use outward
+/// intervals for most comparisons and exact dyadic subtraction/squaring at
+/// the boundary, rather than silently accepting a rounded length.
+pub(crate) fn exact_point_radius_order(first:Point,second:Point,radius:f64,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+    use crate::owned_mechanics::interval::Range;
+    if first.into_iter().chain(second).any(|x|!x.is_finite())||!radius.is_finite()||radius<0.{
+        return Err("E_TYPE: finite actual endpoints and nonnegative metric radius".into());
+    }
+    b.charge(96,c)?;
+    let enclosure=(0..3).map(|k|Range::exact(first[k]).sub(Range::exact(second[k])).square())
+        .fold(Range::exact(0.),Range::add);
+    let allowed=Range::exact(radius).square();
+    if enclosure.defined&&allowed.defined{
+        if enclosure.high<allowed.low{return Ok(Ordering::Less);}
+        if enclosure.low>allowed.high{return Ok(Ordering::Greater);}
+    }
+    b.with_live_scope(|b|{
+        b.reserve(EXACT_SCRATCH)?;
+        let e=exponent(first.into_iter().chain(second).chain([radius]));
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let first=a.vector(first,e)?;let second=a.vector(second,e)?;
+        let displacement=a.vector_sub(&first,&second)?;
+        let actual=a.dot(&displacement,&displacement)?;
+        let radius=a.scaled(radius,e)?;
+        let allowed=a.mul(&radius,&radius)?;
+        a.compare(&actual,&allowed)
+    })
+}
+
 pub(crate) struct EnvelopeMetric{
     pub thickness:Ordering,pub observation:Option<Ordering>,pub square_metres:[f64;2],
     pub feature:&'static str,pub indices:[usize;3],pub author_anchors_at_minimum:bool,
