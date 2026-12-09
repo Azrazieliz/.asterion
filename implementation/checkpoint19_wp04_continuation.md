@@ -4700,3 +4700,11 @@ or rig source is silently accepted and all selected originals are
 consumed. A neutral diagnostic material is marked unmeasured, not
 asserted as actual subject appearance. Learned generation and ordinary
 correction remain separate and unchanged when no measured preset is selected.
+
+D10's reduced garment fixture now drives the actual periodic shooting
+and state-dependent integration across all 180 exact 30 fps intervals,
+checks every retained state against independently computed amplitude
+and phase, and includes an actual zero-start transient rejection.
+This is authored source for the stiffness/damping subfixture only;
+two-source nonlinear garment contact, tracked appearance and all D10
+independent product export qualifications still remain.

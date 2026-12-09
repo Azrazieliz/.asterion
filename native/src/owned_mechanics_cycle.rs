@@ -608,3 +608,71 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
     if !boundary_receipt.is_null(){output["continuousVerification"]["multipleShooting"]=boundary_receipt;}
     if staged{Ok(json!({"state":"completed","frontier":null,"solution":output}))}else{Ok(output)}
 }
+
+// This future D10 subfixture drives the real coupled shooting and
+// force iteration, not the harmonic predictor's isolated answer.
+#[cfg(test)]
+mod future_d10_garment_replay{
+    use super::*;
+
+    #[test]
+    fn steady_garment_is_replayed_over_the_complete_rational_render_clock()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<29,2_000_000_000);
+        let n=180i64;
+        let omega=std::f64::consts::PI;
+        let dynamics=json!({"op":"add","args":[
+            {"op":"mul","args":[2.,{"op":"cos","args":[{"op":"mul","args":[omega,{"op":"time"}]}]}]},
+            {"op":"mul","args":[-40.,{"op":"coordinate","index":0}]},
+            {"op":"mul","args":[-0.7,{"op":"velocity","index":0}]}]});
+        let mut steps=Vec::new();
+        for i in 0..n{
+            let start=Rational::new(i,30)?;
+            let end=Rational::new(i+1,30)?;
+            steps.push(json!({"clock":{"start":start,"end":end,"units":"s"},
+                "dt":clock_duration(start,end)?,"trajectory":{"interpolation":"cubic-hermite"},
+                "coordinateUnits":["m"],"inverseMass":{"diagonal":[1.]},"forceExpressions":[dynamics],"damping":0.,
+                "constraints":[],"stateScale":[0.1,0.3],"forceScale":[3.]}));
+        }
+        let seed=json!({"schema":"asterion.native-linear-harmonic-phase-seed/1","maximumTerms":4,
+            "minimumResponseMagnitudeNewtonsPerMetre":1e-9,"maximumScaledSeedDisplacement":3.,
+            "coordinateProfiles":[{"coordinate":0,"massKilograms":1.,"stiffnessNewtonsPerMetre":40.,
+                "viscousDampingNewtonSecondsPerMetre":0.7,"meanPositionMetres":0.,
+                "harmonics":[{"cyclesPerSourcePeriod":3,"cosineForceNewtons":2.,"sineForceNewtons":0.}]}]});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"periodic-cycle",
+            "maximumExpressionNodes":96,"maximumExpressionDepth":16,"maximumIterations":12,"warmStart":false,
+            "residualTolerance":1e-10,"forceSolve":{"maximumIterations":32,"residualTolerance":1e-10,"relaxation":1.},
+            "shooting":{"maximumIterations":6,"maximumLineSearch":6,"residualTolerance":1e-7,"differenceStep":1e-5,
+                "pivotTolerance":1e-11,"linearHarmonicSeed":seed}});
+        let input=json!({"initial":{"coordinates":[0.],"velocity":[0.]},"stateScale":[0.1,0.3],"fixed":[],"steps":steps});
+        let result=super::super::execute(&program,&input,&mut budget,&cancel)?;
+        assert_eq!(result["method"],"nonlinear-periodic-shooting");
+        assert_eq!(result["converged"],true);
+        assert_eq!(result["endpointBlending"],false);
+        let actual=result["frames"].as_array().unwrap();
+        assert_eq!(actual.len(),n as usize);
+        let amplitude=2./(40.-omega*omega).hypot(0.7*omega);
+        let phase=(0.7*omega).atan2(40.-omega*omega);
+        let reference=|seconds:f64|{
+            let argument=omega*seconds-phase;
+            [amplitude*argument.cos(),-omega*amplitude*argument.sin()]
+        };
+        let opening=real(&result["initial"]["coordinates"][0])?;
+        assert!((opening-reference(0.)[0]).abs()<0.01);
+        for (i,frame) in actual.iter().enumerate(){
+            let end=Rational::new(i64::try_from(i)?+1,30)?;
+            assert_eq!(frame["integration"]["sourceClock"]["end"],json!(end));
+            assert_eq!(frame["forceVerification"]["state"],"converged");
+            let truth=reference(end.numerator as f64/end.denominator as f64);
+            assert!((real(&frame["state"]["coordinates"][0])?-truth[0]).abs()<0.01);
+            assert!((real(&frame["state"]["velocity"][0])?-truth[1]).abs()<0.04);
+        }
+        let mut transient=input["steps"][0].clone();
+        transient["state"]=json!({"coordinates":[0.],"velocity":[0.]});
+        transient["time"]=json!(0.);
+        let cold=integration::step(&program,&transient,&mut budget,&cancel)?;
+        assert!((real(&cold["state"]["coordinates"][0])?-reference(1./30.)[0]).abs()>0.04);
+        assert_eq!(result["empiricalAcceptance"],"pending");
+        Ok(())
+    }
+}
