@@ -1009,6 +1009,7 @@ mod tests{
         assert_eq!(trajectory_archive["schema"],"asterion.native-protected-lit-refinement-witness/2");
         let poses=&trajectory_archive["poseWitnesses"];
         assert!(poses[2]["reopenedNoDirectionalPixelsSha256"].is_string());
+        assert!(poses.as_array().unwrap().iter().all(|pose|pose["commonDirectionalResponsePixels"].as_u64().is_some_and(|count|count>=8)));
         assert_ne!(poses[0]["actualCamera"],poses[1]["actualCamera"]);
         assert_ne!(poses[0]["originalFixedInspectionPixelsSha256"],poses[2]["originalFixedInspectionPixelsSha256"]);
         let replay=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,

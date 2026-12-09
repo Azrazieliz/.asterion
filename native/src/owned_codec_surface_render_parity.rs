@@ -136,6 +136,22 @@ fn color_delta(a:Probe,z:Probe)->u8{
     a.color.into_iter().zip(z.color).map(|(x,y)|x.abs_diff(y)).max().unwrap_or(0)
 }
 
+#[derive(Clone,Copy)]
+struct LitWireProbe { face:u32,depth:f32,opacity:u8,color:[u8;3],original_response:[i16;3] }
+impl LitWireProbe{
+    fn new(frame:&crate::scene_asset::NativeRendered,i:usize,face:u32,protected:bool)->Self{
+        Self{face:if protected{face}else{u32::MAX},depth:frame.depth()[i],
+            opacity:frame.front_fragment_opacity()[i],
+            color:std::array::from_fn(|channel|frame.rgba()[i*4+channel]),original_response:[0;3]}
+    }
+    fn same_light_intervention(self,dark:&[u8],limit:u8)->bool{
+        self.original_response.into_iter().zip(self.color).zip(dark).any(|((source,lit),&unlit)|{
+            let decoded=i16::from(lit)-i16::from(unlit);
+            source.unsigned_abs()>u16::from(limit)&&decoded.unsigned_abs()>u16::from(limit)&&source.signum()==decoded.signum()
+        })
+    }
+}
+
 // A compact, replayable witness of actual target samples, not their metric
 // summary. A canonical row-major stream commits pixel address, oriented
 // draw face, RGBA, the renderer's exact camera-forward depth and nearest
@@ -316,8 +332,12 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
         }
         let settings_scratch=view_bytes.checked_mul(if trajectory{9}else{4})
             .ok_or("E_LIMIT: simultaneously live calibrated raster settings")?;
+        let paired_control_memory=if trajectory{
+            u64::try_from(area)?.checked_mul(u64::try_from(std::mem::size_of::<LitWireProbe>())?)
+                .ok_or("E_LIMIT: retained lit GLB samples before reopening unlit intervention")?
+        }else{0};
         let base_memory=u64::try_from(area)?.checked_mul(32).and_then(|v|v.checked_add(65536))
-            .and_then(|v|v.checked_add(settings_scratch))
+            .and_then(|v|v.checked_add(settings_scratch)).and_then(|v|v.checked_add(paired_control_memory))
             .ok_or("E_LIMIT: simultaneously live protected raster, baseline and observations")?;
         let source_parts=u64::try_from(rows(&original["components"])?.len())?;
         let wire_parts=u64::try_from(rows(&decoded["parts"])?.len())?;
@@ -349,6 +369,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             b.charge(work,c)?;source
         };
         let mut baseline=Vec::new();baseline.try_reserve_exact(area)?;
+        let mut lit_wire=Vec::new();if trajectory{lit_wire.try_reserve_exact(area)?;}
         let mut receipts=Vec::new();receipts.try_reserve_exact(samples.len())?;
         let mut poses=Vec::new();poses.try_reserve_exact(samples.len())?;
         let (mut previous,mut previous_wire)=(None,None);
@@ -404,6 +425,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             }
             let (mut joint,mut wrong,mut changed)=(0,0,0);
             let seed=baseline.is_empty();
+            lit_wire.clear();
             let mut original_pixels=PixelWitness::new(b"original",profile.width,profile.height);
             let mut conventional_pixels=PixelWitness::new(b"reopened-glb",profile.width,profile.height);
             for i in 0..area{
@@ -417,6 +439,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                         portable.front_fragment_opacity()[i],b,c)?;
                 }
                 wrong+=usize::from(here.inside!=there);joint+=usize::from(here.inside&&there);
+                if trajectory{lit_wire.push(LitWireProbe::new(&portable,i,actual,there));}
                 if !trajectory{
                     if seed{baseline.push(here);}else{
                         let then=baseline[i];
@@ -439,6 +462,15 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 let a=probe(&source,old,i);let z=probe(&dark,dark_id,i);
                 if z.inside{
                     dark_pixels.observe(i,dark_id,&dark.rgba[i*4..i*4+4],z.depth,dark.front_fragment_opacity[i],b,c)?;
+                }
+                if trajectory{
+                    if a.inside!=z.inside||a.inside&&(a.depth.to_bits()!=z.depth.to_bits()||
+                        source.front_fragment_opacity[i]!=dark.front_fragment_opacity[i]){
+                        return Err("E_EVIDENCE: directional intervention changed original protected coverage, depth or opacity".into());
+                    }
+                    if a.inside{
+                        lit_wire[i].original_response=std::array::from_fn(|channel|i16::from(a.color[channel])-i16::from(z.color[channel]));
+                    }
                 }
                 if a.inside&&z.inside&&color_delta(a,z)>profile.maximum_color{responded+=1;}
             }
@@ -466,20 +498,30 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 let dark_children=child_ids(&target,&decoded_dark,b,c)?;
                 same_rendered_inspection(&dark.metadata["view"],&decoded_dark.view(),&dark_config.value(),b,c)?;
                 let mut dark_pair=pair(&dark,&decoded_dark,&profile,b,c)?;
-                let(mut dark_joint,mut dark_mismatch)=(0usize,0usize);
+                let(mut dark_joint,mut dark_mismatch,mut shared_response)=(0usize,0usize,0usize);
                 let mut decoded_dark_pixels=PixelWitness::new(b"reopened-glb-without-directional",profile.width,profile.height);
                 for i in 0..area{
                     b.charge(16,c)?;
                     let first=dark.face_ids[i]==dark_id;
                     let face=decoded_dark.face_ids()[i];let second=dark_children.contains(&face);
                     dark_joint+=usize::from(first&&second);dark_mismatch+=usize::from(first!=second);
+                    let lit=lit_wire[i];
+                    if (lit.face!=u32::MAX)!=second||second&&(lit.face!=face||
+                        lit.depth.to_bits()!=decoded_dark.depth()[i].to_bits()||lit.opacity!=decoded_dark.front_fragment_opacity()[i]){
+                        return Err("E_EVIDENCE: directional intervention changed reopened GLB protected face, depth or opacity".into());
+                    }
                     if second{
-                        decoded_dark_pixels.observe(i,face,&decoded_dark.rgba()[i*4..i*4+4],decoded_dark.depth()[i],
+                        let channels=&decoded_dark.rgba()[i*4..i*4+4];
+                        decoded_dark_pixels.observe(i,face,channels,decoded_dark.depth()[i],
                             decoded_dark.front_fragment_opacity()[i],b,c)?;
+                        if first&&lit.same_light_intervention(&channels[..3],profile.maximum_color){shared_response+=1;}
                     }
                 }
                 if dark_pair["matched"]!=true||dark_joint<minimum||dark_mismatch>maximum_mask{
                     return Err("E_EVIDENCE: protected GLB disagrees in the actual no-directional control".into());
+                }
+                if shared_response<minimum_light{
+                    return Err("E_EVIDENCE: the original and reopened GLB need a common actual directional response on the same protected samples".into());
                 }
                 drop(decoded_dark);drop(dark);
                 let (fixed_change,fixed_hash)=if let Some(cached)=can_reuse{cached}else{
@@ -496,6 +538,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 observed["originalFixedInspectionPixelsSha256"]=json!(fixed_hash);
                 observed["fixedInspectionChangedProtectedPixels"]=json!(fixed_change);
                 observed["reopenedNoDirectionalPixelsSha256"]=json!(decoded_dark_pixels.finish());
+                observed["commonDirectionalResponsePixels"]=json!(shared_response);
                 observed["noDirectionalParity"]=dark_pair;
             }
             most_changed=most_changed.max(changed);
