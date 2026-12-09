@@ -28,6 +28,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_resource_buffer.rs"]mod resource_buffer;
 #[path="owned_image_resource.rs"]mod image_resource;
 #[path="owned_audio_resource.rs"]mod audio_resource;
+#[path="owned_video_resource.rs"]mod video_resource;
 use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_snapshot.rs"]mod scoped_snapshot;
 #[path="native_conformance.rs"]mod conformance;
@@ -1949,7 +1950,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 else if q["operation"]=="manifestMetadata"{
                     manifest_metadata::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
-                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio")){
+                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio"|"conditionVideo")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
@@ -1958,7 +1959,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
                     let size=info["size"].as_u64().ok_or("E_TYPE: resource size")?;
                     if q["operation"]=="resourceInfo"{json!({"info":info,"revision":snapshot.revision(),"namespace":snapshot.namespace()})}
-                    else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio")){
+                    else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio"|"conditionVideo")){
                         // Use the identical read lease, whole-resource
                         // selector, immutable revision and native resource
                         // reader as readResource. No host paths or receiver
@@ -1974,6 +1975,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                                 }else{read_resource(&snapshot,info,start,end,b)}
                             };
                             if q["operation"]=="conditionAudio"{audio_resource::condition(&q,info,b,read)}
+                            else if q["operation"]=="conditionVideo"{video_resource::condition(&q,info,b,read)}
                             else{image_resource::condition(&q,info,b,read)}
                         })?
                     }else{

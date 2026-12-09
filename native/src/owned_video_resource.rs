@@ -1,0 +1,73 @@
+//! Exact video projections use the same immutable resource descriptor,
+//! read authority, cancellation and memory/work partition as image/audio.
+use crate::{operative::Budget,owned_inference,owned_video::{ImageByteSource,decode_packet_window},Result};
+use super::image_resource::CachedResource;
+use serde_json::Value;
+use sha2::{Digest,Sha256};
+fn positive(v:&Value,key:&str)->Result<u64>{v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: explicit bounded video {key}").into())}
+pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
+    b.check()?;let size=positive(info,"size")?;
+    if size>positive(q,"maximumSourceBytes")?{return Err("E_RESOURCE_EXHAUSTED: exact original video byte extent".into());}
+    let expected=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_INTEGRITY: immutable original video SHA-256 required")?;
+    let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
+    for name in ["maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes"]{positive(q,name)?;}
+    let available=b.limits.memory_bytes;let read_cap=available/3;let numeric_cap=available-read_cap;
+    let block=usize::try_from((1u64<<20).min(read_cap/8).min(b.limits.output_bytes))?;
+    if block==0||read_cap<131072{return Err("E_BUDGET: bounded original video range cache".into());}
+    let limit=b.limits.work;let remaining=limit.checked_sub(b.work).ok_or("E_LIMIT: original video work")?;
+    let read_work=remaining/2;let numeric_work=remaining-read_work;let cancel=b.cancellation();
+    let mut numeric=owned_inference::Budget::new(numeric_cap,numeric_work);
+    b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: original video read work")?;
+    let outcome=(||->Result<Value>{
+        let mut source=CachedResource::new(usize::try_from(size)?,block,read_cap-(block as u64)*3,b,read);
+        let mut raw=Vec::new();raw.try_reserve_exact(block)?;raw.resize(block,0);
+        let mut hash=Sha256::new();let mut at=0usize;
+        while at<source.len(){let n=block.min(source.len()-at);source.read_at(at,&mut raw[..n])?;
+            source.charge_work((n as u64).div_ceil(16)+1)?;hash.update(&raw[..n]);at+=n;}
+        drop(raw);let sha=format!("{:x}",hash.finalize());
+        if !sha.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: authenticated original video SHA-256 mismatch".into());}
+        let result=decode_packet_window(q,&mut source,&sha,&mut numeric,cancel)?;
+        let container=result["native"]["source"]["container"].as_str().ok_or("E_INTEGRITY: actual original video container")?;
+        let admitted=match container{
+            "gif"=>matches!(mime,"image/gif"|"video/gif"),
+            "apng"=>matches!(mime,"image/png"|"image/apng"|"video/apng"),
+            "ugoira"=>matches!(mime,"application/zip"|"application/x-zip-compressed"|"application/ugoira"|"video/ugoira"),
+            "ivf"=>matches!(mime,"video/ivf"|"video/x-ivf"|"video/vp8"),
+            "webm"=>matches!(mime,"video/webm"|"audio/webm"|"video/x-matroska"),
+            "matroska"=>matches!(mime,"video/x-matroska"|"video/matroska"|"video/webm"),
+            "quicktime"=>matches!(mime,"video/quicktime"|"video/mp4"|"application/mp4"|"video/x-quicktime"),
+            _=>false
+        };
+        if !admitted&&mime!="application/octet-stream"{return Err("E_INTEGRITY: original video MIME/container disagreement".into());}
+        Ok(result)
+    })();
+    b.limits.work=limit;b.record_observed(numeric.work,0,true)?;
+    let result=outcome?;b.check()?;Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::operative::Limits;
+    #[test]
+    fn exact_original_gif_window_retains_only_selected_frame_samples_and_clock()->Result<()>{
+        let raw=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x00\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+        let info=serde_json::json!({"size":raw.len(),"sha256":format!("{:x}",Sha256::digest(raw)),"mime":"image/gif"});
+        let mut q=serde_json::json!({"mode":"describe","maximumSourceBytes":65536,"maximumFrames":4,"maximumPixels":16,
+            "maximumFramePixels":4,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:16<<20,..Default::default()},&c);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,z-a)?;Ok(raw[a as usize..z as usize].to_vec())};
+        let desc=condition(&q,&info,&mut b,read)?;
+        assert_eq!(desc["frames"]["shape"],serde_json::json!([1,4,1,1,1]));
+        assert!(desc["frames"].get("values").is_none());
+        assert_eq!(desc["durations"],serde_json::json!([{"numerator":7,"denominator":100}]));
+        q["mode"]=serde_json::json!("window");q["origin"]=serde_json::json!([0,0,0,0]);q["conditioningExtent"]=serde_json::json!([4,2,1,1]);
+        let tile=condition(&q,&info,&mut b,read)?;
+        assert_eq!(tile["native"]["conditioning"]["validExtent"],serde_json::json!([4,1,1,1]));
+        assert_eq!(tile["frames"]["values"],serde_json::json!([1.,0.,-1.,0.,-1.,0.,1.,0.]));
+        assert_eq!(tile["native"]["frameClockDigest"],desc["native"]["frameClockDigest"]);
+        let mut wrong=info.clone();wrong["sha256"]=serde_json::json!("0".repeat(64));
+        assert!(condition(&q,&wrong,&mut b,read).is_err());Ok(())
+    }
+}
