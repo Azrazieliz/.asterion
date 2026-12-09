@@ -3707,3 +3707,14 @@ depth and work separately from numerical geometry. This makes the
 existing deep integer event keys reachable without raising the binary64
 geometric subdivision limit. Native admission and package-side profile
 validation agree: a degree, depth or cell cap alone grants no discovery.
+
+### Mixed stationary and moving vertices in native normal proof
+
+The connected smooth normal observer now admits explicitly signed
+stationary world axes in the same actual surface incidence as driven
+axes. A supposed fixed axis can use no time or phase coordinate and
+must have a finite directed enclosure and zero derivative. No enrolled
+live axis can be overwritten or omitted. Static originals are
+enclosed once; each subdivision uses the true source path coordinates
+for the dynamic axes. Future source verifies a mixed triangle and
+rejects both a concealed driven axis and a time-dependent fake anchor.
