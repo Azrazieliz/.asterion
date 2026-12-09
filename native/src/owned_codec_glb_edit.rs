@@ -1255,6 +1255,25 @@ mod tests{
         let proof=&output["proof"]["independentContinuousOriginalWorldGuard"][0]["reopenedEdited"];
         assert_eq!(proof["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"],true);
         assert!(proof["closedTimeCellsCertified"].as_u64().unwrap()>1);
+        let key=json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[{
+            "action":"set-world-swept-key-value","clip":0,"channel":1,"key":1,
+            "expected":[0.,0.,0.70710677,0.70710677],"value":[0.,0.,0.,1.]}]});
+        let updated=revise(&bytes,&sha,&key,&guard,&mut b,&c).unwrap();
+        let proof=&updated["proof"]["independentContinuousOriginalWorldGuard"][0]["reopenedEdited"];
+        assert_eq!(proof["editedOriginalNode"],3); // the joint is not a mesh node
+        assert_eq!(proof["affectedActualSurfacePrimitives"],1);
+        assert_eq!(proof["authoredBinary32PoseEnclosure"],json!([0.,1.]));
+        assert_eq!(updated["proof"]["independentlyReopenedFinalChangedLanes"],1);
+        let mut crosses=key.clone();
+        crosses["edits"][0]["channel"]=json!(0);
+        crosses["edits"][0]["expected"]=json!([0.,0.25,0.]);
+        crosses["edits"][0]["value"]=json!([0.,0.25,-2.]);
+        assert!(revise(&bytes,&sha,&crosses,&guard,&mut b,&c).is_err(),
+            "actual weighted skin moves through a sibling even though both original time endpoints can be clear");
+        let mut unguarded=crosses;
+        unguarded["edits"][0]["action"]=json!("set-key-value");
+        let still_valid_document=revise(&bytes,&sha,&unguarded,&guard,&mut b,&c).unwrap();
+        assert_eq!(still_valid_document["proof"]["independentContinuousOriginalWorldGuard"],json!([]));
         doc["animations"][0]["samplers"][1]=json!({"input":1,"output":linear_rotation,"interpolation":"LINEAR"});
         let linear=material_glb::serialize(&doc,&bin,&[],&mut b,&c).unwrap();
         let sha=json!(format!("{:x}",Sha256::digest(&linear)));let bytes=json!({"nativeBytes":linear});
