@@ -6075,3 +6075,36 @@ WP04 remains source-open. Contrary to the prior snapshot, surveyed noncoincident
 - `0a1e59761c5e902e602ef3b009158bafed1537fd`: Liquid journal independently requires actual enrolled subarea-energy observations and rejects a substituted flat-cell energy receipt. See `native/src/owned_mechanics_fluid_stage.rs`.
 
 Source closure is not established by the admitted routes above. Open next source obligations: relative changing-axis Character articulation and independently reusable equipment/materials, continuing E03 arbitrary articulated shading/export beyond the current control domains, rotating/deforming and frictional load with general collision schedules, time-varying/coupled multibody replay and arbitrary immersed hull/flow, and autonomous broad native 2D dynamic layered reconstruction and continuity. D08–D10/D24 frozen scenarios and applicable independent G gate source still require integration beyond scope-specific fixtures. No builds, tests, CI, product execution, acquisition, training, or device operations were performed. WP09 remains at 1682607deec030a3fd6dbe8dabcad02765bf2fdc.
+
+### Assigned WP04 continuation — general retained articulation and actual independent media authority
+
+Parallel ownership: WP04 only (K01, K06, E03, E04 and their specific D/G/ASRC work). WP09 and remaining derivatives are assigned to a separate conversation; no modifications there by this session.
+
+Source-only checkpoint: `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`. Fifteen commits beyond `68ae4ed9ad020645f9cca288d217226333ba40a5`; previous nine-commit E04 batch is also recorded below. Exact committed source cuts:
+
+- `68ae4ed9ad020645f9cca288d217226333ba40a5`: E04 nine-commit batch since ebf543703b278c3939c66333cc975267a9240da1: actual ordered multilayer raster composition, exact unchanged rays, alpha-bearing source-material isolation and independent conventional readback fixtures. See `asterion/owned/artwork_motion_native.py`.
+- `29c7f829a913cacadd12fd94061ca4497d499910`: Reusable directed retained joint hierarchy using actual local shortest-arc rotation, positive scale, translation and inverse-bind composition; separately replay both endpoints. See `native/src/owned_skin_cap_direct.rs`.
+- `b1ad5499909f5bfef953308f31c401a6885cb661`: Native retained skin path integration. See `native/src/owned_skin.rs`.
+- `0a862bd5dbea998fea6b3a51bc1c428146833546`: K01 actual articulated local TRS sweep observes signed timed samples and checks directed full shell over admitted subdivisions. See `native/src/owned_character_attached_rig_sweep.rs`.
+- `765ef505ce5003ce05a650286f88e94290a5ca75`: Combined body independently binds actual changing joint axes, mixed influence rows, rational rest enclosures, measured timed vertices and each seam side. See `native/src/owned_character_attached_rig.rs`.
+- `cb6ef65501cac53409a148aa40fcd4c6cabacd21`: Structural fixed similarity-chain proof for independently admitted rigid equipment mounting. See `native/src/owned_skin_cap_direct.rs`.
+- `3c616472ca0e2920c72ed733efd8549cc1a024b9`: Independently enrolled carried equipment uses the same actual articulated path and mount law, with complete body/equipment shell observation. See `native/src/owned_character_carried_equipment.rs`.
+- `d5a30af109833cc7e1fef33102c39bfc51fa9b89`: Rigid mount Gram tolerance remains invariant under changing rotation axes. See `native/src/owned_character_carried_equipment.rs`.
+- `80a251035d0d5e8a269607d928b7b509eda90a6b`: Future independent changing-axis mixed skin and conflict readback fixture authored. See `native/src/owned_character_attached_rig.rs`.
+- `2805c9651f0ad2b47ca5be94432d73b6a19d135c`: Use separate signed continuous sweep pair budget. See `native/src/owned_character_attached_rig.rs`.
+- `663475cd97dcb2ce6a998723e4864d0fd36e9d4f`: Future independent timed moving-joint mounted equipment readback and adverse disagreement fixture authored. See `native/src/owned_character_carried_equipment.rs`.
+- `ee17d9f6516a862698098d4bf57a6de5e3030f81`: D08 visible and occluded study verification reopens actual signed original independently of staged before art; scoped anatomical side and orientation participate in the trigger and native target checks. See `asterion/knowledge_character_studies.py`.
+- `a358d1a0807bbb3a5b4defd91f1dbe4005e10e32`: Future adverse regression rejects identical forged artwork in both staged snapshots and mirrored native visible anchor. See `tests/test_character_native_studies.py`.
+- `0b7a9b3849b0bdfd6b8c5dd8ceeb2418d191e274`: E04 exact unchanged frame shortcut now checks actual ambiguous-depth rays once where necessary, instead of skipping geometry authority; static and conflicting cases authored. See `native/src/owned_artwork_raster.rs`.
+- `86f2be1ee7eb2de6c67226969069fc91fcc570b6`: Use actual unittest assertion API in future D08 fixture. See `tests/test_character_native_studies.py`.
+- `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`: Preserve enrolled anatomical side vocabularies instead of introducing additional fixed side categories. See `asterion/knowledge_character_studies.py`.
+
+Remaining assigned work (not a source-complete handoff):
+
+- K01: independently observed retained hierarchical articulation and mounted equipment sweeps now have a general directed local TRS path in the admitted finite source domain. Independent full-body/equipment acquisition, multiple inferred regions, uncertain/noncoincident semantic correspondence, pose-dependent material and broader reusable representation binding still require source closure.
+- E03: general protected articulated retessellation, nonlinear constitutive geometry and independently reopened material/geometry equivalence beyond existing admitted paths remain source-open.
+- K06/E04: state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, required moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain source-open.
+- E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open. Exact observed layered reuse is not proof of unseen content.
+- ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work.
+
+No product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations. Authored fixtures require subsequent authorization; this checkpoint is not a runtime or quality verdict.
