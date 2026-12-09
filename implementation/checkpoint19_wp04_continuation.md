@@ -4274,3 +4274,10 @@ revert to the ordinary input. It cannot alter the active equations
 or authorize any seam. The actual shooting, original collision,
 constraint checks and final replay remain binding. The authored
 D10 fixture checks the analytic 6-second garment initial phase.
+
+The same candidate path also handles signed symmetric mass, damping
+and stiffness matrices. It solves each complete real block of the
+complex response with the existing native linear pivot solver. An
+unforced coordinate responds through actual coupling in the authored
+fixture; singular candidates and fixed-phase conflicts cannot alter
+the original requested solve.

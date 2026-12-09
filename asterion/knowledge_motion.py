@@ -137,6 +137,45 @@ def validate_harmonic_phase_seed(shooting):
     value=shooting.get("linearHarmonicSeed")
     if value is None:
         return
+    if isinstance(value,dict) and value.get("schema")=="asterion.native-coupled-harmonic-phase-seed/1":
+        matrices=("massKilograms","stiffnessNewtonsPerMetre","viscousDampingNewtonSecondsPerMetre")
+        expected={"schema",*matrices,"coordinates","meanPositionsMetres","harmonics","maximumCoordinates",
+            "maximumTerms","minimumRelativePivot","maximumScaledSeedDisplacement"}
+        if (set(value)!=expected or shooting.get("deriveElasticAffineOrbitSeed") is True or shooting.get("hybridPattern") is not None
+                or any(type(value[key]) is not int or value[key]<1 for key in ("maximumCoordinates","maximumTerms"))
+                or not 0<finite(value["minimumRelativePivot"])<1 or finite(value["maximumScaledSeedDisplacement"])<=0):
+            fail("invalid_motion_dynamics","Resolve an exact bounded coupled harmonic preconditioning grant")
+        coordinates=value["coordinates"]
+        if (not isinstance(coordinates,list) or not 2<=len(coordinates)<=value["maximumCoordinates"]
+                or any(type(i) is not int or i<0 for i in coordinates) or len(set(coordinates))!=len(coordinates)):
+            fail("invalid_motion_dynamics","A coupled response must preserve its actual original coordinate order")
+        n=len(coordinates)
+        def vector(row):
+            if not isinstance(row,list) or len(row)!=n:
+                fail("invalid_motion_dynamics","Actual complete coupled harmonic coefficient vector required")
+            return [finite(item) for item in row]
+        vector(value["meanPositionsMetres"])
+        for key in matrices:
+            matrix=value[key]
+            if not isinstance(matrix,list) or len(matrix)!=n:
+                fail("invalid_motion_dynamics","Actual signed complete coupled response matrix required",field=key)
+            numbers=[vector(row) for row in matrix]
+            if any(numbers[i][j]!=numbers[j][i] for i in range(n) for j in range(i)):
+                fail("invalid_motion_dynamics","Actual symmetric coupled matrix required",field=key)
+            if any(numbers[i][i]<0 if key=="viscousDampingNewtonSecondsPerMetre" else numbers[i][i]<=0 for i in range(n)):
+                fail("invalid_motion_dynamics","Actual physical coupled coefficient diagonal required",field=key)
+        terms=value["harmonics"]
+        if not isinstance(terms,list) or not 1<=len(terms)<=value["maximumTerms"]:
+            fail("invalid_motion_dynamics","Actual bounded coupled force harmonics are required")
+        seen=set()
+        for row in terms:
+            if (not isinstance(row,dict) or set(row)!={"cyclesPerSourcePeriod","cosineForceNewtons","sineForceNewtons"}
+                    or type(row["cyclesPerSourcePeriod"]) is not int or not 1<=row["cyclesPerSourcePeriod"]<=2**53
+                    or row["cyclesPerSourcePeriod"] in seen):
+                fail("invalid_motion_dynamics","Coupled force harmonics require unique exact clock cycles")
+            seen.add(row["cyclesPerSourcePeriod"])
+            vector(row["cosineForceNewtons"]);vector(row["sineForceNewtons"])
+        return
     fields={"schema","coordinateProfiles","maximumTerms","minimumResponseMagnitudeNewtonsPerMetre","maximumScaledSeedDisplacement"}
     if (not isinstance(value,dict) or set(value)!=fields or value["schema"]!="asterion.native-linear-harmonic-phase-seed/1"
             or shooting.get("deriveElasticAffineOrbitSeed") is True or shooting.get("hybridPattern") is not None

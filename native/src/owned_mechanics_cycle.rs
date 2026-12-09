@@ -59,7 +59,7 @@ fn back_substitute_row(matrix:&[f64],right:&mut[f64],n:usize,row:usize,b:&mut Bu
     if !right[row].is_finite(){return Err("E_NUMERIC: periodic Newton solution overflow".into());}
     Ok(())
 }
-fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
     for column in 0..n{eliminate_column(matrix,right,n,column,tolerance,b,c)?;}
     for row in (0..n).rev(){back_substitute_row(matrix,right,n,row,b,c)?;}
     Ok(())
