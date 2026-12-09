@@ -847,6 +847,63 @@ def _raster_functions(functions, define, call, plan, policy):
             _all(Range(C(0), Len(V("currentRay"))), same_ray_layer), C(False)))
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
+    # A complete output ray can be reconstructed from separately visible
+    # original footprints, even when formerly disjoint regions move into
+    # overlap. Do not reuse the flattened composite as each layer's sample.
+    # This route establishes only source-observed material; unresolved or
+    # originally mixed/hidden samples remain eligible for the existing
+    # acquired-backing and learned-completion paths.
+    define("isolated-source-tap", ["tap", "originalCells", "region"],
+        L([("ray", call("ordered-hits", V("originalCells"), G(V("tap"), "/point")))],
+            T(Q("eq", Len(V("ray")), C(1)), L([("only", At(V("ray"), C(0)))],
+                Both(Q("eq", G(V("only"), "/cell/region"), V("region")),
+                    Q("ge", G(V("only"), "/cell/opacity"), C(1.0)))), C(False))))
+    lattice_sample = Map(Range(C(0), C(channels)),
+        call("pixel", G(V("source"), "/pixels"), V("item"),
+            At(G(At(V("taps"), C(0)), "/point"), C(0)), At(G(At(V("taps"), C(0)), "/point"), C(1))))
+    define("observed-ray-layer", ["hit", "point", "originalCells", "source"],
+        L([("position", source_position), ("region", G(V("hit"), "/cell/region")),
+            ("taps", T(inside, call("bilinear-taps", V("position")), C([])))],
+            T(Both(Q("gt", Len(V("taps")), C(0)),
+                _all(V("taps"), call("isolated-source-tap", V("item"), V("originalCells"), V("region")))),
+                L([("sample", T(Q("eq", Len(V("taps")), C(1)), lattice_sample,
+                    call("bilinear-visible", V("source"), V("taps")))),
+                    ("paint", call("pigment", V("sample"), G(V("hit"), "/cell/pigment")))],
+                    R(region=V("region"), sourceCoordinate=V("position"), values=V("paint"),
+                        coverage=A("mul", G(V("hit"), "/cell/opacity"),
+                            A("div", A("add", At(V("paint"), C(3)), C(1.0)), C(2.0))) if channels==4
+                            else G(V("hit"), "/cell/opacity"))), C(None))))
+    # Straight source colors and physical coverage are accumulated bottom to
+    # top. A known opaque layer resolves all hidden lower contributions;
+    # unknown transmitting material cannot be silently promoted to known.
+    unknown_stack=R(known=C(False), coverage=C(0.0), rgb=C([0.0,0.0,0.0]), layers=C([]))
+    background_stack=R(known=C(True),
+        coverage=A("div",A("add",At(V("background"),C(3)),C(1.0)),C(2.0)) if channels==4 else C(1.0),
+        rgb=Map(C([0,1,2]),At(V("background"),V("item"))),layers=C([]))
+    layer_rgb=Map(C([0,1,2]),At(G(V("observed"),"/values"),V("item")))
+    layer_record=R(region=G(V("observed"),"/region"),sourceCoordinate=G(V("observed"),"/sourceCoordinate"),
+        coverage=G(V("observed"),"/coverage"))
+    opaque_stack=R(known=C(True),coverage=C(1.0),rgb=layer_rgb,layers=List(layer_record))
+    mixed_rgb=Map(C([0,1,2]),A("div",A("add",A("mul",V("alpha"),At(G(V("observed"),"/values"),V("item"))),
+        A("mul",V("retained"),At(G(V("acc"),"/rgb"),V("item")))),V("coverage")))
+    blended_stack=L([("retained",A("mul",A("sub",C(1.0),V("alpha")),G(V("acc"),"/coverage"))),
+        ("coverage",A("add",V("alpha"),V("retained")))],
+        R(known=C(True),coverage=V("coverage"),rgb=T(Q("eq",V("retained"),C(0.0)),layer_rgb,mixed_rgb),
+            layers=Concat(G(V("acc"),"/layers"),List(layer_record))))
+    observed_step=T(Q("le",G(V("item"),"/cell/opacity"),C(0.0)),V("acc"),
+        L([("observed",call("observed-ray-layer",V("item"),V("point"),V("originalCells"),V("source")))],
+            T(Q("eq",V("observed"),C(None)),unknown_stack,
+                L([("alpha",G(V("observed"),"/coverage"))],
+                    T(Q("le",V("alpha"),C(0.0)),V("acc"),
+                        T(Q("ge",V("alpha"),C(1.0)),opaque_stack,
+                            T(G(V("acc"),"/known"),blended_stack,unknown_stack)))))))
+    complete_stack=Fold(V("currentRay"),T(Q("eq",Len(V("originalRay")),C(0)),background_stack,unknown_stack),observed_step)
+    stack_values=Concat(G(V("stack"),"/rgb"),List(A("sub",A("mul",C(2.0),G(V("stack"),"/coverage")),C(1.0)))) if channels==4 else G(V("stack"),"/rgb")
+    define("compose-observed-ray", ["currentRay", "originalRay", "originalCells", "source", "point", "background"],
+        L([("stack", complete_stack)],
+            T(Both(G(V("stack"),"/known"),
+                Q("ge",G(V("stack"),"/coverage"),C(1.0)) if channels==3 else C(True)),
+                R(values=stack_values, layers=G(V("stack"),"/layers")), C(None))))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
     composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
@@ -1045,19 +1102,27 @@ def _raster_functions(functions, define, call, plan, policy):
         ("originalRay", call("ordered-hits", V("originalCells"), V("point"))),
         ("hit", nearest(V("currentRay"))), ("originalHit", nearest(V("originalRay"))),
         ("original", original), ("generated", generated),
-        ("sample", T(call("ray-unchanged", V("currentRay"), V("originalRay"), V("point")),
+        ("sameRay",call("ray-unchanged", V("currentRay"), V("originalRay"), V("point"))),
+        ("observedStack",T(Both(Q("gt",Len(V("currentRay")),C(1)),Q("eq",V("sameRay"),C(False))),
+            call("compose-observed-ray",V("currentRay"),V("originalRay"),V("originalCells"),V("source"),V("point"),V("original")),C(None))),
+        ("sample", T(V("sameRay"),
             R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"),
                 region=G(V("hit"), "/cell/region", C(None)), revealedMaterial=C(None)),
-            T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
-                R(values=V("generated"), inferred=C(True), inferredReason=C("newly-uncovered-original-foreground"),
-                    sourceCoordinate=C(None), region=C(None)),
-                R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"), region=C(None)))))),
+            T(Q("ne",V("observedStack"),C(None)),
+                R(values=G(V("observedStack"),"/values"),inferred=C(False),inferredReason=C(None),
+                    sourceCoordinate=source_position,region=G(V("hit"),"/cell/region"),revealedMaterial=C(None),
+                    observedLayerComposition=G(V("observedStack"),"/layers")),
+                T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
+                    R(values=V("generated"), inferred=C(True), inferredReason=C("newly-uncovered-original-foreground"),
+                        sourceCoordinate=C(None), region=C(None)),
+                    R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"), region=C(None))))))),
         ("editable", At(G(V("source"), "/locality/editable"), V("pixel"))),
         ("conflict", Both({"op": "not", "value": V("editable")}, Q("ne", G(V("sample"), "/values"), V("original"))))],
         Merge(V("sample"), R(values=T(V("editable"), G(V("sample"), "/values"), V("original")),
             inferred=Both(V("editable"),G(V("sample"),"/inferred")),
             inferredReason=T(V("editable"),G(V("sample"),"/inferredReason"),C(None)),
             revealedMaterial=T(V("editable"),G(V("sample"),"/revealedMaterial",C(None)),C(None)),
+            observedLayerComposition=T(V("editable"),G(V("sample"),"/observedLayerComposition",C(None)),C(None)),
             protectedConflict=V("conflict"), originalPixelRetained={"op": "not", "value": V("editable")}))))
     frame = L([("positions", G(At(G(V("solved"), "/frames"), V("sampleIndex")), "/points")),
         ("cells", call("cells", V("artwork"), V("positions"), G(V("sampled"), "/fields"), V("sampleIndex"))),
