@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 03:28 UTC)
+## Current source continuation (2026-12-09 03:48 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the following source additions: `1d8f71970472c817a6585a3147666e07b6bbbe70`.
+checkpoint before the following source additions: `356aa6bc8dff53eb49c92cb8d4138b52871835a7`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -4847,3 +4847,13 @@ An authored fixture freezes a ninth-order load behind a five-frame clock,
 checks the response against an independent closed form, and rejects
 contradictory hard harmonic trajectories. This is not empirical
 appearance, full nonlinear mechanics, finite contact, or D05 closure.
+
+Exact inward polynomial contact discovery now proposes the simplest
+strictly interior fraction of its whole signed isolating cell before
+trying the older midpoint convergents. It accepts either proposal only
+after exact substitution in the original gap in its source clock,
+then retains the ordinary independent finite-contact and impulse checks.
+Negative absolute contact clocks retain a canonical positive denominator.
+Authored fixtures exercise a fifth that the cell midpoint misses, both
+interval extremes at the maximum signed depth, and non-root rejection.
+Nonrepresentable inward clocks still require a genuine source mechanism.

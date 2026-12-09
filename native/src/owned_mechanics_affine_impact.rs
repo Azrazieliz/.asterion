@@ -214,12 +214,11 @@ fn exact_clock_from_offset(start:crate::operative::contracts::Rational,end:crate
     let mut z=BigInt::from(start.denominator)*&divisor;
     let mut a=BigInt::from(start.numerator)*divisor+time*BigInt::from(start.denominator);
     if &a*BigInt::from(end.denominator)>BigInt::from(end.numerator)*&z{return Ok(None);}
-    let mut left=a.clone();let mut right=z.clone();
-    while right.sign()!=Sign::NoSign{
-        b.charge(512,c)?;
-        let r=&left%&right;left=right;right=r;
-    }
-    a/= &left;z/=left;
+    // Absolute contact time may be negative. Reduce using a positive GCD
+    // so the same event has a positive canonical denominator on either
+    // side of the authored time origin.
+    let shared=coefficient_gcd(a.clone(),z.clone(),b,c)?;
+    a/= &shared;z/=shared;
     let numerator=a.to_string().parse::<i64>().map_err(|_|"E_CLOCK: discovered impact numerator exceeds signed exact source range")?;
     let denominator=z.to_string().parse::<u64>().map_err(|_|"E_CLOCK: discovered impact denominator exceeds exact source range")?;
     let value=json!({"numerator":numerator,"denominator":denominator});
@@ -449,16 +448,54 @@ fn binomial(n:usize,k:usize)->u32{
     if k>n{return 0;}
     (0..k).fold(1u32,|v,i|v*(n-i)as u32/(i+1)as u32)
 }
-/// Recover an exact rational root from convergents of the actual
-/// isolated cell midpoint. A candidate need not use a dyadic clock
-/// fraction. Acceptance is by the original integer polynomial (not
-/// by closeness to the numerical midpoint), and the caller has already
-/// proved uniqueness and descent across the full isolating cell.
+/// Least-denominator positive clock fraction strictly inside this dyadic
+/// partition cell. Accelerated Stern--Brocot steps skip a complete run of
+/// mediants outside the cell without skipping a legal earlier denominator.
+fn simplest_cell_fraction(slot:u64,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<(u128,u128)>{
+    if depth>63||u128::from(slot)>=(1u128<<depth){return Err("E_CLOCK: exact contact partition address".into());}
+    let unit=1u128<<depth;
+    let low=u128::from(slot);
+    let high=low+1;
+    let (mut an,mut ad,mut zn,mut zd)=(0u128,1u128,1u128,1u128);
+    loop{
+        b.charge(192,c)?;
+        let (num,den)=(an+zn,ad+zd);
+        if num*unit<=low*den{
+            // a + k z stays at or left of the exact open-cell boundary.
+            let k=(low*ad-unit*an)/(unit*zn-low*zd);
+            an+=k*zn;ad+=k*zd;
+        }else if num*unit>=high*den{
+            let k=(unit*zn-high*zd)/(high*ad-unit*an);
+            zn+=k*an;zd+=k*ad;
+        }else{
+            return Ok((num,den));
+        }
+    }
+}
+
+/// Recover an exact rational root from the full isolating cell, not
+/// just the convergents of its midpoint. Exact signed polynomial
+/// substitution is authoritative for each proposed clock fraction.
 fn rational_cell_root(p:&Polynomial,degree:usize,slot:u64,depth:usize,width_num:&BigInt,width_den:&BigInt,
     b:&mut Budget,c:&AtomicBool)->Result<Option<(u128,u128)>>{
     b.with_live_scope(|b|{
         b.reserve(8192)?;
         let cell_den=1u128<<depth;
+        let evaluate=|numerator:u128,denominator:u128,b:&mut Budget|->Result<bool>{
+            if denominator==0||u128::from(slot)*denominator>=numerator*cell_den
+                ||numerator*cell_den>=u128::from(slot+1)*denominator{return Ok(false);}
+            let offset=width_num*BigInt::from(numerator);
+            let divisor=width_den*BigInt::from(denominator);
+            let mut value=p[degree].clone();let mut scale=BigInt::from(1);
+            for k in (0..degree).rev(){
+                b.charge(1024,c)?;
+                scale*=&divisor;
+                value=value*&offset+&p[k]*&scale;
+            }
+            Ok(value.sign()==Sign::NoSign)
+        };
+        let (simple_num,simple_den)=simplest_cell_fraction(slot,depth,b,c)?;
+        if evaluate(simple_num,simple_den,b)?{return Ok(Some((simple_num,simple_den)));}
         let (mut n,mut d)=(2*u128::from(slot)+1,2*cell_den);
         let (mut before_n,mut previous_n,mut before_d,mut previous_d)=(0u128,1u128,1u128,0u128);
         while d!=0{
@@ -466,17 +503,8 @@ fn rational_cell_root(p:&Polynomial,degree:usize,slot:u64,depth:usize,width_num:
             let q=n/d;let remainder=n%d;
             let numerator=q.checked_mul(previous_n).and_then(|m|m.checked_add(before_n)).ok_or("E_LIMIT: polynomial rational convergent numerator")?;
             let denominator=q.checked_mul(previous_d).and_then(|m|m.checked_add(before_d)).ok_or("E_LIMIT: polynomial rational convergent denominator")?;
-            if denominator>0&&u128::from(slot)*denominator<numerator*cell_den
-                &&numerator*cell_den<u128::from(slot+1)*denominator{
-                let offset=width_num*BigInt::from(numerator);
-                let divisor=width_den*BigInt::from(denominator);
-                let mut value=p[degree].clone();let mut scale=BigInt::from(1);
-                for k in (0..degree).rev(){
-                    b.charge(1024,c)?;
-                    scale*=&divisor;
-                    value=value*&offset+&p[k]*&scale;
-                }
-                if value.sign()==Sign::NoSign{return Ok(Some((numerator,denominator)));}
+            if (numerator,denominator)!=(simple_num,simple_den)&&evaluate(numerator,denominator,b)?{
+                return Ok(Some((numerator,denominator)));
             }
             (before_n,previous_n,before_d,previous_d)=(previous_n,numerator,previous_d,denominator);
             (n,d)=(d,remainder);
@@ -1057,6 +1085,26 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
 #[cfg(test)]
 mod source_fixtures{
     use super::*;
+    #[test]
+    fn exact_contact_recovery_does_not_depend_on_the_midpoint_convergents_or_clock_sign()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        // Unique inward root x=1/5 in the first 1/4 of the source
+        // window. The midpoint 1/8 has no 1/5 convergent.
+        let p=[1,-5,1,-5,0,0,0].map(BigInt::from);
+        assert_eq!(rational_cell_root(&p,3,0,2,&1.into(),&1.into(),&mut b,&c)?,Some((1,5)));
+        let start=json!({"numerator":-1,"denominator":1});let end=json!({"numerator":0,"denominator":1});
+        assert_eq!(polynomial_clock(&start,&end,p,16,2,&mut b,&c)?,
+            Some(json!({"numerator":-4,"denominator":5})));
+        let irrational=[1,0,-2,-1,0,0,0].map(BigInt::from);
+        assert_eq!(rational_cell_root(&irrational,3,0,2,&1.into(),&1.into(),&mut b,&c)?,None);
+        // Both open interval boundaries, including clock depth 63, are
+        // exclusions, not alternative impact roots or unsigned overflow.
+        let unit=1u128<<63;
+        assert_eq!(simplest_cell_fraction(0,63,&mut b,&c)?,(1,unit+1));
+        assert_eq!(simplest_cell_fraction((unit-1)as u64,63,&mut b,&c)?,(unit,unit+1));
+        Ok(())
+    }
+
     #[test]
     fn exact_contact_clock_isolation_has_separate_signed_limits_from_numeric_geometry(){
         let policy=json!({"allowPolynomialContactDiscovery":true,"maximumDepth":24,"maximumIntervals":512,
