@@ -979,6 +979,8 @@ mod fixtures{
         let root=&frames[0]["integration"]["boundedInwardEvent"]["physicalRoot"];
         let combined=&root["combinedPhysicalNormalTangentSolve"];
         assert_eq!(combined["state"],"exact-root-coupled-sticking-gram");
+        assert_eq!(root["globalOriginalCoulombBranchAuthority"]["state"],"proved-unique-across-all-active-coulomb-regimes");
+        assert_eq!(root["globalOriginalCoulombBranchAuthority"]["neitherRepresentativeModeNorSeedIsAPremise"],true);
         let cross=&combined["allEffectiveMassEnclosures"][0][1];
         assert!((real(&cross[0])?..=real(&cross[1])?).contains(&0.125));
         let applied=&frames[1]["integration"]["initialContactImpact"];
@@ -994,6 +996,7 @@ mod fixtures{
         let root=&frames[0]["integration"]["boundedInwardEvent"]["physicalRoot"];
         let combined=&root["combinedPhysicalNormalTangentSolve"];
         assert_eq!(combined["state"],"exact-root-coupled-coulomb-fixed-point");
+        assert_eq!(root["globalOriginalCoulombBranchAuthority"]["state"],"proved-unique-across-all-active-coulomb-regimes");
         assert!(real(&combined["directedWeightedContractionUpper"])?<1.);
         assert_eq!(root["coupledPhysicalContactProofs"][0]["independentPhysicalCoulombTangentProof"]["jointNormalTangentSlidingSolve"],true);
         let applied=&frames[1]["integration"]["initialContactImpact"];
@@ -1004,6 +1007,83 @@ mod fixtures{
         assert!(frames.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
         program["continuous"]["boundedInwardEventExecution"]["maximumVelocityErrorMetresPerSecond"]=json!(1e-17);
         assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn original_coupled_algebraic_roster_with_two_strict_solutions_never_publishes_either()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
+        let(mut input,mut program)=restitution_fixture(true);
+        let _=input.as_object_mut().unwrap().remove("initialContactImpact");
+        let k=|v:f64|json!({"op":"constant","value":v});
+        fn original_rows(value:&mut Value,block:usize){
+            if value["op"]=="coordinate"{
+                let base=3*block;let old=value["index"].as_u64().unwrap() as usize;
+                let q=|i:usize|json!({"op":"coordinate","index":i});
+                *value=match old-base{
+                    0=>q(block),1=>json!({"op":"add","args":[q(1-block),q(2)]}),
+                    2=>json!({"op":"constant","value":0.}),_=>unreachable!(),
+                };
+                return;
+            }
+            match value{
+                Value::Array(values)=>for v in values{original_rows(v,block);},
+                Value::Object(values)=>for v in values.values_mut(){original_rows(v,block);},
+                _=>(),
+            }
+        }
+        let(mut constraints,mut vertices,mut triangles)=(vec![],vec![],vec![]);
+        for i in 0..2{
+            let(mut block,_)=restitution_fixture_with_offset(true,k(0.),i as f64*6.);
+            rebind_fixture_graph(&mut block,i);original_rows(&mut block,i);
+            block["constraints"][0]["id"]=json!(format!("competing:{i}"));
+            block["constraints"][0]["friction"]["coefficient"]=json!(2.);
+            constraints.push(block["constraints"][0].clone());
+            for(j,row)in block["collisionGeometry"]["vertices"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("vertex:{i}:{j}"));vertices.push(row);
+            }
+            for(j,row)in block["collisionGeometry"]["triangles"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("triangle:{i}:{j}"));
+                row["vertices"]=json!((0..3).map(|k|6*i+3*j+k).collect::<Vec<_>>());triangles.push(row);
+            }
+        }
+        // u=(-sqrt(2),-sqrt(2),-2sqrt(2)); normals e0,e1; original
+        // tangent rows e1+e2, e0+e2. Either contact alone has inward
+        // approach -sqrt(2), normal load sqrt(2), sticking load
+        // (3/2)sqrt(2) below mu*N, and the other normal has outward
+        // slack sqrt(2)/2. Both original modes are strictly valid.
+        input["collisionGeometry"]["vertices"]=Value::Array(vertices);
+        input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        input["constraints"]=Value::Array(constraints);
+        input["discoverContactImpact"]=json!({"schema":"asterion.native-initial-coulomb-impact-manifold/1",
+            "contacts":[{"constraint":"competing:0","restitution":0.},{"constraint":"competing:1","restitution":0.}],
+            "maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8});
+        input["state"]=json!({"coordinates":[1.5,1.5,0.],"velocity":[0.,0.,0.]});
+        input["inverseMass"]["diagonal"]=json!([1.,1.,1.]);
+        input["trajectory"]=json!({"interpolation":"cubic-hermite"});input["dt"]=json!(1.);input["damping"]=json!(0.);
+        input["forces"]=json!([-2.,-2.,-4.]);
+        program["frictionSolve"]["maximumIterations"]=json!(64);
+        program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
+        program["continuous"]["allowPolynomialContactDiscovery"]=json!(true);
+        program["continuous"]["maximumContactIsolationDepth"]=json!(40);
+        program["continuous"]["maximumContactIsolationCells"]=json!(256);
+        program["continuous"]["maximumImpactWorkResidualJoules"]=json!(1e-8);
+        program["continuous"]["boundedInwardEventExecution"]=json!({
+            "schema":"asterion.native-bounded-inward-event-execution/1","maximumClockErrorSeconds":1e-10,
+            "maximumPositionErrorMetres":1e-10,"maximumVelocityErrorMetresPerSecond":1e-9,
+            "maximumFlightAccelerationErrorMetresPerSecondSquared":1e-8});
+        program["operation"]=json!("constrained-step-stage");
+        let rejected=super::super::execute(&program,&input,&mut b,&cancel).unwrap_err();
+        assert!(rejected.to_string().contains("competing-original-active-regimes-certified"));
+        program["operation"]=json!("observe-original-algebraic-coulomb-branches");
+        let evidence=super::super::execute(&program,&input,&mut b,&cancel)?;
+        assert_eq!(evidence["state"],"competing-original-active-regimes-certified");
+        assert_eq!(evidence["operationAdvanced"],false);
+        assert_eq!(evidence["authorizedImpulse"],false);
+        assert_eq!(evidence["originalInputFrontierUnchanged"],true);
+        assert_eq!(evidence["alternativeStatus"]["independentAlternativeBranch"]["activeNormalConstraintIndices"],json!([1]));
+        assert!(evidence["physicalRootLowerAbsolute"]!=evidence["physicalRootUpperAbsolute"]);
+        assert!(evidence.get("solution").is_none()&&evidence.get("frontier").is_none());
         Ok(())
     }
 

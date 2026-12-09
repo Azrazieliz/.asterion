@@ -383,6 +383,15 @@ pub(super) fn competing_manifold(staged:&[(&Value,&Value)],interval:&Value,previ
     Ok((active,evidence))
 }
 
+#[derive(Debug)]
+pub(super) struct CoulombBranchBlocked {pub(super) observation:Value}
+impl std::fmt::Display for CoulombBranchBlocked{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        write!(f,"E_AMBIGUITY: {}",self.observation)
+    }
+}
+impl std::error::Error for CoulombBranchBlocked{}
+
 pub(super) struct Event{
     pub(super) clock:Value,
     pub(super) terminal:Vec<f64>,
@@ -558,6 +567,16 @@ impl Event{
         }else{std::slice::from_ref(&impulse)};
         let proof=physical_impulse::observe(&geometry_normals,&charts,independent_disks,&masses,&true_v,&after,requests,observations,&impulse["coulombTangentialImpulse"],
             [speed_tol,momentum_tol,policy.velocity],&program["continuous"],b,c)?;
+        if !proof.branches_proven{
+            let report=json!({"schema":"asterion.native-blocked-algebraic-coulomb-boundary/1",
+                "state":proof.branch_evidence["state"],"operationAdvanced":false,"authorizedImpulse":false,
+                "sameOriginalSourceCanBeReobserved":true,
+                "immutableOriginalClockWindow":interval["clock"],"physicalRootLowerAbsolute":wire(&lower),"physicalRootUpperAbsolute":wire(&upper),
+                "signedSourceConstraints":requests.iter().map(|row|&row["constraint"]).collect::<Vec<_>>(),
+                "independentlyEnclosedLocalCandidateContacts":proof.contacts,"independentlyEnclosedLocalCandidateKinetics":proof.combined,
+                "alternativeStatus":proof.branch_evidence});
+            return Err(Box::new(CoulombBranchBlocked{observation:report}));
+        }
         let g=if manifold{Value::Null}else{json!(geometry_normals[0])};
         let effective_inverse=if manifold{Value::Null}else{proof.contacts[0]["effectiveInverseMassEnclosure"].clone()};
         let ideal_lambda=if manifold{Value::Null}else{proof.contacts[0]["actualImpulseEnclosureNewtonSeconds"].clone()};
@@ -575,7 +594,8 @@ impl Event{
                 "positionOnlyCommonWorldTranslationColumns":translation_witnesses,
                 "effectiveInverseMassEnclosure":effective_inverse,"exactNormalDerivative":g,
                 "actualImpulseEnclosureNewtonSeconds":ideal_lambda,"coupledPhysicalContactProofs":proof.contacts,
-                "coupledEffectiveInverseMassEnclosures":proof.gram,"combinedPhysicalNormalTangentSolve":proof.combined},
+                "coupledEffectiveInverseMassEnclosures":proof.gram,"combinedPhysicalNormalTangentSolve":proof.combined,
+                "globalOriginalCoulombBranchAuthority":proof.branch_evidence},
             "executionClock":clock,"executionClockIsPhysicalRoot":false,"actualTimeErrorUpperSeconds":time_error,
             "actualPositionCorrectionUpperMetres":position_error.high,"unconstrainedNumericalEndCoordinate":scalar_nominal,
             "unconstrainedNumericalEndCoordinates":nominal,"actualPhysicalRootPositionErrorUpperMetres":physical_position_error.high,

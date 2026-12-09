@@ -8,6 +8,8 @@ pub(super) struct Proof {
     pub(super) contacts:Vec<Value>,
     pub(super) gram:Vec<Vec<[f64;2]>>,
     pub(super) combined:Value,
+    pub(super) branches_proven:bool,
+    pub(super) branch_evidence:Value,
     pub(super) post_error:f64,
     pub(super) normal_error:f64,
     pub(super) momentum_error:f64,
@@ -74,10 +76,11 @@ fn rate(row:&[f64],incoming:&[Range],b:&mut Budget,c:&AtomicBool)->Result<Range>
     Ok(total)
 }
 #[path="owned_mechanics_bounded_coupled_slide.rs"]mod coupled_slide;
+#[path="owned_mechanics_bounded_coulomb_uniqueness.rs"]mod coulomb_uniqueness;
 
 struct Joint {normals:Vec<Range>,tangents:Vec<Option<([Range;2],Range)>>,proof:Value}
 fn joint_sticking(normals:&[Vec<f64>],tangents:&[Option<tangent_impulse::Chart>],active:&[usize],demand:&[Range],
-    incoming:&[Range],representatives:&[&Value],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Joint>{
+    incoming:&[Range],representatives:Option<&[&Value]>,mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Joint>{
     let maximum=active.len().checked_mul(3).ok_or("E_LIMIT: combined algebraic-contact row extent")?;
     let square=maximum.checked_mul(maximum).ok_or("E_LIMIT: combined algebraic-contact Gram size")?;
     b.reserve(bytes(square,256)?.checked_add(bytes(maximum,4096)?).ok_or("E_LIMIT: algebraic coupled stick accounting")?)?;
@@ -86,7 +89,7 @@ fn joint_sticking(normals:&[Vec<f64>],tangents:&[Option<tangent_impulse::Chart>]
         b.charge(72,c)?;
         jacobians.push((&normals[i],i,None,demand[i]));
         let Some(tangent)=tangents[i].as_ref()else{continue;};
-        if representatives[i]["kind"]!="sticking"{
+        if representatives.is_some_and(|v|v[i]["kind"]!="sticking"){
             return Err("E_UNIDENTIFIED: jointly coupled algebraic Coulomb slip needs independent nonlinear disk enclosure".into());
         }
         for axis in 0..2{
@@ -194,7 +197,7 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
         }
         let joint=if independent_disks{None}else if active.iter().any(|&i|charts[i].is_some()&&representatives[i]["kind"]=="sliding"){
             Some(coupled_slide::solve(normals,charts,&active,&demand,incoming,actual_after,&sampled_load,&representatives,mass,b,c)?)
-        }else{Some(joint_sticking(normals,charts,&active,&demand,incoming,&representatives,mass,b,c)?)};
+        }else{Some(joint_sticking(normals,charts,&active,&demand,incoming,Some(&representatives),mass,b,c)?)};
         let candidate;
         let ideal=if let Some(joint)=joint.as_ref(){&joint.normals}else{
             candidate=interval_active_solve(&gram,n,&active,&demand,b,c)?;
@@ -284,14 +287,22 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
         }else{Value::Null};
         let gram=gram.chunks(n).map(|row|row.iter().copied().map(bounds).collect()).collect();
         let combined=joint.map(|v|v.proof).unwrap_or(Value::Null);
-        Ok(Proof{contacts,gram,combined,post_error:post_error.high,normal_error,
+        let mut branches=coulomb_uniqueness::observe(normals,charts,mass,b,c)?;
+        let branch_bytes=super::super::super::held(&branches.report,b,c)?;
+        b.reserve(branch_bytes)?;
+        if !branches.proved{
+            coulomb_uniqueness::observe_sticking_alternatives(&mut branches,normals,charts,&active,&representatives,
+                &demand,incoming,mass,size(&policy["maximumIntervals"])?,b,c)?;
+        }
+        Ok(Proof{contacts,gram,combined,branches_proven:branches.proved,branch_evidence:branches.report,post_error:post_error.high,normal_error,
             momentum_error:momentum_error.high,work:work_proof})
     })?;
     let retained=result.contacts.iter().try_fold(0u64,|sum,contact|->Result<u64>{
         sum.checked_add(super::super::super::held(contact,b,c)?).ok_or_else(||"E_LIMIT: retained coupled root contact evidence".into())
     })?;
     let joint=super::super::super::held(&result.combined,b,c)?;
+    let branches=super::super::super::held(&result.branch_evidence,b,c)?;
     b.reserve(retained.checked_add(bytes(cells,16)?).and_then(|v|v.checked_add(bytes(n,24).ok()?))
-        .and_then(|v|v.checked_add(joint)).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained coupled physical-root proof")?)?;
+        .and_then(|v|v.checked_add(joint)).and_then(|v|v.checked_add(branches)).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained coupled physical-root proof")?)?;
     Ok(result)
 }

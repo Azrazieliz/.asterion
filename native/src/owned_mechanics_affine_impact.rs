@@ -1321,6 +1321,36 @@ pub(super) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     b.reserve(1024)?;
     Ok(json!({"state":"completed","frontier":null,"solution":result}))
 }
+/// Read-only observation through the same actual source admission and
+/// original/reopened prefix. No candidate retained state, renderer cell,
+/// impulse application or replacement frontier is exported by this route.
+pub(super) fn observe_algebraic_coulomb_branches(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let mut authority=copy(program,b,c)?;
+        authority["operation"]=json!("constrained-step-stage");
+        let digest=integration::journal_digest(&authority,inputs,b,c)?;
+        let key=&inputs["frontier"];
+        match solve_mode(&authority,inputs,true,b,c){
+            Ok(staged)=>{
+                let event=staged["frontier"]["frames"].as_array().and_then(|v|v.last())
+                    .map(|v|&v["integration"]["boundedInwardEvent"]["physicalRoot"]["globalOriginalCoulombBranchAuthority"])
+                    .filter(|v|!v.is_null());
+                Ok(json!({"schema":"asterion.native-algebraic-coulomb-branch-readback/1",
+                    "state":if event.is_some(){"proved-unique-across-all-active-coulomb-regimes"}else{"no-executed-bounded-coulomb-at-next-source-boundary"},
+                    "sourceEquationDigest":digest,"originalInputFrontierCursor":key["nextSegment"],
+                    "operationAdvanced":false,"authorizedImpulse":false,"branchEvidence":event}))
+            },
+            Err(error)=>{
+                let Some(blocked)=error.downcast_ref::<bounded_event::CoulombBranchBlocked>()else{return Err(error);};
+                let mut report=copy(&blocked.observation,b,c)?;
+                report["sourceEquationDigest"]=json!(digest);
+                report["originalInputFrontierCursor"]=copy(&key["nextSegment"],b,c)?;
+                report["originalInputFrontierUnchanged"]=json!(true);
+                Ok(report)
+            }
+        }
+    })
+}
 fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if optional(inputs,"viscousMetric").is_some()&&optional(inputs,"discoverContactImpact").is_some(){
         return Err("E_SCOPE: a discrete viscous constraint metric cannot serve as physical impact inertia".into());

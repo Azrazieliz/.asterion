@@ -130,6 +130,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
             affine_impact::stage(program,inputs,budget,cancel)
         }else{integration::stage(program,inputs,budget,cancel)},
         Some("observe-original-finite-contact-bracket")=>affine_impact::observe_finite_bracket(program,inputs,budget,cancel),
+        Some("observe-original-algebraic-coulomb-branches")=>affine_impact::observe_algebraic_coulomb_branches(program,inputs,budget,cancel),
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("conserved-liquid-channel")=>fluid::animate(program,inputs,budget,cancel),
         Some("conserved-liquid-channel-stage")=>fluid::stage(program,inputs,budget,cancel),
