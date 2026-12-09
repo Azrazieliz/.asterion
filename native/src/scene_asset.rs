@@ -14,6 +14,69 @@ pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Va
     native::Textures::portable_texture_parameters(value)
 }
 
+/// Editable owned GLB reads share the native render admission of KHR
+/// pointer channels but do not load images, pose models or render pages.
+pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],selected_scene:Option<&Value>,
+    b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<(gltf::Document,Value,Value)>{
+    let mut limits=crate::operative::Limits::default();
+    limits.memory_bytes=b.max_bytes.saturating_sub(b.live_bytes);limits.work=b.max_work.saturating_sub(b.work);
+    let mut syntax=crate::operative::Budget::new(limits,c);
+    let measured=crate::operative::transactions::json_extent(json_bytes,&mut syntax);
+    b.charge(syntax.work,c)?;let measured=measured?;
+    let pointer_candidate=portable_material::might_have_pointers(json_bytes);
+    b.reserve(measured.checked_mul(if pointer_candidate{8}else{4}).and_then(|n|n.checked_add(65536))
+        .ok_or("E_LIMIT: retained editable GLB typed document, originals and pointer charts")?)?;
+    b.charge(u64::try_from(json_bytes.len())?.checked_mul(if pointer_candidate{16}else{8})
+        .ok_or("E_LIMIT: editable GLB document readback work")?,c)?;
+    let admitted=if pointer_candidate{portable_material::prepare(json_bytes,c)?}else{None};
+    let core=admitted.as_ref().map_or(json_bytes,|v|v.core_json.as_slice());
+    let typed=gltf::Gltf::from_slice(core)?.document;
+    let original:Value=serde_json::from_slice(json_bytes)?;
+    if typed.buffers().any(|buffer|!matches!(buffer.source(),gltf::buffer::Source::Bin)){
+        return Err("E_UNAVAILABLE: explicit external geometry buffer".into());
+    }
+    validate_buffers(&typed,bin)?;
+    let scene=if let Some(index)=selected_scene{
+        let index=usize::try_from(index.as_u64().ok_or("E_TYPE: actual editable GLB scene index")?)?;
+        Some(typed.scenes().nth(index).ok_or("E_BINDING: explicitly selected editable GLB scene is absent")?)
+    }else{typed.default_scene().or_else(||if typed.scenes().len()==1{typed.scenes().next()}else{None})};
+    let view=if let Some(scene)=scene{
+        let scene=scene.index();
+        let pointer_tracks=if let Some(admission)=&admitted{portable_material::inspection(admission,&typed,bin,scene,b,c)?}else{Value::Null};
+        let camera=if json_bytes.windows(crate::owned_codec::view_camera_glb::NAME.len())
+            .any(|v|v==crate::owned_codec::view_camera_glb::NAME.as_bytes()){
+            let estimate=if json_bytes.windows(crate::owned_codec::view_camera_glb::DOLLY_ROOT.len())
+                .any(|v|v==crate::owned_codec::view_camera_glb::DOLLY_ROOT.as_bytes()){
+                (crate::scene_camera_dolly::MAX_KEYS as u64).checked_mul(1024)
+                    .ok_or("E_LIMIT: retained actual editable camera curves")?
+            }else{8192};
+            b.reserve(estimate)?;b.charge(estimate.div_ceil(4),c)?;
+            crate::owned_codec::view_camera_glb::read_scene_camera(&original,raw,scene,c)?
+        }else{None};
+        let light=if typed.extensions_used().any(|ext|ext=="KHR_lights_punctual"){
+            let keys=crate::owned_codec::timed_light_glb::declared_key_extent(&original,c)?;
+            let estimate=u64::try_from(keys)?.checked_mul(1024).and_then(|n|n.checked_add(65536))
+                .ok_or("E_LIMIT: retained actual editable directional light field")?;
+            b.reserve(estimate)?;b.charge(estimate.div_ceil(4),c)?;
+            crate::owned_codec::direct_light_glb::read_scene_lights(&original,raw,scene,c)?
+        }else{None};
+        if let Some(admitted)=&admitted{
+            if admitted.has_production_lens&&camera.as_ref().is_none_or(|v|v["cameraDolly"]["verticalFovDegrees"].is_null())||
+                admitted.has_direct_light_track&&light.as_ref().is_none_or(|v|v["portableTimedRadiance"].as_array().is_none_or(Vec::is_empty)){
+                return Err("E_BINDING: an actual required optical animation did not reopen from its binary accessors".into());
+            }
+        }
+        if !pointer_tracks.is_null()||camera.is_some()||light.is_some(){
+            json!({"schema":"asterion.portable-authored-glb-appearance/1","scene":scene,
+                "materialPointerClips":pointer_tracks,"productionCamera":camera,"directionalLighting":light,
+                "actualStandardAccessorsReopened":true,"originalBinaryPreserved":true})
+        }else{Value::Null}
+    }else if admitted.is_some(){
+        return Err("E_BINDING: select an actual conventional scene before decoding material or optical pointers".into());
+    }else{Value::Null};
+    Ok((typed,original,view))
+}
+
 #[path="scene_material_timeline.rs"]pub(crate) mod material_timeline;
 #[path="scene_gltf_material_pointer.rs"]mod portable_material;
 

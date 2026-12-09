@@ -19,6 +19,12 @@ impl Property{
         "pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset"=>Ok(Self::BaseUvOffset),
         _=>Err("E_UNSUPPORTED: native GLB material pointer target".into()),
     }}
+    fn field(self)->&'static str{match self{
+        Self::Base=>"pbrMetallicRoughness/baseColorFactor",Self::Metallic=>"pbrMetallicRoughness/metallicFactor",
+        Self::Roughness=>"pbrMetallicRoughness/roughnessFactor",Self::Emission=>"emissiveFactor",
+        Self::AlphaCutoff=>"alphaCutoff",Self::NormalMapScale=>"normalTexture/scale",Self::OcclusionMapStrength=>"occlusionTexture/strength",
+        Self::BaseUvOffset=>"pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
+    }}
     fn width(self)->usize{match self{Self::Base=>4,Self::Emission=>3,Self::BaseUvOffset=>2,_=>1}}
     fn range(self)->[f64;2]{if matches!(self,Self::BaseUvOffset|Self::NormalMapScale){[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if self==Self::AlphaCutoff{[0.,f64::from(f32::MAX)]}else{[0.,1.]}}
 }
@@ -156,6 +162,110 @@ fn admit(work:&Cell<u64>,limit:u64,c:&AtomicBool,steps:u64)->Result<()>{
     work.set(work.get().checked_add(steps).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native GLB pointer work")?);
     Ok(())
 }
+fn read_track(pointer:&Pointer,doc:&gltf::Document,blob:&[u8],strength:f64,remaining:usize,
+    work:&Cell<u64>,work_limit:u64,c:&AtomicBool)->Result<(Track,usize)>{
+    let (count,timing)=array(doc,pointer.input,1,blob)?;
+    let width=pointer.property.width();let multiplicity=if matches!(pointer.mode,Mode::Cubic){3}else{1};
+    let (value_count,raw)=array(doc,pointer.output,width,blob)?;
+    if count.checked_mul(multiplicity)!=Some(value_count){return Err("E_SHAPE: actual material pointer samples disagree with their clock or tangents".into());}
+    let extent=count.checked_mul(8).and_then(|v|v.checked_add(raw.len())).ok_or("E_LIMIT: actual material pointer sample storage")?;
+    if extent>remaining{return Err("E_RESOURCE_EXHAUSTED: actual GLB material clocks and samples".into());}
+    let mut times=Vec::new();times.try_reserve_exact(count)?;
+    for v in float_values(timing){
+        admit(work,work_limit,c,12)?;
+        if !v.is_finite()||v<0.||times.last().is_some_and(|last|*last>=f64::from(v)){
+            return Err("E_CLOCK: increasing nonnegative native material pointer times".into());
+        }
+        times.push(f64::from(v));
+    }
+    let mut values=Vec::new();values.try_reserve_exact(raw.len()/4)?;
+    for v in float_values(raw){
+        admit(work,work_limit,c,8)?;
+        if !v.is_finite(){return Err("E_RANGE: finite actual material pointer key or tangent".into());}
+        values.push(v);
+    }
+    let [lo,hi]=pointer.property.range();
+    let at=|i:usize,slot:usize,k:usize|f64::from(values[(i*multiplicity+slot)*width+k]);
+    for i in 0..count{for k in 0..width{
+        admit(work,work_limit,c,48)?;
+        let slot=if multiplicity==3{1}else{0};
+        let value=at(i,slot,k);
+        if value<lo||value>hi{return Err("E_RANGE: actual native material pointer key exceeds its property domain".into());}
+        if multiplicity==3&&i+1<count{
+            let dt=times[i+1]-times[i];
+            let controls=[value+dt*at(i,2,k)/3.,at(i+1,1,k)-dt*at(i+1,0,k)/3.];
+            if controls.iter().any(|v|!v.is_finite()||*v<lo||*v>hi){
+                return Err("E_SCOPE: actual material cubic cannot bound itself within its portable property domain".into());
+            }
+        }
+    }}
+    Ok((Track{slot:pointer.slot,property:pointer.property,mode:pointer.mode,times,values,gain:strength},extent))
+}
+
+/// Decode the operative scalar lanes that an editable conventional
+/// consumer cannot recover from stripped typed glTF channels alone.
+pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:usize,
+    b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<Value>{
+    let node_count=doc.nodes().len();
+    b.reserve(u64::try_from(node_count)?.checked_mul(192).ok_or("E_LIMIT: active material pointer readback incidence")?)?;
+    let scene=doc.scenes().nth(scene).ok_or("E_BINDING: active conventional material evidence scene")?;
+    let mut stack=Vec::new();stack.try_reserve_exact(node_count)?;stack.extend(scene.nodes());
+    let mut seen=BTreeSet::new();let mut active=BTreeSet::new();
+    while let Some(node)=stack.pop(){
+        b.charge(96,c)?;
+        if !seen.insert(node.index())||seen.len()>node_count{return Err("E_BINDING: cyclic or multiply parented active material scene".into());}
+        if let Some(mesh)=node.mesh(){for primitive in mesh.primitives(){
+            b.charge(64,c)?;
+            if let Some(material)=primitive.material().index(){active.insert(material);}
+        }}
+        for child in node.children(){
+            b.charge(32,c)?;
+            if stack.len()>=node_count{return Err("E_LIMIT: active conventional node incidence".into());}
+            stack.push(child);
+        }
+    }
+    let mut clips=Vec::new();clips.try_reserve_exact(import.clips.len())?;
+    for (index,clip) in import.clips.iter().enumerate(){
+        let clock_extent=clip.clock.as_ref().map(|value|crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0))
+            .transpose()?.unwrap_or(0);
+        b.reserve(clock_extent.checked_add(u64::try_from(clip.name.len())?).and_then(|n|n.checked_add(1024))
+            .ok_or("E_LIMIT: retained ordinary appearance edit clip")?)?;
+        let mut records=Vec::new();records.try_reserve_exact(clip.channels.len())?;
+        for pointer in &clip.channels{
+            b.charge(128,c)?;
+            if !active.contains(&pointer.slot){return Err("E_BINDING: conventional material edit target outside active scene".into());}
+            let material=doc.materials().nth(pointer.slot).ok_or("E_BINDING: actual edited conventional material catalog")?;
+            let pbr=material.pbr_metallic_roughness();
+            if pointer.property==Property::BaseUvOffset&&pbr.base_color_texture().is_none_or(|v|v.texture_transform().is_none())||
+                pointer.property==Property::AlphaCutoff&&material.alpha_mode()!=gltf::material::AlphaMode::Mask||
+                pointer.property==Property::NormalMapScale&&material.normal_texture().is_none()||
+                pointer.property==Property::OcclusionMapStrength&&material.occlusion_texture().is_none()||
+                material.unlit()&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
+                return Err("E_BINDING: actual editable GLB pointer has no matching operative material lane".into());
+            }
+            let strength=if pointer.property==Property::Emission{f64::from(material.emissive_strength().unwrap_or(1.))}else{1.};
+            if !strength.is_finite()||strength<0.{return Err("E_RANGE: actual conventional edit emission gain".into());}
+            let memory=usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?;
+            let work=Cell::new(0);
+            let accepted=read_track(pointer,doc,bin,strength,memory,&work,b.max_work.saturating_sub(b.work),c);
+            b.charge(work.get(),c)?;let (track,live)=accepted?;
+            let rows=track.values.len()/track.property.width();
+            let held=u64::try_from(track.values.len().checked_add(track.times.len()).and_then(|n|n.checked_add(rows.checked_mul(4)?))
+                .ok_or("E_LIMIT: editable pointer dense output extent")?)?.checked_mul(96).and_then(|n|n.checked_add(2048))
+                .ok_or("E_LIMIT: editable material sample JSON allocations")?;
+            b.reserve(u64::try_from(live)?.checked_add(held).ok_or("E_LIMIT: concurrent editable pointer samples")?)?;
+            let mode=match track.mode{Mode::Step=>"STEP",Mode::Linear=>"LINEAR",Mode::Cubic=>"CUBICSPLINE"};
+            let values=track.values.chunks_exact(track.property.width()).map(|slice|json!(slice)).collect::<Vec<_>>();
+            records.push(json!({"material":track.slot,"path":format!("/materials/{}/{}",track.slot,track.property.field()),
+                "interpolation":mode,"times":track.times,"samples":values,"sampleWidth":track.property.width(),
+                "emissiveGain":if track.property==Property::Emission{Some(track.gain)}else{None},
+                "cubicTripletOrder":if mode=="CUBICSPLINE"{Some(["inTangent","value","outTangent"])}else{None}}));
+            b.release(u64::try_from(live)?);
+        }
+        clips.push(json!({"index":index,"coreIndex":clip.core,"name":clip.name,"nativeClock":clip.clock,"materialTracks":records}));
+    }
+    Ok(json!(clips))
+}
 impl Tracks{
     pub(super) fn load(clip:&Clip,doc:&gltf::Document,blob:&[u8],materials:&[Material],instances:&[Instance],remaining:usize,
         work:&Cell<u64>,work_limit:u64,c:&AtomicBool)->Result<(Option<Self>,f64,f64,usize)>{
@@ -188,43 +298,10 @@ impl Tracks{
             }
             let strength=if pointer.property==Property::Emission{f64::from(original.emissive_strength().unwrap_or(1.))}else{1.};
             if !strength.is_finite()||strength<0.{return Err("E_RANGE: actual animated emissive factor intensity".into());}
-            let (count,timing)=array(doc,pointer.input,1,blob)?;
-            let width=pointer.property.width();let multiplicity=if matches!(pointer.mode,Mode::Cubic){3}else{1};
-            let (value_count,raw)=array(doc,pointer.output,width,blob)?;
-            if count.checked_mul(multiplicity)!=Some(value_count){return Err("E_SHAPE: actual material pointer samples disagree with their clock or tangents".into());}
-            let extent=count.checked_mul(8).and_then(|v|v.checked_add(raw.len())).ok_or("E_LIMIT: actual material pointer sample storage")?;
-            retained=retained.checked_add(extent).filter(|n|*n<=remaining).ok_or("E_RESOURCE_EXHAUSTED: actual GLB material clocks and samples")?;
-            let mut times=Vec::new();times.try_reserve_exact(count)?;
-            for v in float_values(timing){
-                admit(work,work_limit,c,12)?;
-                if !v.is_finite()||v<0.||times.last().is_some_and(|last|*last>=f64::from(v)){
-                    return Err("E_CLOCK: increasing nonnegative native material pointer times".into());
-                }
-                times.push(f64::from(v));
-            }
-            let mut values=Vec::new();values.try_reserve_exact(raw.len()/4)?;
-            for v in float_values(raw){
-                admit(work,work_limit,c,8)?;
-                if !v.is_finite(){return Err("E_RANGE: finite actual material pointer key or tangent".into());}
-                values.push(v);
-            }
-            let [lo,hi]=pointer.property.range();
-            let at=|i:usize,slot:usize,k:usize|f64::from(values[(i*multiplicity+slot)*width+k]);
-            for i in 0..count{for k in 0..width{
-                admit(work,work_limit,c,48)?;
-                let slot=if multiplicity==3{1}else{0};
-                let value=at(i,slot,k);
-                if value<lo||value>hi{return Err("E_RANGE: actual native material pointer key exceeds its property domain".into());}
-                if multiplicity==3&&i+1<count{
-                    let dt=times[i+1]-times[i];
-                    let controls=[value+dt*at(i,2,k)/3.,at(i+1,1,k)-dt*at(i+1,0,k)/3.];
-                    if controls.iter().any(|v|!v.is_finite()||*v<lo||*v>hi){
-                        return Err("E_SCOPE: actual material cubic cannot bound itself within its portable property domain".into());
-                    }
-                }
-            }}
-            first=first.min(times[0]);last=last.max(times[count-1]);
-            tracks.push(Track{slot:pointer.slot,property:pointer.property,mode:pointer.mode,times,values,gain:strength});
+            let (track,extent)=read_track(pointer,doc,blob,strength,remaining-retained,work,work_limit,c)?;
+            retained=retained.checked_add(extent).ok_or("E_LIMIT: retained portable material chart extent")?;
+            first=first.min(track.times[0]);last=last.max(track.times[track.times.len()-1]);
+            tracks.push(track);
         }
         Ok((Some(Self{tracks}),first,last,retained))
     }

@@ -1517,9 +1517,11 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             b.charge(bytes.len()as u64,c)?;Ok(json!({"value":value.0,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
         "glb"=>{
-            let parsed=gltf::Gltf::from_slice(&bytes)?;if parsed.buffers().any(|buffer|!matches!(buffer.source(),gltf::buffer::Source::Bin)){return Err("E_UNAVAILABLE: explicit external geometry buffer".into());}
-            let binary=parsed.blob.as_ref().ok_or("E_TYPE: actual GLB binary")?;let mut parts=Vec::new();
-            for mesh in parsed.meshes(){for primitive in mesh.primitives(){let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None});
+            let envelope=gltf::binary::Glb::from_slice(&bytes)?;
+            let binary=envelope.bin.as_deref().ok_or("E_TYPE: actual GLB binary")?;
+            let (parsed,document,appearance)=crate::scene_asset::reopen_editable_glb_document(&bytes,&envelope.json,binary,program.get("scene").filter(|v|!v.is_null()),b,c)?;
+            let mut parts=Vec::new();
+            for mesh in parsed.meshes(){for primitive in mesh.primitives(){let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
                 // A shared accessor can be referenced by many primitives.
                 // Admit every actual retained decoded copy, not just file bytes.
                 let mut accessor_rows=0u64;
@@ -1562,7 +1564,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 "mesh":node.mesh().map(|mesh|mesh.index()),"skin":node.skin().map(|skin|skin.index()),"weights":node.weights(),"camera":node.camera().map(|camera|camera.index())})}).collect::<Vec<_>>();
             let mut skins=Vec::new();for skin in parsed.skins(){
                 let joints=skin.joints().map(|joint|joint.index()).collect::<Vec<_>>();
-                let matrices=skin.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None}).read_inverse_bind_matrices()
+                let matrices=skin.reader(|buffer|if buffer.index()==0{Some(binary)}else{None}).read_inverse_bind_matrices()
                     .map(|values|values.map(|matrix|matrix.into_iter().flatten().collect::<Vec<_>>()).collect::<Vec<_>>());
                 if matrices.as_ref().is_some_and(|values|values.len()!=joints.len()){return Err("E_TYPE: actual skin inverse-bind extent".into());}
                 b.charge(u64::try_from(joints.len().checked_mul(16).ok_or("E_LIMIT: skin extent")?)?,c)?;
@@ -1572,7 +1574,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             let mut animations=Vec::new();for animation in parsed.animations(){
                 let mut channels=Vec::new();for channel in animation.channels(){
                     use gltf::animation::util::ReadOutputs;
-                    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None});
+                    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
                     let times=reader.read_inputs().ok_or("E_TYPE: actual animation clock")?.collect::<Vec<_>>();
                     if times.is_empty()||times.iter().any(|time|!time.is_finite()||*time<0.)||times.windows(2).any(|pair|pair[0]>=pair[1]){return Err("E_TYPE: strictly increasing finite animation clock".into());}
                     let (path,width,values)=match reader.read_outputs().ok_or("E_TYPE: actual animation samples")?{
@@ -1594,8 +1596,24 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                         "cubicTripletOrder":if factor==3{Some(["inTangent","value","outTangent"])}else{None}}));
                 }animations.push(json!({"index":animation.index(),"name":animation.name(),"channels":channels}));
             }
-            let length=bytes.len();let mut document=Value::Null;let mut cursor=12usize;
-            while cursor.checked_add(8).is_some_and(|end|end<=length){let n=u32::from_le_bytes(bytes[cursor..cursor+4].try_into()?)as usize;let kind=&bytes[cursor+4..cursor+8];cursor+=8;let end=cursor.checked_add(n).filter(|end|*end<=length).ok_or("E_TYPE: GLB chunk extent")?;if kind==b"JSON"{document=serde_json::from_slice(&bytes[cursor..end])?;}cursor=end;}
+            if let Some(pointer_clips)=appearance["materialPointerClips"].as_array(){
+                let mut reordered=Vec::new();reordered.try_reserve_exact(pointer_clips.len())?;
+                for clip in pointer_clips{
+                    b.charge(128,c)?;
+                    let mut row=if let Some(i)=clip["coreIndex"].as_u64(){
+                        let previous=animations.get_mut(usize::try_from(i)?).ok_or("E_BINDING: actual original GLB core clip incidence")?;
+                        if !previous.is_object(){return Err("E_BINDING: duplicate ordinary GLB primary core clip association".into());}
+                        std::mem::take(previous)
+                    }else{json!({"channels":[]})};
+                    let bytes=crate::native_program::value_bytes(clip,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(bytes.checked_add(512).ok_or("E_LIMIT: ordinary editable clip appearance merge")?)?;
+                    row["index"]=clip["index"].clone();row["name"]=clip["name"].clone();
+                    row["nativeClock"]=clip["nativeClock"].clone();row["materialTracks"]=clip["materialTracks"].clone();
+                    reordered.push(row);
+                }
+                if animations.iter().any(|core|!core.is_null()){return Err("E_BINDING: an actual GLB core clip lost its original authored association".into());}
+                animations=reordered;
+            }
             let mut images=Vec::new();for image in parsed.images(){b.charge(1,c)?;match image.source(){
                 gltf::image::Source::View{view,mime_type}=>{if view.buffer().index()!=0{return Err("E_UNAVAILABLE: embedded image depends on an external buffer".into());}
                     let start=view.offset();let end=start.checked_add(view.length()).filter(|end|*end<=binary.len()).ok_or("E_TYPE: actual embedded image byte range")?;
@@ -1603,7 +1621,10 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     images.push(json!({"index":image.index(),"mime":mime_type,"bytes":{"nativeBytes":encoded},"sha256":format!("{:x}",Sha256::digest(&encoded)),"state":"materialized"}));},
                 gltf::image::Source::Uri{uri,mime_type}=>{images.push(json!({"index":image.index(),"mime":mime_type,"uri":uri,"state":"external-dependency-not-acquired"}));},
             }}
-            Ok(json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,"nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+            let mut result=json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,
+                "nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))});
+            if !appearance.is_null(){result["appearanceAnimation"]=appearance;}
+            Ok(result)
         },
         _=>Err("E_UNSUPPORTED: portable media decoder format".into()),
     }
@@ -1649,6 +1670,15 @@ mod wp04_glb_source_tests {
         assert_eq!(receipt["observedIndependentMorphChannels"],1);
         assert_eq!(receipt["materialFactorCurveObservation"]["actualChannels"],1);
         assert_eq!(receipt["directLightCurveObservation"]["portableChannels"],1);
+        let edited_input=decode(&program,&json!({"bytes":output["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(edited_input["sourceSha256"],output["sha256"]);
+        assert_eq!(edited_input["animations"][0]["channels"].as_array().unwrap().len(),3);
+        assert_eq!(edited_input["animations"][0]["materialTracks"][0]["path"],
+            "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset");
+        assert_eq!(edited_input["animations"][0]["materialTracks"][0]["samples"],json!([[0.125,0.],[0.25,0.]]));
+        assert_eq!(edited_input["appearanceAnimation"]["directionalLighting"]["portableTimedRadiance"][0]["radiances"][1],
+            json!([0.5,0.5,0.5]));
+        assert_eq!(edited_input["appearanceAnimation"]["actualStandardAccessorsReopened"],true);
         let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
         let render_budget=crate::scene_asset::RenderBudget::default();
         let asset=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
@@ -1698,6 +1728,20 @@ mod wp04_glb_source_tests {
             let (bytes,receipt)=glb(&source,&mut b,&c).unwrap();
             assert_eq!(receipt["appearanceOnlyTimeline"],true);
             assert_eq!(receipt["actualCoreAnimationObserved"],false);
+            let ordinary_program=json!({"schema":"asterion.codec/1","format":"glb"});
+            let reopened_for_edit=decode(&ordinary_program,&json!({"bytes":{"nativeBytes":bytes}}),&mut b,&c).unwrap();
+            assert_eq!(reopened_for_edit["appearanceAnimation"]["actualStandardAccessorsReopened"],true);
+            match kind{
+                "material"=>{
+                    assert!(reopened_for_edit["animations"][0]["channels"].as_array().unwrap().is_empty());
+                    assert_eq!(reopened_for_edit["animations"][0]["materialTracks"][0]["samples"][1],json!([0.75,0.25,0.5]));
+                },
+                "light"=>assert_eq!(reopened_for_edit["appearanceAnimation"]["directionalLighting"]["portableTimedRadiance"][0]["radiances"][1],
+                    json!([0.25,0.25,0.25])),
+                "camera"=>assert_eq!(reopened_for_edit["appearanceAnimation"]["productionCamera"]["cameraDolly"]["positions"][1],
+                    json!([0.25,0.,3.])),
+                _=>unreachable!(),
+            }
             let name=match kind{"material"=>"materialFactorCurveObservation","light"=>"directLightCurveObservation",_=>"productionCameraObservation"};
             assert_eq!(receipt[name]["formedActualAppearanceOnlyClip"],true);
             let reopened=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
