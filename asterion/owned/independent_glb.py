@@ -343,13 +343,19 @@ class IndependentGLB:
         self.budget.charge(output=len(canonical(result)))
         return result
 
-    def pose(self, *, animation=None, time=0.0, overrides=None, weight_tolerance=1e-4, scene=None, include_geometry=False):
+    def pose(self, *, animation=None, time=0.0, overrides=None, weight_tolerance=1e-4, scene=None,
+             include_geometry=False, uv_geometry_sets=()):
         """Return observations of actual posed geometry under a novel edit.
 
         ``overrides`` is the independent task's explicit local TRS/weight edit,
         not a producer-suggested pose. The editable source graph is preserved.
         """
         require(type(include_geometry) is bool, "Actual decoded geometry retention must be explicitly granted")
+        require(isinstance(uv_geometry_sets, (list, tuple)) and len(uv_geometry_sets) <= 8
+                and all(isinstance(value, str) and value in {f"TEXCOORD_{i}" for i in range(8)} for value in uv_geometry_sets)
+                and len(set(uv_geometry_sets)) == len(uv_geometry_sets) and (include_geometry or not uv_geometry_sets),
+                "Actual per-vertex UV retention requires explicit geometry and bounded unique chart sets")
+        selected_uv = set(uv_geometry_sets)
         require(math.isfinite(weight_tolerance) and weight_tolerance >= 0, "Explicit finite skin weight tolerance is required")
         channels = self._channels(animation, time)
         nodes = self.document.get("nodes", [])
@@ -461,11 +467,17 @@ class IndependentGLB:
                     # Read actual two-dimensional accessor values and retain
                     # compact, pose-independent chart evidence, not accessor names.
                     texcoords = {}
+                    chart_geometry = {}
                     for attribute, accessor in attributes.items():
                         if not attribute.startswith("TEXCOORD_"):
                             continue
                         mapping = self.accessor(accessor)
-                        require(all(len(uv) == 2 for uv in mapping), "Actual texture coordinates are not two-dimensional")
+                        require(len(mapping) == len(positions) and all(len(uv) == 2 for uv in mapping),
+                                "Actual texture coordinate incidence or dimensionality differs from posed vertices")
+                        if attribute in selected_uv:
+                            self._retain(512 + len(mapping) * 160)
+                            self.budget.charge(work=len(mapping) * 8 + 1)
+                            chart_geometry[attribute] = [list(uv) for uv in mapping]
                         uv_digest = sha256()
                         for uv in mapping:
                             self.budget.charge(work=16)
@@ -482,6 +494,8 @@ class IndependentGLB:
                         texcoords[attribute] = {"wireSha256":uv_digest.hexdigest(),
                             "actualTriangles":triangles if mode == 4 else None, "collapsedTriangles":collapsed if mode == 4 else None}
                     summaries[-1]["actualTextureCoordinates"] = texcoords
+                    if selected_uv:
+                        summaries[-1]["actualUvGeometry"] = chart_geometry
         result = {"source": "actual independent GLB accessor, animation, morph and skin re-import", "animation": animation, "time": time, "scene": scene,
                 "vertices": total_vertices, "triangles": total_triangles, "primitives": summaries, "materialCount": len(self.document.get("materials", [])),
                 "materialSha256": sha256(canonical(self.document.get("materials", []))).hexdigest(),

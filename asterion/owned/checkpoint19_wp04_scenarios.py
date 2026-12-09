@@ -1114,8 +1114,13 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                 from .wp04_depth_observation import observe_hidden_alternatives
                 depth_report["actualHiddenAlternatives"] = observe_hidden_alternatives(
                     native_state,hidden,depth["captures"],budget,depth_report=depth_report)
-        return {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
-                "actualAdverseRejection": failure,"actualIndependentDepthReconstruction":depth_report}
+        result = {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
+                  "actualAdverseRejection": failure,"actualIndependentDepthReconstruction":depth_report}
+        topology = (truth or {}).get("wp04SurfaceTopology")
+        if topology is not None:
+            from .wp04_glb_surface_topology import observe_d09_surfaces
+            result["actualIndependentSurfaceTopology"] = observe_d09_surfaces(records,topology,budget)
+        return result
     if fixture == "D10":
         clock = {}
         for name in ("apng", "ugoira", "video"):
