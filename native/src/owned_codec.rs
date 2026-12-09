@@ -8,6 +8,7 @@ use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
 #[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
 #[path="owned_codec_material_glb.rs"]mod material_glb;
+#[path="owned_codec_stereo_roles.rs"]mod stereo_roles;
 #[path="owned_codec_character_diffuse.rs"]pub(crate) mod character_diffuse;
 #[path="owned_codec_primary_glb_clip.rs"]mod primary_glb_clip;
 #[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;
@@ -1254,6 +1255,7 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     // Original extension/native data is retained as explicit editable extras;
     // normative glTF material/rig arrays remain ordinary independent data.
     if let Some(extras)=mesh.get("extras"){document["extras"]=extras.clone();}
+    stereo_roles::stamp(&mut document,&binary,b,c)?;
     for key in ["skins","materials","images","textures","animations"]{if document[key].as_array().is_some_and(|values|values.is_empty()){document.as_object_mut().ok_or("E_TYPE: GLB document")?.remove(key);}}
     let mut text=serde_json::to_vec(&document)?;padded(&mut text,b' ');
     let length=12usize.checked_add(8+text.len()).and_then(|n|n.checked_add(8+binary.len())).ok_or("E_LIMIT: GLB extent")?;
@@ -1664,7 +1666,8 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                         _=>{},
                     }
                 }
-                parts.push(json!({"mesh":mesh.index(),"primitive":primitive.index(),"vertices":vertices,"indices":indices,"normals":normals,"tangents":tangents,
+                let roles=stereo_roles::reopen(&document,mesh.index(),primitive.index(),&vertices,indices.as_deref(),b,c)?;
+                parts.push(json!({"mesh":mesh.index(),"primitive":primitive.index(),"stereoSemanticAttachment":roles,"vertices":vertices,"indices":indices,"normals":normals,"tangents":tangents,
                     "uv":uv,"texcoords":texcoords,"colors":colors,"joints":joints,"weights":weights,"jointSets":joint_sets,"weightSets":weight_sets,
                     "morphTargets":morphs,"morphWeights":mesh.weights(),"mode":format!("{:?}",primitive.mode()),"material":primitive.material().index()}));
             }}

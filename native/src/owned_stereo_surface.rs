@@ -912,7 +912,9 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
             if labels_in_glb["schema"]!="asterion.stereo-observed-face-labels/1"||labels_in_glb["component"]!=source["id"]||
                 labels_in_glb["sourceSha256"]!=scoped_labels["sourceSha256"]||
                 labels_in_glb["faceLabels"]!=source["faceLabels"]||labels_in_glb["taxonomyAuthority"]!=false||
-                parts.len()!=1{
+                parts.len()!=1||parts[0]["stereoSemanticAttachment"]["state"]!="exact-original-face-label-incidence"||
+                parts[0]["stereoSemanticAttachment"]["faceLabels"]!=source["faceLabels"]||
+                parts[0]["stereoSemanticAttachment"]["originalAcquisitionAuthorityEstablished"]!=false{
                 return Err("E_EXPORT: conventional editable stereo role extras do not match exact original-bound face labels".into());
             }
         }else if !labels_in_glb.is_null(){

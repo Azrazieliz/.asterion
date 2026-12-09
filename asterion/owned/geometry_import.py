@@ -27,6 +27,13 @@ def imported_geometry_functions(namespace,plan,entries):
     component=merge(part,record(id=identity,triangles=require(compare("ne",get(part,"/faces"),const(None)),get(part,"/faces"),"this-physical-component-requires-actual-surface-incidence"),
         frame=get(var("imported"),"/posed/frame"),space=const("world"),deformation=const("final"),joint_indices=const([]),weights=const([]),
         originalSkin=get(part,"/appliedSkin"),source=record(resource=get(var("imported"),"/source"),node=get(part,"/node"),mesh=get(part,"/mesh"),primitive=get(part,"/primitive"))))
+    source_roles=get(part,"/stereoSemanticAttachment",None)
+    component=branch(compare("eq",get(source_roles,"/state",None),const("exact-original-face-label-incidence")),
+        require(and_(compare("eq",length(get(source_roles,"/faceLabels")),length(get(part,"/faces"))),
+            compare("eq",get(source_roles,"/taxonomyAuthority"),const(False)),
+            compare("eq",get(source_roles,"/originalAcquisitionAuthorityEstablished"),const(False))),
+            merge(component,record(faceLabels=get(source_roles,"/faceLabels"),editableRoleProvenance=source_roles)),
+            "decoded exact editable source face labels carry no canonical authority"),component)
     material=var("material")
     materials=map_(get(var("imported"),"/original/document/materials",[]),"material",record(
         id=call("identity",const(namespace),const(0),record(resource=get(var("imported"),"/original/sourceSha256"),material=var("index"))),
