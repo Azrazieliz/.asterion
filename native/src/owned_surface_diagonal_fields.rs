@@ -146,6 +146,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut cone_groups=0usize;
     let mut shared_cone_domains=0usize;
     let mut shared_cone_groups=0usize;
+    let mut hinge_rail_domains=0usize;
+    let mut hinge_rail_groups=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -199,7 +201,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
         use diagonal_skin::RotationWitness;
         let mut witness=None;
-        for kind in [RotationWitness::Dominant,RotationWitness::PrincipalCone,RotationWitness::SharedCone]{
+        for kind in [RotationWitness::Dominant,RotationWitness::PrincipalCone,RotationWitness::SharedCone,RotationWitness::HingeRails]{
             let field=&record[kind.field()];
             if field.is_null(){continue;}
             if field!=true||witness.replace(kind).is_some(){
@@ -218,6 +220,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
                 RotationWitness::Dominant=>(&mut rotating_domains,&mut rotating_groups),
                 RotationWitness::PrincipalCone=>(&mut cone_domains,&mut cone_groups),
                 RotationWitness::SharedCone=>(&mut shared_cone_domains,&mut shared_cone_groups),
+                RotationWitness::HingeRails=>(&mut hinge_rail_domains,&mut hinge_rail_groups),
             };
             *domain_count=domain_count.checked_add(1).ok_or("E_LIMIT: decoded rotating diagonal domains")?;
             *group_count=group_count.checked_add(groups).ok_or("E_LIMIT: decoded rotating diagonal groups")?;
@@ -262,7 +265,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedDominantRelativeRotationDomains":rotating_domains,"actualDecodedDominantRelativeRotationGroups":rotating_groups,
         "actualDecodedPrincipalAxisRelativeRotationDomains":cone_domains,"actualDecodedPrincipalAxisRelativeRotationGroups":cone_groups,
         "actualDecodedSharedQuaternionConeRotationDomains":shared_cone_domains,"actualDecodedSharedQuaternionConeRotationGroups":shared_cone_groups,
-        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance or a shared positive-cosine cone, including distinct rotation axes"}),domains))
+        "actualDecodedHingeRailRotationDomains":hinge_rail_domains,"actualDecodedHingeRailRotationGroups":hinge_rail_groups,
+        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance or a shared positive-cosine cone, including distinct rotation axes, or actual spatial variation across exact principal-axis hinge rails"}),domains))
 }
 
 #[cfg(test)]
@@ -350,6 +354,33 @@ mod fixtures{
         glb["animations"][0]["channels"][0]["samples"][2][0]=json!(6.);
         glb["animations"][0]["channels"][0]["samples"][3][1]=json!(-6.);
         assert!(shared_read(&native,&glb,&mut b).is_err());
+
+        let mut hinge=shared.clone();
+        let domain=&mut hinge["domains"][0];
+        domain.as_object_mut().unwrap().remove("sharedQuaternionConeRelativeRotationSkin");
+        domain["principalAxisHingeRailRotationSkin"]=json!(true);
+        native["joints"][2]["translation"]=json!([0.,0.,0.]);
+        native["inverse_bind_matrices"][2]=json!(inverse(0.));
+        glb["nodes"][3]["translation"]=json!([0.,0.,0.]);
+        glb["skins"][0]["inverseBindMatrices"][2]=json!(flat(inverse(0.)));
+        let keys=json!([[0.,0.,0.,1.],[0.,0.25,0.,0.9682458639144897]]);
+        native["timeline"]["channels"][0]["interpolation"]=json!("LINEAR");
+        native["timeline"]["channels"][0]["samples"]=keys.clone();
+        glb["animations"][0]["channels"][0]["interpolation"]=json!("LINEAR");
+        glb["animations"][0]["channels"][0]["samples"]=keys;
+        decoded["weightSets"]=json!({"0":[[0.875,0.125,0.,0.],[0.25,0.75,0.,0.],[0.25,0.75,0.,0.],[0.875,0.125,0.,0.]]});
+        let hinge_read=|d:&Value,n:&Value,g:&Value,b:&mut Budget|observe(&hinge,&part,d,&requirements,None,Some((n,g)),&[],&[],b,&c);
+        assert_eq!(hinge_read(&decoded,&native,&glb,&mut b).unwrap().0["actualDecodedHingeRailRotationGroups"],2);
+        decoded["weightSets"]["0"][3]=json!([0.75,0.25,0.,0.]);
+        assert!(hinge_read(&decoded,&native,&glb,&mut b).is_err());
+        decoded["weightSets"]["0"][3]=json!([0.875,0.125,0.,0.]);
+        // Sibling bind frames still agree, but their altered pivot no longer
+        // runs through the actual authored hinge rail.
+        for i in 0..3{
+            native["inverse_bind_matrices"][i]=json!(inverse(0.125));
+            glb["skins"][0]["inverseBindMatrices"][i]=json!(flat(inverse(0.125)));
+        }
+        assert!(hinge_read(&decoded,&native,&glb,&mut b).is_err());
     }
     #[test]
     fn actual_affine_morph_diagonal_observation_rejects_replaced_and_nonaffine_deltas(){

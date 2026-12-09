@@ -391,6 +391,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
             "dominantRelativeRotationGroupsVerified":rotating_skin.filter(|(_,w)|*w==diagonal_skin::RotationWitness::Dominant).map(|(n,_)|n),
             "principalAxisRelativeRotationGroupsVerified":rotating_skin.filter(|(_,w)|*w==diagonal_skin::RotationWitness::PrincipalCone).map(|(n,_)|n),
             "sharedQuaternionConeRelativeRotationGroupsVerified":rotating_skin.filter(|(_,w)|*w==diagonal_skin::RotationWitness::SharedCone).map(|(n,_)|n),
+            "principalAxisHingeRailRotationGroupsVerified":rotating_skin.filter(|(_,w)|*w==diagonal_skin::RotationWitness::HingeRails).map(|(n,_)|n),
             "relativeSkinAndPositionMorphComposed":relative_morph,
             "relativeSkinAndDirectionMorphVerified":relative_shading,
             "continuousBindSpaceMorphSpans":curve_spans,"protectedStepMorphHolds":step_holds,"directedBindSpaceMorphSubdivisionCells":morph_cells,
@@ -554,6 +555,17 @@ mod tests{
         let edited=flip(&rotated,&scope,&requirements,&mut isolated,&c).unwrap();
         assert_eq!(edited["topologyChanges"][0]["sharedQuaternionConeRelativeRotationGroupsVerified"],2);
         assert_eq!(edited["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["sharedQuaternionConeRelativeRotationSkin"],true);
+        rotated["joints"][2]["translation"]=json!([0.,0.,0.]);
+        rotated["inverse_bind_matrices"][2]=json!(inverse(0.));
+        rotated["timeline"]["channels"][0]["samples"][1]=json!([0.,0.25,0.,0.9682458639144897]);
+        // Original XY quad has left and right rails parallel to Y, with
+        // genuinely distinct articulation weights from hinge to free edge.
+        rotated["components"][0]["weights"]=json!([[0.875,0.125],[0.25,0.75],[0.875,0.125],[0.25,0.75],[1.],[1.],[1.]]);
+        let edited=flip(&rotated,&scope,&requirements,&mut isolated,&c).unwrap();
+        assert_eq!(edited["topologyChanges"][0]["principalAxisHingeRailRotationGroupsVerified"],2);
+        assert_eq!(edited["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["principalAxisHingeRailRotationSkin"],true);
+        rotated["components"][0]["weights"][0]=json!([0.75,0.25]);
+        assert!(flip(&rotated,&scope,&requirements,&mut isolated,&c).is_err());
         let mut ownership=source.clone();
         ownership["components"][0]["faceOwnership"]=json!([["coat"],["body"],["other"]]);
         assert!(flip(&ownership,&scope,&requirements,&mut b,&c).is_err());

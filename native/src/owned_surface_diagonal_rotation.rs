@@ -4,7 +4,7 @@
 //! For any x, a dominant rotation group with weight d>1/2 gives
 //! |(sum w_i R_i)x| >= (2d-1)|x|, independently of axis, angle, or phase.
 //! No sampled rotation matrix or rounded comparison establishes this bound.
-use super::{BTreeMap,BTreeSet,Joint,Palette,Rig,RotationWitness,Track,control,cubic,exact,finite,rows};
+use super::{BTreeMap,BTreeSet,Joint,Palette,Rig,RotationWitness,Track,control,coords,cubic,exact,finite,rows};
 use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::Value;
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
@@ -35,7 +35,7 @@ fn same_motion(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<bo
 /// in the open +/-90 degree cone, all rotations have a strictly positive
 /// in-plane symmetric part. Any nonnegative unit mixture then stays
 /// invertible without requiring that a single group dominate.
-fn open_rotation_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn open_rotation_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<usize>{
     let mut axis=None;
     let mut observe=|q:[f64;4]|->Result<()>{
         for (i,&value) in q[..3].iter().enumerate(){
@@ -93,7 +93,7 @@ fn open_rotation_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<(
             a=z;
         }
     }
-    Ok(())
+    Ok(axis)
 }
 
 /// Arbitrary relative axes are safe when all rotations differ by less
@@ -146,6 +146,87 @@ fn shared_quaternion_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Resu
     Ok(())
 }
 
+/// A hinged rectangle in exact bind space can have genuinely different
+/// rotation group totals on its inner and outer rails. Because both rails
+/// are axis-parallel and each rail's totals are constant, the two axis
+/// edges retain exactly the same displacement, and both triangulations
+/// take one affine image. The inner rail lies on the actual rotation
+/// axis. Every outer rotation is in its positive-cosine cone, so the
+/// outer edge has a strict positive projection on the initial width.
+fn variable_hinge_rails(groups:&[Joint<'_>],membership:&BTreeMap<usize,usize>,palette:&Palette,part:&Value,
+    quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let axis=open_rotation_cone(groups,b,c)?;
+    let first=groups.first().ok_or("E_INVARIANT: actual rotating hinge joints")?;
+    let inverse=first.inverse.ok_or("E_INVARIANT: exact rotating hinge inverse bind")?;
+    let modes=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null());
+    if modes.map(rows).transpose()?.is_some_and(|rows|!rows.is_empty())||!part["tangents"].is_null(){
+        return Err("E_SCOPE: variable-weight hinge rails currently need a fixed bind patch and no tangent field".into());
+    }
+    for joint in groups{
+        b.charge(96,c)?;
+        let candidate=joint.inverse.ok_or("E_INVARIANT: exact rotating hinge inverse bind")?;
+        if joint.translation!=first.translation||joint.path.is_some(){
+            return Err("E_SCOPE: variable-weight hinge rails need one fixed actual local translation".into());
+        }
+        for i in 0..3{
+            if !exact(&[first.scale[i],-joint.scale[i]],&[inverse[i][3],candidate[i][3]],b,c)?{
+                return Err("E_SCOPE: variable-weight hinge rails need one exact shared bind pivot".into());
+            }
+        }
+    }
+    let mut bind=[[0.;3];4];
+    for (dst,id) in bind.iter_mut().zip(quad){
+        let [x,y,z]=coords(&part["vertices"][id])?;
+        for i in 0..3{
+            let [a,z]=exact_affine_enclosure(&inverse[i],&[x,y,z,1.],0.,b,c)?;
+            if a!=z{return Err("E_UNIDENTIFIED: actual hinge vertex has no exact bind coordinate".into());}
+            let [a,z]=exact_affine_enclosure(&[first.scale[i]],&[a],0.,b,c)?;
+            if a!=z||!a.is_finite(){return Err("E_UNIDENTIFIED: actual hinge vertex has no exact scaled bind coordinate".into());}
+            dst[i]=a;
+        }
+    }
+    let (u,v)=((axis+1)%3,(axis+2)%3);
+    let same_rail=|a:usize,z:usize|bind[a][u]==bind[z][u]&&bind[a][v]==bind[z][v];
+    let pivot=|a:usize|bind[a][u]==0.&&bind[a][v]==0.;
+    let mut found=None;
+    // The producer and independent decoder each recover the rails from
+    // all actual four corners, never from a copied hinge witness.
+    for [a,z,d,f] in [[0,3,1,2],[1,2,0,3],[0,1,3,2],[3,2,0,1]]{
+        b.charge(64,c)?;
+        if pivot(a)&&!pivot(d)&&same_rail(a,z)&&same_rail(d,f)&&bind[a][axis]!=bind[z][axis]&&
+            exact(&[1.,-1.,-1.,1.],&[bind[z][axis],bind[a][axis],bind[f][axis],bind[d][axis]],b,c)?{
+            found=Some([[a,z],[d,f]]);break;
+        }
+    }
+    let rails=found.ok_or("E_UNIDENTIFIED: actual bind quadrilateral is not two compatible rails on and away from the verified rotation axis")?;
+    for [a,z] in rails{
+        let (left,right)=(&palette[a],&palette[z]);
+        b.with_live_scope(|b|->Result<()>{
+            let count=left.len().checked_add(right.len()).ok_or("E_LIMIT: actual hinge rail weight span")?;
+            b.reserve(u64::try_from(count)?.checked_mul(32).ok_or("E_LIMIT: actual hinge rail weight workspace")?)?;
+            let mut coefficients=Vec::new();let mut terms=Vec::new();
+            coefficients.try_reserve_exact(count)?;terms.try_reserve_exact(count)?;
+            for group in 0..groups.len(){
+                for (sign,row) in [(1.,left),(-1.,right)]{for (id,w) in row{
+                    b.charge(16,c)?;
+                    if membership.get(id)==Some(&group){coefficients.push(sign);terms.push(*w);}
+                }}
+                if !exact(&coefficients,&terms,b,c)?{
+                    return Err("E_UNIDENTIFIED: actual relative rotation group weights differ along one hinge rail".into());
+                }
+                coefficients.clear();terms.clear();
+            }
+            Ok(())
+        })?;
+    }
+    // Constant input normals and constant law along each opposed rail
+    // give one affine interpolated shading field on the bind rectangle.
+    // The common cone puts both posed normals in the same hemisphere
+    // (also under inverse-transpose skinning), avoiding zero interpolation.
+    super::shading::certify(part,quad,&[],None,None,&Value::Null,b,c)?;
+    Ok(())
+}
+
 pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,track:Option<&Track<'_>>,authority:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<(usize,RotationWitness)>{
     let mut support=BTreeSet::new();
@@ -188,7 +269,7 @@ pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,tr
     let mut parent=first.parent;
     while let Some(i)=parent{b.charge(64,c)?;parent=rig.joint(i,false,b,c)?.parent;}
 
-    let mut dominant=false;
+    let mut dominant=false;let mut spatially_variable=false;
     for group in 0..groups.len(){
         b.with_live_scope(|b|->Result<()>{
             let count=palette.iter().try_fold(0usize,|x,r|x.checked_add(r.len()).ok_or("E_LIMIT: actual rotation group weight count"))?;
@@ -206,16 +287,18 @@ pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,tr
                     b.charge(16,c)?;
                     if membership.get(id)==Some(&group){terms.push(*weight);coefficients.push(-1.);}
                 }
-                if !exact(&coefficients,&terms,b,c)?{
-                    return Err("E_UNIDENTIFIED: actual relative rotation group weights vary between diagonal corners".into());
-                }
+                if !exact(&coefficients,&terms,b,c)?{spatially_variable=true;}
             }
             Ok(())
         })?;
     }
+    if spatially_variable{
+        variable_hinge_rails(&groups,&membership,palette,part,quad,b,c)?;
+        return Ok((groups.len(),RotationWitness::HingeRails));
+    }
     let witness=if dominant{RotationWitness::Dominant}else{
         match open_rotation_cone(&groups,b,c){
-            Ok(())=>RotationWitness::PrincipalCone,
+            Ok(_)=>RotationWitness::PrincipalCone,
             Err(error)if error.to_string().starts_with("E_UNIDENTIFIED:")=>{
                 shared_quaternion_cone(&groups,b,c)?;
                 RotationWitness::SharedCone

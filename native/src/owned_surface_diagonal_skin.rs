@@ -345,13 +345,14 @@ pub(crate) fn reopen_relative(asset:&Value,glb:&Value,part:&Value,quad:[usize;4]
     })
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
-pub(crate) enum RotationWitness{Dominant,PrincipalCone,SharedCone}
+pub(crate) enum RotationWitness{Dominant,PrincipalCone,SharedCone,HingeRails}
 impl RotationWitness{
     pub(crate) const fn field(self)->&'static str{
         match self{
             Self::Dominant=>"dominantRelativeRotationSkin",
             Self::PrincipalCone=>"principalAxisRelativeRotationSkin",
             Self::SharedCone=>"sharedQuaternionConeRelativeRotationSkin",
+            Self::HingeRails=>"principalAxisHingeRailRotationSkin",
         }
     }
 }
