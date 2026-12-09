@@ -286,7 +286,7 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
         // geometric seam algorithm can be reused.
         let inferred=pieces.iter().any(|p|p.family=="inferred-hidden-patch");
         let collar=pieces.iter().position(|p|p.family=="independently-measured-registration-collar");
-        if collar.is_some()&&!inferred||inferred&&(pieces.iter().filter(|p|p.family=="inferred-hidden-patch").count()!=1||
+        if collar.is_some()&&!inferred||inferred&&(
             pieces.iter().filter(|p|p.family=="independently-measured-registration-collar").count()>1||
             pieces.iter().any(|p|!matches!(p.family,"retained-measured-body"|"inferred-hidden-patch"|"independently-measured-registration-collar"))||
             !pieces.iter().any(|p|p.family=="retained-measured-body")){
@@ -328,19 +328,35 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 }
             }
             if required==0{return Ok(unresolved("unresolved-inferred-patch-without-observed-attachment-boundary"));}
-            let hidden_index=pieces.iter().position(|p|p.family=="inferred-hidden-patch")
-                .ok_or("E_INVARIANT: actual inferred source patch")?;
-            let hidden=&pieces[hidden_index];
+            // The common refinement operates on a roster, not just the
+            // first inferred chart. Each connected region of each original
+            // inference must have its own measured attachment; another
+            // patch's verified seam never grants authority to a closed island.
             let every_component_anchored=b.with_live_scope(|b|->Result<bool>{
-                let groups=topology_components(hidden.vertices.len(),&hidden.faces,b,c)?;
-                let mut supplied=BTreeSet::new();
-                for edge in boundary.values().flatten().filter(|edge|edge.piece==hidden_index){
-                    b.charge(12,c)?;b.reserve(96)?;
-                    supplied.insert(groups.root(edge.local[0],b,c)?);
+                let mut incidence=BTreeMap::<usize,Vec<usize>>::new();
+                for edge in boundary.values().flatten(){
+                    b.charge(16,c)?;
+                    if pieces[edge.piece].family=="inferred-hidden-patch"{
+                        b.reserve(64)?;
+                        incidence.entry(edge.piece).or_default().push(edge.local[0]);
+                    }
                 }
-                for face in &hidden.faces{
-                    b.charge(12,c)?;
-                    if !supplied.contains(&groups.root(face[0],b,c)?){return Ok(false);}
+                for (i,hidden) in pieces.iter().enumerate(){
+                    if hidden.family!="inferred-hidden-patch"{continue;}
+                    let Some(anchors)=incidence.get(&i)else{return Ok(false);};
+                    if !b.with_live_scope(|b|->Result<bool>{
+                        let groups=topology_components(hidden.vertices.len(),&hidden.faces,b,c)?;
+                        let mut supplied=BTreeSet::new();
+                        for &v in anchors{
+                            b.charge(12,c)?;b.reserve(96)?;
+                            supplied.insert(groups.root(v,b,c)?);
+                        }
+                        for face in &hidden.faces{
+                            b.charge(12,c)?;
+                            if !supplied.contains(&groups.root(face[0],b,c)?){return Ok(false);}
+                        }
+                        Ok(true)
+                    })?{return Ok(false);}
                 }
                 Ok(true)
             })?;
