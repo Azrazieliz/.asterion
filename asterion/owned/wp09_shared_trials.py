@@ -198,8 +198,9 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
         for i, row in enumerate(truth[key]):
             identity = f"{key}-{i}-before"
             steps.append(q(identity, "nativeQuery", operation="get", kind=row["kind"], id=row["id"], pointer=row["pointer"]))
-            checks["same_patch"].append(expected(result_path(identity, "/records/0/value"),
-                f"/{key}/{i}/" + ("value" if key == "protected" else "before")))
+            checks["same_patch"].extend([eq(result_path(identity, "/records/0/present"), True),
+                expected(result_path(identity, "/records/0/value"),
+                    f"/{key}/{i}/" + ("value" if key == "protected" else "before"))])
     steps.append(q("commit", "conversationCommit", resolution=ref("confirmed", "/resolution"),
                    patch=ref("confirmed", "/patch")))
     steps.append({"id": "after-commit", "kind": "reopen", "file": role})
@@ -215,8 +216,9 @@ def d28_context_trial(*, character, equipment, locale, units, material_answer, a
             identity = f"{key}-{i}-after"
             steps.append(step(identity, role, "nativeQuery", namespace=character["namespace"],
                 revision=ref("commit", "/revision"), operation="get", kind=row["kind"], id=row["id"], pointer=row["pointer"]))
-            checks["same_patch"].append(expected(result_path(identity, "/records/0/value"),
-                f"/{key}/{i}/" + ("value" if key == "protected" else "after")))
+            checks["same_patch"].extend([eq(result_path(identity, "/records/0/present"), True),
+                expected(result_path(identity, "/records/0/value"),
+                    f"/{key}/{i}/" + ("value" if key == "protected" else "after"))])
     instruments = {metric: exact_measure(metric, "", rows, export_policy=export_policy,
         max_input_bytes=max_input_bytes, maximum_elements=maximum_elements) for metric, rows in checks.items()}
     return {"fixture": "D28", "request": {"experiments": {"candidate": recipe(steps, [])}}, "truth": truth,
@@ -337,7 +339,7 @@ def d28_creative_trial(*, character, equipment, authorizations, locale, units, l
         "result": ExperimentCapability("derivativeTask", "result", {}, 8),
         "replay": ExperimentCapability("derivativeTask", "result", {}, 8)}
     return {"fixture": "D28", "request": {"experiments": {"candidate": recipe(steps, [role])},
-        "conventional": {"candidate": outputs}}, "truth": {"objective": objective, "equipment": equipment},
+        "outputObservations": {"candidate": outputs}}, "truth": {"objective": objective, "equipment": equipment},
         "capabilities": capabilities, "instruments": instruments, "workedObservations": {
             "creative_variants": "creative_replay", "retained_creative_replay": "creative_replay",
             "scheduling_cache_repetition": "cache_scheduling_variants"}}

@@ -31,8 +31,18 @@ pub(super) fn binding(spec:&TaskSpec)->Result<Value>{
         context.revisions.get(&spec.entry.namespace)!=Some(&spec.entry.revision)||
         spec.id!=identity(&spec.entry.namespace,&spec.entry.revision,caller,&authorization.task_id,ordinal)?||
         set["seed"]!=variation_seed(&context_id,authorization,ordinal)?||
-        set["requestDigest"]!=operative::digest("direct-native-input",&spec.request)?{
+        set["requestDigest"]!=operative::digest("direct-native-input",&spec.request)?||
+        set["interpretedInputsDigest"]!=operative::digest("creative-typed-inputs",&set["interpretedInputs"])?{
         return Err("E_INTEGRITY: durable creative task no longer matches its frozen objective, source, variation or request".into());
+    }
+    // The only interpretation fields replaced by the recorded authorization
+    // are the execution identity/revision and explicit random seed. All
+    // other interpreted inputs must survive into the actual task unchanged.
+    let interpreted=set["interpretedInputs"].as_object().ok_or("E_INTEGRITY: captured creative inputs")?;
+    for (name,value) in interpreted{
+        if !matches!(name.as_str(),"seed"|"namespace"|"revision")&&spec.request.get(name)!=Some(value){
+            return Err("E_INTEGRITY: actual task replaced an interpreted creative input".into());
+        }
     }
     let stream=spec.streams.get("entry").ok_or("E_CONTEXT: exact creative seed stream")?;
     if stream.seed!=set["seed"].as_str().ok_or("E_TYPE: captured creative seed")?||stream.counter!=0{
@@ -125,14 +135,14 @@ impl NativeSession{
             let request_digest=operative::digest("direct-native-input",&request)?;
             let creative=json!({"schema":PURPOSE,"contextId":context_id,"authorizationTask":auth.task_id,
                 "capturedContext":context_value,"operation":operation,"objective":auth.objective_scope,"ordinal":ordinal,"count":auth.variations,
-                "seed":seed,"requestDigest":request_digest,"interpretedInputsDigest":operative::digest("creative-typed-inputs",inputs)?});
+                "seed":seed,"requestDigest":request_digest,"interpretedInputs":inputs,"interpretedInputsDigest":operative::digest("creative-typed-inputs",inputs)?});
             if let Some(old)=journal.lookup_specification(&id,b)?{
                 if old.context["creativeSet"]!=creative||old.entry!=entry||old.request!=request{
                     return Err("E_CONFLICT: authorized creative task identity was reused with a different context, operation or candidate obligation".into());
                 }
                 binding(&old)?;
                 let progress=super::action_tasks::progress(&journal,&id,b)?;
-                b.output(&progress)?;tasks.push(progress);continue;
+                tasks.push(progress);continue;
             }
             let mut task_context=json!({"schema":if continuation.is_some(){"asterion.action-task-context/1"}else{"asterion.direct-invocation-context/1"},
                 "caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
@@ -153,7 +163,7 @@ impl NativeSession{
             binding(&spec)?;
             journal.submit_with_inputs(spec,&input_files,&crate::native_tasks::NativeAdmission::new(&host)?,b)?;
             let progress=super::action_tasks::progress(&journal,&id,b)?;
-            b.output(&progress)?;tasks.push(progress);
+            tasks.push(progress);
         }
         let response=json!({"protocol":PURPOSE,"contextId":context_id,"authorizationTask":auth.task_id,"objective":auth.objective_scope,
             "count":auth.variations,"tasks":tasks,"canonicalPublication":false,
