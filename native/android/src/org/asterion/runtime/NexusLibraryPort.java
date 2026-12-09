@@ -87,7 +87,10 @@ final class NexusLibraryPort {
                     break;
                 }
                 case "originalStreamClose":
-                    check(request);release();data=new JSONObject().put("closed",true);break;
+                    check(request);
+                    data=new JSONObject().put("closed",true).put("stream",token)
+                        .put("assetId",asset).put("contentPin",pin);
+                    release();break;
                 default:return client.dispatchLibraryRead(encoded,maxReply);
             }
             String reply=new JSONObject().put("operation",operation).put("data",data)

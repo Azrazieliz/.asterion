@@ -20,6 +20,90 @@ impl NativeSession {
     }
 }
 
+// The descriptor adapter enforces the live grant; the native receiver separately
+// admits the actual reply's observed identity and byte extent. No full-source
+// verification or canonical assertion can be smuggled through a partial read.
+fn text_field<'a>(v:&'a Value,key:&str)->Result<&'a str>{
+    v[key].as_str().filter(|s|!s.is_empty()&&s.len()<=8192)
+        .ok_or_else(||format!("E_SCHEMA: missing bounded Library {key}").into())
+}
+fn extent(v:&Value,key:&str)->Result<u64>{
+    v[key].as_u64().ok_or_else(||format!("E_SCHEMA: invalid Library {key}").into())
+}
+fn identity(request:&Value,data:&Value,stream:bool)->Result<()>{
+    for key in ["assetId","contentPin"] {
+        if text_field(request,key)?!=text_field(data,key)? {
+            return Err("E_STALE: Library original identity changed".into());
+        }
+    }
+    if stream&&text_field(request,"stream")?!=text_field(data,"stream")?{
+        return Err("E_STALE: Library stream token changed".into());
+    }
+    Ok(())
+}
+fn sextet(ch:u8)->Option<u8>{
+    match ch { b'A'..=b'Z'=>Some(ch-b'A'),b'a'..=b'z'=>Some(ch-b'a'+26),
+        b'0'..=b'9'=>Some(ch-b'0'+52),b'+'=>Some(62),b'/'=>Some(63),_=>None }
+}
+fn canonical_base64(encoded:&str,count:u64,b:&mut Budget<'_>)->Result<()>{
+    let n=usize::try_from(count)?;
+    let expected=n.checked_add(2).and_then(|v|(v/3).checked_mul(4))
+        .ok_or("E_LIMIT: Library encoded byte extent")?;
+    let pad=(3-n%3)%3;
+    let bytes=encoded.as_bytes();
+    if bytes.len()!=expected||expected<pad{
+        return Err("E_INTEGRITY: Library encoded byte extent differs from actual range count".into());
+    }
+    b.charge(encoded.len() as u64,0)?;
+    let payload=&bytes[..expected-pad];
+    if payload.iter().any(|&v|sextet(v).is_none())||
+        bytes[expected-pad..].iter().any(|&v|v!=b'=')||
+        (pad!=0&&payload.last().and_then(|&v|sextet(v)).is_none_or(|v|v & (if pad==2{15}else{3}) != 0)){
+        return Err("E_INTEGRITY: Library range contains noncanonical base64".into());
+    }
+    Ok(())
+}
+fn verify_original_reply(operation:&str,request:&Value,data:&Value,raw_limit:u64,b:&mut Budget<'_>)->Result<()>{
+    match operation {
+        "originalStreamOpen"=>{
+            identity(request,data,false)?;
+            text_field(data,"stream")?;
+            text_field(data,"mime")?;
+            let actual_pin=if data["sourceRevision"].is_null(){text_field(data,"originalSha256")?}
+                else{text_field(data,"sourceRevision")?};
+            if actual_pin!=text_field(request,"contentPin")?||extent(data,"offset")?!=0||
+                extent(data,"maximumBytes")?!=extent(request,"maximumBytes")?||
+                data["wholeOriginalVerifiedByRead"]!=false||
+                (!data["originalBytes"].is_null()&&data["originalBytes"].as_u64().is_none()){
+                return Err("E_INTEGRITY: opened Library stream extent or scope changed".into());
+            }
+        },
+        "originalRange"|"originalStreamNext"=>{
+            let stream=operation=="originalStreamNext";
+            identity(request,data,stream)?;
+            let offset=extent(request,"offset")?;
+            let count=extent(data,"bytes")?;
+            let end=data["end"].as_bool().ok_or("E_SCHEMA: explicit Library range end")?;
+            if extent(data,"offset")?!=offset||count>raw_limit||(!end&&count==0)||
+                (!stream&&count<raw_limit&&!end)||data["encoding"]!="base64"||
+                data["wholeOriginalVerifiedByRead"]!=false{
+                return Err("E_INTEGRITY: Library original range changed extent or verification scope".into());
+            }
+            let next=offset.checked_add(count).ok_or("E_LIMIT: Library original offset overflow")?;
+            if stream&&extent(data,"nextOffset")?!=next{
+                return Err("E_INTEGRITY: Library sequential stream advanced by a different extent".into());
+            }
+            if !stream{text_field(data,"mime")?;}
+            canonical_base64(data["data"].as_str().ok_or("E_SCHEMA: Library original encoded bytes")?,count,b)?;
+        },
+        "originalStreamClose"=>{
+            identity(request,data,true)?;
+            if data["closed"]!=true{return Err("E_INTEGRITY: Library stream close not observed".into());}
+        },
+        _=>{},
+    }
+    Ok(())
+}
 pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     b.check()?;
     let request=&q["library"];
@@ -43,12 +127,21 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
         request[*key].as_str().is_none_or(|value|value.is_empty()||value.len()>8192)){
         return Err("E_SCHEMA: pinned Library metadata needs both exact asset identity and content pin".into());
     }
+    if matches!(operation,"originalRange"|"originalStreamOpen"|"originalStreamNext"|"originalStreamClose"){
+        text_field(request,"assetId")?;text_field(request,"contentPin")?;
+        if matches!(operation,"originalStreamNext"|"originalStreamClose"){text_field(request,"stream")?;}
+        else{text_field(request,"assetToken")?;}
+    }
     if operation=="originalStreamOpen"&&request["maximumBytes"].as_u64().is_none_or(|n|n==0||n>b.limits.read_bytes){
         return Err("E_RESOURCE: finite Library stream extent within the admitted read profile".into());
     }
     let raw_limit=if matches!(operation,"originalRange"|"originalStreamNext"){
         request["length"].as_u64().filter(|n|*n>0&&*n<=32<<10).ok_or("E_RESOURCE: bounded Library original range")?
     }else{0};
+    if raw_limit>0 {
+        extent(request,"offset")?.checked_add(raw_limit)
+            .filter(|n|*n<=i64::MAX as u64).ok_or("E_RESOURCE: Library original range overflow")?;
+    }
     let size=crate::native_program::value_bytes(request,b.limits.memory_bytes,0)?;
     if size>65536{return Err("E_RESOURCE_EXHAUSTED: embedded Library request extent".into());}
     let (normalized,encoded_bytes)=crate::native_program::canonical_extent(request,b.limits.memory_bytes,0)?;
@@ -89,6 +182,15 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
             data["metadataRevision"].as_str().is_none_or(|revision|revision.len()!=64||
                 !revision.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f'))){
             return Err("E_STALE: Library metadata is not bound to the exact original and observed metadata revision".into());
+        }
+    }
+    verify_original_reply(operation,request,&observed["data"],raw_limit,b)?;
+    if operation=="children" {
+        let data=&observed["data"];
+        if text_field(data,"collectionId")?!=text_field(request,"collectionId")?||
+            data["entries"].as_array().is_none_or(|entries|entries.len() as u64>request["limit"].as_u64().unwrap_or(0))||
+            data["complete"].as_bool().is_none(){
+            return Err("E_INTEGRITY: Library child page identity or extent changed".into());
         }
     }
     let retained=crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?;
@@ -145,4 +247,25 @@ mod future_library_port_fixtures{
         read["library"].as_object_mut().unwrap().remove("assetId");
         assert!(query(&port,&read,&mut b).is_err());
     }
+    #[test]fn original_stream_replies_require_exact_identity_offset_count_and_canonical_encoding(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let request=json!({"assetId":"asset","contentPin":"rev","stream":"stream","offset":13,"length":4});
+        let actual=json!({"stream":"stream","assetId":"asset","contentPin":"rev","offset":13,
+            "nextOffset":15,"bytes":2,"end":false,"encoding":"base64","data":"AQI=","wholeOriginalVerifiedByRead":false});
+        assert!(verify_original_reply("originalStreamNext",&request,&actual,4,&mut b).is_ok());
+        for (field,bad) in [("stream",json!("different")),("contentPin",json!("different")),("offset",json!(14)),
+            ("nextOffset",json!(16)),("bytes",json!(5)),("data",json!("AQJ=")),("data",json!("A===")),
+            ("wholeOriginalVerifiedByRead",json!(true))] {
+            let mut changed=actual.clone();changed[field]=bad;
+            assert!(verify_original_reply("originalStreamNext",&request,&changed,4,&mut b).is_err(),"{field}");
+        }
+        let mut eof=actual.clone();eof["bytes"]=json!(0);eof["nextOffset"]=json!(13);eof["data"]=json!("");
+        assert!(verify_original_reply("originalStreamNext",&request,&eof,4,&mut b).is_err());
+        eof["end"]=json!(true);
+        assert!(verify_original_reply("originalStreamNext",&request,&eof,4,&mut b).is_ok());
+        assert!(verify_original_reply("originalStreamClose",&request,&json!({"closed":true}),0,&mut b).is_err());
+        assert!(verify_original_reply("originalStreamClose",&request,
+            &json!({"closed":true,"assetId":"asset","contentPin":"rev","stream":"stream"}),0,&mut b).is_ok());
+    }
+
 }
