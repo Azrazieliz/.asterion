@@ -396,6 +396,39 @@ fn remove_exact_linear(p:&Polynomial,numerator:&BigInt,denominator:&BigInt,b:&mu
     if !primitive_contact_polynomial(&mut q,b,c)?{return Ok(None);}
     Ok(Some(q))
 }
+/// An isolated highest-multiplicity rational factor can encode a flat
+/// even-order graze. Peel it only after proving every factorization,
+/// and preserve all odd multiplicities for the original event verifier:
+/// an odd flat crossing has zero normal speed and cannot be converted
+/// to a simple impulse by algebraic simplification.
+fn remove_even_rational_graze(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    let Some(mut factor)=repeated_contact_factors(p,b,c)?else{return Ok(None);};
+    while degree(&factor)>1{
+        let previous=degree(&factor);
+        let Some(derived)=repeated_contact_factors(&factor,b,c)?else{return Ok(None);};
+        if degree(&derived)>=previous{return Ok(None);}
+        factor=derived;
+    }
+    if degree(&factor)!=1{return Ok(None);}
+    let (numerator,denominator)=(-&factor[0],&factor[1]);
+    let mut remainder=p.clone();
+    let mut multiplicity=0;
+    while degree(&remainder)>0{
+        let order=degree(&remainder);
+        let mut at=remainder[order].clone();let mut power=BigInt::from(1);
+        for i in (0..order).rev(){
+            b.charge(4096,c)?;
+            power*=denominator;
+            at=at*&numerator+&remainder[i]*&power;
+        }
+        if at.sign()!=Sign::NoSign{break;}
+        let Some(quotient)=remove_exact_linear(&remainder,&numerator,denominator,b,c)?else{return Ok(None);};
+        remainder=quotient;
+        multiplicity+=1;
+    }
+    Ok((multiplicity>=2&&multiplicity%2==0).then_some(remainder))
+}
+
 fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<QuarticGrazing>>{
     let [_,linear,quadratic,cubic,quartic,..]=p;
     // Recover a possible complete square first. Both distinct even
@@ -647,24 +680,9 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
             }
         }else{
             if n==6&&sextic_square(&p,b,c)?{return Ok(Some(None));}
-            if let Some((numerator,denominator))=candidate_rational_repeated_factor(&p,b,c)?{
-                if let Some(once)=remove_exact_linear(&p,&numerator,&denominator,b,c)?{
-                    if let Some(rest)=remove_exact_linear(&once,&numerator,&denominator,b,c)?{
-                        // A linear gcd only proposes exact multiplicity two.
-                        // Never label an unverified higher-order crossing as a graze.
-                        let order=degree(&rest);
-                        let mut at=rest[order].clone();let mut power=BigInt::from(1);
-                        for i in (0..order).rev(){
-                            b.charge(4096,c)?;
-                            power*=&denominator;
-                            at=at*&numerator+&rest[i]*&power;
-                        }
-                        if at.sign()!=Sign::NoSign{
-                            return Ok(Some(polynomial_clock(start,end,rest,maximum_cells,maximum_depth,b,c)?));
-                        }
-                    }
-                }
-            }
+        }
+        if let Some(quotient)=remove_even_rational_graze(&p,b,c)?{
+            return Ok(Some(polynomial_clock(start,end,quotient,maximum_cells,maximum_depth,b,c)?));
         }
         if let Some(quotient)=remove_exact_double_factor_set(&p,b,c)?{
             return Ok(Some(polynomial_clock(start,end,quotient,maximum_cells,maximum_depth,b,c)?));
@@ -1085,6 +1103,23 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
 #[cfg(test)]
 mod source_fixtures{
     use super::*;
+    #[test]
+    fn exact_fourth_order_grazing_does_not_mask_a_later_real_impulse()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<29);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        // (2 x - 1)^4 * (3 - 4 x): touch at 1/2 with a flat
+        // normal jet, then first genuine nonzero inward speed at 3/4.
+        let fourth=[3,-28,104,-192,176,-64,0].map(BigInt::from);
+        assert_eq!(polynomial_clock(&start,&end,fourth,16,2,&mut b,&c)?,
+            Some(json!({"numerator":3,"denominator":4})));
+        // (1 - 2 x)^3 * (3 - 4 x) * (1 + x): a flat inward
+        // transition cannot be factored into a later simple impact.
+        let odd=[3,-19,38,-12,-40,32,0].map(BigInt::from);
+        assert!(remove_even_rational_graze(&odd,&mut b,&c)?.is_none());
+        assert!(polynomial_clock(&start,&end,odd,16,4,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn exact_contact_recovery_does_not_depend_on_the_midpoint_convergents_or_clock_sign()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);

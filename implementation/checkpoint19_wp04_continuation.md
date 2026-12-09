@@ -4857,3 +4857,11 @@ Negative absolute contact clocks retain a canonical positive denominator.
 Authored fixtures exercise a fifth that the cell midpoint misses, both
 interval extremes at the maximum signed depth, and non-root rejection.
 Nonrepresentable inward clocks still require a genuine source mechanism.
+
+A separately checked exact factor path now resolves a flat fourth-order
+rational graze before the first real inward impulse. The original
+polynomial is divided only after exact zero substitution, each division
+is reconstructed, and only an entire even multiplicity can be removed.
+This never turns a flat odd crossing into a simple contact impulse.
+The authored falsifier contrasts a fourth-order graze and a cubic
+inward transition prior to the same later impact; it was not executed.
