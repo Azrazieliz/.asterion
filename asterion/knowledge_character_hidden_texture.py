@@ -75,6 +75,14 @@ def prepare_hidden_texture(source, authorized, geometry_roots, occlusion, *, sou
             > min(settings["maximumSamples"], policy["maximumPixelsPerView"])
             or policy["maximumCalibratedChannelUncertainty"] >= min(settings["maximumFitChannelError"], settings["maximumHeldoutChannelError"])):
         fail("invalid_hidden_patch_texture", "Require real covered chart rank and residual tolerances larger than the measurement uncertainty")
+    mode = source.get("independentCoverageMode", "whole-face-per-view")
+    if mode not in ("whole-face-per-view", "each-cell-across-views"):
+        fail("invalid_hidden_patch_texture", "Select whole-face or per-cell independent original appearance coverage")
+    if mode == "each-cell-across-views":
+        settings["complementaryIndependentCoverage"] = {
+            "coverageSubdivisions": policy["coverageSubdivisions"],
+            "minimumSamplesPerCell": policy["minimumSamplesPerCell"],
+        }
     policy["texture"] = settings
 
     preview = source.get("preview")

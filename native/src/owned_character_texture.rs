@@ -23,18 +23,27 @@ pub(super) fn indices(degree:usize,i:usize,j:usize)->usize{
 pub(super) struct Settings{
     degree:usize,controls:usize,max_samples:usize,min_pixels:usize,min_fit:usize,min_check:usize,
     minimum_pivot:f64,fit_limit:f64,check_limit:f64,completion:Option<completion::Settings>,
+    complementary:Option<(usize,usize)>,
 }
 impl Settings{
     pub(super) fn read(scope:&Value)->Result<Self>{
         let degree=count(&scope["degree"])?;let controls=terms(degree)?;
         if controls>count(&scope["maximumControlPoints"])?{return Err("E_LIMIT: declared texture degree exceeds the control domain".into());}
+        let complementary=scope.get("complementaryIndependentCoverage").map(|policy|->Result<_>{
+            let cells=count(&policy["coverageSubdivisions"])?;
+            let samples=count(&policy["minimumSamplesPerCell"])?;
+            if !(2..=12).contains(&cells)||samples>16{
+                return Err("E_LIMIT: actual independent texture fit cell coverage".into());
+            }
+            Ok((cells,samples))
+        }).transpose()?;
         let result=Self{degree,controls,max_samples:count(&scope["maximumSamples"])?,
             min_pixels:count(&scope["minimumPixelsPerFacePerView"])?,
             min_fit:count(&scope["minimumFitViews"])?,
             min_check:count(&scope["minimumHeldoutViews"])?,
             minimum_pivot:positive(&scope["minimumRelativePivot"])?,
             fit_limit:positive(&scope["maximumFitChannelError"])?,
-            check_limit:positive(&scope["maximumHeldoutChannelError"])?,
+            check_limit:positive(&scope["maximumHeldoutChannelError"])?,complementary,
             completion:scope.get("completion").filter(|row|!row.is_null()).map(completion::Settings::read).transpose()?};
         if result.min_fit<2||result.min_pixels<3||result.max_samples<controls||result.minimum_pivot>=1.
             ||result.fit_limit>1.||result.check_limit>1.{
@@ -115,17 +124,58 @@ impl<'a> Collector<'a>{
         Ok(distinct)
     }
 
+    fn partition_cell_coverage(&self,rows:&[&FaceView],n:usize,required:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+        b.with_live_scope(|b|{
+            let extent=2*n*n;
+            b.reserve(u64::try_from(extent)?.checked_mul(64).ok_or("E_LIMIT: spatial texture fit verification workspace")?)?;
+            let mut independent=vec![0usize;extent];
+            let mut local=vec![0usize;extent];
+            for row in rows{
+                b.charge(u64::try_from(extent)?.checked_mul(24).ok_or("E_LIMIT: actual view-cell texture rank")?,c)?;
+                local.fill(0);
+                for sample in &row.pixels{
+                    b.charge(32,c)?;
+                    if let Some(cell)=super::coverage_cell(sample.weights,sample.localization_error,n){
+                        if local[cell]<required{
+                            local[cell]+=1;
+                            if local[cell]==required{independent[cell]+=1;}
+                        }
+                    }
+                }
+            }
+            let mut minimum=usize::MAX;
+            for i in 0..n{for j in 0..n-i{
+                b.charge(8,c)?;
+                let k=2*(i*n+j);minimum=minimum.min(independent[k]);
+                if i+j+1<n{minimum=minimum.min(independent[k+1]);}
+            }}
+            Ok(minimum)
+        })
+    }
+
     fn chart(&self,rows:&[FaceView],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let s=&self.settings;
         b.charge(u64::try_from(rows.len())?.checked_mul(8).ok_or("E_LIMIT: texture evidence partition")?,c)?;
         b.reserve(u64::try_from(rows.len())?.checked_mul(96).ok_or("E_LIMIT: texture evidence view references")?)?;
         let (check,fit):(Vec<_>,Vec<_>)=rows.iter().partition(|row|self.views[row.capture].heldout);
-        let covered_fit=fit.iter().copied().filter(|row|row.supports_whole_chart).collect::<Vec<_>>();
-        let covered_check=check.iter().copied().filter(|row|row.supports_whole_chart).collect::<Vec<_>>();
+        if s.complementary.is_some()&&!self.spatial_holdout{
+            return Err("E_SCOPE: complementary texture coverage requires registered first-hit spatial originals".into());
+        }
+        let admitted=|row:&&FaceView|row.supports_whole_chart||s.complementary.is_some()&&row.pixels.len()>=s.min_pixels;
+        let covered_fit=fit.iter().copied().filter(admitted).collect::<Vec<_>>();
+        let covered_check=check.iter().copied().filter(admitted).collect::<Vec<_>>();
         let train=self.independent(&covered_fit,b,c)?;let independent_check=self.independent(&covered_check,b,c)?;
-        if train.len()<s.min_fit||independent_check.len()<s.min_check{
+        let coverage=if let Some((n,samples))=s.complementary{
+            let fit=self.partition_cell_coverage(&train,n,samples,b,c)?;
+            let heldout=self.partition_cell_coverage(&independent_check,n,samples,b,c)?;
+            (fit,heldout)
+        }else{(train.len(),independent_check.len())};
+        let coverage_record=json!({"mode":if s.complementary.is_some(){"each-cell-across-views"}else{"whole-face-per-view"},
+            "minimumIndependentFitChecks":coverage.0,"minimumIndependentHeldoutChecks":coverage.1});
+        if coverage.0<s.min_fit||coverage.1<s.min_check{
             return Ok(json!({"state":"insufficient-independent-visible-texture-coverage",
-                "fitIndependentViews":train.len(),"heldoutIndependentViews":independent_check.len(),"controls":null}));
+                "fitIndependentViews":train.len(),"heldoutIndependentViews":independent_check.len(),
+                "independentCoverage":coverage_record,"controls":null}));
         }
         let n=s.controls;let stride=n.checked_add(3).ok_or("E_LIMIT: texture matrix stride")?;
         let extent=n.checked_mul(stride).ok_or("E_LIMIT: texture normal matrix")?;
@@ -196,7 +246,7 @@ impl<'a> Collector<'a>{
         b.reserve(u64::try_from(rows.len())?.checked_mul(384).and_then(|v|v.checked_add(u64::try_from(n).ok()?.checked_mul(256)?))
             .and_then(|v|v.checked_add(1024)).and_then(|v|v.checked_add(provenance)).ok_or("E_LIMIT: retained texture receipt workspace")?)?;
         Ok(json!({"state":state,"controls":(state=="independently-supported-nonuniform-diffuse-chart").then_some(controls),
-            "fitIndependentViews":train.len(),"heldoutIndependentViews":independent_check.len(),"actualRelativePivot":pivot,
+            "fitIndependentViews":train.len(),"heldoutIndependentViews":independent_check.len(),"independentCoverage":coverage_record,"actualRelativePivot":pivot,
             "maximumFitChannelResidualWithUncertainty":maximum_fit,"maximumHeldoutChannelResidualWithUncertainty":maximum_check,
             "views":rows.iter().map(|r|json!({"root":self.views[r.capture].root,"sourceWork":self.views[r.capture].work,
                 "actualOriginalAndCapturePins":self.views[r.capture].pins,

@@ -1440,6 +1440,28 @@ mod tests{
         request["bodyAppearanceBinding"]=json!({"retainedField":null,"captures":captures});
         (body,request,json!({"maximumSourceVertices":32,"maximumSourceFaces":32,"retainedAppearance":policy}),membership)
     }
+    fn complementary_original(index:u16,disagree:bool)->(String,Value,Value){
+        let (_,mut input,source,_)=fixture_at(disagree,false,false,index);
+        let mut capture=input["bodyAppearanceBinding"]["captures"][0].take();
+        let root=capture["evidenceRoot"].as_str().unwrap().to_string();
+        let mut pin=source["capturePins"][root.as_str()].clone();
+        let [w,h]=[88u32,48u32];
+        let f=38.;let shift=3.+f64::from(index);
+        let codes=(0..h).flat_map(|y|(0..w).map(move|x|{
+            let x=(f64::from(x)+0.5-shift)/f;
+            let y=(f64::from(y)+0.5-shift)/f;
+            if x>=0.&&y>=0.&&x+y<=1.&&coverage_cell([1.-x-y,y,x],0.001,3)
+                .is_some_and(|cell|(cell%2) as u16==index%2){10000+index}else{0}
+        }));
+        let depth=png(codes,w,h,image::ExtendedColorType::L16);
+        let sha=format!("{:x}",Sha256::digest(&depth));
+        capture["nativeDepth"]["encodedBytes"]=json!(depth.len());
+        capture["nativeDepth"]["sha256"]=json!(sha);
+        capture["nativeDepthInput"]["nativeBytes"]=json!(depth);
+        pin["depth"]["encodedBytes"]=capture["nativeDepth"]["encodedBytes"].clone();
+        pin["depth"]["sha256"]=capture["nativeDepth"]["sha256"].clone();
+        (root,capture,pin)
+    }
     #[test]
     fn complementary_originals_cover_each_cell_without_claiming_any_whole_face_view(){
         let (body,mut request,mut policy,membership)=fixture(false,false,false);
@@ -1448,28 +1470,7 @@ mod tests{
         policy["maximumComparedSamples"]=json!(20_000);
         let mut captures=Vec::new();let mut pins=serde_json::Map::new();
         for index in 0u16..2{
-            let (_,mut input,source,_)=fixture_at(false,false,false,index);
-            let mut capture=input["bodyAppearanceBinding"]["captures"][0].take();
-            let root=capture["evidenceRoot"].as_str().unwrap().to_string();
-            let mut pin=source["capturePins"][root.as_str()].clone();
-            let [w,h]=[88u32,48u32];
-            let f=38.;let shift=3.+f64::from(index);
-            let codes=(0..h).flat_map(|y|(0..w).map(move|x|{
-                let mut x=(f64::from(x)+0.5-shift)/f;
-                let mut y=(f64::from(y)+0.5-shift)/f;
-                // The camera is shifted in principal point, while both
-                // independently encoded views observe the same triangles.
-                if x.abs()<1e-12{x=0.;}if y.abs()<1e-12{y=0.;}
-                if x>=0.&&y>=0.&&x+y<=1.&&coverage_cell([1.-x-y,y,x],0.001,3)
-                    .is_some_and(|cell|(cell%2) as u16==index){10000+index}else{0}
-            }));
-            let depth=png(codes,w,h,image::ExtendedColorType::L16);
-            let sha=format!("{:x}",Sha256::digest(&depth));
-            capture["nativeDepth"]["encodedBytes"]=json!(depth.len());
-            capture["nativeDepth"]["sha256"]=json!(sha);
-            capture["nativeDepthInput"]["nativeBytes"]=json!(depth);
-            pin["depth"]["encodedBytes"]=capture["nativeDepth"]["encodedBytes"].clone();
-            pin["depth"]["sha256"]=capture["nativeDepth"]["sha256"].clone();
+            let (root,capture,pin)=complementary_original(index,false);
             pins.insert(root,pin);captures.push(capture);
         }
         request["bodyAppearanceBinding"]["captures"]=Value::Array(captures);
@@ -1490,6 +1491,37 @@ mod tests{
         let duplicate=request["bodyAppearanceBinding"]["captures"][0].clone();
         request["bodyAppearanceBinding"]["captures"][1]=duplicate;
         assert!(run(&body,&request,&policy_duplicate,&membership).is_err());
+    }
+    #[test]
+    fn directly_fitted_complementary_coverage_keeps_fit_and_heldout_color_separate(){
+        for disagree in [false,true]{
+            let (body,mut request,mut scope,membership)=directly_observed_fixture(false);
+            let policy=&mut scope["retainedAppearance"];
+            policy["maximumAggregatePixels"]=json!(40_000);
+            policy["maximumAggregateEncodedBytes"]=json!(8_388_608);
+            policy["texture"]["maximumSamples"]=json!(60_000);
+            let mut captures=Vec::new();let mut pins=serde_json::Map::new();
+            for index in 0u16..6{
+                let (root,mut capture,mut pin)=complementary_original(index,disagree&&index==5);
+                let partition=if index<4{"fit"}else{"heldout"};
+                capture["partition"]=json!(partition);pin["partition"]=json!(partition);
+                pins.insert(root,pin);captures.push(capture);
+            }
+            policy["capturePins"]=Value::Object(pins);
+            request["bodyAppearanceBinding"]["captures"]=Value::Array(captures);
+            let compute=|scope:&Value|fit_direct(&body,&request,scope,&membership,&BTreeSet::new(),0.01,
+                &mut Budget::new(1<<28,1<<28),&AtomicBool::new(false)).unwrap();
+            let whole=compute(&scope);
+            assert!(whole["retainedFieldCandidate"].is_null());
+            scope["retainedAppearance"]["texture"]["complementaryIndependentCoverage"]=
+                json!({"coverageSubdivisions":3,"minimumSamplesPerCell":2});
+            let complementary=compute(&scope);
+            if disagree{assert!(complementary["retainedFieldCandidate"].is_null());continue;}
+            let chart=&complementary["retainedFieldCandidate"]["payload"]["texture"]["charts"][0];
+            assert_eq!(chart["independentCoverage"]["minimumIndependentFitChecks"],2);
+            assert_eq!(chart["independentCoverage"]["minimumIndependentHeldoutChecks"],1);
+            assert!(chart["views"].as_array().unwrap().iter().all(|row|row["supportsWholeChart"]==false));
+        }
     }
     #[test]
     fn direct_bare_body_pigment_uses_actual_rgbd_and_independent_heldout_not_an_equipped_chart(){
