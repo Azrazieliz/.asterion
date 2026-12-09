@@ -56,7 +56,7 @@ def resource_functions():
     handle = var("handle")
     def request(operation, **fields):
         return {"op": "native.query", "request": scoped_request(handle, operation=const(operation), id=get(handle, "/object"), **fields)}
-    def reader(pinned):
+    def reader(pinned, bounded=False):
         from .construction_native import and_
         page=request("readResource",start=var("start"),end=var("end"))
         checked=[]
@@ -71,11 +71,20 @@ def resource_functions():
                 compare("eq",get(page_id,"/start"),var("start")),compare("eq",get(page_id,"/end"),var("end")),
                 compare("eq",{"op":"bytes.length","bytes":get(page_id,"/bytes")},integer("sub",var("end"),var("start")))),
                 get(page_id,"/bytes"),"exact-authorized-original-resource-page"))]
+        window=[("start",integer("mul",var("index"),const(1<<20))),
+                ("end",branch(compare("lt",integer("add",var("start"),const(1<<20)),var("size")),
+                    integer("add",var("start"),const(1<<20)),var("size")))]
+        offsets={"op":"range","start":const(0),"end":var("count")}
+        joined={"op":"bytes.concat","parts":map_(offsets,"index",bind([*window,*checked],var("verified")))} if pinned else {
+            "op":"fold","value":offsets,"itemName":"index","initial":const({"nativeBytes":[]}),
+            "body":bind(window,{"op":"bytes.concat","args":[var("acc"),get(page,"/bytes")]})}
         result=record(bytes=var("bytes"),metadata=var("info"),handle=handle)
         if pinned:
             result=merge(result,record(resourcePin=var("resource_pin")))
-        return function(["handle"],bind([
+        return function(["handle","maximum"] if bounded else ["handle"],bind([
             ("reply",request("resourceInfo")),("info",get(var("reply"),"/info")),("size",get(var("info"),"/size")),
+            *([("raw_limit",require(and_(compare("gt",var("maximum"),const(0)),compare("gt",var("size"),const(0)),
+                compare("le",var("size"),var("maximum"))),const(True),"actual signed original bytes exceed the admitted source extent"))] if bounded else []),
             *([("resource_pin",require(and_(compare("eq",get(var("reply"),"/namespace"),get(handle,"/namespace")),
                 compare("ne",get(var("reply"),"/revision"),const("self")),
                 branch(compare("eq",get(handle,"/revision"),const("self")),const(True),
@@ -84,14 +93,10 @@ def resource_functions():
                     object=get(handle,"/object"),sha256=get(var("info"),"/sha256")),
                 "resolved-exact-signed-original-resource-locator"))] if pinned else []),
             ("count",integer("div",integer("add",var("size"),const((1<<20)-1)),const(1<<20))),
-            ("bytes",{"op":"fold","value":{"op":"range","start":const(0),"end":var("count")},
-                "itemName":"index","initial":const({"nativeBytes":[]}),"body":bind([
-                    ("start",integer("mul",var("index"),const(1<<20))),
-                    ("end",branch(compare("lt",integer("add",var("start"),const(1<<20)),var("size")),
-                        integer("add",var("start"),const(1<<20)),var("size"))),*checked],
-                    {"op":"bytes.concat","args":[var("acc"),var("verified") if pinned else get(page,"/bytes")]})}),
+            ("bytes",joined),
         ],result))
-    return {"read_resource":reader(False),"read_animation_original":reader(True)}
+    return {"read_resource":reader(False),"read_animation_original":reader(True),
+        "read_bounded_animation_original":reader(True,True)}
 
 
 def length(value):

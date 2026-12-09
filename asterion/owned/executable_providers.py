@@ -270,6 +270,7 @@ class ExecutableNativeConstructor:
                 "contract":contract(operation,["instruction","seed","revision",*defaults],["artifacts","objects","outputs","construction","state"],nullable=defaults)}
             native_capacity=context_capacity
             if item.derivative in ("E03","E04"):
+                plan["maximum_original_geometry_bytes"]=profile["maximum_source_bytes"]
                 native_entries["geometry_decode"]=codec(prefix+"source-geometry","glb",kernel="media.decode")
             if item.derivative in ("E01","E02","E03","E04","E05","E08"):
                 construction_profile=profile["construction"]

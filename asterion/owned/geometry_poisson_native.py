@@ -168,7 +168,8 @@ def poisson_functions(namespace,plan,entries):
     read=function(["handles"],bind([
         ("bounded",require(compare("le",length(var("handles")),const(p["maximumSources"])),const(True),"actual-depth-source-count-bound")),
     ],map_(var("handles"),"handle",bind([
-        ("raw",call("read_animation_original",var("handle"))),
+        ("raw",call("read_bounded_animation_original",var("handle"),
+            const(plan.get("maximum_original_geometry_bytes",plan.get("max_input_bytes",16<<20))))),
         ("decoded",get(native_invocation(namespace,entries["depth_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
         ("bound",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("raw"),"/resourcePin/sha256")),
             get(var("raw"),"/resourcePin"),"actual-decoded-depth-must-match-the-signed-original-resource")),

@@ -14,10 +14,13 @@ def imported_geometry_functions(namespace,plan,entries):
     functions=gltf_pose_functions("source-gltf")
     functions["geometry.import"] = function(["handles","pose"],branch(compare("eq",length(var("handles")),const(0)),const(None),bind([
         ("handle",at(require(compare("eq",length(var("handles")),const(1)),var("handles"),"one-explicit-source-geometry-per-operation"),const(0))),
-        ("raw",call("read_resource",var("handle"))),
+        ("raw",call("read_bounded_animation_original",var("handle"),
+            const(plan.get("maximum_original_geometry_bytes",plan.get("max_input_bytes",16<<20))))),
         ("decoded",get(native_invocation(namespace,entries["geometry_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
+        ("actual_original",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("raw"),"/resourcePin/sha256")),
+            const(True),"actual posed geometry must retain its exact authorized GLB bytes")),
         ("posed",call("source-gltf.pose",var("decoded"),var("pose"))),
-    ],record(source=var("handle"),original=var("decoded"),posed=var("posed"),pose=var("pose"),sourcePreserved=const(True),canonicalMutation=const(False)))))
+    ],record(source=var("handle"),resourcePin=get(var("raw"),"/resourcePin"),original=var("decoded"),posed=var("posed"),pose=var("pose"),sourcePreserved=const(True),canonicalMutation=const(False)))))
     part=var("part")
     identity=call("identity",const(namespace),const(0),record(resource=get(var("imported"),"/original/sourceSha256"),node=get(part,"/node"),
         mesh=get(part,"/mesh"),primitive=get(part,"/primitive"),role=const("posed-world-component")))
