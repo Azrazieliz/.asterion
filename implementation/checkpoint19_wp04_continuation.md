@@ -5226,3 +5226,15 @@ endpoints, not by subtracting an uncertain quotient. The predicate
 still excludes line-extension contact, multiple intersections and
 unauthorized friction or load transfer. Authored future source
 checks distinguish a reached endpoint from escape past it.
+
+E04 now applies actual authored harmonic material factors directly
+to addressed native renderer surfaces. The source spectrum is
+bounded over the entire phase, consumes signed work and storage, and
+has an independently enclosed observation. Exact integral source
+periods close both value and derivative at the retained terminal
+key. The D10 brightness law can therefore stay harmonic rather
+than becoming sampled key blending; raster exports sample the real
+native law. The optional conventional GLB explicitly withholds an
+exact harmonic curve rather than silently substituting zero-slope
+keys. A future raster fixture verifies affected and untouched
+fragments, exact loop seam and out-of-range rejection.

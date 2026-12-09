@@ -1,6 +1,7 @@
 //! Typed authored E04 material factors. Native rendering applies sampled
 //! state to its disposable materials, never replacing an original catalog row.
 use super::*;
+#[path="scene_material_harmonic.rs"]mod harmonic;
 
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
 enum Property{Color,Emissive,Opacity,Visibility,Metallic,Roughness,BaseUvOffset,NormalMapScale,OcclusionMapStrength}
@@ -66,7 +67,7 @@ fn sampler_preserved(a:Option<&Texture>,z:Option<&Texture>,animated_offset:bool)
     }
 }
 #[derive(Clone)]
-struct Channel{material:usize,property:Property,smooth:bool,values:Vec<[f64;3]>}
+struct Channel{material:usize,property:Property,smooth:bool,values:Vec<[f64;3]>,harmonic:Option<(harmonic::Law,bool)>}
 #[derive(Clone)]
 pub(super) struct Track{times:Vec<f64>,channels:Vec<Channel>}
 fn keys(value:&Value,expected:&[&str])->bool{
@@ -139,7 +140,18 @@ impl Track{
         let mut channels=Vec::new();channels.try_reserve_exact(definitions.len())?;
         let mut uses=BTreeSet::new();
         for row in definitions{
-            let (property,smooth,values)=channel(row)?;
+            let (property,smooth,values,harmonic)=if row["interpolation"]=="harmonic-periodic"{
+                let count=harmonic::Law::len(row)?;
+                let memory=harmonic::Law::retained_size(count)?;
+                *bytes=bytes.checked_add(memory).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual harmonic material spectrum")?;
+                let property=Property::parse(&row["property"])?;
+                let law=harmonic::Law::read(row,property,admit)?;
+                let closed=law.closes(exact_end)?;
+                (property,false,&[][..],Some((law,closed)))
+            }else{
+                let (property,smooth,values)=channel(row)?;
+                (property,smooth,values,None)
+            };
             let (index,part,wanted)=source_instance(row,parts,admit)?;
             let instance=instances.get(index).ok_or("E_BINDING: actual native material instance")?;
             let mut slot=None;
@@ -156,17 +168,20 @@ impl Track{
                 return Err("E_UNSUPPORTED: material factor needs its actual lit, blend or base-texture renderer path".into());
             }
             if !uses.insert((material,property)){return Err("E_CONFLICT: more than one owned material track controls a factor".into());}
-            if values.len()!=times.len(){return Err("E_CLOCK: material keys must fill the actual shared timeline exactly".into());}
+            if harmonic.is_none()&&values.len()!=times.len(){return Err("E_CLOCK: material keys must fill the actual shared timeline exactly".into());}
             let mut decoded=Vec::new();decoded.try_reserve_exact(values.len())?;
             for key in values{admit(80)?;decoded.push(parsed(key,property)?);}
-            channels.push(Channel{material,property,smooth,values:decoded});
+            channels.push(Channel{material,property,smooth,values:decoded,harmonic});
         }
         Ok(Self{times:clock,channels})
     }
     pub(super) fn len(&self)->usize{self.channels.len()}
     pub(super) fn resident(&self,memory:&mut RetainedScene)->Result<()>{
         memory.vec(&self.times)?;memory.vec(&self.channels)?;
-        for channel in &self.channels{memory.vec(&channel.values)?;}Ok(())
+        for channel in &self.channels{
+            memory.vec(&channel.values)?;
+            if let Some((law,_))=&channel.harmonic{law.resident(memory)?;}
+        }Ok(())
     }
     pub(super) fn apply(&self,time:f64,material:&mut [Material],admit:&dyn Fn(u64)->Result<()>)->Result<()>{
         admit(u64::from(usize::BITS-self.times.len().leading_zeros())*16)?;
@@ -176,6 +191,14 @@ impl Track{
         for ch in &self.channels{
             admit(128)?;
             let slot=material.get_mut(ch.material).ok_or("E_BINDING: sampled material slot")?;
+            if let Some((law,closed))=&ch.harmonic{
+                let terminal=*closed&&self.times.last().copied()==Some(time);
+                let actual=law.evaluate(time,terminal,admit)?;
+                for (k,value) in actual.into_iter().enumerate().take(ch.property.width()){
+                    ch.property.write(slot,k,value as f32)?;
+                }
+                continue;
+            }
             let v=1.-u;
             let to=if ch.smooth{u*u*(3.-2.*u)}else{u};
             let from=if ch.smooth{v*v*(3.-2.*v)}else{v};
@@ -229,8 +252,10 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
     let mut slots=BTreeMap::<(usize,Property),()>::new();
     let mut seam=true;
     for raw in definitions{
-        let (property,smooth,values)=channel(raw)?;
-        if values.len()!=times.len(){return Err("E_CLOCK: independent material key coverage".into());}
+        let harmonic=raw["interpolation"]=="harmonic-periodic";
+        let (property,smooth,values)=if harmonic{(Property::parse(&raw["property"])?,false,&[][..])}
+            else{channel(raw)?};
+        if !harmonic&&values.len()!=times.len(){return Err("E_CLOCK: independent material key coverage".into());}
         let name=raw["component"].as_str().ok_or("E_BINDING: independent material component identity")?;
         let source=raw["material"].as_u64().ok_or("E_BINDING: independent source material identity")?;
         let mut active=None;
@@ -244,19 +269,32 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         let old=base.instances.get(index).ok_or("E_BINDING: actual base instance")?;
         let new=posed.instances.get(index).filter(|v|v.node==old.node&&v.primitive==old.primitive)
             .ok_or("E_BINDING: actual posed material instance")?;
-        let last=values.len()-1;
-        let (a,z)=(parsed(&values[cell],property)?,parsed(&values[end],property)?);
-        let (initial,terminal)=(parsed(&values[0],property)?,parsed(&values[last],property)?);
-        // Cubics have repeated endpoint controls. For linear clips this
-        // narrow independent C1 proof requires actual zero edge tangents.
-        let closed=initial==terminal&&(
-            if property==Property::Visibility{parsed(&values[last-1],property)?==terminal}
-            else{smooth||(parsed(&values[1],property)?==initial&&parsed(&values[last-1],property)?==terminal)});
+        let (a,z,expected,closed,harmonic_oracle)=if harmonic{
+            let (bounds,magnitude,closed)=b.with_live_scope(|b|{
+                b.reserve(u64::try_from(harmonic::Law::retained_size(harmonic::Law::len(raw)?)?)?)?;
+                let law=harmonic::Law::read(raw,property,|work|b.charge(work,c))?;
+                let closed=law.closes(&timeline["duration"])?;
+                let (bounds,magnitude)=law.independently_observe(time,closed&&time==final_time,b,c)?;
+                Ok((bounds,magnitude,closed))
+            })?;
+            let estimate=bounds.map(|r|r.low*0.5+r.high*0.5);
+            (estimate,estimate,estimate,closed,Some((bounds,magnitude)))
+        }else{
+            let last=values.len()-1;
+            let (a,z)=(parsed(&values[cell],property)?,parsed(&values[end],property)?);
+            let (initial,terminal)=(parsed(&values[0],property)?,parsed(&values[last],property)?);
+            // Cubics have repeated endpoint controls. For linear clips this
+            // narrow independent C1 proof requires actual zero edge tangents.
+            let closed=initial==terminal&&(
+                if property==Property::Visibility{parsed(&values[last-1],property)?==terminal}
+                else{smooth||(parsed(&values[1],property)?==initial&&parsed(&values[last-1],property)?==terminal)});
+            let v=1.-u;
+            let before=if smooth{v*v*v+3.*u*v*v}else{v};
+            let after=if smooth{u*u*u+3.*v*u*u}else{u};
+            let expected=std::array::from_fn(|k|if property==Property::Visibility||cell==end||u==0.{a[k]}else{before*a[k]+after*z[k]});
+            (a,z,expected,closed,None)
+        };
         seam&=closed;
-        let v=1.-u;
-        let before=if smooth{v*v*v+3.*u*v*v}else{v};
-        let after=if smooth{u*u*u+3.*v*u*u}else{u};
-        let expected:[f64;3]=std::array::from_fn(|k|if property==Property::Visibility||cell==end||u==0.{a[k]}else{before*a[k]+after*z[k]});
         let mut actual=[0.;3];let mut matched=0usize;let mut target=None;
         let faces=part.get("faceMaterials").and_then(Value::as_array);
         for face in 0..old.geometry.triangles.len(){
@@ -278,7 +316,14 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
                 // arithmetic order. Signed UV offsets can cancel near zero.
                 let tolerance=expected[k].abs()*f64::from(f32::EPSILON)*2.+f64::from(f32::from_bits(1))
                     +a[k].abs().max(z[k].abs())*f64::EPSILON*8.;
-                if !factor.is_finite()||(f64::from(factor)-actual_target).abs()>tolerance
+                if let Some((bounds,magnitude))=harmonic_oracle{
+                    let bound=bounds[k];
+                    let residual=(magnitude.max(bound.low.abs()).max(bound.high.abs())*f64::from(f32::EPSILON)*4.)
+                        .max(f64::from(f32::from_bits(1)));
+                    if !factor.is_finite()||f64::from(factor)<bound.low-residual||f64::from(factor)>bound.high+residual{
+                        return Err("E_BINDING: sampled material differs from independently enclosed authored harmonic law".into());
+                    }
+                }else if !factor.is_finite()||(f64::from(factor)-actual_target).abs()>tolerance
                     ||((u==0.||property==Property::Visibility)&&factor.to_bits()!=(actual_target as f32).to_bits()){
                     return Err("E_BINDING: actual renderer material factor differs from independent authored curve".into());
                 }
@@ -291,7 +336,7 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         result.push(json!({"component":name,"sourceMaterial":source,"property":raw["property"],"rendererPath":property.renderer_path(),
             "sampledActual":&actual[..property.width()],
             "discreteMaskVisibility":(property==Property::Visibility).then_some(a[0]==1.),
-            "posedFaces":matched,"closedValueAndDerivative":closed}));
+            "posedFaces":matched,"closedValueAndDerivative":closed,"actualHarmonicSourceLaw":harmonic}));
     }
     for (i,(old,new)) in base.materials.iter().zip(&posed.materials).enumerate(){
         for property in Property::ALL{

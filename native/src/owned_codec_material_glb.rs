@@ -28,6 +28,9 @@ impl Factor{
     fn ty(self)->&'static str{match self.width(){4=>"VEC4",3=>"VEC3",2=>"VEC2",_=>"SCALAR"}}
 }
 fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
+    if row["interpolation"]=="harmonic-periodic"{
+        return Err(unsupported("native harmonic material factors require bounded conventional approximation; no exact GLB curve exists"));
+    }
     let keys=row.as_object().ok_or("E_TYPE: actual native material record")?;
     if keys.len()!=5||!["component","material","property","interpolation","values"].iter().all(|k|keys.contains_key(*k)){
         return Err("E_TYPE: exact native material animation fields".into());

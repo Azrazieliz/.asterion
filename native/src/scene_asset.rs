@@ -2003,6 +2003,41 @@ mod tests{
                     {"component":"acted","material":0,"property":"emissive-linear-rgb","interpolation":"smooth-c1","values":[[0.,0.,0.],[0.,0.,0.25],[0.,0.,0.]]}]}}})
     }
     #[test]
+    fn actual_native_material_harmonic_is_not_sampled_key_blending()->Result<()>{
+        let mut source=authored_material_fixture();
+        let times=json!([{"numerator":0,"denominator":1},{"numerator":1,"denominator":1},{"numerator":6,"denominator":1}]);
+        source["timeline"]["times"]=times.clone();source["timeline"]["duration"]=times[2].clone();
+        source["timeline"]["materialChannels"]=json!({"schema":"asterion.native-material-timeline/1",
+            "times":times,"channels":[{"component":"acted","material":0,"property":"base-color-linear-rgb",
+                "interpolation":"harmonic-periodic","period":{"numerator":3,"denominator":1},
+                "offset":[0.60,0.2,0.2],"terms":[{"order":1,"sin":[0.,0.,0.],"cos":[0.08,0.,0.]}]}]});
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let resolve=|_:&str,_:usize,_:&AtomicBool|Err("no fixture resources".into());
+        let mut view=explicit_fixture_view();view["mode"]=json!("surface");
+        view["animation"]=json!(0);view["loopAnimation"]=json!(false);
+        let mut work=0;
+        let first=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        view["time"]=json!(1.5);
+        let mid=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        let observed=&mid.metadata["sampledMaterialObservation"];
+        assert_eq!(observed["closedValueAndDerivative"],true);
+        assert_eq!(observed["channels"][0]["actualHarmonicSourceLaw"],true);
+        assert!((observed["channels"][0]["sampledActual"][0].as_f64().unwrap()-0.52).abs()<2e-7);
+        view["time"]=json!(6);
+        let end=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        assert_eq!(first.rgba,end.rgba);
+        let mut changed=false;
+        for (i,&id) in first.face_ids.iter().enumerate(){
+            let a=&first.rgba[i*4..(i+1)*4];let z=&mid.rgba[i*4..(i+1)*4];
+            if id==0{changed|=a!=z;}else if id==1{assert_eq!(a,z);}
+        }
+        assert!(changed);
+        source["timeline"]["materialChannels"]["channels"][0]["terms"][0]["cos"][0]=json!(0.6);
+        assert!(rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn actual_material_curves_recolor_only_the_owned_face_and_observe_the_real_blend()->Result<()>{
         let source=authored_material_fixture();let c=AtomicBool::new(false);let budget=RenderBudget::default();
         let mut view=explicit_fixture_view();view["mode"]=json!("surface");view["animation"]=json!(0);view["loopAnimation"]=json!(false);

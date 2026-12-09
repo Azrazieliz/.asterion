@@ -69,12 +69,20 @@ def _signature(scene, solved, truth, maximum_extent):
     mat_times = list(map(qtime, timeline["materialChannels"]["times"]))
     assert mat_times[0] == 0 and mat_times[-1] == DURATION
     assert mat_times == sorted(set(mat_times)) and len(mat_times) <= maximum_extent
-    for time, values in zip(mat_times, highlight["values"], strict=True):
-        channel = truth["highlight"]["channel"]
-        _close(values[channel], 0.60+0.08*math.cos(2. * math.pi * float(time)/3.), truth["maximumHighlightError"])
-    left = highlight["values"][0]
-    for a,z in zip(left,highlight["values"][-1],strict=True):
-        _close(a,z,truth["maximumHighlightError"])
+    channel = truth["highlight"]["channel"]
+    if highlight["interpolation"] == "harmonic-periodic":
+        assert qtime(highlight["period"]) == 3
+        (term,) = highlight["terms"]
+        assert term["order"] == 1
+        _close(highlight["offset"][channel],0.60,truth["maximumHighlightError"])
+        _close(term["sin"][channel],0.,truth["maximumHighlightError"])
+        _close(term["cos"][channel],0.08,truth["maximumHighlightError"])
+    else:
+        for time, values in zip(mat_times, highlight["values"], strict=True):
+            _close(values[channel], 0.60+0.08*math.cos(2. * math.pi * float(time)/3.), truth["maximumHighlightError"])
+        left = highlight["values"][0]
+        for a,z in zip(left,highlight["values"][-1],strict=True):
+            _close(a,z,truth["maximumHighlightError"])
     return highlight
 
 
