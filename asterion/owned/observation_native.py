@@ -14,6 +14,7 @@ from .closure_native import tree_functions
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
 from .production_native import length, integer, native_invocation, value_functions, resource_functions
 from .construction_native import and_, range_, fold, native_functions, flat
+from .image_window_native import image_window_functions
 
 
 def product(values):
@@ -73,10 +74,13 @@ def observation_program(namespace, plan, operations):
         ], require(and_(compare("eq", get(var("image"), "/index"), get(inputs, "/embeddedImage")),
             compare("eq", get(var("image"), "/state"), const("materialized"))), get(var("image"), "/bytes"), "actual-acquired-embedded-source-image"))
         actual_bytes = branch(compare("eq", get(inputs, "/embeddedImage", None), const(None)), actual_bytes, embedded)
+    direct_image = compare("eq", get(inputs, "/embeddedImage", None), const(None))
+    if modality == "image":
+        functions.update(image_window_functions(plan))
     prefix = [
-        ("read", call("read_resource", handle)),
+        ("read", branch(direct_image, call("image.describe", handle), call("read_resource", handle)) if modality == "image" else call("read_resource", handle)),
         ("extent", require(compare("le", get(var("read"), "/metadata/size"), const(plan["maximum_source_bytes"])), const(True), "actual-source-bytes-within-observation-grant")),
-        ("decoded_source", get(native_invocation(namespace, entries["decode"], record(bytes=actual_bytes,
+        ("decoded_source", branch(direct_image, var("read"), get(native_invocation(namespace, entries["decode"], record(bytes=actual_bytes)), "/result")) if modality == "image" else get(native_invocation(namespace, entries["decode"], record(bytes=actual_bytes,
             **({"track":get(inputs, "/track", None)} if modality in ("audio", "video") else {}),
             **({"schedule":get(inputs, "/schedule", None)} if modality == "video" else {}))), "/result")),
     ]
@@ -95,7 +99,8 @@ def observation_program(namespace, plan, operations):
             ("complete", require(compare("le", var("count"), const(plan["maximum_windows"])), const(True), "complete-source-observation-needs-admitted-window-frontier")),
         ])
         observed = map_(range_(var("count")), "window", bind([
-            ("window_value", call("observation.window", var("source"), var("window"))),
+            ("window_value", branch(direct_image, call("image.window", handle, var("decoded_source"), var("window")),
+                call("observation.window", var("source"), var("window"))) if modality == "image" else call("observation.window", var("source"), var("window"))),
             ("selection", merge(get(var("window_value"), "/selection"), record(
                 sampleRate=get(var("decoded_source"), "/sampleRate", None), positions=get(var("decoded_source"), "/positions", None), durations=get(var("decoded_source"), "/durations", None)))),
             ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=record(source=sample_source, selection=var("selection"), objective=get(inputs, "/objective")))), "/result")),

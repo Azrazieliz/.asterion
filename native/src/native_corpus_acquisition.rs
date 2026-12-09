@@ -38,6 +38,18 @@ fn authority_scope(configuration:&Value)->Result<String>{
     if let Some(corpora)=scope["corpora"].as_object_mut(){for value in corpora.values_mut(){identity(&mut value["resource"]);}}
     operative::digest("native-corpus-acquisition-authority",&scope)
 }
+fn require_corpus_construction_right(declaration:&Value,now:u64)->Result<()>{
+    if declaration["rightsReceipt"].as_str().is_none_or(str::is_empty)||
+        declaration["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|value|value=="train_owned_candidate"))||
+        declaration["notBefore"].as_u64().is_none_or(|time|time>now)||
+        declaration["expires"].as_u64().is_none_or(|time|time<=now){
+        return Err("E_PERMISSION: actual original corpus construction right is absent or expired".into());
+    }
+    Ok(())
+}
+fn current_corpus_time(session:&NativeSession)->Result<u64>{
+    Ok(session.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))
+}
 fn expected_window(recipe:&Value,checkpoint:&Value,counts:&BTreeMap<String,u64>)->Result<Vec<(String,u64)>>{
     let stages=recipe["stages"].as_array().ok_or("E_TYPE: actual curriculum stages")?;let mut schedule=Vec::new();let mut total=0u64;let mut cursors=BTreeMap::new();
     for stage in stages{
@@ -83,6 +95,7 @@ impl NativeSession{
     }
     fn corpus_info(&self,configuration:&Value,name:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(name).ok_or("E_PERMISSION: actual requested corpus is outside the granted source bank")?;
+        require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
         if declaration["kind"]=="nexus-snapshot"{return nexus::info(self,configuration,name,b);}
         let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("info");
         let result=self.query_metered(&query,b,cancel.clone())?;
@@ -93,12 +106,11 @@ impl NativeSession{
     }
     fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
+        require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
         let result=if declaration["kind"]=="nexus-snapshot"{nexus::sample(self,configuration,corpus,ordinal,b)?}else{
             let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);self.query_metered(&query,b,cancel.clone())?};
         let actual_row=if declaration["kind"]=="nexus-snapshot"{nexus::resolved_sample(&result["sample"],configuration)?}else{result["sample"].clone()};let row=&actual_row;
-        if declaration.get("indexDigest").is_some_and(|expected|result["indexDigest"]!=*expected)||result["ordinal"]!=ordinal||row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]||
-            declaration["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|value|value=="train_owned_candidate"))||
-            declaration["notBefore"].as_u64().is_none_or(|time|time>self.now)||declaration["expires"].as_u64().is_none_or(|time|time<=self.now){
+        if declaration.get("indexDigest").is_some_and(|expected|result["indexDigest"]!=*expected)||result["ordinal"]!=ordinal||row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]{
             return Err("E_PERMISSION: actual original corpus sample is not currently granted construction evidence".into());
         }
         let groups=row["groups"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual source/identity/work evidence groups required")?;
@@ -110,7 +122,8 @@ impl NativeSession{
         let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut evidence=BTreeSet::from([operative::field(&result,"sampleDigest")?.to_owned()]);
         let mut retained=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;let mut handles=BTreeMap::new();
         for(name,source)in sources{
-            b.branch()?;let handle=scoped(&source["resource"],configuration)?;let mut query=handle.clone();query["id"]=handle["object"].clone();
+            b.branch()?;require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+            let handle=scoped(&source["resource"],configuration)?;let mut query=handle.clone();query["id"]=handle["object"].clone();
             if source["kind"]=="native-record"{
                 query["operation"]=json!("get");let actual=self.query_metered(&query,b,cancel.clone())?;
                 let record=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual paired native label record")?[0].clone();
@@ -141,13 +154,30 @@ impl NativeSession{
             if (enrolled["modality"]=="native-record")!=(sources[source]["kind"]=="native-record"){return Err("E_TYPE: native labels and original media need their actual source preparation path".into());}
             let selection=select(&preparation["selection"],&Value::Object(originals.clone()),b,0)?;
             let request=json!({"operation":operation,"revision":self.source.revision(),"inputs":{"resource":handle,"selection":selection,"revision":self.source.revision()}});
+            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
             let output=self.invoke_metered(&request,b,cancel.clone())?;
+            require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
             // These exact observations become independently portable learned
             // parameters and owned evidence. Local-only temporary clipping
             // cannot be widened into an exported acquisition artifact.
             self.check_output_retention(&output["dependencies"],"export",cancel)?;
             if output["result"]["canonicalWrite"]!=false||output["result"]["empiricalTruthNotInvented"]!=true||output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["source"]["resource"]!=*handle{
                 return Err("E_INTEGRITY: actual raw preparation lost original authority, source or selection".into());
+            }
+            // Bind the consumed observation to the independent source query,
+            // not merely the preparation provider's asserted authority flags.
+            let observed=&output["result"]["source"];
+            if output["receipt"].is_null(){return Err("E_INTEGRITY: actual raw preparation receipt absent".into());}
+            if sources[source]["kind"]=="original-media"{
+                let original=&originals[source];
+                if observed["sha256"]!=original["sha256"]||observed["bytes"]!=original["size"]||
+                    observed["mime"]!=original["mime"]||observed["selection"]!=selection||
+                    observed["modality"]!=enrolled["modality"]||
+                    observed.get("decodedSourceSha256").is_some_and(|digest|digest!=&original["sha256"]){
+                    return Err("E_INTEGRITY: prepared observation differs from actual pinned original or selection".into());
+                }
+            }else if output["result"]["fields"]["native"]!=originals[source]{
+                return Err("E_INTEGRITY: prepared native label differs from actual signed source record".into());
             }
             let held=crate::native_program::value_bytes(&output,b.limits.memory_bytes,0)?;let _output=self.reserve_external(held)?;
             for(name,pointer)in preparation["fields"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual prepared field bindings")?{
@@ -161,6 +191,7 @@ impl NativeSession{
             receipts.push(json!({"operation":operation,"source":source,"sourceObservation":output["result"]["source"],
                 "execution":operative::digest("native-acquisition-preparation-execution",&output["receipt"])?,"fields":preparation["fields"]}));
         }
+        require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
         if used!=sources.keys().cloned().collect(){return Err("E_EVIDENCE: claimed acquisition source was never actually consumed".into());}
         let mut sample=json!({"ordinal":ordinal,"fields":fields,"evidence":evidence,"groups":groups,"preparation":receipts,
             "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":"construction","mediaAssets":media});
@@ -362,5 +393,20 @@ impl NativeSession{
         let key=format!("{}@{}/{}",owner,revision,object);let mut configuration=json!({"resourceCapabilities":{}});
         let mut wider=resource.clone();wider["path"]=json!("/ambient/source");configuration["resourceCapabilities"][&key]=wider;
         assert!(scoped(&resource,&configuration).is_err());
+    }
+}
+
+#[cfg(test)]
+mod corpus_right_tests {
+    use super::*;
+    #[test]
+    fn construction_right_is_checked_at_each_observed_time() {
+        let mut grant=json!({"rightsReceipt":"owner-right","purposes":["train_owned_candidate"],"notBefore":10,"expires":20});
+        assert!(require_corpus_construction_right(&grant,9).is_err());
+        assert!(require_corpus_construction_right(&grant,10).is_ok());
+        assert!(require_corpus_construction_right(&grant,19).is_ok());
+        assert!(require_corpus_construction_right(&grant,20).is_err());
+        grant["purposes"]=json!(["library_read"]);
+        assert!(require_corpus_construction_right(&grant,15).is_err());
     }
 }

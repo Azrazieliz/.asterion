@@ -12,6 +12,7 @@ from .resolver_native import const, var, record, get, at, bind, call, compare, b
 from .production_native import length, integer, native_invocation, resource_functions, scoped_request
 from .construction_native import and_, range_
 from .observation_native import window_functions, product
+from .image_window_native import image_window_functions
 
 
 def preparation_contract(name):
@@ -43,6 +44,10 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         ("decoded", get(native_invocation(namespace, operations[plan["entries"]["decode"]], record(bytes=get(var("read"), "/bytes"),
             **({"track": get(selection, "/track", None)} if modality in ("audio", "video") else {}),
             **({"schedule": get(selection, "/schedule", None)} if modality == "video" else {}))), "/result"))]
+    if modality == "image":
+        functions.update(image_window_functions(plan))
+        # Do not call read_resource or materialize the full decoded raster.
+        prefix = [("read", call("image.describe", handle)), ("decoded", var("read"))]
     source = record(resource=handle, sha256=get(var("read"), "/metadata/sha256"), bytes=get(var("read"), "/metadata/size"),
         mime=get(var("read"), "/metadata/mime"), modality=const(modality), selection=selection,
         interpretation=const("actual-decoded-source"), claimsCanonicalTruth=const(False))
@@ -54,7 +59,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             ("count", call("observation.window-count", var("source"))),
             ("ordinal", get(selection, "/window", 0)),
             ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
-                call("observation.window", var("source"), var("ordinal")), "actual-acquisition-window"))])
+                call("image.window", handle, var("decoded"), var("ordinal")) if modality == "image" else call("observation.window", var("source"), var("ordinal")), "actual-acquisition-window"))])
         inside = []
         for axis, size in enumerate(extent):
             coordinate = integer("rem", integer("div", var("index"), product([const(n) for n in extent[axis + 1:]])), const(size))
@@ -64,6 +69,9 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         if modality == "audio":
             fields = merge(fields, record(sampleLengths=record(shape=const([1]), dtype=const("int64"), values=array(at(get(var("window"), "/selection/validExtent"), const(1)))),
                 sampleRate=record(shape=const([1]), dtype=const("int64"), values=array(get(var("decoded"), "/sampleRate")))))
+        if modality == "image":
+            source = merge(source, record(decodedSourceSha256=get(var("window"), "/sourceSha256"),
+                nativeMetadata=get(var("window"), "/native")))
         source = merge(source, record(window=get(var("window"), "/selection"), windows=var("count"), paddingIsObserved=const(False),
             clock=record(positions=get(var("decoded"), "/positions", None), durations=get(var("decoded"), "/durations", None), sampleRate=get(var("decoded"), "/sampleRate", None))))
     elif modality == "text":
