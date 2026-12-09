@@ -25,6 +25,33 @@ impl Column {
         (0..2).all(|i|self.extents[i][0]<z.extents[i][1]&&z.extents[i][0]<self.extents[i][1])
     }
 }
+#[derive(Clone,Copy)]
+pub(in super::super::super) struct Yaw{pub pivot:[f64;3],pub axis:usize,pub parameter:f64}
+fn original_vertex(p:[f64;3],yaw:Option<Yaw>,b:&mut Budget,c:&AtomicBool)->Result<RationalVertex>{
+    if let Some(y)=yaw{RationalVertex::yaw_binary64(p,y.pivot,y.axis,y.parameter,b,c)}
+    else{RationalVertex::from_binary64(p,b,c)}
+}
+pub(in super::super::super) fn yaw_volume(triangles:&[Triangle],column:Column,yaw:Yaw,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    column.check()?;
+    if triangles.len()<4||column.axes.contains(&yaw.axis){return Err("E_BINDING: original yaw hull and horizontal clipping axes".into());}
+    b.with_live_scope(|b|{
+        b.reserve(bytes(triangles.len(),128)?)?;
+        let mut shell=Vec::new();shell.try_reserve_exact(triangles.len())?;
+        for t in triangles{
+            let mut face=Vec::new();
+            for p in t{append(&mut face,&original_vertex(*p,Some(yaw),b,c)?,b,c)?;}
+            shell.push(face);
+        }
+        for (i,&axis) in column.axes.iter().enumerate(){
+            let [lo,hi]=column.extents[i];
+            shell=clip(shell,axis,lo,0.,Ordering::Greater,b,c)?;
+            if shell.is_empty(){return Ok(Range::exact(0.));}
+            shell=clip(shell,axis,hi,0.,Ordering::Less,b,c)?;
+            if shell.is_empty(){return Ok(Range::exact(0.));}
+        }
+        observed_volume(&shell,b,c)
+    })
+}
 fn append(poly:&mut Polygon,point:&RationalVertex,b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.charge(16,c)?;
     if poly.last()!=Some(point){
@@ -327,7 +354,7 @@ pub(in super::super::super) fn section(triangles:&[Triangle],axis:usize,level:f6
 }
 pub(in super::super::super) fn section_strip(triangles:&[Triangle],axis:usize,level:f64,offset:f64,
     strip:Option<(usize,[f64;2],f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
-    section_measure(triangles,axis,level,offset,strip,None,b,c)
+    section_measure(triangles,axis,level,offset,strip,None,None,None,b,c)
 }
 /// Independent cap integral of max(head-y,0) over the actual rigid
 /// section, in the floor-independent world vertical datum. Opposite
@@ -338,14 +365,24 @@ pub(in super::super::super) fn wet_section_pressure(triangles:&[Triangle],axis:u
     if vertical>=3||vertical==axis||vertical==strip.0||!head.defined||!rise.is_finite(){
         return Err("E_BINDING: original wet strip vertical ordinate".into());
     }
-    let low=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.low,rise)),b,c)?;
-    let high=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.high,rise)),b,c)?;
+    let low=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.low,rise)),None,None,b,c)?;
+    let high=section_measure(triangles,axis,level,offset,Some(strip),Some((vertical,head.high,rise)),None,None,b,c)?;
     let bounds=Range::interval(low.low,high.high);
     if !bounds.defined{return Err("E_EVIDENCE: inconsistent actual wet strip cap pressure enclosure".into());}
     Ok(bounds)
 }
+/// First moment of a closed rigid section about the actual bearing,
+/// along the transverse axis. This independently supplies the torque
+/// lever even where a centroid shortcut on the exterior would be wrong.
+pub(in super::super::super) fn yaw_section_arm(triangles:&[Triangle],axis:usize,level:f64,strip:(usize,[f64;2],f64),
+    yaw:Yaw,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if axis>=3||axis==yaw.axis||strip.0==axis||strip.0==yaw.axis||strip.0>=3{
+        return Err("E_BINDING: original surface strip force normal and bearing lever axes".into());
+    }
+    section_measure(triangles,axis,level,0.,Some(strip),None,Some(yaw),Some((strip.0,yaw.pivot[strip.0])),b,c)
+}
 fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:Option<(usize,[f64;2],f64)>,
-    wet:Option<(usize,f64,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    wet:Option<(usize,f64,f64)>,yaw:Option<Yaw>,arm:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.with_live_scope(|b|{
         let plane=RationalPlane::axis_pullback(axis,level,offset,b,c)?;
         b.reserve(plane.resident_bytes()?)?;
@@ -353,8 +390,7 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
         let mut inside=false;let mut outside=false;
         for face in triangles{
             b.charge(42,c)?;
-            let verts=[RationalVertex::from_binary64(face[0],b,c)?,RationalVertex::from_binary64(face[1],b,c)?,
-                RationalVertex::from_binary64(face[2],b,c)?];
+            let verts=[original_vertex(face[0],yaw,b,c)?,original_vertex(face[1],yaw,b,c)?,original_vertex(face[2],yaw,b,c)?];
             let resident=verts.iter().try_fold(0u64,|acc,v|->Result<u64>{
                 Ok(acc.checked_add(v.resident_bytes()?).ok_or("E_LIMIT: actual rational section face")?)
             })?;
@@ -421,7 +457,20 @@ fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:O
                 }
                 measure=measure.mul(sum.div(Range::exact(3.)));
             }
+            if let Some((transverse,pivot))=arm{
+                let mut sum=Range::exact(0.);
+                for p in [&ring[0],&ring[i],&ring[i+1]]{
+                    b.charge(42,c)?;
+                    let (_,r)=p.presentation(b,c)?;
+                    sum=sum.add(Range::interval(r[transverse][0],r[transverse][1]).sub(Range::exact(pivot)));
+                }
+                measure=measure.mul(sum.div(Range::exact(3.)));
+            }
             area=area.add(measure);
+        }
+        if arm.is_some(){
+            if !area.defined{return Err("E_NUMERIC: finite exact native bearing first moment".into());}
+            return Ok(if inside&&outside{area}else{Range::interval(area.low.min(0.),area.high.max(0.))});
         }
         if !area.defined||area.high<0.{return Err("E_NUMERIC: valid exact native submerged section area".into());}
         Ok(Range::interval(if (strip.is_some()&&wet.is_none())||inside&&outside{area.low.max(0.)}else{0.},area.high))
@@ -482,14 +531,18 @@ pub(in super::super::super) fn exterior_pressure_wrench(triangles:&[Triangle],co
 }
 pub(in super::super::super) fn exterior_spatial_wrench(triangles:&[Triangle],column:Column,vertical:usize,
     shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
-    exterior_clipped_wrench(triangles,column,vertical,shift,head_above_datum,datum,minimum_clearance,None,b,c)
+    exterior_clipped_wrench(triangles,column,vertical,shift,head_above_datum,datum,minimum_clearance,None,None,b,c)
 }
 pub(in super::super::super) fn wet_exterior_wrench(triangles:&[Triangle],column:Column,vertical:usize,
     shift:[f64;3],head:f64,datum:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
-    exterior_clipped_wrench(triangles,column,vertical,shift,Range::exact(head).sub(Range::exact(datum)),datum,0.,Some(head),b,c)
+    exterior_clipped_wrench(triangles,column,vertical,shift,Range::exact(head).sub(Range::exact(datum)),datum,0.,Some(head),None,b,c)
+}
+pub(in super::super::super) fn yaw_exterior(triangles:&[Triangle],column:Column,
+    yaw:Yaw,head:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    exterior_clipped_wrench(triangles,column,yaw.axis,[0.;3],head,datum,minimum_clearance,None,Some(yaw),b,c)
 }
 fn exterior_clipped_wrench(triangles:&[Triangle],column:Column,vertical:usize,
-    shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,surface:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,surface:Option<f64>,yaw:Option<Yaw>,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     column.check()?;
     if vertical>=3||column.axes.contains(&vertical)||!head_above_datum.defined||shift.iter().any(|v|!v.is_finite()){
         return Err("E_BINDING: original independently observed wet exterior projected axes".into());
@@ -514,7 +567,7 @@ fn exterior_clipped_wrench(triangles:&[Triangle],column:Column,vertical:usize,
                 let mut original=Vec::with_capacity(3);
                 b.reserve(3*96)?;
                 for point in face{
-                    append(&mut original,&RationalVertex::from_binary64(*point,b,c)?,b,c)?;
+                    append(&mut original,&original_vertex(*point,yaw,b,c)?,b,c)?;
                 }
                 let normals=[
                     RationalVertex::orientation(&original[0],&original[1],&original[2],column.axes[0],b,c)?,
@@ -786,6 +839,29 @@ mod planar_strip_fixtures{
 #[cfg(test)]
 mod free_surface_moment_fixtures{
     use super::*;
+    #[test]
+    fn exact_original_bearing_cap_first_moment_matches_separately_integrated_outer_torque(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let left=Column{axes:[0,2],extents:[[-2.,0.5],[-2.,2.]]};
+        let right=Column{axes:[0,2],extents:[[0.5,2.],[-2.,2.]]};
+        let r=Range::exact;
+        let old=Yaw{axis:1,pivot:[0.;3],parameter:0.};
+        let arm=yaw_section_arm(&original,0,0.5,(2,[-2.,2.],0.),old,&mut b,&c).unwrap();
+        let encloses=|a:Range,z:f64|a.low<=z&&z<=a.high;
+        assert!(encloses(arm,1./48.));
+        let full=yaw_exterior(&original,left,old,r(2.),0.,0.1,&mut b,&c).unwrap()
+            .add(yaw_exterior(&original,right,old,r(3.),0.,0.1,&mut b,&c).unwrap());
+        assert!(encloses(full.moment[1],-1./48.));
+        let new=Yaw{parameter:0.25,..old};
+        let old_volume=yaw_volume(&original,right,old,&mut b,&c).unwrap();
+        let new_volume=yaw_volume(&original,right,new,&mut b,&c).unwrap();
+        let total=yaw_volume(&original,left,new,&mut b,&c).unwrap().add(new_volume);
+        assert!(encloses(total,1./6.)&&(old_volume.low>new_volume.high||new_volume.low>old_volume.high));
+        let (point,_) = RationalVertex::yaw_binary64(x,[0.;3],1,0.25,&mut b,&c).unwrap().presentation(&mut b,&c).unwrap();
+        assert!((point[0]-15./17.).abs()<1e-14&&(point[2]+8./17.).abs()<1e-14);
+    }
     #[test]
     fn actual_partially_wet_neighbours_have_distinct_truncated_cap_pressure_and_conserve_original_volume(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);

@@ -71,6 +71,35 @@ impl RationalVertex{
             Self::with(a.vector(point,e)?,a.shift(&BigInt::from(1u8),e.unsigned_abs()as usize)?,a)
         })
     }
+    /// Rigid right-handed axial rotation through exact stereographic
+    /// parameter u = tan(theta/2). The homogeneous coordinates preserve
+    /// unit-circle rigidity and topology; no rounded vertex decides a
+    /// pressure-bearing cell or contact side.
+    pub(crate) fn yaw_binary64(point:Point,pivot:Point,axis:usize,u:f64,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if axis>=3||!u.is_finite()||point.iter().chain(&pivot).any(|x|!x.is_finite()){
+            return Err("E_TYPE: finite original rigid yaw coordinate, pivot and parameter".into());
+        }
+        if u==0.{return Self::from_binary64(point,b,c);}
+        work(b,c,|m|{
+            let pe=exponent(point.into_iter().chain(pivot).chain([1.]));
+            let pu=exponent([u,1.].into_iter());
+            let p=m.vector(point,pe)?;let o=m.vector(pivot,pe)?;
+            let q=m.scaled(u,pu)?;let one=m.scaled(1.,pu)?;
+            let one2=m.mul(&one,&one)?;let u2=m.mul(&q,&q)?;
+            let scale=m.add(&one2,&u2)?;let co=m.sub(&one2,&u2)?;
+            let s=m.mul(&q,&one)?;let si=m.add(&s,&s)?;
+            let (i,j)=((axis+1)%3,(axis+2)%3);
+            let d=m.sub(&p[i],&o[i])?;let k=m.sub(&p[j],&o[j])?;
+            let a=m.mul(&co,&d)?;let z=m.mul(&si,&k)?;let i_rot=m.sub(&a,&z)?;
+            let a=m.mul(&si,&d)?;let z=m.mul(&co,&k)?;let j_rot=m.add(&a,&z)?;
+            let p_i=m.mul(&o[i],&scale)?;let p_j=m.mul(&o[j],&scale)?;
+            let mut result=std::array::from_fn(|_|BigInt::from(0u8));
+            result[i]=m.add(&p_i,&i_rot)?;result[j]=m.add(&p_j,&j_rot)?;
+            result[axis]=m.mul(&p[axis],&scale)?;
+            let denominator=m.shift(&scale,pe.unsigned_abs()as usize)?;
+            Self::with(result,denominator,m)
+        })
+    }
     /// Evaluate an exact material point without rounding its world coordinates.
     pub(crate) fn from_binary64_barycentric(triangle:Triangle,weights:Point,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         if triangle.iter().flatten().any(|v|!v.is_finite())||

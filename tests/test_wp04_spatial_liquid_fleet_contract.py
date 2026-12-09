@@ -68,5 +68,13 @@ def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
     assert validate({**native,"verticalResponse":floating},scope)
     assert not validate({**native,"cells":[],"verticalResponse":floating},scope)
     assert not validate({**native,"cells":[0],"verticalResponse":{**floating,"maximumFreeSurfaceHeadIterations":0}},scope)
+    bearing={"schema":"asterion.native-hydrostatic-vertical-bearing/1","pivotMetres":[0.,0.,0.],
+             "axialMomentOfInertiaKgMetresSquared":0.5,"maximumAbsAngleRadians":0.5,
+             "maximumAngularSpeedRadiansPerSecond":2.,"maximumProjectionErrorMetres":1e-6,
+             "maximumAngleRepresentationErrorRadians":1e-7,"maximumAngularImpulseErrorNewtonMetreSeconds":1e-8,
+             "maximumAngularPressureWorkResidualJoules":1e-5}
+    assert validate({**native,"dragKgPerSecond":0,"angularResponse":bearing},scope)
+    assert not validate({**native,"angularResponse":bearing},scope)
+    assert not validate({**native,"dragKgPerSecond":0,"angularResponse":bearing,"verticalResponse":vertical},scope)
     limits["coordinates"]=3
     assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]

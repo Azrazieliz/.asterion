@@ -1438,6 +1438,51 @@ mod future_liquid_source_fixtures{
         let mut missing=diagonal.clone();
         missing["channel"]["immersedPlanarSolid"]["cells"]=json!([0,1,2,4]);
         assert!(animate(&planar_program,&missing,&mut budget(),&c).is_err());
+        // A genuine fixed bearing is not angular authoring. Higher head
+        // on the right drives the tetrahedron clockwise about +Y since
+        // the submerged seam lies above its pivot in +Z. Rotation
+        // redistributes the same original volume and is paid by water.
+        let mut angular=diagonal.clone();
+        let body=&mut angular["channel"]["immersedPlanarSolid"];
+        body["dragKgPerSecond"]=json!(0.);
+        body["angularResponse"]=json!({"schema":"asterion.native-hydrostatic-vertical-bearing/1",
+            "pivotMetres":[0.5,0.25,0.421875],"axialMomentOfInertiaKgMetresSquared":0.0001,
+            "maximumAbsAngleRadians":0.25,"maximumAngularSpeedRadiansPerSecond":1.,
+            "maximumProjectionErrorMetres":1e-10,"maximumAngleRepresentationErrorRadians":1e-10,
+            "maximumAngularImpulseErrorNewtonMetreSeconds":1e-11,"maximumAngularPressureWorkResidualJoules":1e-8});
+        for (i,(level,share)) in [(1.,0.75),(1.125,0.125),(1.,0.125),(1.125,0.)].into_iter().enumerate(){
+            angular["channel"]["initialState"][i][0]=json!(level-share*expected);
+            for j in 0..3{angular["initial"]["coordinates"][9*i+3*j+1]=json!(level);}
+        }
+        let mut angular_program=planar_program.clone();
+        angular_program["fluid"]["immersedParticlePolicy"]["hydrostaticVerticalBearing"]=json!({
+            "schema":"asterion.native-hydrostatic-vertical-bearing/1","minimumAxialMomentOfInertiaKgMetresSquared":0.00001,
+            "maximumAxialMomentOfInertiaKgMetresSquared":1.,"maximumAbsAngleRadians":1.,"maximumAngularSpeedRadiansPerSecond":4.,
+            "maximumProjectionErrorMetres":1e-9,"maximumAngleRepresentationErrorRadians":1e-9,
+            "maximumAngularImpulseErrorNewtonMetreSeconds":1e-10,"maximumAngularPressureWorkResidualJoules":1e-6});
+        let rotated=animate(&angular_program,&angular,&mut budget(),&c).unwrap();
+        let flow=&rotated["conservation"];
+        let proof=&flow["immersedPlanarSolidExchange"];
+        let end=&flow["frames"][1]["immersedPlanarSolid"];
+        assert_eq!(end["horizontalDisplacementMetres"],json!([0.,0.]));
+        assert!(real(&end["fixedBearingPhase"]["angleRadians"]).unwrap()<0.);
+        assert!(real(&end["fixedBearingPhase"]["angularVelocityRadiansPerSecond"]).unwrap()<0.);
+        let solved=&proof["angularResponse"];
+        assert_eq!(proof["angularResponseApplied"],true);
+        assert!(real(&solved["observedOriginalExteriorTorqueImpulseNewtonMetreSeconds"][1]).unwrap()<0.);
+        assert!(real(&solved["angularKineticWorkJoules"][0]).unwrap()>0.);
+        assert!(real(&solved["reciprocalActualWaterColumnPotentialWorkJoules"][1]).unwrap()<0.);
+        assert_ne!(rotated["frames"][1]["state"]["coordinates"][base-9],angular["initial"]["coordinates"][base-9]);
+        let first=stage(&angular_program,&json!({"source":angular,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&angular_program,&json!({"source":angular,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],rotated["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],flow["frames"]);
+        let mut counterfeit=first["frontier"].clone();
+        counterfeit["conservation"]["immersedPlanarSolidExchange"]["angularResponse"]["reciprocalActualWaterColumnPotentialWorkJoules"]=json!([1.,1.]);
+        assert!(stage(&angular_program,&json!({"source":angular,"frontier":counterfeit}),&mut budget(),&c).is_err());
+        let mut concurrent_drag=angular.clone();
+        concurrent_drag["channel"]["immersedPlanarSolid"]["dragKgPerSecond"]=json!(0.1);
+        assert!(animate(&angular_program,&concurrent_drag,&mut budget(),&c).is_err());
         let mut translating=diagonal.clone();
         translating["channel"]["immersedPlanarSolid"]["verticalResponse"]=json!({
             "schema":"asterion.native-fully-submerged-vertical-buoyancy/1","maximumVerticalWorkResidualJoules":1e-8});

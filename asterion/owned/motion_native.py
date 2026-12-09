@@ -232,7 +232,16 @@ def mechanical_schema(limits):
             "maximumVerticalWorkResidualJoules":positive,"maximumFreeSurfaceHeadErrorMetres":positive,
             "maximumFreeSurfaceHeadIterations":{**integer_,"minimum":1},
         })})
-        schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]={"oneOf":[submerged,floating]}
+        bearing=object_schema({**planar_fields,"cells":arr(integer_,limits["coordinates"],4),"dragKgPerSecond":{"const":0},
+            "angularResponse":object_schema({
+                "schema":{"const":"asterion.native-hydrostatic-vertical-bearing/1"},
+                "pivotMetres":arr(number,3,3),"axialMomentOfInertiaKgMetresSquared":positive,
+                "maximumAbsAngleRadians":positive,"maximumAngularSpeedRadiansPerSecond":positive,
+                "maximumProjectionErrorMetres":positive,"maximumAngleRepresentationErrorRadians":positive,
+                "maximumAngularImpulseErrorNewtonMetreSeconds":positive,
+                "maximumAngularPressureWorkResidualJoules":positive,
+            })})
+        schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]={"oneOf":[submerged,floating,bearing]}
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
     bottom_cells=arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)
