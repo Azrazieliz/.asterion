@@ -48,7 +48,11 @@ def build(namespace,plan,operations):
     clip_response=V("sample")
     selected=Filter(G(clip_response,"/supportedSegments"),Both(Q("gt",G(row,"/end"),start),Q("lt",G(row,"/start"),end)))
     parts=G(scene,"/components")
-    candidate=Filter(parts,T(Q("eq",I("/motionComponent"),C("")),C(True),Q("eq",G(row,"/id"),I("/motionComponent"))))
+    signed_target=g(clip_response,"/domain/component")
+    selected_target=T(Q("eq",I("/motionComponent"),C("")),signed_target,
+        Require(T(Q("eq",signed_target,C(None)),C(True),Q("eq",signed_target,I("/motionComponent"))),
+            I("/motionComponent"),"selected E04 component must match the pinned original K06 target"))
+    candidate=Filter(parts,T(Q("eq",V("targetId"),C(None)),C(True),Q("eq",G(row,"/id"),V("targetId"))))
     unanimated=Q("eq",g(scene,"/timeline"),C(None))
     scene_choice=T(Q("eq",I("/"+SAVED),C(None)),I("/nativeScene"),
         Require(Q("eq",I("/nativeScene"),C(None)),G(Call("retained-scene.read",I("/"+SAVED),I("/"+SAVED_OBJECT)),"/scene"),
@@ -137,16 +141,21 @@ def build(namespace,plan,operations):
         ("start",first_key),("span",duration),("end",_rational(start,offset=span)),
         ("sourceScene",scene_choice),
         ("sceneProof",Require(Both(unanimated,Q("eq",G(scene,"/lengthUnit"),C("m"))),C(True),"one editable metric rest scene without conflicting animation")),
-        ("component",At(Require(Q("eq",Len(candidate),C(1)),candidate,"choose one actual native scene component"),C(0))),
+        ("sample",admitted(actual_ordinary(List(start,end),I("/motionSystem")))),
+        ("targetId",selected_target),
+        ("candidates",candidate),
+        ("component",At(Require(Q("eq",Len(V("candidates")),C(1)),V("candidates"),
+            "use the pinned original target or select exactly one actual native scene component"),C(0))),
         ("targetScope",Require(Both(Q("eq",g(output_component,"/parentComponent"),C(None)),
             Q("eq",g(output_component,"/transform"),C(None)),Q("eq",g(output_component,"/flatNodeMatrix"),C(None))),
             C(True),"the finite metric frame must be the actual parentless native component translation frame")),
-        ("sample",admitted(actual_ordinary(List(start,end),I("/motionSystem")))),("supports",selected),("cover",proof),
+        ("supports",selected),("cover",proof),
         ("knots",Require(Both(G(V("cover"),"/valid"),Q("ge",G(V("cover"),"/last"),end),
             Q("le",Len(V("supports")),C(plan["maximum_finite_spatial_knots"]-1))),knots,"actual finite source has a continuous observed support window")),
         ("sampled",admitted(actual_ordinary(V("knots"),G(clip_response,"/system")))),
         ("validated",Require(Both(Q("eq",G(V("sampled"),"/system"),G(clip_response,"/system")),
             Q("eq",G(V("sampled"),"/frame"),G(scene,"/frame")),
+            Q("eq",G(V("sampled"),"/domain"),G(clip_response,"/domain")),Q("eq",G(V("sampled"),"/units"),G(clip_response,"/units")),
             Q("eq",Map(plot,G(row,"/time")),V("knots")),every(plot,Both(
             Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),T(angular,C(1),C(3))))),
             T(angular,angular_domain,Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),

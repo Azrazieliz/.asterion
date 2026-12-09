@@ -58,8 +58,13 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             {"id":"missing-original-interval","request":{**invocation,"inputs":{**inputs,**case["gapControls"]}},"expectedError":"E_ASSERT"},
         ]}
         if angular:
-            trial["steps"].append({"id":"wrong-original-pivot","request":{**invocation,
-                "inputs":{**inputs,"nativeScene":case["offPivotScene"]}},"expectedError":"E_ASSERT"})
+            trial["steps"].extend([
+                {"id":"wrong-original-pivot","request":{**invocation,
+                 "inputs":{**inputs,"nativeScene":case["offPivotScene"]}},"expectedError":"E_ASSERT"},
+                {"id":"wrong-pinned-component","request":{**invocation,
+                 "inputs":{**inputs,"motionComponent":case["unselectedComponent"]}},"expectedError":"E_ASSERT"},
+                {"id":"automatic-pinned-component","request":{**invocation,
+                 "inputs":{**inputs,"motionComponent":""}}}])
         with NativeExperimentSession(library,files,primary="animation",grant=ExperimentGrant(**case["experimentGrant"]),
                 budget=budget,phase_grants=grants,capture_root=scratch) as runner,runner.run(trial) as observed,observe_outputs(observed,
                 {"actual-once":{**case["reader"],"mediaTypes":["image/apng"]}},budget,scratch_root=scratch) as conventional:
@@ -91,7 +96,13 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
                 assert all(abs(a-b)<=1e-8 for a,b in zip(
                     timeline["channels"][0]["samples"][-1][:3],
                     [a*math.sin(case["originalFinalAngleRadians"]/2) for a in axis],strict=True))
-                assert rows["wrong-original-pivot"]["observation"]["actualNativeDispatch"]
+                assert all(rows[key]["observation"]["actualNativeDispatch"] for key in ("wrong-original-pivot","wrong-pinned-component"))
+                implicit=rows["automatic-pinned-component"]["result"]["result"]
+                observation,=(row["payload"] for row in implicit["objects"] if row["id"]==implicit["construction"])
+                assert observation["scene"]["timeline"]==timeline
+                rest={part["id"]:part for part in inputs["nativeScene"]["components"]}
+                assert len(rest)>1
+                assert {part["id"]:part for part in observation["scene"]["components"]}==rest
             else:
                 tracks=case["measuredTranslationsMetres"]
                 assert len(tracks)==len(lane["samples"])
