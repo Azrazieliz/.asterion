@@ -224,7 +224,7 @@ pub(super) fn render_wet(h:&Hull<'_>,state:State,water:&[[f64;4]],bed:&[f64],pol
     Ok((projected_bed(h,bed,p,x,policy,b,c)?,witness))
 }
 pub(super) fn verify_wet(rendered:&Value,water:&Value,beds:&Value,original:&[Value],support:usize,
-    state:State,area:Range,whole:Range,policy:Policy,projection:f64)->Result<()>{
+    state:State,area:Range,whole:Range,head_error:f64,projection:f64)->Result<()>{
     let base=real(&original[support])?;let bed=real(&beds[support])?;let q=real(&water[support][0])?;
     let height=state.height();
     let head=directed(&rendered["physicalFreeSurfaceHeadMetres"])?;
@@ -234,20 +234,20 @@ pub(super) fn verify_wet(rendered:&Value,water:&Value,beds:&Value,original:&[Val
     let geometric=area.mul(head.sub(e(base))).sub(volume).sub(area.mul(e(q)));
     let represented=e(bed).add(e(q));
     let wet_projection=area.mul(e(bed).sub(e(base))).sub(volume);
-    let allowed=area.mul(e(policy.error)).mul(e(2.));
+    let allowed=area.mul(e(head_error)).mul(e(2.));
     if rendered["schema"]!="asterion.native-floating-hull-wet-state/1"||size(&rendered["originalCell"])?!=support||
         real(&rendered["verticalDisplacementMetres"])?!=height||real(&rendered["actualWaterOnlyDepthMetres"])?!=q||
-        head.low<base||e(head.high).sub(e(head.low)).high>policy.error||volume.low<0.||volume.high>whole.high+allowed.high||
+        head.low<base||e(head.high).sub(e(head.low)).high>head_error||volume.low<0.||volume.high>whole.high+allowed.high||
         moment.low<0.||moment.low>volume.mul(head.sub(e(base))).high||!inside(reported,allowed.high)||!geometric.defined||geometric.low>0.||geometric.high<0.||
         geometric.low>reported.high||geometric.high<reported.low||
-        !inside(represented.sub(head),policy.error+projection)||
+        !inside(represented.sub(head),head_error+projection)||
         !inside(wet_projection,area.mul(e(projection)).high){
         return Err("E_EVIDENCE: restored visible head does not match actual water-only depth and original wetted hull capacity".into());
     }
     Ok(())
 }
 pub(super) fn verify_columns(rendered:&Value,water:&Value,beds:&Value,original:&[Value],cells:&[Value],
-    state:State,area:Range,whole:Range,policy:Policy,projection:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    state:State,area:Range,whole:Range,head_error:f64,projection:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if rendered["schema"]!="asterion.native-floating-hull-wet-column-partition/1"||rendered.as_object().is_none_or(|r|r.len()!=3)||
         real(&rendered["verticalDisplacementMetres"])?!=state.height(){
         return Err("E_BINDING: exact recovered floating hull wet column partition".into());
@@ -257,10 +257,10 @@ pub(super) fn verify_columns(rendered:&Value,water:&Value,beds:&Value,original:&
     let mut total=e(0.);
     for (wire,cell) in rows.iter().zip(cells){
         b.charge(368,c)?;
-        verify_wet(wire,water,beds,original,size(cell)?,state,area,whole,policy,projection)?;
+        verify_wet(wire,water,beds,original,size(cell)?,state,area,whole,head_error,projection)?;
         total=total.add(directed(&wire["wetOriginalVolumeCubicMetres"])?);
     }
-    let allowed=area.mul(e(policy.error)).mul(e(2.)).mul(e(cells.len() as f64));
+    let allowed=area.mul(e(head_error)).mul(e(2.)).mul(e(cells.len() as f64));
     if total.low<0.||!total.defined||!allowed.defined||total.high>whole.high+allowed.high{
         return Err("E_EVIDENCE: restored whole hull wet volume overcounts original geometric solid".into());
     }

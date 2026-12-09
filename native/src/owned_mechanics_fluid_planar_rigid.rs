@@ -8,6 +8,7 @@ use super::*;
 use crate::native_geometry::{orientation_3d,RationalVertex};
 use std::cmp::Ordering;
 #[path="owned_mechanics_fluid_planar_mass.rs"]mod mass;
+#[path="owned_mechanics_fluid_planar_rigid_wet.rs"]mod wet;
 use mass::{Inertia,Site};
 
 const SCHEMA:&str="asterion.native-spatial-hydrostatic-rigid-body/1";
@@ -37,7 +38,7 @@ impl Phase{
 }
 #[derive(Clone,Copy)]
 pub(super) struct Policy{
-    centre:[f64;3],inertia:Inertia,omega:f64,projection:f64,chart:f64,impulse:f64,work:f64,
+    centre:[f64;3],inertia:Inertia,omega:f64,projection:f64,chart:f64,impulse:f64,work:f64,free_surface:Option<wet::Policy>,
 }
 impl Policy{
     pub(super) fn read(value:&Value,grants:&Value,total:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
@@ -45,7 +46,8 @@ impl Policy{
         let calibrated=value["schema"]==mass::SCHEMA;
         let (grant,schema,arity)=if calibrated{(&grants["spatialAnisotropicHydrostaticRigidBody"],mass::SCHEMA,13)}
             else{(&grants["spatialHydrostaticRigidBody"],SCHEMA,8)};
-        if value["schema"]!=schema||grant["schema"]!=schema||value.as_object().is_none_or(|v|v.len()!=arity){
+        let free_surface=wet::Policy::read(&value["freeSurface"],&grants["spatialRigidFreeSurface"])?;
+        if value["schema"]!=schema||grant["schema"]!=schema||value.as_object().is_none_or(|v|v.len()!=arity+usize::from(free_surface.is_some())){
             return Err("E_SCOPE: original signed calibrated isotropic or realizable full tensor spatial rigid response".into());
         }
         let signed=|key:&str|->Result<f64>{
@@ -65,9 +67,10 @@ impl Policy{
             };
         let p=Self{centre,inertia,omega:signed("maximumAngularSpeedRadiansPerSecond")?,projection:signed("maximumRigidProjectionErrorMetres")?,
             chart:signed("maximumOrientationChartResidual")?,impulse:signed("maximumAngularImpulseErrorNewtonMetreSeconds")?,
-            work:signed("maximumCoupledWorkResidualJoules")?};
+            work:signed("maximumCoupledWorkResidualJoules")?,free_surface};
         Ok(Some(p))
     }
+    pub(super) fn free_surface_error(self)->Option<f64>{self.free_surface.map(|p|p.error)}
     pub(super) fn check(self,p:Phase)->Result<()>{
         let w=p.angular.map(e);let squared=dot(w,w);
         if p.chart.iter().any(|v|!v.is_finite())||!p.vertical.is_finite()||!p.vertical_speed.is_finite()||
@@ -191,6 +194,23 @@ impl Binding{
         }
         Ok(())
     }
+    pub(super) fn wave_factor(&self,h:&Hull<'_>,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        if self.policy.free_surface.is_some(){wet::wave_factor(h,self.radius,b,c)}else{Ok(1.)}
+    }
+    pub(super) fn transport_potential(&self,h:&Hull<'_>,state:State,cell:usize,floor:f64,depth:[f64;2],datum:f64,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
+        let Some(p)=self.policy.free_surface else{return Ok(None);};
+        let Ok(i)=h.cells.binary_search(&cell)else{return Ok(None);};
+        let pose=self.pose(h,state)?;
+        let physical=|q,b:&mut Budget|->Result<Range>{
+            let v=wet::sample(h,pose,self.radius,i,floor,q,datum,p,b,c)?.potential;
+            if floor<datum||!v.defined||v.high<0.{return Err("E_EVIDENCE: valid actual rotated wet water transport gravity potential".into());}
+            Ok(Range::interval(v.low.max(0.),v.high))
+        };
+        let a=physical(depth[0],b)?;
+        let z=if depth[0]==depth[1]{a}else{physical(depth[1],b)?};
+        Ok(Some([a,z]))
+    }
     fn clearance(&self,h:&Hull<'_>,shift:V,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
         let extent=std::array::from_fn::<_,3,_>(|k|e(self.policy.centre[k]).add(shift[k]).add(Range::interval(-self.radius,self.radius)));
         if extent.iter().any(|p|!p.defined)||(0..2).any(|k|{let r=extent[h.axes[k]];
@@ -204,7 +224,8 @@ impl Binding{
             let r=extent[h.vertical];
             let above=e(r.low).sub(e(q.original_floor));
             let clearance=e(q.original_floor).add(e(q.water_depth)).sub(e(r.high));
-            if !above.defined||above.low<=0.||!clearance.defined||clearance.low<h.spec.minimum{
+            if !above.defined||above.low<=0.||!clearance.defined||
+                (self.policy.free_surface.is_none()&&clearance.low<h.spec.minimum){
                 return Err("E_EVIDENCE: exact sphere-bounded spatial rotation may hit floor or leave fully submerged original liquid".into());
             }
         }
@@ -226,8 +247,8 @@ fn project_point(p:[f64;3],pose:occupancy::RigidPose,policy:Policy,b:&mut Budget
     Ok(result)
 }
 #[derive(Clone,Copy)]
-struct ColumnPhase{volume:Range,head:Range,potential:Range}
-fn columns(h:&Hull<'_>,pose:occupancy::RigidPose,water:&[[f64;4]],bed:&[f64],datum:f64,
+struct ColumnPhase{volume:Range,head:Range,potential:Range,wet:Option<wet::Wet>}
+fn columns(h:&Hull<'_>,route:&Binding,pose:occupancy::RigidPose,water:&[[f64;4]],bed:&[f64],datum:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<ColumnPhase>>{
     b.reserve(bytes(h.cells.len(),std::mem::size_of::<ColumnPhase>())?)?;
     let (source,whole,_)=h.geometry.cross_column_authority();
@@ -236,6 +257,12 @@ fn columns(h:&Hull<'_>,pose:occupancy::RigidPose,water:&[[f64;4]],bed:&[f64],dat
     for (i,&col) in h.columns.iter().enumerate(){
         b.charge(205,c)?;
         let p=h.water_column(i,water,bed)?;
+        if let Some(policy)=route.policy.free_surface{
+            let clipped=wet::sample(h,pose,route.radius,i,p.original_floor,p.water_depth,datum,policy,b,c)?;
+            values.push(ColumnPhase{volume:clipped.volume,head:clipped.head,potential:clipped.potential,wet:Some(clipped)});
+            total=total.add(clipped.volume);
+            continue;
+        }
         let [volume,moment]=occupancy::rigid_column(source,col,pose,h.vertical,p.original_floor,b,c)?;
         let rise=volume.div(e(p.area)).add(e(p.water_depth));
         let relative=e(p.original_floor).sub(e(datum));
@@ -244,9 +271,13 @@ fn columns(h:&Hull<'_>,pose:occupancy::RigidPose,water:&[[f64;4]],bed:&[f64],dat
             .add(e(p.area).mul(e(p.water_depth)).mul(relative));
         total=total.add(volume);
         if !head.defined||!potential.defined{return Err("E_EVIDENCE: actual spatial rotor water-only gravity potential".into());}
-        values.push(ColumnPhase{volume,head,potential});
+        values.push(ColumnPhase{volume,head,potential,wet:None});
     }
-    if !inside(total.sub(whole),h.spec.volume_error){
+    let allowed=if let Some(policy)=route.policy.free_surface{
+        let extra=e(h.area).mul(e(policy.error)).mul(e(2.)).mul(e(h.cells.len()as f64)).add(e(h.spec.volume_error));
+        extra.defined&&total.defined&&total.low>=0.&&total.high<=whole.high+extra.high
+    }else{inside(total.sub(whole),h.spec.volume_error)};
+    if !allowed{
         return Err("E_EVIDENCE: exact original rotated solid partition differs from independent closed volume".into());
     }
     Ok(values)
@@ -267,46 +298,99 @@ fn original_volume_moment(source:&[Triangle],centre:[f64;3],b:&mut Budget,c:&Ato
     }
     Ok(moment)
 }
-fn cap_load(h:&Hull<'_>,pose:occupancy::RigidPose,columns:&[ColumnPhase],rho_g:Range,whole:Range,original_moment:V,
+fn cap_load(h:&Hull<'_>,route:&Binding,pose:occupancy::RigidPose,columns:&[ColumnPhase],rho_g:Range,whole:Range,original_moment:V,
     b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     let (source,_,_)=h.geometry.cross_column_authority();
     let mut vertical=zeros();vertical[h.vertical]=e(1.);
-    let mut force=vertical.map(|p|p.mul(whole));
-    let mut moment=cross(rotate(original_moment,pose.chart),vertical);
+    let (volume,wet_arm)=if route.policy.free_surface.is_some(){
+        let mut m=zeros();let mut v=e(0.);
+        for state in columns{
+            let q=state.wet.ok_or("E_BINDING: original spatial partial-liquid load requires wet volume and displaced centroid")?;
+            v=v.add(q.volume);m=add(m,q.arm);
+        }
+        (v,m)
+    }else{(whole,rotate(original_moment,pose.chart))};
+    let mut force=vertical.map(|p|p.mul(volume));
+    let mut moment=cross(wet_arm,vertical);
     for face in &h.faces{
         b.charge(154,c)?;
         let normal=h.axes[face.lane];let tangent=h.axes[1-face.lane];
-        let delta=columns[face.a].head.sub(columns[face.z].head);
+        let left=columns[face.a].head;let right=columns[face.z].head;
+        let delta=left.sub(right);
         if delta.low==0.&&delta.high==0.{continue;}
-        let section=|arm,b:&mut Budget|occupancy::rigid_section(source,normal,face.level,(tangent,face.strip),pose,arm,b,c);
-        let area=section(None,b)?;
+        let section=|arm,b:&mut Budget|->Result<Range>{
+            if route.policy.free_surface.is_some(){
+                // Each side has its own real head; independently clip
+                // cap water pressure before subtracting opposite sides.
+                Ok(wet::cap(h,pose,route.radius,face,left,arm,b,c)?.sub(wet::cap(h,pose,route.radius,face,right,arm,b,c)?))
+            }else{
+                Ok(occupancy::rigid_section(source,normal,face.level,(tangent,face.strip),pose,arm,b,c)?.mul(delta))
+            }
+        };
+        let cap_force=section(None,b)?;
         let mut arm=zeros();arm[tangent]=section(Some(tangent),b)?;arm[h.vertical]=section(Some(h.vertical),b)?;
         let mut n=zeros();n[normal]=e(1.);
-        moment=add(moment,cross(arm,n).map(|p|p.mul(delta)));
-        force[normal]=force[normal].add(area.mul(delta));
+        moment=add(moment,cross(arm,n));
+        force[normal]=force[normal].add(cap_force);
     }
     let out=Wrench{force,moment}.mul(rho_g);
     if !out.defined(){return Err("E_EVIDENCE: finite independently resolved spatial cap load".into());}
     Ok(out)
 }
 pub(super) fn beds(h:&Hull<'_>,route:&Binding,phase:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    render(h,route,phase,water,bed,false,b,c).map(|p|p.0)
+}
+pub(super) fn render(h:&Hull<'_>,route:&Binding,phase:State,water:&[[f64;4]],bed:&[f64],witness:bool,b:&mut Budget,c:&AtomicBool)
+    ->Result<(Vec<f64>,Value)>{
     let pose=route.pose(h,phase)?;
     route.clearance(h,pose.shift.map(e),water,bed,b,c)?;
-    let floors=b.with_live_scope(|b|{
-        let cells=columns(h,pose,water,bed,0.,b,c)?;
+    let (floors,witness)=b.with_live_scope(|b|->Result<_>{
+        let cells=columns(h,route,pose,water,bed,0.,b,c)?;
         b.reserve(bytes(h.cells.len(),8)?)?;
         let (_,_,eps)=h.geometry.cross_column_authority();
-        (0..h.cells.len()).map(|i|{
+        let floors=(0..h.cells.len()).map(|i|{
             b.charge(68,c)?;
             let q=h.water_column(i,water,bed)?;
             let rise=cells[i].volume.div(e(q.area));
-            occupancy::represented_column_floor(q.original_floor,Range::interval(rise.low.max(0.),rise.high),eps)
-        }).collect::<Result<Vec<_>>>()
+            let floor=occupancy::represented_column_floor(q.original_floor,Range::interval(rise.low.max(0.),rise.high),eps)?;
+            if let (Some(w),Some(p))=(cells[i].wet,route.policy.free_surface){
+                if !inside(e(floor).add(e(q.water_depth)).sub(w.head),eps+p.error){
+                    return Err("E_EVIDENCE: actual rigid water renderer does not retain independent free-surface head".into());
+                }
+            }
+            Ok(floor)
+        }).collect::<Result<Vec<_>>>()?;
+        let wire=if witness&&route.policy.free_surface.is_some(){wet::wire(h,&cells,phase,water,b,c)?}else{Value::Null};
+        Ok((floors,wire))
     })?;
     b.reserve(bytes(floors.len(),8)?)?;
+    if !witness.is_null(){b.reserve(bytes(floors.len(),8192)?)?;}
     let out=h.bed_for(&floors,bed,b,c)?;
     b.release(bytes(floors.len(),8)?)?;
-    Ok(out)
+    Ok((out,witness))
+}
+/// Independent staged relation between the original spatial mass-centre
+/// witness and the separately retained per-column physical floor moment.
+pub(super) fn verify_wet_moments(value:&Value,base:&[Value],cells:&[Value],vertical:usize,phase:State,p:Policy,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let rows=array(&value["actualOriginalColumns"])?;
+    if rows.len()!=cells.len(){return Err("E_BINDING: complete original rigid wet moment census".into());}
+    let centre=e(p.centre[vertical]).add(e(phase.height()));
+    for (wire,cell) in rows.iter().zip(cells){
+        b.charge(264,c)?;
+        let xyz=array(&wire["signedWetFirstMomentsAboutMovingMassCentre"])?;
+        if xyz.len()!=3{return Err("E_BINDING: complete original signed spatial wet first moment".into());}
+        let arm=[directed(&xyz[0])?,directed(&xyz[1])?,directed(&xyz[2])?];
+        let volume=directed(&wire["wetOriginalVolumeCubicMetres"])?;
+        let floor=real(&base[size(cell)?])?;
+        let stored=directed(&wire["excludedVerticalFirstMomentRelativeToFloor"])?;
+        let physical=arm[vertical].add(centre.sub(e(floor)).mul(volume));
+        if !stored.defined||!physical.defined||stored.low>physical.high||stored.high<physical.low||
+            (volume.high==0.&&arm.iter().any(|v|v.low>0.||v.high<0.)){
+            return Err("E_EVIDENCE: restored spatial wetted first moments disagree with moving mass centre and original floor".into());
+        }
+    }
+    Ok(())
 }
 pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],bed:&[f64],gravity:f64,dt:f64,
     reconstruct:bool,ledger:&mut super::Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Option<Vec<f64>>)>{
@@ -317,7 +401,8 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
     let datum=bed.iter().copied().fold(f64::INFINITY,f64::min);
     b.charge(bytes(bed.len(),12)?,c)?;
     let mut v0=h.translate(before.velocity);v0[h.vertical]=old.vertical_speed;
-    let original_moment=original_volume_moment(source,p.centre,b,c)?;
+    let original_moment=if p.free_surface.is_none(){original_volume_moment(source,p.centre,b,c)?}else{zeros()};
+    let surface=if p.free_surface.is_some(){wet::surface_area(source,b,c)?}else{e(0.)};
     let [mut velocity,mut omega]=[v0,old.angular];
     for _ in 0..s.pressure.iterations{
         let (solved,next_v,next_w)=b.with_live_scope(|b|->Result<(Option<State>,[f64;3],[f64;3])>{
@@ -341,8 +426,8 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
             let middle=sample(0.5,b)?;
             let pose=route.pose(h,middle)?;
             route.clearance(h,pose.shift.map(e),water,bed,b,c)?;
-            let fluid=columns(h,pose,water,bed,datum,b,c)?;
-            let expected=cap_load(h,pose,&fluid,rho_g,whole,original_moment,b,c)?.mul(e(dt));
+            let fluid=columns(h,route,pose,water,bed,datum,b,c)?;
+            let expected=cap_load(h,route,pose,&fluid,rho_g,whole,original_moment,b,c)?.mul(e(dt));
             let mut linear=expected.force;linear[h.vertical]=linear[h.vertical].add(weight);
             let dv=std::array::from_fn::<_,3,_>(|k|e(s.mass).mul(e(velocity[k]).sub(e(v0[k]))));
             let proposed=if p.inertia.scalar().is_some(){None}else{Some(sample(1.,b)?)};
@@ -367,7 +452,9 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
             let mut measured=Wrench::zero();
             for (i,w) in fluid.iter().enumerate(){
                 b.charge(102,c)?;
-                measured=measured.add(occupancy::rigid_exterior(source,h.columns[i],pose,h.vertical,w.head,datum,s.minimum,b,c)?);
+                measured=measured.add(if w.wet.is_some(){
+                    wet::exterior(h,pose,route.radius,i,w.head,datum,surface,b,c)?
+                }else{occupancy::rigid_exterior(source,h.columns[i],pose,h.vertical,w.head,datum,s.minimum,b,c)?});
             }
             measured=measured.mul(rho_g).mul(e(dt));
             let measured_centre=std::array::from_fn(|k|e(p.centre[k]).add(e(pose.shift[k])));
@@ -380,8 +467,8 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
                 !inside(dv[k].sub(measured.force[k].add(if k==h.vertical{weight}else{e(0.)})),s.pressure.impulse_error)){
                 return Err("E_EVIDENCE: independently observed true original six-DOF exterior force or torque disagrees with cap closure".into());
             }
-            let a=columns(h,old_pose,water,bed,datum,b,c)?;
-            let z=columns(h,end,water,bed,datum,b,c)?;
+            let a=columns(h,route,old_pose,water,bed,datum,b,c)?;
+            let z=columns(h,route,end,water,bed,datum,b,c)?;
             let delta=a.iter().zip(&z).fold(e(0.),|v,(a,z)|v.add(z.potential.sub(a.potential))).mul(rho_g);
             let moved=a.iter().zip(&z).fold(e(0.),|r,(a,z)|{
                 let moved=z.volume.sub(a.volume);
@@ -402,7 +489,9 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
             }else{None};
             let work_gravity=e(s.mass).mul(e(gravity)).mul(e(end.shift[h.vertical]).sub(e(old_pose.shift[h.vertical])));
             ledger.rigid.observe(dv,dw,torque,centre_arm,[work_linear,work_angular,work_gravity,delta],weight,moment_error,err,sample,p)?;
-            ledger.observe(h.axes.map(|k|dv[k]),measured,expected.force[h.vertical],[e(0.),e(0.),moved],h.axes.map(|k|er[k]),discrepancy,s.work)?;
+            let buoy=expected.force[h.vertical];
+            let buoy=Range::interval(buoy.low.max(0.),buoy.high);
+            ledger.observe(h.axes.map(|k|dv[k]),measured,buoy,[e(0.),e(0.),moved],h.axes.map(|k|er[k]),discrepancy,s.work)?;
             Ok((Some(next),velocity,omega))
         })?;
         if let Some(next)=solved{return Ok((next,if reconstruct{Some(beds(h,route,next,water,bed,b,c)?)}else{None}));}
@@ -453,6 +542,7 @@ impl Ledger{
             "absoluteCoupledWorkResidualJoules":row(self.absolute),"maximumObservedImplicitAngularImpulseError":self.implicit,
             "maximumObservedExteriorAngularImpulseError":self.actual,"legacyPlanarWorkFieldsNotApplicable":true,
             "linearAndAngularLiquidMomentumClosureClaimed":false,"interKeyRigidbodyRendererEquivalenceClaimed":false});
+        if let Some(p)=policy.free_surface{v["freeSurface"]=json!({"schema":wet::SCHEMA,"headToleranceMetres":p.error});}
         if let Some(i)=policy.inertia.scalar(){v["isotropicMomentOfInertiaKgMetresSquared"]=json!(i);}
         else{
             v["calibratedTensor"]=policy.inertia.evidence();
@@ -468,7 +558,7 @@ impl Ledger{
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
     if before["schema"]!=RECEIPT||after["schema"]!=RECEIPT||
-        ["originalCentreOfMassMetres","isotropicMomentOfInertiaKgMetresSquared","calibratedTensor","maximumAngularImpulseErrorNewtonMetreSeconds",
+        ["originalCentreOfMassMetres", "isotropicMomentOfInertiaKgMetresSquared","calibratedTensor","freeSurface","maximumAngularImpulseErrorNewtonMetreSeconds",
             "maximumCoupledWorkResidualJoules","legacyPlanarWorkFieldsNotApplicable","linearAndAngularLiquidMomentumClosureClaimed",
             "interKeyRigidbodyRendererEquivalenceClaimed"].into_iter().any(|k|before[k]!=after[k]){
         return Err("E_BINDING: original independently admitted spatial rigid authority changed at recovery".into());
@@ -501,6 +591,7 @@ pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;
     p.check(pa)?;p.check(pz)?;
     if value["schema"]!=RECEIPT||size(&value["observedPressureHalfSteps"])?!=steps||
         value["originalCentreOfMassMetres"]!=json!(p.centre)||
+        value["freeSurface"]!=p.free_surface.map_or(Value::Null,|q|json!({"schema":wet::SCHEMA,"headToleranceMetres":q.error}))||
         value["isotropicMomentOfInertiaKgMetresSquared"]!=json!(p.inertia.scalar())||value["calibratedTensor"]!=p.inertia.evidence()||
         real(&value["maximumAngularImpulseErrorNewtonMetreSeconds"])?!=p.impulse||real(&value["maximumCoupledWorkResidualJoules"])?!=p.work||
         value["legacyPlanarWorkFieldsNotApplicable"]!=true||value["linearAndAngularLiquidMomentumClosureClaimed"]!=false||

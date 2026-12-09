@@ -14,7 +14,8 @@ const SUBAREA_LAW:&str="independent two-subarea gravitational potential at prepa
 const FLOAT_LAW:&str="original convex hull wet-volume first moment at fixed pose; independently resolved pre/post advection heads";
 fn enrolled_floating_hull_columns(config:&Value)->Result<usize>{
     let solid=&config["immersedPlanarSolid"];
-    if solid["verticalResponse"]["schema"]!="asterion.native-free-surface-hull-buoyancy/1"{return Ok(0);}
+    if solid["verticalResponse"]["schema"]!="asterion.native-free-surface-hull-buoyancy/1"&&
+       solid["spatialRigidResponse"]["freeSurface"]["schema"]!="asterion.native-spatial-rigid-free-surface/1"{return Ok(0);}
     let cells=super::array(&solid["cells"])?;
     if cells.is_empty(){return Err("E_BINDING: signed original floating-hull transport support cannot be empty".into());}
     Ok(cells.len())

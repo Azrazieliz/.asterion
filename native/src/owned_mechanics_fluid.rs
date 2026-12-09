@@ -1595,6 +1595,47 @@ mod future_liquid_source_fixtures{
         let mut matched=tensor_program.clone();
         matched["fluid"]["immersedParticlePolicy"][key]["calibratedMassSitesSha256"]=json!(new_proof);
         assert!(animate(&matched,&moved,&mut budget(),&c).unwrap_err().to_string().contains("outside the actual original closed body"));
+        // A genuine dry -> partly submerged six-axis hull: no imposed
+        // motion. It falls under weight into different real column heads.
+        // The rising wet load must simultaneously change heave and pitch.
+        let mut geometric_float=free.clone();
+        let body=&mut geometric_float["channel"]["immersedPlanarSolid"]["spatialRigidResponse"];
+        body["freeSurface"]=json!({"schema":"asterion.native-spatial-rigid-free-surface/1",
+            "maximumFreeSurfaceHeadErrorMetres":1e-11,"maximumFreeSurfaceHeadIterations":32});
+        for (i,head) in [0.23828125,0.24609375,0.240234375,0.248046875].into_iter().enumerate(){
+            geometric_float["channel"]["initialState"][i][0]=json!(head);
+            for j in 0..3{geometric_float["initial"]["coordinates"][9*i+3*j+1]=json!(head);}
+        }
+        let mut float6=free_program.clone();
+        float6["fluid"]["immersedParticlePolicy"]["spatialRigidFreeSurface"]=json!({
+            "schema":"asterion.native-spatial-rigid-free-surface/1",
+            "maximumFreeSurfaceHeadErrorMetres":1e-9,"maximumFreeSurfaceHeadIterations":48});
+        let actual=animate(&float6,&geometric_float,&mut budget(),&c).unwrap();
+        let water=&actual["conservation"];
+        let initial=&water["initialFloatingHullWetState"]["actualOriginalColumns"];
+        assert!(array(initial).unwrap().iter().all(|q|q["wetOriginalVolumeCubicMetres"]==json!([0.,0.])));
+        let last=&water["frames"][1];
+        let latest=&last["floatingHullWetState"]["actualOriginalColumns"];
+        let lower=array(latest).unwrap().iter().map(|q|real(&q["wetOriginalVolumeCubicMetres"][0]).unwrap()).sum::<f64>();
+        let upper=array(latest).unwrap().iter().map(|q|real(&q["wetOriginalVolumeCubicMetres"][1]).unwrap()).sum::<f64>();
+        assert!(lower>0.&&upper<expected);
+        let pose=&last["immersedPlanarSolid"]["spatialRigidPhase"];
+        assert!(real(&pose["verticalVelocityMetresPerSecond"]).unwrap()<0.);
+        assert!(array(&pose["angularVelocityWorldRadiansPerSecond"]).unwrap().iter()
+            .any(|v|real(v).unwrap().abs()>1e-8));
+        assert_eq!(water["mechanicalEnergy"]["floatingHullEnergy"]["columnsPerSubstep"],4);
+        let pressure=&water["immersedPlanarSolidExchange"];
+        assert_eq!(pressure["spatialRigidResponse"]["freeSurface"]["schema"],"asterion.native-spatial-rigid-free-surface/1");
+        assert_eq!(pressure["freeSurfaceCrossingAllowed"],true);
+        assert!(real(&pressure["originalSolidBuoyancyImpulseNewtonSeconds"][0]).unwrap()>0.);
+        let first=stage(&float6,&json!({"source":geometric_float,"frontier":null}),&mut budget(),&c).unwrap();
+        let final_stage=stage(&float6,&json!({"source":geometric_float,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(final_stage["frame"],actual["frames"][1]);
+        assert_eq!(final_stage["conservation"]["frames"],water["frames"]);
+        let mut wrong_moment=first["frontier"].clone();
+        wrong_moment["conservation"]["frames"][0]["floatingHullWetState"]["actualOriginalColumns"][0]
+            ["signedWetFirstMomentsAboutMovingMassCentre"][1]=json!([1.,1.]);
+        assert!(stage(&float6,&json!({"source":geometric_float,"frontier":wrong_moment}),&mut budget(),&c).is_err());
         let mut translating=diagonal.clone();
         translating["channel"]["immersedPlanarSolid"]["verticalResponse"]=json!({
             "schema":"asterion.native-fully-submerged-vertical-buoyancy/1","maximumVerticalWorkResidualJoules":1e-8});

@@ -259,12 +259,15 @@ impl<'a> Hull<'a>{
     pub(super) fn cells(&self)->&[usize]{&self.cells}
     pub(super) fn has_fixed_bearing(&self)->bool{self.bearing.is_some()}
     pub(super) fn has_spatial_rigid(&self)->bool{self.rigid.is_some()}
-    pub(super) fn can_cross_surface(&self)->bool{self.spec.vertical.is_some_and(|p|p.floating.is_some())}
+    pub(super) fn can_cross_surface(&self)->bool{self.spec.vertical.is_some_and(|p|p.floating.is_some())||
+        self.spec.rigid.and_then(rigid::Policy::free_surface_error).is_some()}
     pub(super) fn free_surface_wave_factor(&self,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        if let Some(route)=&self.rigid{return route.wave_factor(self,b,c);}
         if self.can_cross_surface(){floating::wave_factor(self,b,c)}else{Ok(1.)}
     }
     pub(super) fn free_surface_transport_potential(&self,state:State,cell:usize,floor:f64,depth:[f64;2],datum:f64,
         b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
+        if let Some(route)=&self.rigid{return route.transport_potential(self,state,cell,floor,depth,datum,b,c);}
         let Some(policy)=self.spec.vertical.and_then(|v|v.floating)else{return Ok(None);};
         let Ok(index)=self.cells.binary_search(&cell)else{return Ok(None);};
         b.charge(96,c)?;
@@ -310,6 +313,10 @@ impl<'a> Hull<'a>{
         Ok(permitted)
     }
     pub(super) fn render_beds(&self,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Value)>{
+        if let Some(route)=&self.rigid{
+            self.check(state)?;
+            return rigid::render(self,route,state,water,bed,true,b,c);
+        }
         if let Some(policy)=self.spec.vertical.and_then(|v|v.floating){
             self.check(state)?;
             self.clearance(state.position.map(e),e(state.height()),water,bed,b,c)?;
@@ -569,7 +576,7 @@ impl<'a> Hull<'a>{
             "maximumImplicitImpulseResidualNewtonSeconds":ledger.maximum_implicit,
             "maximumIndependentExteriorResidualNewtonSeconds":ledger.maximum_exterior,
             "wholeFluidHullHydrostaticMomentumClosed":false,"verticalOrAngularResponseApplied":self.spec.vertical.is_some()||self.spec.yaw.is_some()||self.spec.rigid.is_some(),
-            "verticalResponseApplied":self.spec.vertical.is_some()||self.spec.rigid.is_some(),"angularResponseApplied":self.spec.yaw.is_some()||self.spec.rigid.is_some(),"freeSurfaceCrossingAllowed":self.spec.vertical.and_then(|v|v.floating).is_some()});
+            "verticalResponseApplied":self.spec.vertical.is_some()||self.spec.rigid.is_some(),"angularResponseApplied":self.spec.yaw.is_some()||self.spec.rigid.is_some(),"freeSurfaceCrossingAllowed":self.can_cross_surface()});
 
         if let Some(plan)=self.spec.vertical{
             value["verticalResponse"]=if let Some(policy)=plan.floating{ledger.float.receipt(plan,policy,self.cells.len()>1)}
@@ -672,7 +679,8 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
         return Err("E_BINDING: actual full planar pressure half-step source schedule".into());
     }
     let floating=s.vertical.and_then(|v|v.floating);
-    if proof["freeSurfaceCrossingAllowed"]!=floating.is_some(){return Err("E_BINDING: exact original hull wetting scope changed".into());}
+    let rigid_wet=s.rigid.and_then(rigid::Policy::free_surface_error);
+    if proof["freeSurfaceCrossingAllowed"]!=(floating.is_some()||rigid_wet.is_some()){return Err("E_BINDING: exact original hull wetting scope changed".into());}
     let residual=directed(&proof["absolutePressureResidualWorkJoules"])?;
     let work=directed(&proof["actualColumnPressurePotentialWorkJoules"])?.add(directed(&proof["actualBodyPressureKineticWorkJoules"])?);
     let moved=directed(&proof["movedSolidVolumeCubicMetres"])?;
@@ -747,7 +755,9 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
         buoyancy::bind(&proof["verticalResponse"],s,start.vertical,terminal.vertical,solid,gravity,seconds,directed(&exterior[vertical])?,count)?;
     }
     let vertical_work=solid.mul(e(s.density)).mul(e(gravity)).mul(e(seconds));
-    if (floating.is_none()&&!inside(expected_buoyancy.sub(vertical_work),impulse_eps.high))||
+    let bound_full=expected_buoyancy.high<=vertical_work.high+impulse_eps.high;
+    if (floating.is_none()&&rigid_wet.is_none()&&!inside(expected_buoyancy.sub(vertical_work),impulse_eps.high))||
+        ((floating.is_some()||rigid_wet.is_some())&&!bound_full)||
         head_error<=0.||!area.defined||area.low<=0.||!allowed.defined{
         return Err("E_EVIDENCE: actual complete planar buoyancy evidence or original volume/clock mass grant".into());
     }
@@ -781,11 +791,12 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
                     total=total.add(e(z).sub(e(a)).mul(area));
                 }else if a!=z{return Err("E_BINDING: actual planar hull changed an unenrolled hydraulic cell".into());}
             }
-            let sensible=if let Some(policy)=floating{
+            let sensible=if let Some(error)=floating.map(|p|p.error).or(rigid_wet){
                 let support=*ids.first().ok_or("E_BINDING: original floating hull resident hydraulic column")?;
                 if cells.len()==1{
-                    floating::verify_wet(witness,water,bed_wire,base,support,phase,area,solid,policy,head_error)?;
-                }else{floating::verify_columns(witness,water,bed_wire,base,cells,phase,area,solid,policy,head_error,b,c)?;}
+                    floating::verify_wet(witness,water,bed_wire,base,support,phase,area,solid,error,head_error)?;
+                }else{floating::verify_columns(witness,water,bed_wire,base,cells,phase,area,solid,error,head_error,b,c)?;}
+                if let Some(policy)=s.rigid{rigid::verify_wet_moments(witness,base,cells,vertical,phase,policy,b,c)?;}
                 total.defined&&total.low>=0.&&total.high<=solid.high+allowed.low
             }else{witness.is_null()&&inside(total.sub(solid),allowed.low)};
             if !sensible{

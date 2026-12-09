@@ -261,8 +261,12 @@ def mechanical_schema(limits):
                 "maximumOrientationChartResidual":positive,"maximumAngularImpulseErrorNewtonMetreSeconds":positive,
                 "maximumCoupledWorkResidualJoules":positive,
             })})
+        free_surface=object_schema({"schema":{"const":"asterion.native-spatial-rigid-free-surface/1"},
+            "maximumFreeSurfaceHeadErrorMetres":positive,"maximumFreeSurfaceHeadIterations":{**integer_,"minimum":1}})
+        rigid["properties"]["spatialRigidResponse"]["properties"]["freeSurface"]=free_surface
         calibrated_fields={**rigid["properties"]["spatialRigidResponse"]["properties"]}
         calibrated_fields.pop("isotropicMomentOfInertiaKgMetresSquared")
+        calibrated_fields.pop("freeSurface")
         digest={"type":"string","minLength":64,"maxLength":64}
         calibrated_fields.update({
             "schema":{"const":"asterion.native-spatial-hydrostatic-calibrated-tensor-body/1"},
@@ -274,6 +278,7 @@ def mechanical_schema(limits):
         })
         anisotropic=object_schema({**planar_fields,"cells":arr(integer_,limits["coordinates"],4),"dragKgPerSecond":{"const":0},
             "spatialRigidResponse":object_schema(calibrated_fields)})
+        anisotropic["properties"]["spatialRigidResponse"]["properties"]["freeSurface"]=free_surface
         schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]={"oneOf":[submerged,floating,bearing,rigid,anisotropic]}
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
