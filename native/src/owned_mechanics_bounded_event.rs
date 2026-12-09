@@ -67,7 +67,7 @@ fn add_error(sum:&mut Range,error:Range,limit:f64,label:&str)->Result<()>{
 fn root_bracket(start:Rational,end:Rational,p:&Polynomial,grant:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)
     ->Result<(Fraction,Fraction,usize,usize)>{
     let n=degree(p);
-    if !(1..=3).contains(&n){return Err("E_SCOPE: bounded finite-contact execution has at most cubic flight gap".into());}
+    if n==0||n>grant.2||n>6{return Err("E_SCOPE: physical inward ordering exceeds its original polynomial grant".into());}
     let (cells,depth,_)=grant;
     let a=fraction(start);let z=fraction(end);let width=subtract(&z,&a);
     if width.0.sign()!=Sign::Plus{return Err("E_CLOCK: positive physical event interval".into());}
@@ -255,7 +255,8 @@ fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[
 /// root; a simultaneous or ambiguous manifold cannot become a single
 /// representative impulse by iteration order.
 pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,preview:&Value,
-    acceleration:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
+    acceleration:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),
+    allow_normalized_face:bool,b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
     let n=acceleration.len();
     if staged.len()<2||n==0||preview["coordinates"].as_array().is_none_or(|v|v.len()!=n)||
         preview["velocity"].as_array().is_none_or(|v|v.len()!=n)||
@@ -263,7 +264,7 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
         !jerk.is_empty()&&(jerk.len()!=n||jerk.iter().any(|v|!v.is_finite()))||
         jerk.is_empty()&&optional(interval,"forceExpressions").is_some()||real(&interval["damping"])?!=0.||
         ["massMatrix","viscousMetric"].into_iter().any(|key|optional(interval,key).is_some()){
-        return Err("E_SCOPE: competing bounded impact requires stationary finite relations with independently exact Cartesian diagonal forcing".into());
+        return Err("E_SCOPE: competing bounded impact order requires independently exact Cartesian diagonal forcing".into());
     }
     let mass=super::super::vector(&interval["inverseMass"]["diagonal"],n,b)?;
     let forces=super::super::vector(&interval["forces"],n,b)?;
@@ -275,10 +276,15 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
     roots.try_reserve_exact(staged.len())?;
     for (_,equation) in staged{
         let root=b.with_live_scope(|b|->Result<Option<(Fraction,Fraction)>>{
-            let mut dependent=vec![false;n];
-            stationary_geometry(equation,&mut dependent,b,c)?;
             let mut visited=0;
-            let p=along_jets(equation,preview,acceleration,jerk,[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
+            // Each signed competitor, even one whose actual face deforms,
+            // needs an independent inward time enclosure. This does not
+            // waive the separately checked geometry/impulse execution scope.
+            let p=if allow_normalized_face{
+                normalized_contact_polynomial(equation,preview,acceleration,jerk,[start_row,end_row],start,limits,grant,b,c)?
+            }else{
+                along_jets(equation,preview,acceleration,jerk,[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?
+            };
             if degree(&p)>grant.2{return Err("E_SCOPE: competing contact gap exceeds its enrolled polynomial degree".into());}
             match polynomial_clock(start_row,end_row,p.clone(),grant.0,grant.1,b,c){
                 Ok(Some(key))=>{let exact=fraction(cycle::rational(&key)?);Ok(Some((exact.clone(),exact)))},
@@ -323,6 +329,7 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
         "selectedConstraint":staged[index].0["constraint"],
         "physicalRootLowerAbsolute":wire(low),"physicalRootUpperAbsolute":wire(high),"origin":start_row,
         "excludedRelations":exclusions,"completeRelationCount":staged.len(),
+        "actualMovingPolynomialRelationsChecked":true,"normalizedOrientedFaceNominationAdmitted":allow_normalized_face,
         "otherRelationExcludedAtAndBeforeSelectedRoot":true});
     // Preserve the existing two-wall replay contract. Larger rosters are
     // represented by the complete independently checked exclusions above.
@@ -1216,11 +1223,11 @@ mod deferred{
         let state=json!({"coordinates":[2.],"velocity":[-3.]});
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<24,1<<27);
-        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[0.],&[],[16,128],(128,40,4),&mut b,&c)?;
+        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[0.],&[],[16,128],(128,40,4),false,&mut b,&c)?;
         assert_eq!(index,1);
         assert_eq!(proof["excludedConstraint"],"upper");
         assert_eq!(proof["otherRelationExcludedAtAndBeforeSelectedRoot"],true);
-        assert!(competing_boundary(&[(&req[0],&overlapping),(&req[1],&lower)],&interval,&state,&[0.],&[],[16,128],(128,40,4),&mut b,&c).is_err());
+        assert!(competing_boundary(&[(&req[0],&overlapping),(&req[1],&lower)],&interval,&state,&[0.],&[],[16,128],(128,40,4),false,&mut b,&c).is_err());
         Ok(())
     }
 
@@ -1235,7 +1242,7 @@ mod deferred{
         let state=json!({"coordinates":[1.],"velocity":[-1.]});
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<24,1<<27);
-        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[2.],&[],[16,128],(256,40,4),&mut b,&c)?;
+        let (index,proof)=competing_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,&[2.],&[],[16,128],(256,40,4),false,&mut b,&c)?;
         assert_eq!(index,0);
         assert_ne!(proof["physicalRootLowerAbsolute"],proof["physicalRootUpperAbsolute"]);
         assert_eq!(proof["otherRelationExcludedAtAndBeforeSelectedRoot"],true);
@@ -1253,7 +1260,7 @@ mod deferred{
         let state=json!({"coordinates":[0.5,1.5,2.],"velocity":[0.,-1.,1.]});
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
         let rows=[(&req[0],&x),(&req[1],&y),(&req[2],&z)];
-        let (index,proof)=competing_boundary(&rows,&interval,&state,&[-2.,0.,0.],&[],[16,128],(1024,40,4),&mut b,&c)?;
+        let (index,proof)=competing_boundary(&rows,&interval,&state,&[-2.,0.,0.],&[],[16,128],(1024,40,4),false,&mut b,&c)?;
         assert_eq!(index,0);assert_eq!(proof["completeRelationCount"],3);
         assert_eq!(proof["excludedRelations"][0]["constraint"],"y-stop");
         assert_eq!(proof["excludedRelations"][0]["relation"]["state"],"independently-later-inward-root");
@@ -1261,7 +1268,7 @@ mod deferred{
         assert_ne!(proof["physicalRootLowerAbsolute"],proof["physicalRootUpperAbsolute"]);
         let simultaneous=json!({"op":"mul","args":[2.,x]});
         assert!(competing_boundary(&[(&req[0],&x),(&req[1],&simultaneous),(&req[2],&z)],&interval,&state,
-            &[-2.,0.,0.],&[],[16,128],(1024,40,4),&mut b,&c).is_err());
+            &[-2.,0.,0.],&[],[16,128],(1024,40,4),false,&mut b,&c).is_err());
         Ok(())
     }
 

@@ -715,14 +715,99 @@ fn strict_normalizer_sign(p:Polynomial,start:&Value,end:&Value,limit:(usize,usiz
     })
 }
 
-// Only an outer division can preserve contact zeros under a varying
-// scale. The full original expression remains authoritative to the
-// geometry/impulse verifier; this routine only proposes exact clocks.
+// A signed native geometric gap is the displacement projected onto the
+// oriented unit face normal, minus the physical thickness. Lower the exact
+// common face normalization without replacing the original finite geometry.
+// At zero thickness the orientated volume numerator has the same sign.
+// At positive thickness, squaring is lawful only while that same numerator
+// is independently strictly on the positive side of the actual face.
+fn geometric_normalized_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:&[f64],
+    clock:[&Value;2],origin:crate::operative::contracts::Rational,limits:[usize;2],
+    isolation:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    if expr["op"]!="add"{return Ok(None);}
+    let Some(rows)=expr["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+    let projection=&rows[0];let offset=&rows[1];
+    if projection["op"]!="add"||!(offset.is_number()||offset["op"]=="constant"){return Ok(None);}
+    let Some(terms)=projection["args"].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+    let mut operands=[(&Value::Null,&Value::Null);3];let mut normalizer=None;
+    // The distributed shape below is the original lowered contact law,
+    // not a synthetic proxy chosen from mesh positions or candidate clocks.
+    for (i,term) in terms.iter().enumerate(){
+        if term["op"]!="mul"{return Ok(None);}
+        let Some(factors)=term["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+        if factors[0]["op"]!="div"{return Ok(None);}
+        let Some(fraction)=factors[0]["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+        if fraction[1]["op"]!="sqrt"{return Ok(None);}
+        let Some(radical)=fraction[1]["args"].as_array().filter(|v|v.len()==1)else{return Ok(None);};
+        let held=super::held(&radical[0],b,c)?;
+        b.charge(held,c)?;
+        if let Some(first)=normalizer{
+            if first!=&radical[0]{
+                return Err("E_EVIDENCE: inconsistent actual face normalizer axes".into());
+            }
+        }else{normalizer=Some(&radical[0]);}
+        operands[i]=(&fraction[0],&factors[1]);
+    }
+    let offset=real(if offset.is_number(){offset}else{&offset["value"]})?;
+    if offset>0.{return Err("E_SCOPE: actual finite contact needs a nonnegative thickness".into());}
+    let radical=normalizer.ok_or("E_INVARIANT: original complete geometric normalizer")?;
+    let result=b.with_live_scope(|b|->Result<Polynomial>{
+        b.reserve(32768)?;
+        let mut visited=9usize;
+        let mut lower=|term:&Value,depth,b:&mut Budget|rational_gap(term,preview,accel,jerk,[2,6],Some(origin),
+            limits,isolation.2,depth,&mut visited,b,c);
+        let norm_square=lower(radical,6,b)?;
+        if strict_normalizer_sign(norm_square.numerators.clone(),clock[0],clock[1],isolation,b,c)?!=Sign::Plus{
+            return Err("E_EVIDENCE: independently posed face area is not strictly positive over the original flight".into());
+        }
+        let mut oriented=RationalGap::sparse([],BigInt::from(1u8));
+        for (area,shift) in operands{
+            b.with_live_scope(|b|{
+                let mut product=lower(area,5,b)?;
+                product.multiply(lower(shift,4,b)?,isolation.2,b,c)?;
+                oriented.add(product,false,b,c)
+            })?;
+        }
+        if offset==0.{return Ok(oriented.numerators);}
+        if strict_normalizer_sign(oriented.numerators.clone(),clock[0],clock[1],isolation,b,c)?!=Sign::Plus{
+            return Err("E_UNIDENTIFIED: thick swept contact cannot use a squared root while oriented separation may change hemisphere".into());
+        }
+        let squared=RationalGap::new(oriented.numerators.clone(),oriented.denominator.clone());
+        oriented.multiply(squared,isolation.2,b,c)?;
+        let weight=dyadic_scaled(offset);
+        let scale=BigInt::from(1u8)<<2148usize;
+        let mut correction=norm_square;
+        correction.multiply(RationalGap::sparse([(0,&weight*&weight)],scale),isolation.2,b,c)?;
+        oriented.add(correction,true,b,c)?;
+        Ok(oriented.numerators)
+    })?;
+    b.reserve(bytes(result.len(),1024)?)?;
+    Ok(Some(result))
+}
+
+// The full original expression remains authoritative to the independently
+// reopened geometry/impulse verifier; this only proposes exact clocks.
 fn normalized_contact_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:&[f64],
     clock:[&Value;2],origin:crate::operative::contracts::Rational,limits:[usize;2],
     isolation:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
     let mut visited=0;
-    let p=if expr["op"]=="div"{
+    if expr["op"]!="div"{
+        // Keep the existing exactly rational/static path, including a
+        // physical later crossing behind the face that only the unsquared
+        // original equation can order without a full-window hemisphere.
+        return match along_jets(expr,preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,0,&mut visited,b,c){
+            Ok(polynomial)=>Ok(polynomial),
+            Err(error) if matches!(error.to_string().as_str(),
+                "E_SCOPE: actual source contact normal length must be a positive rational constant"|
+                "E_SCOPE: irrational normal length in admitted contact clock"|
+                "E_SCOPE: automatic contact requires a nonzero fixed divisor")=>{
+                geometric_normalized_polynomial(expr,preview,accel,jerk,clock,origin,limits,isolation,b,c)?
+                    .ok_or(error)
+            },
+            Err(error)=>Err(error),
+        };
+    }
+    let p={
         let rows=expr["args"].as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: actual moving normalizer division")?;
         visited+=1;
         let sqrt=rows[1]["op"]=="sqrt";
@@ -739,8 +824,6 @@ fn normalized_contact_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:&[
         if sqrt&&d!=Sign::Plus{return Err("E_EVIDENCE: real contact normal length must be strictly positive".into());}
         let p=along_jets(&rows[0],preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,1,&mut visited,b,c)?;
         if d==Sign::Minus{p.map(|v|-v)}else{p}
-    }else{
-        along_jets(expr,preview,accel,jerk,[2,6],Some(origin),limits,isolation.2,0,&mut visited,b,c)?
     };
     Ok(p)
 }
@@ -1382,7 +1465,7 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
                     let (index,order)=if single{(0,None)}else{
                         if law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"{return Err(error);}
-                        let (index,order)=bounded_event::competing_boundary(&staged,&interval,&preview,accel,jerk,limits,grant,b,c)?;
+                        let (index,order)=bounded_event::competing_boundary(&staged,&interval,&preview,accel,jerk,limits,grant,allow_normalizer,b,c)?;
                         (index,Some(order))
                     };
                     let selected=selected_law(law,&[staged[index].0],single,b,c)?;
@@ -1661,6 +1744,74 @@ mod source_fixtures{
         let polynomial=normalized_contact_polynomial(&json!({"op":"div","args":[opposite,negative]}),
             &preview,&[0.],&[],[&start,&end],origin,[12,64],(72,20,4),&mut b,&c)?;
         assert_eq!(polynomial_clock(&start,&end,polynomial,72,20,&mut b,&c)?,Some(json!({"numerator":1,"denominator":2})));
+        Ok(())
+    }
+
+    #[test]
+    fn original_deforming_finite_triangle_orders_thick_contact_and_refuses_a_false_squared_root()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<30);
+        let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let constant=|v:f64|json!({"op":"constant","value":v});
+        let tilt=expr("sub",vec![json!({"op":"time"}),constant(0.5)]);
+        let fixture=|third_y:Value,third_z:Value|{
+            let first=[[constant(0.),constant(0.),json!({"op":"coordinate","index":0})],
+                [constant(1.),constant(0.),json!({"op":"coordinate","index":0})],
+                [constant(0.),constant(1.),json!({"op":"coordinate","index":0})]];
+            let second=[[constant(0.),constant(0.),constant(0.)],[constant(1.),constant(0.),constant(0.)],
+                [constant(0.),third_y,third_z]];
+            let diff=|a:&Value,z:&Value|expr("sub",vec![a.clone(),z.clone()]);
+            let edge=|i:usize,j:usize|diff(&second[i][j],&second[0][j]);
+            let cross=(0..3).map(|k|{
+                let i=(k+1)%3;let j=(k+2)%3;
+                expr("sub",vec![expr("mul",vec![edge(1,i),edge(2,j)]),expr("mul",vec![edge(1,j),edge(2,i)])])
+            }).collect::<Vec<_>>();
+            let norm=expr("sqrt",vec![expr("add",cross.iter().map(|v|expr("mul",vec![v.clone(),v.clone()])).collect())]);
+            let normals=cross.into_iter().map(|v|expr("div",vec![v,norm.clone()])).collect::<Vec<_>>();
+            let point=|face:&[[Value;3];3],k:usize|expr("add",(0..3).map(|i|
+                expr("mul",vec![constant(f64::from(u8::from(i==0))),face[i][k].clone()])).collect());
+            let displacement=(0..3).map(|k|expr("sub",vec![point(&first,k),point(&second,k)])).collect::<Vec<_>>();
+            let source_a=json!({"component":"loaded","triangle":0});
+            let source_z=json!({"component":"deforming","triangle":0});
+            let offset=constant(-2.);
+            let gap=expr("add",vec![expr("add",(0..3).map(|k|
+                expr("mul",vec![normals[k].clone(),displacement[k].clone()])).collect()),offset.clone()]);
+            let constraint=json!({"id":"actual-deforming","kind":"nonnegative","unit":"m","compliance":0.,
+                "expression":gap,"friction":{"normalOffset":offset,"normalVector":normals,"relativeDisplacement":displacement,
+                    "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face",
+                        "first":source_a,"second":source_z,"anchors":{
+                            "first":{"component":"loaded","triangle":0,"barycentric":[1.,0.,0.]},
+                            "second":{"component":"deforming","triangle":0,"barycentric":[1.,0.,0.]}}}}});
+            let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+                "vertices":first.iter().chain(&second).map(|position|json!({"position":position})).collect::<Vec<_>>(),
+                "triangles":[{"source":source_a,"vertices":[0,1,2],"thickness":0.5},
+                    {"source":source_z,"vertices":[3,4,5],"thickness":1.5}]});
+            (constraint,geometry)
+        };
+        let (source,geometry)=fixture(constant(1.),tilt.clone());
+        assert!(super::super::friction::independently_admits_boundary(&source,&geometry,&mut b,&c)?);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        let origin=cycle::rational(&start)?;
+        let preview=json!({"coordinates":[2.5],"velocity":[-1.]});
+        let policy=(512,26,6);
+        let root=|equation:&Value,state:&Value,b:&mut Budget|->Result<Option<Value>>{
+            let polynomial=normalized_contact_polynomial(equation,state,&[0.],&[],[&start,&end],origin,
+                [48,1024],policy,b,&c)?;
+            polynomial_clock(&start,&end,polynomial,policy.0,policy.1,b,&c)
+        };
+        assert_eq!(root(&source["expression"],&preview,&mut b)?,Some(json!({"numerator":1,"denominator":2})));
+        let wrong=json!({"coordinates":[-2.5],"velocity":[1.]});
+        assert!(root(&source["expression"],&wrong,&mut b).unwrap_err().to_string().contains("change hemisphere"));
+        let (collapsed,_)=fixture(tilt,constant(0.));
+        assert!(root(&collapsed["expression"],&preview,&mut b).is_err());
+        let later=expr("sub",vec![constant(0.75),json!({"op":"time"})]);
+        let request=json!({"constraint":"actual-deforming"});let competitor=json!({"constraint":"moving-later"});
+        let interval=json!({"clock":{"start":start,"end":end,"units":"s"},"damping":0.,"forces":[0.],
+            "inverseMass":{"diagonal":[1.]}});
+        let (index,order)=bounded_event::competing_boundary(&[(&request,&source["expression"]),(&competitor,&later)],
+            &interval,&preview,&[0.],&[],[48,1024],policy,true,&mut b,&c)?;
+        assert_eq!(index,0);
+        assert_eq!(order["physicalRootLowerAbsolute"],json!({"numerator":"1","denominator":"2"}));
+        assert_eq!(order["otherRelation"]["lowerAbsolute"],json!({"numerator":"3","denominator":"4"}));
         Ok(())
     }
 
