@@ -210,6 +210,82 @@ def _layout(record):
     return row
 
 
+def _round_even_fraction(numerator,denominator):
+    q,r=divmod(numerator,denominator)
+    twice=2*r
+    return q+int(twice>denominator or twice==denominator and (q&1)==1)
+
+
+def _exact_composite_pixel(planes,x,y,budget):
+    # Keep one shared integer denominator for actual opacity and the
+    # three premultiplied digital color channels. Transparent samples do
+    # nothing; an opaque sample wipes genuinely hidden lower influence.
+    # This is exact even when the binary64 preview straddles a half tie.
+    denominator=1;mass=0;color=[0,0,0]
+    for plane in planes:
+        budget.charge(work=64+(denominator.bit_length()+7)//8)
+        x0,y0,w,h=plane["rect"]
+        if not (x0<=x<x0+w and y0<=y<y0+h):
+            continue
+        address=((y-y0)*w+x-x0)*8
+        packed=int(plane["rgbaHex"][address:address+8],16)
+        a=packed&255
+        if not a:
+            continue
+        rgb=[packed>>shift&255 for shift in (24,16,8)]
+        if a==255:
+            denominator=1;mass=1;color=rgb
+            continue
+        transmission=255-a
+        weighted=a*denominator
+        color=[p*transmission+f*weighted for p,f in zip(color,rgb,strict=True)]
+        mass=mass*transmission+weighted
+        denominator*=255
+    return (0,0,0,0) if not mass else (
+        *(_round_even_fraction(channel,mass) for channel in color),
+        _round_even_fraction(255*mass,denominator))
+
+
+def _verify_composite(raster,coverage,premult,planes,budget):
+    # Conservative forward error allowance for sums of positive bounded
+    # source-over terms divided by nonzero coverage >= 1/255. Recheck
+    # every mismatch and every potential half tie with exact integers.
+    # Stripe buffering avoids a second full-canvas straight RGB image.
+    import numpy as np
+    height,width=coverage.shape
+    rows=min(height,64,max(1,(1<<16)//width))
+    binary64_guard=64*(len(planes)+1)*255**2*np.finfo(np.float64).eps
+    stripe=width*rows*144+4096
+    budget.charge(reserve=stripe)
+    try:
+        for first in range(0,height,rows):
+            last=min(height,first+rows)
+            budget.charge(work=(last-first)*width*52)
+            alpha=coverage[first:last,:]
+            normalized=np.empty((last-first,width,4),dtype=np.float64)
+            normalized[:,:,3]=alpha*255.
+            colors=normalized[:,:,:3]
+            np.divide(premult[first:last,:,:],alpha[:,:,None],out=colors,where=alpha[:,:,None]>0.)
+            colors[alpha==0.]=0.
+            colors*=255.
+            fraction=normalized-np.floor(normalized)
+            expected=raster[first:last,:,:]
+            visible=alpha>0.
+            mismatch=np.rint(normalized)!=expected
+            mismatch[:,:,:3]&=visible[:,:,None]
+            boundary=np.abs(fraction-.5)<=binary64_guard
+            check=np.argwhere((mismatch|boundary).any(axis=2))
+            for y,x in check:
+                row=first+int(y);col=int(x)
+                exact=_exact_composite_pixel(planes,col,row,budget)
+                wanted=raster[row,col]
+                if exact[3]!=int(wanted[3]) or exact[3]>0 and exact[:3]!=tuple(int(v) for v in wanted[:3]):
+                    return False
+    finally:
+        budget.release(stripe)
+    return True
+
+
 def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
     """Produce sealed artwork plans only for exactly replayed original layouts."""
     import numpy as np
@@ -251,7 +327,7 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                     if any(not isinstance(row,dict) or type(row.get("layer")) is not int for row in layers):
                         _fail("Exact original plane order is not admitted")
                     layers=sorted(layers,key=lambda row:row["layer"])
-                    composite_mem=count*104
+                    composite_mem=count*80
                     budget.charge(reserve=composite_mem)
                     occupied+=composite_mem
                     premult=np.zeros((height,width,3),dtype=np.float64)
@@ -339,12 +415,9 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                 if np.any(owned!=(raster[:,:,3]>0)):
                     _fail("Claimed visible layers do not completely reproduce the actual composited original's alpha domain")
                 if overlap:
-                    budget.charge(work=count*36)
-                    color=np.divide(premult,coverage[:,:,None],out=np.zeros_like(premult),where=coverage[:,:,None]>0.)
-                    if (np.any(np.rint(coverage*255.)!=raster[:,:,3])
-                            or np.any((np.rint(color*255.)!=raster[:,:,:3]).any(axis=2)&owned)):
+                    if not _verify_composite(raster,coverage,premult,planes,budget):
                         _fail("Actual independently supplied layers do not reproduce the exact flattened composite under the signed blend law")
-                    del premult,coverage,color
+                    del premult,coverage
             finally:
                 del raster
                 budget.release(occupied)

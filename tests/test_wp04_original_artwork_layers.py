@@ -109,3 +109,48 @@ class OriginalArtworkLayers(unittest.TestCase):
             with self.assertRaises(OwnedFault):
                 observed_artwork_layouts(scope,values,(2,h,w),4,limits,budget)
             assert budget.reservations==before
+
+    def test_round_even_layer_acquisition_reopens_every_real_png_and_spends_only_its_grant(self):
+        def png(rgba):
+            def chunk(name,body):
+                return struct.pack(">I",len(body))+name+body+struct.pack(">I",zlib.crc32(name+body))
+            return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,6,0,0,0))+
+                    chunk(b"IDAT",zlib.compress(b"\0"+bytes(rgba)))+chunk(b"IEND",b""))
+        evidence={};revision="real-independent-layer-calibration"
+        limits={"regions":4,"points":96,"triangles":128,"total_points":192,"label_bytes":128}
+        scope={"schema":"asterion.native-registered-original-layer-acquisition/1","revision":revision,
+            "evidence":["layout","composite","first","second"],"layouts":["layout"],"maximumOriginalBytes":4096,
+            "maximumPixels":1,"maximumRetainedPlaneBytes":8}
+        with TemporaryDirectory() as root:
+            def capture(role,values):
+                raw=png(values);signature=sha256(raw).hexdigest();path=Path(root)/(role+".png")
+                path.write_bytes(raw)
+                evidence[role]={"root":role,"sha256":signature,"source":{"revision":revision},"path":str(path),
+                    "bytes":len(raw),"mime":"image/png"}
+                return {"evidenceRoot":role,"mediaSha256":signature,"revision":revision}
+            # For these original alpha bytes, two channels have exact ties
+            # 127.5 and 128.5 (not merely near ties in binary floating point).
+            # Both independently derived color values must round to 128.
+            first=capture("first",(0,1,2,2));second=capture("second",(254,255,0,2))
+            observed=capture("composite",(128,128,1,4))
+            layout={"schema":"asterion.native-observed-original-artwork-layers/2","derivative":"E04",
+                "partition":"protected-independent","observationKind":"separate-original-rgba-compositing-layers",
+                "blend":"rgba8-srgb-straight-over-round-even","extent":[1,1],"compositeOriginal":observed,"layers":[
+                    {"id":"top","role":"top","layer":2,"original":second,"articulationFeatures":[]},
+                    {"id":"under","role":"under","layer":1,"original":first,"articulationFeatures":[]}]}
+            evidence["layout"]={"root":"layout","sha256":"a"*64,"source":{"revision":revision},
+                "mime":"application/asterion-native+json","native":{"originalArtworkLayerLayout":layout}}
+            budget=Budget(1<<24,1<<22,1<<20)
+            (row,)=observed_artwork_layouts(scope,evidence,(1,1,1),4,limits,budget)
+            assert [r["rgbaHex"] for r in row["observedRenderPlanes"]]==["00010202","feff0002"]
+            assert [r["sourceSha256"] for r in row["observedRenderPlanes"]]==[first["mediaSha256"],second["mediaSha256"]]
+            before=budget.reservations
+            layout["compositeOriginal"]=capture("composite",(127,129,1,4))
+            with self.assertRaises(OwnedFault):
+                observed_artwork_layouts(scope,evidence,(1,1,1),4,limits,budget)
+            assert budget.reservations==before
+            layout["compositeOriginal"]=capture("composite",(128,128,1,4))
+            scope["maximumRetainedPlaneBytes"]=7
+            with self.assertRaises(OwnedFault):
+                observed_artwork_layouts(scope,evidence,(1,1,1),4,limits,budget)
+            assert budget.reservations==before
