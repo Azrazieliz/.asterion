@@ -13,6 +13,129 @@ pub(super) struct Proof{
     datum:f64,volume:Range,maximum_head_error:f64,
     vertices:usize,faces:usize,face_ids:Vec<usize>,head_bound:Option<Range>,
 }
+// The prescribed vertical-axis screw has an exact rational unit-circle
+// parameter u = gain*t² (t is the original rational native clock). Every
+// intermediate physical transform lies inside the single conservative
+// swept cylinder, independently of sample cadence.
+pub(super) struct Yaw{
+    centre:Point,axis:usize,gain:f64,radius:f64,tolerance:f64,
+    points:Vec<([usize;3],Point)>,
+}
+impl Yaw{
+    pub(super) fn read(record:&Value,policy:&Value,input:&Value,name:&str,axis:usize,bindings:&[Value],positions:&[f64],
+        baseline:Option<&[Value]>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if record["schema"]!="asterion.native-resident-prescribed-yaw/1"
+            ||record.as_object().is_none_or(|v|v.len()!=4)||axis>=3||policy["allowResidentPrescribedYaw"]!=true
+            ||!input["channel"]["grid"]["stationaryBaffles"].is_null(){
+            return Err("E_SCOPE: original single-column analytic vertical yaw requires an unobstructed surveyed liquid cell".into());
+        }
+        let gain=real(&record["stereographicGainPerSecondSquared"])?;
+        let tolerance=real(&record["maximumProjectionErrorMetres"])?;
+        if gain==0.||tolerance<=0.||tolerance>real(&policy["maximumYawProjectionErrorMetres"])?{
+            return Err("E_SCOPE: actual finite prescribed yaw and explicit output projection error grant".into());
+        }
+        let pivot=array(&record["pivotMetres"])?;
+        if pivot.len()!=3{return Err("E_BINDING: exact original immersed solid vertical yaw pivot".into());}
+        let centre=[real(&pivot[0])?,real(&pivot[1])?,real(&pivot[2])?];
+        let liquid=&input["channel"]["component"];
+        for v in array(&input["collisionGeometry"]["vertices"])?{
+            b.charge(14,c)?;
+            if v["source"]["component"]!=name&&v["source"]["component"]!=*liquid{
+                return Err("E_SCOPE: source prescribed yaw cylinder cannot infer occlusion clearance for unrelated geometry".into());
+            }
+        }
+        let (points,radius)=b.with_live_scope(|b|{
+            let mut rows=BTreeMap::new();
+            for (i,q) in bindings.iter().enumerate(){
+                b.charge(22,c)?;
+                if q["id"]!=name{continue;}
+                let key=size(&q["vertex"])?;let k=size(&q["axis"])?;
+                if k>=3{return Err("E_BINDING: actual yaw original world coordinate axis".into());}
+                if !rows.contains_key(&key){b.reserve(160)?;}
+                let slots=rows.entry(key).or_insert([None;3]);
+                if slots[k].replace(i).is_some(){return Err("E_BINDING: actual yaw vertex has conflicting original coordinate ordinals".into());}
+            }
+            b.reserve(bytes(rows.len(),128)?)?;
+            let a=(axis+1)%3;let z=(axis+2)%3;
+            let e=Range::exact;
+            let mut radius=0f64;let mut points=Vec::with_capacity(rows.len());
+            for slots in rows.values(){
+                b.charge(64,c)?;
+                let [Some(x),Some(y),Some(z0)]=*slots else{return Err("E_BINDING: actual yaw source vertex must carry complete coordinates".into());};
+                let ids=[x,y,z0];let mut point=[0.;3];
+                for k in 0..3{point[k]=if let Some(source)=baseline{real(&source[ids[k]])?}else{positions[ids[k]]};}
+                let squared=e(point[a]).sub(e(centre[a])).square().add(e(point[z]).sub(e(centre[z])).square());
+                let bound=interval::sqrt_range(squared,b,c)?;
+                if !bound.defined{return Err("E_NUMERIC: directed sampled-independent original yaw radius".into());}
+                radius=radius.max(bound.high);
+                points.push((ids,point));
+            }
+            Ok::<_,Box<dyn std::error::Error>>((points,radius))
+        })?;
+        b.reserve(bytes(points.len(),64)?.checked_add(512).ok_or("E_LIMIT: retained measured yaw source geometry")?)?;
+        if radius<=0.||points.is_empty(){return Err("E_EVIDENCE: actual nontrivial swept solid yaw radius".into());}
+        Ok(Self{centre,axis,gain,radius,tolerance,points})
+    }
+    pub(super) fn extend_envelope(&self,lower:&mut Point,upper:&mut Point)->Result<()>{
+        for k in 0..3{
+            if k==self.axis{continue;}
+            let coordinate=Range::exact(self.centre[k]).add(Range::interval(-self.radius,self.radius));
+            if !coordinate.defined{return Err("E_NUMERIC: actual continuous authored yaw support cylinder".into());}
+            lower[k]=coordinate.low;upper[k]=coordinate.high;
+        }
+        Ok(())
+    }
+    pub(super) fn project(&self,when:&Value,axis:usize,shift:f64,values:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let at=crate::owned_mechanics::cycle::rational(when)?;
+        if at.numerator<0||axis==self.axis||axis>=3{return Err("E_CLOCK: actual authored yaw and independent horizontal displacement axes".into());}
+        let clock=interval::rational_clock_key(at);
+        let e=Range::exact;
+        let u=e(self.gain).mul(clock.square());
+        let shown=at.numerator as f64/at.denominator as f64;
+        let p=self.gain*shown*shown;
+        let d=1.+p*p;
+        let directed=e(1.).add(u.square());
+        let cos=e(1.).sub(u.square()).div(directed);
+        let sin=e(2.).mul(u).div(directed);
+        if !d.is_finite()||!cos.defined||!sin.defined{return Err("E_NUMERIC: signed prescribed yaw projection is outside its finite rational support".into());}
+        let a=(self.axis+1)%3;let z=(self.axis+2)%3;
+        let s=2.*p/d;let q=(1.-p*p)/d;
+        for &(ids,point) in &self.points{
+            b.charge(180,c)?;
+            let mut wire=point;
+            let x=point[a]-self.centre[a];let y=point[z]-self.centre[z];
+            wire[a]=self.centre[a]+(q*x-s*y);wire[z]=self.centre[z]+(s*x+q*y);
+            // At the exact original origin, do not introduce a subtraction
+            // and addition round-trip into already enrolled world geometry.
+            if at.numerator==0{wire=point;}
+            wire[axis]+=shift;
+            let x=e(point[a]).sub(e(self.centre[a]));let y=e(point[z]).sub(e(self.centre[z]));
+            let mut expected=point.map(e);
+            expected[a]=e(self.centre[a]).add(cos.mul(x).sub(sin.mul(y)));
+            expected[z]=e(self.centre[z]).add(sin.mul(x).add(cos.mul(y)));
+            if at.numerator==0{expected=point.map(e);}
+            expected[axis]=expected[axis].add(e(shift));
+            for k in 0..3{
+                let error=e(wire[k]).sub(expected[k]);
+                if !error.defined||error.low< -self.tolerance||error.high>self.tolerance{
+                    return Err("E_EVIDENCE: represented yaw pose differs from the original rigid unit-circle law".into());
+                }
+                *values.get_mut(ids[k]).ok_or("E_BINDING: actual prescribed yaw coordinate projection")?=wire[k];
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn receipt(&self)->Value{
+        json!({"schema":"asterion.native-resident-prescribed-yaw-observation/1",
+            "sourcePivotMetres":self.centre,"verticalAxis":self.axis,"stereographicGainPerSecondSquared":self.gain,
+            "originalSweptCylinderRadiusMetres":self.radius,"maximumProjectionErrorMetres":self.tolerance,
+            "bodyYawLaw":"u=gain*t^2; cosine=(1-u^2)/(1+u^2); sine=2*u/(1+u^2)",
+            "continuousClosedColumnResidenceIndependentOfPoseSamples":true,
+            "rotationAuthority":"prescribed vertical rigid kinematics; no hydrodynamic torque solve",
+            "geometryOutput":"native collision and artwork mesh positions at exact original render keys"})
+    }
+}
+
 fn planar_overlap(a:Triangle,z:Triangle,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let project=|p:Point|[p[(axis+1)%3],p[(axis+2)%3]];
     let mut a=a.map(project);let mut z=z.map(project);
@@ -42,7 +165,7 @@ fn volume(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Range>{
 impl Proof{
     pub(super) fn read(record:&Value,policy:&Value,input:&Value,name:&str,cell:usize,bindings:&[Value],positions:&[f64],
         baseline:Option<&[Value]>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if record["schema"]!="asterion.native-resident-convex-solid-liquid-displacement/1"||record.as_object().is_none_or(|v|v.len()!=2)
+        if record["schema"]!="asterion.native-resident-convex-solid-liquid-displacement/1"||record.as_object().is_none_or(|v|v.len()!=(if v.contains_key("prescribedYaw"){3}else{2}))
             ||policy["allowResidentDisplacedSolid"]!=true||!input["channel"]["movingBottomCoupling"].is_null()
             ||!input["channel"]["immersedParticle"]["adjacentWetSupport"].is_null(){
             return Err("E_SCOPE: fully immersed finite-volume solid needs one stationary original resident cell and explicit policy".into());

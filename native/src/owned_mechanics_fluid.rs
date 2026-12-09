@@ -736,7 +736,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         crests.initialize_pose(key,&mut values,b,c)?;
         if let Some(plan)=&tracer{
             let state=if key==0{plan.entry}else{particle::State::read(particle_state)?};
-            plan.project(state,&mut values,b,c)?;
+            plan.project(state,&times[key],&mut values,b,c)?;
         }
         if let Some(p)=&bottom{let states=if key==0{&water["initialMovingBottomStates"]}else{&source[key-1]["movingBottomStates"]};p.project(states,&mut values,b,c)?;}
         Ok(values)
@@ -1015,6 +1015,32 @@ mod future_liquid_source_fixtures{
         let mut forged=first["frontier"].clone();
         forged["conservation"]["immersedParticleExchange"]["residentDisplacedSolid"]["sourceTriangleIds"]=json!([0,1,2,99]);
         assert!(stage(&solid_program,&json!({"source":solid,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut yaw=solid.clone();
+        yaw["channel"]["immersedParticle"]["residentDisplacedSolid"]["prescribedYaw"]=json!({
+            "schema":"asterion.native-resident-prescribed-yaw/1","pivotMetres":[0.,0.25,0.],
+            "stereographicGainPerSecondSquared":64.,"maximumProjectionErrorMetres":1e-8});
+        solid_program["fluid"]["immersedParticlePolicy"]["allowResidentPrescribedYaw"]=json!(true);
+        solid_program["fluid"]["immersedParticlePolicy"]["maximumYawProjectionErrorMetres"]=json!(1e-8);
+        let rotated=animate(&solid_program,&yaw,&mut budget(),&c).unwrap();
+        let con=&rotated["conservation"];
+        let proof=&con["immersedParticleExchange"]["residentDisplacedSolid"];
+        assert_eq!(proof["prescribedYaw"]["continuousClosedColumnResidenceIndependentOfPoseSamples"],true);
+        assert_eq!(proof["actualSolidVolumeCubicMetres"],liquid["immersedParticleExchange"]["residentDisplacedSolid"]["actualSolidVolumeCubicMetres"]);
+        let end=&rotated["frames"][1]["state"]["coordinates"];
+        let drift=real(&con["frames"][1]["immersedParticle"]["signedDisplacementMetres"]).unwrap();
+        // Rotating the +X native vertex about the positive Y axis at
+        // t=1/16 gives u=1/4, cos=15/17 and sin=8/17.
+        assert!((real(&end[base-6]).unwrap()-drift-0.03125*15./17.).abs()<1e-10);
+        assert!((real(&end[base-4]).unwrap()+0.03125*8./17.).abs()<1e-10);
+        let first=stage(&solid_program,&json!({"source":yaw,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&solid_program,&json!({"source":yaw,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],rotated["frames"][1]);
+        let mut forged=first["frontier"].clone();
+        forged["state"]["coordinates"][base-4]=json!(0.01);
+        assert!(stage(&solid_program,&json!({"source":yaw,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut outsider=yaw.clone();
+        outsider["channel"]["immersedParticle"]["residentDisplacedSolid"]["prescribedYaw"]["pivotMetres"]=json!([0.75,0.25,0.]);
+        assert!(animate(&solid_program,&outsider,&mut budget(),&c).is_err());
         let mut two=source.clone();
         let mut admitted=program.clone();
         admitted["fluid"]["immersedParticlePolicy"]["allowAdjacentWetSupport"]=json!(true);

@@ -243,7 +243,7 @@ mod future_signed_wet_lane_fixtures{
         let mut plan=Plan{name:"boundary-tracer",cell:0,lane:0,world_axis:0,
             entry:State{displacement:0.,velocity:0.6},coordinates:vec![],lower:[0.85,0.12,0.35],upper:[0.95,0.22,0.45],
             residence:[0.;2],mass:1.,density:1.,drag:1.,maximum_residual:1e-8,maximum_energy:1e-8,
-            maximum_position:1e-8,minimum_submersion:0.1,residence_depth:20,displacement:None,pair:Some(Support::read(
+            maximum_position:1e-8,minimum_submersion:0.1,residence_depth:20,displacement:None,yaw:None,pair:Some(Support::read(
                 &json!({"schema":"asterion.native-two-cell-immersed-drag-support/1","neighbourCell":1,"maximumWeightSweepPerSubstep":0.4}),
                 0,4,&mut b,&c)?)};
         plan.locate(&json!({"rows":2,"columns":2}),[0.5,0.5],[1.,1.],[0,2],&mut b,&c)?;
@@ -277,7 +277,7 @@ mod future_signed_wet_lane_fixtures{
         let mut plan=Plan{name:"authored-tracer",cell:1,lane:0,world_axis:0,
             entry:State{displacement:0.,velocity:0.6},coordinates:vec![],lower:[0.875,0.25,-0.125],upper:[1.125,0.5,0.125],
             residence:[0.;2],mass:1.,density:1.,drag:2.,maximum_residual:1e-8,maximum_energy:1e-8,
-            maximum_position:1e-8,minimum_submersion:0.1,residence_depth:20,displacement:None,pair:Some(Support::read(
+            maximum_position:1e-8,minimum_submersion:0.1,residence_depth:20,displacement:None,yaw:None,pair:Some(Support::read(
                 &json!({"schema":"asterion.native-wet-lane-immersed-drag-support/1","cells":[0,1,2,3],"maximumWeightSweepPerSubstep":0.35}),
                 1,8,&mut b,&c)?)};
         let grid=json!({"rows":2,"columns":4});

@@ -1,7 +1,8 @@
 //! Reciprocal sub-grid drag coupling of an immersed rigid tracer with its
 //! resident shallow-liquid cell or locally admitted adjacent cell pair.
 //! A separate one-column route admits measured immersed solid occupancy;
-//! rotating solid, buoyancy and arbitrary moving wall are not inferred.
+//! analytic authored vertical yaw may be admitted in the same fixed column.
+//! Fluid-driven torque, buoyancy dynamics and arbitrary walls are not inferred.
 use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
@@ -167,6 +168,7 @@ pub(super) struct Plan<'a>{
     pub lower:[f64;3],pub upper:[f64;3],pub residence:[f64;2],
     pair:Option<pair::Support>,
     displacement:Option<displacement::Proof>,
+    yaw:Option<displacement::Yaw>,
     mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,residence_depth:usize,
 }
 impl<'a> Plan<'a>{
@@ -209,6 +211,8 @@ impl<'a> Plan<'a>{
         if resume.as_ref().is_some_and(|row|row.name!=name||row.original_coordinates.len()!=positions.len()){
             return Err("E_BINDING: exact authenticated immersed tracer source identity and coordinate domain".into());
         }
+        let yaw_record=&record["residentDisplacedSolid"]["prescribedYaw"];
+        let yaw_requested=!yaw_record.is_null();
         let mut lower=[f64::INFINITY;3];let mut upper=[f64::NEG_INFINITY;3];
         let mut coordinates=Vec::new();let mut vertices=std::collections::BTreeMap::<usize,u8>::new();
         let mut initial_speed=None;
@@ -231,11 +235,11 @@ impl<'a> Plan<'a>{
                 if baseline.is_none()&&initial_speed.replace(velocity[i]).is_some_and(|v|v!=velocity[i]){
                     return Err("E_BINDING: each admitted immersed tracer vertex must have the same rigid velocity".into());
                 }
-                if point+entry.displacement!=positions[i]{
+                if !(yaw_requested&&baseline.is_some())&&point+entry.displacement!=positions[i]{
                     return Err("E_BINDING: resumed native immersed tracer pose differs from the original measured offset".into());
                 }
                 coordinates.push((i,point));
-            }else if point!=positions[i]||velocity[i]!=0.{
+            }else if !(yaw_requested&&baseline.is_some()&&k!=axis)&&(point!=positions[i]||velocity[i]!=0.){
                 return Err("E_SCOPE: other immersed tracer axes remain fixed under this actual drag law".into());
             }
         }
@@ -247,8 +251,23 @@ impl<'a> Plan<'a>{
         let displacement=if !record["residentDisplacedSolid"].is_null(){
             Some(displacement::Proof::read(&record["residentDisplacedSolid"],policy,input,name,cell,bindings,positions,baseline,b,c)?)
         }else{None};
+        let yaw=if yaw_requested{
+            let proof=displacement::Yaw::read(yaw_record,policy,input,name,axis,bindings,positions,baseline,b,c)?;
+            proof.extend_envelope(&mut lower,&mut upper)?;
+            if baseline.is_some(){
+                b.with_live_scope(|b|{
+                    b.reserve(bytes(positions.len(),16)?)?;
+                    b.charge(bytes(positions.len(),2)?,c)?;
+                    let mut expected=positions.to_vec();
+                    proof.project(&input["times"][0],world_axis,entry.displacement,&mut expected,b,c)?;
+                    if expected.as_slice()!=positions{return Err("E_BINDING: recovered displaced solid pose differs from the original rigid yaw law".into());}
+                    Ok(())
+                })?;
+            }
+            Some(proof)
+        }else{None};
         Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
-            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
+            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,yaw,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
             residence_depth:size(&program["continuous"]["maximumDepth"])?}))
     }
 
@@ -280,7 +299,8 @@ impl<'a> Plan<'a>{
         Ok(())
     }
 
-    pub(super) fn project(&self,state:State,values:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    pub(super) fn project(&self,state:State,time:&Value,values:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if let Some(yaw)=&self.yaw{return yaw.project(time,self.world_axis,state.displacement,values,b,c);}
         for &(ordinal,source) in &self.coordinates{
             b.charge(16,c)?;
             let at=source+state.displacement;
@@ -300,7 +320,9 @@ impl<'a> Plan<'a>{
         Ok(())
     }
     pub(super) fn displacement_receipt(&self)->Result<Value>{
-        self.displacement.as_ref().map(displacement::Proof::receipt).transpose().map(|v|v.unwrap_or(Value::Null))
+        let mut receipt=self.displacement.as_ref().map(displacement::Proof::receipt).transpose()?.unwrap_or(Value::Null);
+        if let Some(yaw)=&self.yaw{receipt["prescribedYaw"]=yaw.receipt();}
+        Ok(receipt)
     }
     pub(super) fn adjacent_receipt(&self)->Option<Value>{self.pair.as_ref().map(|plan|plan.receipt())}
     pub(super) fn support_cells(&self)->&[usize]{self.pair.as_ref().map_or(std::slice::from_ref(&self.cell),|p|p.cells())}
