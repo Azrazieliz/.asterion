@@ -148,7 +148,7 @@ def mechanical_schema(limits):
     schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]=object_schema({
         "schema":{"const":"asterion.native-two-way-immersed-tracer/1"},"component":label,"cell":integer_,
         "worldAxis":{**integer_,"maximum":2},"massKg":positive,"liquidDensityKgPerCubicMetre":positive,
-        "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
+        "dragKgPerSecond":nonnegative,"minimumSubmersionMetres":positive})
     resident_displaced_solid=object_schema({
         "schema":{"const":"asterion.native-resident-convex-solid-liquid-displacement/1"},
         "maximumEquivalentBedErrorMetres":positive})
@@ -156,6 +156,10 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-resident-prescribed-yaw/1"},
         "pivotMetres":vector(3),"stereographicGainPerSecondSquared":number,
         "maximumProjectionErrorMetres":positive})
+    resident_displaced_solid["properties"]["prescribedCrossColumn"]=object_schema({
+        "schema":{"const":"asterion.native-prescribed-immersed-solid-cross-column/1"},
+        "cells":arr(integer_,limits["coordinates"],2),"speedMetresPerSecond":number,
+        "maximumPartitionErrorCubicMetres":positive,"maximumCumulativeActuatorWorkJoules":positive})
     schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"][
         "residentDisplacedSolid"]=resident_displaced_solid
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
