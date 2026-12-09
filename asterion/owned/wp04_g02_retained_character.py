@@ -273,6 +273,16 @@ def observe_retained_character(native,records,binding,budget):
             or item["receiverTrainingRequired"] is not False or item["bodyRequired"] is not False or len(set(faces))!=len(faces)
             or not 0<len(faces)<len(full["faces"]) or len(faces)!=len(partial["faces"]) or len(vertices)!=len(partial["vertices"])):
         fail("Actual authorized sparse articulated subset must remain bounded, separately owned and less than a complete inductive garment")
+    fit_sources=proof["originalElementPoseEvidence"]
+    if (not isinstance(fit_sources,list) or not fit_sources or
+            not {entry["partition"] for entry in fit_sources}>={"fit","heldout"} or
+            any(not _sha(entry["sourceMediaSha256"]) or not _sha(entry["evidenceRoot"]) for entry in fit_sources)):
+        fail("Sparse articulation did not retain actual original pose evidence for both of its acquisition partitions")
+    acquired_media={r["sourceMediaSha256"] for r in fit_sources}
+    acquired_roots={r["evidenceRoot"] for r in fit_sources}
+    if (not acquired_media<=set(char["constructionMediaSha256"]) or
+            any(row["sha256"] in acquired_media or row["evidenceRoot"] in acquired_roots for row in policy["captures"])):
+        fail("Independent receiving pose evaluation reused actual native garment acquisition captures")
     for i,original in enumerate(vertices):
         if full["vertices"][original]!=partial["vertices"][i]:
             fail("Actual retained sparse garment vertex no longer refers to its original full element")
