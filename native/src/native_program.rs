@@ -1061,6 +1061,9 @@ impl Machine<'_,'_,'_>{
                 let rendered=if e["op"]=="geometry.verify-export"{
                     if let Some(request)=e.get("renderedRefinement"){self.eval(request,scope,depth+1)?}else{Value::Null}
                 }else{Value::Null};
+                let directional_appearance=if e["op"]=="geometry.verify-export"{
+                    if let Some(request)=e.get("directionalAppearanceWitness"){self.eval(request,scope,depth+1)?}else{Value::Null}
+                }else{Value::Null};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: editable surface live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
@@ -1072,6 +1075,10 @@ impl Machine<'_,'_,'_>{
                             .and_then(|mut evidence|{
                                 if let Some(appearance)=crate::owned_poisson::capture_color::verify_reopened(&asset,&decoded,&mut numerical,cancel)?{
                                     evidence["sampledCapturedAppearance"]=appearance;
+                                }
+                                if let Some(appearance)=crate::owned_poisson::capture_color::verify_reopened_directional(&asset,&decoded,
+                                    &directional_appearance,&mut numerical,cancel)?{
+                                    evidence["sampledReopenedDirectionalAppearance"]=appearance;
                                 }
                                 if !rendered.is_null(){
                                     let observation=crate::owned_codec::observe_protected_surface_raster(

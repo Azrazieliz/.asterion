@@ -7,6 +7,15 @@ use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 #[path="owned_poisson_capture_gloss.rs"]mod gloss;
 
+#[path="owned_poisson_gloss_reopened.rs"]mod gloss_reopened;
+
+pub(crate) fn verify_reopened_directional(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if asset["extras"]["asterionCapturedAppearance"].as_array().is_none_or(|views|views.iter().all(|v|v["directionalGloss"].is_null())){
+        return Ok(None);
+    }
+    if inputs.is_null(){return Ok(None);}
+    gloss_reopened::observe(asset,decoded,inputs,b,c).map(Some)
+}
 struct SceneFace{owner:usize,local:[usize;3],points:[Point;3]}
 struct Sample{indices:[usize;3],weights:Point,color:Point,gain:Point,gain_error:Point,radiance_error:Point,hit:Hit,ray:Ray,pixel:usize}
 struct Lamp<'a>{
@@ -43,7 +52,7 @@ impl<'a> Lamp<'a>{
     }
 }
 struct Capture<'a>{width:usize,depth:&'a [Value],sigma:&'a [Value],valid:&'a [Value],confidence:&'a [Value],rgb:&'a [Value],
-    origin:Point,intrinsics:[Point;3],heldout:bool,digest:&'a Value,lamp:Option<Lamp<'a>>,gloss:Option<gloss::Observation<'a>>}
+    origin:Point,intrinsics:[Point;3],heldout:bool,digest:&'a Value,lamp:Option<Lamp<'a>>,gloss:Option<gloss::Observation<'a>>,calibration_pixels:&'a [Value]}
 
 impl<'a> Capture<'a>{
     fn read(original:&'a Value,receipt:&'a Value,frame:&Value,p:&Policy)->Result<Option<Self>>{
@@ -69,41 +78,60 @@ impl<'a> Capture<'a>{
         let intrinsics=inverse(camera.map(|r|[r[0],r[1],r[2]]),p)?;
         let origin=mul(intrinsics,camera.map(|r|-r[3]));
         let lamp=color.get("registeredLampTransfer").filter(|v|!v.is_null()).map(|v|Lamp::read(v,p,n)).transpose()?;
-        let gloss=color.get("registeredDirectionalGloss").filter(|v|!v.is_null()).map(|v|gloss::Observation::read(v,p,n)).transpose()?;
+        let gloss=color.get("registeredDirectionalGloss").filter(|v|!v.is_null()).map(|v|gloss::Observation::read(v,original,receipt,p,n)).transpose()?;
         if gloss.is_some()&&lamp.is_some(){
             return Err("E_EVIDENCE: one original exposure cannot be both an isolated diffuse fit and an independent total specular view".into());
         }
-        Ok(Some(Self{width,depth,sigma,valid,confidence,rgb,origin,intrinsics,heldout,digest:&original["sha256"],lamp,gloss}))
+        let calibration_pixels=if receipt["calibrationRegistration"].is_null(){&[][..]}else{
+            array(&receipt["calibrationRegistration"]["actualCalibrationWorldLandmarks"])?.as_slice()
+        };
+        if calibration_pixels.len()>n{return Err("E_LIMIT: excluded original calibration pixels exceed the actual captured lattice".into());}
+        Ok(Some(Self{width,depth,sigma,valid,confidence,rgb,origin,intrinsics,heldout,digest:&original["sha256"],lamp,gloss,calibration_pixels}))
     }
     fn observe(&self,faces:&[SceneFace],owner:usize,tree:&Bvh,p:&Policy,b:&mut Budget,c:&AtomicBool,
         mut use_sample:impl FnMut(Sample,&mut Budget)->Result<()>) -> Result<usize>{
-        let mut count=0;
-        for i in 0..self.rgb.len(){
-            b.charge(96,c)?;
-            if self.rgb[i].is_null()||self.valid[i]!=true{continue;}
-            let origin=self.origin;let direction=mul(self.intrinsics,[(i%self.width) as f64,(i/self.width) as f64,1.]);
-            let depth=positive(&self.depth[i])?;
-            let confidence=real(&self.confidence[i])?;
-            if depth<=p.min_depth||confidence<p.min_confidence{continue;}
-            let sigma=positive(&self.sigma[i])?;let radius=p.closed_heldout_first_hit_sigma.ok_or("E_EVIDENCE: calibrated original RGB-D depth acceptance")?*sigma;
-            let upper=depth+radius;let lower=depth-radius;
-            if !upper.is_finite()||lower<=p.min_depth{continue;}
-            let color:Point=vector(&self.rgb[i])?;
-            if color.into_iter().any(|v|!(0. ..=1.).contains(&v)){return Err("E_EVIDENCE: finite calibrated linear color range".into());}
-            let ray=Ray{origin,direction};
-            let Some(hit)=tree.closest(ray,Interval::closed(p.min_depth,upper),&[],b,c)? else{continue};
-            let face=&faces[hit.index];
-            if face.owner!=owner||!hit.front_facing||hit.parameter_bounds[0]<lower||hit.parameter_bounds[1]>upper{continue;}
-            let weights=hit.barycentric;
-            if weights.iter().any(|w|!w.is_finite()||*w<0.){continue;}
-            let (gain,gain_error,radiance_error)=if let Some(lamp)=&self.lamp{
-                let Some(triple)=lamp.pixel(i)? else{continue};
-                triple
-            }else{([1.;3],[0.;3],[1.;3])};
-            use_sample(Sample{indices:face.local,weights,color,gain,gain_error,radiance_error,hit,ray,pixel:i},b)?;
-            count+=1;
-        }
-        Ok(count)
+        let memory=u64::try_from(self.calibration_pixels.len())?.checked_mul(16).ok_or("E_LIMIT: exact captured optical calibration exclusion")?;
+        b.reserve(memory)?;
+        let result=(||{
+            let mut excluded=Vec::new();excluded.try_reserve_exact(self.calibration_pixels.len())?;
+            for pixel in self.calibration_pixels{
+                b.charge(32,c)?;
+                let word=count(&pixel["pixel"])?;
+                if word>=self.rgb.len(){return Err("E_EVIDENCE: protected original calibration row lies outside measured optics".into());}
+                excluded.push(word);
+            }
+            excluded.sort_unstable();
+            if excluded.windows(2).any(|w|w[0]==w[1]){return Err("E_EVIDENCE: ambiguous repeated original calibration pixel".into());}
+            let mut accepted=0;
+            for i in 0..self.rgb.len(){
+                b.charge(96,c)?;
+                if excluded.binary_search(&i).is_ok()||self.rgb[i].is_null()||self.valid[i]!=true{continue;}
+                let origin=self.origin;let direction=mul(self.intrinsics,[(i%self.width) as f64,(i/self.width) as f64,1.]);
+                let depth=positive(&self.depth[i])?;
+                let confidence=real(&self.confidence[i])?;
+                if depth<=p.min_depth||confidence<p.min_confidence{continue;}
+                let sigma=positive(&self.sigma[i])?;let radius=p.closed_heldout_first_hit_sigma.ok_or("E_EVIDENCE: calibrated original RGB-D depth acceptance")?*sigma;
+                let upper=depth+radius;let lower=depth-radius;
+                if !upper.is_finite()||lower<=p.min_depth{continue;}
+                let color:Point=vector(&self.rgb[i])?;
+                if color.into_iter().any(|v|!(0. ..=1.).contains(&v)){return Err("E_EVIDENCE: finite calibrated linear color range".into());}
+                let ray=Ray{origin,direction};
+                let Some(hit)=tree.closest(ray,Interval::closed(p.min_depth,upper),&[],b,c)? else{continue};
+                let face=&faces[hit.index];
+                if face.owner!=owner||!hit.front_facing||hit.parameter_bounds[0]<lower||hit.parameter_bounds[1]>upper{continue;}
+                let weights=hit.barycentric;
+                if weights.iter().any(|w|!w.is_finite()||*w<0.){continue;}
+                let (gain,gain_error,radiance_error)=if let Some(lamp)=&self.lamp{
+                    let Some(triple)=lamp.pixel(i)? else{continue};
+                    triple
+                }else{([1.;3],[0.;3],[1.;3])};
+                use_sample(Sample{indices:face.local,weights,color,gain,gain_error,radiance_error,hit,ray,pixel:i},b)?;
+                accepted+=1;
+            }
+            Ok(accepted)
+        })();
+        b.release(memory);
+        result
     }
 }
 fn vector_camera(camera:&Value)->Result<[[f64;4];3]>{
@@ -458,7 +486,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
             item["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]=json!({
                 "schema":"asterion.registered-directional-linear-gloss/1","calibrationSha256":"b".repeat(64),
                 "illuminationIdentity":identity,"irradianceConvention":"absolute-directional-radiance-before-cosine",
-                "ambientAndUnmodeledLightAbsent":true,"directionToLight":light,"linearRadiance":[0.6;3],
+                "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","directionToLight":light,"linearRadiance":[0.6;3],
                 "radianceSigma":vec![[2e-5;3];9],"unclipped":vec![true;9]});
             item
         };
@@ -516,6 +544,16 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         let mut reopened=crate::owned_codec::decode(&codec,&json!({"bytes":glb["bytes"]}),&mut b,&c)?;
         assert_eq!(reopened["document"]["materials"][1]["extensions"]["KHR_materials_ior"]["ior"],material["ior"]);
         assert!(verify_reopened(&completed["asset"],&reopened,&mut b,&c)?.is_some());
+        let witness=json!({"sources":joint_originals,"receipts":report["components"],"policy":policy});
+        let independent=verify_reopened_directional(&completed["asset"],&reopened,&witness,&mut b,&c)?.unwrap();
+        assert_eq!(independent["observedComponents"],1);
+        assert!(real(&independent["heldoutObservations"][0]["maximumRadianceResidualSigma"])?<3.);
+        let mut wrong_normals=reopened.clone();
+        wrong_normals["parts"][0]["normals"]=json!([[0.7,0.,-0.7141428];3]);
+        assert!(verify_reopened_directional(&completed["asset"],&wrong_normals,&witness,&mut b,&c).is_err());
+        let mut wrong_axis=witness;
+        wrong_axis["sources"][4]["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]["metricFrame"]=json!("unregistered");
+        assert!(verify_reopened_directional(&completed["asset"],&reopened,&wrong_axis,&mut b,&c).is_err());
         reopened["document"]["materials"][1]["extensions"]["KHR_materials_ior"]["ior"]=json!(1.5);
         assert!(verify_reopened(&completed["asset"],&reopened,&mut b,&c).is_err());
         Ok(())

@@ -9,7 +9,8 @@ use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 const MIN_NATIVE_ROUGHNESS:f64=0.04;
 
 pub(super) struct Observation<'a>{
-    calibration:&'a str,illuminant:&'a str,direction:Point,radiance:Point,clipped:&'a [Value],sigma:&'a [Value],
+    pub(super) calibration:&'a str,pub(super) illuminant:&'a str,pub(super) direction:Point,pub(super) radiance:Point,
+    pub(super) clipped:&'a [Value],pub(super) sigma:&'a [Value],
 }
 fn unit(v:Point)->Result<Point>{
     let length=v[0].hypot(v[1]).hypot(v[2]);
@@ -17,9 +18,9 @@ fn unit(v:Point)->Result<Point>{
     Ok(v.map(|n|n/length))
 }
 impl<'a> Observation<'a>{
-    pub(super) fn read(record:&'a Value,p:&Policy,n:usize)->Result<Self>{
+    pub(super) fn read(record:&'a Value,original:&Value,receipt:&Value,p:&Policy,n:usize)->Result<Self>{
         if record["schema"]!="asterion.registered-directional-linear-gloss/1"||
-            record.as_object().is_none_or(|fields|fields.len()!=9)||
+            record.as_object().is_none_or(|fields|fields.len()!=10)||
             record["irradianceConvention"]!="absolute-directional-radiance-before-cosine"||
             record["ambientAndUnmodeledLightAbsent"]!=true{
             return Err("E_EVIDENCE: original directional reflectance capture needs calibrated absolute radiance and controlled background".into());
@@ -29,7 +30,26 @@ impl<'a> Observation<'a>{
             .ok_or("E_EVIDENCE: exact original gloss illuminant identity")?;
         let source:Point=vector(&record["directionToLight"])?;
         if (dot(source,source)-1.).abs()>1e-7{return Err("E_EVIDENCE: actual registered unit direction to the original lamp".into());}
-        let direction=unit(source)?;
+        let light_frame=record["metricFrame"].as_str().filter(|v|!v.is_empty()&&v.len()<=p.label_bytes)
+            .ok_or("E_FRAME: exact actual directional lamp metric frame")?;
+        let direction=if receipt["frame"]==light_frame{unit(source)?}else{
+            let transform=&receipt["calibrationRegistration"];
+            if original["value"]["frame"]!=light_frame||transform["schema"]!="asterion.verified-depth-frame-registration/1"||
+                transform["exactOriginalSha256"]!=original["sha256"]||transform["sourceFrame"]!=light_frame||
+                transform["targetFrame"]!=receipt["frame"]||transform["registeredProjection"]!=receipt["camera"]{
+                return Err("E_FRAME: local original light direction requires the same verified proper metric registration as its camera".into());
+            }
+            let rows=array(&transform["alignment"]["rotation"])?;
+            if rows.len()!=3{return Err("E_FRAME: actual original directional frame rotation".into());}
+            let rotation:[Point;3]=[vector(&rows[0])?,vector(&rows[1])?,vector(&rows[2])?];
+            let det=rotation[0][0]*(rotation[1][1]*rotation[2][2]-rotation[1][2]*rotation[2][1])
+                -rotation[0][1]*(rotation[1][0]*rotation[2][2]-rotation[1][2]*rotation[2][0])
+                +rotation[0][2]*(rotation[1][0]*rotation[2][1]-rotation[1][1]*rotation[2][0]);
+            if (det-1.).abs()>1e-5||(0..3).any(|i|(0..3).any(|j|(dot(rotation[i],rotation[j])-if i==j{1.}else{0.}).abs()>1e-5)){
+                return Err("E_FRAME: actual registered directional optics requires a proper rigid rotation".into());
+            }
+            unit(rotation.map(|axis|dot(axis,source)))?
+        };
         let radiance:Point=vector(&record["linearRadiance"])?;
         if radiance.iter().any(|v|*v<=0.){return Err("E_EVIDENCE: all controlled lamp channels must be independently measured and positive".into());}
         let clipped=array(&record["unclipped"])?;let sigma=array(&record["radianceSigma"])?;

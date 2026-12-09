@@ -93,18 +93,23 @@ def measured_depth_task_program(namespace,plan,operations):
             "requirements":V("requirements"),"policy":C(surface)}),
         ("mesh",Require(Q("eq",G(V("prepared"),"/state"),C("prepared")),G(V("prepared"),"/asset"),
             "completed-signed-depth-task-must-produce-editable-geometry")),
-        ("asset",T(Q("gt",Len(Filter(frontier,G(V("item"),"/color"))),C(0)),L([
+        ("captureOriginals",T(Q("gt",Len(Filter(frontier,G(V("item"),"/color"))),C(0)),L([
             ("originals",Call("solid.depth-sources",handles)),
             ("pinned",Require(Q("eq",roster(original_input),frontier),original_input,
                 "depth-task-color-must-read-same-pinned-capture-roster")),
-        ],G({"op":"geometry.recover-depth-color","asset":V("mesh"),"reconstruction":V("reconstruction"),
-            "sources":V("pinned"),"policy":policy},"/asset")),V("mesh"))),
+        ],V("pinned")),C(None))),
+        ("asset",T(Q("ne",V("captureOriginals"),C(None)),G({"op":"geometry.recover-depth-color","asset":V("mesh"),
+            "reconstruction":V("reconstruction"),"sources":V("captureOriginals"),"policy":policy},"/asset"),V("mesh"))),
         ("encoded",invoke("export",R(media=V("asset")))),
         ("decoded",invoke("export_decode",R(bytes=G(V("encoded"),"/bytes")))),
         ("verified",Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),{
             "op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":V("requirements"),
             "policy":C(surface),"openDepthEvidence":G(V("reconstruction"),"/openDepthEvidence"),
-            "closedDepthEvidence":G(V("reconstruction"),"/closedDepthEvidence")},
+            "closedDepthEvidence":G(V("reconstruction"),"/closedDepthEvidence"),
+            "directionalAppearanceWitness":T(Both(C(p.get("directionalGloss") is not None),
+                Q("ne",V("captureOriginals"),C(None))),
+                R(sources=V("captureOriginals"),policy=policy,receipts=Map(G(V("reconstruction"),"/components"),
+                    R(component=G(V("item"),"/component"),sources=G(V("item"),"/sources")))),C(None))},
             "ordinary-E03-task-export-must-reopen-its-exact-produced-bytes")),
     ],_request(final_result,V("request"))))
     provisional_result=native_result("E03",namespace,plan,payload=R(nativeStateRetained=C(True),

@@ -272,6 +272,12 @@ def surface_program(namespace,plan,operations):
         ("output_binding",require(compare("eq",get(var("decoded_output"),"/sourceSha256"),get(var("encoded_output"),"/sha256")),const(True),"actual-conventional-byte-digest-required")),
         ("export_verification",{"op":"geometry.verify-export","asset":var("asset"),"decoded":var("decoded_output"),"requirements":var("surface_requirements"),"policy":const(preparation),"openDepthEvidence":var("open_depth_evidence"),
             "closedDepthEvidence":var("closed_depth_evidence"),
+            "directionalAppearanceWitness":branch(and_(direct_active,const(solid_policy.get("directionalGloss") is not None),
+                compare("gt",length(filter_(var("depth_sources"),"source",compare("ne",
+                    get(var("source"),"/value/registeredLinearRgb/registeredDirectionalGloss",None),const(None)))),const(0))),
+                record(sources=var("depth_sources"),policy=const(solid_policy),receipts=map_(
+                    get(var("solid_reconstruction"),"/components",[]),"region",
+                    record(component=get(var("region"),"/component"),sources=get(var("region"),"/sources")))),const(None)),
             "renderedRefinement":branch(and_(compare("eq",get(inputs,"/protectedSurfaceRaster",None),const(None)),
                 compare("eq",get(inputs,"/protectedSurfaceRasterReplay",None),const(None))),const(None),
                 require(and_(edited,compare("eq",get(scope,"/mode",None),const("refine"))),
